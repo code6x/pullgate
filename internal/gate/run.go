@@ -283,7 +283,8 @@ func (e *Env) fetchAndDecide(ctx context.Context, st *state.State) (Result, erro
 // applied commit, when no apply is held or broken: a tip with the folder
 // of the applied commit changes nothing. A LastTip that is not on top of
 // the applied commit (a refused older commit) comes after the applied
-// commit. A tip that is the applied commit is never mapped.
+// commit, and is a target only for a tip that is not on top of the
+// applied commit either. A tip that is the applied commit is never mapped.
 func (e *Env) actedTip(ctx context.Context, st *state.State, tip string) (string, error) {
 	if tip == st.Applied {
 		return tip, nil
@@ -323,10 +324,24 @@ func (e *Env) actedTip(ctx context.Context, st *state.State, tip string) (string
 	if err != nil {
 		return "", err
 	}
+	// A tip on top of the applied commit maps only to a commit on top of
+	// it too: never to a refused older commit, whose mark would keep a
+	// real fix forward silent.
+	tipOnTop := st.Applied == ""
+	if !tipOnTop {
+		if tipOnTop, err = e.Git.IsAncestor(ctx, st.Applied, tip); err != nil {
+			return "", err
+		}
+	}
 	for _, c := range targets {
 		ok, err := e.Git.IsAncestor(ctx, c, tip)
 		if err != nil {
 			return "", err
+		}
+		if ok && tipOnTop && st.Applied != "" && c != st.Applied {
+			if ok, err = e.Git.IsAncestor(ctx, st.Applied, c); err != nil {
+				return "", err
+			}
 		}
 		if !ok {
 			continue

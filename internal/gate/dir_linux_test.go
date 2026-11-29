@@ -490,3 +490,22 @@ func TestDirHeldRevertIsAsked(t *testing.T) {
 		t.Fatalf("the revert is a fix forward and is asked: %s", r)
 	}
 }
+
+// After a refused force push back to "one", a commit on top of the
+// applied "two" that sets the folder back to "one" is a real change: it
+// is asked, not mapped to the refused commit.
+func TestDirFixForwardIsNotMappedToARefusedOlderCommit(t *testing.T) {
+	a, _ := pair(t, ``, "")
+	one := a.applyNew("one")
+	two := a.applyNew("two")
+	a.r.Push(one)
+	if r := a.run(); r != Refused {
+		t.Fatalf("run: %s", r)
+	}
+	a.outbox()
+	a.r.Git("checkout", "--quiet", "--detach", two)
+	a.commit("back to one", "one", nil)
+	if r := a.run(); r != Sent {
+		t.Fatalf("a commit on top of the applied one that changes the folder is asked: %s", r)
+	}
+}

@@ -366,7 +366,9 @@ used again.
    applied SHA is a second target the same way: a tip on top of it with
    its folder changes nothing, so no question without a change is asked
    (the applied SHA comes first when `last_tip` is not on top of it, for
-   example a refused older commit). A tip that is the applied SHA is
+   example a refused older commit; such a commit is a target only for a
+   tip that is not on top of the applied SHA either, so it never keeps a
+   real fix forward silent). A tip that is the applied SHA is
    never mapped, and a `last_tip` that is not in the clone any more is no
    target. A tip that changes the folder works as without `dir`, so the
    forward-only check of step 5 still refuses a rewritten branch; a tip
