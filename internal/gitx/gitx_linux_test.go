@@ -56,6 +56,64 @@ func TestFetchAncestorLogDiff(t *testing.T) {
 	}
 }
 
+func TestFolder(t *testing.T) {
+	ctx := context.Background()
+	r := testgit.New(t)
+	a := r.Commit("first", map[string]string{"app/a.txt": "a", "app/sub/b.txt": "b", "other/c.txt": "c", "file": "f"})
+	b := r.Commit("other only", map[string]string{"other/c.txt": "c2"})
+	c := r.Commit("app", map[string]string{"app/a.txt": "a2", "other/d.txt": "d"})
+	g, d := newGit(t)
+	if _, err := g.Fetch(ctx, r.Bare, "main"); err != nil {
+		t.Fatal(err)
+	}
+	g.Folder = "app"
+	ida, _ := g.FolderTree(ctx, a)
+	idb, _ := g.FolderTree(ctx, b)
+	idc, err := g.FolderTree(ctx, c)
+	if err != nil || !ValidSHA(ida) || ida != idb || ida == idc {
+		t.Fatalf("folder trees %q %q %q %v", ida, idb, idc, err)
+	}
+	for _, missing := range []string{"nope", "file", "app/a.txt", "ap"} {
+		g.Folder = missing
+		if id, err := g.FolderTree(ctx, a); err != nil || id != "" {
+			t.Fatalf("%s is no folder: %q %v", missing, id, err)
+		}
+	}
+	g.Folder = "app/sub"
+	if id, err := g.FolderTree(ctx, a); err != nil || id == "" {
+		t.Fatalf("a nested folder: %q %v", id, err)
+	}
+	g.Folder = "app"
+	files, err := g.ChangedFiles(ctx, a, c)
+	if err != nil || !slices.Equal(files, []string{"a.txt"}) {
+		t.Fatalf("changed in the folder %q %v", files, err)
+	}
+	all, err := g.ChangedFiles(ctx, "", a)
+	if err != nil || !slices.Equal(all, []string{"a.txt", "sub/b.txt"}) {
+		t.Fatalf("all files of the folder %q %v", all, err)
+	}
+	subs, n, err := g.Subjects(ctx, a, c, 50)
+	if err != nil || n != 1 || !slices.Equal(subs, []string{"app"}) {
+		t.Fatalf("only the commits of the folder: %q %d %v", subs, n, err)
+	}
+	dest := filepath.Join(d, "tree")
+	t.Cleanup(func() { _ = RemoveTree(dest) })
+	if _, err := g.Export(ctx, c, dest, Limits{MaxFiles: 2}, -1); err != nil {
+		t.Fatalf("the limits count only the folder: %v", err)
+	}
+	if b, err := os.ReadFile(filepath.Join(dest, "a.txt")); err != nil || string(b) != "a2" {
+		t.Fatalf("the tree is the folder: %q %v", b, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "other")); err == nil {
+		t.Fatal("the other folder must not be in the tree")
+	}
+	for _, bad := range []string{"", "/app", "../x", "a/../b", ".git", "a/.GIT/b", "a//b", "a/", "-x", ":(glob)*", "a b", strings.Repeat("a", 256)} {
+		if ValidFolder(bad) == nil {
+			t.Errorf("ValidFolder(%q) must fail", bad)
+		}
+	}
+}
+
 func TestFetchRefusesBadInput(t *testing.T) {
 	g, _ := newGit(t)
 	ctx := context.Background()

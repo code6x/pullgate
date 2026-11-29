@@ -108,13 +108,19 @@ func Outside(target string) bool {
 // and returned. When the tree is complete, every directory is made
 // read-only, and dest gets mode 0750 and group gid (gid < 0: no change).
 // The files are written to a temporary name first, and get the name dest
-// only when the export is complete.
+// only when the export is complete. With Folder, only the files of that
+// folder are written, relative to it; the folder must exist in sha.
 func (g *Git) Export(ctx context.Context, sha, dest string, lim Limits, gid int) (tree *Tree, err error) {
 	if !ValidSHA(sha) {
 		return nil, errors.New("export: not a full SHA")
 	}
 	var submodules []string
-	out, err := g.Run(ctx, "ls-tree", "-r", "-l", "-z", "--full-tree", sha)
+	if g.Folder != "" {
+		if err := ValidFolder(g.Folder); err != nil {
+			return nil, err
+		}
+	}
+	out, err := g.Run(ctx, "ls-tree", "-r", "-l", "-z", "--full-tree", g.treeish(sha))
 	if err != nil {
 		return nil, err
 	}

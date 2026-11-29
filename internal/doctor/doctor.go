@@ -90,6 +90,7 @@ var required = map[string]bool{
 type doc struct {
 	o        *Options
 	problems int
+	keys     map[string][]string // deploy key path -> the instances that use it
 }
 
 func (d *doc) ok(what, text string) { _, _ = fmt.Fprintf(d.o.Out, "ok       %s: %s\n", what, text) }
@@ -147,6 +148,11 @@ func Run(ctx context.Context, o *Options) int {
 	}
 	for _, n := range names {
 		d.instance(ctx, n, owners)
+	}
+	for _, k := range slices.Sorted(maps.Keys(d.keys)) {
+		if users := d.keys[k]; len(users) > 1 {
+			d.note("deploy key", k+" is shared by the instances "+strings.Join(users, ", ")+". A new key for one of them breaks all of them at once: change the key in each config and on the git host together")
+		}
 	}
 	if d.problems == 0 {
 		_, _ = fmt.Fprintln(o.Out, "All checks passed.")
@@ -344,6 +350,15 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 		return
 	}
 	d.ok(what, cfg.Path+" is valid; its files, its programs and check_user "+cfg.Commands.CheckUser+" pass the checks")
+	if cfg.Repo.Dir != "" {
+		d.ok(what, "it acts only on the folder "+cfg.Repo.Dir+" of the repo ([repo] dir); pullgate status "+name+" shows the commit it acted on")
+	}
+	if k := cfg.Repo.DeployKey; k != "" {
+		if d.keys == nil {
+			d.keys = map[string][]string{}
+		}
+		d.keys[k] = append(d.keys[k], name)
+	}
 	if ow != nil && (ow.ListenerUID != env.Owners.ListenerUID || ow.ListenerGID != env.Owners.ListenerGID) {
 		d.problem(what, "[listener] user of "+cfg.Path+" is not the listener user of "+o.Listener+" (updates.listener_user). Fix: give both the same user")
 	}

@@ -93,7 +93,15 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 	show("on_failure", e.Cfg.OnFailure)
 	e.showRecipe(show)
 	show("applied", orNone(st.Applied))
-	show("last tip", orNone(st.LastTip))
+	if e.Cfg.Repo.Dir != "" {
+		show("dir", e.Cfg.Repo.Dir)
+		show("acted on", orNone(st.LastTip))
+		if st.BranchTip != "" {
+			show("branch tip", st.BranchTip+" (it does not change the folder)")
+		}
+	} else {
+		show("last tip", orNone(st.LastTip))
+	}
 	if q := st.Open(); q != nil {
 		show("question", fmt.Sprintf("%s, open until %s", q.SHA, q.Expires.Format("2006-01-02 15:04 MST")))
 		if !q.Auto {
@@ -110,6 +118,8 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 	case st.LastTip == "":
 	case m != nil && m.Mark == state.MarkNothing:
 		show("tip mark", "nothing (the check found nothing to apply on this host)")
+	case m != nil && m.Mark == state.MarkNoFolder:
+		show("tip mark", "no-folder (the commit has no folder "+e.Cfg.Repo.Dir+")")
 	case m != nil:
 		show("tip mark", fmt.Sprintf("%s (tries %d)", m.Mark, m.Tries))
 	}

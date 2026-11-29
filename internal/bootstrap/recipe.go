@@ -36,8 +36,8 @@ type recipeRun struct {
 // local is what an instance's config is made with: from the command
 // line, or from the config that is there already.
 type local struct {
-	url, branch, key, knownHosts, checkUser string
-	kept                                    *config.Instance // the NAME.toml that is there, or nil
+	url, branch, key, knownHosts, checkUser, dir string
+	kept                                         *config.Instance // the NAME.toml that is there, or nil
 }
 
 // SetupTimeout is the most a recipe's setup may run.
@@ -76,9 +76,12 @@ func (o *Options) host() string {
 func (o *Options) locals() error {
 	o.local = map[string]*local{}
 	for _, in := range o.Instances {
-		l := &local{url: in.URL, branch: in.Branch, checkUser: "pullgate-check-" + in.Name}
+		l := &local{url: in.URL, branch: in.Branch, checkUser: "pullgate-check-" + in.Name, dir: in.Dir}
 		if p, _ := gitx.LocalPath(in.URL); p == "" {
 			l.key, l.knownHosts = filepath.Join(o.EtcDir, in.Name+".key"), filepath.Join(o.EtcDir, in.Name+".known_hosts")
+			if in.DeployKey != "" {
+				l.key = in.DeployKey
+			}
 		}
 		if _, err := os.Lstat(o.instanceConfig(in.Name)); err == nil {
 			c, err := config.Load(o.EtcDir, in.Name, uint32(os.Geteuid())) //nolint:gosec // a uid fits in uint32
@@ -88,7 +91,12 @@ func (o *Options) locals() error {
 			if c.Repo.URL != in.URL || (in.branchSet && c.Repo.Branch != in.Branch) {
 				return fmt.Errorf("--instance %s: %s has the repo %s (branch %s), not the --repo and --branch of this run. A kept config keeps its repo. Fix: give the same --repo and --branch, or move %s away", in.Name, c.Path, c.Repo.URL, c.Repo.Branch, c.Path)
 			}
-			l.url, l.branch, l.key, l.knownHosts, l.checkUser, l.kept = c.Repo.URL, c.Repo.Branch, c.Repo.DeployKey, c.Repo.KnownHosts, c.Commands.CheckUser, c
+			if err := keptMatches(in, c); err != nil {
+				return err
+			}
+			// A kept config keeps its folder and its key (recipe update
+			// and recipe use too).
+			l.url, l.branch, l.key, l.knownHosts, l.checkUser, l.dir, l.kept = c.Repo.URL, c.Repo.Branch, c.Repo.DeployKey, c.Repo.KnownHosts, c.Commands.CheckUser, c.Repo.Dir, c
 		}
 		for k, v := range map[string]string{"@NAME@": in.Name, "@HOST@": o.host(), "@REPO_URL@": l.url, "@BRANCH@": l.branch} {
 			if err := checkValue(k, v); err != nil {
@@ -227,6 +235,8 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 		return nil, bad("it sets mode; pullgate always writes mode = \"ask\"")
 	case repo["deploy_key"] != nil, repo["known_hosts"] != nil:
 		return nil, bad("it sets [repo] deploy_key or known_hosts; pullgate writes them")
+	case repo["dir"] != nil:
+		return nil, bad("it sets [repo] dir; the folder of the repo is host config, from --repo-dir")
 	case cmds["check_user"] != nil:
 		return nil, bad("it sets [commands] check_user; pullgate writes it")
 	case t["github"] != nil:
@@ -246,6 +256,9 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 	}
 	if l.knownHosts != "" {
 		repo["known_hosts"] = l.knownHosts
+	}
+	if l.dir != "" {
+		repo["dir"] = l.dir
 	}
 	cmds["check_user"] = l.checkUser
 	if l.kept != nil && l.kept.GitHub != nil {

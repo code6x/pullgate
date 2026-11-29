@@ -32,6 +32,8 @@ type fixture struct {
 	cfg  string // the config dir
 	env  *Env
 	now  time.Time
+	name string // the instance name
+	dir  string // [repo] dir; commit() writes into it
 	// setup changes each new Env (the GitHub tests give their fake server).
 	setup func(*Env)
 }
@@ -43,7 +45,15 @@ const name = "config-repo"
 func newFixture(t *testing.T, top, sections string) *fixture {
 	t.Helper()
 	testgit.NeedGit(t)
-	f := &fixture{t: t, r: testgit.New(t), base: testgit.PrivateDir(t), now: time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)}
+	return newFixtureOn(t, testgit.New(t), name, "", top, sections)
+}
+
+// newFixtureOn makes an instance n on the remote r, with [repo] dir = dir
+// when dir is set. Two fixtures on one remote are two instances that share
+// one repo: each has its own state, spool and scripts.
+func newFixtureOn(t *testing.T, r *testgit.Remote, n, dir, top, sections string) *fixture {
+	t.Helper()
+	f := &fixture{t: t, r: r, base: testgit.PrivateDir(t), now: time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC), name: n, dir: dir}
 	f.ctrl = filepath.Join(f.base, "ctrl")
 	f.cfg = filepath.Join(f.base, "etc")
 	for _, d := range []string{f.ctrl, f.cfg, filepath.Join(f.base, "bin"), filepath.Join(f.base, "state"), filepath.Join(f.base, "spool")} {
@@ -84,6 +94,7 @@ if [ -n "$PULLGATE_OLD_TREE" ]; then echo "old value $(cat "$PULLGATE_OLD_TREE/v
 [repo]
 url = %q
 branch = "main"
+%s
 
 [commands]
 check = [%q]
@@ -98,8 +109,8 @@ user = %q
 [watch]
 paths = ["policy/**"]
 %s
-`, top, f.r.Bare, b+"/check.sh", b+"/summary.sh", b+"/apply.sh", b+"/health.sh", u.Username, u.Username, sections)
-	if err := os.WriteFile(filepath.Join(f.cfg, name+".toml"), []byte(toml), 0o600); err != nil {
+`, top, f.r.Bare, dirLine(dir), b+"/check.sh", b+"/summary.sh", b+"/apply.sh", b+"/health.sh", u.Username, u.Username, sections)
+	if err := os.WriteFile(filepath.Join(f.cfg, n+".toml"), []byte(toml), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	f.load()
@@ -109,7 +120,7 @@ paths = ["policy/**"]
 func (f *fixture) load() {
 	f.t.Helper()
 	uid := uint32(os.Geteuid())
-	cfg, err := config.Load(f.cfg, name, uid)
+	cfg, err := config.Load(f.cfg, f.name, uid)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -134,11 +145,26 @@ func (f *fixture) script(n, body string) {
 
 func (f *fixture) commit(subject, value string, more map[string]string) string {
 	f.t.Helper()
-	files := map[string]string{"value": value + "\n"}
+	files := map[string]string{f.in("value"): value + "\n"}
 	for k, v := range more {
-		files[k] = v
+		files[f.in(k)] = v
 	}
 	return f.r.Commit(subject, files)
+}
+
+// in is the repo path of p in the folder of the instance.
+func (f *fixture) in(p string) string {
+	if f.dir == "" {
+		return p
+	}
+	return f.dir + "/" + p
+}
+
+func dirLine(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	return fmt.Sprintf("dir = %q", dir)
 }
 
 func (f *fixture) run() Result {

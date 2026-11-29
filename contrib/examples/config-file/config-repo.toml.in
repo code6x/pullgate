@@ -1,6 +1,6 @@
 # Example 1 as a recipe: the template of /etc/pullgate/@NAME@.toml.
 # pullgate fills the placeholders, and writes mode = "ask", deploy_key,
-# known_hosts and check_user itself: a template may not set them.
+# known_hosts, dir and check_user itself: a template may not set them.
 # A failed apply runs apply again with the last good commit. That is safe
 # here: apply only copies one file and reloads.
 on_failure = "rollback"

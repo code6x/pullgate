@@ -25,6 +25,7 @@ const (
 	Off           Result = "off"
 	CutOff        Result = "cut-off"
 	Nothing       Result = "nothing"
+	NoFolder      Result = "no-folder" // [repo] dir: the folder is not in the tip yet, before the first apply
 	Settling      Result = "settling"
 	NothingToDo   Result = "nothing-to-apply"
 	Refused       Result = "refused"
@@ -252,6 +253,18 @@ func (e *Env) fetchAndDecide(ctx context.Context, st *state.State) (Result, erro
 		return "", fmt.Errorf("fetch: %w", err)
 	}
 	e.Log.Info("fetched", "tip", tip, "applied", st.Applied)
+	st.BranchTip = ""
+	if e.Cfg.Repo.Dir != "" {
+		acted, err := e.actedTip(ctx, st, tip)
+		if err != nil {
+			return "", err
+		}
+		if acted != tip {
+			e.Log.Info("the new commits do not change the folder; acting on the same commit as before", "dir", e.Cfg.Repo.Dir, "tip", tip, "acted", acted)
+			st.BranchTip = tip
+			tip = acted
+		}
+	}
 	if now := e.now(); tip != st.LastTip || st.TipSince.IsZero() || st.TipSince.After(now) {
 		// A new tip, or a clock that went back: the settle time starts
 		// now (fail closed: never sooner).
@@ -260,6 +273,51 @@ func (e *Env) fetchAndDecide(ctx context.Context, st *state.State) (Result, erro
 	st.LastTip = tip
 	e.expire(st)
 	return e.decide(ctx, st, tip)
+}
+
+// actedTip is the commit that the run acts on, with [repo] dir (DESIGN.md
+// section 7): the branch tip, or the commit the instance acted on last
+// (LastTip) when the tip descends from it and has the same folder. So a
+// commit to another folder never replaces a question, never asks again
+// and never restarts settle. A tip that does not descend from the applied
+// commit is never mapped: it is refused as before.
+func (e *Env) actedTip(ctx context.Context, st *state.State, tip string) (string, error) {
+	last := st.LastTip
+	if last == "" || last == tip || tip == st.Applied || !gitx.ValidSHA(last) {
+		return tip, nil
+	}
+	// A last_tip that is gone from the clone (a new clone after a force
+	// push) is never a target: the tip is handled as a new tip.
+	if ok, err := e.Git.HasCommit(ctx, last); err != nil || !ok {
+		return tip, err
+	}
+	if st.Applied != "" {
+		// Both the tip and last_tip must be on top of the applied commit:
+		// a refused older commit is never a target, and a rewritten
+		// branch is refused as before.
+		for _, c := range []string{tip, last} {
+			ok, err := e.Git.IsAncestor(ctx, st.Applied, c)
+			if err != nil || !ok {
+				return tip, err
+			}
+		}
+	}
+	ok, err := e.Git.IsAncestor(ctx, last, tip)
+	if err != nil || !ok {
+		return tip, err
+	}
+	id, err := e.Git.FolderTree(ctx, tip)
+	if err != nil {
+		return "", err
+	}
+	lastID, err := e.Git.FolderTree(ctx, last)
+	if err != nil {
+		return "", err
+	}
+	if id != lastID {
+		return tip, nil
+	}
+	return last, nil
 }
 
 func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, error) {
@@ -322,6 +380,23 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 			st.SetMark(tip, state.MarkRefused, now)
 			e.Log.Warn("broken: refused, the tip does not descend from the failed commit", "tip", tip, "failed", b.SHA)
 			e.notice("⚠ Refused " + code(tip) + ": the instance is broken, and only a fix forward is asked: a commit on top of the failed commit " + code(b.SHA) + ". Nothing was asked.\nPush a fix on top of it, or check the host and run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>")
+			return Refused, nil
+		}
+	}
+	if e.Cfg.Repo.Dir != "" {
+		id, err := e.Git.FolderTree(ctx, tip)
+		if err != nil {
+			return "", err
+		}
+		if id == "" {
+			if st.Applied == "" {
+				// The instance may be set up before its data is committed.
+				e.Log.Info("waiting: the tip has no folder [repo] dir yet; nothing is asked before it exists", "dir", e.Cfg.Repo.Dir, "sha", tip)
+				return NoFolder, nil
+			}
+			st.SetMark(tip, state.MarkNoFolder, now)
+			e.Log.Warn("refused: the tip has no folder [repo] dir, but an applied commit had it", "dir", e.Cfg.Repo.Dir, "sha", tip)
+			e.notice("⚠ Refused " + code(tip) + ": it has no folder " + message.Code(e.Cfg.Repo.Dir) + " ([repo] dir), but the applied commit " + code(st.Applied) + " had it. Nothing was asked.\nCommit the folder again, or change [repo] dir in the host config.")
 			return Refused, nil
 		}
 	}

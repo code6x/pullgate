@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/recipe/recipetest"
 )
@@ -258,5 +259,47 @@ func TestPruneKeepsAFolderInUse(t *testing.T) {
 	}
 	if _, err := os.Lstat(f.dir("1.2.4")); err == nil {
 		t.Fatal("the folder of 1.2.4 is still there")
+	}
+}
+
+// recipe update and recipe use keep [repo] dir and the deploy key path
+// of NAME.toml (code6x/pullgate#78).
+func TestUpdateAndUseKeepDirAndKey(t *testing.T) {
+	f := newUpdateFx(t)
+	key, kh := filepath.Join(f.etc, "app-a.key"), filepath.Join(f.etc, "config-repo.known_hosts")
+	for _, p := range []string{key, kh} {
+		if err := os.WriteFile(p, []byte("x\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	text := strings.Replace(f.text(), "[repo]\n", "[repo]\ndir = \"apps/config-repo\"\ndeploy_key = \""+key+"\"\nknown_hosts = \""+kh+"\"\n", 1)
+	text = strings.Replace(text, "url = \""+f.r.Bare+"\"", "url = \""+sharedURL+"\"", 1)
+	if err := os.WriteFile(f.o.instanceConfig("config-repo"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	check := func(what string) {
+		t.Helper()
+		c, err := config.Load(f.etc, "config-repo", uint32(os.Geteuid()))
+		if err != nil {
+			t.Fatalf("%s: %v", what, err)
+		}
+		if c.Repo.Dir != "apps/config-repo" || c.Repo.DeployKey != key || c.Repo.KnownHosts != kh || c.Repo.URL != sharedURL {
+			t.Fatalf("%s must keep dir and the key: %+v", what, c.Repo)
+		}
+	}
+	check("the test config")
+	if err := f.update("1.2.4", false, false); err != nil {
+		t.Fatalf("update: %v\n%s", err, f.out.String())
+	}
+	check("recipe update")
+	if _, err := f.o.Fetcher.Fetch(context.Background(), strings.Replace(f.url, "1.2.3", "1.2.5", 2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.update("1.2.5", true, false); err != nil {
+		t.Fatalf("use: %v\n%s", err, f.out.String())
+	}
+	check("recipe use")
+	if !strings.Contains(f.text(), "v1.2.5") {
+		t.Fatal(f.text())
 	}
 }
