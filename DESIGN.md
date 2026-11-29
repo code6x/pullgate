@@ -356,24 +356,27 @@ used again.
    on. `last_tip` in the state is the commit the instance acted on last:
    the open question, a marked tip, the held SHA, the failed SHA of the
    broken state, or the applied SHA (the latest wins). If the new tip
-   descends from the applied SHA and from `last_tip`, and its folder has
-   the same git tree ID as the folder of `last_tip`, the run acts on
-   `last_tip` instead of the tip: everything below sees no new commit. So
-   a commit to another folder keeps the open question, the mark, the held
-   SHA or the broken state as they are; it asks nothing, sends nothing,
-   and does not start `settle` again (`tip_since` belongs to `last_tip`).
-   It is no fix forward and no refused tip. The forward-only check of
-   step 5 comes first: a tip, or a `last_tip`, that does not descend
-   from the applied SHA is never mapped, so a rewritten branch is still
-   refused; a tip that is the applied SHA is never mapped either. A
-   `last_tip` that is not in the clone any more is not mapped to. A tip that
-   changes the folder works as without `dir`. The state keeps the tip in
-   `branch_tip` when it differs, for `pullgate status`. The rules that
-   work on "the tip" (`--ask-again`, `/ask_again`, `reask_after`'s "it is
-   still the tip", the replies to `/check`) so work on the acted-on SHA,
-   and a `/check` reply first says that the branch tip does not change
-   the folder. `reask_after` and `/ask_again` then ask about the acted-on
-   commit itself: its folder is the folder of the tip.
+   descends from `last_tip` and its folder has the same git tree ID as
+   the folder of `last_tip`, the run acts on `last_tip` instead of the
+   tip: everything below sees no new commit. So a commit to another
+   folder keeps the open question, the mark, the held SHA or the broken
+   state as they are; it asks nothing, sends nothing, and does not start
+   `settle` again (`tip_since` belongs to `last_tip`). It is no fix
+   forward and no new refused tip. When no apply is held or broken, the
+   applied SHA is a second target the same way: a tip on top of it with
+   its folder changes nothing, so no question without a change is asked
+   (the applied SHA comes first when `last_tip` is not on top of it, for
+   example a refused older commit). A tip that is the applied SHA is
+   never mapped, and a `last_tip` that is not in the clone any more is no
+   target. A tip that changes the folder works as without `dir`, so the
+   forward-only check of step 5 still refuses a rewritten branch; a tip
+   mapped to a refused commit keeps its mark and is silent. The state
+   keeps the tip in `branch_tip` when it differs, for `pullgate status`.
+   The rules that work on "the tip" (`--ask-again`, `/ask_again`,
+   `reask_after`'s "it is still the tip", the replies to `/check`) so work
+   on the acted-on SHA, and a `/check` reply first says that the branch
+   tip does not change the folder. `reask_after` and `/ask_again` then ask
+   about the acted-on commit itself: its folder is the folder of the tip.
 4. Expire: each question in the state whose time is up is removed. If it was
    open, root asks the listener to edit it ("expired") and marks its SHA
    expired.

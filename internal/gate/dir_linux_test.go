@@ -411,8 +411,8 @@ func TestDirBackToTheAppliedCommitIsNotMappedToAnOlderOne(t *testing.T) {
 }
 
 // A last_tip that is not in the clone any more is not mapped to: the run
-// does not fail on every pass. The tip is handled as a new tip, as
-// without dir: it is asked (fail safe: a question, never an apply).
+// does not fail on every pass. The tip has the folder of the applied
+// commit, so nothing is asked.
 func TestDirMissingLastTipIsNotATarget(t *testing.T) {
 	a, b := pair(t, ``, "")
 	a.applyNew("one")
@@ -422,7 +422,71 @@ func TestDirMissingLastTipIsNotATarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.commit("b data", "bee", nil)
-	if r, err := a.env.Run(context.Background()); err != nil || r != Sent {
+	if r, err := a.env.Run(context.Background()); err != nil || r != Nothing || a.state().LastTip != a.state().Applied {
 		t.Fatalf("run: %s %v", r, err)
+	}
+}
+
+// allow_older: an open question for an older commit stays open when a
+// commit to another folder comes on top of it.
+func TestDirAllowOlderQuestionStaysOpen(t *testing.T) {
+	a, b := pair(t, ``, "[limits]\nallow_older = true\n")
+	old := a.applyNew("one")
+	a.applyNew("two")
+	a.r.Push(old)
+	if r := a.run(); r != Sent {
+		t.Fatalf("the older commit is asked: %s", r)
+	}
+	q := a.ask()
+	a.r.Git("checkout", "--quiet", "--detach", old)
+	b.commit("b data", "bee", nil)
+	if r := a.run(); r != Nothing {
+		t.Fatalf("a commit to the other folder on top of it: %s", r)
+	}
+	quiet(t, a, "the question for the older commit is not replaced")
+	if o := a.state().Open(); o == nil || o.Code != q.Code || o.SHA != old {
+		t.Fatalf("open %+v", o)
+	}
+}
+
+// After a refused rewrite, the branch goes back on top of the applied
+// commit with a commit to another folder only: no question without a
+// change.
+func TestDirNoEmptyQuestionAfterARefusedRewrite(t *testing.T) {
+	a, b := pair(t, ``, "")
+	one := a.applyNew("one")
+	two := a.applyNew("two")
+	a.r.Git("checkout", "--quiet", "--detach", one)
+	a.r.Commit("rewritten", map[string]string{"app-a/value": "three\n"})
+	if r := a.run(); r != Refused {
+		t.Fatalf("run: %s", r)
+	}
+	a.outbox()
+	a.r.Git("checkout", "--quiet", "--detach", two)
+	b.commit("b data", "bee", nil)
+	if r := a.run(); r != Nothing {
+		t.Fatalf("a commit to the other folder on top of the applied one: %s", r)
+	}
+	quiet(t, a, "no question without a change")
+	if st := a.state(); st.LastTip != two {
+		t.Fatalf("acted on %s, want the applied %s", st.LastTip, two)
+	}
+}
+
+// A held apply: a commit that brings the folder back to the applied one
+// is asked (a fix forward), not mapped to the applied commit.
+func TestDirHeldRevertIsAsked(t *testing.T) {
+	a, _ := pair(t, `on_failure = "pause"`, "")
+	a.applyNew("one")
+	a.commit("a bad", "two", map[string]string{"fail-apply": "1"})
+	a.run()
+	a.tap(a.ask().Code, "apply")
+	if r := a.apply(); r != Held {
+		t.Fatalf("apply: %s", r)
+	}
+	a.outbox()
+	a.commit("revert", "one", map[string]string{"fail-apply": ""})
+	if r := a.run(); r != Sent {
+		t.Fatalf("the revert is a fix forward and is asked: %s", r)
 	}
 }

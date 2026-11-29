@@ -874,13 +874,14 @@ is absolute, has `..`, `.git`, an empty part or a character other than
 tree: the commands, the changed files, the watch list, the limits and the
 commit list see only it. Root keeps the commit it acted on last (the open
 question, a mark, the held, failed or applied commit) in `last_tip`. A
-new tip that descends from it and from the applied commit, and has the
-same git tree ID of the folder, leaves everything as it is: no question,
-no message, no new `settle` time, and the marks of that commit still hold.
-The forward-only check of T7 comes first, so a rewritten branch is
-refused as before. A commit that changes the folder is handled as any new
-tip. An apply exports the folder of the SHA of its own question, from
-root's state.
+new tip that descends from it and has the same git tree ID of the folder
+leaves everything as it is: no question, no message, no new `settle`
+time, and the marks of that commit still hold. With no held or broken
+apply, a tip on top of the applied commit with its folder is silent too,
+so a writer cannot show the owner a question without a change. A tip
+that changes the folder is handled as any new tip, so the forward-only
+check of T7 refuses a rewritten branch as before. An apply exports the
+folder of the SHA of its own question, from root's state.
 
 *Left.* A file outside the folder is not part of the instance, even if
 its `apply` reads it from the host. Sharing one key means that a new key

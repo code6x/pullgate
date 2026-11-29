@@ -276,48 +276,70 @@ func (e *Env) fetchAndDecide(ctx context.Context, st *state.State) (Result, erro
 }
 
 // actedTip is the commit that the run acts on, with [repo] dir (DESIGN.md
-// section 7): the branch tip, or the commit the instance acted on last
-// (LastTip) when the tip descends from it and has the same folder. So a
-// commit to another folder never replaces a question, never asks again
-// and never restarts settle. A tip that does not descend from the applied
-// commit is never mapped: it is refused as before.
+// section 7): the branch tip, or an older commit with the same folder
+// that the tip descends from. The first target is the commit the instance
+// acted on last (LastTip): so a commit to another folder never replaces a
+// question, never asks again and never restarts settle. The second is the
+// applied commit, when no apply is held or broken: a tip with the folder
+// of the applied commit changes nothing. A LastTip that is not on top of
+// the applied commit (a refused older commit) comes after the applied
+// commit. A tip that is the applied commit is never mapped.
 func (e *Env) actedTip(ctx context.Context, st *state.State, tip string) (string, error) {
-	last := st.LastTip
-	if last == "" || last == tip || tip == st.Applied || !gitx.ValidSHA(last) {
+	if tip == st.Applied {
 		return tip, nil
 	}
-	// A last_tip that is gone from the clone (a new clone after a force
-	// push) is never a target: the tip is handled as a new tip.
-	if ok, err := e.Git.HasCommit(ctx, last); err != nil || !ok {
-		return tip, err
-	}
-	if st.Applied != "" {
-		// Both the tip and last_tip must be on top of the applied commit:
-		// a refused older commit is never a target, and a rewritten
-		// branch is refused as before.
-		for _, c := range []string{tip, last} {
-			ok, err := e.Git.IsAncestor(ctx, st.Applied, c)
-			if err != nil || !ok {
-				return tip, err
-			}
+	var targets []string
+	if last := st.LastTip; last != "" && last != tip && gitx.ValidSHA(last) {
+		// A LastTip that is gone from the clone (a new clone after a
+		// force push) is no target.
+		ok, err := e.Git.HasCommit(ctx, last)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			targets = append(targets, last)
 		}
 	}
-	ok, err := e.Git.IsAncestor(ctx, last, tip)
-	if err != nil || !ok {
-		return tip, err
+	if a := st.Applied; a != "" && st.Held == "" && st.Broken == nil && (len(targets) == 0 || targets[0] != a) {
+		first := len(targets) == 0
+		if !first {
+			// A LastTip on top of the applied commit comes first.
+			onTop, err := e.Git.IsAncestor(ctx, a, targets[0])
+			if err != nil {
+				return "", err
+			}
+			first = !onTop
+		}
+		if first {
+			targets = append([]string{a}, targets...)
+		} else {
+			targets = append(targets, a)
+		}
+	}
+	if len(targets) == 0 {
+		return tip, nil
 	}
 	id, err := e.Git.FolderTree(ctx, tip)
 	if err != nil {
 		return "", err
 	}
-	lastID, err := e.Git.FolderTree(ctx, last)
-	if err != nil {
-		return "", err
+	for _, c := range targets {
+		ok, err := e.Git.IsAncestor(ctx, c, tip)
+		if err != nil {
+			return "", err
+		}
+		if !ok {
+			continue
+		}
+		cid, err := e.Git.FolderTree(ctx, c)
+		if err != nil {
+			return "", err
+		}
+		if cid == id {
+			return c, nil
+		}
 	}
-	if id != lastID {
-		return tip, nil
-	}
-	return last, nil
+	return tip, nil
 }
 
 func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, error) {
