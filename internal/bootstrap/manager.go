@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -210,8 +211,17 @@ func (o *Options) otherManager(name string) string {
 		if !ok || n == name || n == "listener" || !config.ValidName(n) {
 			continue
 		}
-		if c, err := config.Load(o.EtcDir, n, uint32(os.Geteuid())); err == nil && c.Instances != nil { //nolint:gosec // a uid fits in uint32
+		c, err := config.Load(o.EtcDir, n, uint32(os.Geteuid())) //nolint:gosec // a uid fits in uint32
+		if err == nil && c.Instances != nil {
 			return c.Path
+		}
+		if err != nil {
+			// A config that does not load now may still be a manager:
+			// look for the table itself (fail closed).
+			var t map[string]any
+			if _, derr := toml.DecodeFile(filepath.Join(o.EtcDir, e.Name()), &t); derr != nil || t["instances"] != nil {
+				return filepath.Join(o.EtcDir, e.Name())
+			}
 		}
 	}
 	return ""

@@ -114,6 +114,9 @@ func TestBootstrapManagerRefuses(t *testing.T) {
 		"a second manager": {func(f *setupFx) {
 			_ = os.WriteFile(filepath.Join(f.etc, "other.toml"), []byte("[repo]\nurl = \""+f.r.Bare+"\"\ndir = \"other\"\n[commands]\napply = [\"/bin/true\"]\n[instances]\n"), 0o600)
 		}, "a host has one manager"},
+		"a second manager that does not load": {func(f *setupFx) {
+			_ = os.WriteFile(filepath.Join(f.etc, "other.toml"), []byte("[instances]\n"), 0o644)
+		}, "a host has one manager"},
 		"named listener": {func(f *setupFx) { f.o.Instances[0].Name = "listener" }, "no instance may be named listener"},
 		"a config that is no manager": {func(f *setupFx) {
 			_ = os.WriteFile(filepath.Join(f.etc, "manager.toml"), []byte("[repo]\nurl = \""+f.r.Bare+"\"\n[commands]\napply = [\"/bin/true\"]\n"), 0o600)

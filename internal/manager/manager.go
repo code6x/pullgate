@@ -156,10 +156,12 @@ func (c *Cmd) decideAsRoot(cfg *config.Instance) (*instances.Plan, error) {
 func (c *Cmd) Apply(ctx context.Context) int {
 	cfg, err := c.manager()
 	if err != nil {
+		c.report("Nothing was added: " + firstLine(err.Error()))
 		return c.fail(err)
 	}
 	p, err := c.decideAsRoot(cfg)
 	if err != nil {
+		c.report("Nothing was added: " + firstLine(err.Error()))
 		return c.fail(err)
 	}
 	if p.Add == nil {

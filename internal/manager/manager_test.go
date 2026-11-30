@@ -408,11 +408,18 @@ func TestApplyRefusesAsRoot(t *testing.T) {
 				f.ranWith = append(f.ranWith, o)
 				return nil
 			}
+			f.env["PULLGATE_REPORT_FILE"] = filepath.Join(t.TempDir(), "report")
+			if err := os.WriteFile(f.env["PULLGATE_REPORT_FILE"], nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
 			if n := f.cmd.Apply(context.Background()); n != ExitFailed || !strings.Contains(f.out.String(), tc.want) || !strings.Contains(f.out.String(), "Fix") {
 				t.Fatalf("apply: %d, want %q\n%s", n, tc.want, f.out.String())
 			}
 			if len(f.ranWith) != 0 {
 				t.Fatal("bootstrap ran")
+			}
+			if b, _ := os.ReadFile(f.env["PULLGATE_REPORT_FILE"]); !strings.HasPrefix(string(b), "Nothing was added: ") {
+				t.Fatalf("report: %q", b)
 			}
 			if n := f.cmd.Health(context.Background()); n != ExitFailed {
 				t.Fatalf("health: %d", n)
