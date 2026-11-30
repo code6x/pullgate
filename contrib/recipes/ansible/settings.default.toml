@@ -1,0 +1,25 @@
+# The host settings of the ansible recipe of pullgate, for one instance.
+# The setup of the recipe wrote this file. pullgate recipe update and
+# recipe use never change it. The check user reads it: no secret here.
+# README.md of the recipe says what each key does.
+
+ansible_playbook = "/usr/bin/ansible-playbook"
+python3 = "/usr/bin/python3"
+
+# The playbooks, in the repo, in this order.
+playbooks = ["site.yml"]
+# A path in the repo, or a list of hosts with a comma ("localhost,").
+inventory = "localhost,"
+connection = "local"
+
+# true: apply uses ansible.cfg of the repo. false: a file of apply.
+use_tree_config = false
+
+# A file of root (mode 0600) with the vault password. Only apply reads it.
+# vault_password_file = "/etc/pullgate/ansible-vault-pass"
+
+# Run ansible-playbook --check --diff first, as root, after Apply.
+dry_run_first = true
+
+# Show the values of changed vars in the question (it goes to Telegram).
+show_values = false

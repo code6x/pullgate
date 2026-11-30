@@ -1,0 +1,75 @@
+#!/bin/sh
+# apply: as root, after the tap. The rules of check again, then
+# ansible-playbook --check --diff (a dry run), then the real run, in a
+# private temporary folder (README.md of the recipe, "apply").
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/ansible.sh"
+pg_init "$@"
+an_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+AP=$(pg_setting ansible_playbook)
+pg_program "$AP" ansible_playbook
+
+# 1. The rules of check again, as root (THREAT-MODEL T3).
+an_py rules --tree "$PULLGATE_TREE" || pg_die "apply: the tree fails the rules of check. Nothing was run."
+
+# 2. A private temporary folder, and a config of apply (not the tree's,
+# unless use_tree_config = true).
+ANSIBLE_HOME=$AN_TMP/ansible
+ANSIBLE_LOCAL_TEMP=$AN_TMP/tmp
+ANSIBLE_REMOTE_TEMP=$AN_TMP/remote-tmp
+mkdir -m 0700 -- "$ANSIBLE_HOME" "$ANSIBLE_LOCAL_TEMP" "$ANSIBLE_REMOTE_TEMP"
+export ANSIBLE_HOME ANSIBLE_LOCAL_TEMP ANSIBLE_REMOTE_TEMP
+if [ "$USE_TREE_CONFIG" = true ]; then
+	unset ANSIBLE_CONFIG
+else
+	ANSIBLE_CONFIG=$AN_TMP/ansible.cfg
+	printf '[defaults]\nretry_files_enabled = False\n' >"$ANSIBLE_CONFIG"
+	export ANSIBLE_CONFIG
+fi
+cd -- "$PULLGATE_TREE"
+
+# The arguments, the same for the dry run and the real run.
+set -- -i "$INVENTORY" -c "$CONNECTION"
+[ -z "$LIMIT" ] || set -- "$@" --limit "$LIMIT"
+vault=$(pg_setting vault_password_file)
+if [ -n "$vault" ]; then
+	pg_secret_file "$vault"
+	set -- "$@" --vault-password-file "$vault"
+fi
+set -f
+_ifs=$IFS
+IFS='
+'
+# shellcheck disable=SC2086
+set -- "$@" -- $PLAYBOOKS
+IFS=$_ifs
+set +f
+
+# 3. The dry run. A failed dry run stops the apply.
+if [ "$DRY_RUN_FIRST" = true ]; then
+	if ! "$AP" --check --diff "$@" >"$AN_TMP/dry.log" 2>&1; then
+		tail -n 20 "$AN_TMP/dry.log"
+		pg_die "apply: the dry run (ansible-playbook --check --diff) failed (see above). The real run did not start."
+	fi
+	cat "$AN_TMP/dry.log"
+	pg_report "$(an_py recap --tree "$PULLGATE_TREE" --log "$AN_TMP/dry.log" --dry-run)"
+fi
+
+# 4. The real run. Never ansible-galaxy: collections must be on the host
+# or in the repo.
+rc=0
+"$AP" "$@" >"$AN_TMP/run.log" 2>&1 || rc=$?
+cat "$AN_TMP/run.log"
+# 5. The end of the play recap.
+an_py recap --tree "$PULLGATE_TREE" --log "$AN_TMP/run.log" >"$AN_TMP/recap" || true
+while IFS= read -r line; do
+	pg_report "$line"
+done <"$AN_TMP/recap"
+[ "$rc" = 0 ] || pg_die "apply: ansible-playbook failed with exit $rc (see above)."
+echo "ansible: the playbooks ran."

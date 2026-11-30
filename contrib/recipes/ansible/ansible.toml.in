@@ -1,0 +1,19 @@
+# The template of /etc/pullgate/@NAME@.toml for the ansible recipe.
+# The host settings are in /etc/pullgate-recipes/@NAME@/settings.toml.
+host = "@HOST@"
+# Running an older playbook again can do more harm than good, so a failed
+# apply holds the commit. Fix it forward with a new commit.
+on_failure = "pause"
+
+[repo]
+url = "@REPO_URL@"
+branch = "@BRANCH@"
+
+[commands]
+check = ["@RECIPE_DIR@/check"]
+summary = ["@RECIPE_DIR@/summary"]
+apply = ["@RECIPE_DIR@/apply"]
+apply_timeout = "60m"
+
+[watch]
+paths = ["ansible.cfg", "library/**", "module_utils/**", "collections/**", "**/*_plugins/**", "requirements.yml"]

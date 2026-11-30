@@ -1033,6 +1033,25 @@ rules again as root, where it can read every folder. The summary puts
 privileged container or an `ExecStartPre=` is root on the host. The
 warnings name them; the owner must read them.
 
+### T29. A hostile Ansible repo (the `ansible` recipe)
+
+*Attack.* A commit makes Ansible run its code before the tap: an
+`ansible.cfg`, a plugin folder, an inventory that is a program, or a
+Jinja lookup, all of which every Ansible program loads, even
+`--syntax-check`. Or it hides which playbooks will run.
+
+*Defense.* `check` and `summary` run no Ansible program. They read the
+YAML with PyYAML's safe loader. The summary names the playbooks that may
+run (erring on the side of "may run"), the changed vars keys, and puts
+`WARN: ` lines first for code that Ansible loads from the tree. `apply`
+runs as root only after the tap, with a config of its own (not the
+tree's `ansible.cfg`, unless the host settings say so), and never
+downloads collections.
+
+*Left.* After the tap, the playbooks run as root: they are code that the
+owner approved. The dry run is also code of the commit, so it runs only
+after the tap.
+
 ## 6. Out of scope
 
 - An attacker who is root on the host.

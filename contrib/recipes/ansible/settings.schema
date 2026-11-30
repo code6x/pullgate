@@ -1,0 +1,12 @@
+# The keys of settings.toml: key, type, default ("-" is empty, a list is
+# comma separated). README.md of the recipe says what each one does.
+ansible_playbook program /usr/bin/ansible-playbook
+python3 program /usr/bin/python3
+playbooks list site.yml
+inventory string localhost,
+limit string -
+connection string local
+use_tree_config bool false
+vault_password_file string -
+dry_run_first bool true
+show_values bool false

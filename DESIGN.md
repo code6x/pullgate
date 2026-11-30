@@ -2163,6 +2163,16 @@ the files to `/etc/containers/systemd/pullgate-NAME/`, reloads systemd
 and restarts what changed. `/var/lib/pullgate-quadlet/NAME/owned` lists
 the files of each instance.
 
+`ansible` ([contrib/recipes/ansible/](contrib/recipes/ansible/README.md)):
+the playbooks of the repo, on the host itself. `check` and `summary` run
+no Ansible program (each one loads code from the tree); they read the
+YAML as data: which playbooks may run, which vars keys changed (values
+only with `show_values = true`), and `WARN: ` lines for code that
+Ansible loads from the tree. `apply` checks again as root, uses a private
+temporary folder and its own `ANSIBLE_CONFIG`, runs `--check --diff`
+first, then the real run; never `ansible-galaxy`. The template sets
+`on_failure = "pause"`.
+
 ## Windows
 
 The Windows file checks use a handle opened without following the final reparse point. Managed files

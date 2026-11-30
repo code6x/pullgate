@@ -1,0 +1,537 @@
+"""The data side of the ansible recipe of pullgate.
+
+It reads the playbooks, roles, inventory and vars of the tree as plain
+YAML (PyYAML safe_load) and never runs Ansible, Jinja or any code of the
+tree. The shell scripts of the recipe call it; README.md of the recipe
+says what each rule is for. Run it with python3 -I.
+
+  ansible.py rules    --tree T --playbook P... --inventory I
+  ansible.py relevant --tree T --playbook P... --inventory I --limit L --changed LIST  (exit 3: no)
+  ansible.py summary  --tree T --old T --playbook P... --inventory I --limit L [--show-values] [--use-tree-config] [--dry-run-first]
+  ansible.py recap    --log FILE [--dry-run]
+"""
+
+import argparse
+import os
+import re
+import stat
+import sys
+
+import yaml
+
+MAX_FILE = 1 << 20
+MAX_NODES = 200000
+VAULT_HEADER = b"$ANSIBLE_VAULT;"
+CODE_DIRS = ("library", "module_utils", "collections")
+ROLE_KEYS = ("import_role", "include_role", "ansible.builtin.import_role", "ansible.builtin.include_role")
+INCLUDE_KEYS = ("include_tasks", "import_tasks", "include_vars", "import_playbook", "include",
+                "ansible.builtin.include_tasks", "ansible.builtin.import_tasks", "ansible.builtin.include_vars",
+                "ansible.builtin.import_playbook")
+SKIP_DIRS = {"templates", "files", ".git"}
+UNRELATED = re.compile(r"^(?:[^/]+\.md|LICENSE[^/]*|\.gitignore|docs/.*|\.github/.*)$")
+
+
+class Refuse(Exception):
+    """A rule of the recipe refuses the commit."""
+
+
+class Loader(yaml.SafeLoader):
+    """safe_load that names a !vault value instead of failing on it."""
+
+
+class VaultValue(str):
+    pass
+
+
+def _vault(loader, node):
+    return VaultValue("(vault)")
+
+
+Loader.add_constructor("!vault", _vault)
+
+
+def in_tree(tree, rel, what):
+    if not isinstance(rel, str) or rel == "" or rel.startswith("/") or "\0" in rel:
+        raise Refuse("%s %r must be a relative path in the repo" % (what, rel))
+    parts = [p for p in rel.split("/") if p not in ("", ".")]
+    if ".." in parts:
+        raise Refuse("%s %r holds \"..\"" % (what, rel))
+    p = tree
+    for part in parts:
+        p = os.path.join(p, part)
+        if os.path.islink(p):
+            raise Refuse("%s %r is a symlink in the repo" % (what, rel))
+    return p
+
+
+def read(path):
+    st = os.lstat(path)
+    if not stat.S_ISREG(st.st_mode):
+        raise Refuse("%s is not a regular file" % path)
+    if st.st_size > MAX_FILE:
+        raise Refuse("%s is larger than 1 MiB" % path)
+    with open(path, "rb") as f:
+        return f.read(MAX_FILE + 1)
+
+
+def count_nodes(v):
+    n, stack = 0, [v]
+    while stack:
+        x = stack.pop()
+        n += 1
+        if n > MAX_NODES:
+            raise Refuse("a YAML file has more than %d values" % MAX_NODES)
+        if isinstance(x, dict):
+            stack.extend(x.values())
+        elif isinstance(x, list):
+            stack.extend(x)
+
+
+def load(path, rel):
+    """The YAML data of a file, or the marker "vault" for a vault file."""
+    data = read(path)
+    if data.startswith(VAULT_HEADER):
+        return "vault"
+    try:
+        docs = list(yaml.load_all(data, Loader=Loader))  # noqa: S506 - a SafeLoader
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        raise Refuse("%s%s is not valid YAML" % (rel, " line %d" % (mark.line + 1) if mark else ""))
+    for d in docs:
+        count_nodes(d)
+    return docs[0] if len(docs) == 1 else docs
+
+
+def yaml_files(tree):
+    """Every .yml and .yaml file of the tree, except in templates/ and
+    files/ folders (they are templates and plain files)."""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(tree):
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS and not os.path.islink(os.path.join(dirpath, d))]
+        for f in filenames:
+            if f.endswith((".yml", ".yaml")):
+                out.append(os.path.relpath(os.path.join(dirpath, f), tree))
+    return sorted(out)
+
+
+def has_vault_tag(v):
+    stack = [v]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, VaultValue):
+            return True
+        if isinstance(x, dict):
+            stack.extend(x.values())
+        elif isinstance(x, list):
+            stack.extend(x)
+    return False
+
+
+def rules(tree, playbooks, inventory):
+    if not playbooks:
+        raise Refuse("no playbook; set playbooks in the settings")
+    for pb in playbooks:
+        p = in_tree(tree, pb, "the playbook")
+        if not os.path.isfile(p):
+            raise Refuse("the playbook %s is not in the commit. Fix: add it, or change playbooks in the settings" % pb)
+    if "," not in inventory:
+        p = in_tree(tree, inventory, "the inventory")
+        if not os.path.exists(p):
+            raise Refuse("the inventory %s is not in the commit. Fix: add it, or change inventory in the settings" % inventory)
+    for rel in yaml_files(tree):
+        p = os.path.join(tree, rel)
+        if os.path.islink(p):
+            continue
+        d = load(p, rel)
+        if d != "vault" and has_vault_tag(d):
+            raise Refuse("%s has a !vault value; this recipe takes only whole-file vaults (ansible-vault encrypt FILE), so the summary can name them" % rel)
+
+
+# --- what may run ---
+
+def role_name(v):
+    if isinstance(v, str):
+        return v
+    if isinstance(v, dict):
+        return v.get("role") or v.get("name")
+    return None
+
+
+def walk_tasks(tasks, roles, dyn):
+    for t in tasks or []:
+        if not isinstance(t, dict):
+            continue
+        for k in ROLE_KEYS:
+            if k in t:
+                n = role_name(t[k])
+                if not isinstance(n, str) or "{{" in n:
+                    dyn.append("%s with a name that is not plain" % k)
+                else:
+                    roles.add(n)
+        for k in INCLUDE_KEYS:
+            if k in t:
+                v = t[k]
+                if isinstance(v, dict):
+                    v = v.get("file") or v.get("_raw_params")
+                if not isinstance(v, str) or "{{" in v:
+                    dyn.append("%s with a name that is not plain" % k)
+        for k in ("block", "rescue", "always"):
+            if isinstance(t.get(k), list):
+                walk_tasks(t[k], roles, dyn)
+
+
+def playbook_roles(tree, pb, seen=None):
+    """The roles that a playbook names, and the reasons it is dynamic."""
+    seen = seen or set()
+    roles, dyn = set(), []
+    if pb in seen:
+        return roles, dyn
+    seen.add(pb)
+    p = os.path.join(tree, pb)
+    try:
+        doc = load(p, pb)
+    except (Refuse, OSError):
+        return roles, ["the playbook cannot be read"]
+    for play in doc if isinstance(doc, list) else []:
+        if not isinstance(play, dict):
+            continue
+        for k in ("import_playbook", "ansible.builtin.import_playbook"):
+            if k in play:
+                v = play[k]
+                if not isinstance(v, str) or "{{" in v:
+                    dyn.append("import_playbook with a name that is not plain")
+                else:
+                    r, d = playbook_roles(tree, os.path.normpath(os.path.join(os.path.dirname(pb), v)), seen)
+                    roles |= r
+                    dyn += d
+        for r in play.get("roles") or []:
+            n = role_name(r)
+            if not isinstance(n, str) or "{{" in n:
+                dyn.append("a role with a name that is not plain")
+            else:
+                roles.add(n)
+        for k in ("pre_tasks", "tasks", "post_tasks", "handlers"):
+            walk_tasks(play.get(k), roles, dyn)
+    # The tasks of the roles can include more roles.
+    for r in list(roles):
+        for sub in ("tasks", "handlers"):
+            d = os.path.join(tree, "roles", r, sub)
+            if os.path.isdir(d):
+                for f in sorted(os.listdir(d)):
+                    if f.endswith((".yml", ".yaml")):
+                        try:
+                            t = load(os.path.join(d, f), f)
+                        except (Refuse, OSError):
+                            continue
+                        more = set()
+                        walk_tasks(t if isinstance(t, list) else [], more, dyn)
+                        roles |= more
+    return roles, dyn
+
+
+def groups_of(tree, inventory, limit):
+    """The groups of the limit host in a static inventory, or None for
+    "all groups" (a program, a folder, or a file that cannot be read)."""
+    if "," in inventory:
+        return {"all", "ungrouped"}
+    p = os.path.join(tree, inventory)
+    if not os.path.isfile(p) or os.stat(p).st_mode & 0o111:
+        return None
+    try:
+        text = read(p).decode("utf-8", "replace")
+    except (Refuse, OSError):
+        return None
+    if inventory.endswith((".yml", ".yaml")):
+        try:
+            doc = yaml.load(text, Loader=Loader)  # noqa: S506 - a SafeLoader
+        except yaml.YAMLError:
+            return None
+        found = set()
+
+        def visit(name, node, parents):
+            if not isinstance(node, dict):
+                return
+            hosts = node.get("hosts") or {}
+            if isinstance(hosts, dict) and limit in hosts:
+                found.update(parents + [name])
+            for child, sub in (node.get("children") or {}).items():
+                visit(child, sub, parents + [name])
+        for name, node in (doc or {}).items():
+            visit(name, node, [])
+        return found | {"all"}
+    # INI: [group], [group:children]
+    members, children, sec = {}, {}, None
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s[0] in "#;":
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            sec = s[1:-1]
+            continue
+        name = s.split()[0]
+        if sec is None:
+            members.setdefault("ungrouped", set()).add(name)
+        elif sec.endswith(":children"):
+            children.setdefault(sec[: -len(":children")], set()).add(name)
+        elif not sec.endswith(":vars"):
+            members.setdefault(sec, set()).add(name)
+    found = {g for g, hs in members.items() if limit in hs}
+    changed = True
+    while changed:
+        changed = False
+        for g, kids in children.items():
+            if g not in found and kids & found:
+                found.add(g)
+                changed = True
+    return found | {"all"}
+
+
+def under(path, prefix):
+    return path == prefix or path.startswith(prefix + "/")
+
+
+def var_owner(path):
+    """("host_vars", NAME) or ("group_vars", NAME) for a vars path."""
+    for kind in ("host_vars", "group_vars"):
+        if under(path, kind) and path != kind:
+            name = path[len(kind) + 1:].split("/", 1)[0]
+            name = re.sub(r"\.(ya?ml|json)$", "", name)
+            return kind, name
+    return None, None
+
+
+def reasons(tree, playbooks, inventory, limit, changed):
+    """For each playbook: the list of reasons why it may run, and whether
+    the change is related to the playbooks at all."""
+    groups = groups_of(tree, inventory, limit)
+    out = {}
+    any_related = False
+    for pb in playbooks:
+        roles, dyn = playbook_roles(tree, pb)
+        why = []
+        if dyn:
+            why.append("dynamic include")
+        for c in changed:
+            r = None
+            kind, name = var_owner(c)
+            if c == pb:
+                r = "the playbook changed"
+            elif under(c, "roles"):
+                role = c.split("/")[1] if c.count("/") >= 1 else ""
+                if role in roles or dyn:
+                    r = "role %s changed" % role
+            elif kind == "host_vars":
+                if not limit or name == limit:
+                    r = "host_vars of %s changed" % name
+            elif kind == "group_vars":
+                if groups is None or name in groups:
+                    r = "group_vars of %s changed" % name
+            elif inventory != "" and "," not in inventory and under(c, inventory):
+                r = "the inventory changed"
+            elif UNRELATED.match(c):
+                r = None
+            else:
+                r = "%s changed" % c
+            if r and r not in why:
+                why.append(r)
+        if why and why != ["dynamic include"]:
+            any_related = True
+        if dyn:
+            any_related = True
+        out[pb] = why
+    return out, any_related
+
+
+def changed_list(path):
+    with open(path, "rb") as f:
+        return [os.path.normpath(n.decode("utf-8", "surrogateescape")) for n in f.read().split(b"\0") if n]
+
+
+def changed_between(old, tree):
+    """The paths that differ between two trees (for the summary, which
+    has the trees)."""
+    def files(t):
+        out = {}
+        if not t:
+            return out
+        for dirpath, dirnames, filenames in os.walk(t):
+            dirnames[:] = [d for d in dirnames if d != ".git"]
+            for f in filenames:
+                p = os.path.join(dirpath, f)
+                rel = os.path.relpath(p, t)
+                try:
+                    if os.path.islink(p):
+                        out[rel] = b"link:" + os.readlink(p).encode()
+                    else:
+                        out[rel] = read(p)
+                except (Refuse, OSError):
+                    out[rel] = None
+        return out
+    a, b = files(old), files(tree)
+    return sorted(k for k in set(a) | set(b) if a.get(k) != b.get(k))
+
+
+def code_warnings(tree, changed, use_tree_config, inventory):
+    out = []
+    for c in changed:
+        parts = c.split("/")
+        if c == "ansible.cfg" and use_tree_config:
+            out.append("ansible.cfg changed; apply uses it (use_tree_config = true)")
+        if c == "requirements.yml" or c.endswith("/requirements.yml"):
+            out.append("%s changed; this recipe never runs ansible-galaxy, so collections must be on the host or in the repo" % c)
+        for i, p in enumerate(parts[:-1]):
+            if p in CODE_DIRS or p.endswith("_plugins"):
+                w = "%s/ changed: Ansible loads code from it, as root" % "/".join(parts[: i + 1])
+                if w not in out:
+                    out.append(w)
+                break
+    if "," not in inventory:
+        p = os.path.join(tree, inventory)
+        if os.path.isfile(p) and os.stat(p).st_mode & 0o111:
+            out.append("the inventory %s is a program: Ansible runs it, as root" % inventory)
+        elif os.path.isdir(p):
+            for dirpath, _, filenames in os.walk(p):
+                for f in filenames:
+                    if os.stat(os.path.join(dirpath, f)).st_mode & 0o111:
+                        out.append("the inventory %s is a program: Ansible runs it, as root" % os.path.relpath(os.path.join(dirpath, f), tree))
+    return ["WARN: " + w for w in out]
+
+
+def flat(v, prefix=""):
+    out = {}
+    if isinstance(v, dict):
+        for k, x in v.items():
+            out["%s%s" % (prefix, k)] = x
+    return out
+
+
+def short_value(v):
+    s = repr(v) if not isinstance(v, str) else v
+    s = s.replace("\n", " ")
+    return s if len(s) <= 60 else s[:57] + "..."
+
+
+def var_changes(old, tree, changed, show_values):
+    lines = []
+    for c in changed:
+        kind, _ = var_owner(c)
+        is_role_vars = under(c, "roles") and len(c.split("/")) >= 3 and c.split("/")[2] in ("defaults", "vars")
+        if not (kind or is_role_vars) or not c.endswith((".yml", ".yaml", "")):
+            continue
+        np, op = os.path.join(tree, c), os.path.join(old, c) if old else None
+
+        def get(p):
+            if not p or not os.path.isfile(p) or os.path.islink(p):
+                return None
+            try:
+                return load(p, c)
+            except (Refuse, OSError):
+                return None
+        n, o = get(np), get(op)
+        if n == "vault" or o == "vault":
+            lines.append("vars %s: a vault file changed (no names)" % c)
+            continue
+        nf, of = flat(n), flat(o)
+        keys = sorted(k for k in set(nf) | set(of) if nf.get(k) != of.get(k))
+        if not keys:
+            if n is None and o is not None:
+                lines.append("vars %s: removed" % c)
+            continue
+        if show_values:
+            parts = []
+            for k in keys:
+                if isinstance(nf.get(k), VaultValue) or isinstance(of.get(k), VaultValue):
+                    parts.append("%s (vault)" % k)
+                elif k not in nf:
+                    parts.append("%s removed" % k)
+                else:
+                    parts.append("%s = %s" % (k, short_value(nf.get(k))))
+            lines.append("vars %s: %s" % (c, "; ".join(parts)))
+        else:
+            lines.append("vars %s: changed %s (values not shown)" % (c, ", ".join(keys)))
+    return lines
+
+
+def summary(old, tree, playbooks, inventory, limit, show_values, use_tree_config, dry_run_first):
+    changed = changed_between(old, tree) if old else changed_between("", tree)
+    warn = code_warnings(tree, changed, use_tree_config, inventory)
+    why, _ = reasons(tree, playbooks, inventory, limit, changed)
+    for w in warn:
+        print(w)
+    for pb in playbooks:
+        if why[pb]:
+            print("playbook %s: may run (%s)" % (pb, "; ".join(why[pb])))
+        else:
+            print("playbook %s: nothing that it reads changed" % pb)
+    for line in var_changes(old, tree, changed, show_values):
+        print(line)
+    if dry_run_first:
+        print("Ansible's dry run (--check --diff) runs as root after Apply, before the real run.")
+
+
+def recap(log, dry_run):
+    """The PLAY RECAP lines, and for a dry run the count of changed tasks."""
+    with open(log, "rb") as f:
+        text = f.read(16 << 20).decode("utf-8", "replace")
+    lines = text.splitlines()
+    out, inside, changed, plays = [], False, 0, 0
+    for line in lines:
+        if line.startswith("PLAY ["):
+            plays += 1
+        if line.startswith("PLAY RECAP"):
+            inside = True
+            continue
+        if inside and line.strip():
+            out.append(re.sub(r"\s+", " ", line.strip()))
+            m = re.search(r"changed=(\d+)", line)
+            if m:
+                changed += int(m.group(1))
+    if dry_run:
+        print("dry run: %d changed tasks in %d plays" % (changed, plays))
+    else:
+        for line in out[-10:]:
+            print(line)
+
+
+def main(argv):
+    ap = argparse.ArgumentParser()
+    ap.add_argument("cmd")
+    ap.add_argument("--tree")
+    ap.add_argument("--old", default="")
+    ap.add_argument("--playbook", action="append", default=[])
+    ap.add_argument("--inventory", default="localhost,")
+    ap.add_argument("--limit", default="")
+    ap.add_argument("--changed")
+    ap.add_argument("--log")
+    ap.add_argument("--show-values", action="store_true")
+    ap.add_argument("--use-tree-config", action="store_true")
+    ap.add_argument("--dry-run-first", action="store_true")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args(argv)
+    try:
+        if a.cmd == "rules":
+            rules(a.tree, a.playbook, a.inventory)
+        elif a.cmd == "relevant":
+            _, related = reasons(a.tree, a.playbook, a.inventory, a.limit, changed_list(a.changed))
+            return 0 if related else 3
+        elif a.cmd == "summary":
+            summary(a.old, a.tree, a.playbook, a.inventory, a.limit, a.show_values, a.use_tree_config, a.dry_run_first)
+        elif a.cmd == "recap":
+            recap(a.log, a.dry_run)
+        else:
+            print("ansible.py: unknown command %s" % a.cmd, file=sys.stderr)
+            return 2
+    except Refuse as e:
+        print("refused: %s" % e, file=sys.stderr)
+        return 1
+    except (TypeError, AttributeError, KeyError) as e:
+        print("refused: a value in the YAML files has the wrong type for this recipe (%s)" % e.__class__.__name__, file=sys.stderr)
+        return 1
+    except (OSError, ValueError) as e:
+        print("ansible.py %s failed: %s" % (a.cmd, e.__class__.__name__), file=sys.stderr)
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,10 @@
+# The ansible recipe of pullgate (README.md in this folder). The build
+# (contrib/recipes/build.sh) writes the version of the release here.
+format = 1
+version = "0.0.0"
+
+[[instance]]
+name = "ansible"
+config = "ansible.toml.in"
+requires = ["python3", "ansible-playbook"]
+setup = ["setup"]

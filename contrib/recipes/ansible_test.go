@@ -1,0 +1,381 @@
+//go:build linux
+
+package recipes_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/recipe"
+	"github.com/code6x/pullgate/internal/recipe/recipetest"
+	"github.com/code6x/pullgate/internal/testgit"
+)
+
+// The fake ansible-playbook writes its arguments, its working folder and
+// its Ansible variables to FAKE_LOG, and prints a play recap.
+const fakeAnsible = `#!/bin/sh
+{
+	echo "ansible-playbook $*"
+	echo "  cwd=$(pwd)"
+	echo "  ANSIBLE_CONFIG=${ANSIBLE_CONFIG-unset} HOME=$HOME"
+	echo "  ANSIBLE_HOME=$ANSIBLE_HOME ANSIBLE_LOCAL_TEMP=$ANSIBLE_LOCAL_TEMP ANSIBLE_REMOTE_TEMP=$ANSIBLE_REMOTE_TEMP"
+	[ -z "$ANSIBLE_CONFIG" ] || [ ! -f "$ANSIBLE_CONFIG" ] || echo "  config: $(tr '\n' ' ' <"$ANSIBLE_CONFIG")"
+} >>"$FAKE_LOG"
+case " $* " in
+*" --check "*) [ -z "$FAKE_DRY_FAIL" ] || { echo "dry run failed"; exit 2; } ;;
+*) [ -z "$FAKE_RUN_FAIL" ] || { echo "PLAY RECAP"; echo "example-host : ok=1 changed=0 failed=1"; exit 2; } ;;
+esac
+echo "PLAY [web] ****"
+echo "TASK [x] ****"
+echo "PLAY [db] ****"
+echo "PLAY RECAP *********"
+echo "example-host               : ok=5    changed=3    unreachable=0    failed=0"
+echo "other-host                 : ok=2    changed=1    unreachable=0    failed=0"
+`
+
+const fakeGalaxy = `#!/bin/sh
+echo "ansible-galaxy $*" >>"$FAKE_LOG"
+`
+
+func newAnsibleHost(t *testing.T, extra string) *host {
+	t.Helper()
+	needPython(t)
+	h := &host{t: t, recipe: unpack(t, recipeTarball(t, "ansible")), base: testgit.PrivateDir(t), env: map[string]string{}}
+	bin := filepath.Join(h.base, "bin")
+	ap := filepath.Join(bin, "ansible-playbook")
+	write(t, ap, fakeAnsible, 0o755)
+	write(t, filepath.Join(bin, "ansible-galaxy"), fakeGalaxy, 0o755)
+	h.docker = ap
+	h.log = filepath.Join(h.base, "calls.log")
+	h.cosign = filepath.Join(h.base, "unused.log")
+	h.settings = filepath.Join(h.base, "etc", "example", "settings.toml")
+	var b strings.Builder
+	for _, l := range []string{`ansible_playbook = "` + ap + `"`, `python3 = "` + python + `"`, `inventory = "inventory.ini"`, `limit = "example-host"`} {
+		key, _, _ := strings.Cut(l, " ")
+		if !strings.HasPrefix(extra, key+" ") && !strings.Contains(extra, "\n"+key+" ") {
+			b.WriteString(l + "\n")
+		}
+	}
+	write(t, h.settings, b.String()+extra, 0o644)
+	return h
+}
+
+// repo is a small Ansible repo: two roles, a static inventory, vars.
+func repo(over map[string]string) map[string]string {
+	files := map[string]string{
+		"site.yml":                       "- hosts: all\n  roles:\n    - web\n  tasks:\n    - import_role:\n        name: db\n",
+		"inventory.ini":                  "[webservers]\nexample-host\n[dbservers]\nother-host\n[prod:children]\nwebservers\n",
+		"roles/web/tasks/main.yml":       "- name: x\n  debug: msg=hi\n",
+		"roles/db/tasks/main.yml":        "- name: y\n  debug: msg=hi\n",
+		"roles/unused/tasks/main.yml":    "- name: z\n  debug: msg=hi\n",
+		"host_vars/example-host.yml":     "port: 80\npassword: hunter2\n",
+		"host_vars/other-host.yml":       "port: 81\n",
+		"group_vars/prod.yml":            "env: prod\n",
+		"group_vars/dbservers.yml":       "db: true\n",
+		"README.md":                      "docs\n",
+		"roles/web/templates/broken.yml": "{{ not: yaml: [\n",
+	}
+	for k, v := range over {
+		if v == "" {
+			delete(files, k)
+		} else {
+			files[k] = v
+		}
+	}
+	return files
+}
+
+func TestAnsibleCheck(t *testing.T) {
+	cases := []struct {
+		name  string
+		files map[string]string
+		code  int
+		want  string
+	}{
+		{"good", repo(nil), 0, "pass the checks"},
+		{"a missing playbook", repo(map[string]string{"site.yml": ""}), 1, "the playbook site.yml is not in the commit"},
+		{"a broken YAML file", repo(map[string]string{"group_vars/prod.yml": "env: [prod\n"}), 1, "group_vars/prod.yml line 2 is not valid YAML"},
+		{"an inline vault value", repo(map[string]string{"group_vars/prod.yml": "secret: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  6162\n"}), 1, "has a !vault value"},
+		{"a whole-file vault", repo(map[string]string{"group_vars/prod.yml": "$ANSIBLE_VAULT;1.1;AES256\n616263\n"}), 0, "pass the checks"},
+		{"a missing inventory", repo(map[string]string{"inventory.ini": ""}), 1, "the inventory inventory.ini is not in the commit"},
+		{"a playbook outside the repo", repo(nil), 1, "must be a relative path"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			extra := ""
+			if c.name == "a playbook outside the repo" {
+				extra = "playbooks = [\"/etc/site.yml\"]\n"
+			}
+			h := newAnsibleHost(t, extra)
+			out, code := h.run("check", map[string]string{"PULLGATE_TREE": h.tree(c.files)})
+			if code != c.code || !strings.Contains(out, c.want) {
+				t.Fatalf("code %d, want %d and %q:\n%s", code, c.code, c.want, out)
+			}
+			if h.dockerLog() != "" {
+				t.Fatalf("an Ansible program ran before Apply:\n%s", h.dockerLog())
+			}
+		})
+	}
+}
+
+func TestAnsibleCheckNothingToApply(t *testing.T) {
+	h := newAnsibleHost(t, "")
+	old := h.tree(repo(nil))
+	tr := h.tree(repo(nil))
+	dyn := h.tree(repo(map[string]string{"site.yml": "- hosts: all\n  tasks:\n    - include_role:\n        name: \"{{ role_name }}\"\n"}))
+	cases := []struct {
+		tree    string
+		changed []string
+		want    int
+	}{
+		{tr, []string{"README.md"}, 3},
+		{tr, []string{"roles/unused/tasks/main.yml"}, 3},
+		{tr, []string{"host_vars/other-host.yml"}, 3},
+		{tr, []string{"group_vars/dbservers.yml"}, 3},
+		{tr, []string{"roles/web/tasks/main.yml"}, 0},
+		{tr, []string{"roles/db/tasks/main.yml"}, 0},
+		{tr, []string{"host_vars/example-host.yml"}, 0},
+		{tr, []string{"group_vars/prod.yml"}, 0},
+		{tr, []string{"group_vars/all.yml"}, 0},
+		{tr, []string{"site.yml"}, 0},
+		{tr, []string{"files/motd"}, 0},
+		{dyn, []string{"README.md"}, 0},
+	}
+	for _, c := range cases {
+		out, code := h.run("check", map[string]string{"PULLGATE_TREE": c.tree, "PULLGATE_OLD_TREE": old, "PULLGATE_CHANGED_FILES": h.changed(c.changed...)})
+		if code != c.want {
+			t.Fatalf("%v: code %d, want %d:\n%s", c.changed, code, c.want, out)
+		}
+	}
+	if h.dockerLog() != "" {
+		t.Fatalf("an Ansible program ran before Apply:\n%s", h.dockerLog())
+	}
+}
+
+func TestAnsibleSummary(t *testing.T) {
+	h := newAnsibleHost(t, "use_tree_config = true\n")
+	old := h.tree(repo(map[string]string{"group_vars/vault.yml": "$ANSIBLE_VAULT;1.1;AES256\n616263\n"}))
+	tr := h.tree(repo(map[string]string{
+		"roles/web/tasks/main.yml":                  "- name: x\n  debug: msg=changed\n",
+		"host_vars/example-host.yml":                "port: 8080\npassword: s3cret-new\n",
+		"group_vars/prod.yml":                       "env: production\n",
+		"group_vars/vault.yml":                      "$ANSIBLE_VAULT;1.1;AES256\n646566\n",
+		"ansible.cfg":                               "[defaults]\n",
+		"library/mymod.py":                          "x",
+		"module_utils/u.py":                         "x",
+		"filter_plugins/f.py":                       "x",
+		"roles/web/lookup_plugins/l.py":             "x",
+		"collections/ansible_collections/a/b/x.yml": "x: 1\n",
+		"requirements.yml":                          "collections: []\n",
+		"other.yml":                                 "- hosts: all\n  roles:\n    - \"{{ r }}\"\n",
+	}))
+	out, code := h.run("summary", map[string]string{"PULLGATE_TREE": tr, "PULLGATE_OLD_TREE": old})
+	if code != 0 {
+		t.Fatalf("code %d:\n%s", code, out)
+	}
+	for _, want := range []string{
+		"WARN: ansible.cfg changed; apply uses it (use_tree_config = true)",
+		"WARN: library/ changed: Ansible loads code from it, as root",
+		"WARN: module_utils/ changed",
+		"WARN: filter_plugins/ changed",
+		"WARN: roles/web/lookup_plugins/ changed",
+		"WARN: collections/ changed",
+		"WARN: requirements.yml changed; this recipe never runs ansible-galaxy",
+		"playbook site.yml: may run (",
+		"; role web changed)",
+		"; host_vars of example-host changed;",
+		"; group_vars of prod changed;",
+		"vars host_vars/example-host.yml: changed password, port (values not shown)",
+		"vars group_vars/prod.yml: changed env (values not shown)",
+		"vars group_vars/vault.yml: a vault file changed (no names)",
+		"Ansible's dry run (--check --diff) runs as root after Apply, before the real run.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+	for _, secret := range []string{"hunter2", "s3cret-new", "8080", "production"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("the summary shows %q:\n%s", secret, out)
+		}
+	}
+	// Two playbooks: one with a dynamic include.
+	h2 := newAnsibleHost(t, "playbooks = [\"site.yml\", \"other.yml\"]\n")
+	tr2 := h2.tree(repo(map[string]string{"other.yml": "- hosts: all\n  roles:\n    - \"{{ r }}\"\n", "inventory.ini": "#!/bin/sh\necho {}\n"}))
+	if err := os.Chmod(filepath.Join(tr2, "inventory.ini"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old2 := h2.tree(repo(map[string]string{"other.yml": "- hosts: all\n  roles:\n    - \"{{ r }}\"\n", "inventory.ini": "#!/bin/sh\necho {}\n"}))
+	out, code = h2.run("summary", map[string]string{"PULLGATE_TREE": tr2, "PULLGATE_OLD_TREE": old2})
+	if code != 0 {
+		t.Fatalf("code %d:\n%s", code, out)
+	}
+	for _, want := range []string{
+		"WARN: the inventory inventory.ini is a program: Ansible runs it, as root",
+		"playbook other.yml: may run (dynamic include)",
+		"playbook site.yml: nothing that it reads changed",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in:\n%s", want, out)
+		}
+	}
+	// show_values = true shows the values (never of a vault file).
+	h3 := newAnsibleHost(t, "show_values = true\n")
+	out, code = h3.run("summary", map[string]string{"PULLGATE_TREE": h3.tree(repo(map[string]string{"group_vars/prod.yml": "env: production\n"})), "PULLGATE_OLD_TREE": h3.tree(repo(nil))})
+	if code != 0 || !strings.Contains(out, "vars group_vars/prod.yml: env = production") {
+		t.Fatalf("show_values: code %d:\n%s", code, out)
+	}
+	if h.dockerLog() != "" || h2.dockerLog() != "" || h3.dockerLog() != "" {
+		t.Fatal("an Ansible program ran in summary")
+	}
+}
+
+func TestAnsibleApply(t *testing.T) {
+	vault := ""
+	h := newAnsibleHost(t, "")
+	vault = filepath.Join(h.base, "etc", "vault-pass")
+	write(t, vault, "pw\n", 0o600)
+	if err := os.WriteFile(h.settings, append(must(os.ReadFile(h.settings)), []byte("vault_password_file = \""+vault+"\"\nplaybooks = [\"site.yml\", \"other.yml\"]\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tr := h.tree(repo(map[string]string{"other.yml": "- hosts: all\n  tasks: []\n", "ansible.cfg": "[defaults]\nlibrary = /tmp/x\n"}))
+	report := filepath.Join(h.base, "report")
+	write(t, report, "", 0o600)
+	out, code := h.run("apply", map[string]string{"PULLGATE_TREE": tr, "PULLGATE_REPORT_FILE": report})
+	if code != 0 {
+		t.Fatalf("code %d:\n%s", code, out)
+	}
+	log := h.dockerLog()
+	args := "-i inventory.ini -c local --limit example-host --vault-password-file " + vault + " -- site.yml other.yml"
+	dry := strings.Index(log, "ansible-playbook --check --diff "+args+"\n")
+	real := strings.Index(log, "ansible-playbook "+args+"\n")
+	if dry < 0 || real < 0 || dry > real {
+		t.Fatalf("want the dry run, then the real run, with the arguments %q:\n%s", args, log)
+	}
+	if !strings.Contains(log, "cwd="+tr) {
+		t.Fatalf("not run in the tree:\n%s", log)
+	}
+	if strings.Contains(log, "ANSIBLE_CONFIG="+tr) || !strings.Contains(log, "config: [defaults] retry_files_enabled = False") {
+		t.Fatalf("ANSIBLE_CONFIG must be the file of apply, not the tree's:\n%s", log)
+	}
+	for _, l := range strings.Split(log, "\n") {
+		if strings.Contains(l, "ANSIBLE_HOME=") {
+			for _, f := range strings.Fields(l) {
+				k, v, _ := strings.Cut(f, "=")
+				if v == "" || !strings.HasPrefix(v, "/tmp/") || strings.HasPrefix(v, tr) {
+					t.Fatalf("%s is %q, want a private temporary folder", k, v)
+				}
+			}
+		}
+	}
+	if strings.Contains(log, "ansible-galaxy") {
+		t.Fatalf("ansible-galaxy ran:\n%s", log)
+	}
+	rep := string(must(os.ReadFile(report)))
+	for _, want := range []string{"dry run: 4 changed tasks in 2 plays", "example-host : ok=5 changed=3 unreachable=0 failed=0"} {
+		if !strings.Contains(rep, want) {
+			t.Fatalf("no %q in the report:\n%s", want, rep)
+		}
+	}
+
+	t.Run("a failed dry run stops the real run", func(t *testing.T) {
+		h.resetLogs()
+		out, code := h.run("apply", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRY_FAIL": "1"})
+		if code != 1 || !strings.Contains(out, "The real run did not start") {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		if strings.Count(h.dockerLog(), "ansible-playbook ") != 1 {
+			t.Fatalf("the real run started:\n%s", h.dockerLog())
+		}
+	})
+	t.Run("a failed real run fails, with its recap", func(t *testing.T) {
+		h.resetLogs()
+		write(t, report, "", 0o600)
+		out, code := h.run("apply", map[string]string{"PULLGATE_TREE": tr, "FAKE_RUN_FAIL": "1", "PULLGATE_REPORT_FILE": report})
+		if code != 1 || !strings.Contains(out, "ansible-playbook failed with exit 2") || !strings.Contains(string(must(os.ReadFile(report))), "failed=1") {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+	})
+	t.Run("use_tree_config = true", func(t *testing.T) {
+		h2 := newAnsibleHost(t, "use_tree_config = true\ndry_run_first = false\n")
+		tr2 := h2.tree(repo(map[string]string{"ansible.cfg": "[defaults]\n"}))
+		if out, code := h2.run("apply", map[string]string{"PULLGATE_TREE": tr2}); code != 0 {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		if !strings.Contains(h2.dockerLog(), "ANSIBLE_CONFIG=unset") || strings.Contains(h2.dockerLog(), "--check") {
+			t.Fatalf("calls:\n%s", h2.dockerLog())
+		}
+	})
+	t.Run("the rules run again as root", func(t *testing.T) {
+		h.resetLogs()
+		bad := h.tree(repo(map[string]string{"site.yml": ""}))
+		if out, code := h.run("apply", map[string]string{"PULLGATE_TREE": bad}); code != 1 || !strings.Contains(out, "fails the rules of check") {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		if h.dockerLog() != "" {
+			t.Fatalf("ansible-playbook ran on a bad tree:\n%s", h.dockerLog())
+		}
+	})
+	t.Run("a vault password file that others can read", func(t *testing.T) {
+		h.resetLogs()
+		if err := os.Chmod(vault, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if out, code := h.run("apply", map[string]string{"PULLGATE_TREE": tr}); code != 1 || !strings.Contains(out, "holds a secret") {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+	})
+}
+
+func TestAnsibleSetup(t *testing.T) {
+	h := newAnsibleHost(t, "")
+	fresh := filepath.Join(h.base, "etc", "new", "settings.toml")
+	cmd := exec.Command(filepath.Join(h.recipe, "setup"), "--settings", fresh)
+	cmd.Env = []string{"PATH=" + sysPath, "PULLGATE_INSTANCE=example"}
+	out, err := cmd.CombinedOutput()
+	var ee *exec.ExitError
+	if err != nil && !errors.As(err, &ee) {
+		t.Fatal(err)
+	}
+	b := must(os.ReadFile(fresh))
+	host, _ := os.Hostname()
+	if !strings.Contains(string(b), "limit = \""+host+"\"") {
+		t.Fatalf("no limit for %s in the default settings:\n%s\n%s", host, b, out)
+	}
+	cmd = exec.Command(filepath.Join(h.recipe, "setup"), "--settings", h.settings)
+	cmd.Env = []string{"PATH=" + sysPath, "PULLGATE_INSTANCE=example"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("setup: %v\n%s", err, out)
+	}
+}
+
+func TestAnsibleFetch(t *testing.T) {
+	b := recipeTarball(t, "ansible")
+	rel := recipetest.New(t)
+	u := rel.Publish(version, "pullgate_"+version+"_recipe_ansible.tar.gz", b)
+	var out bytes.Buffer
+	f := &recipe.Fetcher{Dir: filepath.Join(testgit.PrivateDir(t), "recipes"), UID: uint32(os.Geteuid()), GH: rel.GH, Out: &out,
+		Look: func(n string) (string, error) { return "/usr/bin/" + n, nil }}
+	res, err := f.Fetch(context.Background(), u)
+	if err != nil {
+		t.Fatalf("fetch: %v\n%s", err, out.String())
+	}
+	tpl := must(os.ReadFile(filepath.Join(res.Dir, "ansible.toml.in")))
+	filled := strings.NewReplacer("@NAME@", "example-app", "@HOST@", "example-host", "@REPO_URL@", "ssh://git@git.example.com/config-repo.git",
+		"@BRANCH@", "main", "@RECIPE_DIR@", res.Dir).Replace(string(tpl))
+	filled = "mode = \"ask\"\n" + strings.Replace(filled, "[repo]\n", "[repo]\ndeploy_key = \"/etc/pullgate/k\"\nknown_hosts = \"/etc/pullgate/h\"\n", 1)
+	c, err := config.Parse("example-app.toml", "example-app", []byte(filled))
+	if err != nil {
+		t.Fatalf("the template is not a valid config: %v", err)
+	}
+	if c.OnFailure != "pause" {
+		t.Fatalf("on_failure %q, want pause", c.OnFailure)
+	}
+}
