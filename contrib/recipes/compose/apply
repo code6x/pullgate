@@ -18,10 +18,10 @@ esac
 
 # 1. The rules of check again, as root: check is not trusted (THREAT-MODEL T3).
 cr_rules "$PULLGATE_TREE" || pg_die "apply: the tree fails the rules of check. Nothing was changed."
+cr_auth
 if [ "$VERIFY" != off ]; then
 	cr_verify "$PULLGATE_TREE"
 fi
-cr_auth
 
 # 2. Copy the project to a folder that only root can write.
 if [ ! -d "$STATE_DIR" ]; then
@@ -35,27 +35,34 @@ prev=
 if [ -L "$base/current" ]; then
 	prev=$(readlink -- "$base/current")
 fi
-new=$base/$PULLGATE_SHA
-if [ "$prev" != "$PULLGATE_SHA" ]; then
-	rm -rf -- "$new" "$new.tmp"
-	mkdir -m 0755 -- "$new.tmp"
-	cp -R -P -- "$PULLGATE_TREE/." "$new.tmp/"
-	chmod -R u+w,go-w -- "$new.tmp"
-	mv -- "$new.tmp" "$new"
+# Always a new folder, also for the SHA that runs now (a rollback, or the
+# same commit again): a container may have changed the folder it runs
+# from. The new name also makes compose start again each service that
+# mounts a file of the project.
+new=$base/$PULLGATE_SHA-$(date +%Y%m%d-%H%M%S)-$$
+rm -rf -- "$new.tmp"
+mkdir -m 0755 -- "$new.tmp"
+cp -R -P -- "$PULLGATE_TREE/." "$new.tmp/"
+chmod -R u+w,go-w -- "$new.tmp"
+mv -- "$new.tmp" "$new"
+# The rules on the copy that compose reads.
+if ! cr_rules "$new"; then
+	rm -rf -- "$new"
+	pg_die "apply: the copy of the tree fails the rules of check. Nothing was changed."
 fi
 
 # Pull the new images. A failed pull changes nothing that runs. In a
 # rollback the old images are on the host already: no pull.
 if [ -z "${PULLGATE_ROLLBACK:-}" ]; then
 	if ! cr_compose "$new" pull; then
-		[ "$prev" = "$PULLGATE_SHA" ] || rm -rf -- "$new"
+		rm -rf -- "$new"
 		pg_die "apply: $RUNTIME compose pull failed (see above). Nothing that runs was changed."
 	fi
 fi
 
 # 3. Move "current" to the new folder: a new link, then a rename.
 rm -f -- "$base/current.new"
-ln -s -- "$PULLGATE_SHA" "$base/current.new"
+ln -s -- "$(basename -- "$new")" "$base/current.new"
 "$PY" -I -B -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$base/current.new" "$base/current"
 
 # 4. Start it. Nothing else is pulled.
@@ -72,8 +79,7 @@ for d in "$base"/*; do
 	if [ -L "$d" ] || [ ! -d "$d" ]; then
 		continue
 	fi
-	n=$(basename -- "$d")
-	[ "$n" = "$PULLGATE_SHA" ] || [ "$n" = "$prev" ] || rm -rf -- "$d"
+	[ "$d" = "$new" ] || [ "$(basename -- "$d")" = "$prev" ] || rm -rf -- "$d"
 done
 
 # 5. The changed images, for the "applied" message (not in a rollback).

@@ -296,6 +296,16 @@ func (h *host) resetLogs() {
 	_ = os.Remove(h.cosign)
 }
 
+// current is the folder that the link "current" of the project names.
+func current(t *testing.T, base string) string {
+	t.Helper()
+	l, err := os.Readlink(filepath.Join(base, "current"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return l
+}
+
 func compose(services string) string { return "services:\n" + services }
 
 func web(digest string) string {
@@ -459,14 +469,14 @@ func TestCheckRefuses(t *testing.T) {
 		{"pull_policy build", map[string]string{"compose.yaml": compose(good + "    pull_policy: build\n")}, "", "pull_policy: build"},
 		{"a tag only", map[string]string{"compose.yaml": compose("  web:\n    image: example/app:1.4\n")}, "", "is not pinned by digest"},
 		{"a short digest", map[string]string{"compose.yaml": compose("  web:\n    image: example/app@sha256:abc\n")}, "", "is not pinned by digest"},
-		{"a variable in the image", map[string]string{"compose.yaml": compose("  web:\n    image: example/app@sha256:${D}\n")}, "", "no variables in image names"},
+		{"a variable in the image", map[string]string{"compose.yaml": compose("  web:\n    image: example/app@sha256:${D}\n")}, "", `image uses "$"`},
 		{"include of an absolute path", map[string]string{"compose.yaml": "include:\n  - /etc/other/compose.yaml\n" + compose(good)}, "", "include is not allowed"},
 		{"include of a URL", map[string]string{"compose.yaml": "include:\n  - https://example.com/compose.yaml\n" + compose(good)}, "", "include is not allowed"},
 		{"extends with file", map[string]string{"compose.yaml": compose(good + "    extends:\n      file: /etc/x.yaml\n      service: a\n")}, "", "extends with file:"},
 		{"env_file absolute", map[string]string{"compose.yaml": compose(good + "    env_file: /etc/shadow\n")}, "", "is outside the repo"},
 		{"env_file with ..", map[string]string{"compose.yaml": compose(good + "    env_file:\n      - path: ../x.env\n")}, "", `holds ".."`},
 		{"env_file a symlink", map[string]string{"compose.yaml": compose(good + "    env_file: app.env\n"), "app.env": "->/etc/hostname"}, "", "is a symlink"},
-		{"env_file a variable", map[string]string{"compose.yaml": compose(good + "    env_file: ${P}\n")}, "", `holds "$"`},
+		{"env_file a variable", map[string]string{"compose.yaml": compose(good + "    env_file: ${P}\n")}, "", `env_file uses "$"`},
 		{"secret file absolute", map[string]string{"compose.yaml": compose(good) + "secrets:\n  s:\n    file: /root/key\n"}, "", "is outside the repo"},
 		{"config file with ..", map[string]string{"compose.yaml": compose(good) + "configs:\n  c:\n    file: conf/../../x\n"}, "", `holds ".."`},
 		{"config file in a symlinked folder", map[string]string{"compose.yaml": compose(good) + "configs:\n  c:\n    file: conf/app.conf\n", "conf": "->/etc"}, "", "is a symlink"},
@@ -480,6 +490,15 @@ func TestCheckRefuses(t *testing.T) {
 		{"a YAML tag", map[string]string{"compose.yaml": compose(good + "    command: !!python/object:os.system ls\n")}, "", "is not valid YAML"},
 		{"no healthcheck when required", map[string]string{"compose.yaml": compose(good)}, "require_healthcheck = true\n", "has no healthcheck"},
 		{"no compose file", map[string]string{"other.yaml": compose(good)}, "", "is not in the commit"},
+		{"provider", map[string]string{"compose.yaml": compose(good + "    provider:\n      type: /bin/sh\n")}, "", "has provider:, which runs a program on the host"},
+		{"models", map[string]string{"compose.yaml": compose(good) + "models:\n  m:\n    model: ai/x\n"}, "", "the top key 'models' is not a key"},
+		{"x-podman", map[string]string{"compose.yaml": compose(good + "    x-podman:\n      rootfs: /\n")}, "", "x-podman is not allowed"},
+		{"a variable in a volume type", map[string]string{"compose.yaml": compose(good + "    volumes:\n      - type: ${T}\n        source: /\n        target: /h\n")}, "", `volumes uses "$"`},
+		{"a variable in network_mode", map[string]string{"compose.yaml": compose(good + "    network_mode: ${NM}\n")}, "", `network_mode uses "$"`},
+		{"a variable in a top-level volume", map[string]string{"compose.yaml": compose(good) + "volumes:\n  v:\n    driver_opts:\n      device: ${D}\n"}, "", `volumes uses "$"`},
+		{"a bind mount of the project", map[string]string{"compose.yaml": compose(good + "    volumes:\n      - .:/app\n")}, "", "a container could change the files that compose reads"},
+		{"a bind mount of a compose file", map[string]string{"compose.yaml": compose(good + "    volumes:\n      - ./compose.yaml:/c\n")}, "", "a container could change the files that compose reads"},
+		{".env with KEY: value", map[string]string{"compose.yaml": compose(good), ".env": "COMPOSE_PROFILES: evil\n"}, "", ".env line 1 is not KEY=value"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -667,12 +686,15 @@ func TestSummary(t *testing.T) {
 		".env": "TOKEN=old-secret\n",
 	})
 	tr := h.tree(map[string]string{
-		"compose.yaml": compose(web(d2) + "    environment:\n      PASSWORD: s3cret-new\n    ports: [\"80:80\"]\n" +
-			"  same:\n    image: example/same@sha256:" + d3 + "\n" +
-			"  root:\n    image: example/root@sha256:" + d3 + "\n    privileged: true\n    cap_add: [NET_ADMIN]\n" +
-			"    network_mode: host\n    pid: host\n    ipc: host\n    userns_mode: host\n    devices: [\"/dev/kmsg\"]\n" +
-			"    security_opt: [\"seccomp:unconfined\"]\n    volumes:\n      - /:/host\n      - /etc:/hetc:ro\n" +
-			"      - /root:/r\n      - /var/run/docker.sock:/var/run/docker.sock\n      - type: bind\n        source: /run/podman/podman.sock\n        target: /p\n"),
+		"compose.yaml": compose(web(d2)+"    environment:\n      PASSWORD: s3cret-new\n    ports: [\"80:80\"]\n"+
+			"  same:\n    image: example/same@sha256:"+d3+"\n"+
+			"  root:\n    image: example/root@sha256:"+d3+"\n    privileged: true\n    cap_add: [NET_ADMIN]\n"+
+			"    network_mode: host\n    pid: host\n    ipc: host\n    userns_mode: host\n    devices: [\"/dev/kmsg\"]\n"+
+			"    security_opt: [\"seccomp:unconfined\"]\n    volumes:\n      - /:/host\n      - /etc:/hetc:ro\n"+
+			"      - /root:/r\n      - /var/run/docker.sock:/var/run/docker.sock\n      - type: bind\n        source: /run/podman/podman.sock\n        target: /p\n"+
+			"      - /srv/data:/d\n    uts: host\n    device_cgroup_rules: [\"b 8:* rmw\"]\n    volumes_from: [\"container:other\"]\n"+
+			"  child:\n    extends: base\n  base:\n    image: example/b@sha256:"+d3+"\n    privileged: true\n    volumes: [\"//:/host\"]\n") +
+			"volumes:\n  rawdisk:\n    driver_opts:\n      type: none\n      o: bind\n      device: /dev/sda\nnetworks:\n  hostnet:\n    name: host\n    external: true\n",
 		".env": "TOKEN=new-secret\n",
 	})
 	out, code := h.run("summary", map[string]string{"PULLGATE_TREE": tr, "PULLGATE_OLD_TREE": old})
@@ -698,6 +720,15 @@ func TestSummary(t *testing.T) {
 		"WARN: service root: a bind mount of /root",
 		"WARN: service root: a bind mount of /var/run/docker.sock",
 		"WARN: service root: a bind mount of /run/podman/podman.sock",
+		"WARN: service root: a bind mount of /srv/data",
+		"WARN: service root: uts: host",
+		"WARN: service root: device_cgroup_rules",
+		"WARN: service root: volumes_from",
+		"WARN: service child: privileged: true",
+		"WARN: service child: a bind mount of /\n",
+		"WARN: volume rawdisk: it binds the host path /dev/sda",
+		"WARN: network hostnet: the host network",
+		"~ changed top-level networks, volumes (values not shown)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
@@ -751,10 +782,14 @@ func TestApply(t *testing.T) {
 	if out, code := apply(t1, "", sha1, nil); code != 0 {
 		t.Fatalf("first apply: code %d:\n%s", code, out)
 	}
-	dir1 := filepath.Join(base, sha1)
+	cur1 := current(t, base)
+	if !strings.HasPrefix(cur1, sha1+"-") {
+		t.Fatalf("current is %q, want a folder of %s", cur1, sha1[:7])
+	}
+	dir1 := filepath.Join(base, cur1)
 	want := "compose -p example --project-directory " + dir1 + " -f " + dir1 + "/compose.yaml pull\n" +
 		"compose -p example --project-directory " + dir1 + " -f " + dir1 + "/compose.yaml up -d --remove-orphans --pull never\n" +
-		"current=" + sha1 + "\n"
+		"current=" + cur1 + "\n"
 	if got := h.dockerLog(); got != want {
 		t.Fatalf("the steps:\n%s\nwant (pull, then the link, then up):\n%s", got, want)
 	}
@@ -771,14 +806,14 @@ func TestApply(t *testing.T) {
 		if code != 1 || !strings.Contains(out, "Nothing that runs was changed") {
 			t.Fatalf("code %d:\n%s", code, out)
 		}
-		if l, _ := os.Readlink(filepath.Join(base, "current")); l != sha1 {
+		if l := current(t, base); l != cur1 {
 			t.Fatalf("current is %q after a failed pull", l)
 		}
 		if strings.Contains(h.dockerLog(), " up ") {
 			t.Fatalf("up ran after a failed pull:\n%s", h.dockerLog())
 		}
-		if _, err := os.Stat(filepath.Join(base, sha2)); !os.IsNotExist(err) {
-			t.Fatalf("the folder of the failed pull is still there: %v", err)
+		if m, _ := filepath.Glob(filepath.Join(base, sha2+"*")); len(m) != 0 {
+			t.Fatalf("the folder of the failed pull is still there: %v", m)
 		}
 	})
 
@@ -801,19 +836,34 @@ func TestApply(t *testing.T) {
 		if b, _ := os.ReadFile(report); !strings.Contains(string(b), "web: example/app:1.4 "+d1[:12]+" -> "+d2[:12]) {
 			t.Fatalf("report: %q", b)
 		}
+		cur2 := current(t, base)
 		if out, code := apply(t3, t2, sha3, nil); code != 0 {
 			t.Fatalf("code %d:\n%s", code, out)
 		}
+		cur3 := current(t, base)
 		ents, _ := os.ReadDir(base)
 		var names []string
 		for _, e := range ents {
 			names = append(names, e.Name())
 		}
-		if strings.Join(names, " ") != sha2+" "+sha3+" current" {
-			t.Fatalf("folders %v, want the one before (%s), the new one and current", names, sha2[:7])
+		if strings.Join(names, " ") != cur2+" "+cur3+" current" || !strings.HasPrefix(cur3, sha3+"-") {
+			t.Fatalf("folders %v, want the one before (%s), the new one and current", names, cur2)
 		}
-		if l, _ := os.Readlink(filepath.Join(base, "current")); l != sha3 {
-			t.Fatalf("current is %q", l)
+	})
+
+	t.Run("the same SHA again gets a fresh copy", func(t *testing.T) {
+		before := current(t, base)
+		// A container that mounts the project could change its folder.
+		write(t, filepath.Join(base, before, "compose.yaml"), compose(web(d3)+"    privileged: true\n"), 0o644)
+		if out, code := apply(t3, t3, sha3, nil); code != 0 {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		after := current(t, base)
+		if after == before {
+			t.Fatalf("apply ran from the old folder %s", before)
+		}
+		if b, _ := os.ReadFile(filepath.Join(base, after, "compose.yaml")); strings.Contains(string(b), "privileged") {
+			t.Fatalf("apply used the changed file:\n%s", b)
 		}
 	})
 
@@ -913,8 +963,12 @@ func TestRollback(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("the rollback apply: code %d:\n%s", code, out)
 	}
-	dir1 := filepath.Join(h.state, "example", sha1)
-	want := "compose -p example --project-directory " + dir1 + " -f " + dir1 + "/compose.yaml up -d --remove-orphans --pull missing\ncurrent=" + sha1 + "\n"
+	cur := current(t, filepath.Join(h.state, "example"))
+	if !strings.HasPrefix(cur, sha1+"-") {
+		t.Fatalf("current is %q after the rollback", cur)
+	}
+	dir1 := filepath.Join(h.state, "example", cur)
+	want := "compose -p example --project-directory " + dir1 + " -f " + dir1 + "/compose.yaml up -d --remove-orphans --pull missing\ncurrent=" + cur + "\n"
 	if got := h.dockerLog(); got != want {
 		t.Fatalf("the rollback steps:\n%s\nwant (no pull; the old images are on the host):\n%s", got, want)
 	}

@@ -2147,9 +2147,10 @@ They follow sections 19 to 21 like any other recipe. The frame:
 The recipes: `compose` ([contrib/recipes/compose/](contrib/recipes/compose/README.md)):
 images pinned by digest; `check` refuses `build:`, `include:`,
 `extends: file:`, an image with no digest, and paths that leave the tree
-before any compose tool reads the files; `apply` copies the tree to
-`/var/lib/pullgate-compose/NAME/SHA/`, pulls, moves `current`, and runs
-`up --pull never`.
+before any compose tool reads the files, and `$` outside a few keys;
+`apply` checks again, copies the tree to a new folder
+`/var/lib/pullgate-compose/NAME/SHA-TIME-PID/`, checks the copy, pulls,
+moves `current`, and runs `up --pull never`.
 
 ## Windows
 

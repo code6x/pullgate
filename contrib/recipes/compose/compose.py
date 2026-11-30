@@ -25,7 +25,15 @@ import yaml
 MAX_FILE = 1 << 20
 MAX_NODES = 200000
 
-TOP_KEYS = {"version", "name", "services", "networks", "volumes", "secrets", "configs", "include", "models"}
+TOP_KEYS = {"version", "name", "services", "networks", "volumes", "secrets", "configs", "include"}
+
+# Keys that are refused: they run a program on the host, or bring in content
+# that is not pinned by digest.
+REFUSED_KEYS = {"provider": "runs a program on the host", "models": "pulls models that are not pinned by digest"}
+
+# The only service keys whose values may use "$": compose fills them in at
+# apply time from .env, and none of them names a host path, a mode or an image.
+DOLLAR_KEYS = {"environment", "labels", "annotations", "command", "entrypoint", "healthcheck", "ports"}
 
 SERVICE_KEYS = {
     "annotations", "attach", "blkio_config", "build", "cap_add", "cap_drop", "cgroup", "cgroup_parent",
@@ -35,9 +43,9 @@ SERVICE_KEYS = {
     "driver_opts", "entrypoint", "env_file", "environment", "expose", "extends", "external_links",
     "extra_hosts", "gpus", "group_add", "healthcheck", "hostname", "image", "init", "ipc", "isolation",
     "labels", "label_file", "links", "logging", "mac_address", "mem_limit", "mem_reservation",
-    "mem_swappiness", "memswap_limit", "models", "network_mode", "networks", "oom_kill_disable",
+    "mem_swappiness", "memswap_limit", "network_mode", "networks", "oom_kill_disable",
     "oom_score_adj", "pid", "pids_limit", "platform", "ports", "post_start", "pre_stop", "privileged",
-    "profiles", "provider", "pull_policy", "read_only", "restart", "runtime", "scale", "secrets",
+    "profiles", "pull_policy", "read_only", "restart", "runtime", "scale", "secrets",
     "security_opt", "shm_size", "stdin_open", "stop_grace_period", "stop_signal", "storage_opt",
     "sysctls", "tmpfs", "tty", "ulimits", "use_api_socket", "user", "userns_mode", "uts", "volumes",
     "volumes_from", "working_dir",
@@ -48,10 +56,8 @@ FILE_ENTRY_KEYS = {"file", "environment", "content", "external", "name", "labels
 
 SERVICE_NAME = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,62}$")
 IMAGE = re.compile(r"^([a-zA-Z0-9][a-zA-Z0-9._/:-]{0,254})@sha256:([0-9a-f]{64})$")
-ENV_LINE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_.-]*)\s*=")
+ENV_LINE = re.compile(r"^(?:export )?([A-Za-z_][A-Za-z0-9_]*)=")
 
-RISKY_BINDS = {"/", "/etc", "/root", "/var/run/docker.sock", "/run/docker.sock", "/run/podman/podman.sock",
-               "/var/run/podman/podman.sock", "/run/containerd/containerd.sock"}
 
 
 class Refuse(Exception):
@@ -184,6 +190,20 @@ def volume_source(v):
     return None
 
 
+def has_dollar(v):
+    stack = [v]
+    while stack:
+        x = stack.pop()
+        if isinstance(x, str) and "$" in x:
+            return True
+        if isinstance(x, dict):
+            stack.extend(x.keys())
+            stack.extend(x.values())
+        elif isinstance(x, list):
+            stack.extend(x)
+    return False
+
+
 def check_paths(tree, where, value, what):
     items = value if isinstance(value, list) else [value]
     for item in items:
@@ -204,6 +224,12 @@ def rules(tree, files, require_healthcheck=False):
                 raise Refuse("%s: the top key %r is not a key of the compose file format" % (rel, k))
         if "include" in doc:
             raise Refuse("%s: include is not allowed; the files in the question must be the whole project" % rel)
+        for k in doc:
+            if str(k).startswith("x-podman"):
+                raise Refuse("%s: %s is not allowed; podman-compose reads it to change how a service runs" % (rel, k))
+        for top in ("volumes", "networks", "secrets", "configs"):
+            if has_dollar(doc.get(top)):
+                raise Refuse("%s: %s uses \"$\"; only the values of environment, labels, annotations, command, entrypoint, healthcheck and ports may use variables" % (rel, top))
         for top in ("secrets", "configs"):
             entries = doc.get(top) or {}
             if not isinstance(entries, dict):
@@ -226,8 +252,14 @@ def rules(tree, files, require_healthcheck=False):
                 raise Refuse("%s: service %s must be a mapping" % (rel, name))
             where = "%s: service %s" % (rel, name)
             for k in svc:
+                if isinstance(k, str) and k in REFUSED_KEYS:
+                    raise Refuse("%s has %s:, which %s" % (where, k, REFUSED_KEYS[k]))
                 if not isinstance(k, str) or not (k in SERVICE_KEYS or k.startswith("x-")):
                     raise Refuse("%s: the key %r is not a key of the compose file format" % (where, k))
+                if k.startswith("x-podman"):
+                    raise Refuse("%s: %s is not allowed; podman-compose reads it to change how a service runs" % (where, k))
+                if k not in DOLLAR_KEYS and not k.startswith("x-") and has_dollar(svc[k]):
+                    raise Refuse("%s: %s uses \"$\"; only the values of environment, labels, annotations, command, entrypoint, healthcheck and ports may use variables, so the question shows what runs" % (where, k))
             if "build" in svc:
                 raise Refuse("%s has build:; this recipe never builds on the host. Fix: build in CI and pin the image by digest" % where)
             if svc.get("pull_policy") == "build":
@@ -253,6 +285,13 @@ def rules(tree, files, require_healthcheck=False):
                     raise Refuse("%s: a bind mount source uses \"$\"; paths may not use variables" % where)
                 if not src.startswith("/"):
                     in_tree(tree, src, "%s: the bind mount" % where)
+                    # A container must never write the files that compose
+                    # reads: the compose files and .env.
+                    s = os.path.normpath(src)
+                    for f in list(files) + [".env"]:
+                        f = os.path.normpath(f)
+                        if s == "." or f == s or f.startswith(s + "/"):
+                            raise Refuse("%s: the bind mount %r holds %s; a container could change the files that compose reads. Fix: mount a folder that holds no compose file" % (where, src, f))
             if require_healthcheck:
                 hc = svc.get("healthcheck")
                 if not isinstance(hc, dict) or hc.get("disable") is True or not hc.get("test"):
@@ -276,9 +315,14 @@ def rules(tree, files, require_healthcheck=False):
             data = f.read(MAX_FILE + 1)
         if len(data) > MAX_FILE:
             raise Refuse(".env is larger than 1 MiB")
-        for line in data.decode("utf-8", "replace").splitlines():
+        for n, line in enumerate(data.decode("utf-8", "replace").split("\n"), 1):
+            line = line.rstrip("\r")
+            if line.strip() == "" or line.lstrip().startswith("#"):
+                continue
             m = ENV_LINE.match(line)
-            if m and (m.group(1).upper().startswith("COMPOSE_") or m.group(1).upper().startswith("DOCKER_")):
+            if not m:
+                raise Refuse(".env line %d is not KEY=value (a name of letters, digits and _, then =, at the start of the line)" % n)
+            if m.group(1).upper().startswith("COMPOSE_") or m.group(1).upper().startswith("DOCKER_"):
                 raise Refuse(".env sets %s; a COMPOSE_ or DOCKER_ variable changes how compose runs, so the host settings decide it" % m.group(1))
     return all_services
 
@@ -337,6 +381,24 @@ def short(img):
     return parse_image(img)[1][:12]
 
 
+def effective(services, name, seen=None):
+    """The service with the keys it gets through extends."""
+    seen = seen or set()
+    svc = services.get(name) or {}
+    if name in seen:
+        return dict(svc)
+    seen.add(name)
+    ext = svc.get("extends")
+    base = ext if isinstance(ext, str) else ext.get("service") if isinstance(ext, dict) else None
+    out = dict(effective(services, base, seen)) if base else {}
+    out.update(svc)
+    return out
+
+
+def host_path(p):
+    return os.path.normpath("/" + p.lstrip("/"))
+
+
 def warnings(name, svc):
     out = []
 
@@ -347,24 +409,37 @@ def warnings(name, svc):
         out.append("privileged: true")
     if svc.get("cap_add"):
         out.append("cap_add")
-    for k in ("network_mode", "pid", "ipc", "userns_mode"):
+    for k in ("network_mode", "pid", "ipc", "userns_mode", "uts", "cgroup"):
         if risky(svc.get(k)):
             out.append("%s: host" % k)
-    if svc.get("devices"):
-        out.append("devices")
+    for k in ("devices", "device_cgroup_rules", "volumes_from"):
+        if svc.get(k):
+            out.append(k)
     for s in svc.get("security_opt") or []:
-        if isinstance(s, str) and ("unconfined" in s or "$" in s):
-            out.append("security_opt: %s" % ("unconfined" if "unconfined" in s else "a variable"))
+        if isinstance(s, str) and ("unconfined" in s or "disable" in s):
+            out.append("security_opt: %s" % ("unconfined" if "unconfined" in s else "label disabled"))
             break
     if svc.get("use_api_socket"):
         out.append("use_api_socket")
     for v in svc.get("volumes") or []:
         src = volume_source(v)
         if isinstance(src, str) and src.startswith("/"):
-            norm = os.path.normpath(src)
-            if norm in RISKY_BINDS:
-                out.append("a bind mount of %s" % norm)
+            out.append("a bind mount of %s" % host_path(src))
     return ["WARN: service %s: %s" % (name, w) for w in out]
+
+
+def top_warnings(docs):
+    """Named volumes that bind a host path, and networks that are the host's."""
+    out = []
+    for doc in docs:
+        for n, v in sorted((doc.get("volumes") or {}).items()):
+            opts = (v or {}).get("driver_opts") if isinstance(v, dict) else None
+            if isinstance(opts, dict) and opts.get("device"):
+                out.append("WARN: volume %s: it binds the host path %s" % (n, opts.get("device")))
+        for n, v in sorted((doc.get("networks") or {}).items()):
+            if isinstance(v, dict) and v.get("name") == "host":
+                out.append("WARN: network %s: the host network" % n)
+    return out
 
 
 def same(a, b):
@@ -379,7 +454,7 @@ def diff(old, new):
         if o is None:
             img = image_of(new, name)
             lines.append("+ new service %s: %s %s" % (name, label(img), short(img)))
-            warn += warnings(name, n)
+            warn += warnings(name, effective(new, name))
             continue
         if n is None:
             lines.append("- removed service %s" % name)
@@ -397,7 +472,7 @@ def diff(old, new):
             changed = True
             lines.append("~ %s: changed %s (values not shown)" % (name, ", ".join(keys)))
         if changed:
-            warn += warnings(name, n)
+            warn += warnings(name, effective(new, name))
     return warn, lines
 
 
@@ -409,10 +484,26 @@ def read_env(tree):
         return f.read(MAX_FILE)
 
 
+def tops(tree, files):
+    out = {}
+    for rel in files:
+        doc = load(tree, rel)
+        for k in ("volumes", "networks", "secrets", "configs"):
+            if doc.get(k):
+                out.setdefault(k, {}).update(doc[k])
+    return out
+
+
 def summary(old, tree, files):
     new_s = merged(tree, files)
     old_s = merged(old, files) if old else {}
     warn, lines = diff(old_s, new_s)
+    new_t = tops(tree, files)
+    old_t = tops(old, files) if old else {}
+    changed_tops = sorted(k for k in set(new_t) | set(old_t) if not same(new_t.get(k), old_t.get(k)))
+    if changed_tops:
+        lines.append("~ changed top-level %s (values not shown)" % ", ".join(changed_tops))
+        warn = top_warnings([new_t]) + warn
     if old and read_env(old) != read_env(tree):
         lines.append(".env changed (values not shown)")
     if not old and read_env(tree) is not None:

@@ -30,11 +30,16 @@ pg_report() {
 }
 
 # The uid that may own a file besides root: the user that runs the script.
-# As root, that is root only. PULLGATE_RECIPE_TEST_UID changes it, for the
-# tests of a file that is "not root's"; pullgate never passes it
+# As root, that is root only. When not root, PULLGATE_RECIPE_TEST_UID
+# changes it, for the tests of a file that is "not root's"; pullgate never
+# passes it
 # (DESIGN.md section 11 lists the whole environment of a command).
 pg_self_uid() {
-	printf '%s\n' "${PULLGATE_RECIPE_TEST_UID:-$(id -u)}"
+	_u=$(id -u)
+	if [ "$_u" != 0 ] && [ -n "${PULLGATE_RECIPE_TEST_UID:-}" ]; then
+		_u=$PULLGATE_RECIPE_TEST_UID
+	fi
+	printf '%s\n' "$_u"
 }
 
 pg_owner_ok() {

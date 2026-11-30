@@ -981,9 +981,11 @@ one thing while another runs: `build:` (code from the repo on the host),
 an image by tag (the registry serves another image after the tap), an
 `include:` of a host path or a URL (a compose tool reads it by itself),
 an `env_file` or a secret file of `/etc/shadow`, a symlink in the repo to
-a host file, a `$VAR` in a path or an image that `.env` fills in only at
-apply time, a `COMPOSE_FILE` in `.env`, or a key twice so that two
-readers see two values. Or it hides a `privileged: true` among other
+a host file, a `$VAR` in a path, a mode or an image that `.env` fills in
+only at apply time, a `COMPOSE_FILE` in `.env`, a `provider:` that runs a
+host program, or a key twice so that two readers see two values. Or a
+container that mounts the project rewrites the compose file that root
+runs at the next rollback. Or it hides a `privileged: true` among other
 changes.
 
 *Defense.* `check` reads the files as data with PyYAML's safe loader
@@ -991,7 +993,9 @@ changes.
 values) and refuses all of the above **before** any compose tool reads
 the files. Then `compose config --no-interpolate` may check the model; it
 needs no daemon. `apply` runs the same rules again as root, because
-`check` is not trusted (T3). Images must carry a digest, so the approved
+`check` is not trusted (T3), copies the tree to a new folder for every
+apply (never one that a container could have changed), and checks that
+copy too. A bind mount of a compose file or `.env` is refused. Images must carry a digest, so the approved
 commit fixes what runs; with `verify` on, `cosign verify` checks each
 digest against a policy in the host settings. The summary shows names and
 keys, never values, and puts its `WARN: ` lines for risky settings first.
