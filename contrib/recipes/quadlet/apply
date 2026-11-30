@@ -86,7 +86,7 @@ done <"$QL_TMP/plan"
 # Every other unit of the instance must run too, for example one that a
 # failed apply stopped before a rollback.
 ql_py units --tree "$PULLGATE_TREE" >"$QL_TMP/units" || pg_die "apply: could not list the units."
-while read -r unit cname hc; do
+while read -r unit _; do
 	if [ "$("$SYSTEMCTL" is-active -- "$unit" 2>/dev/null || true)" = inactive ]; then
 		"$SYSTEMCTL" start -- "$unit" || pg_die "apply: systemctl start $unit failed."
 		pg_report "start $unit"
