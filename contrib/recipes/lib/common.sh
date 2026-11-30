@@ -53,6 +53,10 @@ pg_owner_ok() {
 # section 4.
 pg_safe_parents() {
 	_p=$1
+	case $_p in
+	/*) ;;
+	*) pg_die "$_p is not an absolute path. Fix: use an absolute path." ;;
+	esac
 	_leaf=1
 	while :; do
 		[ -e "$_p" ] || [ -L "$_p" ] || pg_die "$_p does not exist. Fix: create it as root with mode 0755."
@@ -134,6 +138,10 @@ pg_init() {
 		esac
 		PG_SETTINGS=/etc/pullgate-recipes/$PULLGATE_INSTANCE/settings.toml
 	fi
+	case $PG_SETTINGS in
+	/*) ;;
+	*) pg_die "the settings path \"$PG_SETTINGS\" is not absolute. Fix: give --settings an absolute path." ;;
+	esac
 	PG_SETTINGS_DIR=$(dirname -- "$PG_SETTINGS")
 	pg_safe_file "$PG_SETTINGS"
 	# Parse the whole file once now, so a bad file fails here.

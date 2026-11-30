@@ -139,7 +139,8 @@ cr_auth() {
 # cr_inspect FILE: the containers of the project, as JSON in FILE.
 cr_inspect() {
 	pg_program "$RT" "$RUNTIME"
-	_ids=$("$RT" ps -a -q --filter "label=com.docker.compose.project=$NAME")
+	# Not the one-off containers of "compose run".
+	_ids=$("$RT" ps -a -q --filter "label=com.docker.compose.project=$NAME" --filter "label=com.docker.compose.oneoff=False")
 	if [ -z "$_ids" ]; then
 		echo '[]' >"$1"
 		return 0

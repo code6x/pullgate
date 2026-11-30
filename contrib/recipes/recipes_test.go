@@ -490,6 +490,7 @@ func TestCheckRefuses(t *testing.T) {
 		{"a YAML tag", map[string]string{"compose.yaml": compose(good + "    command: !!python/object:os.system ls\n")}, "", "is not valid YAML"},
 		{"no healthcheck when required", map[string]string{"compose.yaml": compose(good)}, "require_healthcheck = true\n", "has no healthcheck"},
 		{"no compose file", map[string]string{"other.yaml": compose(good)}, "", "is not in the commit"},
+		{"a value of the wrong type", map[string]string{"compose.yaml": compose(good + "    volumes: 5\n")}, "", "has the wrong type"},
 		{"provider", map[string]string{"compose.yaml": compose(good + "    provider:\n      type: /bin/sh\n")}, "", "has provider:, which runs a program on the host"},
 		{"models", map[string]string{"compose.yaml": compose(good) + "models:\n  m:\n    model: ai/x\n"}, "", "the top key 'models' is not a key"},
 		{"x-podman", map[string]string{"compose.yaml": compose(good + "    x-podman:\n      rootfs: /\n")}, "", "x-podman is not allowed"},
@@ -534,6 +535,12 @@ func TestCheckPasses(t *testing.T) {
 	out, code := h.run("check", map[string]string{"PULLGATE_TREE": tr})
 	if code != 0 {
 		t.Fatalf("code %d:\n%s", code, out)
+	}
+	// A merge key with an override of one of its keys is good YAML.
+	merge := h.tree(map[string]string{"compose.yaml": "x-base: &base\n  restart: always\n  image: example/app@sha256:" + d1 + "\n" +
+		compose("  web:\n    <<: *base\n    restart: \"no\"\n")})
+	if out, code := h.run("check", map[string]string{"PULLGATE_TREE": merge}); code != 0 {
+		t.Fatalf("a merge key with an override: code %d:\n%s", code, out)
 	}
 	if want := "compose -p example --project-directory " + tr + " -f " + tr + "/compose.yaml config --no-interpolate --quiet"; !strings.Contains(h.dockerLog(), want) {
 		t.Fatalf("the model check did not run as %q:\n%s", want, h.dockerLog())
@@ -754,6 +761,13 @@ func TestSummary(t *testing.T) {
 			seenOther = true
 		}
 	}
+	// A compose file that the old tree does not have counts as empty there.
+	h2 := newHost(t, "files = [\"compose.yaml\", \"compose.override.yaml\"]\n")
+	o2 := h2.tree(map[string]string{"compose.yaml": compose(web(d1))})
+	n2 := h2.tree(map[string]string{"compose.yaml": compose(web(d1)), "compose.override.yaml": compose("  web:\n    privileged: true\n")})
+	if out, code := h2.run("summary", map[string]string{"PULLGATE_TREE": n2, "PULLGATE_OLD_TREE": o2}); code != 0 || !strings.Contains(out, "WARN: service web: privileged: true") {
+		t.Fatalf("a new compose file: code %d:\n%s", code, out)
+	}
 	// The first apply: every service is new.
 	out, code = h.run("summary", map[string]string{"PULLGATE_TREE": old})
 	if code != 0 || !strings.Contains(out, "+ new service web: example/app:1.4 "+d1[:12]) || !strings.Contains(out, ".env is new (values not shown)") {
@@ -928,7 +942,7 @@ func TestHealth(t *testing.T) {
 			if c.code != 0 && strings.Contains(out, "service extra") {
 				t.Fatalf("a service of a profile was waited for:\n%s", out)
 			}
-			if !strings.Contains(h.dockerLog(), "ps -a -q --filter label=com.docker.compose.project=example") {
+			if !strings.Contains(h.dockerLog(), "ps -a -q --filter label=com.docker.compose.project=example --filter label=com.docker.compose.oneoff=False") {
 				t.Fatalf("docker calls:\n%s", h.dockerLog())
 			}
 		})

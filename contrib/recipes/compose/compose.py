@@ -69,15 +69,19 @@ class Loader(yaml.SafeLoader):
 
 
 def _mapping(loader, node, deep=False):
-    loader.flatten_mapping(node)
+    # Only the keys of the mapping itself: a key that overrides a key of a
+    # merge (<<: *base) is fine, as in compose.
     seen = set()
     for k, _ in node.value:
+        if k.tag == "tag:yaml.org,2002:merge":
+            continue
         key = loader.construct_object(k, deep=deep)
         if not isinstance(key, (str, int, float, bool)) or key is None:
             raise Refuse("line %d: a key that is not a plain value" % (k.start_mark.line + 1))
         if key in seen:
             raise Refuse("line %d: the key %r is set twice" % (k.start_mark.line + 1, key))
         seen.add(key)
+    loader.flatten_mapping(node)
     return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
 
 
@@ -151,12 +155,21 @@ def load(tree, rel):
     return doc
 
 
-def merged(tree, files):
+def load_old(tree, rel):
+    """A file of the old tree: one that is missing or bad there counts as
+    empty, so a new file in the settings does not break the summary."""
+    try:
+        return load(tree, rel)
+    except Refuse:
+        return {}
+
+
+def merged(tree, files, old=False):
     """The services of all files, a later file over an earlier one, key by
     key. Good enough for the names and keys of the summary."""
     services = {}
     for rel in files:
-        doc = load(tree, rel)
+        doc = load_old(tree, rel) if old else load(tree, rel)
         for name, svc in (doc.get("services") or {}).items():
             if isinstance(svc, dict):
                 services.setdefault(name, {}).update(svc)
@@ -484,10 +497,10 @@ def read_env(tree):
         return f.read(MAX_FILE)
 
 
-def tops(tree, files):
+def tops(tree, files, old=False):
     out = {}
     for rel in files:
-        doc = load(tree, rel)
+        doc = load_old(tree, rel) if old else load(tree, rel)
         for k in ("volumes", "networks", "secrets", "configs"):
             if doc.get(k):
                 out.setdefault(k, {}).update(doc[k])
@@ -496,10 +509,10 @@ def tops(tree, files):
 
 def summary(old, tree, files):
     new_s = merged(tree, files)
-    old_s = merged(old, files) if old else {}
+    old_s = merged(old, files, old=True) if old else {}
     warn, lines = diff(old_s, new_s)
     new_t = tops(tree, files)
-    old_t = tops(old, files) if old else {}
+    old_t = tops(old, files, old=True) if old else {}
     changed_tops = sorted(k for k in set(new_t) | set(old_t) if not same(new_t.get(k), old_t.get(k)))
     if changed_tops:
         lines.append("~ changed top-level %s (values not shown)" % ", ".join(changed_tops))
@@ -517,7 +530,7 @@ def summary(old, tree, files):
 
 def report(old, tree, files):
     new_s = merged(tree, files)
-    old_s = merged(old, files) if old else {}
+    old_s = merged(old, files, old=True) if old else {}
     for name in sorted(set(old_s) | set(new_s)):
         oi = image_of(old_s, name) if name in old_s else None
         ni = image_of(new_s, name) if name in new_s else None
@@ -663,6 +676,10 @@ def main(argv):
             return 2
     except Refuse as e:
         print("refused: %s" % e, file=sys.stderr)
+        return 1
+    except (TypeError, AttributeError, KeyError) as e:
+        # A value of the wrong type somewhere in the files.
+        print("refused: a value in the compose files has the wrong type for this recipe (%s). Fix: check the files with the compose file format" % e.__class__.__name__, file=sys.stderr)
         return 1
     except (OSError, ValueError) as e:
         print("compose.py %s failed: %s" % (a.cmd, e.__class__.__name__), file=sys.stderr)
