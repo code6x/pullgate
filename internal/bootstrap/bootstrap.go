@@ -82,8 +82,9 @@ type Options struct {
 	ReplaceConfig bool   // --replace-config: write the recipe's NAME.toml over the one there, with a backup
 	Host          string // the value of @HOST@; "" is the host name (tests set it)
 
-	local    map[string]*local
-	keepMode bool // recipe update: the mode of the config stays
+	local        map[string]*local
+	keepMode     bool // recipe update: the mode of the config stays
+	wasInstalled bool // at the checks, the running file was Setup.Binary
 	// probe replaces git ls-remote in tests (a fake git host that checks
 	// the key); nil is the real one.
 	probe func(ctx context.Context, url, branch, key, knownHosts string) error
@@ -344,6 +345,9 @@ func Run(ctx context.Context, o *Options) error {
 		}
 	}
 	if err := o.withUpdateLock(ctx, func() error {
+		if err := o.checkNoUpdate(); err != nil {
+			return err
+		}
 		if o.Add {
 			// Last: the listener asks for a new instance only once it is
 			// set up. Under the lock: it reads listener.toml and writes

@@ -339,3 +339,41 @@ func TestUnitsCheckedAgainUnderTheLock(t *testing.T) {
 		t.Fatalf("the unit of the update was replaced: %q", b)
 	}
 }
+
+// An update that replaced the binary while bootstrap waited for the
+// pairing: the last step (listener.toml and the enable) stops.
+func TestNoEnableAfterAnUpdateReplacedTheBinary(t *testing.T) {
+	dir := t.TempDir()
+	installed := filepath.Join(dir, "pullgate")
+	if err := os.WriteFile(installed, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := newRecipeFx(t, recipeFiles(), "--add")
+	a.o.TokenStdin, a.o.APIURL = false, DefaultAPI
+	a.paired()
+	a.o.Setup.Binary, a.o.Setup.Self = installed, fi
+	lp := filepath.Join(a.etc, "listener.toml")
+	before, _ := os.ReadFile(lp)
+	// git ls-remote runs between the locks: the update comes then.
+	next := filepath.Join(dir, ".next")
+	if err := os.WriteFile(next, []byte("#!/bin/sh\n# new\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	a.o.probe = func(context.Context, string, string, string, string) error {
+		return os.Rename(next, installed)
+	}
+	err = Run(context.Background(), a.o)
+	if err == nil || !strings.Contains(err.Error(), "an update replaced") || !strings.Contains(err.Error(), "Fix:") {
+		t.Fatalf("bootstrap: %v\n%s", err, a.out.String())
+	}
+	if after, _ := os.ReadFile(lp); string(after) != string(before) {
+		t.Fatal("listener.toml changed")
+	}
+	if a.enabled() {
+		t.Fatal("units were enabled")
+	}
+}

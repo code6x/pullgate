@@ -208,7 +208,18 @@ func (o *Options) checkSetup() error {
 	if _, err := o.userNames(); err != nil {
 		return err
 	}
+	o.wasInstalled = sameFile(o.Setup.Binary, o.Setup.Self)
 	return o.Setup.checkBinary(o.Setup.unitsDiffer())
+}
+
+// checkNoUpdate stops bootstrap when it ran as the installed pullgate,
+// and an update replaced that file while it waited: its list of units
+// to enable is the list of the old version.
+func (o *Options) checkNoUpdate() error {
+	if o.Setup == nil || o.Setup.Binary == "" || !o.wasInstalled || sameFile(o.Setup.Binary, o.Setup.Self) {
+		return nil
+	}
+	return fmt.Errorf("an update replaced %s while bootstrap ran, so this bootstrap is the old version. Its instances may be set up, but no unit was enabled (and with --add, listener.toml was not changed). Fix: run %s bootstrap again with the same options", o.Setup.Binary, o.Setup.Binary)
 }
 
 // users makes the listener user and the check user of each instance, as

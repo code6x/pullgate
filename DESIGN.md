@@ -1505,7 +1505,10 @@ or a bootstrap and `/update`, never write them at the same time, and an
 hold the lock while it waits for the pairing code, for `git ls-remote`
 or for a recipe's setup. Each time it takes the lock, it waits for it
 at most 15 minutes, then stops with what to do. It checks the binary of
-the units again under the lock: an update may have run while it waited. It never takes an instance lock, so the `apply`
+the units again under the lock: an update may have run while it waited.
+When it ran as the installed pullgate and an update replaced that file
+between two of its locks, it stops before the last one (the `--add` of
+`listener.toml` and the enable) and says to run it again. It never takes an instance lock, so the `apply`
 of an instance may run bootstrap while it holds its own lock. Two
 fetches of the same recipe version at the same time use one folder: the
 second one checks the folder of the first one (section 19 step 7).
