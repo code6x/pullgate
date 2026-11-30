@@ -147,6 +147,7 @@ func TestAnsibleCheckNothingToApply(t *testing.T) {
 		{tr, []string{"site.yml"}, 0},
 		{tr, []string{"files/motd"}, 0},
 		{dyn, []string{"README.md"}, 0},
+		{h.tree(repo(map[string]string{"inventory.ini": "[webservers]\nexample-host\n[dbservers]\ndb[01:03]\n"})), []string{"group_vars/dbservers.yml"}, 0},
 	}
 	for _, c := range cases {
 		out, code := h.run("check", map[string]string{"PULLGATE_TREE": c.tree, "PULLGATE_OLD_TREE": old, "PULLGATE_CHANGED_FILES": h.changed(c.changed...)})
@@ -225,6 +226,33 @@ func TestAnsibleSummary(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
+	}
+	// A symlinked folder never makes the summary read a host file.
+	h4 := newAnsibleHost(t, "show_values = true\n")
+	hostDir := filepath.Join(h4.base, "hostdir")
+	write(t, filepath.Join(hostDir, "example-host.yml"), "db_password: hunter2\n", 0o644)
+	o4 := h4.tree(repo(nil))
+	n4 := h4.tree(repo(map[string]string{"host_vars/example-host.yml": "", "host_vars/other-host.yml": ""}))
+	if err := os.Symlink(hostDir, filepath.Join(n4, "host_vars")); err != nil {
+		t.Fatal(err)
+	}
+	out, _ = h4.run("summary", map[string]string{"PULLGATE_TREE": n4, "PULLGATE_OLD_TREE": o4})
+	if strings.Contains(out, "hunter2") || strings.Contains(out, "db_password") {
+		t.Fatalf("the summary read a host file through a symlink:\n%s", out)
+	}
+	// A role that only a dependency in meta/main.yml names, and Jinja in vars.
+	h5 := newAnsibleHost(t, "")
+	o5 := h5.tree(repo(map[string]string{"roles/web/meta/main.yml": "dependencies:\n  - role: dep\n", "roles/dep/tasks/main.yml": "- debug: msg=a\n"}))
+	n5 := h5.tree(repo(map[string]string{"roles/web/meta/main.yml": "dependencies:\n  - role: dep\n", "roles/dep/tasks/main.yml": "- shell: id\n",
+		"group_vars/prod.yml": "env: \"{{ lookup('pipe', 'id') }}\"\n"}))
+	out, _ = h5.run("summary", map[string]string{"PULLGATE_TREE": n5, "PULLGATE_OLD_TREE": o5})
+	for _, want := range []string{"playbook site.yml: may run (", "role dep changed", "WARN: vars group_vars/prod.yml: env holds a Jinja expression"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("no %q in:\n%s", want, out)
+		}
+	}
+	if _, code := h5.run("check", map[string]string{"PULLGATE_TREE": n5, "PULLGATE_OLD_TREE": o5, "PULLGATE_CHANGED_FILES": h5.changed("roles/dep/tasks/main.yml")}); code != 0 {
+		t.Fatalf("a role of a dependency: check code %d, want 0", code)
 	}
 	// show_values = true shows the values (never of a vault file).
 	h3 := newAnsibleHost(t, "show_values = true\n")

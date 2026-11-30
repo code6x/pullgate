@@ -86,12 +86,19 @@ exit 3. When unsure, it does not exit 3.
 - Per playbook: "may run", with the reasons (the playbook, a role it
   lists, `host_vars` of the limit host, `group_vars` of its groups, other
   files), or "nothing that it reads changed". The roles come from
-  `roles:`, and from `import_role` and `include_role` with a plain name.
-  A name with `{{`, or another dynamic include, makes it "may run
-  (dynamic include)". It errs on the side of "may run".
+  `roles:`, and from `import_role` and `include_role` with a plain name
+  (also `ansible.builtin.` and `ansible.legacy.`). A changed role counts
+  as used when any YAML file outside the role names it (a play, a task
+  file, or the `dependencies` of another role). A name with `{{`, or
+  another dynamic include, makes it "may run (dynamic include)". A
+  `limit` that is a pattern, or an inventory with host ranges or that is
+  a program, makes every `host_vars` and `group_vars` file count. It
+  errs on the side of "may run".
 - Per vars file (`host_vars`, `group_vars`, `defaults` and `vars` of
   roles): the names of the changed keys. Values only with `show_values =
-  true`. A vault file: its name only.
+  true`. A vault file: its name only. A changed value with `{{` or `{%`
+  gets a `WARN: ` line (with no value): Jinja runs as root at apply time.
+  A path with a symlink on its way is never read.
 - "Ansible's dry run (--check --diff) runs as root after Apply, before
   the real run." when `dry_run_first` is on.
 
@@ -104,7 +111,9 @@ exit 3. When unsure, it does not exit 3.
    writes, never `ansible.cfg` of the repo.
 3. **The dry run** (`dry_run_first = true`): `ansible-playbook --check
    --diff` with the same arguments. Its output goes to the journal, and a
-   count ("dry run: 4 changed tasks in 2 plays") to the report. A failed
+   count ("dry run: 4 changed tasks in 2 plays") to the report. Only its
+   `PLAY` and `TASK` lines go to the journal: `--diff` can show the values
+   of secrets. A failed
    dry run stops the apply: the real run does not start.
 4. **The real run**: `ansible-playbook -i INVENTORY -c CONNECTION --limit
    LIMIT [--vault-password-file FILE] -- PLAYBOOK…`, in the repo. Never

@@ -57,7 +57,8 @@ if [ "$DRY_RUN_FIRST" = true ]; then
 		tail -n 20 "$AN_TMP/dry.log"
 		pg_die "apply: the dry run (ansible-playbook --check --diff) failed (see above). The real run did not start."
 	fi
-	cat "$AN_TMP/dry.log"
+	# Not the whole log: --diff can show the values of secrets.
+	grep -E '^(PLAY|TASK) ' "$AN_TMP/dry.log" || true
 	pg_report "$(an_py recap --tree "$PULLGATE_TREE" --log "$AN_TMP/dry.log" --dry-run)"
 fi
 

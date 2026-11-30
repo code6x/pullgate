@@ -16,4 +16,5 @@ set --
 [ "$SHOW_VALUES" != true ] || set -- "$@" --show-values
 [ "$USE_TREE_CONFIG" != true ] || set -- "$@" --use-tree-config
 [ "$DRY_RUN_FIRST" != true ] || set -- "$@" --dry-run-first
+[ -z "${PULLGATE_CHANGED_FILES:-}" ] || set -- "$@" --changed "$PULLGATE_CHANGED_FILES"
 an_py summary --old "${PULLGATE_OLD_TREE:-}" --tree "$PULLGATE_TREE" "$@"
