@@ -1,0 +1,14 @@
+#!/bin/sh
+# summary: the new migrations, the kinds of their statements, and WARN
+# lines first for destructive SQL, contract steps and "no backup".
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/migrate.sh"
+pg_init "$@"
+mg_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+mg_py summary --tool "$TOOL" --dir "$DIR" --tree "$PULLGATE_TREE" --old "${PULLGATE_OLD_TREE:-}" --backup "$BACKUP"

@@ -1052,6 +1052,27 @@ downloads collections.
 owner approved. The dry run is also code of the commit, so it runs only
 after the tap.
 
+### T30. A migration that cannot be undone (the `migrate` recipe)
+
+*Attack or accident.* A commit drops a column or a table. A rollback, or
+an owner who sets `on_failure = "rollback"`, runs the older migrations
+folder against the newer database. Or a commit rewrites a migration that
+ran already, so the history in the repo no longer matches the database.
+Or the summary hides a `DROP` among other changes.
+
+*Defense.* `apply` makes a backup before each migration (a failed backup
+migrates nothing), fails at once in a rollback, and refuses an instance
+config whose `on_failure` is not `"pause"`. `check` refuses a changed or
+removed applied migration and one out of order. The summary puts
+`WARN: ` lines first for destructive SQL, contract steps and "no
+backup". The database URL is in a file of root (0600) that only `apply`
+and `health` read; the recipe passes it by environment where the tool
+allows it.
+
+*Left.* The warnings are text matches and can miss a case. A migration
+runs as the database user of the URL, with all its rights. golang-migrate
+takes the URL only in argv. The backups stay on the host.
+
 ## 6. Out of scope
 
 - An attacker who is root on the host.

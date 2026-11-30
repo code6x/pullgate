@@ -1,0 +1,25 @@
+#!/bin/sh
+# check: the names and text of the migration files, as the check user
+# (DESIGN.md rule 3). It never connects to the database. Exit 0: pass.
+# Exit 3: no file in the migrations folder changed. Else: refused.
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/migrate.sh"
+pg_init "$@"
+mg_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+mg_rules "$PULLGATE_TREE" "${PULLGATE_OLD_TREE:-}" || exit 1
+if [ -n "${PULLGATE_OLD_TREE:-}" ] && [ -n "${PULLGATE_CHANGED_FILES:-}" ]; then
+	rc=0
+	mg_py relevant --dir "$DIR" --changed "$PULLGATE_CHANGED_FILES" || rc=$?
+	if [ "$rc" = 3 ]; then
+		echo "No migration changed."
+		exit 3
+	fi
+	[ "$rc" = 0 ] || exit 1
+fi
+echo "migrate: the migrations pass the checks."

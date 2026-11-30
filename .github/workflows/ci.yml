@@ -50,8 +50,11 @@ jobs:
       - run: git --version
       # The tests of the recipes that pullgate ships (contrib/recipes/)
       # run their scripts with /usr/bin/python3 and PyYAML.
-      - name: PyYAML for the recipe tests
-        run: /usr/bin/python3 -c 'import yaml' || { sudo apt-get update && sudo apt-get install -y python3-yaml; }
+      - name: PyYAML and sqlite3 for the recipe tests
+        run: |
+          if ! /usr/bin/python3 -c 'import yaml' || [ ! -x /usr/bin/sqlite3 ]; then
+            sudo apt-get update && sudo apt-get install -y python3-yaml sqlite3
+          fi
       - run: go test -race ./...
       - name: Build static binaries
         run: |

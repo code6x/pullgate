@@ -1,0 +1,30 @@
+#!/bin/sh
+# setup: once, as root, at pullgate bootstrap --recipe. It writes the
+# default settings file if there is none, and checks the tools.
+set -eu
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/migrate.sh"
+settings=
+if [ "${1:-}" = --settings ] && [ $# -ge 2 ]; then
+	settings=$2
+fi
+case ${PULLGATE_INSTANCE:-} in
+'' | *[!a-z0-9-]*) pg_die "PULLGATE_INSTANCE is empty or not an instance name. Fix: run this from pullgate bootstrap --recipe." ;;
+esac
+[ -n "$settings" ] || settings=/etc/pullgate-recipes/$PULLGATE_INSTANCE/settings.toml
+umask 022
+if [ ! -e "$settings" ] && [ ! -L "$settings" ]; then
+	mkdir -p -- "$(dirname -- "$settings")"
+	cp -- "$RECIPE_DIR/settings.default.toml" "$settings.new"
+	chmod 0644 -- "$settings.new"
+	mv -- "$settings.new" "$settings"
+	echo "migrate: wrote the default settings to $settings. Set database_url_file and the backup, then run the bootstrap again."
+fi
+pg_init --settings "$settings"
+mg_load
+pg_program "$TOOL_PATH" tool_path
+mg_url
+echo "migrate: setup of $NAME is done."

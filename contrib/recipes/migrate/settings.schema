@@ -1,0 +1,17 @@
+# The keys of settings.toml: key, type, default ("-" is empty, a list is
+# comma separated). README.md of the recipe says what each one does.
+tool string dbmate
+tool_path program /usr/local/bin/dbmate
+python3 program /usr/bin/python3
+migrations_dir string migrations
+database_url_file string -
+backup string -
+backup_command list -
+pg_dump program /usr/bin/pg_dump
+mysqldump program /usr/bin/mysqldump
+sqlite3 program /usr/bin/sqlite3
+backup_dir string -
+backup_keep int 5
+min_free_mib int 1024
+allow_out_of_order bool false
+config_dir string /etc/pullgate

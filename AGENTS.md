@@ -56,6 +56,8 @@ goes into core and what goes into a recipe.
   (DESIGN.md section 16). Its tests are `install_linux_test.go`, at the
   root. CI runs a pinned ShellCheck on it.
 - `test/e2e/` - the end-to-end test. Build tag `e2e`.
+- `docs/database-migrations.md` - how to change a database through
+  pullgate (the `migrate` recipe).
 - `docs/architecture.md` - what is core and what is a recipe. Read it
   before you add a feature.
 - `docs/releasing.md` - how releases are made and checked. Only the owner
