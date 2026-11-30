@@ -686,6 +686,17 @@ the owner sees a workaround that a release made unneeded. A unit that the
 owner disabled stays disabled; only a unit that is new in this version is
 enabled.
 
+*Accident: a bootstrap and an update at the same time.* Both write the
+units, and bootstrap writes `listener.toml`. Every bootstrap takes
+`_update/lock`, the lock of the update, around those writes (DESIGN.md
+section 17), and waits at most 15 minutes for it each time. So the update never
+finds a half-written unit, and two `--add` never lose an instance from
+`listener.toml` (`TestAddWaitsForTheUpdateLock`,
+`TestTwoAddsAtTheSameTimeKeepBothInstances`). Bootstrap writes no unit
+that differs when the program that runs is not `/usr/local/bin/pullgate`,
+the program the units start: else an older or a test build could put its
+units under the installed version (`TestUnitsOnlyFromTheInstalledBinary`).
+
 *Name space.* The updates use `/var/lib/pullgate/_update/` and
 `/var/spool/pullgate/_update/`. An instance name matches
 `[a-z0-9][a-z0-9-]{0,31}`, so no instance can be named `_update`, and an

@@ -472,20 +472,7 @@ func (f *Fetcher) unpack(src Source, tarball []byte, sum string) (string, *Manif
 	repoDir := filepath.Join(f.Dir, src.Owner, src.Repo)
 	final := filepath.Join(repoDir, src.Version)
 	if _, err := os.Lstat(final); err == nil {
-		if err := safedir.CheckParents(repoDir, f.UID); err != nil {
-			return "", nil, fmt.Errorf("the recipes folder is not safe: %w", err)
-		}
-		m, err := f.checkExisting(final, sum)
-		if err == nil {
-			err = m.CheckRequires(f.look())
-		}
-		if err == nil && f.Check != nil {
-			err = f.Check(final, m)
-		}
-		if err != nil {
-			return "", nil, err
-		}
-		return final, m, nil
+		return f.useExisting(repoDir, final, sum)
 	}
 	// The temporary folder is at the root of the recipes, so a failed
 	// check leaves no OWNER/REPO folder either.
@@ -529,9 +516,34 @@ func (f *Fetcher) unpack(src Source, tarball []byte, sum string) (string, *Manif
 		return "", nil, err
 	}
 	if err := os.Rename(tmp, final); err != nil {
+		if _, lerr := os.Lstat(final); lerr == nil {
+			// Another fetch of the same version (a bootstrap at the same
+			// time) was first: use its folder, with every check of a
+			// folder that is there already.
+			return f.useExisting(repoDir, final, sum)
+		}
 		return "", nil, err
 	}
 	ok = true
+	return final, m, nil
+}
+
+// useExisting is a version folder that is there already: it must pass
+// the checks of section 19 step 7, requires and the Check hook.
+func (f *Fetcher) useExisting(repoDir, final, sum string) (string, *Manifest, error) {
+	if err := safedir.CheckParents(repoDir, f.UID); err != nil {
+		return "", nil, fmt.Errorf("the recipes folder is not safe: %w", err)
+	}
+	m, err := f.checkExisting(final, sum)
+	if err == nil {
+		err = m.CheckRequires(f.look())
+	}
+	if err == nil && f.Check != nil {
+		err = f.Check(final, m)
+	}
+	if err != nil {
+		return "", nil, err
+	}
 	return final, m, nil
 }
 

@@ -353,3 +353,56 @@ func TestRequiresAgain(t *testing.T) {
 		t.Fatalf("fetch: %v", err)
 	}
 }
+
+// Another fetch of the same version renames its folder first, just
+// before this one: this fetch uses that folder only after the checks of a
+// folder that is there already, and leaves no temporary folder.
+func TestFetchRaceUsesTheOtherFolderAfterItsChecks(t *testing.T) {
+	for name, tc := range map[string]struct {
+		spoil func(dir string) error
+		want  string
+	}{
+		"a good folder":      {func(string) error { return nil }, ""},
+		"writable by others": {func(d string) error { return os.Chmod(d, 0o777) }, "is not safe"},
+		"a file that changed": {func(d string) error {
+			return os.WriteFile(filepath.Join(d, "bin/apply.sh"), []byte("#!/bin/sh\nevil\n"), 0o755)
+		}, "does not match its record"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRel(t, tarball(t, good()))
+			res, err := r.fetch()
+			if err != nil {
+				t.Fatal(err)
+			}
+			saved := filepath.Join(r.f.Dir, "saved")
+			if err := os.Rename(res.Dir, saved); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.spoil(saved); err != nil {
+				t.Fatal(err)
+			}
+			checks := 0
+			r.f.Check = func(dir string, _ *Manifest) error {
+				checks++
+				if checks == 1 {
+					// The other fetch wins the rename now.
+					return os.Rename(saved, res.Dir)
+				}
+				if dir != res.Dir {
+					return fmt.Errorf("checked %s, want %s", dir, res.Dir)
+				}
+				return nil
+			}
+			_, err = r.fetch()
+			switch {
+			case tc.want == "" && (err != nil || checks != 2):
+				t.Fatalf("fetch: %v, %d checks", err, checks)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Fatalf("fetch: %v, want %q", err, tc.want)
+			}
+			if left, _ := filepath.Glob(filepath.Join(r.f.Dir, ".tmp-*")); len(left) != 0 {
+				t.Fatalf("temporary folders left: %v", left)
+			}
+		})
+	}
+}

@@ -82,8 +82,9 @@ type Options struct {
 	ReplaceConfig bool   // --replace-config: write the recipe's NAME.toml over the one there, with a backup
 	Host          string // the value of @HOST@; "" is the host name (tests set it)
 
-	local    map[string]*local
-	keepMode bool // recipe update: the mode of the config stays
+	local        map[string]*local
+	keepMode     bool // recipe update: the mode of the config stays
+	wasInstalled bool // at the checks, the running file was Setup.Binary
 	// probe replaces git ls-remote in tests (a fake git host that checks
 	// the key); nil is the real one.
 	probe func(ctx context.Context, url, branch, key, knownHosts string) error
@@ -268,6 +269,9 @@ func (o *Options) check() error {
 		}
 		o.say("--add: the host is paired. Kept from %s: owner_id %d, chat_id %d, the instances %s.", o.listenerPath(), l.OwnerID, l.ChatID, strings.Join(l.Instances, ", "))
 	}
+	if err := o.checkSetup(); err != nil {
+		return err
+	}
 	if o.Recipe != "" {
 		return o.locals()
 	}
@@ -289,13 +293,16 @@ func Run(ctx context.Context, o *Options) error {
 		}
 	}
 	if o.Setup != nil {
-		if err := o.users(ctx); err != nil {
-			return err
-		}
 		if err := o.dirs(); err != nil {
 			return err
 		}
-		if err := o.units(ctx); err != nil {
+		// The users and the units are shared by the whole host.
+		if err := o.withUpdateLock(ctx, func() error {
+			if err := o.users(ctx); err != nil {
+				return err
+			}
+			return o.units(ctx)
+		}); err != nil {
 			return err
 		}
 	}
@@ -337,17 +344,27 @@ func Run(ctx context.Context, o *Options) error {
 			}
 		}
 	}
-	if o.Add {
-		// Last: the listener asks for a new instance only once it is set up.
-		if err := o.addInstances(gid); err != nil {
+	if err := o.withUpdateLock(ctx, func() error {
+		if err := o.checkNoUpdate(); err != nil {
 			return err
 		}
+		if o.Add {
+			// Last: the listener asks for a new instance only once it is
+			// set up. Under the lock: it reads listener.toml and writes
+			// it again.
+			if err := o.addInstances(gid); err != nil {
+				return err
+			}
+		}
+		if o.Setup == nil {
+			return nil
+		}
+		return o.enable(ctx)
+	}); err != nil {
+		return err
 	}
 	if o.Setup == nil {
 		return nil
-	}
-	if err := o.enable(ctx); err != nil {
-		return err
 	}
 	o.say("Done. The first question comes when the timer runs, or at once with: systemctl start pullgate-run@%s.service", o.Instances[0].Name)
 	return nil
@@ -376,7 +393,7 @@ func (o *Options) pairAndWrite(ctx context.Context, gid int) error {
 		}
 		return err
 	}
-	if err := o.writeListener(token, owner, chat, gid); err != nil {
+	if err := o.withUpdateLock(ctx, func() error { return o.writeListener(token, owner, chat, gid) }); err != nil {
 		return err
 	}
 	o.say("Paired. Wrote %s and %s.", filepath.Join(o.EtcDir, "bot-token"), filepath.Join(o.EtcDir, "listener.toml"))

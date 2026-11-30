@@ -65,7 +65,7 @@ func newSetupFx(t *testing.T) *setupFx {
 			f.calls = append(f.calls, args)
 			return "", nil
 		},
-		Doctor: func(_ context.Context, before bool) int {
+		Doctor: func(_ context.Context, before bool, _ []string) int {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			f.doctors = append(f.doctors, before)

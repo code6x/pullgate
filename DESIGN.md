@@ -1254,7 +1254,8 @@ by hand), it closes the question.
 `warned` (release → time of its last notice), `check_at`, `check_note`,
 and `in_progress` (version, from, started) while an update runs.
 
-**Apply.** `pullgate update` takes the lock (`_update/lock`), reads the
+**Apply.** `pullgate update` takes the lock (`_update/lock`; every
+bootstrap takes it too, section 17), reads the
 approvals as in section 9 (code with a constant-time compare, time, once),
 and takes the version and the SHA-256 **from its own state**. Skip: a reply,
 nothing else. Apply, forward only (the version must be newer than its
@@ -1422,7 +1423,10 @@ of `--apply` (section 20).
    an ssh URL to a host other than `github.com` needs `--known-hosts`. A
    new instance (no `NAME.toml`) needs `--apply`. Nothing is asked or
    written before these pass.
-   **Then the setup:** the listener user `pullgate` and the check user of
+   The check users (below) and the binary of the units (below) are
+   checked here too.
+   **Then the setup:** the base directories (below), then the listener
+   user `pullgate` and the check user of
    each instance (`check_user` of an existing `NAME.toml`, else
    `pullgate-check-NAME`; it must not be the listener user) are made with
    `useradd --system --no-create-home --user-group --shell
@@ -1433,7 +1437,12 @@ of `--apply` (section 20).
    directory (`O_NOFOLLOW`) and read back. The units that the binary
    carries are written to `/etc/systemd/system` (owner root, 0644; a unit
    that differs is replaced, so changes belong in a drop-in), then
-   `systemctl daemon-reload`.
+   `systemctl daemon-reload`. A unit that differs is written only when
+   the program that runs is `/usr/local/bin/pullgate`, the program that
+   the units start (the same file: it compares the running file,
+   `/proc/self/exe`, so a process that an update replaced counts as
+   another program): the units of one version must start that version. Else bootstrap stops, before it writes anything, and
+   says to install this version there first.
 2. **The token.** It runs `systemd-ask-password` (no echo, not in the
    shell history, not an argument), or with `--token-stdin` reads the
    first line of stdin. It must look like a bot token. `getMe` checks it.
@@ -1474,7 +1483,9 @@ of `--apply` (section 20).
    Then it makes the state directory and the spool of the instance, as a
    run does (`state.Dir.Ensure`, `spool.Dirs.Ensure`, with read-back).
 5. **Doctor, then the enable.** It runs `pullgate doctor` on the instances
-   of the new `listener.toml`, without the checks that the units are
+   of the new `listener.toml` (with `--add`: only on the instances of this
+   run, and the listener, so a problem of another instance does not stop
+   an add), without the checks that the units are
    enabled and run (`BeforeEnable`). Any problem: it enables nothing and
    fails with "pullgate doctor found N problem(s) … no unit was enabled".
    Else it runs `systemctl enable --now` for every unit of `pullgate units`
@@ -1483,6 +1494,24 @@ of `--apply` (section 20).
    `listener.toml`; one start, so no listener is killed in its first
    request), then doctor again with every check.
    A problem then fails bootstrap with "the units are enabled, but …".
+
+**The lock of the updates.** Every bootstrap takes `_update/lock`
+(`/var/lib/pullgate/_update/lock`, the lock of `pullgate update`,
+section 15) around its writes that the whole host shares: the users and
+the units (step 1), `listener.toml` and `bot-token` (step 3, and `--add`
+in section 20), and the enable with doctor (step 5). So two bootstraps,
+or a bootstrap and `/update`, never write them at the same time, and an
+`--add` never loses the instance that another one added. It does not
+hold the lock while it waits for the pairing code, for `git ls-remote`
+or for a recipe's setup. Each time it takes the lock, it waits for it
+at most 15 minutes, then stops with what to do. It checks the binary of
+the units again under the lock: an update may have run while it waited.
+When it ran as the installed pullgate and an update replaced that file
+between two of its locks, it stops before the last one (the `--add` of
+`listener.toml` and the enable) and says to run it again. It never takes an instance lock, so the `apply`
+of an instance may run bootstrap while it holds its own lock. Two
+fetches of the same recipe version at the same time use one folder: the
+second one checks the folder of the first one (section 19 step 7).
 
 **pullgate's own files.** `listener.toml`, `bot-token`, `NAME.key`,
 `NAME.known_hosts` and the instance `mode` belong to pullgate. A later
@@ -1601,7 +1630,9 @@ as root:
    with no setuid or setgid bit, and its files are exactly the files of
    its record with the same SHA-256, for the same tarball; `requires` is
    checked again. Else the error
-   says to move it away.
+   says to move it away. When another fetch of the same version renames
+   its folder first, the fetch removes its own temporary folder and uses
+   that one, with these checks.
 
 Section 20 sets an instance up from a recipe; section 21 updates it.
 
