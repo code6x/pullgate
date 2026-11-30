@@ -14,7 +14,8 @@ runtime.**
 
 ## 1. pullgate is a gate
 
-Core does only this:
+Core does only this (on Linux; Windows has its own notes in
+[DESIGN.md "Windows"](../DESIGN.md#windows)):
 
 1. Fetch a branch safely ([DESIGN.md section 6](../DESIGN.md#6-git-safely-rule-6)).
 2. Show one exact commit in a question
@@ -25,8 +26,9 @@ Core does only this:
    ([section 10](../DESIGN.md#10-the-apply)), or with no tap in `auto`
    mode, when the host config says so
    ([section 13](../DESIGN.md#13-modes-limits-status)).
-5. Run the health check.
-6. Roll back, or hold the commit.
+5. Run the health check, when the host config has one.
+6. When the apply or the health check fails: roll back, or hold the
+   commit.
 7. Report to Telegram, and to GitHub when `[github]` is set
    ([section 22](../DESIGN.md#22-github-deployments-github)).
 
@@ -39,11 +41,13 @@ What they promise is in
 | place | holds | who changes it |
 |---|---|---|
 | the host config (`/etc/pullgate`, and the host settings of recipes) | the gate: who approves, what runs, what is watched, which signers and images are trusted | root on the host |
-| the repo | the change: data and config, and, after the tap, code that the owner approved | anyone who can push; the owner approves each commit |
+| the repo | the change: data and config, and, after the tap, code that the owner approved | anyone who can push; the owner approves the exact commit in the question (or the host config sets `auto` mode) |
 | a recipe | the "how": scripts that call existing tools | the project that signs it; pinned by version and SHA-256 |
 
 A setting that decides **whether** something runs, or **who** may say so,
-lives in the host config. A commit can never change it (rule 1). A
+lives in the host config. A commit cannot change it by itself (rule 1).
+Only an approved apply can install new gate files
+([T5](../THREAT-MODEL.md#t5-an-approved-apply-that-changes-the-gate-itself)). A
 manager instance only adds instances from the repos and signers that its
 host config allows, after a tap
 ([DESIGN.md section 23](../DESIGN.md#23-add-instances-from-git-a-manager-instance)).
@@ -91,13 +95,18 @@ installed, it is a recipe.
 
 ## 5. Artifacts are pinned and signed
 
-A commit must name exactly what runs:
+What runs must be exact:
 
-- container images by their `@sha256:` digest;
-- recipes by their version and SHA-256, with a build attestation
-  ([DESIGN.md section 19](../DESIGN.md#19-recipes-pullgate-recipe-fetch));
-- pullgate itself by the checks of `install.sh`
-  ([section 16](../DESIGN.md#16-the-install-script)).
+- A commit names container images by their `@sha256:` digest.
+- A recipe is fetched by its version, and checked against the SHA-256 in
+  its release and its build attestation
+  ([DESIGN.md section 19](../DESIGN.md#19-recipes-pullgate-recipe-fetch)).
+  A manager instance also pins the SHA-256 in git
+  ([section 23](../DESIGN.md#23-add-instances-from-git-a-manager-instance)).
+- pullgate itself is checked by `install.sh`
+  ([section 16](../DESIGN.md#16-the-install-script)), and an update
+  installs only the version and SHA-256 in the question
+  ([section 15](../DESIGN.md#15-updates-of-pullgate-itself-update)).
 
 Why: a tag or `latest` can change after the tap. Then the owner approves
 one thing, and another thing runs. A driver refuses what is not pinned
@@ -117,8 +126,8 @@ recipe is threat
   ([#87](https://github.com/code6x/pullgate/issues/87)).
 - **No operator**, that is, a controller that runs all the time and
   changes things by itself. The gate is a person's tap on one commit.
-  Flux and Argo CD exist; pullgate pins them
-  ([#87](https://github.com/code6x/pullgate/issues/87)).
+  Flux and Argo CD exist. A recipe pins them to the approved commit
+  (Flux: [#87](https://github.com/code6x/pullgate/issues/87)).
 - **No package manager.** apt, dnf, nix and the like exist, and they have
   their own signatures. A recipe can call them.
 - **No container runtime.** Docker and Podman exist. Recipes call them
