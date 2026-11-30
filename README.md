@@ -23,6 +23,8 @@ It runs on Linux with systemd and on Windows with Task Scheduler. It needs `git`
 
 Read [DESIGN.md](DESIGN.md) for how it works and
 [THREAT-MODEL.md](THREAT-MODEL.md) for what it protects and where it stops.
+[docs/architecture.md](docs/architecture.md) says what belongs in the core
+of pullgate and what belongs in a recipe.
 
 ## How it works
 

@@ -3,7 +3,9 @@
 pullgate lets a Linux host pull a git repo by itself and apply one exact
 commit only after its owner taps Apply on Telegram. Read
 [DESIGN.md](DESIGN.md) and [THREAT-MODEL.md](THREAT-MODEL.md) before you
-change code. They are the rules the code must follow.
+change code. They are the rules the code must follow. Before you add a
+feature, read [docs/architecture.md](docs/architecture.md): it says what
+goes into core and what goes into a recipe.
 
 ## Layout
 
@@ -51,6 +53,8 @@ change code. They are the rules the code must follow.
   (DESIGN.md section 16). Its tests are `install_linux_test.go`, at the
   root. CI runs a pinned ShellCheck on it.
 - `test/e2e/` - the end-to-end test. Build tag `e2e`.
+- `docs/architecture.md` - what is core and what is a recipe. Read it
+  before you add a feature.
 - `docs/releasing.md` - how releases are made and checked. Only the owner
   merges a release pull request (`chore(main): release …`).
 - `.claude/agents/security-reviewer.md` - the security review every change
