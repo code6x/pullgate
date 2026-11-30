@@ -21,12 +21,18 @@ if [ -n "${PULLGATE_ROLLBACK:-}" ]; then
 	pg_die "apply: a migration is never rolled back by pullgate. Restore the backup by hand if you must (docs/database-migrations.md), then run pullgate status $NAME --resume."
 fi
 
-# 2. Only with on_failure = "pause" (a missing key is the default, pause).
+# 2. Only with on_failure = "pause" (a missing key is the default, pause),
+# and never in auto mode: each migration needs a tap.
 cfg=$(pg_setting config_dir)/$NAME.toml
 pg_safe_file "$cfg"
-of=$(mg_py config --file "$cfg")
-if [ -n "$of" ] && [ "$of" != pause ]; then
-	pg_die "apply: $cfg sets on_failure = \"$of\". A migration needs on_failure = \"pause\". Fix: set on_failure = \"pause\" there. Nothing was changed."
+read -r of mode <<CFG
+$(mg_py config --file "$cfg" || echo "? ?")
+CFG
+if [ "$of" != - ] && [ "$of" != pause ]; then
+	pg_die "apply: $cfg sets on_failure to \"$of\" (\"?\": a form that this recipe cannot read). A migration needs on_failure = \"pause\". Fix: write on_failure = \"pause\" there. Nothing was changed."
+fi
+if [ "$mode" = auto ] || [ "$mode" = "?" ]; then
+	pg_die "apply: $cfg sets mode to \"$mode\". A migration needs a tap. Fix: write mode = \"ask\" there. Nothing was changed."
 fi
 
 # 3. The rules of check again, as root.
@@ -47,9 +53,13 @@ if [ "$BACKUP" != none ]; then
 	case $bdir in
 	*"'"* | *'"'*) pg_die "backup_dir in $PG_SETTINGS holds a quote. Fix: use a path with no quote." ;;
 	esac
-	[ -d "$bdir" ] || mkdir -p -- "$bdir"
-	chmod 0700 -- "$bdir"
+	if [ ! -d "$bdir" ]; then
+		mkdir -p -- "$bdir"
+		chmod 0700 -- "$bdir"
+	fi
 	pg_safe_parents "$bdir"
+	m=$(stat -c '%a' -- "$bdir")
+	[ $((0$m & 077)) -eq 0 ] || pg_die "apply: $bdir can be read by group or others (mode $m). Fix: chmod 0700 $bdir, and use a folder of its own for each instance. Nothing was changed."
 	need=$(pg_setting min_free_mib)
 	free=$(df -Pk -- "$bdir" | awk 'NR == 2 { print $4 }')
 	case $free in
@@ -67,7 +77,11 @@ if [ "$BACKUP" != none ]; then
 	done
 	tmp=$out.tmp
 	rm -f -- "$tmp"
+	# set -e holds in the subshell only when it is not part of an && or ||
+	# list, so a failed step stops the backup.
+	set +e
 	(
+		set -e
 		umask 077
 		case $BACKUP in
 		postgres)
@@ -89,12 +103,13 @@ if [ "$BACKUP" != none ]; then
 			user=$(mg_py url --file "$MG_URL_FILE" --part user)
 			pass=$(mg_py url --file "$MG_URL_FILE" --part password)
 			db=$(mg_py url --file "$MG_URL_FILE" --part db)
+			q() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
 			{
 				echo "[client]"
-				echo "host=$host"
+				echo "host=$(q "$host")"
 				[ -z "$port" ] || echo "port=$port"
-				echo "user=$user"
-				echo "password=$pass"
+				echo "user=$(q "$user")"
+				echo "password=$(q "$pass")"
 			} >"$MG_TMP/my.cnf"
 			"$p" --defaults-extra-file="$MG_TMP/my.cnf" --single-transaction --result-file="$tmp" -- "$db"
 			;;
@@ -118,10 +133,13 @@ if [ "$BACKUP" != none ]; then
 			BACKUP_FILE=$tmp DATABASE_URL=$MG_URL $cmd
 			;;
 		esac
-	) || {
+	)
+	rc=$?
+	set -e
+	if [ "$rc" != 0 ]; then
 		rm -f -- "$tmp"
 		pg_die "apply: the backup ($BACKUP) failed (see above). Nothing was migrated."
-	}
+	fi
 	if [ ! -s "$tmp" ]; then
 		rm -f -- "$tmp"
 		pg_die "apply: the backup ($BACKUP) wrote no file. Nothing was migrated."
@@ -133,10 +151,9 @@ if [ "$BACKUP" != none ]; then
 	[ "$keep" -ge 1 ] || keep=1
 	for f in "$bdir"/*; do
 		n=${f##*/}
-		case $n in
-		*.tmp) ;;
-		[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]-[0-9][0-9][0-9][0-9][0-9][0-9]-*) [ -f "$f" ] && [ ! -L "$f" ] && printf '%s\n' "$n" ;;
-		esac
+		if [ -f "$f" ] && [ ! -L "$f" ] && printf '%s\n' "$n" | grep -Eq '^[0-9]{8}-[0-9]{6}-[0-9a-f]{12}(-[0-9]+)?$'; then
+			printf '%s\n' "$n"
+		fi
 	done | sort -r | tail -n +$((keep + 1)) >"$MG_TMP/old-backups"
 	while IFS= read -r old; do
 		rm -f -- "${bdir:?}/${old:?}"

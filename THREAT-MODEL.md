@@ -1069,9 +1069,13 @@ backup". The database URL is in a file of root (0600) that only `apply`
 and `health` read; the recipe passes it by environment where the tool
 allows it.
 
-*Left.* The warnings are text matches and can miss a case. A migration
-runs as the database user of the URL, with all its rights. golang-migrate
-takes the URL only in argv. The backups stay on the host.
+*Left.* The warnings are text matches; they also fire on words in
+comments and strings, so they are hard to hide, but SQL built at run time
+can still miss them. A migration runs as the database user of the URL,
+with all its rights; with SQLite it runs as root on a file, and `ATTACH`
+or `VACUUM INTO` can write any file (the summary warns). golang-migrate
+takes the URL only in argv (for Postgres the password goes by
+`PGPASSWORD`). The backups stay on the host.
 
 ## 6. Out of scope
 

@@ -17,7 +17,7 @@ dbmate)
 	mg_tool status --exit-code || pg_die "health: dbmate status shows a pending migration (see above)."
 	;;
 golang-migrate)
-	v=$(mg_tool version 2>&1) || pg_die "health: migrate version failed: $v"
+	v=$(mg_tool version 2>&1) || pg_die "health: migrate version failed (its output is not shown: it can hold the database URL)."
 	case $v in
 	*dirty*) pg_die "health: the database is dirty at $v. A person must look at the database, then run migrate force VERSION (docs/database-migrations.md)." ;;
 	esac

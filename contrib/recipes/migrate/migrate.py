@@ -138,13 +138,57 @@ def relevant(d, changed):
     return any(n == d or n.startswith(d + "/") for n in names)
 
 
+TOKEN = re.compile(r"""
+    (?P<line>--[^\n]*)
+  | (?P<exec>/\*!)                       # a MySQL comment that runs: keep it
+  | (?P<block>/\*.*?\*/)
+  | (?P<str>[EeBbXxNn]?'(?:[^'\\]|''|\\.)*')
+  | (?P<dollar>\$(?P<tag>[A-Za-z_][A-Za-z0-9_]*)?\$.*?\$(?P=tag)?\$)
+  | (?P<ident>"(?:[^"]|"")*")
+  | (?P<other>.)
+""", re.S | re.X)
+
+
 def statements(sql):
-    """The SQL statements of a file, with comments and strings removed."""
-    text = re.sub(r"/\*.*?\*/", " ", sql, flags=re.S)
-    text = re.sub(r"--[^\n]*", " ", text)
-    text = re.sub(r"'(?:[^']|'')*'", "''", text)
-    text = re.sub(r"\$\$.*?\$\$", "''", text, flags=re.S)
+    """The SQL statements of a file, with comments and strings removed, in
+    one pass, so a "--" in a string does not hide what follows."""
+    out = []
+    for m in TOKEN.finditer(sql):
+        if m.group("line") or m.group("block"):
+            out.append(" ")
+        elif m.group("exec"):
+            out.append(" ")
+        elif m.group("str") or m.group("dollar"):
+            out.append("''")
+        else:
+            out.append(m.group(0))
+    text = "".join(out)
     return [s.strip() for s in text.split(";") if s.strip()]
+
+
+# Statements that reach the host or other databases, not only the schema.
+HOST_RISKS = [
+    (r"\bATTACH\b", "ATTACH (another database file)"),
+    (r"\bVACUUM\s+INTO\b", "VACUUM INTO (writes a file)"),
+    (r"\bLOAD_EXTENSION\b", "load_extension"),
+    (r"\bPRAGMA\b", "PRAGMA"),
+    (r"\bCOPY\b", "COPY (files or programs)"),
+    (r"\bPG_READ_(?:BINARY_)?FILE\b|\bPG_LS_DIR\b", "a function that reads host files"),
+    (r"\bLO_(?:IMPORT|EXPORT)\b", "lo_import or lo_export"),
+    (r"\bINTO\s+(?:OUT|DUMP)FILE\b", "INTO OUTFILE"),
+    (r"\bLOAD\s+DATA\b", "LOAD DATA"),
+    (r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:TRUSTED\s+)?(?:PROCEDURAL\s+)?LANGUAGE\b", "CREATE LANGUAGE"),
+    (r"\bALTER\s+SYSTEM\b", "ALTER SYSTEM"),
+    (r"\b(?:CREATE|ALTER)\s+(?:ROLE|USER)\b|\bGRANT\b", "roles or grants"),
+]
+TEXT_RISKS = [(r"\bDROP\b", "DROP"), (r"\bTRUNCATE\b", "TRUNCATE"), (r"\bRENAME\b", "RENAME")] + HOST_RISKS
+
+
+def raw_risks(sql):
+    """Risky words anywhere in the text, also in comments and strings:
+    fail closed, at the cost of a warning too many."""
+    u = sql.upper()
+    return [name for rx, name in TEXT_RISKS if re.search(rx, u)]
 
 
 KIND_SECOND = {"TABLE", "INDEX", "VIEW", "SEQUENCE", "TYPE", "SCHEMA", "FUNCTION", "TRIGGER", "EXTENSION",
@@ -196,6 +240,9 @@ def summary(tool, d, tree, old, backup):
             for r in risks(s):
                 if r not in found:
                     found.append(r)
+        for r in raw_risks(sql):
+            if r not in found:
+                found.append(r)
         for r in found:
             warn.append("WARN: %s: %s" % (n, r))
         lines.append("+ %s: %s" % (n, ", ".join("%s %d" % (k, counts[k]) for k in sorted(counts)) or "no statements"))
@@ -239,6 +286,14 @@ def url_part(path, part):
         v = urllib.parse.unquote(u.password or "")
     elif part == "db":
         v = urllib.parse.unquote(u.path.lstrip("/"))
+    elif part == "nopass":
+        # The URL with no password, for a tool that takes the URL in argv.
+        netloc = u.hostname or ""
+        if u.port:
+            netloc += ":%d" % u.port
+        if u.username:
+            netloc = u.username + "@" + netloc
+        v = urllib.parse.urlunsplit((u.scheme, netloc, u.path, u.query, u.fragment))
     elif part == "path":
         # sqlite:/abs/path, sqlite:///abs/path, sqlite3:/abs/path
         v = urllib.parse.unquote(u.path) if u.path.startswith("/") else ""
@@ -246,23 +301,40 @@ def url_part(path, part):
             v = ""
     else:
         raise ValueError(part)
-    if "\n" in v or "\0" in v:
-        raise ValueError("a line break")
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in v):
+        raise ValueError("a control character")
     print(v)
 
 
-def on_failure(path):
-    """The top-level on_failure of an instance config ("" when not set)."""
-    with open(path, "r") as f:
-        for line in f:
-            s = line.strip()
-            if s.startswith("["):
-                break
-            m = re.match(r"""^on_failure\s*=\s*["']([^"']*)["']""", s)
-            if m:
-                print(m.group(1))
-                return
-    print("")
+def instance_config(path):
+    """"ON_FAILURE MODE" of an instance config ("-" for a key that is not
+    set). With no tomllib (Python before 3.11), a key written in any other
+    form than key = "value" gives "?": apply refuses it."""
+    with open(path, "rb") as f:
+        data = f.read(1 << 20)
+    try:
+        import tomllib
+    except ImportError:
+        tomllib = None
+    if tomllib:
+        try:
+            doc = tomllib.loads(data.decode("utf-8"))
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError):
+            print("? ?")
+            return
+        vals = [doc.get("on_failure", "-"), doc.get("mode", "-")]
+        print(" ".join(v if isinstance(v, str) and re.match(r"^[a-z-]+$", v) else "?" for v in vals))
+        return
+    vals = {"on_failure": "-", "mode": "-"}
+    for line in data.decode("utf-8", "replace").splitlines():
+        s = line.strip()
+        if s.startswith("["):
+            break
+        for k in vals:
+            if k in s:
+                m = re.match(r'^%s\s*=\s*"([a-z-]+)"\s*(#.*)?$' % k, s)
+                vals[k] = m.group(1) if m else "?"
+    print("%s %s" % (vals["on_failure"], vals["mode"]))
 
 
 def main(argv):
@@ -292,7 +364,7 @@ def main(argv):
         elif a.cmd == "url":
             url_part(a.file, a.part)
         elif a.cmd == "config":
-            on_failure(a.file)
+            instance_config(a.file)
         else:
             print("migrate.py: unknown command %s" % a.cmd, file=sys.stderr)
             return 2

@@ -42,7 +42,8 @@ the commit, and a newer commit is still asked. The recipe makes sure:
    which asks only for a fix forward: the safe outcome.
 2. Before any change, `apply` reads `/etc/pullgate/NAME.toml` as root. If
    it sets `on_failure` to anything but `"pause"`, it stops with the fix.
-   A missing key is fine: the default is `"pause"`.
+   A missing key is fine: the default is `"pause"`. It also stops in
+   `auto` mode: each migration needs a tap.
 
 ## Expand and contract
 
@@ -141,5 +142,11 @@ user. The recipe gives it to the tool by environment where the tool
 allows it (dbmate reads `DATABASE_URL`; Atlas reads it through a config
 file of `apply` with `getenv`). **golang-migrate takes it only in argv**
 (`-database URL`), where other users can see it in `ps` while it runs.
-Use a database user with only the rights that the migrations need, or
-dbmate or Atlas.
+For Postgres the recipe takes the password out of the URL and gives it by
+`PGPASSWORD`; for other databases, use a database user with only the
+rights that the migrations need, or dbmate or Atlas.
+
+**SQLite runs as root.** With SQLite there is no database server: the
+tool runs the SQL in its own process, as root, on a file. `ATTACH` or
+`VACUUM INTO` can then write any file of the host. The summary warns
+about them; read such a migration with care.

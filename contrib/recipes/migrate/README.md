@@ -70,25 +70,36 @@ The new migrations by name, with the kinds of their statements
 (`CREATE TABLE 1, ALTER TABLE 2`), never the SQL. `WARN: ` lines first,
 for `DROP`, `TRUNCATE`, `RENAME`, `ALTER … TYPE`, a `DELETE` or `UPDATE`
 with no `WHERE`, a contract step (a first line `-- pullgate: contract`),
-and `backup = "none"`. Then the kind of backup.
+`backup = "none"`, and statements that reach the host or other databases:
+`ATTACH`, `VACUUM INTO`, `load_extension`, `PRAGMA`, `COPY`, functions
+that read host files, `lo_import`/`lo_export`, `INTO OUTFILE`, `LOAD
+DATA`, `CREATE LANGUAGE`, `ALTER SYSTEM`, roles and grants. The SQL is
+read in one pass (comments, strings, dollar quotes); the risky words also
+warn when they are only in a comment or a string, so a warning can be one
+too many, but is hard to hide. Then the kind of backup.
 
 ## apply (root, after the tap)
 
 1. In a rollback (`PULLGATE_ROLLBACK=1`) it fails at once: a migration is
    never rolled back by pullgate.
 2. It reads `/etc/pullgate/NAME.toml`. If `on_failure` is set to anything
-   but `"pause"`, it stops before any change.
+   but `"pause"`, or `mode` is `"auto"` (each migration needs a tap), it
+   stops before any change. A form that it cannot read counts as wrong.
 3. The rules of `check` again.
 4. The backup: the free space, then `pg_dump`, `mysqldump`, `sqlite3` or
-   your command, into `backup_dir`. A failed backup stops here: nothing is
-   migrated. Older backups beyond `backup_keep` are removed. The password
-   goes to `pg_dump` by environment and to `mysqldump` in a private file,
-   never in argv.
-5. The migration, from a private copy of the migrations folder:
+   your command, into `backup_dir`: a folder of this instance only, mode
+   0700. A failed backup stops here: nothing is migrated. Older backups
+   beyond `backup_keep` are removed (only files named
+   `YYYYMMDD-HHMMSS-SHA`). The password goes to `pg_dump` by environment
+   and to `mysqldump` in a private file, never in argv.
+5. The migration, from a private copy of the migrations folder, in a
+   private working folder (never the tree: dbmate reads `./.env`):
    - dbmate: `dbmate --migrations-dir DIR --no-dump-schema up`, with the
      URL in `DATABASE_URL`;
-   - golang-migrate: `migrate -path DIR -database URL up` (the URL is in
-     argv: golang-migrate takes it only there);
+   - golang-migrate: `migrate -path DIR -database URL up`. golang-migrate
+     takes the URL only in argv; for Postgres the recipe takes the
+     password out of it and gives it by `PGPASSWORD`. For other databases
+     the password is in argv;
    - Atlas: `atlas migrate apply --config file://CONFIG --env pullgate`,
      with a config of `apply` that reads the URL with `getenv`.
 6. The report: the migrations that ran, and the path of the backup.

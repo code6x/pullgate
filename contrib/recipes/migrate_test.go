@@ -22,7 +22,7 @@ import (
 // .sql files of the migrations folder that are not in the database yet,
 // with Python's sqlite3, as dbmate would.
 const fakeTool = `#!/bin/sh
-echo "tool $* url_env=${DATABASE_URL:+set}" >>"$FAKE_LOG"
+echo "tool $* url_env=${DATABASE_URL:+set} pgpassword=${PGPASSWORD:+set} cwd=$(pwd)" >>"$FAKE_LOG"
 dir=
 while [ $# -gt 0 ]; do
 	case $1 in
@@ -170,17 +170,19 @@ func TestMigrateSummary(t *testing.T) {
 	old := h.tree(map[string]string{"migrations/20261101120000_init.sql": "CREATE TABLE users (id int);"})
 	tr := h.tree(map[string]string{
 		"migrations/20261101120000_init.sql": "CREATE TABLE users (id int);",
-		"migrations/20261102120000_more.sql": "-- a comment: DROP nothing here\nCREATE TABLE a (id int);\nCREATE INDEX i ON a (id);\nALTER TABLE users ADD email text;\nALTER TABLE users ADD x text;\n" +
+		"migrations/20261102120000_more.sql": "-- a comment\nCREATE TABLE a (id int);\nCREATE INDEX i ON a (id);\nALTER TABLE users ADD email text;\nALTER TABLE users ADD x text;\n" +
 			"INSERT INTO a VALUES ('DELETE FROM a');\n",
 		"migrations/20261103120000_risky.sql":    "DROP TABLE old;\nTRUNCATE logs;\nALTER TABLE users RENAME COLUMN a TO b;\nALTER TABLE users ALTER COLUMN id TYPE bigint;\nDELETE FROM sessions;\nUPDATE users SET x = 1;\nDELETE FROM a WHERE id = 1;\n",
 		"migrations/20261104120000_contract.sql": "-- pullgate: contract\nALTER TABLE users DROP COLUMN legacy;\n",
+		"migrations/20261105120000_hidden.sql":   "INSERT INTO t VALUES ('--'); TRUNCATE t2;\n/*! DELETE FROM x */;\n",
+		"migrations/20261106120000_host.sql":     "ATTACH DATABASE '/root/x' AS k;\nVACUUM INTO '/tmp/y';\nCOPY t TO PROGRAM 'id';\n",
 	})
 	out, code := h.run("summary", map[string]string{"PULLGATE_TREE": tr, "PULLGATE_OLD_TREE": old})
 	if code != 0 {
 		t.Fatalf("code %d:\n%s", code, out)
 	}
 	for _, want := range []string{
-		"migrations: 3 new in migrations (dbmate)",
+		"migrations: 5 new in migrations (dbmate)",
 		"+ 20261102120000_more.sql: ALTER TABLE 2, CREATE INDEX 1, CREATE TABLE 1, INSERT 1",
 		"+ 20261103120000_risky.sql:",
 		"WARN: 20261103120000_risky.sql: DROP",
@@ -190,6 +192,11 @@ func TestMigrateSummary(t *testing.T) {
 		"WARN: 20261103120000_risky.sql: DELETE with no WHERE",
 		"WARN: 20261103120000_risky.sql: UPDATE with no WHERE",
 		"WARN: 20261104120000_contract.sql is a contract step",
+		"WARN: 20261105120000_hidden.sql: TRUNCATE",
+		"WARN: 20261105120000_hidden.sql: DELETE with no WHERE",
+		"WARN: 20261106120000_host.sql: ATTACH (another database file)",
+		"WARN: 20261106120000_host.sql: VACUUM INTO (writes a file)",
+		"WARN: 20261106120000_host.sql: COPY (files or programs)",
 		"backup: postgres, before the migration",
 	} {
 		if !strings.Contains(out, want) {
@@ -243,16 +250,35 @@ func TestMigrateApply(t *testing.T) {
 		write(t, cfg, "on_failure = \"rollback\"\n[repo]\nurl = \"x\"\n", 0o600)
 		defer write(t, cfg, "[repo]\nurl = \"x\"\n", 0o600) // a missing key: the default, pause
 		out, code := apply(nil)
-		if code != 1 || !strings.Contains(out, "sets on_failure = \"rollback\"") || h.dockerLog() != "" || len(backups()) != 0 {
+		if code != 1 || !strings.Contains(out, "sets on_failure to \"rollback\"") || h.dockerLog() != "" || len(backups()) != 0 {
 			t.Fatalf("code %d:\n%s\n%s", code, out, h.dockerLog())
+		}
+		for _, form := range []string{"\"on_failure\" = \"rollback\"\n", "on_failure = \"\"\"rollback\"\"\"\n", "on_failure = '''rollback'''\n", "mode = \"auto\"\n"} {
+			write(t, cfg, form+"[repo]\nurl = \"x\"\n", 0o600)
+			out, code := apply(nil)
+			if code != 1 || !strings.Contains(out, "Nothing was changed") || h.dockerLog() != "" {
+				t.Fatalf("%q: code %d:\n%s\n%s", form, code, out, h.dockerLog())
+			}
+		}
+	})
+	t.Run("a .env of the tree is never read: the tool runs in a private folder", func(t *testing.T) {
+		tr2 := h.tree(map[string]string{"migrations/20261101120000_init.sql": "x;", "migrations/20261102120000_more.sql": "y;", ".env": "DBMATE_MIGRATIONS_TABLE=x\n"})
+		write(t, report, "", 0o600)
+		h.resetLogs()
+		if out, code := h.run("apply", map[string]string{"PULLGATE_TREE": tr2, "PULLGATE_OLD_TREE": old, "PULLGATE_SHA": sha2}); code != 0 {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		if strings.Contains(h.dockerLog(), "cwd="+tr2) || !strings.Contains(h.dockerLog(), "cwd=/tmp/") {
+			t.Fatalf("the tool ran in the tree:\n%s", h.dockerLog())
 		}
 	})
 	t.Run("a failed backup migrates nothing", func(t *testing.T) {
+		before := len(backups())
 		out, code := apply(map[string]string{"FAKE_BACKUP_FAIL": "1"})
 		if code != 1 || !strings.Contains(out, "Nothing was migrated") || strings.Contains(h.dockerLog(), "tool ") {
 			t.Fatalf("code %d:\n%s\n%s", code, out, h.dockerLog())
 		}
-		if len(backups()) != 0 {
+		if len(backups()) != before {
 			t.Fatalf("a failed backup left %v", backups())
 		}
 	})
@@ -326,7 +352,7 @@ func TestMigrateAtlasAndGolangMigrate(t *testing.T) {
 		t.Fatalf("golang-migrate: code %d:\n%s", code, out)
 	}
 	// golang-migrate takes the URL only in argv (docs/database-migrations.md).
-	if !strings.Contains(g.dockerLog(), "-database "+migURL+" up") {
+	if !strings.Contains(g.dockerLog(), "-database postgres://app@db.example.com:5432/appdb up url_env= pgpassword=set") || strings.Contains(g.dockerLog(), "pa55word") {
 		t.Fatalf("golang-migrate calls:\n%s", g.dockerLog())
 	}
 }

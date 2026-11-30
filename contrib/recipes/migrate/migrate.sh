@@ -65,9 +65,23 @@ mg_copy() {
 # the tool reads it (dbmate, atlas), else in argv (golang-migrate).
 mg_tool() {
 	pg_program "$TOOL_PATH" tool_path
+	# Never in the tree: dbmate reads ./.env, and other tools may read
+	# files of the working folder too.
+	cd -- "$MG_TMP" || pg_die "cannot enter $MG_TMP."
 	case $TOOL in
 	dbmate) DATABASE_URL=$MG_URL "$TOOL_PATH" --migrations-dir "$MG_DIR" --no-dump-schema "$@" ;;
-	golang-migrate) "$TOOL_PATH" -path "$MG_DIR" -database "$MG_URL" "$@" ;;
+	golang-migrate)
+		# golang-migrate takes the URL only in argv. For Postgres, the
+		# password goes by PGPASSWORD instead, so ps does not show it.
+		case $MG_URL in
+		postgres://* | postgresql://*)
+			PGPASSWORD=$(mg_py url --file "$MG_URL_FILE" --part password)
+			_u=$(mg_py url --file "$MG_URL_FILE" --part nopass)
+			PGPASSWORD=$PGPASSWORD "$TOOL_PATH" -path "$MG_DIR" -database "$_u" "$@"
+			;;
+		*) "$TOOL_PATH" -path "$MG_DIR" -database "$MG_URL" "$@" ;;
+		esac
+		;;
 	atlas)
 		[ "${1:-}" != up ] || { shift; set -- migrate apply "$@"; }
 		printf 'env "pullgate" {\n  url = getenv("DATABASE_URL")\n  migration {\n    dir = "file://%s"\n  }\n}\n' "$MG_DIR" >"$MG_TMP/atlas.hcl"
