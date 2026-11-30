@@ -2173,6 +2173,17 @@ temporary folder and its own `ANSIBLE_CONFIG`, runs `--check --diff`
 first, then the real run; never `ansible-galaxy`. The template sets
 `on_failure = "pause"`.
 
+`migrate` ([contrib/recipes/migrate/](contrib/recipes/migrate/README.md),
+[docs/database-migrations.md](docs/database-migrations.md)): database
+migrations with dbmate, golang-migrate or Atlas. `check` reads only file
+names and SQL text: an applied migration may not change or go, names
+must fit the tool, no migration out of order. `apply` fails at once in a
+rollback, refuses an instance config with another `on_failure` than
+`"pause"`, checks again, makes a backup (a failed backup migrates
+nothing), then runs the tool with the database URL by environment where
+the tool allows it. The URL is in a root-only file that the check user
+never reads.
+
 ## Windows
 
 The Windows file checks use a handle opened without following the final reparse point. Managed files

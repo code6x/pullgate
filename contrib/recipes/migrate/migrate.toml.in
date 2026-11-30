@@ -1,0 +1,23 @@
+# The template of /etc/pullgate/@NAME@.toml for the migrate recipe.
+# The host settings are in /etc/pullgate-recipes/@NAME@/settings.toml.
+host = "@HOST@"
+# A migration is never rolled back: a failed one is held, and the owner
+# fixes it forward or restores the backup by hand. apply refuses any
+# other on_failure (docs/database-migrations.md).
+on_failure = "pause"
+
+[repo]
+url = "@REPO_URL@"
+branch = "@BRANCH@"
+
+[commands]
+check = ["@RECIPE_DIR@/check"]
+summary = ["@RECIPE_DIR@/summary"]
+apply = ["@RECIPE_DIR@/apply"]
+health = ["@RECIPE_DIR@/health"]
+# Long enough for a backup.
+apply_timeout = "2h"
+
+[watch]
+# The folder of the settings; the template can only hold the default.
+paths = ["migrations/**"]
