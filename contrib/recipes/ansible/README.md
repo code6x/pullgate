@@ -1,0 +1,160 @@
+# The ansible recipe
+
+This recipe runs the Ansible playbooks of the repo on the host itself,
+after the owner taps Apply. Before the tap it only reads the files as
+data, and it says what it can: which playbooks may run, which vars
+changed, and which code Ansible will load from the repo.
+
+It is one of the recipes that pullgate ships (README "Recipes that
+pullgate ships"): `pullgate_X.Y.Z_recipe_ansible.tar.gz` in each release.
+
+## Set it up
+
+```sh
+pullgate bootstrap --recipe https://github.com/code6x/pullgate/releases/download/vX.Y.Z/pullgate_X.Y.Z_recipe_ansible.tar.gz \
+    --instance example-host-config --repo git@git.example.com:example-org/config-repo.git
+```
+
+`setup` runs once, as root. It writes
+`/etc/pullgate-recipes/NAME/settings.toml` with the defaults if there is
+none, with `inventory = "HOST,"` and `limit = "HOST"` (the host name), so
+`host_vars/HOST.yml` counts and `--limit` picks the host. It checks `ansible-playbook` and
+PyYAML. PyYAML comes with ansible-core when Ansible is a package of the
+system Python; else install it (Debian and Ubuntu: `apt install
+python3-yaml`), or set `python3` to the Python of Ansible.
+
+The template sets `on_failure = "pause"`: running an older playbook
+again can do more harm than good. Fix a failed commit forward with a new
+commit.
+
+## The settings
+
+`/etc/pullgate-recipes/NAME/settings.toml`. The same format and rules as
+every recipe that pullgate ships: owned by root, mode 0644, no secret.
+
+| key | default | what it does |
+|---|---|---|
+| `ansible_playbook`, `python3` | `/usr/bin/...` | the programs: absolute paths to files of root |
+| `playbooks` | `["site.yml"]` | the playbooks, paths in the repo, run in this order |
+| `inventory` | `"localhost,"` | a path in the repo, or a list of hosts with a comma |
+| `limit` | the host name (written by `setup`) | `--limit`; empty: no limit. It must be in the inventory |
+| `connection` | `"local"` | `-c` |
+| `use_tree_config` | `false` | `true`: Ansible reads `ansible.cfg` of the repo. `false`: `apply` writes its own config |
+| `vault_password_file` | | a file of root (mode 0600) with the vault password; only `apply` reads it |
+| `dry_run_first` | `true` | run `ansible-playbook --check --diff` first, as root, after Apply |
+| `show_values` | `false` | show the values of changed vars in the question (it goes to Telegram) |
+
+## The question before the tap
+
+`check` and `summary` run as the check user, **before** the tap. They
+may read the repo only as data (pullgate's rule 3). That rules out every
+Ansible program:
+
+- `ansible-playbook --syntax-check`, `--list-tasks`, `--list-hosts`,
+  `ansible-inventory` and `ansible-lint` all run code from the commit.
+  They read `ansible.cfg` from the working folder, load plugins next to
+  the playbook (`library/`, `module_utils/`, `filter_plugins/` and the
+  other `*_plugins/` folders, `collections/`), run an inventory file that
+  is a program, and fill in Jinja templates, where a lookup such as
+  `pipe` runs a shell command. `ANSIBLE_CONFIG` does not stop the plugin
+  folders.
+- So none of them may run before Apply, as any user. A stronger sandbox
+  does not change this: rule 3 is about **what** runs, not only
+  **where**.
+
+So this recipe reads the files with PyYAML's safe loader: no Jinja, no
+Ansible code.
+
+**check** refuses the commit (exit 1, the reason last) when a playbook of
+the settings or the inventory file is missing, a path leaves the repo, a
+YAML file does not parse (every `.yml` and `.yaml` file, except in
+`templates/` and `files/` folders), or a file has a `!vault` value: only
+whole-file vaults (`ansible-vault encrypt FILE`) are taken, so the
+summary can name them. It exits 3 ("nothing to apply") only when every
+changed file is clearly unrelated: a role that no playbook uses, the
+`host_vars` of another host, the `group_vars` of a group that the host is
+not in (read from a static inventory), or `*.md`, `docs/`, `.github/`,
+`LICENSE`, `.gitignore`. A playbook with a dynamic include never gives
+exit 3. When unsure, it does not exit 3.
+
+**summary** shows:
+
+- `WARN: ` lines first, for code that Ansible loads from the repo at
+  apply time, when it changed: `ansible.cfg` (with `use_tree_config =
+  true`), `library/`, `module_utils/`, every `*_plugins/` folder (also in
+  roles), `collections/`, `requirements.yml`; and an inventory file that
+  is a program.
+- Per playbook: "may run", with the reasons (the playbook, a role it
+  lists, `host_vars` of the limit host, `group_vars` of its groups, other
+  files), or "nothing that it reads changed". The roles come from
+  `roles:`, and from `import_role` and `include_role` with a plain name
+  (also `ansible.builtin.` and `ansible.legacy.`). A changed role counts
+  as used when any YAML file outside the role names it (a play, a task
+  file, or the `dependencies` of another role). A name with `{{`, or
+  another dynamic include, makes it "may run (dynamic include)". A
+  `limit` that is a pattern, or an inventory with host ranges or that is
+  a program, makes every `host_vars` and `group_vars` file count. It
+  errs on the side of "may run".
+- Per vars file (`host_vars`, `group_vars`, `defaults` and `vars` of
+  roles): the names of the changed keys. Values only with `show_values =
+  true`. A vault file: its name only. A changed value with `{{` or `{%`
+  gets a `WARN: ` line (with no value): Jinja runs as root at apply time.
+  A path with a symlink on its way is never read.
+- "Ansible's dry run (--check --diff) runs as root after Apply, before
+  the real run." when `dry_run_first` is on.
+
+## apply (root, after the tap)
+
+1. The rules of `check` again, as root.
+2. A private temporary folder: `HOME`, `ANSIBLE_HOME`,
+   `ANSIBLE_LOCAL_TEMP` and `ANSIBLE_REMOTE_TEMP` point there. With
+   `use_tree_config = false`, `ANSIBLE_CONFIG` is a file that `apply`
+   writes, never `ansible.cfg` of the repo. It sets `collections_path`
+   and `roles_path` to the usual places of root
+   (`/root/.ansible/…`, `/usr/share/ansible/…`, `/etc/ansible/roles`).
+   `/etc/ansible/ansible.cfg` is not read.
+3. **The dry run** (`dry_run_first = true`): `ansible-playbook --check
+   --diff` with the same arguments. Its output goes to the journal, and a
+   count ("dry run: 4 changed tasks in 2 plays") to the report. Only its
+   `PLAY` and `TASK` lines go to the journal: `--diff` can show the values
+   of secrets. A failed
+   dry run stops the apply: the real run does not start.
+4. **The real run**: `ansible-playbook -i INVENTORY -c CONNECTION --limit
+   LIMIT [--vault-password-file FILE] -- PLAYBOOK…`, in the repo. Never
+   `ansible-galaxy install`: collections must be on the host or in the
+   repo (a download at apply time is not pinned).
+5. The end of the play recap goes to the report of the message.
+
+## Where a root dry run fits
+
+- **Before the tap: never.** `--check --diff` is code of the commit, as
+  root. pullgate has no "dry run first, then ask again" question: that
+  would be a new kind of question in core, with two taps per commit.
+- **After the tap, as the first step of `apply`** (above). An owner who
+  wants more can stop when the dry run shows a change in a playbook that
+  the summary did not list, and fix it forward. The recipe does not build
+  this compare: it needs a plan that is specific to the repo.
+- **On the applied commit, in a drift report**
+  ([#84](https://github.com/code6x/pullgate/issues/84)). The applied
+  commit is approved code, so its `--check --diff` as root is fine at any
+  time. Any changed task is drift. The rules of that command are written
+  on #84; it comes with that issue.
+
+## A fixed playbook and data in the repo
+
+The other shape: a project ships its **own** recipe with a fixed playbook,
+and the repo holds only data (vars). This recipe does not build that
+shape, but the rules are these:
+
+- The repo then holds only data, so `check` can check it fully: keys,
+  types, allowed values.
+- Values that the playbook gets as vars are filled in by Jinja at apply
+  time, as root. A value like `{{ lookup('pipe', 'id') }}` in the data
+  runs a command. So `check` must refuse `{{` and `{%` in data values, or
+  the playbook must load them as `!unsafe`.
+
+## Not in this recipe
+
+`ansible-pull`; remote hosts (the recipe runs on the host itself);
+installing collections or roles from Galaxy; a two-tap dry run; a compare
+of the dry run with a plan.

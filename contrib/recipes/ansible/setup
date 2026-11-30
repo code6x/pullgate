@@ -1,0 +1,46 @@
+#!/bin/sh
+# setup: once, as root, at pullgate bootstrap --recipe. It writes the
+# default settings file if there is none (with limit = the host name),
+# and checks the tools.
+set -eu
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/ansible.sh"
+settings=
+if [ "${1:-}" = --settings ] && [ $# -ge 2 ]; then
+	settings=$2
+fi
+case ${PULLGATE_INSTANCE:-} in
+'' | *[!a-z0-9-]*) pg_die "PULLGATE_INSTANCE is empty or not an instance name. Fix: run this from pullgate bootstrap --recipe." ;;
+esac
+[ -n "$settings" ] || settings=/etc/pullgate-recipes/$PULLGATE_INSTANCE/settings.toml
+umask 022
+if [ ! -e "$settings" ] && [ ! -L "$settings" ]; then
+	mkdir -p -- "$(dirname -- "$settings")"
+	cp -- "$RECIPE_DIR/settings.default.toml" "$settings.new"
+	host=$(hostname 2>/dev/null || true)
+	case $host in
+	'' | *[!A-Za-z0-9.-]* | -*) ;;
+	*)
+		# The playbooks run for this host: the inventory names it, so
+		# host_vars/HOST.yml counts, and --limit picks it.
+		sed 's/^inventory = "localhost,"$/inventory = "'"$host"',"/' "$settings.new" >"$settings.new2"
+		mv -- "$settings.new2" "$settings.new"
+		printf '\n# The host that the playbooks run for (--limit).\nlimit = "%s"\n' "$host" >>"$settings.new"
+		;;
+	esac
+	chmod 0644 -- "$settings.new"
+	mv -- "$settings.new" "$settings"
+	echo "ansible: wrote the default settings to $settings. Edit it, then run the bootstrap again if a check below fails."
+fi
+pg_init --settings "$settings"
+an_load
+AP=$(pg_setting ansible_playbook)
+pg_program "$AP" ansible_playbook
+"$PY" -I -B -c 'import yaml' 2>/dev/null ||
+	pg_die "python3 ($PY) has no PyYAML. Fix: install it (Debian and Ubuntu: apt install python3-yaml), or set python3 to the Python of Ansible."
+vault=$(pg_setting vault_password_file)
+[ -z "$vault" ] || pg_secret_file "$vault"
+echo "ansible: setup of $NAME is done."

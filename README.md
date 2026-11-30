@@ -549,6 +549,7 @@ attestation bundle under the name of each recipe
 |---|---|---|
 | `compose` | `docker compose` or `podman compose`, every image pinned by digest | [contrib/recipes/compose/](contrib/recipes/compose/README.md) |
 | `quadlet` | Podman Quadlet units, every image pinned by digest, no `AutoUpdate=` | [contrib/recipes/quadlet/](contrib/recipes/quadlet/README.md) |
+| `ansible` | the Ansible playbooks of the repo, on the host itself, with a dry run first | [contrib/recipes/ansible/](contrib/recipes/ansible/README.md) |
 
 **Host settings.** A recipe needs a few settings per host: which tool,
 which files, how long to wait. They are not in `/etc/pullgate/NAME.toml`
@@ -854,6 +855,12 @@ Files: [contrib/examples/ansible/](contrib/examples/ansible/)
 There is no `check` here: `ansible-playbook --syntax-check` loads
 `ansible.cfg` and plugins from the tree, and that is code from the commit
 before Apply.
+
+The `ansible` recipe that pullgate ships
+([contrib/recipes/ansible/](contrib/recipes/ansible/README.md)) does all
+of this for you, with a `check` and a `summary` that read the files only
+as data, and a dry run as root after Apply. Its README says what the
+question can show before the tap, and why.
 
 ## The systemd units
 

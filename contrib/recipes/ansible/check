@@ -1,0 +1,26 @@
+#!/bin/sh
+# check: the playbooks, roles, inventory and vars of the commit, read as
+# plain YAML, as the check user (DESIGN.md rule 3). It runs no Ansible
+# program: they all load code from the tree. Exit 0: pass. Exit 3: no file
+# that the playbooks read changed. Else: refused, with the reason last.
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/ansible.sh"
+pg_init "$@"
+an_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+an_py rules --tree "$PULLGATE_TREE" || exit 1
+if [ -n "${PULLGATE_OLD_TREE:-}" ] && [ -n "${PULLGATE_CHANGED_FILES:-}" ]; then
+	rc=0
+	an_py relevant --tree "$PULLGATE_TREE" --changed "$PULLGATE_CHANGED_FILES" || rc=$?
+	if [ "$rc" = 3 ]; then
+		echo "No file that the playbooks read changed."
+		exit 3
+	fi
+	[ "$rc" = 0 ] || exit 1
+fi
+echo "ansible: the files pass the checks."

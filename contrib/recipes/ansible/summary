@@ -1,0 +1,20 @@
+#!/bin/sh
+# summary: which playbooks may run, which vars changed (names only, unless
+# show_values = true), and WARN lines for code that Ansible loads from the
+# tree. It runs no Ansible program.
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/ansible.sh"
+pg_init "$@"
+an_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+set --
+[ "$SHOW_VALUES" != true ] || set -- "$@" --show-values
+[ "$USE_TREE_CONFIG" != true ] || set -- "$@" --use-tree-config
+[ "$DRY_RUN_FIRST" != true ] || set -- "$@" --dry-run-first
+[ -z "${PULLGATE_CHANGED_FILES:-}" ] || set -- "$@" --changed "$PULLGATE_CHANGED_FILES"
+an_py summary --old "${PULLGATE_OLD_TREE:-}" --tree "$PULLGATE_TREE" "$@"
