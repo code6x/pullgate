@@ -200,6 +200,12 @@ def rules(tree, allow, name=None, unit_dir=None, quadlet_dirs=(), system_dirs=()
     files = read_tree(tree, allow)
     if not files:
         raise Refuse("the repo has no Quadlet file (.container, .network, .volume or .pod) at its top")
+    made = {}
+    for f in sorted(files):
+        svc = service_name(f)
+        if svc in made:
+            raise Refuse("%s and %s both make the unit %s. Fix: rename one of them" % (made[svc], f, svc))
+        made[svc] = f
     parsed = {}
     for f, text in sorted(files.items()):
         lines = parse(f, text)
@@ -421,6 +427,8 @@ def summary(old, tree):
             lines.append("~ %s: changed %s (values not shown)" % (f, ", ".join(diff)))
         if changed:
             warn += warnings(f, new_f[f], new_f)
+            if f.endswith(".network") or f.endswith(".volume"):
+                lines.append("  note: Podman keeps a %s that exists already as it is; the change counts only after you remove it on the host" % f.rsplit(".", 1)[1])
     for w in warn:
         print(w)
     print("quadlet: %d files" % len(new_f))
@@ -488,6 +496,9 @@ def plan(tree, dest, owned_file):
         print("%s %s" % (verb, service_name(f)))
     for f in removed:
         print("removed %s" % f)
+    for f in sorted(changed & set(owned)):
+        if f.endswith(".network") or f.endswith(".volume"):
+            print("note %s" % f)
 
 
 def install(tree, dest, owned_file):

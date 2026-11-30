@@ -113,6 +113,8 @@ It refuses the commit when:
 - `ServiceName=`, `ContainerName=`, `VolumeName=`, `NetworkName=` or
   `PodName=`: the names come from the file names, so they cannot take the
   name of something else;
+- two files make the same unit (`db-volume.container` and `db.volume`
+  both make `db-volume.service`);
 - a file name is used by another instance (its `owned` list), or by a
   file in another Quadlet folder, or the unit it makes
   (`web.container` makes `web.service`, `app.network` makes
@@ -161,10 +163,20 @@ Telegram.
 6. `systemctl restart` of each unit whose file changed, or that uses a
    `.network`, `.volume` or `.pod` file that changed; `systemctl start`
    of each new unit. Units with `[Install]` are enabled by the generator.
-   Template units (`name@.container`) are written but not started.
+   Template units (`name@.container`) are written but not started. Then
+   it starts every unit of the instance that is not active (for example
+   one that a failed apply stopped before a rollback).
 7. The report of the `applied` message: what was started, restarted and
    stopped, and a line if `podman-auto-update.timer` is on (it does
    nothing for these units).
+
+**A changed `.network` or `.volume`.** Quadlet makes these units with
+`podman network create --ignore` and `podman volume create --ignore`, so
+a network or a volume that exists already keeps its old settings. The
+summary and the report say so. For the change to count, remove the
+network or the volume on the host (`podman network rm`, `podman volume
+rm`: this deletes the data of a volume), then apply again. The recipe
+never removes a volume by itself.
 
 ## health (root)
 

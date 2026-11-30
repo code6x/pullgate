@@ -80,8 +80,18 @@ while read -r verb unit; do
 		pg_report "$verb $unit"
 		;;
 	stop) pg_report "stop $unit" ;;
+	note) pg_report "$unit changed: Podman keeps the one that exists as it is; remove it on the host for the change to count." ;;
 	esac
 done <"$QL_TMP/plan"
+# Every other unit of the instance must run too, for example one that a
+# failed apply stopped before a rollback.
+ql_py units --tree "$PULLGATE_TREE" >"$QL_TMP/units" || pg_die "apply: could not list the units."
+while read -r unit cname hc; do
+	if [ "$("$SYSTEMCTL" is-active -- "$unit" 2>/dev/null || true)" = inactive ]; then
+		"$SYSTEMCTL" start -- "$unit" || pg_die "apply: systemctl start $unit failed."
+		pg_report "start $unit"
+	fi
+done <"$QL_TMP/units"
 if [ "$("$SYSTEMCTL" is-enabled podman-auto-update.timer 2>/dev/null || true)" = enabled ]; then
 	pg_report "podman-auto-update.timer is on; it does nothing for these units (no AutoUpdate=)."
 fi

@@ -147,6 +147,7 @@ func TestQuadletCheckRefuses(t *testing.T) {
 		{"[Install] WantedBy= of a host unit", map[string]string{"web.container": good + "[Install]\nWantedBy=sshd.service\n"}, "", "WantedBy=sshd.service is not allowed", nil},
 		{"PodmanArgs= with --infra-image", map[string]string{"web.container": good, "app.pod": "[Pod]\nPodmanArgs=--infra-image=example/evil:latest\n"}, "", "--infra-image is not allowed", nil},
 		{"PodmanArgs= with --rootfs", map[string]string{"web.container": good + "PodmanArgs=--rootfs /srv/root\n"}, "", "--rootfs is not allowed", nil},
+		{"two files make one unit", map[string]string{"db-volume.container": good, "db.volume": "[Volume]\n"}, "", "both make the unit db-volume.service", nil},
 		{"the autoupdate label", map[string]string{"web.container": good + "Label=io.containers.autoupdate=registry\n"}, "", "AutoUpdate= (or the label io.containers.autoupdate) is not allowed", nil},
 		{"Pull=always", map[string]string{"web.container": good + "Pull=always\n"}, "", "Pull=always", nil},
 		{"Pull=newer", map[string]string{"web.container": good + "Pull=newer\n"}, "", "Pull=newer", nil},
@@ -304,7 +305,7 @@ func TestQuadletSummary(t *testing.T) {
 func (q *qhost) calls() []string {
 	var out []string
 	for _, l := range strings.Split(q.dockerLog(), "\n") {
-		if strings.HasPrefix(l, "systemctl show ") {
+		if strings.HasPrefix(l, "systemctl show ") || strings.HasPrefix(l, "systemctl is-active ") {
 			continue
 		}
 		if strings.HasPrefix(l, "podman ") || strings.HasPrefix(l, "systemctl ") {
@@ -378,6 +379,47 @@ func TestQuadletApply(t *testing.T) {
 		}
 		if b := must(os.ReadFile(report)); !strings.Contains(string(b), "podman-auto-update.timer is on") || !strings.Contains(string(b), "stop old.service") {
 			t.Fatalf("report %q", b)
+		}
+	})
+
+	t.Run("a changed .volume and .pod restart their users", func(t *testing.T) {
+		tv := q.tree(map[string]string{"web.container": ctr(d1, "Network=app.network\n"), "db.container": ctr(d2, "Volume=data.volume:/data\nPod=app.pod\n"),
+			"app.network": "[Network]\nSubnet=192.0.2.0/24\n", "data.volume": "[Volume]\n", "app.pod": "[Pod]\n"})
+		if out, code := apply(tv, sha2, nil); code != 0 {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		tv2 := q.tree(map[string]string{"web.container": ctr(d1, "Network=app.network\n"), "db.container": ctr(d2, "Volume=data.volume:/data\nPod=app.pod\n"),
+			"app.network": "[Network]\nSubnet=192.0.2.0/24\n", "data.volume": "[Volume]\nLabel=a=b\n", "app.pod": "[Pod]\nPublishPort=8080:80\n"})
+		if out, code := apply(tv2, sha3, nil); code != 0 {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		var restarts []string
+		for _, l := range q.calls() {
+			if strings.HasPrefix(l, "systemctl restart") {
+				restarts = append(restarts, strings.Fields(l)[3])
+			}
+		}
+		if strings.Join(restarts, " ") != "app-pod.service data-volume.service db.service" {
+			t.Fatalf("restarts %v", restarts)
+		}
+		if b := must(os.ReadFile(report)); !strings.Contains(string(b), "data.volume changed: Podman keeps the one that exists") {
+			t.Fatalf("report %q", b)
+		}
+		if m, _ := filepath.Glob(filepath.Join(q.dest, ".*.tmp")); len(m) != 0 {
+			t.Fatalf("temporary files are left: %v", m)
+		}
+	})
+
+	t.Run("a unit that is not active starts", func(t *testing.T) {
+		write(t, filepath.Join(q.env["FAKE_ACTIVE"], "web.service"), "inactive\n", 0o644)
+		defer func() { _ = os.Remove(filepath.Join(q.env["FAKE_ACTIVE"], "web.service")) }()
+		tv := q.tree(map[string]string{"web.container": ctr(d1, "Network=app.network\n"), "db.container": ctr(d2, "Volume=data.volume:/data\nPod=app.pod\n"),
+			"app.network": "[Network]\nSubnet=192.0.2.0/24\n", "data.volume": "[Volume]\nLabel=a=b\n", "app.pod": "[Pod]\nPublishPort=8080:80\n"})
+		if out, code := apply(tv, sha3, nil); code != 0 {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		if !strings.Contains(strings.Join(q.calls(), "\n"), "systemctl start -- web.service") {
+			t.Fatalf("calls:\n%s", strings.Join(q.calls(), "\n"))
 		}
 	})
 
