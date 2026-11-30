@@ -243,6 +243,8 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 		return nil, bad("it sets [github]; the GitHub reports are host config, written by the owner")
 	case t["listener"] != nil:
 		return nil, bad("it sets [listener]; the listener user is pullgate's")
+	case t["instances"] != nil:
+		return nil, bad("it sets [instances]; a manager instance is host config, made only by pullgate bootstrap --manager")
 	case repo["url"] != nil && repo["url"] != l.url, repo["branch"] != nil && repo["branch"] != l.branch:
 		return nil, bad("it sets [repo] url or branch to another value than @REPO_URL@ and @BRANCH@")
 	}
@@ -348,7 +350,7 @@ func (o *Options) writeRecord(name string, rr *recipeRun) error {
 	r := recipe.InstanceRecord{
 		URL: rr.src.URL, Repo: rr.src.Slug(), Version: rr.src.Version, File: rr.src.File, SHA256: rr.res.SHA256,
 		Dir: rr.dir, Instance: rr.picks[name].Name, Bundle: o.Fetcher.Bundle, SignerWorkflow: o.Fetcher.Workflow,
-		Host: o.host(), Installed: o.Now().UTC().Format(time.RFC3339),
+		Host: o.host(), Installed: o.Now().UTC().Format(time.RFC3339), ManagedBy: o.ManagedBy,
 	}
 	return state.WriteFileAtomic(recipe.RecordPath(o.EtcDir, name), r.Encode(), 0o644)
 }

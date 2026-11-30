@@ -25,6 +25,7 @@ import (
 	"github.com/code6x/pullgate/internal/doctor"
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/listener"
+	"github.com/code6x/pullgate/internal/manager"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/selfupdate"
 	"github.com/code6x/pullgate/internal/spool"
@@ -70,10 +71,70 @@ commands:
                  deploy key and the host key of each instance. --recipe
                  sets the instances up from a checked recipe; --add adds
                  them to a paired host, with no token and no pairing
+  bootstrap --manager [--add] [--token-stdin] --instance NAME --repo URL
+                 [--repo-dir DIR] [--gh PATH] [--allow OWNER/REPO ...]
+                 set up a manager instance: it adds instances from
+                 DIR/instances.toml of the host repo, by a commit and a tap
+  instances check|summary|apply|health
+                 the commands of a manager instance; pullgate run and
+                 pullgate apply start them
   version`
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+// hostBootstrap fills the options of a bootstrap on this host: the
+// folders, and the users, units, systemd and doctor of step 1 and 5.
+func hostBootstrap(o *bootstrap.Options, configDir, stateDir, spoolDir string, stdout, stderr io.Writer) {
+	o.EtcDir, o.Out, o.Err = configDir, stdout, stderr
+	o.Fetcher.UID = 0
+	o.Setup = &bootstrap.Setup{
+		StateDir: stateDir, SpoolDir: spoolDir, UnitDir: "/etc/systemd/system", UID: 0,
+		Units: pullgate.Units(), Enable: pullgate.Enable,
+		ListenerUser: o.ListenerGroup, Useradd: "/usr/sbin/useradd", Systemctl: doctor.Systemctl,
+		Binary: bootstrap.DefaultBin, Self: self(),
+		Doctor: func(ctx context.Context, before bool, names []string) int {
+			return doctor.Run(ctx, &doctor.Options{
+				Version: version, ConfigDir: configDir, StateDir: stateDir, SpoolDir: spoolDir,
+				UnitDir: "/etc/systemd/system", Listener: filepath.Join(configDir, "listener.toml"), UID: 0, Names: names,
+				Units: pullgate.Units(), Enable: pullgate.Enable, BeforeEnable: before,
+				Systemctl: doctor.Systemctl, ReadAs: doctor.ReadAs, Out: stdout,
+			})
+		},
+	}
+}
+
+// instancesCmd is "pullgate instances check|summary|apply|health", the
+// commands of a manager instance (DESIGN.md section 23). pullgate run and
+// pullgate apply start them with the environment of section 11.
+func instancesCmd(ctx context.Context, log *slog.Logger, args []string, configDir, stateDir, spoolDir string, euid uint32, stdout, stderr io.Writer) int {
+	if len(args) != 1 {
+		return usageErr(stderr, "give pullgate instances check, summary, apply or health")
+	}
+	c := &manager.Cmd{EtcDir: configDir, UID: euid, Getenv: os.Getenv, Out: stdout, Systemctl: doctor.Systemctl}
+	switch args[0] {
+	case "check":
+		return c.Check()
+	case "summary":
+		return c.Summary()
+	case "apply", "health":
+		if euid != 0 {
+			log.Error("instances", "err", "pullgate instances "+args[0]+" must run as root, from pullgate apply. Fix: let pullgate-apply@NAME.service run it")
+			return 1
+		}
+		if args[0] == "health" {
+			return c.Health(ctx)
+		}
+		o, err := bootstrap.Parse(nil)
+		if err != nil {
+			return usageErr(stderr, err.Error())
+		}
+		hostBootstrap(o, configDir, stateDir, spoolDir, stdout, stderr)
+		c.Bootstrap = o
+		return c.Apply(ctx)
+	}
+	return usageErr(stderr, "pullgate instances "+args[0]+": give check, summary, apply or health")
 }
 
 // self is the file that runs now: a stat of /proc/self/exe follows the
@@ -183,22 +244,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return usageErr(stderr, err.Error())
 		}
-		o.EtcDir, o.Out, o.Err = *configDir, stdout, stderr
-		o.Fetcher.UID = 0
-		o.Setup = &bootstrap.Setup{
-			StateDir: *stateDir, SpoolDir: *spoolDir, UnitDir: "/etc/systemd/system", UID: 0,
-			Units: pullgate.Units(), Enable: pullgate.Enable,
-			ListenerUser: o.ListenerGroup, Useradd: "/usr/sbin/useradd", Systemctl: doctor.Systemctl,
-			Binary: "/usr/local/bin/pullgate", Self: self(),
-			Doctor: func(ctx context.Context, before bool, names []string) int {
-				return doctor.Run(ctx, &doctor.Options{
-					Version: version, ConfigDir: *configDir, StateDir: *stateDir, SpoolDir: *spoolDir,
-					UnitDir: "/etc/systemd/system", Listener: filepath.Join(*configDir, "listener.toml"), UID: 0, Names: names,
-					Units: pullgate.Units(), Enable: pullgate.Enable, BeforeEnable: before,
-					Systemctl: doctor.Systemctl, ReadAs: doctor.ReadAs, Out: stdout,
-				})
-			},
-		}
+		hostBootstrap(o, *configDir, *stateDir, *spoolDir, stdout, stderr)
 		if euid != 0 {
 			log.Error("bootstrap", "err", "it must run as root. Fix: run it with sudo, or as root")
 			return 1
@@ -208,6 +254,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	case "instances":
+		return instancesCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
 	case "listen":
 		lf := flag.NewFlagSet("listen", flag.ContinueOnError)
 		lf.SetOutput(io.Discard)

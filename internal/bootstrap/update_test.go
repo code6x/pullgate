@@ -303,3 +303,29 @@ func TestUpdateAndUseKeepDirAndKey(t *testing.T) {
 		t.Fatal(f.text())
 	}
 }
+
+// An instance that a manager added keeps managed_by in its record after
+// recipe update and recipe use (code6x/pullgate#79).
+func TestUpdateAndUseKeepManagedBy(t *testing.T) {
+	f := newUpdateFx(t)
+	r := f.record()
+	r.ManagedBy = "manager"
+	if err := os.WriteFile(recipe.RecordPath(f.etc, "config-repo"), r.Encode(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.update("1.2.4", false, false); err != nil {
+		t.Fatalf("update: %v\n%s", err, f.out.String())
+	}
+	if got := f.record(); got.ManagedBy != "manager" || got.Version != "1.2.4" {
+		t.Fatalf("after recipe update: %+v", got)
+	}
+	if _, err := f.o.Fetcher.Fetch(context.Background(), strings.Replace(f.url, "1.2.3", "1.2.5", 2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.update("1.2.5", true, false); err != nil {
+		t.Fatalf("use: %v\n%s", err, f.out.String())
+	}
+	if got := f.record(); got.ManagedBy != "manager" {
+		t.Fatalf("after recipe use: %+v", got)
+	}
+}

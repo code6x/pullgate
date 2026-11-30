@@ -27,6 +27,8 @@ import (
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/ghdeploy"
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/instances"
+	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -95,6 +97,7 @@ type doc struct {
 	o        *Options
 	problems int
 	keys     map[string][]string // deploy key path -> the instances that use it
+	managers []string            // the manager instances ([instances]) checked
 }
 
 func (d *doc) ok(what, text string) { _, _ = fmt.Fprintf(d.o.Out, "ok       %s: %s\n", what, text) }
@@ -363,6 +366,13 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 	if cfg.Repo.Dir != "" {
 		d.ok(what, "it acts only on the folder "+cfg.Repo.Dir+" of the repo ([repo] dir); pullgate status "+name+" shows the commit it acted on")
 	}
+	if m := cfg.Instances; m != nil {
+		d.manager(ctx, what, cfg)
+		d.managers = append(d.managers, name)
+		if len(d.managers) == 2 {
+			d.problem(what, "the instances "+strings.Join(d.managers, " and ")+" are both managers ([instances]); a host has one manager, else both may add the same name. Fix: remove [instances] from all but one")
+		}
+	}
 	if k := cfg.Repo.DeployKey; k != "" {
 		if d.keys == nil {
 			d.keys = map[string][]string{}
@@ -613,4 +623,33 @@ func (d *doc) github(ctx context.Context, env *gate.Env, sd state.Dir) {
 		return
 	}
 	d.ok(what, "the token can read the repo and its deployments. Write access is checked only by the first post")
+}
+
+// manager checks a manager instance (DESIGN.md section 23): ask mode,
+// on_failure = "pause", its gh, and its allow list.
+func (d *doc) manager(ctx context.Context, what string, cfg *config.Instance) {
+	m := cfg.Instances
+	if err := instances.Refuse(cfg); err != nil {
+		d.problem(what, err.Error())
+	} else {
+		d.ok(what, "a manager: it adds instances from "+cfg.Repo.Dir+"/instances.toml of the host repo, in ask mode with on_failure = \"pause\"")
+	}
+	f := &recipe.Fetcher{GH: m.GH, UID: d.o.UID}
+	if err := f.CheckGH(ctx); err != nil {
+		d.problem(what, "the manager checks each recipe with gh: "+err.Error()+". Fix: install gh "+recipe.GHMinVersion+" or newer as a file of root, and set [instances] gh to its path")
+	} else {
+		d.ok(what, "gh "+m.GH+" can check the recipes")
+	}
+	var allowed []string
+	for _, a := range m.Allow {
+		allowed = append(allowed, a.Repo)
+	}
+	if len(allowed) == 0 {
+		d.note(what, "[instances] allow is empty, so the manager adds nothing. Fix: add the projects whose recipes it may add to "+cfg.Path)
+	} else {
+		d.ok(what, "it may add recipes of "+strings.Join(allowed, ", "))
+	}
+	if m.TestServer {
+		d.note(what, "[instances] test_server is on: recipes on http://127.0.0.1 may be added. Use it only for tests")
+	}
 }

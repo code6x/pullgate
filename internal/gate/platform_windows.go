@@ -67,3 +67,8 @@ func (e *Env) runApplyCommand(ctx context.Context, argv []string, c cmdEnv, out 
 }
 
 func (e *Env) showRecipe(_ func(string, string)) {}
+
+// writeView: a manager instance is not supported on Windows.
+func (e *Env) writeView(*trees, string) (string, error) {
+	return "", errors.New("a manager instance ([instances]) is not supported on Windows. Fix: remove [instances] from " + e.Cfg.Path)
+}

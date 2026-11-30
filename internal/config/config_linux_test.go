@@ -195,6 +195,7 @@ func TestExamples(t *testing.T) {
 	for file, want := range map[string]string{
 		"../../contrib/examples/config-file/config-repo.toml": OnFailureRollback,
 		"../../contrib/examples/ansible/playbooks.toml":       OnFailurePause,
+		"../../contrib/examples/manager/manager.toml":         OnFailurePause,
 	} {
 		b, err := os.ReadFile(file)
 		if err != nil {
@@ -319,5 +320,33 @@ func TestReadSmallRefusesLinksAndFIFOs(t *testing.T) {
 	}
 	if _, err := readSmall(ok, 4096, os.Geteuid()); err == nil {
 		t.Fatal("readSmall read a file that others can read")
+	}
+}
+
+// The [instances] block of a manager (code6x/pullgate#79).
+func TestInstancesBlock(t *testing.T) {
+	mgr := strings.Replace(good, "[commands]", "dir = \"manager\"\n[commands]", 1)
+	c, err := Load(write(t, mgr+"[instances]\nallow = [{ repo = \"example-org/example-recipe\", min_version = \"1.2.0\" }]\n", 0o600), "x", uid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Instances.GH != DefaultManagerGH || c.Instances.Allow[0].SignerWorkflow != DefaultSignerWorkflow || c.Instances.Allow[0].MinVersion != "1.2.0" || c.Instances.TestServer {
+		t.Fatalf("defaults: %+v", c.Instances)
+	}
+	for name, body := range map[string]string{
+		"no dir":         good + "[instances]\n",
+		"relative gh":    mgr + "[instances]\ngh = \"gh\"\n",
+		"bad repo":       mgr + "[instances]\nallow = [{ repo = \"example-org\" }]\n",
+		"repo twice":     mgr + "[instances]\nallow = [{ repo = \"a/b\" }, { repo = \"a/b\" }]\n",
+		"bad workflow":   mgr + "[instances]\nallow = [{ repo = \"a/b\", signer_workflow = \"release.yml\" }]\n",
+		"bad version":    mgr + "[instances]\nallow = [{ repo = \"a/b\", min_version = \"v1.2\" }]\n",
+		"unknown key":    mgr + "[instances]\nallow_all = true\n",
+		"unknown in one": mgr + "[instances]\nallow = [{ repo = \"a/b\", any = true }]\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Load(write(t, body, 0o600), "x", uid()); err == nil || !strings.Contains(err.Error(), "Fix") {
+				t.Fatalf("err = %v", err)
+			}
+		})
 	}
 }

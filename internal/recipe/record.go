@@ -26,6 +26,9 @@ type InstanceRecord struct {
 	SignerWorkflow string `toml:"signer_workflow,omitempty"`
 	Host           string `toml:"host"` // the value of @HOST@
 	Installed      string `toml:"installed"`
+	// ManagedBy is the manager instance that added this instance from
+	// the host repo (DESIGN.md section 23); empty for one set up by hand.
+	ManagedBy string `toml:"managed_by,omitempty"`
 }
 
 // RecordPath is the record of the instance name in the config folder.

@@ -82,12 +82,28 @@ type Options struct {
 	ReplaceConfig bool   // --replace-config: write the recipe's NAME.toml over the one there, with a backup
 	Host          string // the value of @HOST@; "" is the host name (tests set it)
 
+	// Manager is --manager: the one instance is a manager, which adds
+	// instances from its folder of the host repo (DESIGN.md section 23).
+	Manager bool
+	// Allow is --allow OWNER/REPO (with --manager): the projects whose
+	// recipes the manager may add.
+	Allow []string
+	// AllowTestServer is --allow-test-server (with --manager): recipes
+	// on http://127.0.0.1:PORT, only for tests.
+	AllowTestServer bool
+	// PullgateBin is the pullgate that a manager's commands run;
+	// "" is /usr/local/bin/pullgate.
+	PullgateBin string
+	// ManagedBy is the manager that adds the instances of this run: it
+	// is written to their records (managed_by).
+	ManagedBy string
+
 	local        map[string]*local
 	keepMode     bool // recipe update: the mode of the config stays
 	wasInstalled bool // at the checks, the running file was Setup.Binary
-	// probe replaces git ls-remote in tests (a fake git host that checks
+	// Probe replaces git ls-remote in tests (a fake git host that checks
 	// the key); nil is the real one.
-	probe func(ctx context.Context, url, branch, key, knownHosts string) error
+	Probe func(ctx context.Context, url, branch, key, knownHosts string) error
 }
 
 // DefaultAPI is the Bot API of Telegram.
@@ -125,6 +141,12 @@ func Parse(args []string) (*Options, error) {
 		case "--replace-config":
 			o.ReplaceConfig = true
 			continue
+		case "--manager":
+			o.Manager = true
+			continue
+		case "--allow-test-server":
+			o.AllowTestServer = true
+			continue
 		}
 		if i+1 >= len(args) {
 			return nil, fmt.Errorf("%s: a value is missing, or the option is unknown. Fix: see pullgate --help", a)
@@ -142,6 +164,8 @@ func Parse(args []string) (*Options, error) {
 			o.Fetcher.Bundle = v
 		case "--signer-workflow":
 			o.Fetcher.Workflow = v
+		case "--allow":
+			o.Allow = append(o.Allow, v)
 		case "--instance":
 			o.Instances = append(o.Instances, Instance{Name: v, Branch: "main"})
 			cur = &o.Instances[len(o.Instances)-1]
@@ -196,8 +220,11 @@ func (o *Options) check() error {
 	if o.Add && (o.TokenStdin || o.APIURL != DefaultAPI) {
 		return errors.New("--add keeps the token and the Bot API of listener.toml: it takes no --token-stdin and no --api-url. Fix: leave them out, or run bootstrap without --add to pair again")
 	}
-	if o.Recipe == "" && (o.ReplaceConfig || o.Fetcher.Bundle != "" || o.Fetcher.Workflow != "" || o.Fetcher.GH != "/usr/bin/gh") {
-		return errors.New("--replace-config, --gh, --bundle and --signer-workflow go with --recipe URL. Fix: give --recipe, or leave them out")
+	if o.Recipe == "" && (o.ReplaceConfig || o.Fetcher.Bundle != "" || o.Fetcher.Workflow != "" || (o.Fetcher.GH != "/usr/bin/gh" && !o.Manager)) {
+		return errors.New("--replace-config, --gh, --bundle and --signer-workflow go with --recipe URL (--gh also with --manager). Fix: give --recipe, or leave them out")
+	}
+	if err := o.checkManager(); err != nil {
+		return err
 	}
 	if o.Recipe != "" {
 		if _, err := recipe.ParseURL(o.Recipe); err != nil {
@@ -217,6 +244,9 @@ func (o *Options) check() error {
 	for _, in := range o.Instances {
 		if !config.ValidName(in.Name) || seen[in.Name] {
 			return fmt.Errorf("--instance %q: not a valid name, or given twice. Fix: use [a-z0-9][a-z0-9-]{0,31}, once", in.Name)
+		}
+		if in.Name == "listener" {
+			return errors.New("--instance listener: listener.toml is the config of the listener, so no instance may be named listener. Fix: give another name")
 		}
 		seen[in.Name] = true
 		local, err := gitx.LocalPath(in.URL)
@@ -248,7 +278,7 @@ func (o *Options) check() error {
 				return fmt.Errorf("--instance %s --deploy-key: %w", in.Name, err)
 			}
 		}
-		if _, err := os.Lstat(o.instanceConfig(in.Name)); errors.Is(err, os.ErrNotExist) && in.Apply == "" && o.Recipe == "" {
+		if _, err := os.Lstat(o.instanceConfig(in.Name)); errors.Is(err, os.ErrNotExist) && in.Apply == "" && o.Recipe == "" && !o.Manager {
 			return fmt.Errorf("--instance %s: %s does not exist, and --apply is missing. Fix: give --apply /path/of/the/apply/program", in.Name, o.instanceConfig(in.Name))
 		}
 		if local != "" {
@@ -283,6 +313,9 @@ func (o *Options) instanceConfig(name string) string { return filepath.Join(o.Et
 // Run is one "pullgate bootstrap".
 func Run(ctx context.Context, o *Options) error {
 	if err := o.check(); err != nil {
+		return err
+	}
+	if err := o.checkManagerGH(ctx); err != nil {
 		return err
 	}
 	var rr *recipeRun
@@ -659,6 +692,9 @@ func (o *Options) instance(ctx context.Context, in Instance, rr *recipeRun) erro
 		if err := keptMatches(in, c); err != nil {
 			return err
 		}
+		if o.Manager && c.Instances == nil {
+			return fmt.Errorf("--manager: %s exists and is no manager (it has no [instances] block). Fix: give the manager another --instance name, or move %s away", c.Path, c.Path)
+		}
 		o.say("Instance %s: %s exists; it is kept, with its repo, deploy key and known hosts.", in.Name, c.Path)
 		return o.waitRemote(ctx, Instance{Name: in.Name, URL: c.Repo.URL, Branch: c.Repo.Branch, DeployKey: in.DeployKey}, c.Repo.DeployKey, c.Repo.KnownHosts)
 	}
@@ -677,7 +713,11 @@ func (o *Options) instance(ctx context.Context, in Instance, rr *recipeRun) erro
 	} else {
 		key, kh = "", ""
 	}
-	if err := o.minimalConfig(in, key, kh); err != nil {
+	write := o.minimalConfig
+	if o.Manager {
+		write = o.managerConfig
+	}
+	if err := write(in, key, kh); err != nil {
 		return err
 	}
 	return o.waitRemote(ctx, in, key, kh)
@@ -845,8 +885,8 @@ func (o *Options) waitRemote(ctx context.Context, in Instance, key, kh string) e
 	until := o.Now().Add(o.RemoteWait)
 	said := false
 	try := func() error {
-		if o.probe != nil {
-			return o.probe(ctx, in.URL, in.Branch, key, kh)
+		if o.Probe != nil {
+			return o.Probe(ctx, in.URL, in.Branch, key, kh)
 		}
 		out, err := g.Run(ctx, "ls-remote", "--heads", "--", in.URL, "refs/heads/"+in.Branch)
 		if err == nil && len(bytes.TrimSpace(out)) == 0 {
