@@ -268,6 +268,9 @@ func (o *Options) check() error {
 		}
 		o.say("--add: the host is paired. Kept from %s: owner_id %d, chat_id %d, the instances %s.", o.listenerPath(), l.OwnerID, l.ChatID, strings.Join(l.Instances, ", "))
 	}
+	if err := o.checkSetup(); err != nil {
+		return err
+	}
 	if o.Recipe != "" {
 		return o.locals()
 	}

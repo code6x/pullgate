@@ -99,7 +99,7 @@ func (o *Options) withUpdateLock(ctx context.Context, fn func() error) error {
 	if wait == 0 {
 		wait = DefaultLockWait
 	}
-	until := o.Now().Add(wait)
+	until := time.Now().Add(wait)
 	said := false
 	for {
 		f, err := state.Dir{Path: d}.Lock(false)
@@ -110,7 +110,7 @@ func (o *Options) withUpdateLock(ctx context.Context, fn func() error) error {
 		if !errors.Is(err, state.ErrBusy) {
 			return fmt.Errorf("the lock %s: %w", filepath.Join(d, "lock"), err)
 		}
-		if !o.Now().Before(until) {
+		if !time.Now().Before(until) {
 			return fmt.Errorf("pullgate update or another bootstrap held %s for more than %s. Nothing more was written. Fix: wait until it ends (systemctl status pullgate-update.service; ps aux | grep pullgate), then run pullgate bootstrap again", filepath.Join(d, "lock"), wait)
 		}
 		if !said {
@@ -151,23 +151,74 @@ func (o *Options) checkUser(name string) (string, error) {
 	return c.Commands.CheckUser, nil
 }
 
-// users makes the listener user and the check user of each instance, as
-// system users with their own group, no home and no shell, when they do
-// not exist yet.
-func (o *Options) users(ctx context.Context) error {
+// userNames are the listener user and the check user of each instance.
+// It refuses a check user that is the listener user, or a name that is
+// not a user name: bootstrap checks this before it writes anything.
+func (o *Options) userNames() ([]string, error) {
 	s := o.Setup
 	names := []string{s.ListenerUser}
 	for _, in := range o.Instances {
 		u, err := o.checkUser(in.Name)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if u == s.ListenerUser {
-			return fmt.Errorf("--instance %s: check_user is the listener user %s; a check that is taken over could write approvals (THREAT-MODEL.md T2). Fix: set [commands] check_user in %s to its own user", in.Name, u, o.instanceConfig(in.Name))
+			return nil, fmt.Errorf("--instance %s: check_user is the listener user %s; a check that is taken over could write approvals (THREAT-MODEL.md T2). Fix: set [commands] check_user in %s to its own user", in.Name, u, o.instanceConfig(in.Name))
 		}
 		if !slices.Contains(names, u) {
 			names = append(names, u)
 		}
+	}
+	for _, n := range names {
+		if !userRE.MatchString(n) {
+			return nil, fmt.Errorf("%q is not a user name. Fix: use [a-z_][a-z0-9_-]{0,31}", n)
+		}
+	}
+	return names, nil
+}
+
+// unitsDiffer are the units of this version that differ from those in
+// the unit directory.
+func (s *Setup) unitsDiffer() []string {
+	var differ []string
+	for _, n := range slices.Sorted(maps.Keys(s.Units)) {
+		if b, err := os.ReadFile(filepath.Join(s.UnitDir, n)); err == nil && string(b) == s.Units[n] { //nolint:gosec // a unit file of pullgate
+			continue
+		}
+		differ = append(differ, n)
+	}
+	return differ
+}
+
+// checkBinary refuses to write units that differ when the program that
+// runs is not the installed one.
+func (s *Setup) checkBinary(differ []string) error {
+	if len(differ) > 0 && s.Binary != "" && !sameFile(s.Binary, s.Self) {
+		return fmt.Errorf("the units of this pullgate differ from those in %s (%s), but the units start %s, which is another program (or a newer one: an update ran). Nothing was written. Fix: install this version as %s (README \"Install\"), then run %s bootstrap", s.UnitDir, strings.Join(differ, ", "), s.Binary, s.Binary, s.Binary)
+	}
+	return nil
+}
+
+// checkSetup is the part of step 1 that bootstrap checks before it
+// writes anything: the users and the binary of the units.
+func (o *Options) checkSetup() error {
+	if o.Setup == nil {
+		return nil
+	}
+	if _, err := o.userNames(); err != nil {
+		return err
+	}
+	return o.Setup.checkBinary(o.Setup.unitsDiffer())
+}
+
+// users makes the listener user and the check user of each instance, as
+// system users with their own group, no home and no shell, when they do
+// not exist yet.
+func (o *Options) users(ctx context.Context) error {
+	s := o.Setup
+	names, err := o.userNames()
+	if err != nil {
+		return err
 	}
 	exists, add := s.UserExists, s.AddUser
 	if exists == nil {
@@ -177,9 +228,6 @@ func (o *Options) users(ctx context.Context) error {
 		add = s.useradd
 	}
 	for _, n := range names {
-		if !userRE.MatchString(n) {
-			return fmt.Errorf("%q is not a user name. Fix: use [a-z_][a-z0-9_-]{0,31}", n)
-		}
 		if exists(n) {
 			o.say("User %s: exists.", n)
 			continue
@@ -243,16 +291,11 @@ func (o *Options) dirs() error {
 // systemctl daemon-reload.
 func (o *Options) units(ctx context.Context) error {
 	s := o.Setup
-	var differ []string
-	for _, n := range slices.Sorted(maps.Keys(s.Units)) {
-		p := filepath.Join(s.UnitDir, n)
-		if b, err := os.ReadFile(p); err == nil && string(b) == s.Units[n] { //nolint:gosec // a unit file of pullgate
-			continue
-		}
-		differ = append(differ, n)
-	}
-	if len(differ) > 0 && s.Binary != "" && !sameFile(s.Binary, s.Self) {
-		return fmt.Errorf("the units of this pullgate differ from those in %s (%s), but the units start %s, which is another program (or a newer one: an update ran). No unit was written. Fix: install this version as %s (README \"Install\"), then run %s bootstrap", s.UnitDir, strings.Join(differ, ", "), s.Binary, s.Binary, s.Binary)
+	// Again under the lock: an update may have changed the units or the
+	// binary since the checks.
+	differ := s.unitsDiffer()
+	if err := s.checkBinary(differ); err != nil {
+		return err
 	}
 	changed := 0
 	for _, n := range differ {

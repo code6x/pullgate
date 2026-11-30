@@ -152,18 +152,25 @@ func TestUnitsOnlyFromTheInstalledBinary(t *testing.T) {
 		f := newSetupFx(t)
 		f.o.Setup.Binary, f.o.Setup.Self = installed, stat(other)
 		err := Run(context.Background(), f.o)
-		if err == nil || !strings.Contains(err.Error(), "No unit was written") || !strings.Contains(err.Error(), "Fix: install this version as "+installed) {
+		if err == nil || !strings.Contains(err.Error(), "Nothing was written") || !strings.Contains(err.Error(), "Fix: install this version as "+installed) {
 			t.Fatalf("bootstrap: %v", err)
 		}
 		if left, _ := os.ReadDir(f.o.Setup.UnitDir); len(left) != 0 {
 			t.Fatalf("units written: %v", left)
+		}
+		// Checks first: no user, no folder.
+		if len(f.added) != 0 || len(f.calls) != 0 {
+			t.Fatalf("users or systemctl: %v %v", f.added, f.calls)
+		}
+		if _, err := os.Lstat(f.o.Setup.StateDir); err == nil {
+			t.Fatal("the state folder was made")
 		}
 		f.nothingWritten()
 	})
 	t.Run("no installed binary", func(t *testing.T) {
 		f := newSetupFx(t)
 		f.o.Setup.Binary, f.o.Setup.Self = filepath.Join(dir, "missing"), stat(other)
-		if err := Run(context.Background(), f.o); err == nil || !strings.Contains(err.Error(), "No unit was written") {
+		if err := Run(context.Background(), f.o); err == nil || !strings.Contains(err.Error(), "Nothing was written") {
 			t.Fatalf("bootstrap: %v", err)
 		}
 	})
@@ -187,14 +194,14 @@ func TestUnitsOnlyFromTheInstalledBinary(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.o.Setup.Binary, f.o.Setup.Self = installed, old
-		if err := Run(context.Background(), f.o); err == nil || !strings.Contains(err.Error(), "No unit was written") {
+		if err := Run(context.Background(), f.o); err == nil || !strings.Contains(err.Error(), "Nothing was written") {
 			t.Fatalf("bootstrap: %v", err)
 		}
 	})
 	t.Run("not known", func(t *testing.T) {
 		f := newSetupFx(t)
 		f.o.Setup.Binary, f.o.Setup.Self = installed, nil
-		if err := Run(context.Background(), f.o); err == nil || !strings.Contains(err.Error(), "No unit was written") {
+		if err := Run(context.Background(), f.o); err == nil || !strings.Contains(err.Error(), "Nothing was written") {
 			t.Fatalf("bootstrap: %v", err)
 		}
 	})
@@ -289,4 +296,46 @@ func TestUpdateLockFolderDeny(t *testing.T) {
 		}
 		f.nothingWritten()
 	})
+}
+
+// The binary is checked again under the lock: an update that ran while
+// bootstrap waited replaced the units.
+func TestUnitsCheckedAgainUnderTheLock(t *testing.T) {
+	dir := t.TempDir()
+	installed := filepath.Join(dir, "pullgate")
+	if err := os.WriteFile(installed, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := newSetupFx(t)
+	for n, body := range f.o.Setup.Units {
+		if err := os.WriteFile(filepath.Join(f.o.Setup.UnitDir, n), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.o.Setup.Binary, f.o.Setup.Self = installed, fi
+	if err := f.o.check(); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	// Now the update: a new binary and its units.
+	next := filepath.Join(dir, ".next")
+	if err := os.WriteFile(next, []byte("#!/bin/sh\n# new\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(next, installed); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(f.o.Setup.UnitDir, "pullgate-run@.timer")
+	if err := os.WriteFile(p, []byte("new\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.o.units(context.Background()); err == nil || !strings.Contains(err.Error(), "an update ran") {
+		t.Fatalf("units: %v", err)
+	}
+	if b, _ := os.ReadFile(p); string(b) != "new\n" {
+		t.Fatalf("the unit of the update was replaced: %q", b)
+	}
 }

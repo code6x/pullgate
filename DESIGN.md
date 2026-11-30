@@ -1423,7 +1423,10 @@ of `--apply` (section 20).
    an ssh URL to a host other than `github.com` needs `--known-hosts`. A
    new instance (no `NAME.toml`) needs `--apply`. Nothing is asked or
    written before these pass.
-   **Then the setup:** the listener user `pullgate` and the check user of
+   The check users (below) and the binary of the units (below) are
+   checked here too.
+   **Then the setup:** the base directories (below), then the listener
+   user `pullgate` and the check user of
    each instance (`check_user` of an existing `NAME.toml`, else
    `pullgate-check-NAME`; it must not be the listener user) are made with
    `useradd --system --no-create-home --user-group --shell
@@ -1438,7 +1441,7 @@ of `--apply` (section 20).
    the program that runs is `/usr/local/bin/pullgate`, the program that
    the units start (the same file: it compares the running file,
    `/proc/self/exe`, so a process that an update replaced counts as
-   another program): the units of one version must start that version. Else bootstrap stops with "No unit was written" and
+   another program): the units of one version must start that version. Else bootstrap stops, before it writes anything, and
    says to install this version there first.
 2. **The token.** It runs `systemd-ask-password` (no echo, not in the
    shell history, not an argument), or with `--token-stdin` reads the
@@ -1500,8 +1503,9 @@ in section 20), and the enable with doctor (step 5). So two bootstraps,
 or a bootstrap and `/update`, never write them at the same time, and an
 `--add` never loses the instance that another one added. It does not
 hold the lock while it waits for the pairing code, for `git ls-remote`
-or for a recipe's setup. It waits for the lock at most 15 minutes, then
-stops with what to do. It never takes an instance lock, so the `apply`
+or for a recipe's setup. Each time it takes the lock, it waits for it
+at most 15 minutes, then stops with what to do. It checks the binary of
+the units again under the lock: an update may have run while it waited. It never takes an instance lock, so the `apply`
 of an instance may run bootstrap while it holds its own lock. Two
 fetches of the same recipe version at the same time use one folder: the
 second one checks the folder of the first one (section 19 step 7).
