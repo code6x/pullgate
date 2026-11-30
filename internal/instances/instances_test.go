@@ -202,7 +202,14 @@ func TestHostViewAndItsFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	w("managed-app.toml", "[repo]\ndir = \"apps/managed-app\"\n")
-	v, err := HostView(Host{Etc: etc, State: state, Spool: filepath.Join(state, "no-spool")}, cfg, uid)
+	spool := testgit.PrivateDir(t)
+	if _, err := HostView(Host{Etc: etc, State: state}, cfg, uid); err == nil {
+		t.Fatal("a view with no spool folder")
+	}
+	if _, err := HostView(Host{Etc: etc, State: state, Spool: filepath.Join(spool, "missing")}, cfg, uid); err == nil {
+		t.Fatal("a view with a missing spool folder")
+	}
+	v, err := HostView(Host{Etc: etc, State: state, Spool: spool}, cfg, uid)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +236,7 @@ func TestHostViewAndItsFile(t *testing.T) {
 	}
 	// A record that cannot be read stops the manager: fail closed.
 	w("bad.recipe", "nonsense = 1\n")
-	if _, err := HostView(Host{Etc: etc}, cfg, uid); err == nil || !strings.Contains(err.Error(), "bad.recipe") {
+	if _, err := HostView(Host{Etc: etc, State: state, Spool: spool}, cfg, uid); err == nil || !strings.Contains(err.Error(), "bad.recipe") {
 		t.Fatalf("a bad record: %v", err)
 	}
 	if _, err := HostView(Host{Etc: etc}, &config.Instance{Name: "x", Path: "x.toml"}, uid); err == nil {

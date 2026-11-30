@@ -98,7 +98,7 @@ func newFx(t *testing.T) *fx {
 	f.write("manager.known_hosts", bootstrap.GitHubKnownHosts, 0o644)
 	f.write("by-hand.toml", "[repo]\nurl = \"/srv/other.git\"\n[commands]\napply = [\"/bin/true\"]\n", 0o600)
 	f.manager("ask", "pause")
-	for _, d := range []string{"units", "lib"} {
+	for _, d := range []string{"units", "lib", "state", "spool"} {
 		if err := os.Mkdir(filepath.Join(base, d), 0o755); err != nil {
 			t.Fatal(err)
 		}

@@ -212,12 +212,13 @@ func HostView(h Host, cfg *config.Instance, uid uint32) (*View, error) {
 		return nil, fmt.Errorf("listener.toml: %w", err)
 	}
 	for _, d := range []string{h.State, h.Spool} {
+		// Fail closed: without them, the check of left state is lost.
 		if d == "" {
-			continue
+			return nil, errors.New("the state or the spool folder of pullgate is not known, so the manager adds nothing. Fix: run it from pullgate run or pullgate apply")
 		}
 		ents, err := os.ReadDir(d)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
+		if err != nil {
+			return nil, fmt.Errorf("read %s: %w. Fix: run pullgate doctor; the manager adds nothing until it can read it", d, err)
 		}
 		for _, e := range ents {
 			if n := e.Name(); config.ValidName(n) && !slices.Contains(v.Instances, n) && !slices.Contains(v.Leftovers, n) {
