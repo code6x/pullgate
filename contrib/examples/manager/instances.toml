@@ -1,0 +1,11 @@
+# manager/instances.toml of the host repo: data only. Each entry records
+# one add. One commit adds at most one new entry; an entry is never
+# changed or removed while its instance is on the host. Commit the data
+# folder of the new instance (here example-app/) before the add, or in the
+# same commit.
+
+[[instance]]
+name = "example-app"
+recipe = "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example_1.2.3_recipe.tar.gz"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"   # sha256sum of the file
+recipe_instance = "example"   # optional: which instance of the recipe's manifest

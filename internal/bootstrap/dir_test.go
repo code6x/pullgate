@@ -51,7 +51,7 @@ func firstOfTwo(t *testing.T) (*fx, *fakeHost, string) {
 	f := newFx(t)
 	h := &fakeHost{key: filepath.Join(f.etc, "app-a.key")}
 	kg, log := keygen(t)
-	f.o.SSHKeygen, f.o.probe = kg, h.probe
+	f.o.SSHKeygen, f.o.Probe = kg, h.probe
 	f.o.Instances = []Instance{{Name: "app-a", URL: sharedURL, Branch: "main", Dir: "app-a", Apply: "/usr/local/lib/example-apply"}}
 	code, done := f.start()
 	f.tg.Say(owner, owner, code, false)
@@ -71,7 +71,7 @@ func addB(t *testing.T, f *fx, h *fakeHost, key string) (string, error) {
 	out := &syncBuf{}
 	o.EtcDir, o.ListenerGroup, o.Out, o.Now = f.etc, f.o.ListenerGroup, out, time.Now
 	o.SSHKeygen = "/nonexistent/ssh-keygen" // no key may be made
-	o.RemoteWait, o.RemoteEvery, o.probe = 20*time.Second, 100*time.Millisecond, h.probe
+	o.RemoteWait, o.RemoteEvery, o.Probe = 20*time.Second, 100*time.Millisecond, h.probe
 	err = Run(context.Background(), o)
 	return out.String(), err
 }
@@ -170,7 +170,7 @@ func TestBootstrapKeptConfigKeepsItsDirAndKey(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	o, _ := Parse([]string{"--add", "--instance", "app-b", "--repo", sharedURL, "--repo-dir", "other", "--apply", "/usr/local/lib/example-apply"})
-	o.EtcDir, o.ListenerGroup, o.Out, o.probe = f.etc, f.o.ListenerGroup, &syncBuf{}, h.probe
+	o.EtcDir, o.ListenerGroup, o.Out, o.Probe = f.etc, f.o.ListenerGroup, &syncBuf{}, h.probe
 	if err := Run(context.Background(), o); err == nil || !strings.Contains(err.Error(), "keeps its folder") {
 		t.Fatalf("another --repo-dir for a kept config: %v", err)
 	}

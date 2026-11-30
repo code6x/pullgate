@@ -406,3 +406,19 @@ func TestFetchRaceUsesTheOtherFolderAfterItsChecks(t *testing.T) {
 		})
 	}
 }
+
+// A pinned SHA-256 (an entry of instances.toml) that the tarball does
+// not have: refused before anything is written.
+func TestFetchPinnedSHA256(t *testing.T) {
+	r := newRel(t, tarball(t, good()))
+	r.f.WantSHA256 = strings.Repeat("ab", 32)
+	if _, err := r.fetch(); err == nil || !strings.Contains(err.Error(), "not the pinned") || !strings.Contains(err.Error(), "Nothing was written") {
+		t.Fatalf("fetch: %v", err)
+	}
+	r.nothing()
+	sum := sha256.Sum256(r.files[r.path(file)])
+	r.f.WantSHA256 = hex.EncodeToString(sum[:])
+	if _, err := r.fetch(); err != nil {
+		t.Fatalf("fetch with the right pin: %v", err)
+	}
+}

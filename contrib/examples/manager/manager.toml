@@ -1,0 +1,34 @@
+# A manager instance (DESIGN.md section 23): it adds instances from
+# manager/instances.toml of the host repo, after a commit and a tap on
+# Apply. `pullgate bootstrap --manager` writes a file like this one as
+# /etc/pullgate/manager.toml (owner root, mode 0600).
+#
+# It must stay in ask mode with on_failure = "pause": `pullgate instances
+# apply` refuses to add anything else, and `pullgate doctor` shows it as a
+# problem.
+mode = "ask"
+on_failure = "pause"
+host = "example-host"
+
+[repo]
+url = "git@github.com:example/host-repo.git"
+branch = "main"
+deploy_key = "/etc/pullgate/manager.key"
+known_hosts = "/etc/pullgate/manager.known_hosts"
+dir = "manager"                     # the folder with instances.toml, and nothing else
+
+[commands]
+check = ["/usr/local/bin/pullgate", "instances", "check"]
+summary = ["/usr/local/bin/pullgate", "instances", "summary"]
+apply = ["/usr/local/bin/pullgate", "instances", "apply"]
+health = ["/usr/local/bin/pullgate", "instances", "health"]
+check_user = "pullgate-check-manager"
+apply_timeout = "60m"               # a recipe's setup alone may take 30 minutes
+
+# What the manager may add. Only root changes this, here: the host repo
+# cannot (an "allow" key in instances.toml is refused).
+[instances]
+gh = "/usr/bin/gh"                  # gh 2.93.0 or newer, a file of root
+allow = [
+  { repo = "example-org/example-recipe", signer_workflow = ".github/workflows/release.yml", min_version = "1.0.0" },
+]

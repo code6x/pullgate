@@ -8,7 +8,8 @@ change code. They are the rules the code must follow.
 ## Layout
 
 - `cmd/pullgate/` - the one binary. Subcommands: `run`, `listen`, `apply`,
-  `status`, `doctor`, `bootstrap`, `update`, `units`, `version`.
+  `status`, `doctor`, `bootstrap`, `update`, `units`, `recipe`,
+  `instances`, `version`.
 - `internal/` - one package per part. Packages do not import `cmd/`.
   - `internal/config/` - the instance and listener configs, and the checks
     of the files they name (DESIGN.md sections 4 and 5).
@@ -35,6 +36,11 @@ change code. They are the rules the code must follow.
     for tests.
   - `internal/recipe/` - `pullgate recipe fetch`: a recipe from a GitHub
     release, checked and unpacked (DESIGN.md section 19).
+  - `internal/instances/` - `instances.toml` of a manager instance, the
+    view of the host, and the rules of what one commit may add (DESIGN.md
+    section 23). No side effects.
+  - `internal/manager/` - `pullgate instances check|summary|apply|health`,
+    the commands of a manager instance (DESIGN.md section 23).
   - `internal/selfupdate/` - `pullgate update`: the notice of a new release,
     `/update`, and the install with its units (DESIGN.md section 15).
 - `embed.go` - the files that the binary carries: `install.sh` and the

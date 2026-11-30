@@ -210,6 +210,10 @@ reask_after = "24h"       # default 0 (never); ask a skipped or expired tip once
 
 [listener]
 user = "pullgate"         # the user of the listener; owns the inbox
+
+[instances]               # optional: this instance is a manager (section 23)
+gh = "/usr/bin/gh"
+allow = [{ repo = "OWNER/REPO" }]
 ```
 
 Unknown keys are an error. Every key must be written in lower case
@@ -865,6 +869,9 @@ They run with an empty environment plus:
 - `PULLGATE_FAILED_SHA`: the held SHA, if there is one. The host may be
   part way to it, not at `PULLGATE_OLD_SHA`.
 - `PULLGATE_ROLLBACK`: `1` during a rollback, else empty.
+- `PULLGATE_INSTANCES_FILE`: only for a manager (section 23): a
+  read-only JSON file of root with its view of the host. Only `check`
+  and `summary` use it; `apply` and `health` make it again themselves.
 - `PULLGATE_REPORT_FILE`: only for `apply`, and not in a rollback. The
   path of an empty file (root's, mode 0600, in the per-process trees
   directory) where `apply` may write short lines for the owner, for
@@ -1398,6 +1405,7 @@ chat ID, and the token never shows.
 pullgate bootstrap [--token-stdin] [--api-url URL]
     --instance NAME --repo URL [--branch B] [--apply PROGRAM] [--known-hosts FILE]
     [--repo-dir DIR] [--deploy-key FILE] [--instance NAME2 ...]
+pullgate bootstrap --manager ...            (section 23)
 ```
 
 `--repo-dir DIR` writes `[repo] dir` (section 5); it is not `--dir`,
@@ -1545,7 +1553,10 @@ The checks:
   config is valid, and its gate files and programs pass the checks of
   section 4; `check_user` and the listener user exist and differ; the
   `[listener] user` is the same as `updates.listener_user`. An instance
-  with `[repo] dir` gets an `ok` line that names its folder. A deploy key
+  with `[repo] dir` gets an `ok` line that names its folder. A manager
+  (section 23) in `auto` mode, with `on_failure = "rollback"`, or with
+  a gh that is missing or older than 2.93.0 is a problem; an empty allow
+  list or `test_server` is a note. A deploy key
   that several instances use is a note: a new key for one breaks all.
 - **Owners and modes, as read back.** The type (a directory, or a regular
   file for `state.json`), and: the state directory, the clone, the
@@ -1602,7 +1613,9 @@ as root:
 3. **Downloads**: the tarball (at most 64 MiB), `SHA256SUMS` and the
    bundle (at most 1 MiB each), into memory. An HTTP error is a failure.
 4. **SHA-256**: `SHA256SUMS` must have exactly one line for FILE, and it
-   must match.
+   must match. An add by a manager also pins the SHA-256 of its entry
+   (section 23): another one is refused here, before anything is
+   written.
 5. **Attestation**: `gh attestation verify` on a private copy, with the
    bundle, `--repo OWNER/REPO`, `--cert-identity
    https://github.com/OWNER/REPO/WORKFLOW@refs/heads/main` (WORKFLOW is
@@ -1669,7 +1682,8 @@ template. The order:
    case (`a-z`, `0-9`, `_`: the TOML decoder matches keys without case,
    so `Mode` would set `mode`; every config of pullgate refuses such a
    key). It must not set `mode`, `[repo] deploy_key`, `[repo]
-   known_hosts`, `[repo] dir`, `[commands] check_user`, `[listener]` or `[github]`; it may set
+   known_hosts`, `[repo] dir`, `[commands] check_user`, `[listener]`,
+   `[github]` or `[instances]` (section 23); it may set
    `[repo] url` and `branch` only to `@REPO_URL@` and `@BRANCH@`. pullgate
    then sets `mode = "ask"`, the repo URL and branch, `[repo] dir` (from
    `--repo-dir`, or that of a kept config), the deploy key and
@@ -1687,8 +1701,7 @@ template. The order:
    ID and the instances it keeps. `--add` takes no `--token-stdin` and no
    `--api-url`.
 5. **Each instance**: the deploy key and the host keys for a new config
-   (section 17 step 4), the wait for `git ls-remote`, and the state and
-   the spool.
+   (section 17 step 4), and the wait for `git ls-remote`.
 6. **The setup** of each instance, if its manifest entry has `setup`:
    the program of the recipe with its arguments, as root, in the version
    folder, with only `PATH` (section 19's search path), `LC_ALL=C`,
@@ -1696,7 +1709,8 @@ template. The order:
    its own process group (killed at the timeout). Its output goes to the
    console. A failure stops bootstrap: no config is written and no unit
    is enabled; the instance is off, or keeps the config it had. The error
-   says so.
+   says so. Only after every setup passed are the state and the spool of
+   each instance made (so a failed setup leaves no state behind).
 7. **`NAME.toml`**, only after every setup passed. If there is none, the
    template's config is written (root, 0600). The header names the
    recipe and holds no date, so the same recipe with the same values
@@ -1710,7 +1724,8 @@ template. The order:
    `/etc/pullgate/NAME.recipe` (root, 0644, TOML): the URL,
    `OWNER/REPO`, the version, the file, its SHA-256, the version folder,
    the instance of the manifest, the bundle and signer workflow flags,
-   the value of `@HOST@` and the time. `pullgate status NAME` and
+   the value of `@HOST@`, the time, and `managed_by` (the manager that
+   added it, section 23; only then). `pullgate status NAME` and
    `/status` show the recipe and its version from it (a line `recipe:`),
    or say that it cannot be read. It is information: no check of a run
    reads it.
@@ -1755,7 +1770,7 @@ Both run as root, on an instance that has a record `NAME.recipe`
   `@HOST@` and the recipe instance of the record. The `mode` of
   `NAME.toml` is kept (the owner may have set it). The old `NAME.toml` is
   kept as `NAME.toml.bak-YYYYMMDD-HHMMSS`. Then the record is written
-  again. The recipe's `setup` does not run: it runs only at the
+  again, with the `managed_by` it had. The recipe's `setup` does not run: it runs only at the
   bootstrap.
 - **Folders.** The folder of the version before is kept. A version
   folder of the same recipe that is older than that one is removed when
@@ -1913,6 +1928,171 @@ old `NAME.toml` as it is, so the diff of a kept config counts it. A
 template with a `[github]` block is refused, like one that sets `mode`.
 
 **Windows.** Not supported yet: a `[github]` block is a config error there.
+
+## 23. Add instances from git (a manager instance)
+
+After the first install of pullgate, the owner adds an instance the way
+a config changes: a pull request in the **host repo**, a merge, `/check`
+(or the timer), and a tap on Apply (code6x/pullgate#79). No login to the
+host is needed, for any recipe whose setup needs no secret placed by
+hand. Updates are not part of this: an instance's own `apply` updates
+its recipe (section 21). A manager only **adds** instances.
+
+**The host repo** has one folder for the manager, with only
+`instances.toml`, and one folder per instance with its data
+(`example-app/…`). All instances of the host use this one repo and one
+deploy key (`[repo] dir`, section 5).
+
+**The manager** is an ordinary instance on the host repo with `dir` set
+to its folder, and an `[instances]` block. Its `check`, `summary`,
+`apply` and `health` are pullgate's own `pullgate instances check`,
+`summary`, `apply` and `health`. The names: the issue's proposal, kept;
+"instances" is what the commands work on, and "manager" names the one
+instance that does it.
+
+```
+pullgate bootstrap --manager [--add] [--token-stdin] --instance NAME --repo URL
+    [--branch B] [--repo-dir DIR] [--known-hosts FILE] [--deploy-key FILE]
+    [--gh PATH] [--allow OWNER/REPO ...] [--allow-test-server]
+```
+
+It sets the manager up as root: the only step of the host that needs a
+root shell after the first install. On a new host it pairs, as section
+17; on a paired host, `--add`. It takes one `--instance`, no `--apply`
+and no `--recipe`; the folder is `--repo-dir`, by default the instance
+name. Before anything is written it checks gh as `recipe fetch` does
+(section 19 step 2), and that a kept `NAME.toml` is a manager. It writes:
+`mode = "ask"`, `on_failure = "pause"`, the four commands, `check_user =
+"pullgate-check-NAME"`, `apply_timeout = "60m"` (a setup alone may take
+30 minutes), and `[instances]` with `gh` and an `allow` entry for each
+`--allow`. `--allow-test-server` (`test_server = true`) is only for tests
+with a fake release server.
+
+```toml
+[instances]
+gh = "/usr/bin/gh"        # default; gh 2.93.0 or newer, a file of root
+allow = [
+  { repo = "OWNER/REPO", signer_workflow = ".github/workflows/release.yml", min_version = "X.Y.Z" },
+]
+test_server = false       # only tests: recipes on http://127.0.0.1:PORT
+```
+
+`signer_workflow` defaults to `.github/workflows/release.yml`;
+`min_version` is optional. A repo twice, a bad workflow or version, or
+`[instances]` without `[repo] dir` is a config error. A recipe's
+template may not set `[instances]` (section 20), so only `bootstrap
+--manager` and root make a manager. A host has one manager:
+`bootstrap --manager` refuses a second one, and `pullgate doctor` shows
+two as a problem (both could decide that one name is free).
+
+**`instances.toml`** is data only:
+
+```toml
+[[instance]]
+name = "example-app"
+recipe = "https://github.com/OWNER/REPO/releases/download/vX.Y.Z/FILE.tar.gz"
+sha256 = "…the SHA-256 of FILE, 64 hex digits in lower case…"
+recipe_instance = "example"   # optional: --recipe-instance
+```
+
+**The rules** (`instances.Decide`). Only entries that are new since the
+applied commit are acted on (before the first apply, every entry is
+new): an entry records an add, not the running version. The commit is
+refused, and no question is asked, when:
+
+- `instances.toml` is missing, does not parse, has an unknown key (also
+  `allow`: the allow list is root's) or a key not in lower case, or is
+  larger than 64 KiB;
+- an entry has a bad name, a name twice, a recipe URL that is not of
+  section 19 step 1, a SHA-256 that is not 64 hex digits in lower case,
+  or a bad `recipe_instance`;
+- an existing entry changed (its URL, SHA-256 or `recipe_instance`;
+  the error names a changed project);
+- an entry was removed while its instance is on the host (the error
+  says how to remove one by hand; an entry whose instance was removed
+  by hand may be removed, and is not added again);
+- more than one entry is new;
+- a new entry would act on a folder that another instance acts on
+  (its name is the `[repo] dir` of another config, or a folder above
+  it), or its name has a state or spool folder left from an instance
+  removed by hand (move them away first);
+- a new entry has the manager's own name, the name `listener`, or the
+  name of an instance on the host that this manager did not add (a name
+  this manager added is a new try of an add that failed late, and is
+  allowed only with the URL, the SHA-256 and the `recipe_instance` of
+  its record);
+- its recipe is not of an `allow` entry, is older than its
+  `min_version`, or is on a test server without `test_server`.
+
+A commit that changes no entry (for example a comment) is "nothing to
+apply" (section 7 step 7: exit 3): no question.
+
+**The view of the host.** `check` and `summary` run as the check user,
+which cannot read the 0600 configs. So root's run writes
+`trees/p-*/run-instances.json` (0444) and gives its path in
+`PULLGATE_INSTANCES_FILE`: the manager's name, its allow list, its
+`test_server`, the instances this manager added (`managed_by` in their
+records, with their URL, SHA-256 and recipe instance), every instance
+name of the host (`NAME.toml` files and `listener.toml`), the `[repo]
+dir` of each config, and the names left in the state and spool folders
+with no instance. A record that cannot be read stops the run (fail
+closed). `apply` and `health` never read that file: they make the view
+again from root's own files and decide again (THREAT-MODEL.md T3).
+
+**`check`** exits 0 for an add or a removed entry, 3 for no change, and 1
+with the reason on its last line for a refusal: the notice of a failed
+check shows it. **`summary`** prints the add as a `WARN:` line, so the
+question shows it at the top:
+`⚠ add example-app: OWNER/REPO vX.Y.Z (its setup and apply run as root)`,
+then the file, the pinned SHA-256, the recipe instance, the signer and
+the data folder.
+
+**`apply`** (root) refuses unless the config is a manager in `ask` mode
+with `on_failure = "pause"` (in `auto` mode a merge would bring root code
+with no tap; there is no rollback of what a setup did as root). Then it
+decides again (above). For the new entry it runs `pullgate bootstrap
+--add --recipe` (sections 17 and 20) in its own process, with: the host
+repo and branch of the manager, `--repo-dir NAME`, the manager's deploy
+key (`--deploy-key`) and known hosts, the manager's `gh`, the signer
+workflow of root's allow entry, and the pinned SHA-256: the fetch refuses
+a tarball with another SHA-256 before anything is written. The record of
+the new instance gets `managed_by = "MANAGER"`. Bootstrap takes the lock
+of the updates around its shared writes, and never an instance lock
+(section 17), so it cannot wait for the manager's own lock. It writes
+the units only when the running binary is the installed one, and doctor
+checks only the new instance and the listener. `apply` writes one line
+for the owner to `PULLGATE_REPORT_FILE`: what it added, or why the add
+failed.
+
+**A failed add** (a failed setup, a refused key, doctor) is held, as
+every failure with `on_failure = "pause"`. Bootstrap is safe to run
+again. To try again from the phone, commit any change to the manager's
+folder (a comment line is enough): the entry is still new since the
+applied commit, so the new commit is asked. `/ask_again` refuses a held
+SHA (section 9).
+
+**`health`** (root) checks only the instance that this commit added: its
+config is valid, its record names this manager, and `systemctl
+is-enabled` and `is-active` pass for `pullgate-run@NAME.timer` and
+`pullgate-apply@NAME.path`. No network. A commit that adds nothing has
+nothing to check.
+
+**The apply unit** runs it as root: it must allow `useradd`, writes to
+`/etc/pullgate`, `/etc/systemd/system`, `/usr/local/lib/pullgate`, the
+state and spool folders, and `systemctl`. The unit of contrib/systemd
+allows all of them; a hardened drop-in for the manager must too.
+
+**`pullgate status`** of a manager shows `manager:` (its folder and the
+allowed projects); of an added instance, `added by:`. **`pullgate
+doctor`** shows a manager in `auto` mode, with `on_failure = "rollback"`,
+or with a missing or too old gh as a problem, and an empty allow list or
+`test_server` as a note.
+
+**Out of scope:** updates (each instance's own job); removing an
+instance (by hand); instances that do not come from a recipe; instances
+made by hand before (they stay and are not managed); other forges than
+GitHub; the first install of pullgate; Windows (a manager is refused
+there).
 
 ## Windows
 

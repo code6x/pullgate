@@ -29,6 +29,9 @@
 # 9. Every unit the README enables is enabled and active.
 # 10. It runs the README "install-test:doctor" block: pullgate doctor must
 #    find no problem.
+# 11. /doctor from Telegram.
+# 12. A manager instance (bootstrap --manager) adds an instance from a
+#    commit of a host repo and a tap, and the new instance asks.
 # After each loop, every message root wrote must have been read and sent
 # by the listener: the outbox is empty, and the listener logged no error
 # and no warning.
@@ -668,6 +671,100 @@ fi
 if printf '%s\n' "$doctor_tg" | grep -q -E '127\.0\.0\.1|loop-test-token|/home/|/tmp/'; then
 	err "the /doctor answer holds an address, the token or a path outside pullgate"
 fi
+
+step "12. A manager adds an instance from git: a commit, a tap, and the new instance asks"
+# The host repo: the folder of the manager with instances.toml, and one
+# folder per instance with its data (DESIGN.md section 23).
+mgr=manager
+app=example-app
+host_repo="$src/host.git"
+git init -q --bare "$host_repo"
+git -C "$host_repo" symbolic-ref HEAD refs/heads/main
+hwork="$(mktemp -d)"
+git -C "$hwork" init -q
+git -C "$hwork" checkout -q -b main
+# hcommit MESSAGE: commit all of $hwork, push it, and print the SHA.
+hcommit() {
+	git -C "$hwork" add -A
+	git -C "$hwork" -c user.name=test -c user.email=test@example.com commit -q -m "$1"
+	git -C "$hwork" push -q "$host_repo" main
+	git -C "$hwork" rev-parse HEAD
+}
+install -d "$hwork/$mgr" "$hwork/$app"
+printf '# The instances that the manager adds.\n' >"$hwork/$mgr/instances.toml"
+hcommit 'the folder of the manager' >/dev/null
+mgr_out="$(mktemp)"
+pullgate bootstrap --manager --add --instance "$mgr" --repo "$host_repo" --gh "$rgh" \
+	--allow example-org/example-recipe --allow-test-server >"$mgr_out" 2>&1 || {
+	cat "$mgr_out"
+	die "pullgate bootstrap --manager failed"
+}
+cat "$mgr_out"
+want "/etc/pullgate/$mgr.toml" "root root 600"
+grep -q '^mode = "ask"$' "/etc/pullgate/$mgr.toml" || err "the manager is not in ask mode"
+grep -q '^on_failure = "pause"$' "/etc/pullgate/$mgr.toml" || err "the manager does not use on_failure = pause"
+grep -q '^ *apply_timeout = "60m"$' "/etc/pullgate/$mgr.toml" || err "the manager has not the longer apply_timeout"
+# One commit: the entry, pinned to the SHA-256 of the release file, and
+# the data of the new instance.
+rsum="$(cut -d ' ' -f 1 "$rweb/example-org/example-recipe/releases/download/v1.0.0/SHA256SUMS")"
+cat >>"$hwork/$mgr/instances.toml" <<EOF
+[[instance]]
+name = "$app"
+recipe = "$recipe_url"
+sha256 = "$rsum"
+recipe_instance = "$name"
+EOF
+printf 'a = 1\n' >"$hwork/$app/policy.toml"
+hsha="$(hcommit "add $app")"
+# The manager asks; the fake owner taps Apply; root adds the instance.
+i=0
+until grep -q -F "add $app: example-org/example-recipe v1.0.0 (its setup and apply run as root)" "$texts"; do
+	systemctl start "pullgate-run@$mgr.service" || err "pullgate-run@$mgr.service failed"
+	i=$((i + 1))
+	[ "$i" -lt 30 ] || {
+		journalctl --no-pager -o cat -u "pullgate-run@$mgr.service" | tail -n 40 || true
+		pullgate status "$mgr" || true
+		die "the manager did not ask about the add of $app ($hsha)"
+	}
+	sleep 1
+done
+i=0
+until grep -q "^instances = .*\"$app\"" /etc/pullgate/listener.toml && [ -f "/etc/pullgate/$app.recipe" ]; do
+	i=$((i + 1))
+	[ "$i" -lt 180 ] || {
+		journalctl --no-pager -o cat -u "pullgate-apply@$mgr.service" | tail -n 60 || true
+		die "the manager did not add $app"
+	}
+	sleep 1
+done
+grep -q "^ *dir = \"$app\"$" "/etc/pullgate/$app.toml" || err "the added instance has not its folder of the host repo"
+grep -q "^managed_by = \"$mgr\"$" "/etc/pullgate/$app.recipe" || err "the record of $app does not name the manager"
+pullgate status "$app" | grep -q "^added by: *the manager instance $mgr" || err "pullgate status $app does not say who added it"
+# Health of the manager passed: the add is applied.
+i=0
+until pullgate status "$mgr" | grep -q "^applied: *$hsha"; do
+	i=$((i + 1))
+	[ "$i" -lt 90 ] || {
+		journalctl --no-pager -o cat -u "pullgate-apply@$mgr.service" | tail -n 60 || true
+		die "pullgate status $mgr does not show the add as applied"
+	}
+	sleep 1
+done
+systemctl is-enabled --quiet "pullgate-run@$app.timer" || err "the units of $app are not enabled"
+# The new instance asks about its folder.
+i=0
+until grep -q -F "instance <b>$app</b>" "$texts"; do
+	systemctl start "pullgate-run@$app.service" || err "pullgate-run@$app.service failed"
+	i=$((i + 1))
+	[ "$i" -lt 60 ] || {
+		journalctl --no-pager -o cat -u "pullgate-run@$app.service" | tail -n 60 || true
+		die "the added instance $app sent no question"
+	}
+	sleep 1
+done
+pullgate status "$mgr"
+pullgate status "$app"
+rm -rf "$hwork"
 
 if [ "$fail" -ne 0 ]; then
 	exit 1

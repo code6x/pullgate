@@ -197,6 +197,10 @@ type Fetcher struct {
 	Bundle   string // the bundle name; "" is FILE with .tar.gz replaced by .sigstore.json
 	Workflow string // the signer workflow; "" is DefaultWorkflow
 	Look     LookPath
+	// WantSHA256 pins the tarball: when set, a tarball with another
+	// SHA-256 is refused before anything is written (the sha256 of an
+	// entry of instances.toml, DESIGN.md section 23).
+	WantSHA256 string
 	// Check, when set, runs on the unpacked recipe before it is used: in
 	// the temporary folder before the rename, or in a version folder that
 	// is there already. An error removes the new folder. Bootstrap checks
@@ -332,6 +336,9 @@ func (f *Fetcher) Fetch(ctx context.Context, u string) (*Result, error) {
 	if got != want {
 		return nil, fmt.Errorf("the SHA-256 of %s is %s, but SHA256SUMS says %s. Nothing was written. Fix: download again; if it stays, do not use this release", src.File, got, want)
 	}
+	if f.WantSHA256 != "" && got != f.WantSHA256 {
+		return nil, fmt.Errorf("the SHA-256 of %s is %s, not the pinned %s. Nothing was written. Fix: check the release; if it is right, pin its SHA-256 (sha256 in instances.toml)", src.File, got, f.WantSHA256)
+	}
 	identity := "https://github.com/" + src.Slug() + "/" + wf + "@refs/heads/main"
 	if err := f.verify(ctx, src, tarball, b, got, identity); err != nil {
 		return nil, err
@@ -351,7 +358,12 @@ var ghVersionRE = regexp.MustCompile(`^gh version ([0-9]+)\.([0-9]+)\.([0-9]+)[ 
 
 // checkGH checks that gh is a root-owned program that only root can
 // change, and new enough.
-func (f *Fetcher) checkGH(ctx context.Context) error {
+func (f *Fetcher) checkGH(ctx context.Context) error { return f.CheckGH(ctx) }
+
+// CheckGH checks gh as a fetch does: an absolute path, a file of root
+// that only root can change, in safe folders, version GHMinVersion or
+// newer. doctor and bootstrap --manager use it too.
+func (f *Fetcher) CheckGH(ctx context.Context) error {
 	if !filepath.IsAbs(f.GH) {
 		return fmt.Errorf("--gh %q is not an absolute path", f.GH)
 	}

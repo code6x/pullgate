@@ -363,7 +363,7 @@ func TestNoEnableAfterAnUpdateReplacedTheBinary(t *testing.T) {
 	if err := os.WriteFile(next, []byte("#!/bin/sh\n# new\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	a.o.probe = func(context.Context, string, string, string, string) error {
+	a.o.Probe = func(context.Context, string, string, string, string) error {
 		return os.Rename(next, installed)
 	}
 	err = Run(context.Background(), a.o)

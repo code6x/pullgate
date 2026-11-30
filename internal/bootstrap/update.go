@@ -83,7 +83,7 @@ func (u *Update) Run(ctx context.Context) error {
 	f.Bundle, f.Workflow = rec.Bundle, rec.SignerWorkflow
 	o := &Options{
 		EtcDir: u.EtcDir, Out: u.Out, Now: u.Now, Fetcher: &f, Host: rec.Host, Recipe: newURL,
-		ReplaceConfig: true, keepMode: true,
+		ReplaceConfig: true, keepMode: true, ManagedBy: rec.ManagedBy,
 		Instances: []Instance{{Name: u.Name, URL: c.Repo.URL, Branch: c.Repo.Branch, From: rec.Instance}},
 	}
 	if err := o.locals(); err != nil {

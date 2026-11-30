@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/code6x/pullgate/internal/recipe/recipetest"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram/faketg"
@@ -326,5 +327,68 @@ func TestNamesChecksOnlyThoseInstances(t *testing.T) {
 	f.o.Names = []string{name, "missing"}
 	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "does not list the instance missing") {
 		t.Fatalf("a name that listener.toml does not list: %d problems:\n%s", n, f.out.String())
+	}
+}
+
+// A manager instance (code6x/pullgate#79): ask mode, on_failure pause and
+// a good gh pass; auto mode, rollback, no gh or an old gh are problems.
+func TestManager(t *testing.T) {
+	rel := recipetest.New(t)
+	old := filepath.Join(testgit.PrivateDir(t), "gh")
+	if err := os.WriteFile(old, []byte("#!/bin/sh\necho 'gh version 2.40.0 (2023-12-01)'\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		mode, onFailure, gh, want string
+	}{
+		"good":     {"ask", "pause", rel.GH, ""},
+		"auto":     {"auto", "pause", rel.GH, "\"ask\" mode"},
+		"rollback": {"ask", "rollback", rel.GH, "\"pause\""},
+		"no gh":    {"ask", "pause", "/nonexistent/gh", "checks each recipe with gh"},
+		"old gh":   {"ask", "pause", old, "is not gh 2.93.0 or newer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFix(t)
+			b, err := os.ReadFile(filepath.Join(f.base, "etc", "config-repo.toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := fmt.Sprintf("mode = %q\non_failure = %q\n", tc.mode, tc.onFailure) +
+				strings.Replace(string(b), "branch = \"main\"\n", "branch = \"main\"\ndir = \"manager\"\n", 1) +
+				fmt.Sprintf("\n[instances]\ngh = %q\nallow = [{ repo = \"example-org/example-recipe\" }]\n", tc.gh)
+			f.write("etc/config-repo.toml", text, 0o600)
+			n := f.run()
+			out := f.out.String()
+			if tc.want == "" {
+				if n != 0 || !strings.Contains(out, "a manager: it adds instances from manager/instances.toml") || !strings.Contains(out, "it may add recipes of example-org/example-recipe") {
+					t.Fatalf("%d problems:\n%s", n, out)
+				}
+				return
+			}
+			if n == 0 || !strings.Contains(out, "PROBLEM") || !strings.Contains(out, tc.want) {
+				t.Fatalf("%d problems, want %q:\n%s", n, tc.want, out)
+			}
+		})
+	}
+}
+
+// Two managers on one host are a problem: both may add the same name.
+func TestTwoManagersAreAProblem(t *testing.T) {
+	rel := recipetest.New(t)
+	f := newFix(t)
+	b, err := os.ReadFile(filepath.Join(f.base, "etc", name+".toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr := strings.Replace(string(b), "branch = \"main\"\n", "branch = \"main\"\ndir = \"manager\"\n", 1) + fmt.Sprintf("\n[instances]\ngh = %q\n", rel.GH)
+	f.write("etc/"+name+".toml", mgr, 0o600)
+	f.write("etc/second.toml", mgr, 0o600)
+	l, err := os.ReadFile(filepath.Join(f.base, "etc/listener.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/listener.toml", strings.Replace(string(l), fmt.Sprintf("instances = [%q]", name), fmt.Sprintf("instances = [%q, \"second\"]", name), 1), 0o600)
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "are both managers") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
 	}
 }

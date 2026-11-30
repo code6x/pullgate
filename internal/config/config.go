@@ -113,6 +113,84 @@ type Instance struct {
 	// GitHub is the optional [github] block: the deployment reports
 	// (DESIGN.md section 22). nil: no GitHub code runs.
 	GitHub *GitHub `toml:"github"`
+	// Instances is the optional [instances] block: this instance is a
+	// manager, which adds instances from its folder of the host repo
+	// (DESIGN.md section 23). nil: an ordinary instance.
+	Instances *Instances `toml:"instances"`
+}
+
+// Instances is the [instances] block of a manager instance. Only root's
+// config holds it: the host repo cannot change what may be added.
+type Instances struct {
+	// GH is the gh that checks the attestation of a recipe; default
+	// /usr/bin/gh.
+	GH string `toml:"gh"`
+	// Allow lists the projects whose recipes the manager may add.
+	Allow []Allow `toml:"allow"`
+	// TestServer allows recipe URLs on http://127.0.0.1:PORT: only for
+	// tests with a fake release server.
+	TestServer bool `toml:"test_server,omitempty"`
+}
+
+// Allow is one project whose recipes a manager may add.
+type Allow struct {
+	Repo           string `toml:"repo" json:"repo"`                       // OWNER/REPO on GitHub
+	SignerWorkflow string `toml:"signer_workflow" json:"signer_workflow"` // the workflow that signs its releases
+	MinVersion     string `toml:"min_version,omitempty" json:"min_version,omitempty"`
+}
+
+// DefaultSignerWorkflow is the workflow that signs a recipe release when
+// an allow entry names none.
+const DefaultSignerWorkflow = ".github/workflows/release.yml"
+
+// DefaultManagerGH is the gh of a manager when [instances] gh is not set.
+const DefaultManagerGH = "/usr/bin/gh"
+
+var (
+	slugPartRE = regexp.MustCompile(`^[A-Za-z0-9_+-][A-Za-z0-9_.+-]*$`)
+	workflowRE = regexp.MustCompile(`^\.github/workflows/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.ya?ml$`)
+	minVersRE  = regexp.MustCompile(`^(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})$`)
+)
+
+// ValidSlug reports whether s is OWNER/REPO as a recipe URL has it.
+func ValidSlug(s string) bool {
+	o, r, ok := strings.Cut(s, "/")
+	return ok && slugPartRE.MatchString(o) && slugPartRE.MatchString(r)
+}
+
+func (c *Instance) validateInstances() error {
+	m := c.Instances
+	if m == nil {
+		return nil
+	}
+	if m.GH == "" {
+		m.GH = DefaultManagerGH
+	}
+	if !filepath.IsAbs(m.GH) || filepath.Clean(m.GH) != m.GH {
+		return c.errf("[instances] gh", "%q is not a clean absolute path. Fix: give the path of gh 2.93.0 or newer, like %q", m.GH, DefaultManagerGH)
+	}
+	if c.Repo.Dir == "" {
+		return c.errf("[repo] dir", "a manager instance ([instances]) needs its own folder of the host repo. Fix: set dir = \"%s\", the folder with instances.toml", c.Name)
+	}
+	seen := map[string]bool{}
+	for i := range m.Allow {
+		a := &m.Allow[i]
+		if a.SignerWorkflow == "" {
+			a.SignerWorkflow = DefaultSignerWorkflow
+		}
+		switch {
+		case !ValidSlug(a.Repo):
+			return c.errf("[instances] allow", "repo %q is not OWNER/REPO. Fix: write it like \"example-org/example-recipe\"", a.Repo)
+		case seen[a.Repo]:
+			return c.errf("[instances] allow", "repo %q is listed twice. Fix: keep one entry for it", a.Repo)
+		case !workflowRE.MatchString(a.SignerWorkflow):
+			return c.errf("[instances] allow", "signer_workflow %q of %s is not a workflow file. Fix: give .github/workflows/NAME.yml", a.SignerWorkflow, a.Repo)
+		case a.MinVersion != "" && !minVersRE.MatchString(a.MinVersion):
+			return c.errf("[instances] allow", "min_version %q of %s is not a version X.Y.Z. Fix: write it like \"1.2.0\", or leave it out", a.MinVersion, a.Repo)
+		}
+		seen[a.Repo] = true
+	}
+	return nil
 }
 
 // GitHub is the [github] block of an instance.
@@ -310,6 +388,9 @@ func (c *Instance) validate() error {
 		}
 	}
 	if err := c.validateGitHub(); err != nil {
+		return err
+	}
+	if err := c.validateInstances(); err != nil {
 		return err
 	}
 	return validatePlatform(c)

@@ -176,6 +176,7 @@ func TestRecipeDeny(t *testing.T) {
 		{"check user", tpl(recipeTemplate + "check_user = \"root\"\n"), nil, "", "check_user"},
 		{"dir", tpl(strings.Replace(recipeTemplate, "[repo]\n", "[repo]\ndir = \"app\"\n", 1)), nil, "", "it sets [repo] dir"},
 		{"listener", tpl(recipeTemplate + "[listener]\nuser = \"root\"\n"), nil, "", "[listener]"},
+		{"instances", tpl(recipeTemplate + "[instances]\nallow = [{ repo = \"other-org/other-recipe\" }]\n"), []string{"--repo-dir", "app"}, "", "it sets [instances]"},
 		{"github", tpl(recipeTemplate + "[github]\nrepository = \"owner/config-repo\"\nenvironment = \"example-host\"\ntoken_file = \"/etc/pullgate/x\"\n"), nil, "", "it sets [github]"},
 		{"GitHub", tpl(recipeTemplate + "[GitHub]\nrepository = \"owner/config-repo\"\n"), nil, "", "lower case"},
 		{"Mode", tpl("Mode = \"auto\"\n" + recipeTemplate), nil, "", "lower case"},

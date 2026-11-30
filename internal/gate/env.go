@@ -71,6 +71,7 @@ const MaxCmdOutput = 64 << 10
 type cmdEnv struct {
 	SHA, OldSHA, Tree, OldTree, Changed, Failed string
 	Report                                      string // PULLGATE_REPORT_FILE; only for apply
+	Instances                                   string // PULLGATE_INSTANCES_FILE; only for a manager
 	Rollback                                    bool
 }
 
@@ -91,6 +92,9 @@ func (e *Env) environ(c cmdEnv) []string {
 	}
 	if c.Report != "" {
 		env = append(env, "PULLGATE_REPORT_FILE="+c.Report)
+	}
+	if c.Instances != "" {
+		env = append(env, "PULLGATE_INSTANCES_FILE="+c.Instances)
 	}
 	return env
 }
@@ -221,6 +225,11 @@ func (e *Env) prepare(ctx context.Context, t *trees, tag, sha, old string) (*pre
 	p.env.Changed = filepath.Join(t.dir, tag+"-changed")
 	if err := os.WriteFile(p.env.Changed, []byte(b.String()), 0o444); err != nil { //nolint:gosec // read-only list for the commands
 		return nil, err
+	}
+	if e.Cfg.Instances != nil {
+		if p.env.Instances, err = e.writeView(t, tag); err != nil {
+			return nil, err
+		}
 	}
 	return p, nil
 }

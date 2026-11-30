@@ -792,7 +792,7 @@ the fixed placeholders `@NAME@`, `@HOST@`, `@REPO_URL@`, `@BRANCH@` and
 `@RECIPE_DIR@`; another one is refused. A value with a quote, a backslash,
 a newline or another control character is refused. A template that sets
 `mode`, `[repo] deploy_key`, `[repo] known_hosts`, `[repo] dir`,
-`[commands] check_user` or `[listener]`, or sets `[repo] url` or `branch` to other
+`[commands] check_user`, `[listener]` or `[instances]` (T26), or sets `[repo] url` or `branch` to other
 values than the owner gave, is refused. A key that is not in lower case
 is refused too, in a template and in every config: the TOML decoder
 matches keys without case, so `Mode = "auto"` would set the mode past a
@@ -900,6 +900,70 @@ for one instance breaks all of them at once (`pullgate doctor` notes a
 shared key), and a key that leaks gives read access to every folder of
 the repo. Use one repo per host, not one repo for hosts that must not see
 each other's files.
+
+### T26. Instances added from git (a manager instance)
+
+A manager (DESIGN.md section 23) adds an instance after a merged commit
+of the host repo and one tap. An add runs a recipe's `setup` and later
+its `apply` as root. So: **merge rights on the host repo plus one tap of
+the owner give root code from any project on root's allow list.** That
+is the same power that a tap on any instance gives the commit it names
+(T3, T5); the manager only makes it reach a new instance.
+
+*Attack: a merged commit asks for more.* A writer of the host repo
+commits an `instances.toml` that adds a recipe of another project, an
+older release, a file with another SHA-256, an instance with the name of
+one made by hand or of the manager, two adds at once, a changed entry, or
+an `allow` key. *Defense.* What may be added is in root's own config
+(`[instances] allow`, with the signer workflow and `min_version`); the
+host repo cannot change it (`allow` in `instances.toml` is an unknown
+key), and a recipe's template may not set `[instances]`, so a recipe
+cannot make the instance it adds a manager with its own list
+(`TestRecipeDeny/instances`). A host has one manager. A new try of an
+add that failed late must name the same recipe and SHA-256 as its
+record. A new instance may not take the folder of another instance,
+nor the state left by one removed by hand. `check` refuses each case, so no question is asked
+(`TestDecideRefuses`, `TestManagerAsksOnlyForAGoodAdd`). Root does not
+trust `check` (T3): `instances apply` makes the view of the host again
+from its own files and refuses the same cases, also when the file that
+`check` got says otherwise (`TestApplyRefusesAsRoot`). Only an entry
+that is new since the applied commit is acted on, and at most one per
+commit, so one tap adds one named instance, which the question shows at
+its top ("⚠ add NAME: OWNER/REPO vX.Y.Z (its setup and apply run as
+root)").
+
+*Attack: a swapped release.* *Defense.* The fetch checks `SHA256SUMS`,
+the attestation with root's signer workflow, the repo and the file
+(T22), and the SHA-256 pinned in the entry, which the owner merged and
+the question shows: another tarball is refused before anything is
+written (`TestApplyRefusesAnotherSHA256`, `TestFetchPinnedSHA256`). A
+recipe URL on a test server is refused unless root's config has
+`test_server = true` (only for tests).
+
+*Attack: a merge with no tap.* *Defense.* `instances apply` refuses a
+manager in `auto` mode, and one with `on_failure = "rollback"` (what a
+setup did as root cannot be rolled back); `pullgate doctor` shows both
+as a problem. A failed add is held; it is tried again only after a new
+commit and a new tap.
+
+*Attack: a stolen bot token.* It gives nothing new: without a merged
+commit there is no question, and the thief cannot tap as the owner
+(T1). `/ask_again` refuses a held add.
+
+*Accident: two adds, or an add and `/update`, at the same time.*
+*Defense.* Every bootstrap takes the lock of the updates around its
+writes of `listener.toml`, the users and the units (T20), and never an
+instance lock, so the manager's own lock cannot deadlock with it. An
+add writes units only when the running binary is the installed one, and
+its doctor checks only the new instance and the listener, so a problem
+of another instance cannot stop it, and it never hides one either (the
+next `pullgate doctor` shows it).
+
+*Left.* A merged commit plus one tap gives root code from any release of
+an allowed project at or above `min_version`: allow only projects whose
+release workflow you trust as much as root. A writer can show the owner
+many questions (one per commit), limited by `questions_per_day` and
+`settle`. The added instance shares the manager's deploy key (T25).
 
 ## 6. Out of scope
 

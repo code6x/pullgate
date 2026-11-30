@@ -528,6 +528,94 @@ Both work for `pullgate bootstrap --recipe` too, with `--api-url
 http://127.0.0.1:PORT` for a fake Telegram, or `--add` on a host that
 your test has paired already.
 
+## Add instances from git
+
+After the first install, you can add an instance with no login to the
+host: a pull request in a **host repo**, a merge, `/check` (or wait for
+the timer), and a tap on Apply. This works for any recipe (above) whose
+setup needs no secret that you place by hand. It only **adds**
+instances: each instance updates its own recipe in its `apply`
+(`pullgate recipe update`).
+
+**The host repo** has one folder for the manager with `instances.toml`,
+and one folder per instance with its data:
+
+```
+manager/instances.toml
+example-app/policy.toml
+```
+
+**Once, as root:** set up the manager instance. It uses the host repo,
+the folder `manager`, and only the projects you allow:
+
+```sh
+pullgate bootstrap --manager --add --instance manager \
+    --repo git@github.com:example/host-repo.git \
+    --allow example-org/example-recipe
+```
+
+On a new host leave out `--add`: it pairs first, as above. It makes the
+deploy key of the host repo (add it on GitHub, read-only), and writes
+`/etc/pullgate/manager.toml` (see
+[contrib/examples/manager](contrib/examples/manager/manager.toml)): `ask`
+mode, `on_failure = "pause"`, the commands `pullgate instances check`,
+`summary`, `apply` and `health`, `apply_timeout = "60m"`, and:
+
+```toml
+[instances]
+gh = "/usr/bin/gh"   # gh 2.93.0 or newer, a file of root (--gh PATH)
+allow = [
+  { repo = "example-org/example-recipe", signer_workflow = ".github/workflows/release.yml" },
+]
+```
+
+Only root changes `allow`, in this file: add `min_version = "X.Y.Z"` to
+an entry to refuse older releases. The host repo cannot change it.
+
+**Then, from your phone:** add an entry to `manager/instances.toml`, and
+the data folder of the new instance, in one pull request:
+
+```toml
+[[instance]]
+name = "example-app"
+recipe = "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example_1.2.3_recipe.tar.gz"
+sha256 = "…the SHA-256 of the file (sha256sum FILE)…"
+recipe_instance = "example"   # optional: which instance of the recipe
+```
+
+Merge it. The manager asks, with the add at the top: `⚠ add
+example-app: example-org/example-recipe v1.2.3 (its setup and apply run
+as root)`. Tap Apply. Root checks the recipe as `recipe fetch` does, and
+that the file has the pinned SHA-256, then sets the instance up as
+`pullgate bootstrap --add --recipe` does: on the host repo, with
+`[repo] dir = "example-app"` and the manager's deploy key, so no new key
+is needed. The new instance then asks about its folder in its first run.
+
+The rules:
+
+- One commit adds at most one instance. Only entries that are new since
+  the last applied commit count.
+- Never change an entry: updates are the job of the instance itself.
+- Never remove an entry while its instance is on the host. To remove
+  one, as root: `systemctl disable --now pullgate-run@NAME.timer
+  pullgate-apply@NAME.path pullgate-check@NAME.path`, remove it from
+  `instances` in `listener.toml`, move `/etc/pullgate/NAME.*`,
+  `/var/lib/pullgate/NAME` and `/var/spool/pullgate/NAME` away. Then
+  remove the entry.
+- The name of a new instance is also its folder: it may not be the
+  folder of another instance.
+- A refused `instances.toml` (another project, a changed entry, two new
+  entries, …) gets no question, only a notice with the reason.
+- A failed add is held. Fix the cause, then commit any change to
+  `manager/` (a comment line is enough) to be asked again.
+- The manager must stay in `ask` mode with `on_failure = "pause"`:
+  `pullgate instances apply` refuses anything else, and `pullgate doctor`
+  shows it as a problem.
+
+Who can merge to the host repo and gets one tap from you can run root
+code from any release of an allowed project: allow only projects you
+trust as much as root (THREAT-MODEL.md, T26).
+
 ## Config
 
 The instance config `/etc/pullgate/NAME.toml`:
@@ -570,7 +658,8 @@ The commands get these environment variables: `PULLGATE_SHA`,
 `PULLGATE_OLD_SHA`, `PULLGATE_TREE` (a clean, read-only copy of the commit),
 `PULLGATE_OLD_TREE` (the same for the applied commit),
 `PULLGATE_CHANGED_FILES` (a file with the changed paths, each ended by a NUL
-byte), `PULLGATE_FAILED_SHA`, `PULLGATE_ROLLBACK` and `PULLGATE_INSTANCE`.
+byte), `PULLGATE_FAILED_SHA`, `PULLGATE_ROLLBACK` and `PULLGATE_INSTANCE`
+(and `PULLGATE_INSTANCES_FILE` for a manager, above).
 The full list of keys and what they do is in [DESIGN.md](DESIGN.md),
 sections 5 and 11.
 

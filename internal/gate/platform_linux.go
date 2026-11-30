@@ -19,6 +19,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/instances"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -191,11 +192,41 @@ func (e *Env) takeAuto() (*spool.Approval, error) {
 	return &spool.Approval{Code: strings.TrimSpace(string(b)), Action: "apply"}, nil
 }
 
+// writeView writes the view of the host for the check and the summary of
+// a manager (DESIGN.md section 23): they cannot read root's configs, so
+// root writes what they need: its allow list, the instances this manager
+// added, and every instance name. apply and health make it again
+// themselves.
+func (e *Env) writeView(t *trees, tag string) (string, error) {
+	v, err := instances.HostView(instances.Host{Etc: filepath.Dir(e.Cfg.Path), State: filepath.Dir(e.Dir.Path), Spool: e.Spool.Base}, e.Cfg, e.UID)
+	if err != nil {
+		return "", err
+	}
+	p := filepath.Join(t.dir, tag+"-instances.json")
+	if err := os.WriteFile(p, v.Encode(), 0o444); err != nil { //nolint:gosec // read-only data for the commands
+		return "", err
+	}
+	return p, nil
+}
+
 func (e *Env) showRecipe(show func(string, string)) {
+	if m := e.Cfg.Instances; m != nil {
+		var allowed []string
+		for _, a := range m.Allow {
+			allowed = append(allowed, a.Repo)
+		}
+		if len(allowed) == 0 {
+			allowed = []string{"none yet ([instances] allow)"}
+		}
+		show("manager", "adds instances from "+e.Cfg.Repo.Dir+"/instances.toml; allowed: "+strings.Join(allowed, ", "))
+	}
 	if e.Cfg.Path != "" {
 		p := recipe.RecordPath(filepath.Dir(e.Cfg.Path), e.Cfg.Name)
 		if r, err := recipe.ReadInstanceRecord(p); err == nil {
 			show("recipe", fmt.Sprintf("%s v%s (%s, instance %s, in %s)", r.Repo, r.Version, r.File, r.Instance, r.Dir))
+			if r.ManagedBy != "" {
+				show("added by", "the manager instance "+r.ManagedBy+" (from the host repo)")
+			}
 		} else if !errors.Is(err, fs.ErrNotExist) {
 			show("recipe", fmt.Sprintf("the record %s cannot be read: %v", p, err))
 		}
