@@ -112,7 +112,7 @@ func instancesCmd(ctx context.Context, log *slog.Logger, args []string, configDi
 	if len(args) != 1 {
 		return usageErr(stderr, "give pullgate instances check, summary, apply or health")
 	}
-	c := &manager.Cmd{EtcDir: configDir, UID: euid, Getenv: os.Getenv, Out: stdout, Systemctl: doctor.Systemctl}
+	c := &manager.Cmd{EtcDir: configDir, StateDir: stateDir, SpoolDir: spoolDir, UID: euid, Getenv: os.Getenv, Out: stdout, Systemctl: doctor.Systemctl}
 	switch args[0] {
 	case "check":
 		return c.Check()

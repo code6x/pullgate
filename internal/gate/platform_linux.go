@@ -198,7 +198,7 @@ func (e *Env) takeAuto() (*spool.Approval, error) {
 // added, and every instance name. apply and health make it again
 // themselves.
 func (e *Env) writeView(t *trees, tag string) (string, error) {
-	v, err := instances.HostView(filepath.Dir(e.Cfg.Path), e.Cfg, e.UID)
+	v, err := instances.HostView(instances.Host{Etc: filepath.Dir(e.Cfg.Path), State: filepath.Dir(e.Dir.Path), Spool: e.Spool.Base}, e.Cfg, e.UID)
 	if err != nil {
 		return "", err
 	}

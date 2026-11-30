@@ -109,6 +109,9 @@ func TestDecideRefuses(t *testing.T) {
 		"a retry of another sha":    {"", entry("managed-app", urlA, sumB), nil, "same recipe"},
 		"a retry of another inst":   {"", entry("managed-app", urlA, sumA) + "recipe_instance = \"other\"\n", nil, "same recipe"},
 		"a managed name, no record": {"", entry("managed-app", urlA, sumA), func(v *View) { v.Records = nil }, "same recipe"},
+		"a leftover name":           {"", entry("gone-app", urlA, sumA), func(v *View) { v.Leftovers = []string{"gone-app"} }, "state or spool folder"},
+		"the folder of another":     {"", entry("apps", urlA, sumA), func(v *View) { v.Folders = map[string]string{"by-hand": "apps/web"} }, "acts on apps/web/ already"},
+		"the manager's folder":      {"", entry("hosts", urlA, sumA), func(v *View) { v.Folders = map[string]string{"manager": "hosts"} }, "acts on hosts/ already"},
 		"an instance made by hand":  {"", entry("by-hand", urlA, sumA), nil, "did not add"},
 		"another repo":              {"", entry("example-app", urlX, sumA), nil, "may not add"},
 		"older than min_version":    {"", entry("example-app", strings.ReplaceAll(urlA, "1.2.3", "1.1.9"), sumA), nil, "1.2.0 or newer"},
@@ -191,11 +194,19 @@ func TestHostViewAndItsFile(t *testing.T) {
 	w("managed-app.recipe", rec+"managed_by = \"manager\"\n")
 	w("by-hand.recipe", rec)
 	cfg := &config.Instance{Name: "manager", Path: filepath.Join(etc, "manager.toml"), Instances: &config.Instances{Allow: view().Allow}}
-	v, err := HostView(etc, cfg, uid)
+	state := testgit.PrivateDir(t)
+	if err := os.Mkdir(filepath.Join(state, "gone-app"), 0o711); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(state, "manager"), 0o711); err != nil {
+		t.Fatal(err)
+	}
+	w("managed-app.toml", "[repo]\ndir = \"apps/managed-app\"\n")
+	v, err := HostView(Host{Etc: etc, State: state, Spool: filepath.Join(state, "no-spool")}, cfg, uid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(v.Instances, []string{"by-hand", "managed-app", "manager", "only-listed"}) || !slices.Equal(v.Managed, []string{"managed-app"}) || v.Manager != "manager" || len(v.Allow) != 1 || v.Records["managed-app"] != (Added{URL: urlA, SHA256: sumA, Instance: "example"}) {
+	if !slices.Equal(v.Instances, []string{"by-hand", "managed-app", "manager", "only-listed"}) || !slices.Equal(v.Managed, []string{"managed-app"}) || v.Manager != "manager" || len(v.Allow) != 1 || v.Records["managed-app"] != (Added{URL: urlA, SHA256: sumA, Instance: "example"}) || !slices.Equal(v.Leftovers, []string{"gone-app"}) || v.Folders["managed-app"] != "apps/managed-app" {
 		t.Fatalf("view: %+v", v)
 	}
 	p := filepath.Join(t.TempDir(), "v.json")
@@ -218,10 +229,10 @@ func TestHostViewAndItsFile(t *testing.T) {
 	}
 	// A record that cannot be read stops the manager: fail closed.
 	w("bad.recipe", "nonsense = 1\n")
-	if _, err := HostView(etc, cfg, uid); err == nil || !strings.Contains(err.Error(), "bad.recipe") {
+	if _, err := HostView(Host{Etc: etc}, cfg, uid); err == nil || !strings.Contains(err.Error(), "bad.recipe") {
 		t.Fatalf("a bad record: %v", err)
 	}
-	if _, err := HostView(etc, &config.Instance{Name: "x", Path: "x.toml"}, uid); err == nil {
+	if _, err := HostView(Host{Etc: etc}, &config.Instance{Name: "x", Path: "x.toml"}, uid); err == nil {
 		t.Fatal("a view of an instance that is no manager")
 	}
 }

@@ -1701,8 +1701,7 @@ template. The order:
    ID and the instances it keeps. `--add` takes no `--token-stdin` and no
    `--api-url`.
 5. **Each instance**: the deploy key and the host keys for a new config
-   (section 17 step 4), the wait for `git ls-remote`, and the state and
-   the spool.
+   (section 17 step 4), and the wait for `git ls-remote`.
 6. **The setup** of each instance, if its manifest entry has `setup`:
    the program of the recipe with its arguments, as root, in the version
    folder, with only `PATH` (section 19's search path), `LC_ALL=C`,
@@ -1710,7 +1709,8 @@ template. The order:
    its own process group (killed at the timeout). Its output goes to the
    console. A failure stops bootstrap: no config is written and no unit
    is enabled; the instance is off, or keeps the config it had. The error
-   says so.
+   says so. Only after every setup passed are the state and the spool of
+   each instance made (so a failed setup leaves no state behind).
 7. **`NAME.toml`**, only after every setup passed. If there is none, the
    template's config is written (root, 0600). The header names the
    recipe and holds no date, so the same recipe with the same values
@@ -2012,6 +2012,10 @@ refused, and no question is asked, when:
   says how to remove one by hand; an entry whose instance was removed
   by hand may be removed, and is not added again);
 - more than one entry is new;
+- a new entry would act on a folder that another instance acts on
+  (its name is the `[repo] dir` of another config, or a folder above
+  it), or its name has a state or spool folder left from an instance
+  removed by hand (move them away first);
 - a new entry has the manager's own name, the name `listener`, or the
   name of an instance on the host that this manager did not add (a name
   this manager added is a new try of an add that failed late, and is
@@ -2028,8 +2032,10 @@ which cannot read the 0600 configs. So root's run writes
 `trees/p-*/run-instances.json` (0444) and gives its path in
 `PULLGATE_INSTANCES_FILE`: the manager's name, its allow list, its
 `test_server`, the instances this manager added (`managed_by` in their
-records) and every instance name of the host (`NAME.toml` files and
-`listener.toml`). A record that cannot be read stops the run (fail
+records, with their URL, SHA-256 and recipe instance), every instance
+name of the host (`NAME.toml` files and `listener.toml`), the `[repo]
+dir` of each config, and the names left in the state and spool folders
+with no instance. A record that cannot be read stops the run (fail
 closed). `apply` and `health` never read that file: they make the view
 again from root's own files and decide again (THREAT-MODEL.md T3).
 

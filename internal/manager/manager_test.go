@@ -152,7 +152,7 @@ func newFx(t *testing.T) *fx {
 	}
 	f.env = map[string]string{"PULLGATE_INSTANCE": "manager", "PULLGATE_TREE": f.newTree, "PULLGATE_OLD_TREE": f.oldTree}
 	f.cmd = &Cmd{
-		EtcDir: f.etc, UID: uint32(os.Geteuid()), Out: f.out, Bootstrap: o, Systemctl: f.systemctl,
+		EtcDir: f.etc, StateDir: o.Setup.StateDir, SpoolDir: o.Setup.SpoolDir, UID: uint32(os.Geteuid()), Out: f.out, Bootstrap: o, Systemctl: f.systemctl,
 		Getenv: func(k string) string { return f.env[k] },
 	}
 	return f
@@ -234,7 +234,7 @@ func (f *fx) view(edit func(*instances.View)) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	v, err := instances.HostView(f.etc, cfg, uint32(os.Geteuid()))
+	v, err := instances.HostView(instances.Host{Etc: f.etc, State: f.cmd.StateDir, Spool: f.cmd.SpoolDir}, cfg, uint32(os.Geteuid()))
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -535,4 +535,25 @@ func TestHealthChecksOnlyTheAddedInstance(t *testing.T) {
 	if n := f.cmd.Health(context.Background()); n != ExitFailed {
 		t.Fatalf("health with another manager: %d", n)
 	}
+}
+
+// A name whose state or spool folder is left from an instance removed by
+// hand, or a name that is the folder of another instance, is refused.
+func TestApplyRefusesLeftoversAndTakenFolders(t *testing.T) {
+	f := newFx(t)
+	url, sum := f.publish("1.2.3", false)
+	if err := os.MkdirAll(filepath.Join(f.cmd.StateDir, "gone-app"), 0o711); err != nil {
+		t.Fatal(err)
+	}
+	f.trees("", entry("gone-app", url, sum))
+	if n := f.cmd.Apply(context.Background()); n != ExitFailed || !strings.Contains(f.out.String(), "move /var/lib/pullgate/gone-app") {
+		t.Fatalf("apply of a leftover name: %d\n%s", n, f.out.String())
+	}
+	f.out.Reset()
+	f.write("web.toml", "[repo]\nurl = \"/srv/other.git\"\ndir = \"app/web\"\n[commands]\napply = [\"/bin/true\"]\n", 0o600)
+	f.trees("", entry("app", url, sum))
+	if n := f.cmd.Apply(context.Background()); n != ExitFailed || !strings.Contains(f.out.String(), "acts on app/web/ already") {
+		t.Fatalf("apply of a taken folder: %d\n%s", n, f.out.String())
+	}
+	f.nothingAdded("app")
 }

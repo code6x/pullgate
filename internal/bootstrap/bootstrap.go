@@ -352,7 +352,10 @@ func Run(ctx context.Context, o *Options) error {
 		if err := o.instance(ctx, in, rr); err != nil {
 			return err
 		}
-		if o.Setup != nil {
+		// From a recipe, the state and the spool come after the setup
+		// passed: a failed setup leaves no trace of the instance, so a
+		// manager can add it again (DESIGN.md section 23).
+		if o.Setup != nil && rr == nil {
 			if err := o.instanceDirs(in.Name); err != nil {
 				return err
 			}
@@ -362,6 +365,13 @@ func Run(ctx context.Context, o *Options) error {
 		for _, in := range o.Instances {
 			if err := o.runSetup(ctx, in.Name, rr); err != nil {
 				return err
+			}
+		}
+		if o.Setup != nil {
+			for _, in := range o.Instances {
+				if err := o.instanceDirs(in.Name); err != nil {
+					return err
+				}
 			}
 		}
 		for _, in := range o.Instances {

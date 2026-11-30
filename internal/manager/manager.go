@@ -30,10 +30,11 @@ const (
 
 // Cmd runs one command. cmd/pullgate fills it; tests give fakes.
 type Cmd struct {
-	EtcDir string
-	UID    uint32 // root (the test user in tests)
-	Getenv func(string) string
-	Out    io.Writer
+	EtcDir             string
+	StateDir, SpoolDir string // the state and the spool folders of pullgate
+	UID                uint32 // root (the test user in tests)
+	Getenv             func(string) string
+	Out                io.Writer
 	// Bootstrap is the host's bootstrap, with Setup: apply runs it with
 	// bootstrap.ForManager.
 	Bootstrap *bootstrap.Options
@@ -140,7 +141,7 @@ func (c *Cmd) manager() (*config.Instance, error) {
 
 // decideAsRoot makes the view from root's own files and decides again.
 func (c *Cmd) decideAsRoot(cfg *config.Instance) (*instances.Plan, error) {
-	v, err := instances.HostView(c.EtcDir, cfg, c.UID)
+	v, err := instances.HostView(instances.Host{Etc: c.EtcDir, State: c.StateDir, Spool: c.SpoolDir}, cfg, c.UID)
 	if err != nil {
 		return nil, err
 	}

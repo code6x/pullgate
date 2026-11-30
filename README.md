@@ -599,8 +599,11 @@ The rules:
 - Never remove an entry while its instance is on the host. To remove
   one, as root: `systemctl disable --now pullgate-run@NAME.timer
   pullgate-apply@NAME.path pullgate-check@NAME.path`, remove it from
-  `instances` in `listener.toml`, move `/etc/pullgate/NAME.*` away. Then
+  `instances` in `listener.toml`, move `/etc/pullgate/NAME.*`,
+  `/var/lib/pullgate/NAME` and `/var/spool/pullgate/NAME` away. Then
   remove the entry.
+- The name of a new instance is also its folder: it may not be the
+  folder of another instance.
 - A refused `instances.toml` (another project, a changed entry, two new
   entries, …) gets no question, only a notice with the reason.
 - A failed add is held. Fix the cause, then commit any change to

@@ -921,7 +921,8 @@ key), and a recipe's template may not set `[instances]`, so a recipe
 cannot make the instance it adds a manager with its own list
 (`TestRecipeDeny/instances`). A host has one manager. A new try of an
 add that failed late must name the same recipe and SHA-256 as its
-record. `check` refuses each case, so no question is asked
+record. A new instance may not take the folder of another instance,
+nor the state left by one removed by hand. `check` refuses each case, so no question is asked
 (`TestDecideRefuses`, `TestManagerAsksOnlyForAGoodAdd`). Root does not
 trust `check` (T3): `instances apply` makes the view of the host again
 from its own files and refuses the same cases, also when the file that
