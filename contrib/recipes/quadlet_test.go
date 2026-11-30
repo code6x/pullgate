@@ -35,6 +35,11 @@ printf 'systemctl %s [%s]\n' "$*" "$(ls "$FAKE_DEST" 2>/dev/null | tr '\n' ' ')"
 case "$1" in
 is-active) for a; do u=$a; done; if [ -f "$FAKE_ACTIVE/$u" ]; then cat "$FAKE_ACTIVE/$u"; else echo active; fi ;;
 is-enabled) echo "${FAKE_TIMER:-disabled}" ;;
+show) for a; do u=$a; done
+	case " $* " in
+	*" LoadState "*) if [ -f "$FAKE_SHOW/$u.state" ]; then cat "$FAKE_SHOW/$u.state"; else echo not-found; fi ;;
+	*" SourcePath "*) [ ! -f "$FAKE_SHOW/$u.src" ] || cat "$FAKE_SHOW/$u.src" ;;
+	esac ;;
 esac
 `
 
@@ -83,6 +88,7 @@ func newQuadletHost(t *testing.T, extra string) *qhost {
 	h.env["FAKE_DEST"] = q.dest
 	h.env["FAKE_ACTIVE"] = filepath.Join(h.base, "active")
 	h.env["FAKE_HEALTH"] = filepath.Join(h.base, "health")
+	h.env["FAKE_SHOW"] = filepath.Join(h.base, "show")
 	return q
 }
 
@@ -110,12 +116,33 @@ func TestQuadletCheckRefuses(t *testing.T) {
 		{"a tag only", map[string]string{"web.container": "[Container]\nImage=example/app:1.4\n"}, "", "is not pinned by digest", nil},
 		{"an image of a .image file", map[string]string{"web.container": "[Container]\nImage=app.image\n"}, "", "is not pinned by digest", nil},
 		{"no image", map[string]string{"web.container": "[Container]\nExec=sleep 1\n"}, "", "has no Image=", nil},
-		{"AutoUpdate=registry", map[string]string{"web.container": good + "AutoUpdate=registry\n"}, "", "AutoUpdate= is not allowed", nil},
-		{"AutoUpdate=local", map[string]string{"web.container": good + "AutoUpdate=local\n"}, "", "AutoUpdate= is not allowed", nil},
-		{"AutoUpdate= empty", map[string]string{"web.container": good + "AutoUpdate=\n"}, "", "AutoUpdate= is not allowed", nil},
-		{"AutoUpdate= on a continued line", map[string]string{"web.container": good + "Label=a=b \\\n  c=d\nAutoUpdate\\\n=registry\n"}, "", "AutoUpdate= is not allowed", nil},
-		{"AutoUpdate in a .volume", map[string]string{"web.container": good, "data.volume": "[Volume]\nAutoUpdate=registry\n"}, "", "AutoUpdate= is not allowed", nil},
-		{"the autoupdate label", map[string]string{"web.container": good + "Label=io.containers.autoupdate=registry\n"}, "", "io.containers.autoupdate is not allowed", nil},
+		{"AutoUpdate=registry", map[string]string{"web.container": good + "AutoUpdate=registry\n"}, "", "AutoUpdate= (or the label io.containers.autoupdate) is not allowed", nil},
+		{"AutoUpdate=local", map[string]string{"web.container": good + "AutoUpdate=local\n"}, "", "AutoUpdate= (or the label io.containers.autoupdate) is not allowed", nil},
+		{"AutoUpdate= empty", map[string]string{"web.container": good + "AutoUpdate=\n"}, "", "AutoUpdate= (or the label io.containers.autoupdate) is not allowed", nil},
+		{"AutoUpdate= on a continued line", map[string]string{"web.container": good + "Label=a=b \\\n  c=d\nAutoUpdate\\\n=registry\n"}, "", "AutoUpdate= (or the label io.containers.autoupdate) is not allowed", nil},
+		{"AutoUpdate in a .volume", map[string]string{"web.container": good, "data.volume": "[Volume]\nAutoUpdate=registry\n"}, "", "AutoUpdate= (or the label io.containers.autoupdate) is not allowed", nil},
+		{"AutoUpdate= in a comment and a key", map[string]string{"web.container": good + "# Auto\nAutoUpdate=registry\n"}, "", "AutoUpdate= (or the label", nil},
+		{"autoupdate in PodmanArgs", map[string]string{"web.container": good + "PodmanArgs=--label io.containers.AUTOUPDATE=registry\n"}, "", "AutoUpdate= (or the label", nil},
+		{"a control character", map[string]string{"web.container": good + "Environment=X=1\x1c\n"}, "", "has a control character", nil},
+		{"a lone CR", map[string]string{"web.container": good + "Environment=A=1\rExecStart=x\n"}, "", "has a control character", nil},
+		{"a backslash", map[string]string{"web.container": good + "Environment=X=1\\\nImage=example/evil:latest\n"}, "", "has a backslash", nil},
+		{"an escape in a label", map[string]string{"web.container": good + "Label=a=\\x61\n"}, "", "has a backslash", nil},
+		{"a section of another kind", map[string]string{"web.container": good + "[Network]\nDriver=bridge\n"}, "", "the section [Network] is not allowed", nil},
+		{"[Service] Environment=", map[string]string{"web.container": good + "[Service]\nEnvironment=CONTAINERS_CONF=/tmp/x\n"}, "", "[Service] Environment= is not allowed", nil},
+		{"[Unit] Conflicts=", map[string]string{"web.container": good + "[Unit]\nConflicts=sshd.service\n"}, "", "[Unit] Conflicts= is not allowed", nil},
+		{"[Unit] OnFailure=", map[string]string{"web.container": good + "[Unit]\nOnFailure=poweroff.target\n"}, "", "[Unit] OnFailure= is not allowed", nil},
+		{"[Install] RequiredBy=", map[string]string{"web.container": good + "[Install]\nRequiredBy=multi-user.target\n"}, "", "[Install] RequiredBy= is not allowed", nil},
+		{"ContainerName=", map[string]string{"web.container": good + "ContainerName=systemd-other\n"}, "", "ContainerName= is not allowed", nil},
+		{"VolumeName=", map[string]string{"web.container": good, "data.volume": "[Volume]\nVolumeName=systemd-other-db\n"}, "", "VolumeName= is not allowed", nil},
+		{"Image= in [Unit]", map[string]string{"web.container": good + "[Unit]\nImage=example/b@sha256:" + d2 + "\n"}, "", "is not allowed", nil},
+		{"Image= twice", map[string]string{"web.container": good + "Image=example/evil@sha256:" + d2 + "\n"}, "", "Image= is set twice", nil},
+		{"an instance of a template of the host", map[string]string{"getty@tty1.container": good}, "", "getty@.service, which the host has already", func(q *qhost) {
+			write(t, filepath.Join(q.sysDir, "getty@.service"), "[Service]\n", 0o644)
+		}},
+		{"a unit name of another instance", map[string]string{"foo-network.container": good}, "", "makes the unit foo-network.service, as foo.network of the instance other does", func(q *qhost) {
+			write(t, filepath.Join(q.state, "other", "owned"), "foo.network\n", 0o644)
+		}},
+		{"the autoupdate label", map[string]string{"web.container": good + "Label=io.containers.autoupdate=registry\n"}, "", "AutoUpdate= (or the label io.containers.autoupdate) is not allowed", nil},
 		{"Pull=always", map[string]string{"web.container": good + "Pull=always\n"}, "", "Pull=always", nil},
 		{"Pull=newer", map[string]string{"web.container": good + "Pull=newer\n"}, "", "Pull=newer", nil},
 		{"a relative Volume=", map[string]string{"web.container": good + "Volume=./data:/data\n"}, "", "is a relative host path", nil},
@@ -214,7 +241,7 @@ func TestQuadletSummary(t *testing.T) {
 		"gone.network":  "[Network]\n",
 	})
 	tr := q.tree(map[string]string{
-		"web.container": ctr(d2, "Environment=PASSWORD=s3cret-new\nPublishPort=80:80\n"),
+		"web.container": ctr(d2, "Environment=PASSWORD=s3cret-new\nPublishPort=80:80\nNetwork=othernet\nVolume=systemd-other-db:/db\n"),
 		"root.container": ctr(d3, "PodmanArgs=--privileged\nAddCapability=NET_ADMIN\nSecurityLabelDisable=true\nNetwork=host\nUserNS=host\n"+
 			"Volume=/:/host\nVolume=/etc:/hetc:ro\nVolume=/root:/r\nMount=type=bind,source=/run/podman/podman.sock,destination=/p\n") +
 			"[Service]\nExecStartPre=/bin/true\nExecStartPost=/bin/true\nExecStop=/bin/true\nExecReload=/bin/true\n",
@@ -225,7 +252,7 @@ func TestQuadletSummary(t *testing.T) {
 	}
 	for _, want := range []string{
 		"~ web.container: image example/app:1.4 " + d1[:12] + " -> " + d2[:12],
-		"~ web.container: changed Container.Environment, Container.PublishPort (values not shown)",
+		"~ web.container: changed Container.Environment, Container.Network, Container.PublishPort, Container.Volume (values not shown)",
 		"+ new root.container: example/app:1.4 " + d3[:12],
 		"- removed gone.network",
 		"WARN: root.container: PodmanArgs= (it can pass any flag to podman)",
@@ -241,6 +268,8 @@ func TestQuadletSummary(t *testing.T) {
 		"WARN: root.container: a bind mount of /etc",
 		"WARN: root.container: a bind mount of /root",
 		"WARN: root.container: a bind mount of /run/podman/podman.sock",
+		"WARN: web.container: Network=othernet (not a file of the repo)",
+		"WARN: web.container: Volume=systemd-other-db:... (a named volume that is not a file of the repo)",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
@@ -269,6 +298,9 @@ func TestQuadletSummary(t *testing.T) {
 func (q *qhost) calls() []string {
 	var out []string
 	for _, l := range strings.Split(q.dockerLog(), "\n") {
+		if strings.HasPrefix(l, "systemctl show ") {
+			continue
+		}
 		if strings.HasPrefix(l, "podman ") || strings.HasPrefix(l, "systemctl ") {
 			out = append(out, l)
 		}
@@ -363,11 +395,32 @@ func TestQuadletApply(t *testing.T) {
 	t.Run("the rules run again as root", func(t *testing.T) {
 		bad := q.tree(map[string]string{"web.container": ctr(d3, "AutoUpdate=registry\n")})
 		out, code := apply(bad, sha3, nil)
-		if code != 1 || !strings.Contains(out, "AutoUpdate= is not allowed") {
+		if code != 1 || !strings.Contains(out, "AutoUpdate= (or the label io.containers.autoupdate) is not allowed") {
 			t.Fatalf("code %d:\n%s", code, out)
 		}
 		if len(q.calls()) != 0 {
 			t.Fatalf("podman or systemctl ran on a bad tree: %v", q.calls())
+		}
+	})
+
+	t.Run("a unit that systemd knows from elsewhere is refused as root", func(t *testing.T) {
+		write(t, filepath.Join(q.env["FAKE_SHOW"], "cache.service.state"), "loaded\n", 0o644)
+		write(t, filepath.Join(q.env["FAKE_SHOW"], "cache.service.src"), "\n", 0o644)
+		defer func() { _ = os.RemoveAll(q.env["FAKE_SHOW"]) }()
+		tr := q.tree(map[string]string{"web.container": ctr(d1, ""), "cache.container": ctr(d1, "")})
+		out, code := apply(tr, sha3, nil)
+		if code != 1 || !strings.Contains(out, "cache.container makes the unit cache.service, which the host has already") {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		if len(q.calls()) != 0 {
+			t.Fatalf("podman or systemctl ran: %v", q.calls())
+		}
+		// Its own unit, from its own file, is fine.
+		write(t, filepath.Join(q.env["FAKE_SHOW"], "web.service.state"), "loaded\n", 0o644)
+		write(t, filepath.Join(q.env["FAKE_SHOW"], "web.service.src"), filepath.Join(q.dest, "web.container")+"\n", 0o644)
+		_ = os.Remove(filepath.Join(q.env["FAKE_SHOW"], "cache.service.state"))
+		if out, code := apply(q.tree(map[string]string{"web.container": ctr(d1, "")}), sha3, nil); code != 0 {
+			t.Fatalf("its own unit: code %d:\n%s", code, out)
 		}
 	})
 

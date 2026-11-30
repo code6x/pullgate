@@ -1016,8 +1016,11 @@ wins over the vendor one), or of another instance's file, or uses
 `ServiceName=` or `Alias=` for the same. Or it hides a
 `[Service] ExecStartPre=`, which runs on the host as root.
 
-*Defense.* `check` reads the files as text and refuses `AutoUpdate=`
-(with any value, also on a continued line, and the auto update label),
+*Defense.* `check` reads the files as text with a strict parser: a
+control character, a backslash (an escape or a line that goes on) or the
+word `autoupdate` anywhere is refused, so it reads each line as Podman
+and systemd do. Only a short list of `[Unit]`, `[Service]` and
+`[Install]` keys is taken, and no `…Name=` key. It refuses `AutoUpdate=`,
 `Pull=` other than `missing` or `never`, images with no digest,
 `ServiceName=`, `Alias=`, relative host paths, `.kube`, `.build` and
 `.image` files, and every file or unit name that another instance, another

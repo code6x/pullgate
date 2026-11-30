@@ -74,28 +74,46 @@ same format and rules as every recipe that pullgate ships (README
 ## check (the check user, data only)
 
 It reads the files as text with a small parser of the unit file format
-(sections, `Key=Value`, repeated keys, lines that go on with a backslash,
-comments). It runs no code from the commit. It refuses the commit when:
+(sections, `Key=Value`, repeated keys, comments). It runs no code from
+the commit. The parser is strict, so that it reads each line as Podman
+and systemd do: a file with a control character (other than a tab and
+the line end), a backslash (an escape, or a line that goes on), or the
+word `autoupdate` anywhere (in any case, also across spaces) is refused.
+It refuses the commit when:
 
 - a file name is not `[A-Za-z0-9_.@-]+` with one of the four endings, a
   Quadlet file is not at the top, a file is a symlink, or a file is not
   allowed by `files`; a `.kube`, `.build`, `.image` or `.artifact` file,
   or a drop-in folder (`web.container.d/`): each can name images or code
   in another way;
-- a `.container` has no `Image=`, or an `Image=` has no `@sha256:` digest
-  of 64 hex digits;
+- a `.container` has no `Image=`, an `Image=` has no `@sha256:` digest of
+  64 hex digits, a file has two `Image=`, or an `Image=` is in another
+  section than `[Container]` (or `[Volume]` of a `.volume`);
+- a section is not the one of its kind (`[Container]` in a `.container`)
+  or `[Unit]`, `[Service]`, `[Install]`, `[Quadlet]`; or a key of these
+  four is not in this list (they can act on other units, or on the podman
+  process of root): `[Unit]` `Description`, `Documentation`, `After`,
+  `Before`, `Wants`, `Requires`, `PartOf`, `StartLimitIntervalSec`,
+  `StartLimitBurst`; `[Service]` `Restart`, `RestartSec`,
+  `TimeoutStartSec`, `TimeoutStopSec`, `ExecStartPre`, `ExecStartPost`,
+  `ExecStop`, `ExecStopPost`, `ExecReload`; `[Install]` `WantedBy`;
+  `[Quadlet]` `DefaultDependencies`;
 - any `AutoUpdate=` line, with any value, the label
   `io.containers.autoupdate`, or auto update in `PodmanArgs=`;
 - `Pull=` is not `missing` or `never`;
 - a host path in `Volume=`, `Mount=` or `EnvironmentFile=` is relative:
   the files are copied, the tree is not kept;
-- `ServiceName=` or `Alias=`: a unit may not take the name of another
-  unit;
+- `ServiceName=`, `ContainerName=`, `VolumeName=`, `NetworkName=` or
+  `PodName=`: the names come from the file names, so they cannot take the
+  name of something else;
 - a file name is used by another instance (its `owned` list), or by a
   file in another Quadlet folder, or the unit it makes
   (`web.container` makes `web.service`, `app.network` makes
-  `app-network.service`) exists on the host already. `check` checks what
-  it can read; `apply` checks it all again as root;
+  `app-network.service`; for `getty@tty1.container` also the template
+  `getty@.service`) exists on the host already, or another instance's
+  file makes it. `check` checks what it can read; `apply` checks it all
+  again as root, and also asks systemd (`systemctl show`): a unit that
+  systemd knows from another source is refused;
 - the dry run fails, when `quadlet` is set:
   `QUADLET_UNIT_DIRS=TREE QUADLET -dryrun`.
 
@@ -112,7 +130,11 @@ first, for `PodmanArgs=`, `GlobalArgs=`, `ContainersConfModule=`,
 section with `ExecStartPre=`, `ExecStartPost=`, `ExecStop=`,
 `ExecReload=` or another `Exec…=` (they run on the host as root), a
 bind mount (`Volume=` or `Mount=`) of an absolute host path,
-`EnvironmentFile=`, and a `.volume` with `Device=`.
+`EnvironmentFile=`, a `.volume` with `Device=`, a `Network=`, `UserNS=`
+or `Pod=` that is not a file of the repo, a named volume that is not a
+file of the repo, a `Mount=` that is not a bind, `Unmask=`, `Mask=`,
+`Sysctl=`, `SeccompProfile=`, the `SecurityLabel…=` keys, and
+`NoNewPrivileges=false`.
 
 The summary does not show a diff of the units that Quadlet makes: they
 hold the values of `Environment=` and other keys, and the summary goes to
