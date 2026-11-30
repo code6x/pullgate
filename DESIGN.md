@@ -2094,6 +2094,64 @@ made by hand before (they stay and are not managed); other forges than
 GitHub; the first install of pullgate; Windows (a manager is refused
 there).
 
+## 24. The recipes that pullgate ships (`contrib/recipes/`)
+
+pullgate's core stays a small gate ([docs/architecture.md](docs/architecture.md)).
+The "how" of common deploys comes as recipes in pullgate's own releases.
+They follow sections 19 to 21 like any other recipe. The frame:
+
+- **Folder.** `contrib/recipes/NAME/`: the manifest, the template
+  `NAME.toml.in`, the scripts, a `README.md`, and `settings.schema`.
+  Shared code is in `contrib/recipes/lib/`; the build copies it into each
+  tarball as `lib/`, because a tarball holds only plain files.
+- **Release.** `contrib/recipes/build.sh VERSION DIST` packs the files
+  that git tracks as `pullgate_X.Y.Z_recipe_NAME.tar.gz`, writes the
+  version into the manifest, and fixes owner (0), mode (0755 or 0644, by
+  the execute bit in git) and time (the last commit). `release.yml` runs
+  it in the build job, so the tarballs are in `SHA256SUMS` and in the
+  attestation. The publish job also uploads the bundle as
+  `pullgate_X.Y.Z_recipe_NAME.sigstore.json`, the default name of
+  `recipe fetch`, and runs `gh attestation verify` on each recipe with
+  it. `install.sh`, `install.ps1` and `/update` pick their own tarball by
+  its exact name, so these files do not change them. CI runs the same
+  build on each pull request.
+- **Host settings.** `/etc/pullgate-recipes/NAME/settings.toml` (NAME:
+  the instance). Not in `/etc/pullgate`: `recipe update` and `recipe use`
+  write `NAME.toml` again and read `/etc/pullgate/*.toml`, and the check
+  user must read the settings. The scripts check the file and its folders
+  as section 4 says (owned by root, not writable by group or others, no
+  symlink), with a root-only parent sticky folder allowed above. The file
+  holds no secret; a secret is its own 0600 file of root that only
+  `apply` and `health` read. `lib/settings.awk` parses it as data (one
+  level of `key = value`; an unknown key, a key twice or a wrong type is
+  an error). The defaults are in `settings.schema`. `setup` writes a
+  default file when there is none.
+- **Programs** of the settings are absolute paths, checked before each
+  use: a regular executable file of root, not writable by group or
+  others, in safe folders; a symlink on the way must be root's. Base
+  tools (`awk`, `cp`, `stat`, ...) come from the fixed `PATH` of
+  section 11. In tests, `PULLGATE_RECIPE_TEST_UID` makes the test user's
+  files count as "not root's"; pullgate never passes it, because a
+  command gets only the variables of section 11.
+- **Rules.** `check` and `summary` read the tree as data only. `apply`
+  runs every rule of `check` again as root before it changes anything,
+  because `check` is not trusted (THREAT-MODEL T3). `PULLGATE_REPORT_FILE`
+  is written only when it is set (`pg_report`), so a rollback never fails
+  on it.
+- **Tests.** `contrib/recipes/recipes_test.go` builds the tarballs with
+  `build.sh`, runs the scripts with the environment of section 11 and
+  fake tools, and takes a tarball through `recipe fetch` from the fake
+  release of `internal/recipe/recipetest`. CI runs ShellCheck on the
+  scripts.
+
+The recipes: `compose` ([contrib/recipes/compose/](contrib/recipes/compose/README.md)):
+images pinned by digest; `check` refuses `build:`, `include:`,
+`extends: file:`, an image with no digest, and paths that leave the tree
+before any compose tool reads the files, and `$` outside a few keys;
+`apply` checks again, copies the tree to a new folder
+`/var/lib/pullgate-compose/NAME/SHA-TIME-PID/`, checks the copy, pulls,
+moves `current`, and runs `up --pull never`.
+
 ## Windows
 
 The Windows file checks use a handle opened without following the final reparse point. Managed files

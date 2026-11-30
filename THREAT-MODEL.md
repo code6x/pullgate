@@ -776,6 +776,14 @@ The checks prove where it comes from, not that it is good: trust the
 project as you would trust its install script. A project whose release
 workflow is taken over can sign a hostile recipe.
 
+*The recipes that pullgate ships* (DESIGN.md section 24) are signed by
+pullgate's own release workflow, as its binaries are, and T22 applies to
+them in full: trust them as you trust pullgate. Their host settings
+(`/etc/pullgate-recipes/NAME/settings.toml`) are host config: a commit
+cannot change them (rule 1). Each script checks that the file and its
+folders are root's and that no one else can write them, and parses it
+as data, never as code.
+
 ### T23. Code and config from a recipe, set up as root (`bootstrap --recipe`)
 
 *Attack.* A recipe (T22) tries to get more than its scripts: its config
@@ -964,6 +972,38 @@ an allowed project at or above `min_version`: allow only projects whose
 release workflow you trust as much as root. A writer can show the owner
 many questions (one per commit), limited by `questions_per_day` and
 `settle`. The added instance shares the manager's deploy key (T25).
+
+### T27. A hostile compose file (the `compose` recipe)
+
+*Attack.* A commit to a repo that the `compose` recipe follows tries to
+run code or read host files before the tap, or to make the question show
+one thing while another runs: `build:` (code from the repo on the host),
+an image by tag (the registry serves another image after the tap), an
+`include:` of a host path or a URL (a compose tool reads it by itself),
+an `env_file` or a secret file of `/etc/shadow`, a symlink in the repo to
+a host file, a `$VAR` in a path, a mode or an image that `.env` fills in
+only at apply time, a `COMPOSE_FILE` in `.env`, a `provider:` that runs a
+host program, or a key twice so that two readers see two values. Or a
+container that mounts the project rewrites the compose file that root
+runs at the next rollback. Or it hides a `privileged: true` among other
+changes.
+
+*Defense.* `check` reads the files as data with PyYAML's safe loader
+(no tags, a key twice is refused, a limit on size and on the number of
+values) and refuses all of the above **before** any compose tool reads
+the files. Then `compose config --no-interpolate` may check the model; it
+needs no daemon. `apply` runs the same rules again as root, because
+`check` is not trusted (T3), copies the tree to a new folder for every
+apply (never one that a container could have changed), and checks that
+copy too. A bind mount of a compose file or `.env` is refused. Images must carry a digest, so the approved
+commit fixes what runs; with `verify` on, `cosign verify` checks each
+digest against a policy in the host settings. The summary shows names and
+keys, never values, and puts its `WARN: ` lines for risky settings first.
+
+*Left.* After the tap, the containers run what the images hold, as the
+compose file says: a privileged container or a bind mount of `/` is root
+on the host. The warnings name the common ones; the owner must read
+them. A rollback brings back the old images, never the old data.
 
 ## 6. Out of scope
 

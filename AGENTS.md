@@ -49,6 +49,9 @@ goes into core and what goes into a recipe.
   units of `contrib/systemd/`. The tests of `install.sh` are in the same
   package.
 - `contrib/` - example systemd units and example configs.
+- `contrib/recipes/` - the recipes that pullgate ships (DESIGN.md section
+  24): one folder per recipe, shared code in `lib/`, `build.sh` for the
+  release and CI, and the tests in `recipes_test.go`.
 - `install.sh` - installs or updates a release on a host, after its checks
   (DESIGN.md section 16). Its tests are `install_linux_test.go`, at the
   root. CI runs a pinned ShellCheck on it.

@@ -1,0 +1,19 @@
+# The keys of settings.toml: key, type, default ("-" is empty, a list is
+# comma separated). README.md of the recipe says what each one does.
+runtime string docker
+docker program /usr/bin/docker
+podman program /usr/bin/podman
+python3 program /usr/bin/python3
+files list compose.yaml
+model_check bool true
+require_healthcheck bool false
+verify string off
+verify_in string check
+verify_key string -
+verify_identity string -
+verify_issuer string -
+cosign program /usr/bin/cosign
+registry_auth string -
+state_dir string /var/lib/pullgate-compose
+health_timeout int 300
+health_interval int 5

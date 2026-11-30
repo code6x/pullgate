@@ -1,0 +1,41 @@
+# The host settings of the compose recipe of pullgate, for one instance.
+# The setup of the recipe wrote this file. pullgate recipe update and
+# recipe use never change it. The check user reads it: no secret here.
+# README.md of the recipe says what each key does.
+
+# "docker" or "podman". The program of each is an absolute path.
+runtime = "docker"
+docker = "/usr/bin/docker"
+# podman = "/usr/bin/podman"
+python3 = "/usr/bin/python3"
+
+# The compose files, relative to the top of the repo.
+files = ["compose.yaml"]
+
+# Run "<runtime> compose config --no-interpolate --quiet" in check, after
+# the recipe's own checks. Set false if it cannot run as the check user.
+model_check = true
+
+# Refuse a service with no healthcheck.
+require_healthcheck = false
+
+# Image signatures: "off", "key" or "keyless". The policy is here, never
+# in the repo. verify_in = "apply" skips the check in check (for example
+# for a private registry that only root can log in to).
+verify = "off"
+verify_in = "check"
+# verify_key = "cosign.pub"             # a file in this folder
+# verify_identity = "https://github.com/example-org/example-app/.github/workflows/release.yml@refs/heads/main"
+# verify_issuer = "https://token.actions.githubusercontent.com"
+# cosign = "/usr/bin/cosign"
+
+# A folder of root with config.json (mode 0600) for the registry login.
+# Only apply reads it.
+# registry_auth = "/etc/pullgate/compose-registry"
+
+# Where apply keeps the copies of the project, one folder per commit.
+state_dir = "/var/lib/pullgate-compose"
+
+# health waits up to this many seconds, and looks every health_interval.
+health_timeout = 300
+health_interval = 5
