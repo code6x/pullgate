@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.6.0](https://github.com/code6x/pullgate/compare/v0.5.0...v0.6.0) (2026-11-30)
+
+
+### Features
+
+* [repo] dir: instances that share one repo and one deploy key ([#90](https://github.com/code6x/pullgate/issues/90)) ([eb0f4aa](https://github.com/code6x/pullgate/commit/eb0f4aaededf0dbef4a4a4c368aac0f52ac88a3b))
+* add instances from git: a manager instance adds signed recipes from a host repo ([#93](https://github.com/code6x/pullgate/issues/93)) ([735c5ce](https://github.com/code6x/pullgate/commit/735c5ce79661796c47c5bee752e0ccdd85d93c55))
+* bootstrap takes the lock of the updates and writes units only as the installed binary ([#92](https://github.com/code6x/pullgate/issues/92)) ([865dfc5](https://github.com/code6x/pullgate/commit/865dfc58bf54a0149a52382c20b6c3f179c39899))
+* contrib recipe ansible: playbooks of the repo, a check and summary that run no Ansible program, and a dry run after Apply ([#97](https://github.com/code6x/pullgate/issues/97)) ([4957f5a](https://github.com/code6x/pullgate/commit/4957f5a83439f6792d4c8da1441b4895dce4531d)), closes [#82](https://github.com/code6x/pullgate/issues/82)
+* contrib recipe compose, and the frame for the recipes that pullgate ships ([#95](https://github.com/code6x/pullgate/issues/95)) ([4351e9d](https://github.com/code6x/pullgate/commit/4351e9d409a367b0ab6304427218de6bcbf6c146)), closes [#80](https://github.com/code6x/pullgate/issues/80)
+* contrib recipe migrate: database migrations with a backup first and on_failure = pause, and docs/database-migrations.md ([#98](https://github.com/code6x/pullgate/issues/98)) ([1b31b74](https://github.com/code6x/pullgate/commit/1b31b74ddad577d1aa7688414317ca14d060c4d2)), closes [#83](https://github.com/code6x/pullgate/issues/83)
+* contrib recipe quadlet: Podman Quadlet units with images pinned by digest and no AutoUpdate ([#96](https://github.com/code6x/pullgate/issues/96)) ([be968a7](https://github.com/code6x/pullgate/commit/be968a75068986bd25abeabc190826a15e56661d)), closes [#81](https://github.com/code6x/pullgate/issues/81)
+
+
+### Documentation
+
+* architecture.md: pullgate is a gate, drivers are signed recipes ([#94](https://github.com/code6x/pullgate/issues/94)) ([b9ad806](https://github.com/code6x/pullgate/commit/b9ad806398f1a954c7f25b5e56b11c290d704609))
+
 ## [0.5.0](https://github.com/code6x/pullgate/compare/v0.4.0...v0.5.0) (2026-11-28)
 
 
