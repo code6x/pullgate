@@ -291,6 +291,8 @@ def rules(tree, files, require_healthcheck=False):
             if "label_file" in svc:
                 check_paths(tree, where, svc["label_file"], "label_file")
             for v in svc.get("volumes") or []:
+                if isinstance(v, dict) and v.get("type", "volume") not in ("bind", "volume", "tmpfs"):
+                    raise Refuse("%s: a volume of type %r; only bind, volume and tmpfs are allowed (an image volume is not pinned by digest)" % (where, v.get("type")))
                 src = volume_source(v)
                 if src is None:
                     continue
@@ -412,19 +414,30 @@ def host_path(p):
     return os.path.normpath("/" + p.lstrip("/"))
 
 
-def warnings(name, svc):
+def named_volume(v):
+    """The name of the named volume of a service volume, or None."""
+    if isinstance(v, str):
+        src = v.split(":", 1)[0] if ":" in v else None
+        return src if src and src[:1] not in ("/", ".", "~", "$") else None
+    if isinstance(v, dict) and v.get("type", "volume") == "volume":
+        return v.get("source")
+    return None
+
+
+def warnings(name, svc, top_volumes=None):
     out = []
 
     def risky(v):
-        return isinstance(v, str) and (v == "host" or "$" in v)
+        return isinstance(v, str) and (v == "host" or v.startswith("container:") or "$" in v)
     p = svc.get("privileged")
     if p not in (None, False, "false"):
         out.append("privileged: true")
     if svc.get("cap_add"):
         out.append("cap_add")
     for k in ("network_mode", "pid", "ipc", "userns_mode", "uts", "cgroup"):
-        if risky(svc.get(k)):
-            out.append("%s: host" % k)
+        v = svc.get(k)
+        if risky(v):
+            out.append("%s: %s" % (k, "another container's" if v.startswith("container:") else "host"))
     for k in ("devices", "device_cgroup_rules", "volumes_from"):
         if svc.get(k):
             out.append(k)
@@ -438,6 +451,11 @@ def warnings(name, svc):
         src = volume_source(v)
         if isinstance(src, str) and src.startswith("/"):
             out.append("a bind mount of %s" % host_path(src))
+        nv = named_volume(v)
+        top = (top_volumes or {}).get(nv) if isinstance(nv, str) else None
+        opts = top.get("driver_opts") if isinstance(top, dict) else None
+        if isinstance(opts, dict) and opts.get("device"):
+            out.append("the volume %s binds the host path %s" % (nv, opts.get("device")))
     return ["WARN: service %s: %s" % (name, w) for w in out]
 
 
@@ -459,7 +477,7 @@ def same(a, b):
     return json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
 
 
-def diff(old, new):
+def diff(old, new, top_volumes=None):
     """(warnings, lines) of the change from old services to new."""
     warn, lines = [], []
     for name in sorted(set(old) | set(new)):
@@ -467,7 +485,7 @@ def diff(old, new):
         if o is None:
             img = image_of(new, name)
             lines.append("+ new service %s: %s %s" % (name, label(img), short(img)))
-            warn += warnings(name, effective(new, name))
+            warn += warnings(name, effective(new, name), top_volumes)
             continue
         if n is None:
             lines.append("- removed service %s" % name)
@@ -485,7 +503,7 @@ def diff(old, new):
             changed = True
             lines.append("~ %s: changed %s (values not shown)" % (name, ", ".join(keys)))
         if changed:
-            warn += warnings(name, effective(new, name))
+            warn += warnings(name, effective(new, name), top_volumes)
     return warn, lines
 
 
@@ -510,9 +528,9 @@ def tops(tree, files, old=False):
 def summary(old, tree, files):
     new_s = merged(tree, files)
     old_s = merged(old, files, old=True) if old else {}
-    warn, lines = diff(old_s, new_s)
     new_t = tops(tree, files)
     old_t = tops(old, files, old=True) if old else {}
+    warn, lines = diff(old_s, new_s, new_t.get("volumes"))
     changed_tops = sorted(k for k in set(new_t) | set(old_t) if not same(new_t.get(k), old_t.get(k)))
     if changed_tops:
         lines.append("~ changed top-level %s (values not shown)" % ", ".join(changed_tops))

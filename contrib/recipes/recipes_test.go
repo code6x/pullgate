@@ -491,6 +491,7 @@ func TestCheckRefuses(t *testing.T) {
 		{"no healthcheck when required", map[string]string{"compose.yaml": compose(good)}, "require_healthcheck = true\n", "has no healthcheck"},
 		{"no compose file", map[string]string{"other.yaml": compose(good)}, "", "is not in the commit"},
 		{"a value of the wrong type", map[string]string{"compose.yaml": compose(good + "    volumes: 5\n")}, "", "has the wrong type"},
+		{"an image volume", map[string]string{"compose.yaml": compose(good + "    volumes:\n      - type: image\n        source: example/tools:latest\n        target: /x\n")}, "", "a volume of type 'image'"},
 		{"provider", map[string]string{"compose.yaml": compose(good + "    provider:\n      type: /bin/sh\n")}, "", "has provider:, which runs a program on the host"},
 		{"models", map[string]string{"compose.yaml": compose(good) + "models:\n  m:\n    model: ai/x\n"}, "", "the top key 'models' is not a key"},
 		{"x-podman", map[string]string{"compose.yaml": compose(good + "    x-podman:\n      rootfs: /\n")}, "", "x-podman is not allowed"},
@@ -700,6 +701,7 @@ func TestSummary(t *testing.T) {
 			"    security_opt: [\"seccomp:unconfined\"]\n    volumes:\n      - /:/host\n      - /etc:/hetc:ro\n"+
 			"      - /root:/r\n      - /var/run/docker.sock:/var/run/docker.sock\n      - type: bind\n        source: /run/podman/podman.sock\n        target: /p\n"+
 			"      - /srv/data:/d\n    uts: host\n    device_cgroup_rules: [\"b 8:* rmw\"]\n    volumes_from: [\"container:other\"]\n"+
+			"  joiner:\n    image: example/j@sha256:"+d3+"\n    network_mode: \"container:other\"\n    volumes: [\"rawdisk:/disk\"]\n"+
 			"  child:\n    extends: base\n  base:\n    image: example/b@sha256:"+d3+"\n    privileged: true\n    volumes: [\"//:/host\"]\n") +
 			"volumes:\n  rawdisk:\n    driver_opts:\n      type: none\n      o: bind\n      device: /dev/sda\nnetworks:\n  hostnet:\n    name: host\n    external: true\n",
 		".env": "TOKEN=new-secret\n",
@@ -736,6 +738,8 @@ func TestSummary(t *testing.T) {
 		"WARN: volume rawdisk: it binds the host path /dev/sda",
 		"WARN: network hostnet: the host network",
 		"~ changed top-level networks, volumes (values not shown)",
+		"WARN: service joiner: network_mode: another container's",
+		"WARN: service joiner: the volume rawdisk binds the host path /dev/sda",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)

@@ -107,6 +107,8 @@ on the last line) when:
 - a line of `.env` is not `KEY=value` (or `export KEY=value`), or it sets
   a `COMPOSE_` or `DOCKER_` variable (they change how compose runs: the
   host settings decide that);
+- a long-syntax volume has a `type` other than `bind`, `volume` or
+  `tmpfs` (an `image` volume is not pinned by digest);
 - a relative bind mount holds a compose file or `.env` (for example
   `.:/app`): a container could change the files that compose reads;
 - `require_healthcheck = true`, and a service has no healthcheck.
@@ -144,10 +146,11 @@ holds secrets). `.env` changed: one line, no values.
 `WARN: ` lines come first, for each new or changed service (with the
 keys it gets through `extends:`) with `privileged: true`, `cap_add`,
 `network_mode`, `pid`, `ipc`, `userns_mode`, `uts` or `cgroup` set to
-`host`, `devices`, `device_cgroup_rules`, `volumes_from`, `security_opt`
+`host` or to another container's, `devices`, `device_cgroup_rules`, `volumes_from`, `security_opt`
 with `unconfined` or a disabled label, `use_api_socket`, or a bind mount
 of any absolute host path (for example `/`, `/etc`, `/root`, or the
-Docker or Podman socket). When the top-level `volumes` or `networks`
+Docker or Podman socket), or a named volume whose `driver_opts.device`
+binds a host path. When the top-level `volumes` or `networks`
 change, a named volume with a `driver_opts.device` and a network named
 `host` get a `WARN: ` line too, and the summary names the changed
 top-level keys.
