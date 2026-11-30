@@ -1,0 +1,98 @@
+#!/bin/sh
+# apply: as root, after the tap. It checks the files again, pulls each
+# image by digest, stops the units that are gone, writes the files,
+# reloads systemd, and restarts what changed (README.md of the recipe).
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/quadlet.sh"
+pg_init "$@"
+ql_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+pg_program "$PODMAN" podman
+pg_program "$SYSTEMCTL" systemctl
+
+# The folders of root first: the rules read the owned lists from there.
+[ -d "$STATE_DIR" ] || mkdir -p -- "$STATE_DIR"
+pg_safe_parents "$STATE_DIR"
+[ -d "$STATE_DIR/$NAME" ] || mkdir -- "$STATE_DIR/$NAME"
+pg_safe_parents "$STATE_DIR/$NAME"
+pg_safe_parents "$UNIT_DIR"
+[ -d "$DEST" ] || mkdir -- "$DEST"
+pg_safe_parents "$DEST"
+
+# 1. The rules of check again, as root (THREAT-MODEL T3), with the names
+# that the other instances and the host use.
+ql_rules "$PULLGATE_TREE" || pg_die "apply: the tree fails the rules of check. Nothing was changed."
+# No unit of the host may have the name of a unit of this instance:
+# systemd must not know it, or know it from this instance's own file.
+ql_py names --tree "$PULLGATE_TREE" >"$QL_TMP/names" || pg_die "apply: could not list the unit names. Nothing was changed."
+while read -r unit file; do
+	case $unit in
+	*@.service) continue ;; # a template: the check of the unit folders covers it
+	esac
+	state=$("$SYSTEMCTL" show -p LoadState --value -- "$unit" 2>/dev/null || echo unknown)
+	[ "$state" != not-found ] || continue
+	src=$("$SYSTEMCTL" show -p SourcePath --value -- "$unit" 2>/dev/null || true)
+	[ "$src" = "$DEST/$file" ] || pg_die "apply: $file makes the unit $unit, which the host has already (${src:-no source; state $state}). Fix: rename the file in the repo. Nothing was changed."
+done <"$QL_TMP/names"
+ql_auth
+if [ "$VERIFY" != off ]; then
+	ql_verify "$PULLGATE_TREE"
+fi
+
+# 2. Pull every image by digest. A failed pull changes no file. In a
+# rollback the old images are on the host already.
+refs=$(ql_py images --tree "$PULLGATE_TREE")
+set -f
+for ref in $refs; do
+	if [ -n "${PULLGATE_ROLLBACK:-}" ] && "$PODMAN" image exists "$ref"; then
+		continue
+	fi
+	"$PODMAN" pull -- "$ref" >/dev/null || pg_die "apply: podman pull $ref failed (see above). No file was changed."
+done
+set +f
+
+# 3. What changes: the units that are gone stop before their files go.
+ql_py plan --tree "$PULLGATE_TREE" --dest "$DEST" --owned "$OWNED" >"$QL_TMP/plan"
+while read -r verb unit; do
+	if [ "$verb" = stop ]; then
+		"$SYSTEMCTL" stop -- "$unit" || pg_die "apply: systemctl stop $unit failed."
+	fi
+done <"$QL_TMP/plan"
+
+# 4. Write the files (a temporary name, then a rename) and the list of
+# the files of this instance.
+ql_py install --tree "$PULLGATE_TREE" --dest "$DEST" --owned "$OWNED" || pg_die "apply: could not write the files to $DEST."
+
+# 5. The Quadlet generator makes the units again.
+"$SYSTEMCTL" daemon-reload || pg_die "apply: systemctl daemon-reload failed."
+
+# 6. Restart each unit whose file changed (or a file it uses), and start
+# each new one.
+while read -r verb unit; do
+	case $verb in
+	restart | start)
+		"$SYSTEMCTL" "$verb" -- "$unit" || pg_die "apply: systemctl $verb $unit failed."
+		pg_report "$verb $unit"
+		;;
+	stop) pg_report "stop $unit" ;;
+	note) pg_report "$unit changed: Podman keeps the one that exists as it is; remove it on the host for the change to count." ;;
+	esac
+done <"$QL_TMP/plan"
+# Every other unit of the instance must run too, for example one that a
+# failed apply stopped before a rollback.
+ql_py units --tree "$PULLGATE_TREE" >"$QL_TMP/units" || pg_die "apply: could not list the units."
+while read -r unit _; do
+	if [ "$("$SYSTEMCTL" is-active -- "$unit" 2>/dev/null || true)" = inactive ]; then
+		"$SYSTEMCTL" start -- "$unit" || pg_die "apply: systemctl start $unit failed."
+		pg_report "start $unit"
+	fi
+done <"$QL_TMP/units"
+if [ "$("$SYSTEMCTL" is-enabled podman-auto-update.timer 2>/dev/null || true)" = enabled ]; then
+	pg_report "podman-auto-update.timer is on; it does nothing for these units (no AutoUpdate=)."
+fi
+echo "quadlet: the files of $NAME are in $DEST"

@@ -63,6 +63,13 @@ func TestMain(m *testing.M) {
 // compose tarball.
 func tarball(t *testing.T) []byte {
 	t.Helper()
+	return recipeTarball(t, "compose")
+}
+
+// recipeTarball builds every recipe with build.sh (once) and returns the
+// tarball of the recipe name.
+func recipeTarball(t *testing.T, name string) []byte {
+	t.Helper()
 	built.once.Do(func() {
 		built.dir, built.err = os.MkdirTemp("", "recipes-build-")
 		if built.err != nil {
@@ -74,7 +81,7 @@ func tarball(t *testing.T) []byte {
 	if built.err != nil {
 		t.Fatalf("build.sh: %v\n%s", built.err, built.out)
 	}
-	b, err := os.ReadFile(filepath.Join(built.dir, "pullgate_"+version+"_recipe_compose.tar.gz"))
+	b, err := os.ReadFile(filepath.Join(built.dir, "pullgate_"+version+"_recipe_"+name+".tar.gz"))
 	if err != nil {
 		t.Fatal(err)
 	}

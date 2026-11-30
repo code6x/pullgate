@@ -1,0 +1,22 @@
+# The template of /etc/pullgate/@NAME@.toml for the quadlet recipe.
+# The host settings are in /etc/pullgate-recipes/@NAME@/settings.toml.
+host = "@HOST@"
+# A failed apply or health runs apply again with the last good commit:
+# the old files and the old digests. It brings back the old images,
+# never the old data. An app whose new version changes its database
+# needs on_failure = "pause".
+on_failure = "rollback"
+
+[repo]
+url = "@REPO_URL@"
+branch = "@BRANCH@"
+
+[commands]
+check = ["@RECIPE_DIR@/check"]
+summary = ["@RECIPE_DIR@/summary"]
+apply = ["@RECIPE_DIR@/apply"]
+health = ["@RECIPE_DIR@/health"]
+apply_timeout = "30m"
+
+[watch]
+paths = ["*.container", "*.network", "*.volume", "*.pod"]

@@ -1,0 +1,14 @@
+#!/bin/sh
+# summary: what the commit changes in the Quadlet files, for the question.
+# Names and keys only, never values. The warnings come first.
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/quadlet.sh"
+pg_init "$@"
+ql_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+ql_py summary --old "${PULLGATE_OLD_TREE:-}" --tree "$PULLGATE_TREE"
