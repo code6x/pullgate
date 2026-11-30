@@ -1005,6 +1005,31 @@ compose file says: a privileged container or a bind mount of `/` is root
 on the host. The warnings name the common ones; the owner must read
 them. A rollback brings back the old images, never the old data.
 
+### T28. A hostile Quadlet file (the `quadlet` recipe)
+
+*Attack.* A commit to a repo that the `quadlet` recipe follows tries to
+change the host with no tap: `AutoUpdate=registry` lets
+`podman-auto-update.timer` pull and start a new image later; an image by
+tag can change after the tap. Or it takes the name of a unit of the host
+(`sshd.container` would make `sshd.service`, and the generator's unit
+wins over the vendor one), or of another instance's file, or uses
+`ServiceName=` or `Alias=` for the same. Or it hides a
+`[Service] ExecStartPre=`, which runs on the host as root.
+
+*Defense.* `check` reads the files as text and refuses `AutoUpdate=`
+(with any value, also on a continued line, and the auto update label),
+`Pull=` other than `missing` or `never`, images with no digest,
+`ServiceName=`, `Alias=`, relative host paths, `.kube`, `.build` and
+`.image` files, and every file or unit name that another instance, another
+Quadlet folder or the host's unit folders use. `apply` runs the same
+rules again as root, where it can read every folder. The summary puts
+`WARN: ` lines first for `PodmanArgs=`, capabilities, host namespaces,
+`[Service] Exec…=` lines and bind mounts of host paths.
+
+*Left.* After the tap, a unit runs what its file says, as root: a
+privileged container or an `ExecStartPre=` is root on the host. The
+warnings name them; the owner must read them.
+
 ## 6. Out of scope
 
 - An attacker who is root on the host.

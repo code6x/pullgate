@@ -88,40 +88,8 @@ cr_compose() {
 # cr_verify TREE: cosign verify of each image digest of TREE, with the
 # policy of the settings (never of the repo).
 cr_verify() {
-	COSIGN=$(pg_setting cosign)
-	pg_program "$COSIGN" cosign
-	if [ "$VERIFY" = key ]; then
-		_k=$(pg_setting verify_key)
-		case $_k in
-		'' | */* | .*) pg_die "verify_key in $PG_SETTINGS must be the name of a file in $PG_SETTINGS_DIR. Fix: put the public key there and set verify_key = \"cosign.pub\"." ;;
-		esac
-		_k=$PG_SETTINGS_DIR/$_k
-		pg_safe_file "$_k"
-	else
-		_id=$(pg_setting verify_identity)
-		_iss=$(pg_setting verify_issuer)
-		if [ -z "$_id" ] || [ -z "$_iss" ]; then
-			pg_die "verify = \"keyless\" needs verify_identity and verify_issuer in $PG_SETTINGS. Fix: set both."
-		fi
-	fi
 	_refs=$(cr_py images --tree "$1")
-	set -f
-	_ifs=$IFS
-	IFS='
-'
-	for _r in $_refs; do
-		if [ "$VERIFY" = key ]; then
-			"$COSIGN" verify --key "$_k" -- "$_r" >/dev/null 2>"$CR_TMP/cosign.err" && _ok=1 || _ok=0
-		else
-			"$COSIGN" verify --certificate-identity "$_id" --certificate-oidc-issuer "$_iss" -- "$_r" >/dev/null 2>"$CR_TMP/cosign.err" && _ok=1 || _ok=0
-		fi
-		if [ "$_ok" = 0 ]; then
-			tail -n 5 "$CR_TMP/cosign.err" >&2
-			pg_die "cosign verify failed for $_r. Fix: sign the image for the policy in $PG_SETTINGS, or pin another image."
-		fi
-	done
-	IFS=$_ifs
-	set +f
+	pg_cosign_verify "$VERIFY" "$CR_TMP" "$_refs"
 }
 
 # cr_auth: the registry login for apply, from the settings. It is a

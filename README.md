@@ -548,6 +548,7 @@ attestation bundle under the name of each recipe
 | recipe | what it deploys | docs |
 |---|---|---|
 | `compose` | `docker compose` or `podman compose`, every image pinned by digest | [contrib/recipes/compose/](contrib/recipes/compose/README.md) |
+| `quadlet` | Podman Quadlet units, every image pinned by digest, no `AutoUpdate=` | [contrib/recipes/quadlet/](contrib/recipes/quadlet/README.md) |
 
 **Host settings.** A recipe needs a few settings per host: which tool,
 which files, how long to wait. They are not in `/etc/pullgate/NAME.toml`

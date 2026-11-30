@@ -1,0 +1,41 @@
+#!/bin/sh
+# setup: once, as root, at pullgate bootstrap --recipe. It writes the
+# default settings file if there is none, and checks the tools and the
+# folders.
+set -eu
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/quadlet.sh"
+settings=
+if [ "${1:-}" = --settings ] && [ $# -ge 2 ]; then
+	settings=$2
+fi
+case ${PULLGATE_INSTANCE:-} in
+'' | *[!a-z0-9-]*) pg_die "PULLGATE_INSTANCE is empty or not an instance name. Fix: run this from pullgate bootstrap --recipe." ;;
+esac
+[ -n "$settings" ] || settings=/etc/pullgate-recipes/$PULLGATE_INSTANCE/settings.toml
+umask 022
+if [ ! -e "$settings" ] && [ ! -L "$settings" ]; then
+	mkdir -p -- "$(dirname -- "$settings")"
+	cp -- "$RECIPE_DIR/settings.default.toml" "$settings.new"
+	chmod 0644 -- "$settings.new"
+	mv -- "$settings.new" "$settings"
+	echo "quadlet: wrote the default settings to $settings. Edit it, then run the bootstrap again if a check below fails."
+fi
+pg_init --settings "$settings"
+ql_load
+pg_program "$PODMAN" podman
+pg_program "$SYSTEMCTL" systemctl
+v=$("$PODMAN" version --format '{{.Client.Version}}' 2>/dev/null || true)
+major=${v%%.*}
+case $major in
+'' | *[!0-9]*) pg_die "could not read the version of $PODMAN. Fix: install Podman 5.0 or newer." ;;
+esac
+[ "$major" -ge 5 ] || pg_die "Podman $v is too old: this recipe needs Podman 5.0 or newer (.pod files, and Quadlet files in sub-folders). Fix: update Podman."
+[ -d "$UNIT_DIR" ] || mkdir -p -- "$UNIT_DIR"
+pg_safe_parents "$UNIT_DIR"
+[ -d "$STATE_DIR" ] || mkdir -p -- "$STATE_DIR"
+pg_safe_parents "$STATE_DIR"
+echo "quadlet: setup of $NAME is done."

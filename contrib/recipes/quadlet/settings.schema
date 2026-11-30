@@ -1,0 +1,20 @@
+# The keys of settings.toml: key, type, default ("-" is empty, a list is
+# comma separated). README.md of the recipe says what each one does.
+podman program /usr/bin/podman
+systemctl program /usr/bin/systemctl
+python3 program /usr/bin/python3
+quadlet string -
+files list *.container,*.network,*.volume,*.pod,*.md,.gitignore
+verify string off
+verify_in string check
+verify_key string -
+verify_identity string -
+verify_issuer string -
+cosign program /usr/bin/cosign
+registry_auth string -
+unit_dir string /etc/containers/systemd
+quadlet_dirs list /usr/share/containers/systemd,/run/containers/systemd
+system_unit_dirs list /etc/systemd/system,/run/systemd/system,/usr/local/lib/systemd/system,/usr/lib/systemd/system,/lib/systemd/system
+state_dir string /var/lib/pullgate-quadlet
+health_timeout int 300
+health_interval int 5

@@ -1,0 +1,35 @@
+#!/bin/sh
+# check: the Quadlet files of the commit, read as text, as the check user
+# (DESIGN.md rule 3). Exit 0: pass. Exit 3: no Quadlet file changed.
+# Else: refused, with the reason last.
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/quadlet.sh"
+pg_init "$@"
+ql_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+ql_rules "$PULLGATE_TREE" || exit 1
+if [ -n "${PULLGATE_OLD_TREE:-}" ] && [ -n "${PULLGATE_CHANGED_FILES:-}" ]; then
+	rc=0
+	ql_py relevant --tree "$PULLGATE_TREE" --changed "$PULLGATE_CHANGED_FILES" || rc=$?
+	if [ "$rc" = 3 ]; then
+		echo "No Quadlet file changed."
+		exit 3
+	fi
+	[ "$rc" = 0 ] || exit 1
+fi
+if [ -n "$QUADLET" ]; then
+	pg_program "$QUADLET" quadlet
+	QUADLET_UNIT_DIRS=$PULLGATE_TREE "$QUADLET" -dryrun >"$QL_TMP/dryrun.out" 2>&1 || {
+		tail -n 5 "$QL_TMP/dryrun.out" >&2
+		pg_die "quadlet -dryrun refused the files (see above). Fix: correct the files, or leave quadlet empty in $PG_SETTINGS."
+	}
+fi
+if [ "$VERIFY" != off ] && [ "$VERIFY_IN" = check ]; then
+	ql_verify "$PULLGATE_TREE"
+fi
+echo "quadlet: the files pass the checks."

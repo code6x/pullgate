@@ -1,0 +1,35 @@
+# The host settings of the quadlet recipe of pullgate, for one instance.
+# The setup of the recipe wrote this file. pullgate recipe update and
+# recipe use never change it. The check user reads it: no secret here.
+# README.md of the recipe says what each key does.
+
+podman = "/usr/bin/podman"
+systemctl = "/usr/bin/systemctl"
+python3 = "/usr/bin/python3"
+
+# Quadlet's own dry run in check, as a second check. Empty: off.
+# quadlet = "/usr/libexec/podman/quadlet"
+
+# The files that the repo may hold (globs; "*" stays in one folder).
+# Quadlet files must be at the top of the repo.
+files = ["*.container", "*.network", "*.volume", "*.pod", "*.md", ".gitignore"]
+
+# Image signatures: "off", "key" or "keyless". The policy is here, never
+# in the repo. verify_in = "apply" skips the check in check.
+verify = "off"
+verify_in = "check"
+# verify_key = "cosign.pub"             # a file in this folder
+# verify_identity = "https://github.com/example-org/example-app/.github/workflows/release.yml@refs/heads/main"
+# verify_issuer = "https://token.actions.githubusercontent.com"
+# cosign = "/usr/bin/cosign"
+
+# A folder of root with auth.json (mode 0600) for the registry login.
+# Only apply reads it.
+# registry_auth = "/etc/pullgate/quadlet-registry"
+
+# apply writes the files to UNIT_DIR/pullgate-INSTANCE/.
+unit_dir = "/etc/containers/systemd"
+state_dir = "/var/lib/pullgate-quadlet"
+
+health_timeout = 300
+health_interval = 5

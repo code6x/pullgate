@@ -1,0 +1,76 @@
+#!/bin/sh
+# apply: as root, after the tap. It checks the files again, pulls each
+# image by digest, stops the units that are gone, writes the files,
+# reloads systemd, and restarts what changed (README.md of the recipe).
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/quadlet.sh"
+pg_init "$@"
+ql_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+pg_program "$PODMAN" podman
+pg_program "$SYSTEMCTL" systemctl
+
+# The folders of root first: the rules read the owned lists from there.
+[ -d "$STATE_DIR" ] || mkdir -p -- "$STATE_DIR"
+pg_safe_parents "$STATE_DIR"
+[ -d "$STATE_DIR/$NAME" ] || mkdir -- "$STATE_DIR/$NAME"
+pg_safe_parents "$STATE_DIR/$NAME"
+pg_safe_parents "$UNIT_DIR"
+[ -d "$DEST" ] || mkdir -- "$DEST"
+pg_safe_parents "$DEST"
+
+# 1. The rules of check again, as root (THREAT-MODEL T3), with the names
+# that the other instances and the host use.
+ql_rules "$PULLGATE_TREE" || pg_die "apply: the tree fails the rules of check. Nothing was changed."
+ql_auth
+if [ "$VERIFY" != off ]; then
+	ql_verify "$PULLGATE_TREE"
+fi
+
+# 2. Pull every image by digest. A failed pull changes no file. In a
+# rollback the old images are on the host already.
+refs=$(ql_py images --tree "$PULLGATE_TREE")
+set -f
+for ref in $refs; do
+	if [ -n "${PULLGATE_ROLLBACK:-}" ] && "$PODMAN" image exists "$ref"; then
+		continue
+	fi
+	"$PODMAN" pull -- "$ref" >/dev/null || pg_die "apply: podman pull $ref failed (see above). No file was changed."
+done
+set +f
+
+# 3. What changes: the units that are gone stop before their files go.
+ql_py plan --tree "$PULLGATE_TREE" --dest "$DEST" --owned "$OWNED" >"$QL_TMP/plan"
+while read -r verb unit; do
+	if [ "$verb" = stop ]; then
+		"$SYSTEMCTL" stop -- "$unit" || pg_die "apply: systemctl stop $unit failed."
+	fi
+done <"$QL_TMP/plan"
+
+# 4. Write the files (a temporary name, then a rename) and the list of
+# the files of this instance.
+ql_py install --tree "$PULLGATE_TREE" --dest "$DEST" --owned "$OWNED" || pg_die "apply: could not write the files to $DEST."
+
+# 5. The Quadlet generator makes the units again.
+"$SYSTEMCTL" daemon-reload || pg_die "apply: systemctl daemon-reload failed."
+
+# 6. Restart each unit whose file changed (or a file it uses), and start
+# each new one.
+while read -r verb unit; do
+	case $verb in
+	restart | start)
+		"$SYSTEMCTL" "$verb" -- "$unit" || pg_die "apply: systemctl $verb $unit failed."
+		pg_report "$verb $unit"
+		;;
+	stop) pg_report "stop $unit" ;;
+	esac
+done <"$QL_TMP/plan"
+if [ "$("$SYSTEMCTL" is-enabled podman-auto-update.timer 2>/dev/null || true)" = enabled ]; then
+	pg_report "podman-auto-update.timer is on; it does nothing for these units (no AutoUpdate=)."
+fi
+echo "quadlet: the files of $NAME are in $DEST"

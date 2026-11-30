@@ -1,0 +1,67 @@
+#!/bin/sh
+# health: as root. Waits up to health_timeout seconds until each unit of
+# the instance is active, and each container with a health check is
+# healthy. It looks at least twice. On failure, the units that are not
+# well come last.
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/quadlet.sh"
+pg_init "$@"
+ql_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+pg_program "$PODMAN" podman
+pg_program "$SYSTEMCTL" systemctl
+timeout=$(pg_setting health_timeout)
+interval=$(pg_setting health_interval)
+[ "$interval" -ge 1 ] || interval=1
+ql_py units --tree "$PULLGATE_TREE" >"$QL_TMP/units"
+end=$(($(date +%s) + timeout))
+looks=0
+while :; do
+	looks=$((looks + 1))
+	bad=
+	wait=
+	while read -r unit cname hc; do
+		state=$("$SYSTEMCTL" is-active -- "$unit" 2>/dev/null || true)
+		case $state in
+		active) ;;
+		failed)
+			bad="$bad
+unit $unit: failed"
+			continue
+			;;
+		*)
+			wait="$wait
+unit $unit: $state"
+			continue
+			;;
+		esac
+		if [ "$hc" = yes ]; then
+			h=$("$PODMAN" inspect --format '{{.State.Health.Status}}' -- "$cname" 2>/dev/null || true)
+			case $h in
+			healthy) ;;
+			unhealthy) bad="$bad
+unit $unit: container $cname is unhealthy" ;;
+			*) wait="$wait
+unit $unit: container $cname health is ${h:-unknown}" ;;
+			esac
+		fi
+	done <"$QL_TMP/units"
+	if [ -n "$bad" ]; then
+		printf '%s\n' "$bad" | sed '/^$/d' >&2
+		pg_die "health: instance $NAME is not well (the units above)."
+	fi
+	if [ -z "$wait" ] && [ "$looks" -ge 2 ]; then
+		echo "quadlet: every unit of $NAME is well."
+		exit 0
+	fi
+	if [ "$(date +%s)" -ge "$end" ]; then
+		printf '%s\n' "$wait" | sed '/^$/d' >&2
+		pg_die "health: instance $NAME was not well after $timeout seconds (the units above). Fix: look at 'journalctl -u UNIT', or raise health_timeout in $PG_SETTINGS."
+	fi
+	sleep "$interval"
+done

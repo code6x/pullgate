@@ -163,3 +163,47 @@ pg_setting() {
 pg_setting_list() {
 	pg_setting "$1"
 }
+
+# pg_cosign_verify MODE TMPDIR REFS: cosign verify of each image reference
+# of REFS (one per line, NAME@sha256:DIGEST), with the policy of the
+# settings: MODE is "key" (verify_key, a file in the settings folder) or
+# "keyless" (verify_identity and verify_issuer). The policy is host
+# config, never the repo.
+pg_cosign_verify() {
+	_mode=$1
+	_tmp=$2
+	_refs=$3
+	COSIGN=$(pg_setting cosign)
+	pg_program "$COSIGN" cosign
+	if [ "$_mode" = key ]; then
+		_k=$(pg_setting verify_key)
+		case $_k in
+		'' | */* | .*) pg_die "verify_key in $PG_SETTINGS must be the name of a file in $PG_SETTINGS_DIR. Fix: put the public key there and set verify_key = \"cosign.pub\"." ;;
+		esac
+		_k=$PG_SETTINGS_DIR/$_k
+		pg_safe_file "$_k"
+	else
+		_id=$(pg_setting verify_identity)
+		_iss=$(pg_setting verify_issuer)
+		if [ -z "$_id" ] || [ -z "$_iss" ]; then
+			pg_die "verify = \"keyless\" needs verify_identity and verify_issuer in $PG_SETTINGS. Fix: set both."
+		fi
+	fi
+	set -f
+	_ifs=$IFS
+	IFS='
+'
+	for _r in $_refs; do
+		if [ "$_mode" = key ]; then
+			"$COSIGN" verify --key "$_k" -- "$_r" >/dev/null 2>"$_tmp/cosign.err" && _ok=1 || _ok=0
+		else
+			"$COSIGN" verify --certificate-identity "$_id" --certificate-oidc-issuer "$_iss" -- "$_r" >/dev/null 2>"$_tmp/cosign.err" && _ok=1 || _ok=0
+		fi
+		if [ "$_ok" = 0 ]; then
+			tail -n 5 "$_tmp/cosign.err" >&2
+			pg_die "cosign verify failed for $_r. Fix: sign the image for the policy in $PG_SETTINGS, or pin another image."
+		fi
+	done
+	IFS=$_ifs
+	set +f
+}

@@ -2152,6 +2152,17 @@ before any compose tool reads the files, and `$` outside a few keys;
 `/var/lib/pullgate-compose/NAME/SHA-TIME-PID/`, checks the copy, pulls,
 moves `current`, and runs `up --pull never`.
 
+`quadlet` ([contrib/recipes/quadlet/](contrib/recipes/quadlet/README.md)):
+Podman Quadlet files at the top of the repo, images pinned by digest;
+`check` refuses `AutoUpdate=` (with any value, and the auto update
+label), `Pull=` other than `missing` or `never`, relative host paths,
+`ServiceName=`, `Alias=`, `.kube`, `.build` and `.image` files, and a
+file or unit name that the host or another instance uses; `apply` checks
+again as root, pulls each digest, stops the units that are gone, writes
+the files to `/etc/containers/systemd/pullgate-NAME/`, reloads systemd
+and restarts what changed. `/var/lib/pullgate-quadlet/NAME/owned` lists
+the files of each instance.
+
 ## Windows
 
 The Windows file checks use a handle opened without following the final reparse point. Managed files
