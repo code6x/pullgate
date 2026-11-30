@@ -142,7 +142,14 @@ pullgate bootstrap --instance config-repo --repo git@github.com:example/config-r
 Each run writes `listener.toml` with the instances of that run only: give
 every instance of the host each time. To add an instance to a host that
 is paired already, add `--add`: no token, no pairing; it keeps the IDs and
-the other instances.
+the other instances, and doctor checks only the new instances and the
+listener.
+
+Bootstrap writes the units only when it runs as `/usr/local/bin/pullgate`
+(the program that the units start); install the version first. It takes
+the lock of `pullgate update` (`/var/lib/pullgate/_update/lock`) while it
+writes the users, the units and `listener.toml`, so it may wait a few
+minutes while an update runs ("Waiting for …").
 
 **Several instances on one repo, with one key.** Instances of one host
 may share one repo: each gets its own folder of the repo

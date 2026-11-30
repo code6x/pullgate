@@ -306,3 +306,25 @@ func TestBeforeEnable(t *testing.T) {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
 	}
 }
+
+// Names checks only those instances and the listener: a broken instance
+// that is not named is no problem then (bootstrap --add, code6x/pullgate#79).
+func TestNamesChecksOnlyThoseInstances(t *testing.T) {
+	f := newFix(t)
+	b, err := os.ReadFile(filepath.Join(f.base, "etc/listener.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/listener.toml", strings.Replace(string(b), fmt.Sprintf("instances = [%q]", name), fmt.Sprintf("instances = [%q, \"broken\"]", name), 1), 0o600)
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "broken") {
+		t.Fatalf("every instance: %d problems, want some for broken:\n%s", n, f.out.String())
+	}
+	f.o.Names = []string{name}
+	if n := f.run(); n != 0 || strings.Contains(f.out.String(), "instance broken") {
+		t.Fatalf("Names: %d problems:\n%s", n, f.out.String())
+	}
+	f.o.Names = []string{name, "missing"}
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "does not list the instance missing") {
+		t.Fatalf("a name that listener.toml does not list: %d problems:\n%s", n, f.out.String())
+	}
+}

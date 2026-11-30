@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/BurntSushi/toml"
 
@@ -41,10 +42,87 @@ type Setup struct {
 	// and Useradd. Tests give fakes.
 	UserExists func(name string) bool
 	AddUser    func(ctx context.Context, name string) error
-	// Doctor runs pullgate doctor on the instances of listener.toml and
-	// returns the number of problems. beforeEnable leaves out the checks
-	// that the units are enabled and run.
-	Doctor func(ctx context.Context, beforeEnable bool) int
+	// Doctor runs pullgate doctor and returns the number of problems.
+	// names are the instances to check (with the listener): nil is every
+	// instance of listener.toml. beforeEnable leaves out the checks that
+	// the units are enabled and run.
+	Doctor func(ctx context.Context, beforeEnable bool, names []string) int
+
+	// Binary is the installed pullgate that the units start
+	// (/usr/local/bin/pullgate), and Self the file that runs now (a stat
+	// of /proc/self/exe at the start: the running file, also after an
+	// update renamed a new one over its path). When Binary is set and
+	// Self is not the same file, bootstrap writes no unit that differs:
+	// the units of one version must start that version (DESIGN.md
+	// section 17).
+	Binary string
+	Self   os.FileInfo
+	// LockWait is the most time bootstrap waits for the lock of the
+	// updates; 0 is DefaultLockWait.
+	LockWait time.Duration
+}
+
+// DefaultLockWait is how long bootstrap waits for the lock of the
+// updates (_update/lock): pullgate update, or another bootstrap, may hold
+// it for some minutes.
+const DefaultLockWait = 15 * time.Minute
+
+// UpdateLockDir is the folder of the lock that pullgate update and every
+// bootstrap take around their writes to listener.toml, the users and the
+// units.
+func (s *Setup) UpdateLockDir() string { return filepath.Join(s.StateDir, "_update") }
+
+// withUpdateLock runs fn while it holds _update/lock: the lock of
+// pullgate update (DESIGN.md section 15). So two bootstraps, or a
+// bootstrap and /update, never write listener.toml, the users or the
+// units at the same time. It takes no instance lock: the apply of an
+// instance may run bootstrap while it holds its own lock. Without Setup
+// (tests of the other steps) there is no lock.
+func (o *Options) withUpdateLock(ctx context.Context, fn func() error) error {
+	s := o.Setup
+	if s == nil {
+		return fn()
+	}
+	d := s.UpdateLockDir()
+	if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("make %s: %w. Fix: check that %s exists and that root can write it", d, err, s.StateDir)
+	}
+	fi, err := os.Lstat(d)
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !fi.IsDir() || !ok || st.Uid != s.UID || fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s is not a folder of root that only root can write. Nothing more was written. Fix: check what is in it, then chown root %s and chmod 700 %s", d, d, d)
+	}
+	wait := s.LockWait
+	if wait == 0 {
+		wait = DefaultLockWait
+	}
+	until := o.Now().Add(wait)
+	said := false
+	for {
+		f, err := state.Dir{Path: d}.Lock(false)
+		if err == nil {
+			defer func() { _ = f.Close() }()
+			return fn()
+		}
+		if !errors.Is(err, state.ErrBusy) {
+			return fmt.Errorf("the lock %s: %w", filepath.Join(d, "lock"), err)
+		}
+		if !o.Now().Before(until) {
+			return fmt.Errorf("pullgate update or another bootstrap held %s for more than %s. Nothing more was written. Fix: wait until it ends (systemctl status pullgate-update.service; ps aux | grep pullgate), then run pullgate bootstrap again", filepath.Join(d, "lock"), wait)
+		}
+		if !said {
+			o.say("Waiting for %s: pullgate update or another bootstrap runs now…", filepath.Join(d, "lock"))
+			said = true
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 var userRE = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
@@ -165,12 +243,20 @@ func (o *Options) dirs() error {
 // systemctl daemon-reload.
 func (o *Options) units(ctx context.Context) error {
 	s := o.Setup
-	changed := 0
+	var differ []string
 	for _, n := range slices.Sorted(maps.Keys(s.Units)) {
 		p := filepath.Join(s.UnitDir, n)
 		if b, err := os.ReadFile(p); err == nil && string(b) == s.Units[n] { //nolint:gosec // a unit file of pullgate
 			continue
 		}
+		differ = append(differ, n)
+	}
+	if len(differ) > 0 && s.Binary != "" && !sameFile(s.Binary, s.Self) {
+		return fmt.Errorf("the units of this pullgate differ from those in %s (%s), but the units start %s, which is another program (or a newer one: an update ran). No unit was written. Fix: install this version as %s (README \"Install\"), then run %s bootstrap", s.UnitDir, strings.Join(differ, ", "), s.Binary, s.Binary, s.Binary)
+	}
+	changed := 0
+	for _, n := range differ {
+		p := filepath.Join(s.UnitDir, n)
 		if err := writeOwned(p, []byte(s.Units[n]), 0o644, -1); err != nil {
 			return fmt.Errorf("%w. Fix: check that %s exists and that root can write it", err, s.UnitDir)
 		}
@@ -181,6 +267,15 @@ func (o *Options) units(ctx context.Context) error {
 		return fmt.Errorf("systemctl daemon-reload: %w. Fix: run it by hand and see its error", err)
 	}
 	return nil
+}
+
+// sameFile reports whether the file at path is self. An error is "no".
+func sameFile(path string, self os.FileInfo) bool {
+	if self == nil {
+		return false
+	}
+	x, err := os.Stat(path)
+	return err == nil && os.SameFile(x, self)
 }
 
 // instanceDirs makes the state and the spool of an instance, as a run
@@ -200,8 +295,18 @@ func (o *Options) instanceDirs(name string) error {
 // no problem. Then doctor runs again, with the units.
 func (o *Options) enable(ctx context.Context) error {
 	s := o.Setup
-	o.say("Checking the setup with pullgate doctor:")
-	if n := s.Doctor(ctx, true); n > 0 {
+	// With --add, doctor checks only the new instances and the listener:
+	// a problem of another instance must not stop the add.
+	var names []string
+	if o.Add {
+		for _, in := range o.Instances {
+			names = append(names, in.Name)
+		}
+		o.say("Checking the setup with pullgate doctor (the listener and %s):", strings.Join(names, ", "))
+	} else {
+		o.say("Checking the setup with pullgate doctor:")
+	}
+	if n := s.Doctor(ctx, true, names); n > 0 {
 		return fmt.Errorf("pullgate doctor found %d problem(s) (above), so no unit was enabled. Fix them, then run pullgate bootstrap again", n)
 	}
 	var units []string
@@ -239,7 +344,7 @@ func (o *Options) enable(ctx context.Context) error {
 	}
 	o.say("Enabled and started: %s.", strings.Join(units, ", "))
 	o.say("Checking again, with the units running:")
-	if n := s.Doctor(ctx, false); n > 0 {
+	if n := s.Doctor(ctx, false, names); n > 0 {
 		return fmt.Errorf("the units are enabled, but pullgate doctor found %d problem(s) (above). Fix them, then run pullgate doctor", n)
 	}
 	return nil

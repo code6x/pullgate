@@ -289,13 +289,16 @@ func Run(ctx context.Context, o *Options) error {
 		}
 	}
 	if o.Setup != nil {
-		if err := o.users(ctx); err != nil {
-			return err
-		}
 		if err := o.dirs(); err != nil {
 			return err
 		}
-		if err := o.units(ctx); err != nil {
+		// The users and the units are shared by the whole host.
+		if err := o.withUpdateLock(ctx, func() error {
+			if err := o.users(ctx); err != nil {
+				return err
+			}
+			return o.units(ctx)
+		}); err != nil {
 			return err
 		}
 	}
@@ -337,17 +340,24 @@ func Run(ctx context.Context, o *Options) error {
 			}
 		}
 	}
-	if o.Add {
-		// Last: the listener asks for a new instance only once it is set up.
-		if err := o.addInstances(gid); err != nil {
-			return err
+	if err := o.withUpdateLock(ctx, func() error {
+		if o.Add {
+			// Last: the listener asks for a new instance only once it is
+			// set up. Under the lock: it reads listener.toml and writes
+			// it again.
+			if err := o.addInstances(gid); err != nil {
+				return err
+			}
 		}
+		if o.Setup == nil {
+			return nil
+		}
+		return o.enable(ctx)
+	}); err != nil {
+		return err
 	}
 	if o.Setup == nil {
 		return nil
-	}
-	if err := o.enable(ctx); err != nil {
-		return err
 	}
 	o.say("Done. The first question comes when the timer runs, or at once with: systemctl start pullgate-run@%s.service", o.Instances[0].Name)
 	return nil
@@ -376,7 +386,7 @@ func (o *Options) pairAndWrite(ctx context.Context, gid int) error {
 		}
 		return err
 	}
-	if err := o.writeListener(token, owner, chat, gid); err != nil {
+	if err := o.withUpdateLock(ctx, func() error { return o.writeListener(token, owner, chat, gid) }); err != nil {
 		return err
 	}
 	o.say("Paired. Wrote %s and %s.", filepath.Join(o.EtcDir, "bot-token"), filepath.Join(o.EtcDir, "listener.toml"))

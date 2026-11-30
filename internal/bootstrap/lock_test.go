@@ -1,0 +1,292 @@
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/state"
+)
+
+// holdUpdateLock takes _update/lock as pullgate update does, and returns
+// the function that frees it.
+func holdUpdateLock(t *testing.T, s *Setup) func() {
+	t.Helper()
+	if err := os.MkdirAll(s.UpdateLockDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f, err := state.Dir{Path: s.UpdateLockDir()}.Lock(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var once sync.Once
+	free := func() { once.Do(func() { _ = f.Close() }) }
+	t.Cleanup(free)
+	return free
+}
+
+// A bootstrap waits for the lock of the updates before it writes the
+// users, the units or listener.toml, and gives up with a fix when the
+// lock stays taken.
+func TestBootstrapWaitsForTheUpdateLockAndGivesUp(t *testing.T) {
+	f := newSetupFx(t)
+	f.o.Setup.LockWait = 300 * time.Millisecond
+	holdUpdateLock(t, f.o.Setup)
+	err := Run(context.Background(), f.o)
+	if err == nil || !strings.Contains(err.Error(), "pullgate update or another bootstrap held") || !strings.Contains(err.Error(), "Fix:") {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if len(f.added) != 0 || len(f.calls) != 0 {
+		t.Fatalf("users or systemctl while the lock was taken: %v %v", f.added, f.calls)
+	}
+	if left, _ := os.ReadDir(f.o.Setup.UnitDir); len(left) != 0 {
+		t.Fatalf("units written while the lock was taken: %v", left)
+	}
+	if !strings.Contains(f.out.String(), "Waiting for "+filepath.Join(f.o.Setup.UpdateLockDir(), "lock")) {
+		t.Fatalf("output:\n%s", f.out.String())
+	}
+	f.nothingWritten()
+}
+
+// An --add that starts while pullgate update holds the lock writes
+// listener.toml and enables its units only after the lock is free.
+func TestAddWaitsForTheUpdateLock(t *testing.T) {
+	f := newRecipeFx(t, recipeFiles(), "--add")
+	f.o.TokenStdin, f.o.APIURL = false, DefaultAPI
+	f.paired()
+	free := holdUpdateLock(t, f.o.Setup)
+	done := make(chan error, 1)
+	go func() { done <- Run(context.Background(), f.o) }()
+	lp := filepath.Join(f.etc, "listener.toml")
+	before, _ := os.ReadFile(lp)
+	deadline := time.Now().Add(20 * time.Second)
+	for !strings.Contains(f.out.String(), "Waiting for") {
+		select {
+		case err := <-done:
+			t.Fatalf("bootstrap ended while the lock was taken: %v\n%s", err, f.out.String())
+		case <-time.After(20 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("bootstrap did not wait for the lock:\n%s", f.out.String())
+		}
+	}
+	time.Sleep(300 * time.Millisecond)
+	if after, _ := os.ReadFile(lp); string(after) != string(before) {
+		t.Fatal("listener.toml changed while the lock was taken")
+	}
+	f.mu.Lock()
+	enabled := f.enabled()
+	f.mu.Unlock()
+	if enabled {
+		t.Fatal("units were enabled while the lock was taken")
+	}
+	free()
+	if err := wait(t, done); err != nil {
+		t.Fatalf("bootstrap --add: %v\n%s", err, f.out.String())
+	}
+	l, err := config.LoadListenerForUpdate(lp, uint32(os.Geteuid()))
+	if err != nil || !slices.Equal(l.Instances, []string{"other", "config-repo"}) {
+		t.Fatalf("listener.toml: %+v %v", l, err)
+	}
+}
+
+// Two --add at the same time: both instances are in listener.toml.
+func TestTwoAddsAtTheSameTimeKeepBothInstances(t *testing.T) {
+	a := newRecipeFx(t, recipeFiles(), "--add")
+	a.o.TokenStdin, a.o.APIURL = false, DefaultAPI
+	a.paired()
+	b, err := Parse([]string{"--add", "--recipe", a.url, "--gh", a.rel.GH, "--instance", "second", "--repo", a.r.Bare, "--recipe-instance", "example"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.EtcDir, b.ListenerGroup, b.Out, b.Setup, b.Host = a.o.EtcDir, a.o.ListenerGroup, a.o.Out, a.o.Setup, a.o.Host
+	b.PairTTL, b.PollSeconds, b.RemoteWait, b.RemoteEvery = a.o.PairTTL, a.o.PollSeconds, a.o.RemoteWait, a.o.RemoteEvery
+	b.Fetcher.Dir, b.Fetcher.UID, b.Fetcher.Look = a.o.Fetcher.Dir, a.o.Fetcher.UID, a.o.Fetcher.Look
+	var wg sync.WaitGroup
+	errs := make([]error, 2)
+	for i, o := range []*Options{a.o, b} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = Run(context.Background(), o)
+		}()
+	}
+	wg.Wait()
+	if errs[0] != nil || errs[1] != nil {
+		t.Fatalf("bootstraps: %v, %v\n%s", errs[0], errs[1], a.out.String())
+	}
+	l, err := config.LoadListenerForUpdate(filepath.Join(a.etc, "listener.toml"), uint32(os.Geteuid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(l.Instances, "config-repo") || !slices.Contains(l.Instances, "second") || !slices.Contains(l.Instances, "other") {
+		t.Fatalf("listener.toml lost an instance: %v", l.Instances)
+	}
+}
+
+// Bootstrap writes no unit that differs when the program that runs is
+// not the pullgate that the units start.
+func TestUnitsOnlyFromTheInstalledBinary(t *testing.T) {
+	dir := t.TempDir()
+	installed, other := filepath.Join(dir, "pullgate"), filepath.Join(dir, "pullgate-other")
+	for _, p := range []string{installed, other} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stat := func(p string) os.FileInfo {
+		fi, err := os.Stat(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi
+	}
+	t.Run("another binary", func(t *testing.T) {
+		f := newSetupFx(t)
+		f.o.Setup.Binary, f.o.Setup.Self = installed, stat(other)
+		err := Run(context.Background(), f.o)
+		if err == nil || !strings.Contains(err.Error(), "No unit was written") || !strings.Contains(err.Error(), "Fix: install this version as "+installed) {
+			t.Fatalf("bootstrap: %v", err)
+		}
+		if left, _ := os.ReadDir(f.o.Setup.UnitDir); len(left) != 0 {
+			t.Fatalf("units written: %v", left)
+		}
+		f.nothingWritten()
+	})
+	t.Run("no installed binary", func(t *testing.T) {
+		f := newSetupFx(t)
+		f.o.Setup.Binary, f.o.Setup.Self = filepath.Join(dir, "missing"), stat(other)
+		if err := Run(context.Background(), f.o); err == nil || !strings.Contains(err.Error(), "No unit was written") {
+			t.Fatalf("bootstrap: %v", err)
+		}
+	})
+	t.Run("the installed binary", func(t *testing.T) {
+		f := newSetupFx(t)
+		f.o.Setup.Binary, f.o.Setup.Self = installed, stat(installed)
+		if err := f.pair(); err != nil {
+			t.Fatalf("bootstrap: %v\n%s", err, f.out.String())
+		}
+	})
+	// An update renamed a new binary over the path while this one runs:
+	// the path is the same, the file is not.
+	t.Run("replaced while it runs", func(t *testing.T) {
+		f := newSetupFx(t)
+		old := stat(installed)
+		next := filepath.Join(dir, ".next")
+		if err := os.WriteFile(next, []byte("#!/bin/sh\n# new\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(next, installed); err != nil {
+			t.Fatal(err)
+		}
+		f.o.Setup.Binary, f.o.Setup.Self = installed, old
+		if err := Run(context.Background(), f.o); err == nil || !strings.Contains(err.Error(), "No unit was written") {
+			t.Fatalf("bootstrap: %v", err)
+		}
+	})
+	t.Run("not known", func(t *testing.T) {
+		f := newSetupFx(t)
+		f.o.Setup.Binary, f.o.Setup.Self = installed, nil
+		if err := Run(context.Background(), f.o); err == nil || !strings.Contains(err.Error(), "No unit was written") {
+			t.Fatalf("bootstrap: %v", err)
+		}
+	})
+	t.Run("the same units", func(t *testing.T) {
+		f := newSetupFx(t)
+		for n, body := range f.o.Setup.Units {
+			if err := os.WriteFile(filepath.Join(f.o.Setup.UnitDir, n), []byte(body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.o.Setup.Binary, f.o.Setup.Self = installed, stat(other)
+		if err := f.pair(); err != nil {
+			t.Fatalf("bootstrap with units that are the same: %v\n%s", err, f.out.String())
+		}
+	})
+}
+
+// With --add, doctor checks only the new instances and the listener;
+// without it, every instance of listener.toml.
+func TestDoctorChecksOnlyTheAddedInstances(t *testing.T) {
+	var got [][]string
+	a := newRecipeFx(t, recipeFiles(), "--add")
+	a.o.TokenStdin, a.o.APIURL = false, DefaultAPI
+	a.paired()
+	a.o.Setup.Doctor = func(_ context.Context, _ bool, names []string) int {
+		got = append(got, names)
+		return 0
+	}
+	if err := Run(context.Background(), a.o); err != nil {
+		t.Fatalf("bootstrap --add: %v\n%s", err, a.out.String())
+	}
+	if len(got) != 2 || !slices.Equal(got[0], []string{"config-repo"}) || !slices.Equal(got[1], []string{"config-repo"}) {
+		t.Fatalf("doctor names with --add: %v", got)
+	}
+	got = nil
+	f := newSetupFx(t)
+	f.o.Setup.Doctor = a.o.Setup.Doctor
+	if err := f.pair(); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if len(got) != 2 || got[0] != nil || got[1] != nil {
+		t.Fatalf("doctor names without --add: %v", got)
+	}
+}
+
+// A lock folder that is not root's own folder is refused before anything
+// is written, and a cancel stops the wait.
+func TestUpdateLockFolderDeny(t *testing.T) {
+	for name, make := range map[string]func(t *testing.T, d string){
+		"a symlink": func(t *testing.T, d string) {
+			if err := os.Symlink(t.TempDir(), d); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a file": func(t *testing.T, d string) {
+			if err := os.WriteFile(d, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"writable by others": func(t *testing.T, d string) {
+			if err := os.Mkdir(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(d, 0o777); err != nil {
+				t.Fatal(err)
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSetupFx(t)
+			if err := os.MkdirAll(f.o.Setup.StateDir, 0o711); err != nil {
+				t.Fatal(err)
+			}
+			make(t, f.o.Setup.UpdateLockDir())
+			err := Run(context.Background(), f.o)
+			if err == nil || !strings.Contains(err.Error(), "Fix:") {
+				t.Fatalf("bootstrap: %v", err)
+			}
+			if len(f.added) != 0 || len(f.calls) != 0 {
+				t.Fatalf("users or systemctl: %v %v", f.added, f.calls)
+			}
+			f.nothingWritten()
+		})
+	}
+	t.Run("cancel", func(t *testing.T) {
+		f := newSetupFx(t)
+		holdUpdateLock(t, f.o.Setup)
+		ctx, cancel := context.WithCancel(context.Background())
+		time.AfterFunc(300*time.Millisecond, cancel)
+		if err := Run(ctx, f.o); !errors.Is(err, context.Canceled) {
+			t.Fatalf("bootstrap: %v", err)
+		}
+		f.nothingWritten()
+	})
+}

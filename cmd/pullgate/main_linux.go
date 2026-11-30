@@ -76,6 +76,18 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
+// self is the file that runs now: a stat of /proc/self/exe follows the
+// link to the running file, also when an update renamed a new file over
+// its path. nil when it cannot be read (then bootstrap writes no unit
+// that differs).
+func self() os.FileInfo {
+	fi, err := os.Stat("/proc/self/exe")
+	if err != nil {
+		return nil
+	}
+	return fi
+}
+
 func usageErr(stderr io.Writer, msg string) int {
 	_, _ = fmt.Fprintf(stderr, "pullgate: %s; see \"pullgate --help\" (exit 64)\n", msg)
 	return 64
@@ -177,10 +189,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 			StateDir: *stateDir, SpoolDir: *spoolDir, UnitDir: "/etc/systemd/system", UID: 0,
 			Units: pullgate.Units(), Enable: pullgate.Enable,
 			ListenerUser: o.ListenerGroup, Useradd: "/usr/sbin/useradd", Systemctl: doctor.Systemctl,
-			Doctor: func(ctx context.Context, before bool) int {
+			Binary: "/usr/local/bin/pullgate", Self: self(),
+			Doctor: func(ctx context.Context, before bool, names []string) int {
 				return doctor.Run(ctx, &doctor.Options{
 					Version: version, ConfigDir: *configDir, StateDir: *stateDir, SpoolDir: *spoolDir,
-					UnitDir: "/etc/systemd/system", Listener: filepath.Join(*configDir, "listener.toml"), UID: 0,
+					UnitDir: "/etc/systemd/system", Listener: filepath.Join(*configDir, "listener.toml"), UID: 0, Names: names,
 					Units: pullgate.Units(), Enable: pullgate.Enable, BeforeEnable: before,
 					Systemctl: doctor.Systemctl, ReadAs: doctor.ReadAs, Out: stdout,
 				})

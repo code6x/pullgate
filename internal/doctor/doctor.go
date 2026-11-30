@@ -42,8 +42,12 @@ type Options struct {
 	UnitDir   string // /etc/systemd/system
 	Listener  string // the listener config, ConfigDir/listener.toml
 	Name      string // one instance; "" is every instance of the listener config
-	Telegram  bool   // also check the bot token and the chat (it calls Telegram)
-	GitHub    bool   // also check the [github] token with GitHub (GET only)
+	// Names are several instances, instead of Name: bootstrap --add
+	// checks only the instances it adds (and the listener), so a problem
+	// of another instance does not stop the add.
+	Names    []string
+	Telegram bool // also check the bot token and the chat (it calls Telegram)
+	GitHub   bool // also check the [github] token with GitHub (GET only)
 	// GitHubHTTP is the HTTP client of --github; nil is the real one
 	// (tests give one for their fake server).
 	GitHubHTTP *http.Client
@@ -126,11 +130,17 @@ func Run(ctx context.Context, o *Options) int {
 		d.ok("listener config", o.Listener+" is valid, with the instances "+strings.Join(lc.Instances, ", "))
 	}
 	names := []string{}
+	only := o.Names
+	if o.Name != "" {
+		only = []string{o.Name}
+	}
 	switch {
-	case o.Name != "":
-		names = append(names, o.Name)
-		if lc != nil && !slices.Contains(lc.Instances, o.Name) {
-			d.problem("listener config", o.Listener+" does not list the instance "+o.Name+", so the listener sends none of its questions. Fix: add it to instances, or run pullgate bootstrap with every instance of the host")
+	case len(only) > 0:
+		names = append(names, only...)
+		for _, n := range only {
+			if lc != nil && !slices.Contains(lc.Instances, n) {
+				d.problem("listener config", o.Listener+" does not list the instance "+n+", so the listener sends none of its questions. Fix: add it to instances, or run pullgate bootstrap with every instance of the host")
+			}
 		}
 	case lc != nil:
 		names = lc.Instances
