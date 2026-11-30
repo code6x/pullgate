@@ -68,6 +68,15 @@ func TestRefused(t *testing.T) {
 		"host html":           `host = "<b>"` + good,
 		"key in upper case":   `Mode = "auto"` + "\n" + good,
 		"table in upper case": good + "[Limits]\nsettle = \"0\"\n",
+		"dir absolute":        strings.Replace(good, "[commands]", "dir = \"/srv/app\"\n[commands]", 1),
+		"dir with ..":         strings.Replace(good, "[commands]", "dir = \"app/../etc\"\n[commands]", 1),
+		"dir with .git":       strings.Replace(good, "[commands]", "dir = \"app/.git\"\n[commands]", 1),
+		"dir with .GIT":       strings.Replace(good, "[commands]", "dir = \".GIT\"\n[commands]", 1),
+		"dir empty part":      strings.Replace(good, "[commands]", "dir = \"app//x\"\n[commands]", 1),
+		"dir ends in /":       strings.Replace(good, "[commands]", "dir = \"app/\"\n[commands]", 1),
+		"dir is .":            strings.Replace(good, "[commands]", "dir = \".\"\n[commands]", 1),
+		"dir as option":       strings.Replace(good, "[commands]", "dir = \"-x\"\n[commands]", 1),
+		"dir pathspec magic":  strings.Replace(good, "[commands]", "dir = \":(glob)*\"\n[commands]", 1),
 	}
 	for n, body := range cases {
 		t.Run(n, func(t *testing.T) {
@@ -75,6 +84,19 @@ func TestRefused(t *testing.T) {
 				t.Fatal("must be refused")
 			}
 		})
+	}
+}
+
+func TestRepoDir(t *testing.T) {
+	for _, d := range []string{"app", "apps/example-app", "a.b_c-d"} {
+		c, err := Load(write(t, strings.Replace(good, "[commands]", "dir = \""+d+"\"\n[commands]", 1), 0o600), "x", uid())
+		if err != nil || c.Repo.Dir != d {
+			t.Fatalf("dir %q: %v", d, err)
+		}
+	}
+	_, err := Load(write(t, strings.Replace(good, "[commands]", "dir = \"app/../x\"\n[commands]", 1), 0o600), "x", uid())
+	if err == nil || !strings.Contains(err.Error(), "[repo] dir") || !strings.Contains(err.Error(), "Fix:") {
+		t.Fatalf("the error names the key and the fix: %v", err)
 	}
 }
 

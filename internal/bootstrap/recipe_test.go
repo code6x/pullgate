@@ -174,6 +174,7 @@ func TestRecipeDeny(t *testing.T) {
 		{"deploy key", tpl(strings.Replace(recipeTemplate, "[repo]\n", "[repo]\ndeploy_key = \"/tmp/k\"\n", 1)), nil, "", "deploy_key or known_hosts"},
 		{"known hosts", tpl(strings.Replace(recipeTemplate, "[repo]\n", "[repo]\nknown_hosts = \"/tmp/k\"\n", 1)), nil, "", "deploy_key or known_hosts"},
 		{"check user", tpl(recipeTemplate + "check_user = \"root\"\n"), nil, "", "check_user"},
+		{"dir", tpl(strings.Replace(recipeTemplate, "[repo]\n", "[repo]\ndir = \"app\"\n", 1)), nil, "", "it sets [repo] dir"},
 		{"listener", tpl(recipeTemplate + "[listener]\nuser = \"root\"\n"), nil, "", "[listener]"},
 		{"github", tpl(recipeTemplate + "[github]\nrepository = \"owner/config-repo\"\nenvironment = \"example-host\"\ntoken_file = \"/etc/pullgate/x\"\n"), nil, "", "it sets [github]"},
 		{"GitHub", tpl(recipeTemplate + "[GitHub]\nrepository = \"owner/config-repo\"\n"), nil, "", "lower case"},

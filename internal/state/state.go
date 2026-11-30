@@ -32,6 +32,9 @@ const (
 	// MarkNothing: the check exited 3, "nothing to apply on this host"
 	// (DESIGN.md section 7). The applied SHA stays as it is.
 	MarkNothing = "nothing"
+	// MarkNoFolder: the commit has no folder [repo] dir, after an apply
+	// (DESIGN.md section 7). It is refused, with one notice.
+	MarkNoFolder = "no-folder"
 )
 
 // Question is one question that root asked.
@@ -90,8 +93,9 @@ type State struct {
 	Applied    string           `json:"applied"`
 	AppliedAt  time.Time        `json:"applied_at"`
 	Held       string           `json:"held,omitempty"`
-	LastTip    string           `json:"last_tip,omitempty"`
-	TipSince   time.Time        `json:"tip_since,omitzero"` // when root first saw LastTip as the tip ([limits] settle)
+	LastTip    string           `json:"last_tip,omitempty"`   // the tip that the run acted on; with [repo] dir, the acted-on SHA (DESIGN.md section 7)
+	BranchTip  string           `json:"branch_tip,omitempty"` // with [repo] dir: the fetched branch tip, when it differs from LastTip
+	TipSince   time.Time        `json:"tip_since,omitzero"`   // when root first saw LastTip as the tip ([limits] settle)
 	Questions  []Question       `json:"questions"`
 	Marks      map[string]*Mark `json:"marks"`
 	InProgress *InProgress      `json:"in_progress,omitempty"`

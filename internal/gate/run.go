@@ -25,6 +25,7 @@ const (
 	Off           Result = "off"
 	CutOff        Result = "cut-off"
 	Nothing       Result = "nothing"
+	NoFolder      Result = "no-folder" // [repo] dir: the folder is not in the tip yet, before the first apply
 	Settling      Result = "settling"
 	NothingToDo   Result = "nothing-to-apply"
 	Refused       Result = "refused"
@@ -252,6 +253,18 @@ func (e *Env) fetchAndDecide(ctx context.Context, st *state.State) (Result, erro
 		return "", fmt.Errorf("fetch: %w", err)
 	}
 	e.Log.Info("fetched", "tip", tip, "applied", st.Applied)
+	st.BranchTip = ""
+	if e.Cfg.Repo.Dir != "" {
+		acted, err := e.actedTip(ctx, st, tip)
+		if err != nil {
+			return "", err
+		}
+		if acted != tip {
+			e.Log.Info("the new commits do not change the folder; acting on the same commit as before", "dir", e.Cfg.Repo.Dir, "tip", tip, "acted", acted)
+			st.BranchTip = tip
+			tip = acted
+		}
+	}
 	if now := e.now(); tip != st.LastTip || st.TipSince.IsZero() || st.TipSince.After(now) {
 		// A new tip, or a clock that went back: the settle time starts
 		// now (fail closed: never sooner).
@@ -260,6 +273,88 @@ func (e *Env) fetchAndDecide(ctx context.Context, st *state.State) (Result, erro
 	st.LastTip = tip
 	e.expire(st)
 	return e.decide(ctx, st, tip)
+}
+
+// actedTip is the commit that the run acts on, with [repo] dir (DESIGN.md
+// section 7): the branch tip, or an older commit with the same folder
+// that the tip descends from. The first target is the commit the instance
+// acted on last (LastTip): so a commit to another folder never replaces a
+// question, never asks again and never restarts settle. The second is the
+// applied commit, when no apply is held or broken: a tip with the folder
+// of the applied commit changes nothing. A LastTip that is not on top of
+// the applied commit (a refused older commit) comes after the applied
+// commit, and is a target only for a tip that is not on top of the
+// applied commit either. A tip that is the applied commit is never mapped.
+func (e *Env) actedTip(ctx context.Context, st *state.State, tip string) (string, error) {
+	if tip == st.Applied {
+		return tip, nil
+	}
+	var targets []string
+	if last := st.LastTip; last != "" && last != tip && gitx.ValidSHA(last) {
+		// A LastTip that is gone from the clone (a new clone after a
+		// force push) is no target.
+		ok, err := e.Git.HasCommit(ctx, last)
+		if err != nil {
+			return "", err
+		}
+		if ok {
+			targets = append(targets, last)
+		}
+	}
+	if a := st.Applied; a != "" && st.Held == "" && st.Broken == nil && (len(targets) == 0 || targets[0] != a) {
+		first := len(targets) == 0
+		if !first {
+			// A LastTip on top of the applied commit comes first.
+			onTop, err := e.Git.IsAncestor(ctx, a, targets[0])
+			if err != nil {
+				return "", err
+			}
+			first = !onTop
+		}
+		if first {
+			targets = append([]string{a}, targets...)
+		} else {
+			targets = append(targets, a)
+		}
+	}
+	if len(targets) == 0 {
+		return tip, nil
+	}
+	id, err := e.Git.FolderTree(ctx, tip)
+	if err != nil {
+		return "", err
+	}
+	// A tip on top of the applied commit maps only to a commit on top of
+	// it too: never to a refused older commit, whose mark would keep a
+	// real fix forward silent.
+	tipOnTop := st.Applied == ""
+	if !tipOnTop {
+		if tipOnTop, err = e.Git.IsAncestor(ctx, st.Applied, tip); err != nil {
+			return "", err
+		}
+	}
+	for _, c := range targets {
+		ok, err := e.Git.IsAncestor(ctx, c, tip)
+		if err != nil {
+			return "", err
+		}
+		if ok && tipOnTop && st.Applied != "" && c != st.Applied {
+			if ok, err = e.Git.IsAncestor(ctx, st.Applied, c); err != nil {
+				return "", err
+			}
+		}
+		if !ok {
+			continue
+		}
+		cid, err := e.Git.FolderTree(ctx, c)
+		if err != nil {
+			return "", err
+		}
+		if cid == id {
+			return c, nil
+		}
+	}
+	return tip, nil
 }
 
 func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, error) {
@@ -322,6 +417,23 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 			st.SetMark(tip, state.MarkRefused, now)
 			e.Log.Warn("broken: refused, the tip does not descend from the failed commit", "tip", tip, "failed", b.SHA)
 			e.notice("⚠ Refused " + code(tip) + ": the instance is broken, and only a fix forward is asked: a commit on top of the failed commit " + code(b.SHA) + ". Nothing was asked.\nPush a fix on top of it, or check the host and run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>")
+			return Refused, nil
+		}
+	}
+	if e.Cfg.Repo.Dir != "" {
+		id, err := e.Git.FolderTree(ctx, tip)
+		if err != nil {
+			return "", err
+		}
+		if id == "" {
+			if st.Applied == "" {
+				// The instance may be set up before its data is committed.
+				e.Log.Info("waiting: the tip has no folder [repo] dir yet; nothing is asked before it exists", "dir", e.Cfg.Repo.Dir, "sha", tip)
+				return NoFolder, nil
+			}
+			st.SetMark(tip, state.MarkNoFolder, now)
+			e.Log.Warn("refused: the tip has no folder [repo] dir, but an applied commit had it", "dir", e.Cfg.Repo.Dir, "sha", tip)
+			e.notice("⚠ Refused " + code(tip) + ": it has no folder " + message.Code(e.Cfg.Repo.Dir) + " ([repo] dir), but the applied commit " + code(st.Applied) + " had it. Nothing was asked.\nCommit the folder again, or change [repo] dir in the host config.")
 			return Refused, nil
 		}
 	}

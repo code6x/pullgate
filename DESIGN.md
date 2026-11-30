@@ -180,6 +180,7 @@ url = "ssh://git@git.example.com/owner/config-repo.git"
 branch = "main"
 deploy_key = "/etc/pullgate/NAME.key"
 known_hosts = "/etc/pullgate/NAME.known_hosts"
+dir = "example-app"       # optional: the folder of the repo that is the tree of this instance
 
 [commands]
 # argv lists, no shell. The first word is an absolute path.
@@ -226,6 +227,34 @@ clone (section 6): owned by root, nobody else can write it. Other URLs
 (`https://`, `git://`, relative paths) are refused. The key and known hosts
 paths may hold only `A-Za-z0-9._/-`, because git gives `GIT_SSH_COMMAND` to
 a shell.
+
+**`[repo] dir`** (code6x/pullgate#78). Several instances of one host may
+follow one repo, each with its own folder, and share one deploy key: a
+new instance then needs no new deploy key on the git host. Without
+`dir`, nothing changes. `dir` is a path relative to the top of the repo:
+only `A-Za-z0-9._/-`, it must not start with `-` or `/`, at most 255
+characters, and no part may be empty, `.`, `..` or `.git` (in any case).
+Else it is a config error. With it, the folder **is** the tree of the
+instance:
+
+- `PULLGATE_TREE` and `PULLGATE_OLD_TREE` hold only the folder (git reads
+  `SHA:dir`). `check`, `summary`, `apply` and `health` never see the other
+  folders. An applied commit that has no folder (`dir` was added later)
+  counts as no old tree: `PULLGATE_OLD_TREE` is empty, every file of the
+  folder is a changed file, and `PULLGATE_OLD_SHA` still names the
+  applied commit.
+- `PULLGATE_CHANGED_FILES`, the `[watch]` patterns, `max_files`,
+  `max_tree_bytes` and the change list of the question are relative to
+  the folder and count only it. The commit list ("Commits (N)") has only
+  the commits that change the folder (`git rev-list` and `git log` with
+  the literal path `:(top,literal)dir`).
+- "The folder did not change" means: the same git tree ID of the folder
+  (`git ls-tree SHA -- :(literal)dir`). It is exact; no patterns.
+- Section 7 says how a run uses it. Files outside the folder are not part
+  of the instance: sharing a file between instances is out of scope.
+
+A shared key has a cost: a new key for one instance breaks all of them
+at once. `pullgate doctor` notes a key that several instances use.
 
 ## 6. Git, safely (rule 6)
 
@@ -323,6 +352,33 @@ used again.
    file, report, and exit.
 3. Make sure the clone and the spool directories exist with the right owners
    and modes (section 4). Fetch (section 6).
+   **With `[repo] dir`** (section 5), root then picks the commit it acts
+   on. `last_tip` in the state is the commit the instance acted on last:
+   the open question, a marked tip, the held SHA, the failed SHA of the
+   broken state, or the applied SHA (the latest wins). If the new tip
+   descends from `last_tip` and its folder has the same git tree ID as
+   the folder of `last_tip`, the run acts on `last_tip` instead of the
+   tip: everything below sees no new commit. So a commit to another
+   folder keeps the open question, the mark, the held SHA or the broken
+   state as they are; it asks nothing, sends nothing, and does not start
+   `settle` again (`tip_since` belongs to `last_tip`). It is no fix
+   forward and no new refused tip. When no apply is held or broken, the
+   applied SHA is a second target the same way: a tip on top of it with
+   its folder changes nothing, so no question without a change is asked
+   (the applied SHA comes first when `last_tip` is not on top of it, for
+   example a refused older commit; such a commit is a target only for a
+   tip that is not on top of the applied SHA either, so it never keeps a
+   real fix forward silent). A tip that is the applied SHA is
+   never mapped, and a `last_tip` that is not in the clone any more is no
+   target. A tip that changes the folder works as without `dir`, so the
+   forward-only check of step 5 still refuses a rewritten branch; a tip
+   mapped to a refused commit keeps its mark and is silent. The state
+   keeps the tip in `branch_tip` when it differs, for `pullgate status`.
+   The rules that work on "the tip" (`--ask-again`, `/ask_again`,
+   `reask_after`'s "it is still the tip", the replies to `/check`) so work
+   on the acted-on SHA, and a `/check` reply first says that the branch
+   tip does not change the folder. `reask_after` and `/ask_again` then ask
+   about the acted-on commit itself: its folder is the folder of the tip.
 4. Expire: each question in the state whose time is up is removed. If it was
    open, root asks the listener to edit it ("expired") and marks its SHA
    expired.
@@ -360,6 +416,12 @@ used again.
      notice for this SHA and mark it refused. When `allow_older` is true,
      ask, with a warning line at the top: "This commit is not a descendant
      of the applied commit." With no applied SHA, every tip is allowed.
+   - **With `[repo] dir`, the tip has no folder:** before the first apply
+     (no applied SHA), the run logs "waiting" and stops, with no message
+     (a `/check` gets a reply): an instance may be set up before its data
+     is committed. After an apply, the tip is refused with one notice and
+     the mark `no-folder`; a later tip with no folder has the same (no)
+     folder, so it acts on the same commit and is silent.
    - the questions in the last 24 hours reached `questions_per_day`: log it,
      send one notice per day, and do not ask.
 6. Export the tree of the tip, and the tree of the applied SHA
@@ -941,7 +1003,9 @@ the summary" line, so that the message still fits.
   they still send the GitHub reports that wait in the queue (section 22),
   also when the instance is paused.
 
-`pullgate status NAME` prints the mode, the applied SHA, the open question,
+`pullgate status NAME` prints the mode, the applied SHA, the last tip (with
+`[repo] dir`: `dir:`, `acted on:` and, when it differs, `branch tip:`, the
+tip that does not change the folder; section 7), the open question,
 the held SHA, the mark of the last tip (`nothing` reads "nothing (the check
 found nothing to apply on this host)"), "settling until …" while the tip
 waits for `settle`, the broken state ("broken since …, last error …"), the
@@ -1332,8 +1396,18 @@ chat ID, and the token never shows.
 ```
 pullgate bootstrap [--token-stdin] [--api-url URL]
     --instance NAME --repo URL [--branch B] [--apply PROGRAM] [--known-hosts FILE]
-    [--instance NAME2 ...]
+    [--repo-dir DIR] [--deploy-key FILE] [--instance NAME2 ...]
 ```
+
+`--repo-dir DIR` writes `[repo] dir` (section 5); it is not `--dir`,
+because the recipe commands use `--dir` for the folder of the recipes.
+`--deploy-key FILE` uses an existing key file, for instances that share
+one repo and one key. It must be an absolute path of `A-Za-z0-9._/-`, a
+regular file of root (no symlink), not readable or writable by group or
+others, in a safe folder (rule 6); a local repo URL takes none. No new
+key is made and none is shown to add on the git host. Each instance still
+gets its own known hosts file. A kept `NAME.toml` keeps its folder and
+its key: a `--repo-dir` or `--deploy-key` that differs is refused.
 
 It must run as root, and `/etc/pullgate` and its parents must be safe
 (rule 6). `--api-url` takes only `https://api.telegram.org` or a test
@@ -1394,7 +1468,9 @@ of `--apply` (section 20).
    `NAME.toml` is kept, with its own repo, key and known hosts: then no
    key or known hosts file is made, and the probe uses the config. Then it runs `git ls-remote` (section 6: the same git
    flags and ssh options) every 10 seconds, for at most 30 minutes, until
-   the branch can be read.
+   the branch can be read. With `--deploy-key` the key is on the git host
+   already: it tries once, and fails at once when git cannot read the
+   branch, with the key in the error.
    Then it makes the state directory and the spool of the instance, as a
    run does (`state.Dir.Ensure`, `spool.Dirs.Ensure`, with read-back).
 5. **Doctor, then the enable.** It runs `pullgate doctor` on the instances
@@ -1439,7 +1515,9 @@ The checks:
   example unit) or by the listener user, with mode 0600. Each instance
   config is valid, and its gate files and programs pass the checks of
   section 4; `check_user` and the listener user exist and differ; the
-  `[listener] user` is the same as `updates.listener_user`.
+  `[listener] user` is the same as `updates.listener_user`. An instance
+  with `[repo] dir` gets an `ok` line that names its folder. A deploy key
+  that several instances use is a note: a new key for one breaks all.
 - **Owners and modes, as read back.** The type (a directory, or a regular
   file for `state.json`), and: the state directory, the clone, the
   trees, `state.json`, the spool, the outbox, the inbox, the check and the
@@ -1560,10 +1638,12 @@ template. The order:
    case (`a-z`, `0-9`, `_`: the TOML decoder matches keys without case,
    so `Mode` would set `mode`; every config of pullgate refuses such a
    key). It must not set `mode`, `[repo] deploy_key`, `[repo]
-   known_hosts`, `[commands] check_user`, `[listener]` or `[github]`; it may set
+   known_hosts`, `[repo] dir`, `[commands] check_user`, `[listener]` or `[github]`; it may set
    `[repo] url` and `branch` only to `@REPO_URL@` and `@BRANCH@`. pullgate
-   then sets `mode = "ask"`, the repo URL and branch, the deploy key and
-   the known hosts (`NAME.key` and `NAME.known_hosts` for an ssh URL, or
+   then sets `mode = "ask"`, the repo URL and branch, `[repo] dir` (from
+   `--repo-dir`, or that of a kept config), the deploy key and
+   the known hosts (`NAME.key`, or the `--deploy-key` file, and
+   `NAME.known_hosts` for an ssh URL, or
    those of a kept config), and `check_user` (`pullgate-check-NAME`, or
    that of a kept config). A kept config keeps its `[github]` block as it
    is (section 22). The result must pass the checks of section 5,
@@ -1639,7 +1719,8 @@ Both run as root, on an instance that has a record `NAME.recipe`
   (`1.2.3`, not `01.2.3`), so one version has one folder.
 - **The config** is made again from the new template (section 20 step
   3), before anything is written, with the same local values: the repo
-  URL, branch, deploy key, known hosts and check user of `NAME.toml`, the
+  URL, branch, folder (`[repo] dir`), deploy key path, known hosts and
+  check user of `NAME.toml`, the
   `@HOST@` and the recipe instance of the record. The `mode` of
   `NAME.toml` is kept (the owner may have set it). The old `NAME.toml` is
   kept as `NAME.toml.bak-YYYYMMDD-HHMMSS`. Then the record is written

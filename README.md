@@ -144,6 +144,26 @@ every instance of the host each time. To add an instance to a host that
 is paired already, add `--add`: no token, no pairing; it keeps the IDs and
 the other instances.
 
+**Several instances on one repo, with one key.** Instances of one host
+may share one repo: each gets its own folder of the repo
+(`--repo-dir`, the key `[repo] dir`), and all use one deploy key
+(`--deploy-key`). A new instance then needs no new deploy key on the
+git host:
+
+```sh
+pullgate bootstrap --add --instance example-app --repo git@github.com:example/config-repo.git \
+    --repo-dir example-app --deploy-key /etc/pullgate/config-repo.key \
+    --apply /usr/local/sbin/install-example-app
+```
+
+`--deploy-key FILE` uses the key file of an instance that is set up
+already (owner root, mode 0600). No new key is made and none is shown.
+Bootstrap tries `git ls-remote` once with it and fails at once if the git
+host refuses it. Each instance acts only on its own folder (see Config
+below). A shared key has a cost: a new key for one instance breaks all
+of them at once, so change it in every config and on the git host
+together. `pullgate doctor` notes a shared key.
+
 **From a recipe.** When the project of an instance ships it as a recipe
 (below), one command sets it up, with its scripts and its config:
 
@@ -426,7 +446,7 @@ instance config. Comments of the template are not kept.
 ```
 pullgate bootstrap [--add] --recipe URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH]
     [--replace-config] --instance NAME --repo URL [--branch B] [--known-hosts FILE]
-    [--recipe-instance NAME] [--instance NAME2 ...]
+    [--repo-dir DIR] [--deploy-key FILE] [--recipe-instance NAME] [--instance NAME2 ...]
 ```
 
 It does all of `pullgate bootstrap` (Install, above), and:
@@ -441,8 +461,11 @@ It does all of `pullgate bootstrap` (Install, above), and:
 3. If `/etc/pullgate/NAME.toml` exists, it is kept, and bootstrap prints
    how the recipe's config differs from it. `--replace-config` writes the
    recipe's config instead, and keeps the old one as
-   `NAME.toml.bak-YYYYMMDD-HHMMSS`. A kept config keeps its repo, deploy
-   key, host keys and check user; `--repo` must be the same.
+   `NAME.toml.bak-YYYYMMDD-HHMMSS`. A kept config keeps its repo, folder
+   (`[repo] dir`), deploy key, host keys and check user; `--repo`, and
+   `--repo-dir` and `--deploy-key` when given, must be the same. A
+   template may not set `[repo] dir`: the folder is host config, from
+   `--repo-dir`.
 4. The recipe's `setup`, if it has one, runs once as root in the recipe
    folder, with only `PATH`, `LC_ALL`, `PULLGATE_INSTANCE` and
    `PULLGATE_RECIPE_DIR`, before `NAME.toml` is written. If it fails, no
@@ -464,7 +487,8 @@ pullgate recipe use NAME X.Y.Z
 
 `recipe update` fetches the new version with the same checks as the
 first install, writes `NAME.toml` again from the new template with the
-same values (repo, key, host keys, check user, host; the `mode` stays),
+same values (repo, folder, key, host keys, check user, host; the `mode`
+stays),
 keeps the old one as `NAME.toml.bak-…`, and writes the record. It goes
 **forward only**: an older version is refused, and the same one needs
 `--reinstall`. The folder of the version before is kept until the next
@@ -511,6 +535,7 @@ url = "ssh://git@git.example.com/owner/config-repo.git"
 branch = "main"
 deploy_key = "/etc/pullgate/NAME.key"
 known_hosts = "/etc/pullgate/NAME.known_hosts"
+dir = "example-app"       # optional: the instance acts only on this folder of the repo
 
 [commands]
 check = ["/path/to/check"]       # optional; runs as check_user; a failure means no question;
@@ -541,6 +566,22 @@ The commands get these environment variables: `PULLGATE_SHA`,
 byte), `PULLGATE_FAILED_SHA`, `PULLGATE_ROLLBACK` and `PULLGATE_INSTANCE`.
 The full list of keys and what they do is in [DESIGN.md](DESIGN.md),
 sections 5 and 11.
+
+**One folder of the repo: `[repo] dir`.** With `dir`, the folder **is**
+the tree of the instance: `PULLGATE_TREE` and `PULLGATE_OLD_TREE` hold
+only that folder, and the changed files, the `[watch]` patterns,
+`max_files`, `max_tree_bytes` and the commit list of the question are all
+relative to it and count only it. A commit that does not change the
+folder (its git tree ID is the same) changes nothing for the instance: an
+open question stays open, a Skip or a held commit stays as it is, and
+`settle` does not start again. `pullgate status NAME` shows the commit
+the instance acted on (`acted on:`) and the newer branch tip that does
+not change the folder (`branch tip:`). Before the first apply, a commit
+without the folder waits quietly, so you can set up the instance before
+its data is in the repo. A folder that was applied and is gone later is
+refused, with one notice. `dir` is a path relative to the top of the
+repo, with no `..`, `.git` or empty part. Files outside the folder are
+not part of the instance: do not share a file between instances.
 
 **What happens when an apply fails** is your choice per instance:
 

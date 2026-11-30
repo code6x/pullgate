@@ -199,7 +199,13 @@ func (e *Env) checkReply(st *state.State, res Result, err error, limitSent bool)
 		return
 	}
 	tip := st.LastTip
+	if st.BranchTip != "" {
+		// [repo] dir: the new commits do not change the folder.
+		e.notice("The branch tip " + code(st.BranchTip) + " does not change the folder " + message.Code(e.Cfg.Repo.Dir) + " since " + code(tip) + ", so it changes nothing here.")
+	}
 	switch res {
+	case NoFolder:
+		e.notice("No question: " + code(tip) + " has no folder " + message.Code(e.Cfg.Repo.Dir) + " ([repo] dir) yet. It is asked when a commit adds it.")
 	case Nothing:
 		switch open := st.Open(); {
 		case tip == st.Applied:
@@ -212,6 +218,8 @@ func (e *Env) checkReply(st *state.State, res Result, err error, limitSent bool)
 			e.notice("No new question: the last apply of " + code(tip) + " failed and it is held. A newer commit is asked.")
 		case st.Marks[tip] != nil && st.Marks[tip].Mark == state.MarkNothing:
 			e.notice("No new question: the check said that " + code(tip) + " has nothing to apply on this host. The applied commit is still " + code(st.Applied) + ".")
+		case st.Marks[tip] != nil && st.Marks[tip].Mark == state.MarkNoFolder:
+			e.notice("No new question: " + code(tip) + " has no folder " + message.Code(e.Cfg.Repo.Dir) + " ([repo] dir), so it was refused. Commit the folder again, or change [repo] dir in the host config.")
 		case st.Marks[tip] != nil && st.Marks[tip].Mark == state.MarkRefused:
 			e.notice("No new question: " + code(tip) + " is not a descendant of the applied commit " + code(st.Applied) + ", so it was refused. To allow it, set <code>allow_older = true</code> in [limits] of the host config.")
 		default:

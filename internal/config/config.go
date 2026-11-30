@@ -55,6 +55,9 @@ type Repo struct {
 	Branch     string `toml:"branch"`
 	DeployKey  string `toml:"deploy_key"`
 	KnownHosts string `toml:"known_hosts"`
+	// Dir is a folder of the repo that is the whole tree of the
+	// instance; empty means the whole repo (DESIGN.md section 5).
+	Dir string `toml:"dir"`
 }
 
 // Commands is the [commands] section.
@@ -264,6 +267,11 @@ func (c *Instance) validate() error {
 	}
 	if !gitx.ValidBranch(c.Repo.Branch) {
 		return c.errf("[repo] branch", "%q is not a plain branch name. Fix: use a name like \"main\"", c.Repo.Branch)
+	}
+	if c.Repo.Dir != "" {
+		if err := gitx.ValidFolder(c.Repo.Dir); err != nil {
+			return c.errf("[repo] dir", "%v. Fix: give a folder of the repo, relative to its top, like \"example-app\" or \"apps/example-app\"", err)
+		}
 	}
 	if len(c.Commands.Apply) == 0 {
 		return c.errf("[commands] apply", "it is missing. Fix: set apply = [\"/absolute/path\", ...]")

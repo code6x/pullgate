@@ -12,6 +12,7 @@ url = "ssh://git@git.example.com/owner/config-repo.git"
 branch = "main"
 deploy_key = "/etc/pullgate/config-repo.key"
 known_hosts = "/etc/pullgate/config-repo.known_hosts"
+# dir = "example-app"   # optional: act only on this folder of the repo (README, Config)
 
 [commands]
 # check and summary run as check_user and only read the tree as data.

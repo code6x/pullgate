@@ -42,7 +42,7 @@ func NewWindows(cfg *config.Instance, root, git string, log *slog.Logger, out io
 	return &Env{
 		Cfg: cfg, WindowsRoot: root, Dir: dir, Log: log, CmdOut: out,
 		Spool: spool.Dirs{Base: filepath.Join(root, "spool"), Name: cfg.Name},
-		Git:   &gitx.Git{Dir: dir.Repo(), Home: dir.Path, WindowsRoot: root, WindowsGit: git, Key: cfg.Repo.DeployKey, KnownHosts: cfg.Repo.KnownHosts},
+		Git:   &gitx.Git{Dir: dir.Repo(), Home: dir.Path, WindowsRoot: root, WindowsGit: git, Key: cfg.Repo.DeployKey, KnownHosts: cfg.Repo.KnownHosts, Folder: cfg.Repo.Dir},
 	}, nil
 }
 

@@ -50,6 +50,9 @@ type Git struct {
 	Timeout     time.Duration // per command; 0 means 10 minutes
 	WindowsRoot string        // protected Windows root; its ancestors must already be trusted
 	WindowsGit  string        // absolute Git for Windows executable in an administrator-controlled install
+	// Folder is [repo] dir: a folder of the repo that is the whole tree
+	// of the instance. Empty means the whole repo (DESIGN.md section 5).
+	Folder string
 }
 
 func (g *Git) timeout() time.Duration {
@@ -196,6 +199,23 @@ func (g *Git) RevParse(ctx context.Context, rev string) (string, error) {
 	return sha, nil
 }
 
+// HasCommit reports whether the clone has the commit sha. A missing
+// commit is false with no error; any other git error is an error.
+func (g *Git) HasCommit(ctx context.Context, sha string) (bool, error) {
+	if !ValidSHA(sha) {
+		return false, errors.New("has commit: not a full SHA")
+	}
+	_, err := g.Run(ctx, "rev-parse", "--verify", "--quiet", "--end-of-options", sha+"^{commit}")
+	if err == nil {
+		return true, nil
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, err
+}
+
 // IsAncestor reports whether a is an ancestor of b (or equal to it).
 func (g *Git) IsAncestor(ctx context.Context, a, b string) (bool, error) {
 	if !ValidSHA(a) || !ValidSHA(b) {
@@ -212,14 +232,80 @@ func (g *Git) IsAncestor(ctx context.Context, a, b string) (bool, error) {
 	return false, err
 }
 
+// pathspec limits a log to Folder: the paths after "--".
+func (g *Git) pathspec() []string {
+	if g.Folder == "" {
+		return nil
+	}
+	return []string{":(top,literal)" + g.Folder}
+}
+
+// treeish is what Export and ChangedFiles read of sha: the commit, or
+// its folder Folder.
+func (g *Git) treeish(sha string) string {
+	if g.Folder == "" {
+		return sha
+	}
+	return sha + ":" + g.Folder
+}
+
+// FolderTree returns the git tree ID of Folder in commit sha, and "" when
+// sha has no such folder (also when the path is a file or a submodule).
+// Two commits with the same ID have the same files in the folder.
+func (g *Git) FolderTree(ctx context.Context, sha string) (string, error) {
+	if !ValidSHA(sha) {
+		return "", errors.New("folder tree: not a full SHA")
+	}
+	if err := ValidFolder(g.Folder); err != nil {
+		return "", err
+	}
+	out, err := g.Run(ctx, "ls-tree", "-l", "-z", "--full-tree", sha, "--", ":(literal)"+g.Folder)
+	if err != nil {
+		return "", err
+	}
+	es, err := parseLsTree(out)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range es {
+		if e.path == g.Folder && e.typ == "tree" && e.mode == "040000" {
+			return e.oid, nil
+		}
+	}
+	return "", nil
+}
+
+// ValidFolder checks [repo] dir: a relative path of the repo, with no
+// empty, ".", ".." or ".git" part, and only plain characters.
+func ValidFolder(d string) error {
+	if d == "" {
+		return errors.New("the folder is empty")
+	}
+	if len(d) > 255 {
+		return errors.New("the folder is longer than 255 characters")
+	}
+	if !folderRE.MatchString(d) {
+		return fmt.Errorf("%q may hold only A-Z a-z 0-9 . _ - and /, and must not start with - or /", d)
+	}
+	for _, part := range strings.Split(d, "/") {
+		if part == "" || part == "." || part == ".." || strings.EqualFold(part, ".git") {
+			return fmt.Errorf("%q has a part %q: an empty part, \".\", \"..\" and \".git\" are not allowed", d, part)
+		}
+	}
+	return nil
+}
+
+var folderRE = regexp.MustCompile(`^[A-Za-z0-9._][A-Za-z0-9._/-]*$`)
+
 // Subjects returns the subjects of the commits in old..sha (all commits of
 // sha when old is empty), newest first, at most max, and the total count.
+// With Folder, only the commits that change the folder count.
 func (g *Git) Subjects(ctx context.Context, old, sha string, max int) ([]string, int, error) {
 	rng := sha
 	if old != "" {
 		rng = old + ".." + sha
 	}
-	out, err := g.Run(ctx, "rev-list", "--count", rng)
+	out, err := g.Run(ctx, append([]string{"rev-list", "--count", rng, "--"}, g.pathspec()...)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -227,7 +313,7 @@ func (g *Git) Subjects(ctx context.Context, old, sha string, max int) ([]string,
 	if err != nil {
 		return nil, 0, fmt.Errorf("git rev-list --count: %w", err)
 	}
-	out, err = g.Run(ctx, "log", "-z", "--no-color", "--no-mailmap", "--format=%s", "--max-count="+strconv.Itoa(max), rng, "--")
+	out, err = g.Run(ctx, append([]string{"log", "-z", "--no-color", "--no-mailmap", "--format=%s", "--max-count=" + strconv.Itoa(max), rng, "--"}, g.pathspec()...)...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -241,14 +327,18 @@ func (g *Git) Subjects(ctx context.Context, old, sha string, max int) ([]string,
 }
 
 // ChangedFiles returns the paths that differ between old and sha. With an
-// empty old, it returns every path of sha.
+// empty old, it returns every path of sha. With Folder, both are the
+// folder, and the paths are relative to it.
 func (g *Git) ChangedFiles(ctx context.Context, old, sha string) ([]string, error) {
+	if (old != "" && !ValidSHA(old)) || !ValidSHA(sha) {
+		return nil, errors.New("changed files: not a full SHA")
+	}
 	var out []byte
 	var err error
 	if old == "" {
-		out, err = g.Run(ctx, "ls-tree", "-r", "-z", "--full-tree", "--name-only", sha)
+		out, err = g.Run(ctx, "ls-tree", "-r", "-z", "--full-tree", "--name-only", g.treeish(sha))
 	} else {
-		out, err = g.Run(ctx, "diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--name-only", old, sha, "--")
+		out, err = g.Run(ctx, "diff-tree", "-r", "-z", "--no-renames", "--no-commit-id", "--name-only", g.treeish(old), g.treeish(sha), "--")
 	}
 	if err != nil {
 		return nil, err

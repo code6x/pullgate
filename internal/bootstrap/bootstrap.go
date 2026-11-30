@@ -46,6 +46,8 @@ type Instance struct {
 	KnownHosts        string // a file with the host keys, for a git host other than GitHub
 	Apply             string // the apply program, for a new config
 	From              string // --recipe-instance: the instance of the recipe's manifest
+	Dir               string // --repo-dir: [repo] dir, the folder of the repo (DESIGN.md section 17)
+	DeployKey         string // --deploy-key: an existing key file to share; no new key is made
 	branchSet         bool   // --branch was given
 }
 
@@ -82,6 +84,9 @@ type Options struct {
 
 	local    map[string]*local
 	keepMode bool // recipe update: the mode of the config stays
+	// probe replaces git ls-remote in tests (a fake git host that checks
+	// the key); nil is the real one.
+	probe func(ctx context.Context, url, branch, key, knownHosts string) error
 }
 
 // DefaultAPI is the Bot API of Telegram.
@@ -91,7 +96,7 @@ const DefaultAPI = "https://api.telegram.org"
 const Usage = `pullgate bootstrap [--token-stdin] [--api-url URL] [--add]
         [--recipe URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH] [--replace-config]]
         --instance NAME --repo URL [--branch B] [--apply PROGRAM] [--known-hosts FILE]
-        [--recipe-instance NAME] [--instance NAME2 ...]`
+        [--repo-dir DIR] [--deploy-key FILE] [--recipe-instance NAME] [--instance NAME2 ...]`
 
 // Parse reads the arguments after "bootstrap". There is no flag for the
 // owner or the chat ID, on purpose.
@@ -139,7 +144,7 @@ func Parse(args []string) (*Options, error) {
 		case "--instance":
 			o.Instances = append(o.Instances, Instance{Name: v, Branch: "main"})
 			cur = &o.Instances[len(o.Instances)-1]
-		case "--repo", "--branch", "--apply", "--known-hosts", "--recipe-instance":
+		case "--repo", "--branch", "--apply", "--known-hosts", "--recipe-instance", "--repo-dir", "--deploy-key":
 			if cur == nil {
 				return nil, fmt.Errorf("%s comes before any --instance. Fix: give --instance NAME first", a)
 			}
@@ -152,6 +157,10 @@ func Parse(args []string) (*Options, error) {
 				cur.From = v
 			case "--apply":
 				cur.Apply = v
+			case "--repo-dir":
+				cur.Dir = v
+			case "--deploy-key":
+				cur.DeployKey = v
 			default:
 				cur.KnownHosts = v
 			}
@@ -224,6 +233,19 @@ func (o *Options) check() error {
 		}
 		if in.Apply != "" && !filepath.IsAbs(in.Apply) {
 			return fmt.Errorf("--instance %s --apply %q: not an absolute path. Fix: give the full path of the apply program", in.Name, in.Apply)
+		}
+		if in.Dir != "" {
+			if err := gitx.ValidFolder(in.Dir); err != nil {
+				return fmt.Errorf("--instance %s --repo-dir: %w. Fix: give a folder of the repo, relative to its top, like example-app", in.Name, err)
+			}
+		}
+		if in.DeployKey != "" {
+			if local != "" {
+				return fmt.Errorf("--instance %s --deploy-key: a local repo needs no key. Fix: leave --deploy-key out", in.Name)
+			}
+			if err := checkSharedKey(in.DeployKey); err != nil {
+				return fmt.Errorf("--instance %s --deploy-key: %w", in.Name, err)
+			}
 		}
 		if _, err := os.Lstat(o.instanceConfig(in.Name)); errors.Is(err, os.ErrNotExist) && in.Apply == "" && o.Recipe == "" {
 			return fmt.Errorf("--instance %s: %s does not exist, and --apply is missing. Fix: give --apply /path/of/the/apply/program", in.Name, o.instanceConfig(in.Name))
@@ -617,13 +639,19 @@ func (o *Options) instance(ctx context.Context, in Instance, rr *recipeRun) erro
 		if err != nil {
 			return err
 		}
+		if err := keptMatches(in, c); err != nil {
+			return err
+		}
 		o.say("Instance %s: %s exists; it is kept, with its repo, deploy key and known hosts.", in.Name, c.Path)
-		return o.waitRemote(ctx, Instance{Name: in.Name, URL: c.Repo.URL, Branch: c.Repo.Branch}, c.Repo.DeployKey, c.Repo.KnownHosts)
+		return o.waitRemote(ctx, Instance{Name: in.Name, URL: c.Repo.URL, Branch: c.Repo.Branch, DeployKey: in.DeployKey}, c.Repo.DeployKey, c.Repo.KnownHosts)
 	}
 	local, _ := gitx.LocalPath(in.URL)
 	key, kh := filepath.Join(o.EtcDir, in.Name+".key"), filepath.Join(o.EtcDir, in.Name+".known_hosts")
 	if local == "" {
-		if err := o.deployKey(ctx, in.Name, key); err != nil {
+		if in.DeployKey != "" {
+			key = in.DeployKey
+			o.say("Instance %s: it shares the deploy key %s. No new key is made, and none needs to be added on the git host.", in.Name, key)
+		} else if err := o.deployKey(ctx, in.Name, key); err != nil {
 			return err
 		}
 		if err := o.knownHosts(in, kh); err != nil {
@@ -643,7 +671,9 @@ func (o *Options) instance(ctx context.Context, in Instance, rr *recipeRun) erro
 func (o *Options) recipeInstance(ctx context.Context, in Instance, rr *recipeRun) error {
 	l := o.local[in.Name]
 	if l.kept == nil && l.key != "" {
-		if err := o.deployKey(ctx, in.Name, l.key); err != nil {
+		if in.DeployKey != "" {
+			o.say("Instance %s: it shares the deploy key %s. No new key is made, and none needs to be added on the git host.", in.Name, l.key)
+		} else if err := o.deployKey(ctx, in.Name, l.key); err != nil {
 			return err
 		}
 		if err := o.knownHosts(in, l.knownHosts); err != nil {
@@ -652,7 +682,7 @@ func (o *Options) recipeInstance(ctx context.Context, in Instance, rr *recipeRun
 	}
 	// NAME.toml is written after the setup of the recipe: a failed setup
 	// leaves the config that was there, or none.
-	return o.waitRemote(ctx, Instance{Name: in.Name, URL: l.url, Branch: l.branch}, l.key, l.knownHosts)
+	return o.waitRemote(ctx, Instance{Name: in.Name, URL: l.url, Branch: l.branch, DeployKey: in.DeployKey}, l.key, l.knownHosts)
 }
 
 func (o *Options) deployKey(ctx context.Context, name, key string) error {
@@ -713,6 +743,7 @@ type instanceFile struct {
 		Branch     string `toml:"branch"`
 		DeployKey  string `toml:"deploy_key,omitempty"`
 		KnownHosts string `toml:"known_hosts,omitempty"`
+		Dir        string `toml:"dir,omitempty"`
 	} `toml:"repo"`
 	Commands struct {
 		Apply     []string `toml:"apply"`
@@ -728,7 +759,7 @@ func (o *Options) minimalConfig(in Instance, key, kh string) error {
 	}
 	var f instanceFile
 	f.Mode, f.OnFailure = config.ModeAsk, config.OnFailurePause
-	f.Repo.URL, f.Repo.Branch, f.Repo.DeployKey, f.Repo.KnownHosts = in.URL, in.Branch, key, kh
+	f.Repo.URL, f.Repo.Branch, f.Repo.DeployKey, f.Repo.KnownHosts, f.Repo.Dir = in.URL, in.Branch, key, kh, in.Dir
 	f.Commands.Apply, f.Commands.CheckUser = []string{in.Apply}, "pullgate-check-"+in.Name
 	var b bytes.Buffer
 	fmt.Fprintf(&b, header, o.Now().Format("2006-01-02"))
@@ -742,8 +773,48 @@ func (o *Options) minimalConfig(in Instance, key, kh string) error {
 	return nil
 }
 
+// checkSharedKey checks a key of --deploy-key: an absolute path of plain
+// characters, a regular file of root, readable by root only, in a safe
+// folder. The checks of the config would refuse it later
+// anyway; here the error comes before anything is written.
+func checkSharedKey(key string) error {
+	if !filepath.IsAbs(key) || !keyPathRE.MatchString(key) {
+		return fmt.Errorf("%q is not an absolute path of A-Za-z0-9._/- only. Fix: give the full path of the key file of the other instance, like /etc/pullgate/example-app.key", key)
+	}
+	fi, err := os.Lstat(key)
+	if err != nil {
+		return fmt.Errorf("%w. Fix: give the key file of an instance that is set up already", err)
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !fi.Mode().IsRegular() || !ok || st.Uid != uint32(os.Geteuid()) { //nolint:gosec // a uid fits in uint32
+		return fmt.Errorf("%s is not a regular file of root (a symlink is refused). Fix: give the key file itself", key)
+	}
+	if fi.Mode().Perm()&0o077 != 0 {
+		return fmt.Errorf("%s can be read or written by group or others (mode %o). Fix: chmod 600 %s", key, fi.Mode().Perm(), key)
+	}
+	if err := safedir.CheckParents(filepath.Dir(key), uint32(os.Geteuid())); err != nil { //nolint:gosec // a uid fits in uint32
+		return fmt.Errorf("the folder of %s is not safe: %w", key, err)
+	}
+	return nil
+}
+
+var keyPathRE = regexp.MustCompile(`^[A-Za-z0-9._/-]+$`)
+
+// keptMatches refuses --repo-dir or --deploy-key that differ from a kept
+// config: a kept config keeps its folder and its key.
+func keptMatches(in Instance, c *config.Instance) error {
+	if in.Dir != "" && in.Dir != c.Repo.Dir {
+		return fmt.Errorf("--instance %s: %s has [repo] dir %q, not the --repo-dir %q of this run. A kept config keeps its folder. Fix: give the same --repo-dir, or move %s away", in.Name, c.Path, c.Repo.Dir, in.Dir, c.Path)
+	}
+	if in.DeployKey != "" && in.DeployKey != c.Repo.DeployKey {
+		return fmt.Errorf("--instance %s: %s has the deploy key %q, not the --deploy-key %q of this run. A kept config keeps its key. Fix: give the same --deploy-key, or move %s away", in.Name, c.Path, c.Repo.DeployKey, in.DeployKey, c.Path)
+	}
+	return nil
+}
+
 // waitRemote waits until git ls-remote can read the branch: the owner
-// must add the deploy key first.
+// must add the deploy key first. With --deploy-key the key is on the git
+// host already, so it tries once and fails at once.
 func (o *Options) waitRemote(ctx context.Context, in Instance, key, kh string) error {
 	tmp, err := os.MkdirTemp("", "pullgate-bootstrap-")
 	if err != nil {
@@ -756,14 +827,24 @@ func (o *Options) waitRemote(ctx context.Context, in Instance, key, kh string) e
 	}
 	until := o.Now().Add(o.RemoteWait)
 	said := false
-	for {
+	try := func() error {
+		if o.probe != nil {
+			return o.probe(ctx, in.URL, in.Branch, key, kh)
+		}
 		out, err := g.Run(ctx, "ls-remote", "--heads", "--", in.URL, "refs/heads/"+in.Branch)
-		if err == nil && len(bytes.TrimSpace(out)) > 0 {
+		if err == nil && len(bytes.TrimSpace(out)) == 0 {
+			err = fmt.Errorf("the branch %s does not exist", in.Branch)
+		}
+		return err
+	}
+	for {
+		err := try()
+		if err == nil {
 			o.say("Instance %s: git can read the branch %s.", in.Name, in.Branch)
 			return nil
 		}
-		if err == nil {
-			err = fmt.Errorf("the branch %s does not exist", in.Branch)
+		if in.DeployKey != "" {
+			return fmt.Errorf("instance %s: git cannot read the repo with the shared deploy key %s: %w. Fix: check that this key is a deploy key of this repo, and the url and the branch, then run pullgate bootstrap again", in.Name, in.DeployKey, err)
 		}
 		if !o.Now().Before(until) {
 			return fmt.Errorf("instance %s: git cannot read the repo: %w. Fix: add the deploy key, check the url and the branch, then run pullgate bootstrap again", in.Name, err)

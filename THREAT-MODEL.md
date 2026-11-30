@@ -780,8 +780,8 @@ fetch, before the recipe folder is renamed into place. It may use only
 the fixed placeholders `@NAME@`, `@HOST@`, `@REPO_URL@`, `@BRANCH@` and
 `@RECIPE_DIR@`; another one is refused. A value with a quote, a backslash,
 a newline or another control character is refused. A template that sets
-`mode`, `[repo] deploy_key`, `[repo] known_hosts`, `[commands]
-check_user` or `[listener]`, or sets `[repo] url` or `branch` to other
+`mode`, `[repo] deploy_key`, `[repo] known_hosts`, `[repo] dir`,
+`[commands] check_user` or `[listener]`, or sets `[repo] url` or `branch` to other
 values than the owner gave, is refused. A key that is not in lower case
 is refused too, in a template and in every config: the TOML decoder
 matches keys without case, so `Mode = "auto"` would set the mode past a
@@ -800,8 +800,8 @@ An update (`recipe update`, `recipe use`) goes forward only, so an
 attacker cannot bring back an older signed version with a known bug;
 `update` has every check of the first install, and `use` takes only a
 root folder that matches its own record of the unpack, with the same
-template checks. Both keep the repo, key, host keys, check user, mode
-and `[github]` block of `NAME.toml`, and only for a recipe of the same `OWNER/REPO` as the
+template checks. Both keep the repo, folder (`[repo] dir`), key, host
+keys, check user, mode and `[github]` block of `NAME.toml`, and only for a recipe of the same `OWNER/REPO` as the
 record. A rollback does not undo a `recipe use` (forward only).
 
 *Left.* The recipe's `apply`, `check`, `health` and `setup` are its own
@@ -854,6 +854,41 @@ like a bad deploy key). A refused token gives one notice a day.
 write false deployment statuses, so the Deployments page can lie; it is a
 report, never a source of truth for pullgate. Give the token an expiry
 date, and make a new one when it is refused.
+
+### T25. Instances that share one repo and one key (`[repo] dir`)
+
+*Attack.* Several instances of a host follow one repo, each with its own
+folder (`[repo] dir`), and share one deploy key. A writer of the repo
+uses a commit to another folder to get past a decision of the owner: to
+replace an open question, to ask again for a commit that the owner
+skipped, to ask after a held or failed apply, to restart `settle`, or to
+show the owner a question without a change. Or a template or a writer
+moves the folder of an instance to another folder, or out of the repo
+(`..`, an absolute path, `.git`).
+
+*Defense.* `dir` is host config: a recipe template that sets it is
+refused (T23), and `recipe update` and `recipe use` keep it. A `dir` that
+is absolute, has `..`, `.git`, an empty part or a character other than
+`A-Za-z0-9._/-` is a config error; git reads it as a literal path
+(`:(literal)`), never as a pattern. For each instance the folder is the
+tree: the commands, the changed files, the watch list, the limits and the
+commit list see only it. Root keeps the commit it acted on last (the open
+question, a mark, the held, failed or applied commit) in `last_tip`. A
+new tip that descends from it and has the same git tree ID of the folder
+leaves everything as it is: no question, no message, no new `settle`
+time, and the marks of that commit still hold. With no held or broken
+apply, a tip on top of the applied commit with its folder is silent too,
+so a writer cannot show the owner a question without a change. A tip
+that changes the folder is handled as any new tip, so the forward-only
+check of T7 refuses a rewritten branch as before. An apply exports the
+folder of the SHA of its own question, from root's state.
+
+*Left.* A file outside the folder is not part of the instance, even if
+its `apply` reads it from the host. Sharing one key means that a new key
+for one instance breaks all of them at once (`pullgate doctor` notes a
+shared key), and a key that leaks gives read access to every folder of
+the repo. Use one repo per host, not one repo for hosts that must not see
+each other's files.
 
 ## 6. Out of scope
 

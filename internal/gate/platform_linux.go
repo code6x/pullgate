@@ -103,7 +103,7 @@ func New(cfg *config.Instance, stateBase, spoolBase string, uid uint32, log *slo
 		ghToken: tok,
 		Cfg:     cfg, Dir: dir, Spool: spool.Dirs{Base: spoolBase, Name: cfg.Name},
 		UID: uid, Owners: owners, Sandbox: sb, Log: log, CmdOut: cmdOut,
-		Git: &gitx.Git{Dir: dir.Repo(), Home: dir.Path, UID: uid, Key: cfg.Repo.DeployKey, KnownHosts: cfg.Repo.KnownHosts},
+		Git: &gitx.Git{Dir: dir.Repo(), Home: dir.Path, UID: uid, Key: cfg.Repo.DeployKey, KnownHosts: cfg.Repo.KnownHosts, Folder: cfg.Repo.Dir},
 	}, nil
 }
 

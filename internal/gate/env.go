@@ -176,6 +176,25 @@ type prepared struct {
 func (e *Env) prepare(ctx context.Context, t *trees, tag, sha, old string) (*prepared, error) {
 	p := &prepared{env: cmdEnv{SHA: sha, OldSHA: old}}
 	var err error
+	if e.Cfg.Repo.Dir != "" {
+		// [repo] dir: the folder is the tree. The new commit must have
+		// it; an old commit without it counts as no old tree.
+		id, err := e.Git.FolderTree(ctx, sha)
+		if err != nil {
+			return nil, err
+		}
+		if id == "" {
+			return nil, &gitx.HostileError{Msg: fmt.Sprintf("the commit has no folder %q ([repo] dir)", e.Cfg.Repo.Dir)}
+		}
+		if old != "" {
+			if id, err = e.Git.FolderTree(ctx, old); err != nil {
+				return nil, err
+			}
+			if id == "" {
+				old = ""
+			}
+		}
+	}
 	p.env.Tree = filepath.Join(t.dir, tag+"-new")
 	p.tree, err = e.Git.Export(ctx, sha, p.env.Tree, e.limits(), e.gid())
 	if err != nil {
