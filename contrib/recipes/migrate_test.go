@@ -131,6 +131,8 @@ func TestMigrateCheck(t *testing.T) {
 		{"a bad golang-migrate name", "tool = \"golang-migrate\"\n", nil, map[string]string{"migrations/1_init.sql": "x;"}, 1, "does not match the names of golang-migrate"},
 		{"good atlas", "tool = \"atlas\"\n", nil, map[string]string{"migrations/20261101_init.sql": "x;", "migrations/atlas.sum": "h1:abc=\n20261101_init.sql h1:def=\n"}, 0, "pass the checks"},
 		{"atlas.sum does not agree", "tool = \"atlas\"\n", nil, map[string]string{"migrations/20261101_init.sql": "x;", "migrations/20261102_more.sql": "y;", "migrations/atlas.sum": "h1:abc=\n20261101_init.sql h1:def=\n"}, 1, "atlas.sum and the files do not agree (20261102_more.sql)"},
+		{"a bad atlas name", "tool = \"atlas\"\n", nil, map[string]string{"migrations/init.sql": "x;", "migrations/atlas.sum": "h1:a=\ninit.sql h1:b=\n"}, 1, "does not match the names of atlas"},
+		{"allow_out_of_order with golang-migrate", "tool = \"golang-migrate\"\nallow_out_of_order = true\n", nil, map[string]string{"migrations/1_init.up.sql": "x;", "migrations/1_init.down.sql": "y;"}, 1, "works only with dbmate"},
 		{"atlas with no atlas.sum", "tool = \"atlas\"\n", nil, map[string]string{"migrations/20261101_init.sql": "x;"}, 1, "has no atlas.sum"},
 	}
 	for _, c := range cases {
@@ -169,7 +171,9 @@ func TestMigrateSummary(t *testing.T) {
 	h := newMigrateHost(t, "")
 	old := h.tree(map[string]string{"migrations/20261101120000_init.sql": "CREATE TABLE users (id int);"})
 	tr := h.tree(map[string]string{
-		"migrations/20261101120000_init.sql": "CREATE TABLE users (id int);",
+		"migrations/20261101120000_init.sql":      "CREATE TABLE users (id int);",
+		"migrations/20261107120000_updown.sql":    "-- migrate:up\nCREATE TABLE b (id int);\n-- migrate:down\nDROP TABLE b;\n",
+		"migrations/20261108120000_backslash.sql": "SET p = 'C:\\'; DELETE FROM users; SELECT '';\n",
 		"migrations/20261102120000_more.sql": "-- a comment\nCREATE TABLE a (id int);\nCREATE INDEX i ON a (id);\nALTER TABLE users ADD email text;\nALTER TABLE users ADD x text;\n" +
 			"INSERT INTO a VALUES ('DELETE FROM a');\n",
 		"migrations/20261103120000_risky.sql":    "DROP TABLE old;\nTRUNCATE logs;\nALTER TABLE users RENAME COLUMN a TO b;\nALTER TABLE users ALTER COLUMN id TYPE bigint;\nDELETE FROM sessions;\nUPDATE users SET x = 1;\nDELETE FROM a WHERE id = 1;\n",
@@ -182,7 +186,9 @@ func TestMigrateSummary(t *testing.T) {
 		t.Fatalf("code %d:\n%s", code, out)
 	}
 	for _, want := range []string{
-		"migrations: 5 new in migrations (dbmate)",
+		"migrations: 7 new in migrations (dbmate)",
+		"+ 20261107120000_updown.sql: CREATE TABLE 1\n",
+		"WARN: 20261108120000_backslash.sql: DELETE with no WHERE",
 		"+ 20261102120000_more.sql: ALTER TABLE 2, CREATE INDEX 1, CREATE TABLE 1, INSERT 1",
 		"+ 20261103120000_risky.sql:",
 		"WARN: 20261103120000_risky.sql: DROP",
@@ -203,7 +209,7 @@ func TestMigrateSummary(t *testing.T) {
 			t.Errorf("no %q in:\n%s", want, out)
 		}
 	}
-	if strings.Contains(out, "20261102120000_more.sql: DROP") || strings.Contains(out, "20261102120000_more.sql: DELETE") {
+	if strings.Contains(out, "20261107120000_updown.sql: DROP") || strings.Contains(out, "20261102120000_more.sql: DROP") || strings.Contains(out, "20261102120000_more.sql: DELETE") {
 		t.Errorf("a comment or a string gave a warning:\n%s", out)
 	}
 	if strings.Contains(out, "users") || strings.Contains(out, "sessions") {

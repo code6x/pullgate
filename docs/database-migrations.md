@@ -55,6 +55,7 @@ Each step is its own commit, its own question and its own tap.
 
    ```sql
    -- migrations/20261101120000_add_email.sql
+   -- migrate:up
    ALTER TABLE users ADD COLUMN email text;
    ```
 
@@ -69,8 +70,12 @@ Each step is its own commit, its own question and its own tap.
 
    ```sql
    -- pullgate: contract
+   -- migrate:up
    ALTER TABLE users DROP COLUMN old_email;
    ```
+
+   (`-- migrate:up` is for dbmate, the default tool. The contract marker
+   must be the first line.)
 
 ## A database and an app, in order
 

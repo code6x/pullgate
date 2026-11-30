@@ -94,6 +94,8 @@ def migrations(tool, files):
 def rules(tool, d, tree, old, allow_out_of_order):
     if tool not in PATTERNS:
         raise Refuse("tool %r is not dbmate, golang-migrate or atlas" % tool)
+    if allow_out_of_order and tool != "dbmate":
+        raise Refuse("allow_out_of_order = true works only with dbmate; %s would never run an older migration. Fix: set allow_out_of_order = false" % tool)
     new_f = listing(tree, d)
     old_f = listing(old, d) if old else {}
     for n, body in old_f.items():
@@ -142,18 +144,36 @@ TOKEN = re.compile(r"""
     (?P<line>--[^\n]*)
   | (?P<exec>/\*!)                       # a MySQL comment that runs: keep it
   | (?P<block>/\*.*?\*/)
-  | (?P<str>[EeBbXxNn]?'(?:[^'\\]|''|\\.)*')
+  | (?P<str>STRPAT)
   | (?P<dollar>\$(?P<tag>[A-Za-z_][A-Za-z0-9_]*)?\$.*?\$(?P=tag)?\$)
   | (?P<ident>"(?:[^"]|"")*")
   | (?P<other>.)
 """, re.S | re.X)
 
 
-def statements(sql):
+# Postgres takes a backslash as an escape only in E'...' strings; MySQL in
+# every string. The summary reads the SQL both ways and warns for both.
+TOKENS = {
+    False: re.compile(TOKEN.pattern.replace("STRPAT", r"[Ee]'(?:[^'\\]|''|\\.)*'|[BbXxNn]?'(?:[^']|'')*'"), re.S | re.X),
+    True: re.compile(TOKEN.pattern.replace("STRPAT", r"[EeBbXxNn]?'(?:[^'\\]|''|\\.)*'"), re.S | re.X),
+}
+
+
+def up_part(tool, sql):
+    """The part of a file that runs up: dbmate keeps up and down in one
+    file, and the recipe never runs down."""
+    if tool == "dbmate":
+        m = re.search(r"^\s*--\s*migrate:down\b.*$", sql, re.M | re.I)
+        if m:
+            return sql[: m.start()]
+    return sql
+
+
+def statements(sql, backslash=False):
     """The SQL statements of a file, with comments and strings removed, in
     one pass, so a "--" in a string does not hide what follows."""
     out = []
-    for m in TOKEN.finditer(sql):
+    for m in TOKENS[backslash].finditer(sql):
         if m.group("line") or m.group("block"):
             out.append(" ")
         elif m.group("exec"):
@@ -229,7 +249,7 @@ def summary(tool, d, tree, old, backup):
     if backup == "none":
         warn.append("WARN: no backup before this migration (backup = \"none\")")
     for n in added:
-        sql = new_f[n].decode("utf-8", "replace")
+        sql = up_part(tool, new_f[n].decode("utf-8", "replace"))
         first = sql.split("\n", 1)[0]
         if CONTRACT.match(first):
             warn.append("WARN: %s is a contract step: it removes what the old app may still use" % n)
@@ -237,6 +257,10 @@ def summary(tool, d, tree, old, backup):
         for s in statements(sql):
             k = kind(s)
             counts[k] = counts.get(k, 0) + 1
+            for r in risks(s):
+                if r not in found:
+                    found.append(r)
+        for s in statements(sql, backslash=True):
             for r in risks(s):
                 if r not in found:
                     found.append(r)
@@ -270,34 +294,56 @@ def newest(tool, d, tree):
     print(max(vs) if vs else 0)
 
 
+# The query keys of a Postgres URL that pg_dump gets as libpq variables.
+PG_QUERY = {"sslmode": "PGSSLMODE", "sslrootcert": "PGSSLROOTCERT", "sslcert": "PGSSLCERT", "sslkey": "PGSSLKEY",
+            "connect_timeout": "PGCONNECT_TIMEOUT", "host": "PGHOST", "port": "PGPORT", "application_name": "PGAPPNAME"}
+MYSQL_TCP = re.compile(r"^(?:([^:@]*)(?::([^@]*))?@)?tcp\(([^)]*)\)$")
+
+
+def parse_url(raw):
+    u = urllib.parse.urlsplit(raw)
+    d = {"scheme": u.scheme, "query": u.query, "path": u.path, "netloc": u.netloc}
+    m = MYSQL_TCP.match(u.netloc)
+    if m:
+        # golang-migrate's mysql://user:pass@tcp(host:port)/db
+        hp = m.group(3)
+        host, _, port = hp.rpartition(":") if ":" in hp else (hp, "", "")
+        d.update(user=urllib.parse.unquote(m.group(1) or ""), password=urllib.parse.unquote(m.group(2) or ""),
+                 host=host, port=port)
+    else:
+        d.update(user=urllib.parse.unquote(u.username or ""), password=urllib.parse.unquote(u.password or ""),
+                 host=u.hostname or "", port=str(u.port or ""))
+    d["db"] = urllib.parse.unquote(u.path.lstrip("/"))
+    return d, u
+
+
 def url_part(path, part):
     with open(path, "r") as f:
         raw = f.read(4096).strip()
-    u = urllib.parse.urlsplit(raw)
-    if part == "scheme":
-        v = u.scheme
-    elif part == "host":
-        v = u.hostname or ""
-    elif part == "port":
-        v = str(u.port or "")
-    elif part == "user":
-        v = urllib.parse.unquote(u.username or "")
-    elif part == "password":
-        v = urllib.parse.unquote(u.password or "")
-    elif part == "db":
-        v = urllib.parse.unquote(u.path.lstrip("/"))
+    d, u = parse_url(raw)
+    if part in ("scheme", "host", "port", "user", "password", "db"):
+        v = d[part]
+    elif part.startswith("pg:"):
+        # A libpq variable from the query, or "" when it is not there.
+        q = urllib.parse.parse_qs(d["query"], keep_blank_values=True)
+        for k in q:
+            if k not in PG_QUERY:
+                raise ValueError("the query key %s" % k)
+        names = {v_: k for k, v_ in PG_QUERY.items()}
+        v = q.get(names.get(part[3:], ""), [""])[-1]
     elif part == "nopass":
         # The URL with no password, for a tool that takes the URL in argv.
-        netloc = u.hostname or ""
-        if u.port:
-            netloc += ":%d" % u.port
+        host = d["host"]
+        netloc = "[%s]" % host if ":" in host else host
+        if d["port"]:
+            netloc += ":" + d["port"]
         if u.username:
             netloc = u.username + "@" + netloc
         v = urllib.parse.urlunsplit((u.scheme, netloc, u.path, u.query, u.fragment))
     elif part == "path":
-        # sqlite:/abs/path, sqlite:///abs/path, sqlite3:/abs/path
-        v = urllib.parse.unquote(u.path) if u.path.startswith("/") else ""
-        if u.netloc and not v:
+        # sqlite:/abs/path or sqlite3:/abs/path (no host part).
+        v = "" if d["netloc"] else urllib.parse.unquote(u.path)
+        if not v.startswith("/"):
             v = ""
     else:
         raise ValueError(part)

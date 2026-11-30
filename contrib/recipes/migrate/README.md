@@ -43,9 +43,14 @@ change the watch path too.
 | `allow_out_of_order` | `false` | allow a new migration with an older version than the newest applied one |
 | `config_dir` | `"/etc/pullgate"` | where `apply` reads `NAME.toml` to check `on_failure` |
 
-The database URL: `postgres://USER:PASSWORD@HOST:PORT/DB`,
-`mysql://USER:PASSWORD@HOST:PORT/DB`, or `sqlite:/ABSOLUTE/PATH` (as the
-tool takes it).
+The database URL: `postgres://USER:PASSWORD@HOST:PORT/DB` (for the
+backup, the query keys `sslmode`, `sslrootcert`, `sslcert`, `sslkey`,
+`connect_timeout`, `host`, `port` and `application_name` go to `pg_dump`;
+any other key stops the backup), `mysql://USER:PASSWORD@HOST:PORT/DB` or
+`mysql://USER:PASSWORD@tcp(HOST:PORT)/DB`, or `sqlite:/ABSOLUTE/PATH` (as
+the tool takes it). `allow_out_of_order` works only with dbmate. For
+dbmate, the summary reads only the part of a file before
+`-- migrate:down`.
 
 ## check (the check user, data only)
 

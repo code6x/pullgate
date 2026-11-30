@@ -93,6 +93,14 @@ if [ "$BACKUP" != none ]; then
 			PGPASSWORD=$(mg_py url --file "$MG_URL_FILE" --part password)
 			PGDATABASE=$(mg_py url --file "$MG_URL_FILE" --part db)
 			export PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE
+			# The options of the query (sslmode and others); an unknown
+			# key stops the backup, so no option is lost.
+			for v in PGSSLMODE PGSSLROOTCERT PGSSLCERT PGSSLKEY PGCONNECT_TIMEOUT PGAPPNAME PGHOST PGPORT; do
+				x=$(mg_py url --file "$MG_URL_FILE" --part "pg:$v")
+				if [ -n "$x" ]; then
+					export "$v=$x"
+				fi
+			done
 			"$p" --format=custom --no-password --file="$tmp"
 			;;
 		mysql)
