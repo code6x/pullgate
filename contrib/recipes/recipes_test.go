@@ -490,6 +490,7 @@ func TestCheckRefuses(t *testing.T) {
 		{"a YAML tag", map[string]string{"compose.yaml": compose(good + "    command: !!python/object:os.system ls\n")}, "", "is not valid YAML"},
 		{"no healthcheck when required", map[string]string{"compose.yaml": compose(good)}, "require_healthcheck = true\n", "has no healthcheck"},
 		{"no compose file", map[string]string{"other.yaml": compose(good)}, "", "is not in the commit"},
+		{"a top-level volumes that is a list", map[string]string{"compose.yaml": compose(good) + "volumes: [v]\n"}, "model_check = false\n", "volumes must be a mapping"},
 		{"a value of the wrong type", map[string]string{"compose.yaml": compose(good + "    volumes: 5\n")}, "", "has the wrong type"},
 		{"an image volume", map[string]string{"compose.yaml": compose(good + "    volumes:\n      - type: image\n        source: example/tools:latest\n        target: /x\n")}, "", "a volume of type 'image'"},
 		{"provider", map[string]string{"compose.yaml": compose(good + "    provider:\n      type: /bin/sh\n")}, "", "has provider:, which runs a program on the host"},

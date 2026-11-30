@@ -241,6 +241,8 @@ def rules(tree, files, require_healthcheck=False):
             if str(k).startswith("x-podman"):
                 raise Refuse("%s: %s is not allowed; podman-compose reads it to change how a service runs" % (rel, k))
         for top in ("volumes", "networks", "secrets", "configs"):
+            if doc.get(top) is not None and not isinstance(doc.get(top), dict):
+                raise Refuse("%s: %s must be a mapping" % (rel, top))
             if has_dollar(doc.get(top)):
                 raise Refuse("%s: %s uses \"$\"; only the values of environment, labels, annotations, command, entrypoint, healthcheck and ports may use variables" % (rel, top))
         for top in ("secrets", "configs"):
