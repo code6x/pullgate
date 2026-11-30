@@ -23,7 +23,13 @@ if [ ! -e "$settings" ] && [ ! -L "$settings" ]; then
 	host=$(hostname 2>/dev/null || true)
 	case $host in
 	'' | *[!A-Za-z0-9.-]* | -*) ;;
-	*) printf '\n# The host that the playbooks run for (--limit).\nlimit = "%s"\n' "$host" >>"$settings.new" ;;
+	*)
+		# The playbooks run for this host: the inventory names it, so
+		# host_vars/HOST.yml counts, and --limit picks it.
+		sed 's/^inventory = "localhost,"$/inventory = "'"$host"',"/' "$settings.new" >"$settings.new2"
+		mv -- "$settings.new2" "$settings.new"
+		printf '\n# The host that the playbooks run for (--limit).\nlimit = "%s"\n' "$host" >>"$settings.new"
+		;;
 	esac
 	chmod 0644 -- "$settings.new"
 	mv -- "$settings.new" "$settings"

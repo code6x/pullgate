@@ -50,6 +50,19 @@ def _vault(loader, node):
 Loader.add_constructor("!vault", _vault)
 
 
+def _unsafe(loader, node):
+    # !unsafe: Ansible never fills it in with Jinja. For this recipe it is
+    # plain data.
+    if isinstance(node, yaml.ScalarNode):
+        return loader.construct_scalar(node)
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node, deep=True)
+    return loader.construct_mapping(node, deep=True)
+
+
+Loader.add_constructor("!unsafe", _unsafe)
+
+
 def in_tree(tree, rel, what):
     if not isinstance(rel, str) or rel == "" or rel.startswith("/") or "\0" in rel:
         raise Refuse("%s %r must be a relative path in the repo" % (what, rel))
@@ -313,6 +326,8 @@ def groups_of(tree, inventory, limit):
             sec = s[1:-1]
             continue
         name = s.split()[0]
+        if re.match(r"^.+:[0-9]+$", name):
+            name = name.rsplit(":", 1)[0]  # host:port
         if sec is None:
             members.setdefault("ungrouped", set()).add(name)
         elif sec.endswith(":children"):
@@ -431,12 +446,13 @@ def code_warnings(tree, changed, use_tree_config, inventory):
                 break
     if "," not in inventory:
         p = os.path.join(tree, inventory)
-        if os.path.isfile(p) and os.stat(p).st_mode & 0o111:
+        if os.path.isfile(p) and not os.path.islink(p) and os.stat(p).st_mode & 0o111:
             out.append("the inventory %s is a program: Ansible runs it, as root" % inventory)
         elif os.path.isdir(p):
             for dirpath, _, filenames in os.walk(p):
                 for f in filenames:
-                    if os.stat(os.path.join(dirpath, f)).st_mode & 0o111:
+                    st = os.lstat(os.path.join(dirpath, f))
+                    if stat.S_ISREG(st.st_mode) and st.st_mode & 0o111:
                         out.append("the inventory %s is a program: Ansible runs it, as root" % os.path.relpath(os.path.join(dirpath, f), tree))
     return ["WARN: " + w for w in out]
 

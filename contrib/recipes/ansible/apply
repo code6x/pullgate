@@ -29,7 +29,9 @@ if [ "$USE_TREE_CONFIG" = true ]; then
 	unset ANSIBLE_CONFIG
 else
 	ANSIBLE_CONFIG=$AN_TMP/ansible.cfg
-	printf '[defaults]\nretry_files_enabled = False\n' >"$ANSIBLE_CONFIG"
+	# The usual places of collections and roles that root installed, as
+	# HOME is a temporary folder here.
+	printf '[defaults]\nretry_files_enabled = False\ncollections_path = /root/.ansible/collections:/usr/share/ansible/collections\nroles_path = /root/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles\n' >"$ANSIBLE_CONFIG"
 	export ANSIBLE_CONFIG
 fi
 cd -- "$PULLGATE_TREE"
@@ -54,7 +56,8 @@ set +f
 # 3. The dry run. A failed dry run stops the apply.
 if [ "$DRY_RUN_FIRST" = true ]; then
 	if ! "$AP" --check --diff "$@" >"$AN_TMP/dry.log" 2>&1; then
-		tail -n 20 "$AN_TMP/dry.log"
+		# Not the whole log: --diff can show the values of secrets.
+		grep -E '^(PLAY|TASK|fatal|failed|ERROR)' "$AN_TMP/dry.log" | tail -n 20 || true
 		pg_die "apply: the dry run (ansible-playbook --check --diff) failed (see above). The real run did not start."
 	fi
 	# Not the whole log: --diff can show the values of secrets.

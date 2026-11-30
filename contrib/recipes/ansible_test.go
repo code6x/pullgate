@@ -103,6 +103,7 @@ func TestAnsibleCheck(t *testing.T) {
 		{"a missing playbook", repo(map[string]string{"site.yml": ""}), 1, "the playbook site.yml is not in the commit"},
 		{"a broken YAML file", repo(map[string]string{"group_vars/prod.yml": "env: [prod\n"}), 1, "group_vars/prod.yml line 2 is not valid YAML"},
 		{"an inline vault value", repo(map[string]string{"group_vars/prod.yml": "secret: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n  6162\n"}), 1, "has a !vault value"},
+		{"!unsafe data", repo(map[string]string{"group_vars/prod.yml": "pw: !unsafe \"{{abc\"\nl: !unsafe [a, b]\n"}), 0, "pass the checks"},
 		{"a whole-file vault", repo(map[string]string{"group_vars/prod.yml": "$ANSIBLE_VAULT;1.1;AES256\n616263\n"}), 0, "pass the checks"},
 		{"a missing inventory", repo(map[string]string{"inventory.ini": ""}), 1, "the inventory inventory.ini is not in the commit"},
 		{"a playbook outside the repo", repo(nil), 1, "must be a relative path"},
@@ -148,6 +149,7 @@ func TestAnsibleCheckNothingToApply(t *testing.T) {
 		{tr, []string{"files/motd"}, 0},
 		{dyn, []string{"README.md"}, 0},
 		{h.tree(repo(map[string]string{"inventory.ini": "[webservers]\nexample-host\n[dbservers]\ndb[01:03]\n"})), []string{"group_vars/dbservers.yml"}, 0},
+		{h.tree(repo(map[string]string{"inventory.ini": "[webservers]\nexample-host:2222\n"})), []string{"group_vars/webservers.yml"}, 0},
 	}
 	for _, c := range cases {
 		out, code := h.run("check", map[string]string{"PULLGATE_TREE": c.tree, "PULLGATE_OLD_TREE": old, "PULLGATE_CHANGED_FILES": h.changed(c.changed...)})
@@ -260,7 +262,7 @@ func TestAnsibleSummary(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "vars group_vars/prod.yml: env = production") {
 		t.Fatalf("show_values: code %d:\n%s", code, out)
 	}
-	if h.dockerLog() != "" || h2.dockerLog() != "" || h3.dockerLog() != "" {
+	if h.dockerLog() != "" || h2.dockerLog() != "" || h3.dockerLog() != "" || h4.dockerLog() != "" || h5.dockerLog() != "" {
 		t.Fatal("an Ansible program ran in summary")
 	}
 }
@@ -290,7 +292,7 @@ func TestAnsibleApply(t *testing.T) {
 	if !strings.Contains(log, "cwd="+tr) {
 		t.Fatalf("not run in the tree:\n%s", log)
 	}
-	if strings.Contains(log, "ANSIBLE_CONFIG="+tr) || !strings.Contains(log, "config: [defaults] retry_files_enabled = False") {
+	if strings.Contains(log, "ANSIBLE_CONFIG="+tr) || !strings.Contains(log, "config: [defaults] retry_files_enabled = False collections_path = /root/.ansible/collections:/usr/share/ansible/collections") {
 		t.Fatalf("ANSIBLE_CONFIG must be the file of apply, not the tree's:\n%s", log)
 	}
 	for _, l := range strings.Split(log, "\n") {
@@ -374,7 +376,7 @@ func TestAnsibleSetup(t *testing.T) {
 	}
 	b := must(os.ReadFile(fresh))
 	host, _ := os.Hostname()
-	if !strings.Contains(string(b), "limit = \""+host+"\"") {
+	if !strings.Contains(string(b), "limit = \""+host+"\"") || !strings.Contains(string(b), "inventory = \""+host+",\"") {
 		t.Fatalf("no limit for %s in the default settings:\n%s\n%s", host, b, out)
 	}
 	cmd = exec.Command(filepath.Join(h.recipe, "setup"), "--settings", h.settings)
