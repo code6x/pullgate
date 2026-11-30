@@ -23,6 +23,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/recipe/recipetest"
 	"github.com/code6x/pullgate/internal/testgit"
@@ -997,6 +998,23 @@ func TestFetch(t *testing.T) {
 	}
 	if res.Manifest.Version != version || len(res.Manifest.Instances) != 1 || res.Manifest.Instances[0].Name != "compose" {
 		t.Fatalf("manifest %+v", res.Manifest)
+	}
+	// The template, filled as bootstrap fills it, is a valid instance
+	// config, with the scripts of the recipe and on_failure = "rollback".
+	tpl, err := os.ReadFile(filepath.Join(res.Dir, "compose.toml.in"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	filled := strings.NewReplacer("@NAME@", "example-app", "@HOST@", "example-host", "@REPO_URL@", "ssh://git@git.example.com/config-repo.git",
+		"@BRANCH@", "main", "@RECIPE_DIR@", res.Dir).Replace(string(tpl))
+	filled = "mode = \"ask\"\n" + filled
+	filled = strings.Replace(filled, "[repo]\n", "[repo]\ndeploy_key = \"/etc/pullgate/example-app.key\"\nknown_hosts = \"/etc/pullgate/example-app.known_hosts\"\n", 1)
+	c, err := config.Parse("example-app.toml", "example-app", []byte(filled))
+	if err != nil {
+		t.Fatalf("the template is not a valid config: %v\n%s", err, filled)
+	}
+	if c.OnFailure != "rollback" || len(c.Commands.Apply) != 1 || c.Commands.Apply[0] != filepath.Join(res.Dir, "apply") {
+		t.Fatalf("config %+v", c)
 	}
 	for _, p := range []string{"check", "summary", "apply", "health", "setup", "lib/common.sh", "lib/settings.awk", "compose.py", "compose.toml.in"} {
 		fi, err := os.Stat(filepath.Join(res.Dir, p))
