@@ -50,7 +50,7 @@ done
 `
 
 const fakePgDump = `#!/bin/sh
-echo "pg_dump $* host=$PGHOST user=$PGUSER db=$PGDATABASE password=${PGPASSWORD:+set}" >>"$FAKE_LOG"
+echo "pg_dump $* host=$PGHOST user=$PGUSER db=$PGDATABASE password=${PGPASSWORD:+set} sslmode=$PGSSLMODE" >>"$FAKE_LOG"
 [ -z "$FAKE_BACKUP_FAIL" ] || { echo "connection refused" >&2; exit 1; }
 for a; do case $a in --file=*) echo dump >"${a#--file=}" ;; esac; done
 `
@@ -173,6 +173,7 @@ func TestMigrateSummary(t *testing.T) {
 	tr := h.tree(map[string]string{
 		"migrations/20261101120000_init.sql":      "CREATE TABLE users (id int);",
 		"migrations/20261107120000_updown.sql":    "-- migrate:up\nCREATE TABLE b (id int);\n-- migrate:down\nDROP TABLE b;\n",
+		"migrations/20261109120000_indented.sql":  "-- migrate:up\nCREATE TABLE c (id int);\n  -- migrate:down\nDROP TABLE users;\n",
 		"migrations/20261108120000_backslash.sql": "SET p = 'C:\\'; DELETE FROM users; SELECT '';\n",
 		"migrations/20261102120000_more.sql": "-- a comment\nCREATE TABLE a (id int);\nCREATE INDEX i ON a (id);\nALTER TABLE users ADD email text;\nALTER TABLE users ADD x text;\n" +
 			"INSERT INTO a VALUES ('DELETE FROM a');\n",
@@ -186,7 +187,8 @@ func TestMigrateSummary(t *testing.T) {
 		t.Fatalf("code %d:\n%s", code, out)
 	}
 	for _, want := range []string{
-		"migrations: 7 new in migrations (dbmate)",
+		"migrations: 8 new in migrations (dbmate)",
+		"WARN: 20261109120000_indented.sql: DROP",
 		"+ 20261107120000_updown.sql: CREATE TABLE 1\n",
 		"WARN: 20261108120000_backslash.sql: DELETE with no WHERE",
 		"+ 20261102120000_more.sql: ALTER TABLE 2, CREATE INDEX 1, CREATE TABLE 1, INSERT 1",
@@ -483,5 +485,49 @@ func TestMigrateFetch(t *testing.T) {
 	}
 	if c.OnFailure != "pause" || len(c.Watch.Paths) != 1 || c.Watch.Paths[0] != "migrations/**" {
 		t.Fatalf("config %+v", c)
+	}
+}
+
+func TestMigrateURL(t *testing.T) {
+	needPython(t)
+	dir := unpack(t, recipeTarball(t, "migrate"))
+	f := filepath.Join(testgit.PrivateDir(t), "url")
+	part := func(url, p string) (string, error) {
+		write(t, f, url+"\n", 0o600)
+		out, err := exec.Command(python, "-I", filepath.Join(dir, "migrate.py"), "url", "--file", f, "--part", p).Output()
+		return strings.TrimSpace(string(out)), err
+	}
+	for _, c := range []struct{ url, part, want string }{
+		{"sqlite:/var/lib/app.db", "path", "/var/lib/app.db"},
+		{"sqlite3://data/app.db", "path", ""},
+		{"mysql://u:p%40ss@tcp(db.example.com:3306)/app", "host", "db.example.com"},
+		{"mysql://u:p%40ss@tcp(db.example.com:3306)/app", "port", "3306"},
+		{"mysql://u:p%40ss@tcp(db.example.com:3306)/app", "password", "p@ss"},
+		{"mysql://u:p%40ss@tcp(db.example.com:3306)/app", "db", "app"},
+		{"postgres://u:p@[::1]:5432/d", "nopass", "postgres://u@[::1]:5432/d"},
+		{"postgres://u:p@h/d?sslmode=verify-full", "pg:PGSSLMODE", "verify-full"},
+	} {
+		got, err := part(c.url, c.part)
+		if err != nil || got != c.want {
+			t.Errorf("%s %s: %q %v, want %q", c.url, c.part, got, err, c.want)
+		}
+	}
+	if _, err := part("postgres://u:p@h/d?search_path=x", "pg:PGSSLMODE"); err == nil {
+		t.Error("an unknown query key must fail")
+	}
+}
+
+func TestMigratePgQuery(t *testing.T) {
+	h := newMigrateHost(t, "")
+	tr := h.tree(map[string]string{"migrations/20261101120000_init.sql": "x;"})
+	write(t, h.urlFile, "postgres://app:pa55word@db.example.com/appdb?sslmode=verify-full\n", 0o600)
+	if out, code := h.run("apply", map[string]string{"PULLGATE_TREE": tr, "PULLGATE_SHA": sha1}); code != 0 || !strings.Contains(h.dockerLog(), "sslmode=verify-full") {
+		t.Fatalf("sslmode: code %d:\n%s\n%s", code, out, h.dockerLog())
+	}
+	h.resetLogs()
+	write(t, h.urlFile, "postgres://app:pa55word@db.example.com/appdb?search_path=x\n", 0o600)
+	out, code := h.run("apply", map[string]string{"PULLGATE_TREE": tr, "PULLGATE_SHA": sha1})
+	if code != 1 || !strings.Contains(out, "Nothing was migrated") || strings.Contains(h.dockerLog(), "tool ") {
+		t.Fatalf("an unknown query key: code %d:\n%s\n%s", code, out, h.dockerLog())
 	}
 }

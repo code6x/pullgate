@@ -163,7 +163,9 @@ def up_part(tool, sql):
     """The part of a file that runs up: dbmate keeps up and down in one
     file, and the recipe never runs down."""
     if tool == "dbmate":
-        m = re.search(r"^\s*--\s*migrate:down\b.*$", sql, re.M | re.I)
+        # The same pattern as dbmate itself: at the start of a line, in
+        # lower case.
+        m = re.search(r"^--\s*migrate:down(?:[ \t]*$|\s+\S+)", sql, re.M)
         if m:
             return sql[: m.start()]
     return sql
