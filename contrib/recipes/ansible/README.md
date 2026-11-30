@@ -17,7 +17,8 @@ pullgate bootstrap --recipe https://github.com/code6x/pullgate/releases/download
 
 `setup` runs once, as root. It writes
 `/etc/pullgate-recipes/NAME/settings.toml` with the defaults if there is
-none, with `limit` set to the host name. It checks `ansible-playbook` and
+none, with `inventory = "HOST,"` and `limit = "HOST"` (the host name), so
+`host_vars/HOST.yml` counts and `--limit` picks the host. It checks `ansible-playbook` and
 PyYAML. PyYAML comes with ansible-core when Ansible is a package of the
 system Python; else install it (Debian and Ubuntu: `apt install
 python3-yaml`), or set `python3` to the Python of Ansible.
@@ -36,7 +37,7 @@ every recipe that pullgate ships: owned by root, mode 0644, no secret.
 | `ansible_playbook`, `python3` | `/usr/bin/...` | the programs: absolute paths to files of root |
 | `playbooks` | `["site.yml"]` | the playbooks, paths in the repo, run in this order |
 | `inventory` | `"localhost,"` | a path in the repo, or a list of hosts with a comma |
-| `limit` | the host name (written by `setup`) | `--limit`; empty: no limit |
+| `limit` | the host name (written by `setup`) | `--limit`; empty: no limit. It must be in the inventory |
 | `connection` | `"local"` | `-c` |
 | `use_tree_config` | `false` | `true`: Ansible reads `ansible.cfg` of the repo. `false`: `apply` writes its own config |
 | `vault_password_file` | | a file of root (mode 0600) with the vault password; only `apply` reads it |
@@ -108,7 +109,10 @@ exit 3. When unsure, it does not exit 3.
 2. A private temporary folder: `HOME`, `ANSIBLE_HOME`,
    `ANSIBLE_LOCAL_TEMP` and `ANSIBLE_REMOTE_TEMP` point there. With
    `use_tree_config = false`, `ANSIBLE_CONFIG` is a file that `apply`
-   writes, never `ansible.cfg` of the repo.
+   writes, never `ansible.cfg` of the repo. It sets `collections_path`
+   and `roles_path` to the usual places of root
+   (`/root/.ansible/…`, `/usr/share/ansible/…`, `/etc/ansible/roles`).
+   `/etc/ansible/ansible.cfg` is not read.
 3. **The dry run** (`dry_run_first = true`): `ansible-playbook --check
    --diff` with the same arguments. Its output goes to the journal, and a
    count ("dry run: 4 changed tasks in 2 plays") to the report. Only its
