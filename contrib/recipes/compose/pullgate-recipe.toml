@@ -1,0 +1,12 @@
+# The compose recipe of pullgate (README.md in this folder). The build
+# (contrib/recipes/build.sh) writes the version of the release here.
+format = 1
+version = "0.0.0"
+
+[[instance]]
+name = "compose"
+config = "compose.toml.in"
+# Only the tools that every host needs. setup checks the runtime of the
+# settings (docker or podman) and PyYAML.
+requires = ["python3"]
+setup = ["setup"]

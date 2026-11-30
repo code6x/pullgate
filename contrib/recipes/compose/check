@@ -1,0 +1,38 @@
+#!/bin/sh
+# check: the compose files of the commit, read as data, as the check user
+# (DESIGN.md rule 3). Exit 0: pass. Exit 3: nothing in the project
+# changed. Else: refused, with the reason last.
+set -eu
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+umask 022
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/compose.sh"
+pg_init "$@"
+cr_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+
+# First the raw files, before any compose tool reads them.
+cr_rules "$PULLGATE_TREE" || exit 1
+
+if [ -n "${PULLGATE_OLD_TREE:-}" ] && [ -n "${PULLGATE_CHANGED_FILES:-}" ]; then
+	rc=0
+	cr_py relevant --tree "$PULLGATE_TREE" --changed "$PULLGATE_CHANGED_FILES" || rc=$?
+	if [ "$rc" = 3 ]; then
+		echo "Nothing in the compose project changed."
+		exit 3
+	fi
+	[ "$rc" = 0 ] || exit 1
+fi
+
+# Then the whole model, by the compose tool, with no interpolation.
+if [ "$MODEL_CHECK" = true ]; then
+	cr_compose "$PULLGATE_TREE" config --no-interpolate --quiet ||
+		pg_die "$RUNTIME compose config refused the compose files (see above). Fix: correct the files, or set model_check = false in $PG_SETTINGS if the tool cannot run as the check user."
+fi
+
+if [ "$VERIFY" != off ] && [ "$VERIFY_IN" = check ]; then
+	cr_verify "$PULLGATE_TREE"
+fi
+echo "compose: the files pass the checks."

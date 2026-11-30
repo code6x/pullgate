@@ -1,0 +1,40 @@
+#!/bin/sh
+# health: as root. Waits up to health_timeout seconds until each service
+# runs (and is healthy, if it has a healthcheck). A restart fails. A
+# one-shot service that exited 0 is done. On failure, the services that
+# are not well come last.
+set -eu
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+umask 022
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/compose.sh"
+pg_init "$@"
+cr_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+timeout=$(pg_setting health_timeout)
+interval=$(pg_setting health_interval)
+[ "$interval" -ge 1 ] || interval=1
+end=$(($(date +%s) + timeout))
+while :; do
+	cr_inspect "$CR_TMP/inspect.json"
+	rc=0
+	cr_py health --tree "$PULLGATE_TREE" --inspect "$CR_TMP/inspect.json" --baseline "$CR_TMP/baseline.json" >"$CR_TMP/health.out" || rc=$?
+	case $rc in
+	0)
+		echo "compose: every service of $NAME is well."
+		exit 0
+		;;
+	10) ;;
+	*)
+		cat "$CR_TMP/health.out" >&2
+		pg_die "health: project $NAME is not well (the services above)."
+		;;
+	esac
+	if [ "$(date +%s)" -ge "$end" ]; then
+		cat "$CR_TMP/health.out" >&2
+		pg_die "health: project $NAME was not well after $timeout seconds (the services above). Fix: look at '$RUNTIME compose -p $NAME logs', or raise health_timeout in $PG_SETTINGS."
+	fi
+	sleep "$interval"
+done

@@ -110,6 +110,10 @@ jobs:
           cp LICENSE README.md install.ps1 "$stage/"
           tar --owner=0 --group=0 --numeric-owner --mode=go-w --mtime="$mtime" \
             -C "$stage" -cf - pullgate.exe LICENSE README.md install.ps1 | gzip -9n > "dist/${name}.tar.gz"
+          # The recipes that pullgate ships (README "Recipes that pullgate
+          # ships"): pullgate_VERSION_recipe_NAME.tar.gz, the same script
+          # as in CI.
+          sh contrib/recipes/build.sh "$VERSION" dist
           cd dist
           sha256sum -- *.tar.gz > SHA256SUMS
           cat SHA256SUMS
@@ -164,7 +168,16 @@ jobs:
       - name: Save the attestation bundle
         env:
           BUNDLE: ${{ steps.attest.outputs.bundle-path }}
-        run: cp -- "$BUNDLE" "dist/pullgate_${VERSION}.sigstore.json"
+        run: |
+          set -euo pipefail
+          cp -- "$BUNDLE" "dist/pullgate_${VERSION}.sigstore.json"
+          # The same bundle under the default name of each recipe, so that
+          # pullgate recipe fetch needs no --bundle flag (DESIGN.md
+          # section 19).
+          for f in dist/pullgate_"${VERSION}"_recipe_*.tar.gz; do
+            [ -e "$f" ] || continue
+            cp -- "$BUNDLE" "${f%.tar.gz}.sigstore.json"
+          done
       # The same check as in docs/releasing.md, with no login. A bundle that
       # fails it never goes out: the release stays a draft.
       - name: Check the tarballs with the bundle
@@ -179,13 +192,24 @@ jobs:
               --deny-self-hosted-runners
             echo "$f: OK"
           done
+          # Each recipe with the bundle under its own name, as recipe fetch
+          # reads it.
+          for f in dist/pullgate_"${VERSION}"_recipe_*.tar.gz; do
+            [ -e "$f" ] || continue
+            gh attestation verify "$f" \
+              --bundle "${f%.tar.gz}.sigstore.json" \
+              --repo "$GITHUB_REPOSITORY" \
+              --cert-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main" \
+              --deny-self-hosted-runners
+            echo "$f with its own bundle: OK"
+          done
       # release-please made a draft release (see release-please-config.json).
       # Add the files first and publish after that, so the release is never
       # public without its files. Immutable releases need this order.
       - name: Upload the files to the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS "dist/pullgate_${VERSION}.sigstore.json" --clobber --repo "$GITHUB_REPOSITORY"
+        run: gh release upload "$TAG" dist/*.tar.gz dist/SHA256SUMS dist/*.sigstore.json --clobber --repo "$GITHUB_REPOSITORY"
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}

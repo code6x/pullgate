@@ -1,0 +1,86 @@
+#!/bin/sh
+# apply: as root, after the tap. It checks the tree again, copies the
+# project to a folder of root, pulls, moves "current" and starts the
+# project (README.md of the recipe, "apply").
+set -eu
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+umask 022
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/compose.sh"
+pg_init "$@"
+cr_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+case ${PULLGATE_SHA:-} in
+'' | *[!0-9a-f]*) pg_die "PULLGATE_SHA is not a SHA. Fix: run this script from pullgate." ;;
+esac
+
+# 1. The rules of check again, as root: check is not trusted (THREAT-MODEL T3).
+cr_rules "$PULLGATE_TREE" || pg_die "apply: the tree fails the rules of check. Nothing was changed."
+if [ "$VERIFY" != off ]; then
+	cr_verify "$PULLGATE_TREE"
+fi
+cr_auth
+
+# 2. Copy the project to a folder that only root can write.
+if [ ! -d "$STATE_DIR" ]; then
+	mkdir -p -- "$STATE_DIR"
+fi
+pg_safe_parents "$STATE_DIR"
+base=$STATE_DIR/$NAME
+[ -d "$base" ] || mkdir -m 0755 -- "$base"
+pg_safe_parents "$base"
+prev=
+if [ -L "$base/current" ]; then
+	prev=$(readlink -- "$base/current")
+fi
+new=$base/$PULLGATE_SHA
+if [ "$prev" != "$PULLGATE_SHA" ]; then
+	rm -rf -- "$new" "$new.tmp"
+	mkdir -m 0755 -- "$new.tmp"
+	cp -R -P -- "$PULLGATE_TREE/." "$new.tmp/"
+	chmod -R u+w,go-w -- "$new.tmp"
+	mv -- "$new.tmp" "$new"
+fi
+
+# Pull the new images. A failed pull changes nothing that runs. In a
+# rollback the old images are on the host already: no pull.
+if [ -z "${PULLGATE_ROLLBACK:-}" ]; then
+	if ! cr_compose "$new" pull; then
+		[ "$prev" = "$PULLGATE_SHA" ] || rm -rf -- "$new"
+		pg_die "apply: $RUNTIME compose pull failed (see above). Nothing that runs was changed."
+	fi
+fi
+
+# 3. Move "current" to the new folder: a new link, then a rename.
+rm -f -- "$base/current.new"
+ln -s -- "$PULLGATE_SHA" "$base/current.new"
+"$PY" -I -B -c 'import os, sys; os.replace(sys.argv[1], sys.argv[2])' "$base/current.new" "$base/current"
+
+# 4. Start it. Nothing else is pulled.
+if [ -z "${PULLGATE_ROLLBACK:-}" ]; then
+	cr_compose "$new" up -d --remove-orphans --pull never ||
+		pg_die "apply: $RUNTIME compose up failed (see above)."
+else
+	cr_compose "$new" up -d --remove-orphans --pull missing ||
+		pg_die "apply: $RUNTIME compose up failed in the rollback (see above)."
+fi
+
+# Keep the folder before; remove older ones.
+for d in "$base"/*; do
+	if [ -L "$d" ] || [ ! -d "$d" ]; then
+		continue
+	fi
+	n=$(basename -- "$d")
+	[ "$n" = "$PULLGATE_SHA" ] || [ "$n" = "$prev" ] || rm -rf -- "$d"
+done
+
+# 5. The changed images, for the "applied" message (not in a rollback).
+if [ -n "${PULLGATE_REPORT_FILE:-}" ]; then
+	cr_py report --old "${PULLGATE_OLD_TREE:-}" --tree "$PULLGATE_TREE" >"$CR_TMP/report" || true
+	while IFS= read -r line; do
+		pg_report "$line"
+	done <"$CR_TMP/report"
+fi
+echo "compose: project $NAME runs from $new"

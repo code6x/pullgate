@@ -1,0 +1,41 @@
+#!/bin/sh
+# setup: once, as root, at pullgate bootstrap --recipe. It writes the
+# default settings file if there is none, checks the tools, and refuses a
+# compose project of the same name that this recipe did not make.
+set -eu
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/compose.sh"
+settings=
+if [ "${1:-}" = --settings ] && [ $# -ge 2 ]; then
+	settings=$2
+fi
+case ${PULLGATE_INSTANCE:-} in
+'' | *[!a-z0-9-]*) pg_die "PULLGATE_INSTANCE is empty or not an instance name. Fix: run this from pullgate bootstrap --recipe." ;;
+esac
+[ -n "$settings" ] || settings=/etc/pullgate-recipes/$PULLGATE_INSTANCE/settings.toml
+umask 022
+if [ ! -e "$settings" ] && [ ! -L "$settings" ]; then
+	mkdir -p -- "$(dirname -- "$settings")"
+	cp -- "$RECIPE_DIR/settings.default.toml" "$settings.new"
+	chmod 0644 -- "$settings.new"
+	mv -- "$settings.new" "$settings"
+	echo "compose: wrote the default settings to $settings. Edit it, then run the bootstrap again if a check below fails."
+fi
+pg_init --settings "$settings"
+cr_load
+pg_program "$RT" "$RUNTIME"
+"$PY" -I -B -c 'import yaml' 2>/dev/null ||
+	pg_die "python3 ($PY) has no PyYAML. Fix: install it (Debian and Ubuntu: apt install python3-yaml; Fedora: dnf install python3-pyyaml)."
+"$RT" compose version >/dev/null 2>&1 ||
+	pg_die "$RT compose does not work. Fix: install the compose plugin for $RUNTIME."
+if [ ! -d "$STATE_DIR" ]; then
+	mkdir -p -- "$STATE_DIR"
+fi
+pg_safe_parents "$STATE_DIR"
+cr_inspect "$CR_TMP/inspect.json"
+cr_py owned --inspect "$CR_TMP/inspect.json" --dir "$STATE_DIR/$NAME" ||
+	pg_die "a compose project named $NAME exists on this host and this recipe did not make it. Fix: use another instance name, or remove that project first."
+echo "compose: setup of $NAME is done."

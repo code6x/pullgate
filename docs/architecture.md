@@ -70,8 +70,9 @@ Its `apply` and `health` call the tool, as root, after the tap.
 
 How to write a recipe: [README "Recipes"](../README.md#recipes). The frame
 of the recipes that pullgate ships (their folder, their release, their
-host settings) is built in
-[#80](https://github.com/code6x/pullgate/issues/80).
+host settings) is in
+[DESIGN.md section 24](../DESIGN.md#24-the-recipes-that-pullgate-ships-contribrecipes)
+and [README "Recipes that pullgate ships"](../README.md#recipes-that-pullgate-ships).
 
 ## 4. What belongs in core
 

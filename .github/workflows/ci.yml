@@ -48,6 +48,10 @@ jobs:
       # instead of skips when git is missing. The tests of install.sh
       # (install_linux_test.go) run it against a fake release.
       - run: git --version
+      # The tests of the recipes that pullgate ships (contrib/recipes/)
+      # run their scripts with /usr/bin/python3 and PyYAML.
+      - name: PyYAML for the recipe tests
+        run: /usr/bin/python3 -c 'import yaml' || { sudo apt-get update && sudo apt-get install -y python3-yaml; }
       - run: go test -race ./...
       - name: Build static binaries
         run: |
@@ -198,7 +202,15 @@ jobs:
           echo "${SHELLCHECK_SHA256}  $dir/shellcheck.tar.xz" | sha256sum --strict -c -
           tar -xJf "$dir/shellcheck.tar.xz" -C "$dir"
           "$dir/shellcheck-${SHELLCHECK_VERSION}/shellcheck" --version
-          "$dir/shellcheck-${SHELLCHECK_VERSION}/shellcheck" --shell=sh install.sh test/units/*.sh
+          "$dir/shellcheck-${SHELLCHECK_VERSION}/shellcheck" --shell=sh install.sh test/units/*.sh \
+            contrib/recipes/build.sh contrib/recipes/lib/*.sh contrib/recipes/*/*.sh \
+            contrib/recipes/*/check contrib/recipes/*/summary contrib/recipes/*/apply \
+            contrib/recipes/*/health contrib/recipes/*/setup
+      - name: Build every recipe tarball, as the release does
+        run: |
+          set -euo pipefail
+          sh contrib/recipes/build.sh 0.0.1 "${RUNNER_TEMP}/recipes"
+          for f in "${RUNNER_TEMP}"/recipes/*.tar.gz; do tar -tvzf "$f"; done
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod

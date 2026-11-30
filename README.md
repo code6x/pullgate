@@ -530,6 +530,54 @@ Both work for `pullgate bootstrap --recipe` too, with `--api-url
 http://127.0.0.1:PORT` for a fake Telegram, or `--add` on a host that
 your test has paired already.
 
+### Recipes that pullgate ships
+
+Each release of pullgate also ships recipes for common kinds of deploy,
+signed by its own release workflow like the binaries. Their URL is
+
+```
+https://github.com/code6x/pullgate/releases/download/vX.Y.Z/pullgate_X.Y.Z_recipe_NAME.tar.gz
+```
+
+The version of a recipe is the version of pullgate. Each release ships
+every recipe again; `pullgate recipe update NAME --version X.Y.Z` moves an
+instance to the recipe of a newer release. The release also has the
+attestation bundle under the name of each recipe
+(`pullgate_X.Y.Z_recipe_NAME.sigstore.json`), so no `--bundle` is needed.
+
+| recipe | what it deploys | docs |
+|---|---|---|
+| `compose` | `docker compose` or `podman compose`, every image pinned by digest | [contrib/recipes/compose/](contrib/recipes/compose/README.md) |
+
+**Host settings.** A recipe needs a few settings per host: which tool,
+which files, how long to wait. They are not in `/etc/pullgate/NAME.toml`
+(`recipe update` writes that file again from the template) and not in the
+repo (a commit cannot change the gate). Each recipe reads
+`/etc/pullgate-recipes/NAME/settings.toml`, with `NAME` the instance:
+
+- Its `setup` writes the file with the defaults and comments when there
+  is none. `recipe update` and `recipe use` never touch it.
+- The folder and the file are owned by root, mode 0755 and 0644, not
+  writable by group or others, no symlink, in safe folders. The check
+  user reads it, so it holds **no secret**. A secret goes into its own
+  file of root (mode 0600), and the settings name its path; only `apply`
+  and `health` read it.
+- One `key = value` per line: strings, `true` or `false`, whole numbers,
+  lists of strings on one line, and `#` comments. An unknown key is an
+  error. It is read as data by `lib/settings.awk`, never run.
+- Programs are absolute paths (for example `docker = "/usr/bin/docker"`),
+  each a file of root that no one else can write.
+
+**For developers.** The recipes are in `contrib/recipes/NAME/`, with the
+shared shell code in `contrib/recipes/lib/`. `sh contrib/recipes/build.sh
+VERSION DIST` packs each one with the files of `lib/`, the version in its
+manifest, and a fixed owner, mode and time. The release workflow and CI
+use it. The scripts are POSIX `sh`; every `apply` runs the rules of its
+`check` again as root before it changes anything, and writes to
+`PULLGATE_REPORT_FILE` only when it is set (not in a rollback). The tests
+in `contrib/recipes/recipes_test.go` run the scripts with fake tools, and
+take a built tarball through `recipe fetch` from a fake release.
+
 ## Add instances from git
 
 After the first install, you can add an instance with no login to the

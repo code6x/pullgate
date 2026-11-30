@@ -1,0 +1,14 @@
+#!/bin/sh
+# summary: what the commit changes in the project, for the question. Names
+# and keys only, never values. The warnings come first (THREAT-MODEL T3).
+set -eu
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+umask 022
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/compose.sh"
+pg_init "$@"
+cr_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+cr_py summary --old "${PULLGATE_OLD_TREE:-}" --tree "$PULLGATE_TREE"
