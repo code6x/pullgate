@@ -29,14 +29,16 @@ pg_safe_parents "$DEST"
 ql_rules "$PULLGATE_TREE" || pg_die "apply: the tree fails the rules of check. Nothing was changed."
 # No unit of the host may have the name of a unit of this instance:
 # systemd must not know it, or know it from this instance's own file.
+ql_py names --tree "$PULLGATE_TREE" >"$QL_TMP/names" || pg_die "apply: could not list the unit names. Nothing was changed."
 while read -r unit file; do
+	case $unit in
+	*@.service) continue ;; # a template: the check of the unit folders covers it
+	esac
 	state=$("$SYSTEMCTL" show -p LoadState --value -- "$unit" 2>/dev/null || echo unknown)
 	[ "$state" != not-found ] || continue
 	src=$("$SYSTEMCTL" show -p SourcePath --value -- "$unit" 2>/dev/null || true)
 	[ "$src" = "$DEST/$file" ] || pg_die "apply: $file makes the unit $unit, which the host has already (${src:-no source; state $state}). Fix: rename the file in the repo. Nothing was changed."
-done <<NAMES
-$(ql_py names --tree "$PULLGATE_TREE")
-NAMES
+done <"$QL_TMP/names"
 ql_auth
 if [ "$VERIFY" != off ]; then
 	ql_verify "$PULLGATE_TREE"

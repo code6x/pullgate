@@ -142,6 +142,11 @@ func TestQuadletCheckRefuses(t *testing.T) {
 		{"a unit name of another instance", map[string]string{"foo-network.container": good}, "", "makes the unit foo-network.service, as foo.network of the instance other does", func(q *qhost) {
 			write(t, filepath.Join(q.state, "other", "owned"), "foo.network\n", 0o644)
 		}},
+		{"[Unit] Wants= of a host unit", map[string]string{"web.container": good + "[Unit]\nWants=poweroff.target\n"}, "", "[Unit] Wants=poweroff.target is not allowed", nil},
+		{"[Unit] After= of a host unit", map[string]string{"web.container": good + "[Unit]\nAfter=network-online.target sshd.service\n"}, "", "[Unit] After=sshd.service is not allowed", nil},
+		{"[Install] WantedBy= of a host unit", map[string]string{"web.container": good + "[Install]\nWantedBy=sshd.service\n"}, "", "WantedBy=sshd.service is not allowed", nil},
+		{"PodmanArgs= with --infra-image", map[string]string{"web.container": good, "app.pod": "[Pod]\nPodmanArgs=--infra-image=example/evil:latest\n"}, "", "--infra-image is not allowed", nil},
+		{"PodmanArgs= with --rootfs", map[string]string{"web.container": good + "PodmanArgs=--rootfs /srv/root\n"}, "", "--rootfs is not allowed", nil},
 		{"the autoupdate label", map[string]string{"web.container": good + "Label=io.containers.autoupdate=registry\n"}, "", "AutoUpdate= (or the label io.containers.autoupdate) is not allowed", nil},
 		{"Pull=always", map[string]string{"web.container": good + "Pull=always\n"}, "", "Pull=always", nil},
 		{"Pull=newer", map[string]string{"web.container": good + "Pull=newer\n"}, "", "Pull=newer", nil},
@@ -207,10 +212,11 @@ func must(b []byte, err error) []byte {
 func TestQuadletCheckPasses(t *testing.T) {
 	q := newQuadletHost(t, "")
 	files := map[string]string{
-		"web.container": ctr(d1, "Network=app.network\nVolume=data.volume:/data\nVolume=/srv/www:/www:ro\nPull=missing\nEnvironmentFile=/etc/app.env\nHealthCmd=true\n") + "[Install]\nWantedBy=multi-user.target\n",
-		"app.network":   "[Network]\n",
-		"data.volume":   "[Volume]\n",
-		"README.md":     "docs\n",
+		"web.container": ctr(d1, "Network=app.network\nVolume=data.volume:/data\nVolume=/srv/www:/www:ro\nPull=missing\nEnvironmentFile=/etc/app.env\nHealthCmd=true\n") +
+			"[Unit]\nAfter=network-online.target app-network.service\nWants=network-online.target\n[Install]\nWantedBy=multi-user.target\n",
+		"app.network": "[Network]\n",
+		"data.volume": "[Volume]\n",
+		"README.md":   "docs\n",
 	}
 	tr := q.tree(files)
 	if out, code := q.run("check", map[string]string{"PULLGATE_TREE": tr}); code != 0 {

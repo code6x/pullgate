@@ -97,7 +97,14 @@ It refuses the commit when:
   `StartLimitBurst`; `[Service]` `Restart`, `RestartSec`,
   `TimeoutStartSec`, `TimeoutStopSec`, `ExecStartPre`, `ExecStartPost`,
   `ExecStop`, `ExecStopPost`, `ExecReload`; `[Install]` `WantedBy`;
-  `[Quadlet]` `DefaultDependencies`;
+  `[Quadlet]` `DefaultDependencies`. `Wants=`, `Requires=`, `After=`,
+  `Before=` and `PartOf=` may name only units of the repo and
+  `network-online.target`, `network.target`, `local-fs.target`,
+  `remote-fs.target`, `time-sync.target`, `nss-lookup.target`;
+  `WantedBy=` only `multi-user.target` or `default.target`;
+- `PodmanArgs=` or `GlobalArgs=` with an option that changes the image or
+  the root file system (`--infra-image`, `--rootfs`, `--image`, `--pull`,
+  `--root`, `--runtime`, and a few more);
 - any `AutoUpdate=` line, with any value, the label
   `io.containers.autoupdate`, or auto update in `PodmanArgs=`;
 - `Pull=` is not `missing` or `never`;

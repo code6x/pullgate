@@ -42,6 +42,17 @@ SHARED_KEYS = {
 # Keys that would give a unit, a container, a volume or a network the name
 # of something that this instance does not own.
 NAME_KEYS = {"ServiceName", "ContainerName", "VolumeName", "NetworkName", "PodName"}
+# The units that [Unit] and [Install] may name, besides the units of the
+# repo: a unit of the repo must never pull in or order itself with a unit
+# of the host (Wants=poweroff.target would stop the host).
+HOST_TARGETS = {"network-online.target", "network.target", "local-fs.target", "remote-fs.target",
+                "time-sync.target", "nss-lookup.target"}
+INSTALL_TARGETS = {"multi-user.target", "default.target"}
+DEP_KEYS = {"Wants", "Requires", "After", "Before", "PartOf"}
+# Options of PodmanArgs= and GlobalArgs= that name an image or a root
+# file system another way, so the pin by digest would not hold.
+BAD_ARGS = ("--infra-image", "--rootfs", "--image", "--pull", "--authfile", "--root", "--storage-driver",
+            "--config", "--module", "--hooks-dir", "--runtime")
 BAD_CHARS = {"\x7f", "\x85", "\u2028", "\u2029"}
 KEY = re.compile(r"^[A-Za-z][A-Za-z0-9-]*$")
 
@@ -202,6 +213,19 @@ def rules(tree, allow, name=None, unit_dir=None, quadlet_dirs=(), system_dirs=()
                     raise Refuse("%s: [%s] %s= is not allowed; in [%s] this recipe takes only %s" % (f, sec, k, sec, ", ".join(sorted(SHARED_KEYS[sec]))))
             elif sec != KIND_SECTION[kind]:
                 raise Refuse("%s: the section [%s] is not allowed in a .%s file" % (f, sec, kind))
+            if sec == "Unit" and k in DEP_KEYS:
+                ok = HOST_TARGETS | {service_name(x) for x in files}
+                for u in v.split():
+                    if u not in ok:
+                        raise Refuse("%s: [Unit] %s=%s is not allowed; it may name only units of the repo and %s" % (f, k, u, ", ".join(sorted(HOST_TARGETS))))
+            if sec == "Install" and k == "WantedBy":
+                for u in v.split():
+                    if u not in INSTALL_TARGETS:
+                        raise Refuse("%s: [Install] WantedBy=%s is not allowed; use multi-user.target or default.target" % (f, u))
+            if k in ("PodmanArgs", "GlobalArgs"):
+                for word in v.split():
+                    if word.split("=", 1)[0] in BAD_ARGS:
+                        raise Refuse("%s: %s= with %s is not allowed; it can change which image or root file system runs" % (f, k, word.split("=", 1)[0]))
             if k in NAME_KEYS:
                 raise Refuse("%s: %s= is not allowed; the names come from the file names, so they cannot take the name of something else" % (f, k))
             if k == "Image":
