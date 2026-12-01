@@ -155,6 +155,9 @@ tree of the **applied** commit only, in the read-only drift unit:
    times, no counts, no values and no diff text, so the same drift gives
    the same text, and no secret of `--diff` reaches Telegram.
 
+The names of plays and tasks go to Telegram, after Ansible filled in
+their variables: never put a secret variable in a `name:`.
+
 Exit 0: no changed task. Exit 1: drift (the lines above). Exit 2: an
 error (the rules fail, a setting is wrong, `ansible-playbook` fails or is
 cut off, or its output cannot be read); the last line says what and how

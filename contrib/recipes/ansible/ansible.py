@@ -583,7 +583,16 @@ def changed_tasks(log):
         text = f.read(16 << 20).decode("utf-8", "replace")
     play, task, out = "", "", set()
     head = re.compile(r"^(PLAY|TASK|RUNNING HANDLER) \[(.*)\] *\**\s*$")
+    recap, total = False, 0
     for line in text.splitlines():
+        if line.startswith("PLAY RECAP"):
+            recap = True
+            continue
+        if recap:
+            m = re.search(r"\bchanged=(\d+)", line)
+            if m:
+                total += int(m.group(1))
+            continue
         m = head.match(line)
         if m:
             if m.group(1) == "PLAY":
@@ -593,9 +602,13 @@ def changed_tasks(log):
             continue
         if line.startswith("changed: [") and task:
             out.add("%s / %s" % (play, task))
+    # The recap checks the parser: no recap, or changed tasks in the recap
+    # that the parser did not name, is an error, never "no drift".
+    if not recap or (total > 0 and not out):
+        return 2
     for line in sorted(out):
         print(line)
-    return 1 if out else 0
+    return 10 if out else 0
 
 
 def main(argv):

@@ -30,8 +30,17 @@ pg_program "$AP" ansible_playbook
 # 1. The rules of check, on the applied tree.
 an_py rules --tree "$PULLGATE_TREE" >/dev/null 2>&1 || fail "the applied commit fails the rules of check. Fix: push a commit that passes them, and apply it."
 
-# 2. The private temporary folder and the config of apply.
+# 2. The private temporary folder and the config of apply. The output
+# format is fixed by the environment, which comes before any ansible.cfg:
+# the default callback, no cowsay, no colours, no task arguments in the
+# headers. Else the parser below could miss a changed task.
 an_env
+ANSIBLE_STDOUT_CALLBACK=ansible.builtin.default
+ANSIBLE_NOCOWS=1
+ANSIBLE_NOCOLOR=1
+ANSIBLE_FORCE_COLOR=0
+ANSIBLE_DISPLAY_ARGS_TO_STDOUT=0
+export ANSIBLE_STDOUT_CALLBACK ANSIBLE_NOCOWS ANSIBLE_NOCOLOR ANSIBLE_FORCE_COLOR ANSIBLE_DISPLAY_ARGS_TO_STDOUT
 cd -- "$PULLGATE_TREE" || fail "cannot enter the tree."
 
 # 3. The arguments of apply.
@@ -60,11 +69,14 @@ rc=0
 # 5. One stable line per changed task.
 rc=0
 an_py changed --tree "$PULLGATE_TREE" --log "$AN_TMP/drift.log" >"$AN_TMP/changed" 2>/dev/null || rc=$?
+# ansible.py changed: 0 no changed task, 10 drift; anything else is an
+# error (also its exit 1, which Python uses for an uncaught error).
 case $rc in
 0) exit 0 ;;
-1)
+10)
+	[ -s "$AN_TMP/changed" ] || fail "ansible.py found drift but printed no task. Fix: run ansible-playbook --check by hand on the applied tree, as root."
 	cat "$AN_TMP/changed"
 	exit 1
 	;;
-*) fail "the output of ansible-playbook could not be read. Fix: run it by hand on the applied tree, as root, to see why." ;;
+*) fail "the output of ansible-playbook could not be read (no PLAY RECAP, or changed tasks that could not be named). Fix: run it by hand on the applied tree, as root, to see why." ;;
 esac

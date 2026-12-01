@@ -24,7 +24,9 @@ an_load() {
 		-*) pg_die "inventory, limit and connection in $PG_SETTINGS may not start with \"-\". Fix: correct them." ;;
 		esac
 	done
-	AN_TMP=$(mktemp -d)
+	if ! AN_TMP=$(mktemp -d) || [ ! -d "$AN_TMP" ]; then
+		pg_die "mktemp -d failed. Fix: check that /tmp can be written."
+	fi
 	trap 'rm -rf "$AN_TMP"' EXIT
 	HOME=$AN_TMP
 	export HOME
@@ -37,7 +39,7 @@ an_env() {
 	ANSIBLE_HOME=$AN_TMP/ansible
 	ANSIBLE_LOCAL_TEMP=$AN_TMP/tmp
 	ANSIBLE_REMOTE_TEMP=$AN_TMP/remote-tmp
-	mkdir -m 0700 -- "$ANSIBLE_HOME" "$ANSIBLE_LOCAL_TEMP" "$ANSIBLE_REMOTE_TEMP"
+	mkdir -m 0700 -- "$ANSIBLE_HOME" "$ANSIBLE_LOCAL_TEMP" "$ANSIBLE_REMOTE_TEMP" || pg_die "cannot make the temporary folders of Ansible in $AN_TMP."
 	export ANSIBLE_HOME ANSIBLE_LOCAL_TEMP ANSIBLE_REMOTE_TEMP
 	if [ "$USE_TREE_CONFIG" = true ]; then
 		unset ANSIBLE_CONFIG
@@ -45,7 +47,8 @@ an_env() {
 		ANSIBLE_CONFIG=$AN_TMP/ansible.cfg
 		# The usual places of collections and roles that root installed, as
 		# HOME is a temporary folder here.
-		printf '[defaults]\nretry_files_enabled = False\ncollections_path = /root/.ansible/collections:/usr/share/ansible/collections\nroles_path = /root/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles\n' >"$ANSIBLE_CONFIG"
+		printf '[defaults]\nretry_files_enabled = False\ncollections_path = /root/.ansible/collections:/usr/share/ansible/collections\nroles_path = /root/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles\n' >"$ANSIBLE_CONFIG" || pg_die "cannot write $ANSIBLE_CONFIG."
+		[ -f "$ANSIBLE_CONFIG" ] || pg_die "cannot write $ANSIBLE_CONFIG."
 		export ANSIBLE_CONFIG
 	fi
 }

@@ -26,6 +26,7 @@ const fakeAnsible = `#!/bin/sh
 	echo "  cwd=$(pwd)"
 	echo "  ANSIBLE_CONFIG=${ANSIBLE_CONFIG-unset} HOME=$HOME"
 	echo "  ANSIBLE_HOME=$ANSIBLE_HOME ANSIBLE_LOCAL_TEMP=$ANSIBLE_LOCAL_TEMP ANSIBLE_REMOTE_TEMP=$ANSIBLE_REMOTE_TEMP"
+	echo "  format: ${ANSIBLE_STDOUT_CALLBACK-} ${ANSIBLE_NOCOWS-} ${ANSIBLE_NOCOLOR-}"
 	[ -z "$ANSIBLE_CONFIG" ] || [ ! -f "$ANSIBLE_CONFIG" ] || echo "  config: $(tr '\n' ' ' <"$ANSIBLE_CONFIG")"
 } >>"$FAKE_LOG"
 case " $* " in
@@ -420,7 +421,9 @@ func TestAnsibleDrift(t *testing.T) {
 	h := newAnsibleHost(t, "")
 	tr := h.tree(repo(nil))
 	// No changed task: no drift.
-	out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "PULLGATE_DRIFT": "1"})
+	none := filepath.Join(h.base, "none.out")
+	write(t, none, "PLAY [web] ****\nTASK [x] ****\nok: [example-host]\nPLAY RECAP ****\nexample-host : ok=1 changed=0\n", 0o644)
+	out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "PULLGATE_DRIFT": "1", "FAKE_DRIFT_OUT": none})
 	if code != 0 || strings.TrimSpace(out) != "" {
 		t.Fatalf("no drift: code %d:\n%s", code, out)
 	}
@@ -428,13 +431,16 @@ func TestAnsibleDrift(t *testing.T) {
 	if !strings.Contains(log, "ansible-playbook --check --diff -i inventory.ini -c local --limit example-host -- site.yml\n") || strings.Count(log, "ansible-playbook ") != 1 {
 		t.Fatalf("one dry run with the arguments of apply:\n%s", log)
 	}
+	if !strings.Contains(log, "format: ansible.builtin.default 1 1") {
+		t.Fatalf("the output format is fixed by the environment:\n%s", log)
+	}
 	if !strings.Contains(log, "cwd="+tr) || !strings.Contains(log, "config: [defaults] retry_files_enabled = False") || strings.Contains(log, "ansible-galaxy") {
 		t.Fatalf("in the tree, with the config of apply, no galaxy:\n%s", log)
 	}
 	// Changed tasks: the same lines in two runs, also in another order and
 	// with times.
 	runA := "PLAY [web] ****\nTASK [Gathering Facts] ****\nok: [example-host]\nTASK [web : install the config] ****\nchanged: [example-host]\n--- before: /etc/x\n+++ after: /etc/x\n-password=old\n+password=new\nPLAY [db] ****\nTASK [db : start] ****\nchanged: [example-host]\nPLAY RECAP ****\nexample-host : ok=3 changed=2\n"
-	runB := "PLAY [db] ****\nMonday 01 December 2026  10:00:00 +0000 (0:00:01.234)       0:00:02.345 ****\nTASK [db : start] ****\nchanged: [example-host]\nPLAY [web] ****\nTASK [web : install the config] ****\nTuesday 02 December 2026  11:00:00 +0000 (0:00:09.000)       0:00:10.000 ****\nchanged: [example-host]\nRUNNING HANDLER [web : reload] ****\nok: [example-host]\n"
+	runB := "PLAY [db] ****\nMonday 01 December 2026  10:00:00 +0000 (0:00:01.234)       0:00:02.345 ****\nTASK [db : start] ****\nchanged: [example-host]\nPLAY [web] ****\nTASK [web : install the config] ****\nTuesday 02 December 2026  11:00:00 +0000 (0:00:09.000)       0:00:10.000 ****\nchanged: [example-host]\nRUNNING HANDLER [web : reload] ****\nok: [example-host]\nPLAY RECAP ****\nexample-host : ok=4 changed=2\n"
 	var got []string
 	for _, o := range []string{runA, runB} {
 		f := filepath.Join(h.base, "drift.out")
@@ -467,6 +473,27 @@ func TestAnsibleDrift(t *testing.T) {
 	}
 	if h.dockerLog() != "" {
 		t.Fatalf("ansible-playbook ran on a bad tree:\n%s", h.dockerLog())
+	}
+	// Output that the parser cannot read is an error, never "no drift":
+	// no recap (a JSON callback, say), or changed tasks it cannot name
+	// (cowsay headers).
+	for n, o := range map[string]string{
+		"no recap": "{\"plays\": []}\n",
+		"cowsay":   " ____\n< TASK [x] >\n ----\nchanged: [example-host]\nPLAY RECAP ****\nexample-host : ok=1 changed=1\n",
+	} {
+		f := filepath.Join(h.base, "bad.out")
+		write(t, f, o, 0o644)
+		if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": f}); code != 2 {
+			t.Fatalf("%s: code %d:\n%s", n, code, out)
+		}
+	}
+	if !strings.Contains(h.dockerLog(), "ANSIBLE_CONFIG=") {
+		t.Fatal("no log")
+	}
+	// A settings file that does not parse is an error, never a drift.
+	h3 := newAnsibleHost(t, "bogus_key = 1\n")
+	if out, code := h3.run("drift", map[string]string{"PULLGATE_TREE": tr}); code != 2 {
+		t.Fatalf("a bad settings file: code %d:\n%s", code, out)
 	}
 	// A broken setting is an error, never a drift.
 	h2 := newAnsibleHost(t, "inventory = \"-x\"\n")
