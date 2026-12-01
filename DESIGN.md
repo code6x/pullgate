@@ -1106,6 +1106,9 @@ and on `main`) runs twice on separate throwaway runners:
    `doctor` blocks and rejects install commands in unmarked blocks.
    The other run starts at the latest stable published release,
    installed and verified by that tag's own `install.sh --version X.Y.Z`.
+   After bootstrap, it compares the units with that tag's
+   `contrib/systemd/` (`--start-units`), as the checkout holds the units
+   of the build under test.
 2. A local bare repo is the remote. A fake Telegram on `127.0.0.1`
    (`test/units/faketg.py --tap`) records each message and taps Apply on
    each question as the owner. The instance is a recipe, on a fake

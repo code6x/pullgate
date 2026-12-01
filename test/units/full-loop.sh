@@ -41,7 +41,11 @@
 # on a machine you throw away, such as a CI runner.
 #
 # Usage: sudo sh test/units/full-loop.sh PATH-TO-PULLGATE-BINARY [--update-to PATH-TO-NEWER-BINARY]
-#        sudo sh test/units/full-loop.sh --installed X.Y.Z [--update-to PATH-TO-NEWER-BINARY]
+#        sudo sh test/units/full-loop.sh --installed X.Y.Z --start-units DIR [--update-to PATH-TO-NEWER-BINARY]
+#
+# DIR is contrib/systemd of the installed release; step 4 compares the
+# units bootstrap made with it. It is needed with --update-to, because
+# then the checkout holds the units of the newer binary.
 #
 # With --update-to, both binaries must have a release version (built with
 # -ldflags "-X main.version=X.Y.Z"), the second one newer. Then the script
@@ -53,7 +57,8 @@ if [ "$(id -u)" -ne 0 ]; then
 	exit 1
 fi
 usage() {
-	echo "usage: full-loop.sh {PATH-TO-PULLGATE-BINARY | --installed X.Y.Z} [--update-to PATH-TO-NEWER-BINARY]" >&2
+	echo "usage: full-loop.sh {PATH-TO-PULLGATE-BINARY | --installed X.Y.Z [--start-units RELEASE-CHECKOUT/contrib/systemd]} [--update-to PATH-TO-NEWER-BINARY]" >&2
+	echo "--installed with --update-to needs --start-units: the release's own contrib/systemd" >&2
 	exit 64
 }
 installed=""
@@ -72,11 +77,26 @@ case "${1:-}" in
 	shift
 	;;
 esac
-if [ $# -ne 0 ]; then
-	[ $# -eq 2 ] || usage
-	[ "$1" = --update-to ] || usage
-	[ -f "$2" ] || usage
-	update_to="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+start_units=""
+while [ $# -ne 0 ]; do
+	case "$1" in
+	--update-to)
+		if [ -n "$update_to" ] || [ ! -f "${2:-}" ]; then usage; fi
+		update_to="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+		shift 2
+		;;
+	--start-units)
+		if [ -z "$installed" ] || [ -n "$start_units" ] || [ ! -d "${2:-}" ]; then usage; fi
+		start_units="$(cd "$2" && pwd)"
+		shift 2
+		;;
+	*) usage ;;
+	esac
+done
+# A published start with an update target: the checkout holds the
+# target's units, so the start's own units must come from its release.
+if [ -n "$installed" ] && [ -n "$update_to" ] && [ -z "$start_units" ]; then
+	usage
 fi
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -180,11 +200,12 @@ applied_sha() {
 	pullgate status "$name" | sed -n 's/^applied: *//p'
 }
 
+# check_shipped_units DIR: every unit in DIR is the one in /etc/systemd/system.
 check_shipped_units() {
-	for unit_file in "$top"/contrib/systemd/*; do
+	for unit_file in "$1"/*; do
 		unit_name="$(basename "$unit_file")"
 		cmp -s "/etc/systemd/system/$unit_name" "$unit_file" ||
-			err "/etc/systemd/system/$unit_name differs from the shipped unit in contrib/systemd/"
+			err "/etc/systemd/system/$unit_name differs from the shipped unit in $1/"
 	done
 }
 
@@ -502,10 +523,12 @@ want /var/lib/pullgate "root root 711"
 id pullgate >/dev/null || die "bootstrap made no user pullgate"
 id "$check_user" >/dev/null || die "bootstrap made no user $check_user"
 grep -q '^Enabled and started: ' "$boot_out" || die "bootstrap did not enable the units"
-# With a published starting version and an update target, the checkout
-# holds the target's units. Compare them after /update.
-if [ -z "$installed" ] || [ -z "$update_to" ]; then
-	check_shipped_units
+# With a published starting version, its units come from its release
+# (--start-units); the checkout's units are compared after /update.
+if [ -n "$start_units" ]; then
+	check_shipped_units "$start_units"
+elif [ -z "$installed" ] || [ -z "$update_to" ]; then
+	check_shipped_units "$top/contrib/systemd"
 fi
 
 step "5. A good commit: ask, tap, apply"
@@ -614,7 +637,7 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % s
 	[ "$got" = "pullgate $new_v" ] || err "after /update, pullgate --version says '$got', want 'pullgate $new_v'"
 	cmp -s "$update_to" /usr/local/bin/pullgate ||
 		err "/update did not install the build under test"
-	check_shipped_units
+	check_shipped_units "$top/contrib/systemd"
 	grep -q -F 'pullgate-run@.timer' "$texts" || err "the report does not list the unit it installed"
 	grep -q -F 'pullgate-listen.service.d/loop.conf' "$texts" || err "the report does not list the drop-in"
 	[ -f /etc/systemd/system/pullgate-listen.service.d/loop.conf ] || err "/update removed a drop-in"

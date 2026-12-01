@@ -222,7 +222,7 @@ jobs:
         if: matrix.start == 'release'
         env:
           VERSION: ${{ steps.previous.outputs.version }}
-        run: sudo sh test/units/full-loop.sh --installed "$VERSION" --update-to "${RUNNER_TEMP}/new/pullgate"
+        run: sudo sh test/units/full-loop.sh --installed "$VERSION" --start-units previous-release/contrib/systemd --update-to "${RUNNER_TEMP}/new/pullgate"
 
   lint:
     runs-on: ubuntu-latest
