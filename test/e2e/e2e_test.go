@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/telegram/faketg"
 	"github.com/code6x/pullgate/internal/testgit"
 )
@@ -41,8 +42,8 @@ func TestEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	etc, state, spool, live := filepath.Join(base, "etc"), filepath.Join(base, "state"), filepath.Join(base, "spool"), filepath.Join(base, "live")
-	for _, d := range []string{etc, state, spool, live} {
+	etc, state, spoolDir, live := filepath.Join(base, "etc"), filepath.Join(base, "state"), filepath.Join(base, "spool"), filepath.Join(base, "live")
+	for _, d := range []string{etc, state, spoolDir, live} {
 		if err := os.Mkdir(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -73,11 +74,11 @@ instances = ["config-repo"]
 spool_dir = %q
 state_file = %q
 api_url = %q
-`, filepath.Join(etc, "token"), owner, chat, spool, filepath.Join(base, "listener.json"), tg.URL), 0o600)
+`, filepath.Join(etc, "token"), owner, chat, spoolDir, filepath.Join(base, "listener.json"), tg.URL), 0o600)
 
 	pg := func(args ...string) string {
 		t.Helper()
-		all := append([]string{"--config-dir", etc, "--state-dir", state, "--spool-dir", spool}, args...)
+		all := append([]string{"--config-dir", etc, "--state-dir", state, "--spool-dir", spoolDir}, args...)
 		out, err := exec.Command(bin, all...).CombinedOutput()
 		if err != nil {
 			t.Fatalf("pullgate %v: %v\n%s", args, err, out)
@@ -132,7 +133,7 @@ api_url = %q
 	// A tap from someone else does nothing; then the owner taps Apply.
 	tg.Tap(owner+1, chat, q.ID, q.Buttons[0].CallbackData)
 	tg.Tap(owner, chat, q.ID, q.Buttons[0].CallbackData)
-	inbox := filepath.Join(spool, "config-repo", "inbox")
+	inbox := filepath.Join(spoolDir, "config-repo", "inbox")
 	wait(t, "the approval", func() bool {
 		es, _ := os.ReadDir(inbox)
 		return len(es) == 1
@@ -163,10 +164,12 @@ api_url = %q
 	// A /check from someone else writes nothing.
 	tg.Say(owner+1, chat, "/check", false)
 	tg.Say(owner, chat, "/check config-repo", false)
-	checkDir := filepath.Join(spool, "config-repo", "check")
-	wait(t, "the check request", func() bool {
-		es, _ := os.ReadDir(checkDir)
-		return len(es) == 1
+	// Match the path unit: the temporary file can appear before the request
+	// is ready, and a run started then can miss the request.
+	request := filepath.Join(spoolDir, "config-repo", "check", spool.CheckFile)
+	wait(t, "the check request to be published", func() bool {
+		_, err := os.Stat(request)
+		return err == nil
 	})
 	if out := pg("run", "config-repo"); !strings.Contains(out, "result=nothing") {
 		t.Fatalf("run on /check: %s", out)
