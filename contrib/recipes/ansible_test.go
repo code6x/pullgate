@@ -484,8 +484,8 @@ func TestAnsibleDrift(t *testing.T) {
 	// no recap (a JSON callback, say), or changed tasks it cannot name
 	// (cowsay headers).
 	for n, o := range map[string]string{
-		"no recap": "{\"plays\": []}\n",
-		"cowsay":   " ____\n< TASK [x] >\n ----\nchanged: [example-host]\nPLAY RECAP ****\nexample-host : ok=1 changed=1\n",
+		"no recap":        "{\"plays\": []}\n",
+		"cowsay":          " ____\n< TASK [x] >\n ----\nchanged: [example-host]\nPLAY RECAP ****\nexample-host : ok=1 changed=1\n",
 		"one task missed": "PLAY [web] ****\nTASK [a] ****\nchanged: [example-host]\n < TASK [b] >\nchanged: [example-host]\nPLAY RECAP ****\nexample-host : ok=2 changed=2\n",
 	} {
 		f := filepath.Join(h.base, "bad.out")
