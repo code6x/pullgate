@@ -116,6 +116,9 @@ func (e *Env) ignoreAll(st *state.State, paused bool) (Result, error) {
 		}
 		if i := st.FindCode(a.Code); i >= 0 {
 			q := st.Remove(i)
+			if q.Reapply {
+				e.resendDrift() // the next drift run sends the button again
+			}
 			if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
 				delete(st.Marks, q.SHA) // ask again after resume
 			}

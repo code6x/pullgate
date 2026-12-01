@@ -223,6 +223,9 @@ func TestReapplyRefused(t *testing.T) {
 			if o := f.state().Open(); o != nil && (open == nil || o.ID != open.ID) {
 				t.Fatalf("a question was asked: %+v", o)
 			}
+			if rec := f.driftRecord(); rec.SentHash != "" {
+				t.Fatalf("the next drift run must send the button again: %+v", rec)
+			}
 		})
 	}
 }

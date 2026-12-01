@@ -237,12 +237,14 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		}
 		if requests.Reapply > 0 && e.Cfg.Drift.Reapply == config.ReapplyAsk {
 			e.notice("Not asked to apply the same commit again: " + why)
+			e.resendDrift()
 		}
 		return res, nil
 	}
 	if st.InProgress != nil {
 		if requests.Reapply > 0 {
 			e.notice("Not asked to apply the same commit again: an apply was cut off, and the instance is paused.")
+			e.resendDrift()
 		}
 		return CutOff, e.cutOff(st)
 	}
@@ -256,7 +258,8 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	// that failed asks nothing (fail closed).
 	if requests.Reapply > 0 {
 		if err != nil {
-			e.notice("Not asked to apply the same commit again: the run failed. See the journal of the host.")
+			e.notice("Not asked to apply the same commit again: the run failed. See the journal of the host. If the drift stays, the next drift run sends its notice with the button again.")
+			e.resendDrift()
 		} else if r, rerr := e.reapplyRequest(ctx, st); rerr != nil {
 			err = rerr
 		} else if r == ReapplyAsked || r == NotDelivered {
