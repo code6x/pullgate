@@ -156,9 +156,13 @@ jobs:
         run: sudo sh test/units/first-run.sh "${RUNNER_TEMP}/pullgate"
 
   install-loop:
-    name: README install and a full loop under the units
+    name: ${{ matrix.start == 'build' && 'README install and a full loop under the units' || 'Published release and a full loop under the units' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        start: [build, release]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -166,22 +170,59 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - name: Build
-        # Two builds of this commit with release versions: the first is
-        # installed, /update moves it to the second. The versions are far
-        # above every real release, so the daily look at the real GitHub
-        # (before the fake one is in place) finds nothing newer.
+      - name: Build the update target
+        # A release version newer than the two starting versions.
         run: |
-          CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=900.0.0" -o "${RUNNER_TEMP}/pullgate" ./cmd/pullgate
           mkdir -p "${RUNNER_TEMP}/new"
           CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=900.0.1" -o "${RUNNER_TEMP}/new/pullgate" ./cmd/pullgate
+      - name: Build the starting binary
+        if: matrix.start == 'build'
+        run: CGO_ENABLED=0 go build -trimpath -ldflags "-X main.version=900.0.0" -o "${RUNNER_TEMP}/pullgate" ./cmd/pullgate
+      - name: Find the latest stable release
+        if: matrix.start == 'release'
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$(gh release view --repo code6x/pullgate --json tagName --jq .tagName)"
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Expected a stable release tag (vX.Y.Z). Check the latest release."
+            exit 1
+          fi
+          echo "version=${tag#v}" >>"$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: matrix.start == 'release'
+        with:
+          repository: code6x/pullgate
+          ref: refs/tags/v${{ steps.previous.outputs.version }}
+          path: previous-release
+          persist-credentials: false
+      - name: Install the published release with its own installer
+        if: matrix.start == 'release'
+        working-directory: previous-release
+        env:
+          VERSION: ${{ steps.previous.outputs.version }}
+        run: |
+          # Match install-release.yml: install.sh checks the bin directory
+          # and all its parents, including the runner's /usr/local/bin.
+          for d in /usr/local/bin /usr/local /usr; do
+            sudo chown root:root "$d"
+            sudo chmod go-w "$d"
+          done
+          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh ./install.sh --version "$VERSION"
       - name: The README install, a good commit, a failed one, and /update
+        if: matrix.start == 'build'
         # The install commands come from README.md itself. Root and the
         # listener are different users, under the real units. A tap on a
         # fake Telegram applies a commit; a failing commit rolls back
         # (DESIGN.md section 14, issue #27). Then /update installs the
         # second build from a fake GitHub, with its units (issue #9).
         run: sudo sh test/units/full-loop.sh "${RUNNER_TEMP}/pullgate" --update-to "${RUNNER_TEMP}/new/pullgate"
+      - name: A full loop and /update from the published release
+        if: matrix.start == 'release'
+        env:
+          VERSION: ${{ steps.previous.outputs.version }}
+        run: sudo sh test/units/full-loop.sh --installed "$VERSION" --update-to "${RUNNER_TEMP}/new/pullgate"
 
   lint:
     runs-on: ubuntu-latest
