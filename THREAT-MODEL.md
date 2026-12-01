@@ -644,6 +644,11 @@ attestation check is required. There is no setting that skips it.
 be gh 2.93.0 or newer and only root may change it. A release that fails a
 check gets a warning notice, never a question and never the "/update" hint.
 
+CI checks the published starting release with its own installer and
+real attestation verification. The update to the unsigned build under
+test uses fake download and attestation tools on the throwaway runner
+(DESIGN.md section 14).
+
 *Attack: a stolen bot token.* The thief can send `/update` as a message,
 but only the owner's user ID in the owner's chat counts (rule 4), and a
 message holds nothing: the listener writes the six bytes `check\n`. A

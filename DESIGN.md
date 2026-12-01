@@ -1098,17 +1098,17 @@ update (a changed unit, a new unit, a masked unit, a disabled unit, a
 drop-in).
 
 `test/units/full-loop.sh` (CI job `install-loop`, on each pull request
-and on `main`) is the path a user takes, as root on the throwaway runner:
+and on `main`) runs twice on separate throwaway runners:
 
-1. It runs the install commands **from README.md itself**: each install
-   block has a comment line `<!-- install-test:NAME -->` (`binary`,
-   `setup`, `start`) before its `sh` block, and the script runs the block
-   as written, with `NAME` set to `config-repo`.
-   `test/units/readme-block.sh --check` fails when a block is missing, or
-   when an install command (`useradd`, `groupadd`, `install -X`, `chown`,
-   `chmod`, `cp contrib/systemd`, `systemctl enable`) is in an unmarked
-   fenced block. So
-   the README cannot drift from what CI runs.
+1. The source-build run installs 900.0.0, built from the commit under
+   test, using the README's marked `install-test:binary` block.
+   `test/units/readme-block.sh --check` requires the marked `binary` and
+   `doctor` blocks and rejects install commands in unmarked blocks.
+   The other run starts at the latest stable published release,
+   installed and verified by that tag's own `install.sh --version X.Y.Z`.
+   After bootstrap, it compares the units with that tag's
+   `contrib/systemd/` (`--start-units`), as the checkout holds the units
+   of the build under test.
 2. A local bare repo is the remote. A fake Telegram on `127.0.0.1`
    (`test/units/faketg.py --tap`) records each message and taps Apply on
    each question as the owner. The instance is a recipe, on a fake
@@ -1126,14 +1126,16 @@ and on `main`) is the path a user takes, as root on the throwaway runner:
 4. It restarts the listener and checks that it polls again.
 5. A commit whose apply fails: the rollback runs, and its notice reaches
    the fake Telegram.
-6. With `--update-to` (the CI job builds this commit twice, as 900.0.0
-   and 900.0.1): a fake GitHub (a fake `/usr/bin/curl` that serves local
-   files, and a fake gh in `[updates] gh`, because the build under test has
-   no attestation), a changed unit and a drop-in, then `/update` on the
-   fake Telegram. The fake taps Apply; root installs 900.0.1 with the
-   built-in `install.sh`, puts back the shipped unit, lists the drop-in,
-   restarts the listener, and the new listener sends the report.
-7. Each unit of the README `start` block is `enabled` and `active`.
+6. Both CI runs publish the build under test as 900.0.1 on a fake GitHub.
+   A fake `/usr/bin/curl` serves local files, and `[updates] gh` points
+   to a fake gh because the build under test has no attestation. The
+   test edits a unit, adds a drop-in and sends `/update` on fake
+   Telegram. The fake taps Apply. The running version uses its built-in
+   `install.sh` to install 900.0.1. The test compares the installed
+   binary and units with the build under test, checks that the drop-in
+   stays in place, and waits for the restarted listener's report.
+7. Each unit that bootstrap enables is `enabled` and `active`. The
+   README's `doctor` block runs and all checks pass.
 
 After each loop, the outbox must be empty and the listener must have
 logged no error and no warning. So a message that root writes and the
