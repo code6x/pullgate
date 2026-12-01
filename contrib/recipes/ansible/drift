@@ -6,15 +6,17 @@
 # arguments of apply, in a private temporary folder. Never ansible-galaxy.
 # Exit 0: no changed task. Exit 1: drift, one sorted line "PLAY / TASK" per
 # changed task. Exit 2: an error; the last line says what and how to fix.
-set -u
+set -eu
 umask 022
 RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
 # shellcheck source=/dev/null
 . "$RECIPE_DIR/lib/common.sh"
 # shellcheck source=/dev/null
 . "$RECIPE_DIR/ansible.sh"
+# On stderr, so that a failure inside $(...) still shows (pullgate keeps
+# stdout and stderr together); set -e then ends the script with exit 2.
 fail() {
-	echo "drift: $*"
+	echo "drift: $*" >&2
 	exit 2
 }
 # An error of the shared code is an error of the drift command (exit 2),

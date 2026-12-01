@@ -451,6 +451,12 @@ func TestAnsibleDrift(t *testing.T) {
 		}
 		got = append(got, out)
 	}
+	// A loop: many items of one task are one changed task in the recap.
+	loop := filepath.Join(h.base, "loop.out")
+	write(t, loop, "PLAY [web] ****\nTASK [files] ****\nchanged: [example-host] => (item=a)\nchanged: [example-host] => (item=b)\nPLAY RECAP ****\nexample-host : ok=1 changed=1\n", 0o644)
+	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": loop}); code != 1 || out != "web / files\n" {
+		t.Fatalf("a loop: code %d:\n%q", code, out)
+	}
 	want := "db / db : start\nweb / web : install the config\n"
 	if got[0] != want || got[1] != want {
 		t.Fatalf("drift lines:\n%q\n%q\nwant %q", got[0], got[1], want)
@@ -480,6 +486,7 @@ func TestAnsibleDrift(t *testing.T) {
 	for n, o := range map[string]string{
 		"no recap": "{\"plays\": []}\n",
 		"cowsay":   " ____\n< TASK [x] >\n ----\nchanged: [example-host]\nPLAY RECAP ****\nexample-host : ok=1 changed=1\n",
+		"one task missed": "PLAY [web] ****\nTASK [a] ****\nchanged: [example-host]\n < TASK [b] >\nchanged: [example-host]\nPLAY RECAP ****\nexample-host : ok=2 changed=2\n",
 	} {
 		f := filepath.Join(h.base, "bad.out")
 		write(t, f, o, 0o644)
