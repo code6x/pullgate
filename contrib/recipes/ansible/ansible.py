@@ -574,6 +574,30 @@ def recap(log, dry_run):
             print(line)
 
 
+def changed_tasks(log):
+    """The drift of a dry run on the applied commit: one line "PLAY / TASK"
+    per task that reported "changed", with the names as Ansible prints
+    them, sorted and with no duplicates. No times, no counts, no values and
+    no diff text, so the same drift gives the same text."""
+    with open(log, "rb") as f:
+        text = f.read(16 << 20).decode("utf-8", "replace")
+    play, task, out = "", "", set()
+    head = re.compile(r"^(PLAY|TASK|RUNNING HANDLER) \[(.*)\] *\**\s*$")
+    for line in text.splitlines():
+        m = head.match(line)
+        if m:
+            if m.group(1) == "PLAY":
+                play, task = m.group(2), ""
+            else:
+                task = m.group(2)
+            continue
+        if line.startswith("changed: [") and task:
+            out.add("%s / %s" % (play, task))
+    for line in sorted(out):
+        print(line)
+    return 1 if out else 0
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd")
@@ -599,6 +623,8 @@ def main(argv):
             summary(a.old, a.tree, a.playbook, a.inventory, a.limit, a.show_values, a.use_tree_config, a.dry_run_first, a.changed)
         elif a.cmd == "recap":
             recap(a.log, a.dry_run)
+        elif a.cmd == "changed":
+            return changed_tasks(a.log)
         else:
             print("ansible.py: unknown command %s" % a.cmd, file=sys.stderr)
             return 2
