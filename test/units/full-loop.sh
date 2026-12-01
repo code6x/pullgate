@@ -41,7 +41,7 @@
 # on a machine you throw away, such as a CI runner.
 #
 # Usage: sudo sh test/units/full-loop.sh PATH-TO-PULLGATE-BINARY [--update-to PATH-TO-NEWER-BINARY]
-#        sudo sh test/units/full-loop.sh --installed X.Y.Z
+#        sudo sh test/units/full-loop.sh --installed X.Y.Z [--update-to PATH-TO-NEWER-BINARY]
 #
 # With --update-to, both binaries must have a release version (built with
 # -ldflags "-X main.version=X.Y.Z"), the second one newer. Then the script
@@ -53,28 +53,31 @@ if [ "$(id -u)" -ne 0 ]; then
 	exit 1
 fi
 usage() {
-	echo "usage: full-loop.sh PATH-TO-PULLGATE-BINARY [--update-to PATH-TO-NEWER-BINARY] | full-loop.sh --installed X.Y.Z" >&2
+	echo "usage: full-loop.sh {PATH-TO-PULLGATE-BINARY | --installed X.Y.Z} [--update-to PATH-TO-NEWER-BINARY]" >&2
 	exit 64
 }
 installed=""
 binary=""
 update_to=""
-if [ $# -eq 3 ] && [ "$2" = --update-to ]; then
-	[ -f "$3" ] || usage
-	update_to="$(cd "$(dirname "$3")" && pwd)/$(basename "$3")"
-	set -- "$1"
-fi
 case "${1:-}" in
 --installed)
-	[ $# -eq 2 ] || usage
+	[ -n "${2:-}" ] || usage
 	installed="$2"
+	shift 2
 	;;
 "") usage ;;
 *)
-	[ $# -eq 1 ] && [ -f "$1" ] || usage
+	[ -f "$1" ] || usage
 	binary="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"
+	shift
 	;;
 esac
+if [ $# -ne 0 ]; then
+	[ $# -eq 2 ] || usage
+	[ "$1" = --update-to ] || usage
+	[ -f "$2" ] || usage
+	update_to="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"
+fi
 
 here="$(cd "$(dirname "$0")" && pwd)"
 top="$(cd "$here/../.." && pwd)"
@@ -175,6 +178,14 @@ run_until_tip() {
 # applied_sha: the applied SHA that `pullgate status` shows.
 applied_sha() {
 	pullgate status "$name" | sed -n 's/^applied: *//p'
+}
+
+check_shipped_units() {
+	for unit_file in "$top"/contrib/systemd/*; do
+		unit_name="$(basename "$unit_file")"
+		cmp -s "/etc/systemd/system/$unit_name" "$unit_file" ||
+			err "/etc/systemd/system/$unit_name differs from the shipped unit in contrib/systemd/"
+	done
 }
 
 cd "$top"
@@ -491,9 +502,11 @@ want /var/lib/pullgate "root root 711"
 id pullgate >/dev/null || die "bootstrap made no user pullgate"
 id "$check_user" >/dev/null || die "bootstrap made no user $check_user"
 grep -q '^Enabled and started: ' "$boot_out" || die "bootstrap did not enable the units"
-for u in $(pullgate units | python3 -I -c 'import json, sys; print(" ".join(json.load(sys.stdin)["units"]))'); do
-	cmp -s "/etc/systemd/system/$u" "$top/contrib/systemd/$u" || err "/etc/systemd/system/$u is not the unit of contrib/systemd/"
-done
+# With a published starting version and an update target, the checkout
+# holds the target's units. Compare them after /update.
+if [ -z "$installed" ] || [ -z "$update_to" ]; then
+	check_shipped_units
+fi
 
 step "5. A good commit: ask, tap, apply"
 # The timer may have started a run already; start waits for it.
@@ -599,8 +612,9 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % s
 	fi
 	got="$(/usr/local/bin/pullgate --version || true)"
 	[ "$got" = "pullgate $new_v" ] || err "after /update, pullgate --version says '$got', want 'pullgate $new_v'"
-	cmp -s "$top/contrib/systemd/pullgate-run@.timer" /etc/systemd/system/pullgate-run@.timer ||
-		err "/update did not put back the shipped pullgate-run@.timer"
+	cmp -s "$update_to" /usr/local/bin/pullgate ||
+		err "/update did not install the build under test"
+	check_shipped_units
 	grep -q -F 'pullgate-run@.timer' "$texts" || err "the report does not list the unit it installed"
 	grep -q -F 'pullgate-listen.service.d/loop.conf' "$texts" || err "the report does not list the drop-in"
 	[ -f /etc/systemd/system/pullgate-listen.service.d/loop.conf ] || err "/update removed a drop-in"
