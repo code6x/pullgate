@@ -134,9 +134,17 @@ api_url = %q
 	tg.Tap(owner+1, chat, q.ID, q.Buttons[0].CallbackData)
 	tg.Tap(owner, chat, q.ID, q.Buttons[0].CallbackData)
 	inbox := filepath.Join(spoolDir, "config-repo", "inbox")
-	wait(t, "the approval", func() bool {
+	// Count only published files: the listener writes a hidden temporary
+	// file first, and apply skips hidden files.
+	wait(t, "the approval to be published", func() bool {
 		es, _ := os.ReadDir(inbox)
-		return len(es) == 1
+		n := 0
+		for _, e := range es {
+			if !strings.HasPrefix(e.Name(), ".") {
+				n++
+			}
+		}
+		return n == 1
 	})
 
 	if out := pg("apply", "config-repo"); !strings.Contains(out, "result=applied") {
