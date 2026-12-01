@@ -726,6 +726,9 @@ allow_older = false
 settle = "0"           # e.g. "30m": ask only when the branch has not changed for this long
 reask_after = "0"      # e.g. "24h": ask a skipped or expired commit once more after this time
 drift_notices_per_day = 3
+
+[drift]
+reapply = "off"        # or "ask": the drift notice has the button "Apply the same commit again"
 ```
 
 The commands get these environment variables: `PULLGATE_SHA`,
@@ -733,7 +736,8 @@ The commands get these environment variables: `PULLGATE_SHA`,
 `PULLGATE_OLD_TREE` (the same for the applied commit),
 `PULLGATE_CHANGED_FILES` (a file with the changed paths, each ended by a NUL
 byte), `PULLGATE_FAILED_SHA`, `PULLGATE_ROLLBACK` and `PULLGATE_INSTANCE`
-(and `PULLGATE_INSTANCES_FILE` for a manager, above).
+(and `PULLGATE_INSTANCES_FILE` for a manager, above; `PULLGATE_DRIFT` and
+`PULLGATE_REAPPLY` for the drift report, below).
 The full list of keys and what they do is in [DESIGN.md](DESIGN.md),
 sections 5 and 11.
 
@@ -936,6 +940,25 @@ What you get on Telegram:
 - "Drift is gone" once, when the host matches again;
 - a notice when the drift command fails, at most once a day;
 - at most `[limits] drift_notices_per_day` (default 3) in 24 hours.
+
+**Apply the same commit again.** With
+
+```toml
+[drift]
+reapply = "ask"
+```
+
+the drift notice has the button **Apply the same commit again** (for 24
+hours). The tap is only a request: the host then sends the normal question
+about the applied commit, with the drift in it, and you tap Apply or Skip
+as for any commit. It asks only when its own last drift run found a drift
+on the applied commit (at most a day ago), the instance is not paused,
+off, broken or held, no question is open, and `questions_per_day` allows
+it. Also in `auto` mode it asks. `apply` gets `PULLGATE_REAPPLY=1`, and
+`PULLGATE_SHA` and `PULLGATE_OLD_SHA` are the same commit. A failed apply
+is not rolled back (there is no older commit); the commit is held, and a
+newer commit is asked, so you can fix it forward. The default
+`reapply = "off"` only reports.
 
 A drift run does nothing while the instance is paused, off, broken, holds
 a failed commit, or has no applied commit yet. When a run or an apply

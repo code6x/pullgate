@@ -55,6 +55,10 @@ type Question struct {
 	Delivery string `json:"delivery,omitempty"`
 	// Warned is set when a run logged that no receipt came in time.
 	Warned bool `json:"warned,omitempty"`
+	// Reapply marks a question that applies the applied commit again,
+	// after a drift (DESIGN.md section 25). It is the only question for
+	// the applied SHA.
+	Reapply bool `json:"reapply,omitempty"`
 }
 
 // The values of Question.Delivery.
@@ -107,6 +111,7 @@ type State struct {
 	StatusAt   time.Time        `json:"status_at,omitzero"`  // the last /status that was answered
 	PauseNote  time.Time        `json:"pause_note,omitzero"` // the last reply to /pause
 	DoctorAt   time.Time        `json:"doctor_at,omitzero"`  // the last /doctor that was answered
+	ReapplyAt  time.Time        `json:"reapply_at,omitzero"` // the last re-apply request that was taken (DESIGN.md section 25)
 	NextID     int64            `json:"next_id"`
 }
 

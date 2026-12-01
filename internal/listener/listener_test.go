@@ -680,3 +680,105 @@ func TestResumeAndAskAgainCommands(t *testing.T) {
 		t.Fatalf("want 2 answers and 2 usage replies, got %+v", ms)
 	}
 }
+
+// driftNotice puts a drift notice with the re-apply button in the outbox
+// and lets the listener send it.
+func (f *lfix) driftNotice(expires time.Time) int64 {
+	f.t.Helper()
+	if _, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindDrift, Expires: expires, Text: "pullgate on <b>example-host</b>\n⚠ Drift"}); err != nil {
+		f.t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	ms := f.tg.Messages()
+	return ms[len(ms)-1].ID
+}
+
+// checkFiles is the names and the contents of the check directory.
+func (f *lfix) checkFiles() map[string]string {
+	f.t.Helper()
+	out := map[string]string{}
+	es, _ := os.ReadDir(f.d.CheckDir())
+	for _, e := range es {
+		b, _ := os.ReadFile(filepath.Join(f.d.CheckDir(), e.Name()))
+		out[e.Name()] = string(b)
+	}
+	return out
+}
+
+// TestReapplyTapWritesOnlyTheRequest: a tap on the re-apply button of a
+// drift notice writes exactly check/reapply, once (DESIGN.md section 25).
+func TestReapplyTapWritesOnlyTheRequest(t *testing.T) {
+	f := newL(t)
+	msg := f.driftNotice(f.now.Add(24 * time.Hour))
+	sent := f.tg.Messages()[len(f.tg.Messages())-1]
+	if len(sent.Buttons) != 1 || sent.Buttons[0].CallbackData != ReapplyData || sent.Buttons[0].Text != "Apply the same commit again" {
+		t.Fatalf("the drift notice has one button: %+v", sent)
+	}
+	f.tap(owner, chat, msg, ReapplyData)
+	if got := f.checkFiles(); len(got) != 1 || got[spool.RequestReapply] != "reapply\n" {
+		t.Fatalf("check files: %v", got)
+	}
+	if es := f.approvals(); len(es) != 0 {
+		t.Fatal("no approval")
+	}
+	last := f.tg.Messages()[len(f.tg.Messages())-1]
+	if last.Method != "editMessageText" || !strings.Contains(last.Text, "Re-apply asked") || len(last.Buttons) != 0 {
+		t.Fatalf("the notice says so and loses its button: %+v", last)
+	}
+	// A second tap does nothing.
+	_ = os.Remove(filepath.Join(f.d.CheckDir(), spool.RequestReapply))
+	f.tap(owner, chat, msg, ReapplyData)
+	if got := f.checkFiles(); len(got) != 0 {
+		t.Fatalf("a second tap writes nothing: %v", got)
+	}
+}
+
+func TestReapplyTapsThatDoNotCount(t *testing.T) {
+	cases := map[string]func(f *lfix, msg int64){
+		"another user":    func(f *lfix, msg int64) { f.tap(owner+1, chat, msg, ReapplyData) },
+		"another chat":    func(f *lfix, msg int64) { f.tap(owner, chat+1, msg, ReapplyData) },
+		"unknown message": func(f *lfix, msg int64) { f.tap(owner, chat, msg+5, ReapplyData) },
+		"after the time limit": func(f *lfix, msg int64) {
+			f.now = f.now.Add(25 * time.Hour)
+			f.tap(owner, chat, msg, ReapplyData)
+		},
+		"edited message": func(f *lfix, msg int64) {
+			f.tg.EditByThief(msg, "harmless text")
+			f.tap(owner, chat, msg, ReapplyData)
+		},
+		"a question message": func(f *lfix, _ int64) {
+			q := f.ask(1, code)
+			f.tap(owner, chat, q, ReapplyData)
+		},
+		"an older notice": func(f *lfix, msg int64) {
+			f.driftNotice(f.now.Add(24 * time.Hour)) // replaces it
+			f.tap(owner, chat, msg, ReapplyData)
+		},
+	}
+	for n, c := range cases {
+		t.Run(n, func(t *testing.T) {
+			f := newL(t)
+			msg := f.driftNotice(f.now.Add(24 * time.Hour))
+			c(f, msg)
+			if got := f.checkFiles(); len(got) != 0 {
+				t.Fatalf("the tap must write nothing, got %v", got)
+			}
+			if a := f.tg.Answers; len(a) == 0 || a[len(a)-1] != Closed {
+				t.Fatalf("the tap must get the answer %q, got %v", Closed, a)
+			}
+		})
+	}
+}
+
+// TestOldDriftNoticeHasNoButton: a drift notice past its time is sent
+// without the button.
+func TestOldDriftNoticeHasNoButton(t *testing.T) {
+	f := newL(t)
+	f.driftNotice(f.now.Add(-time.Minute))
+	if m := f.tg.Messages()[len(f.tg.Messages())-1]; m.Method != "sendMessage" || len(m.Buttons) != 0 {
+		t.Fatalf("no button: %+v", m)
+	}
+	if len(f.l.st.Drift) != 0 {
+		t.Fatal("nothing kept")
+	}
+}

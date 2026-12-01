@@ -98,7 +98,11 @@ func (e *Env) expire(st *state.State) {
 		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
 			st.SetMark(q.SHA, state.MarkExpired, now)
 		}
-		if q.Open && !q.Auto {
+		switch {
+		case q.Open && q.Reapply:
+			e.edit(q.ID, "This question to apply "+code(q.SHA)+" again expired. If the drift stays, the next drift run sends its notice with the button again.")
+			e.resendDrift()
+		case q.Open && !q.Auto:
 			e.edit(q.ID, "This question for "+code(q.SHA)+" expired. "+e.againHint())
 		}
 		e.Log.Info("question expired", "question", q.ID, "sha", q.SHA)
@@ -210,6 +214,10 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	requested := requests.Check > 0
 	if requested {
 		if r := e.limitCheck(st); r != "" {
+			if requests.Reapply > 0 {
+				e.notice("Not asked to apply the same commit again: a check ran less than a minute ago. If the drift stays, the next drift run sends its notice with the button again.")
+				e.resendDrift()
+			}
 			return r, e.Dir.Save(st)
 		}
 		if err := e.Dir.Save(st); err != nil {
@@ -227,15 +235,33 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		if requested {
 			e.notice(why)
 		}
+		if requests.Reapply > 0 && e.Cfg.Drift.Reapply == config.ReapplyAsk {
+			e.notice("Not asked to apply the same commit again: " + why)
+		}
 		return res, nil
 	}
 	if st.InProgress != nil {
+		if requests.Reapply > 0 {
+			e.notice("Not asked to apply the same commit again: an apply was cut off, and the instance is paused.")
+		}
 		return CutOff, e.cutOff(st)
 	}
 	limitNote := st.LimitNote
 	res, err := e.fetchAndDecide(ctx, st)
 	if requested {
 		e.checkReply(st, res, err, !st.LimitNote.Equal(limitNote))
+	}
+	// A tap on the re-apply button of a drift notice: after the normal
+	// run, so that a new commit comes first (DESIGN.md section 25). A run
+	// that failed asks nothing (fail closed).
+	if requests.Reapply > 0 {
+		if err != nil {
+			e.notice("Not asked to apply the same commit again: the run failed. See the journal of the host.")
+		} else if r, rerr := e.reapplyRequest(ctx, st); rerr != nil {
+			err = rerr
+		} else if r == ReapplyAsked || r == NotDelivered {
+			res = r
+		}
 	}
 	if serr := e.Dir.Save(st); serr != nil && err == nil {
 		err = serr
@@ -361,6 +387,8 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	now := e.now()
 	open := st.Open()
 	switch {
+	case tip == st.Applied && open != nil && open.Reapply:
+		return Nothing, nil // the question to apply it again stays open
 	case tip == st.Applied:
 		e.closeOpen(st, "the branch is back to the applied commit.")
 		return Nothing, nil
@@ -511,8 +539,14 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 			q.Summary = out
 		}
 	}
-	text := q.Text()
+	return e.askQuestion(ctx, st, tip, q.Text(), ask, false)
+}
 
+// askQuestion records a question for tip and writes it to the outbox, or,
+// when ask is false (auto mode), the auto approval. A re-apply question
+// (DESIGN.md section 25) sets no mark: its SHA is the applied one.
+func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, ask, reapply bool) (Result, error) {
+	now := e.now()
 	e.closeOpen(st, "a newer commit replaced this question.")
 	c, err := state.NewCode()
 	if err != nil {
@@ -521,7 +555,7 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	nq := state.Question{
 		ID: st.NextID, Code: c, SHA: tip, Base: st.Applied, Asked: now,
 		Expires: now.Add(e.Cfg.Limits.ApprovalTTL.Duration), Open: true,
-		Auto: !ask,
+		Auto: !ask, Reapply: reapply,
 	}
 	if ask {
 		// Saved with the question before the file exists, so a receipt
@@ -530,7 +564,9 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	}
 	st.NextID++
 	st.Questions = append(st.Questions, nq)
-	st.SetMark(tip, state.MarkAsked, now)
+	if !reapply {
+		st.SetMark(tip, state.MarkAsked, now)
+	}
 	if err := e.Dir.Save(st); err != nil {
 		return "", err
 	}
@@ -540,7 +576,9 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 		if i := st.FindCode(c); i >= 0 {
 			st.Remove(i)
 		}
-		delete(st.Marks, tip)
+		if !reapply {
+			delete(st.Marks, tip)
+		}
 		return "", err
 	}
 	if nq.Auto {

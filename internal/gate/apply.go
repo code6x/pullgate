@@ -139,12 +139,20 @@ func (e *Env) handle(ctx context.Context, st *state.State, a spool.Approval) (Re
 		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
 			st.SetMark(q.SHA, state.MarkExpired, now)
 		}
+		if q.Reapply {
+			e.resendDrift() // the next drift run sends the button again
+		}
 		e.Log.Warn("approval out of its time; ignored", "question", q.ID, "sha", q.SHA)
 		e.reply(q.ID, "The tap for "+code(q.SHA)+" came outside the time limit of the question, so it was ignored.")
 		return Ignored, false, e.Dir.Save(st)
 	}
 	if err := e.Dir.Save(st); err != nil {
 		return "", true, err
+	}
+	if a.Action == "skip" && q.Reapply {
+		e.Log.Info("skipped: the applied commit is not applied again", "sha", q.SHA)
+		e.reply(q.ID, "Skipped. "+code(q.SHA)+" is not applied again. A new drift notice comes when the drift changes.")
+		return Skipped, false, nil
 	}
 	if a.Action == "skip" {
 		st.SetMark(q.SHA, state.MarkSkipped, now)
@@ -160,6 +168,10 @@ func (e *Env) handle(ctx context.Context, st *state.State, a spool.Approval) (Re
 // applySHA applies the SHA of question q, taken from root's own state.
 func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (Result, error) {
 	sha, now := q.SHA, e.now()
+	if q.Reapply && !q.Auto {
+		// The one exception to "applied already" (DESIGN.md section 25).
+		return e.reapplySHA(ctx, st, q)
+	}
 	if sha == st.Applied {
 		e.reply(q.ID, code(sha)+" is applied already.")
 		return Ignored, nil
@@ -212,7 +224,7 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 	defer t.remove()
 
 	wasBroken := st.Broken
-	report, err := e.tryApply(ctx, t, "apply", sha, old, failedSHA(st), false)
+	report, err := e.tryApply(ctx, t, "apply", sha, old, failedSHA(st), false, false)
 	if stopped(ctx, err) {
 		return "", err // in_progress stays: the next start pauses
 	}
@@ -271,7 +283,7 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 			return "", err
 		}
 		e.ghSend() // the failure and the rollback's create go out before the rollback
-		_, rerr := e.tryApply(ctx, t, "rb", old, sha, sha, true)
+		_, rerr := e.tryApply(ctx, t, "rb", old, sha, sha, true, false)
 		if stopped(ctx, rerr) {
 			return "", rerr
 		}
@@ -344,13 +356,15 @@ func stopped(ctx context.Context, err error) bool {
 // tryApply exports fresh trees and runs apply, then health. Outside a
 // rollback, apply gets a report file; report is its text for the
 // message (DESIGN.md section 11), "" when it is empty.
-func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed string, rollback bool) (report string, err error) {
+// With reapply, sha and old are the same applied SHA (DESIGN.md section 25).
+func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed string, rollback, reapply bool) (report string, err error) {
 	p, err := e.prepare(ctx, t, tag, sha, old)
 	if err != nil {
 		return "", fmt.Errorf("prepare: %w", err)
 	}
 	p.env.Failed = failed
 	p.env.Rollback = rollback
+	p.env.Reapply = reapply
 	if !rollback {
 		p.env.Report = filepath.Join(t.dir, tag+"-report")
 		f, err := os.OpenFile(p.env.Report, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
