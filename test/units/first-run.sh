@@ -223,6 +223,8 @@ for u in pullgate-listen.service "pullgate-apply@$name.path" "pullgate-run@$name
 	fi
 done
 
+sh "$here/check-sandbox.sh" || err "check-sandbox.sh failed"
+
 if [ "$fail" -ne 0 ]; then
 	exit 1
 fi
