@@ -513,7 +513,6 @@ exit 0
 FAKE
 	chown root:root "$lib/gh"
 	chmod 0755 "$lib/gh"
-	cp /etc/pullgate/listener.toml "$out/listener.before-update"
 	printf '\n[updates]\ngh = "%s"\n' "$lib/gh" >>/etc/pullgate/listener.toml
 fi
 
@@ -658,8 +657,6 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % s
 	journalctl --no-pager -o cat -u pullgate-update.service | grep -q 'msg=updated ' || err "pullgate-update.service did not log 'updated'"
 	systemctl is-active --quiet pullgate-listen.service || err "the listener is not active after /update"
 	listener_read_all "after /update"
-	cat "$out/listener.before-update" >/etc/pullgate/listener.toml
-	systemctl restart pullgate-listen.service
 fi
 
 step "9. Every unit that bootstrap enables"

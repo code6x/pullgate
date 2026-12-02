@@ -48,8 +48,10 @@ func (o *Options) writeAddedInstances(gid int, entries map[string]string) error 
 	if err != nil {
 		return err
 	}
-	if want, ok := entries["listener.toml"]; ok && owned.Hash(b) != want {
-		return fmt.Errorf("%s differs from what bootstrap recorded. Fix: find the tool that wrote it or run bootstrap without --add to pair again", p)
+	if want, ok := entries["listener.toml"]; ok {
+		if got, err := owned.ListenerHash(b); err != nil || got != want {
+			return fmt.Errorf("%s differs from what bootstrap recorded. Fix: find the tool that wrote it or run bootstrap without --add to pair again", p)
+		}
 	}
 	var t map[string]any
 	if _, err := toml.Decode(string(b), &t); err != nil {
@@ -70,7 +72,11 @@ func (o *Options) writeAddedInstances(gid int, entries map[string]string) error 
 	if err := writeOwned(p, out.Bytes(), 0o640, gid); err != nil {
 		return err
 	}
-	entries["listener.toml"] = owned.Hash(out.Bytes())
+	h, err := owned.ListenerHash(out.Bytes())
+	if err != nil {
+		return err
+	}
+	entries["listener.toml"] = h
 	o.say("Wrote %s: the instances are now %s.", p, strings.Join(names, ", "))
 	return nil
 }

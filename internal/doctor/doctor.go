@@ -340,8 +340,8 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 	o := d.o
 	what := "instance " + name
 	if config.ValidName(name) {
-		d.checkOwnedFile(name+".key", false)
-		d.checkOwnedFile(name+".known_hosts", false)
+		d.checkOwnedFile(name+".key", false, fixKey)
+		d.checkOwnedFile(name+".known_hosts", false, fixHosts)
 	}
 	cfg, err := config.Load(o.ConfigDir, name, o.UID)
 	if err != nil && o.Public {
@@ -359,7 +359,7 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 		return
 	}
 	if want, ok := d.owned[name+".toml"]; ok && cfg.Mode != want {
-		d.note("bootstrap drift", cfg.Path+" mode"+ownedFix)
+		d.note("bootstrap drift", cfg.Path+" mode"+ownedFix+fixMode)
 	}
 	env, err := gate.New(cfg, o.StateDir, o.SpoolDir, o.UID, slog.New(slog.DiscardHandler), io.Discard)
 	if err != nil {

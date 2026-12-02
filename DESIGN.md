@@ -1529,7 +1529,9 @@ config tool, for example Ansible run by an instance, must not write them.
 `listener.toml` says so in its first lines.
 
 Bootstrap records the SHA-256 of each of those files it writes and the
-effective mode of each instance config it writes. It saves the baseline
+effective mode of each instance config it writes. For `listener.toml`
+the hash leaves out comments and the `[updates]` table, which the owner
+edits by hand (section 15). It saves the baseline
 atomically in `/var/lib/pullgate/bootstrap-owned.json`, owned by root,
 mode 0600. It holds the update lock for each write and its baseline update.
 `--add` updates the listener hash after adding the instance names. If a
@@ -1577,8 +1579,11 @@ The checks:
   problem. A recorded key, known hosts file or mode that differs gets a
   note. The regular safety checks still apply. Doctor also reports an
   unsafe or unreadable baseline as a problem. It prints no file contents,
-  hashes or mode values for this check. Find the tool that wrote the file
-  and restore the expected value, or run bootstrap to rewrite the file.
+  hashes or mode values for this check. Each fix says: find the tool that
+  wrote the file and restore the expected value, or pair again without
+  `--add` (listener config, token), remove the key and run bootstrap
+  (a new deploy key), run bootstrap (known hosts), or set `mode` back.
+  A missing state directory (before the first run) means no baseline.
   Telegram's `/doctor` skips this check because it reads secret files.
 - **Owners and modes, as read back.** The type (a directory, or a regular
   file for `state.json`), and: the state directory, the clone, the

@@ -212,8 +212,11 @@ notes the directories that the first run makes.
 If a recorded file or mode differs, doctor names it and gives a fix.
 Changes to `listener.toml` or `bot-token` are problems. Changes to a deploy
 key, known hosts file or instance mode are notes. Find the tool that
-wrote it and restore the expected value, or run bootstrap to rewrite it.
-Re-pair without `--add` to rewrite the listener config and bot token.
+wrote it and restore the expected value. Or let bootstrap write it again:
+pair again without `--add` for the listener config and bot token; remove
+the key (and its `.pub`) for a new deploy key; any run for the known hosts
+file. Set a changed `mode` back by hand. Comments and the `[updates]`
+table of `listener.toml` are yours to edit: they are not checked.
 
 **When a question does not come.** The listener writes a receipt for each
 message it sends. A run logs `asked` only after the receipt. Without one,

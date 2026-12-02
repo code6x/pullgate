@@ -2,6 +2,7 @@
 package owned
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,8 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+
+	"github.com/BurntSushi/toml"
 
 	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/state"
@@ -34,10 +37,39 @@ func FileHash(path string, uid uint32) (string, error) {
 	return Hash(data), nil
 }
 
+// ListenerHash hashes listener.toml without its comments and without the
+// [updates] table: the owner may edit [updates] by hand (DESIGN.md
+// section 15), so it is not drift.
+func ListenerHash(data []byte) (string, error) {
+	var t map[string]any
+	if _, err := toml.Decode(string(data), &t); err != nil {
+		return "", errors.New("not valid TOML")
+	}
+	delete(t, "updates")
+	var b bytes.Buffer
+	if err := toml.NewEncoder(&b).Encode(t); err != nil {
+		return "", err
+	}
+	return Hash(b.Bytes()), nil
+}
+
+// ListenerFileHash is FileHash for listener.toml (see ListenerHash).
+func ListenerFileHash(path string, uid uint32) (string, error) {
+	data, err := read(path, uid, false)
+	if err != nil {
+		return "", err
+	}
+	return ListenerHash(data)
+}
+
 func read(path string, uid uint32, private bool) ([]byte, error) {
-	if err := safedir.CheckParents(filepath.Dir(path), uid); err != nil {
-		// An absent parent is different from an absent baseline.
-		return nil, errors.New("unsafe or missing parent directory")
+	dir := filepath.Dir(path)
+	if err := safedir.CheckParents(dir, uid); err != nil {
+		// A missing directory means no file yet (before the first run).
+		if _, serr := os.Lstat(dir); errors.Is(serr, os.ErrNotExist) {
+			return nil, serr
+		}
+		return nil, errors.New("unsafe parent directory")
 	}
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // protected parent and the file is checked below
 	if err != nil {

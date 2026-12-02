@@ -36,7 +36,11 @@ func TestBootstrapRecordsOwnedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"listener.toml", "bot-token", "config-repo.key", "config-repo.known_hosts"} {
-		hash, err := owned.FileHash(filepath.Join(f.etc, name), s.UID)
+		hashFile := owned.FileHash
+		if name == "listener.toml" {
+			hashFile = owned.ListenerFileHash
+		}
+		hash, err := hashFile(filepath.Join(f.etc, name), s.UID)
 		if err != nil || hash != entries[name] {
 			t.Fatalf("incorrect baseline for %s: %v", name, err)
 		}
@@ -79,10 +83,26 @@ func TestAddDoesNotAcceptListenerDrift(t *testing.T) {
 	}
 	path := f.o.listenerPath()
 	b, err := os.ReadFile(path)
-	if err != nil || owned.Hash(b) != entries["listener.toml"] {
+	if h, herr := owned.ListenerHash(b); err != nil || herr != nil || h != entries["listener.toml"] {
 		t.Fatal("--add did not update the listener baseline")
 	}
-	if err := os.WriteFile(path, append(b, '\n'), 0o640); err != nil {
+	// The owner may edit [updates] by hand: --add keeps working.
+	b = append(b, "\n[updates]\ncheck = false\n"...)
+	if err := os.WriteFile(path, b, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	f.o.Instances = []Instance{{Name: "example-web"}}
+	if err := add(); err != nil {
+		t.Fatalf("--add refused an [updates] edit: %v", err)
+	}
+	if b, err = os.ReadFile(path); err != nil || !bytes.Contains(b, []byte("check = false")) {
+		t.Fatal("--add lost the [updates] edit")
+	}
+	if entries, err = owned.Load(s.StateDir, s.UID); err != nil {
+		t.Fatal(err)
+	}
+	f.o.Instances = []Instance{{Name: "example-api"}}
+	if err := os.WriteFile(path, append([]byte("x_outside = 1\n"), b...), 0o640); err != nil {
 		t.Fatal(err)
 	}
 	if err := add(); err == nil || !strings.Contains(err.Error(), "Fix:") {

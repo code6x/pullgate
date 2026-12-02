@@ -598,7 +598,11 @@ func (o *Options) writeListener(token string, owner, chat int64, gid int, entrie
 	if err := state.WriteFileAtomic(filepath.Join(o.EtcDir, "bot-token"), data, 0o600); err != nil {
 		return err
 	}
-	entries["listener.toml"], entries["bot-token"] = owned.Hash(b.Bytes()), owned.Hash(data)
+	h, err := owned.ListenerHash(b.Bytes())
+	if err != nil {
+		return err
+	}
+	entries["listener.toml"], entries["bot-token"] = h, owned.Hash(data)
 	return nil
 }
 
