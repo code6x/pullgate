@@ -1,0 +1,54 @@
+package doctor
+
+import (
+	"path/filepath"
+
+	"github.com/code6x/pullgate/internal/owned"
+)
+
+const ownedFix = " differs from what bootstrap recorded. Fix: find the tool that wrote it and restore the expected value"
+
+// The second half of each fix: what bootstrap does to rewrite the file.
+const (
+	fixPair  = ", or pair again: run pullgate bootstrap without --add"
+	fixKey   = ", or remove the key and its .pub, run pullgate bootstrap again and give the new public key to the Git host"
+	fixHosts = ", or run pullgate bootstrap again to rewrite it"
+	fixMode  = ", or set mode = \"ask\" again"
+)
+
+func (d *doc) checkOwnedFiles() {
+	if d.o.Public {
+		return
+	}
+	entries, err := owned.Load(d.o.StateDir, d.o.UID)
+	if err != nil {
+		d.problem("bootstrap baseline", err.Error())
+		return
+	}
+	d.owned = entries
+	if filepath.Clean(d.o.Listener) == filepath.Join(d.o.ConfigDir, "listener.toml") {
+		d.checkOwnedFile("listener.toml", true, fixPair)
+	}
+	d.checkOwnedFile("bot-token", true, fixPair)
+}
+
+func (d *doc) checkOwnedFile(name string, critical bool, fix string) {
+	want, ok := d.owned[name]
+	if !ok {
+		return
+	}
+	path := filepath.Join(d.o.ConfigDir, name)
+	hash := owned.FileHash
+	if name == "listener.toml" {
+		hash = owned.ListenerFileHash
+	}
+	got, err := hash(path, d.o.UID)
+	if err == nil && got == want {
+		return
+	}
+	if critical {
+		d.problem("bootstrap drift", path+ownedFix+fix)
+	} else {
+		d.note("bootstrap drift", path+ownedFix+fix)
+	}
+}

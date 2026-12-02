@@ -307,7 +307,7 @@ func TestGitHubKey(t *testing.T) {
 	}
 	f := newFx(t)
 	kh := filepath.Join(f.etc, "x.known_hosts")
-	if err := f.o.knownHosts(Instance{Name: "config-repo"}, kh); err != nil {
+	if err := f.o.knownHosts(context.Background(), Instance{Name: "config-repo"}, kh); err != nil {
 		t.Fatal(err)
 	}
 	if b, _ := os.ReadFile(kh); string(b) != GitHubKnownHosts {
@@ -318,7 +318,7 @@ func TestGitHubKey(t *testing.T) {
 	}
 	bad := filepath.Join(f.etc, "bad")
 	_ = os.WriteFile(bad, []byte("git.example.com ssh-ed25519 !!!\n"), 0o600)
-	if err := f.o.knownHosts(Instance{Name: "config-repo", KnownHosts: bad}, kh); err == nil {
+	if err := f.o.knownHosts(context.Background(), Instance{Name: "config-repo", KnownHosts: bad}, kh); err == nil {
 		t.Fatal("a bad known_hosts file must be refused")
 	}
 }

@@ -181,9 +181,10 @@ pullgate bootstrap --recipe https://github.com/OWNER/REPO/releases/download/vX.Y
     --instance config-repo --repo git@github.com:example/config-repo.git
 ```
 
-`listener.toml`, the token, the deploy key and the known hosts file are
-pullgate's own files: no other config tool (for example Ansible, run by
-an instance) may write them.
+`listener.toml`, the token, the deploy key, the known hosts file and the
+instance `mode` belong to pullgate. Keep them out of other config tools.
+Bootstrap saves a private record of what it writes so local doctor can
+report changes made later.
 
 Every step logs to the journal: `journalctl -t pullgate`.
 
@@ -207,6 +208,18 @@ reach your chat (it sends no message). `--github` reads the repo and its
 deployments with the `[github]` token (GET only). Run it after the install, after an
 update, and whenever a question does not come. Before the first run, it
 notes the directories that the first run makes.
+
+If a recorded file or mode differs, doctor names it and gives a fix.
+Changes to `listener.toml` or `bot-token` are problems. Changes to a deploy
+key, known hosts file or instance mode are notes. Find the tool that
+wrote it and restore the expected value. Or let bootstrap write it again:
+pair again without `--add` for the listener config and bot token; remove
+the key (and its `.pub`) for a new deploy key; any run for the known hosts
+file. Set a changed `mode` back to `"ask"` by hand.
+
+Comments and the `[updates]` table of `listener.toml` are yours to edit:
+they are not checked. Pairing again writes a new `listener.toml`, so copy
+your `[updates]` table back after it.
 
 **When a question does not come.** The listener writes a receipt for each
 message it sends. A run logs `asked` only after the receipt. Without one,

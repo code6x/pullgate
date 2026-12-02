@@ -94,6 +94,7 @@ var required = map[string]bool{
 }
 
 type doc struct {
+	owned    map[string]string
 	o        *Options
 	problems int
 	keys     map[string][]string // deploy key path -> the instances that use it
@@ -114,6 +115,7 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 // Run runs every check and returns the number of problems.
 func Run(ctx context.Context, o *Options) int {
 	d := &doc{o: o}
+	d.checkOwnedFiles()
 	if o.Version == "dev" {
 		d.note("version", "pullgate dev: a build without a version, so the units cannot be matched to a release")
 	} else {
@@ -337,6 +339,10 @@ func ReadBack(w Want) error {
 func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 	o := d.o
 	what := "instance " + name
+	if config.ValidName(name) {
+		d.checkOwnedFile(name+".key", false, fixKey)
+		d.checkOwnedFile(name+".known_hosts", false, fixHosts)
+	}
 	cfg, err := config.Load(o.ConfigDir, name, o.UID)
 	if err != nil && o.Public {
 		// The error may quote a value of the config (the repo url): from
@@ -351,6 +357,9 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 		}
 		d.problem(what, msg)
 		return
+	}
+	if want, ok := d.owned[name+".toml"]; ok && cfg.Mode != want {
+		d.note("bootstrap drift", cfg.Path+" mode"+ownedFix+fixMode)
 	}
 	env, err := gate.New(cfg, o.StateDir, o.SpoolDir, o.UID, slog.New(slog.DiscardHandler), io.Discard)
 	if err != nil {

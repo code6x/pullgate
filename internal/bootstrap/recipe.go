@@ -285,7 +285,7 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 // already is kept, and the diff is shown; with --replace-config it is
 // replaced, and a backup kept. It says whether NAME.toml is now the
 // recipe's config.
-func (o *Options) recipeConfig(name string, rr *recipeRun) (bool, error) {
+func (o *Options) recipeConfig(ctx context.Context, name string, rr *recipeRun) (bool, error) {
 	p := o.instanceConfig(name)
 	b := rr.configs[name]
 	old, err := os.ReadFile(p) //nolint:gosec // root's own config folder
@@ -313,7 +313,7 @@ func (o *Options) recipeConfig(name string, rr *recipeRun) (bool, error) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	if err := state.WriteFileAtomic(p, b, 0o600); err != nil {
+	if err := o.writeInstanceMode(ctx, p, b); err != nil {
 		return false, err
 	}
 	o.say("Instance %s: wrote %s from the recipe (mode = \"ask\").", name, p)

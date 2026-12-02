@@ -1,0 +1,116 @@
+package bootstrap
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/owned"
+)
+
+func TestBootstrapRecordsOwnedFiles(t *testing.T) {
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Skip("ssh-keygen required")
+	}
+	f := newSetupFx(t)
+	hosts := filepath.Join(f.etc, "example-host-keys")
+	fixture := base64.StdEncoding.EncodeToString([]byte("host key fixture"))
+	if err := os.WriteFile(hosts, []byte("git.example.com ssh-ed25519 "+fixture+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.o.Instances[0].URL = "git@git.example.com:example/config-repo.git"
+	f.o.Instances[0].KnownHosts = hosts
+	f.o.Probe = func(context.Context, string, string, string, string) error { return nil }
+	if err := f.pair(); err != nil {
+		t.Fatal(err)
+	}
+	s := f.o.Setup
+	entries, err := owned.Load(s.StateDir, s.UID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"listener.toml", "bot-token", "config-repo.key", "config-repo.known_hosts"} {
+		hashFile := owned.FileHash
+		if name == "listener.toml" {
+			hashFile = owned.ListenerFileHash
+		}
+		hash, err := hashFile(filepath.Join(f.etc, name), s.UID)
+		if err != nil || hash != entries[name] {
+			t.Fatalf("incorrect baseline for %s: %v", name, err)
+		}
+	}
+	if len(entries) != 5 || entries["config-repo.toml"] != config.ModeAsk {
+		t.Fatal("baseline does not contain only the expected files and mode")
+	}
+	path := filepath.Join(s.StateDir, owned.Filename)
+	fi, err := os.Stat(path)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("baseline must be private: %v", err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(b, []byte(token)) || bytes.Contains(b, []byte("PRIVATE KEY")) {
+		t.Fatal("could not read baseline safely")
+	}
+}
+
+func TestAddDoesNotAcceptListenerDrift(t *testing.T) {
+	f := newSetupFx(t)
+	if err := f.pair(); err != nil {
+		t.Fatal(err)
+	}
+	s := f.o.Setup
+	ctx := context.Background()
+	gid, err := f.o.listenerGID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func() error {
+		return f.o.withUpdateLock(ctx, func() error { return f.o.addInstances(gid) })
+	}
+	f.o.Instances = []Instance{{Name: "example-app"}}
+	if err := add(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := owned.Load(s.StateDir, s.UID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := f.o.listenerPath()
+	b, err := os.ReadFile(path)
+	if h, herr := owned.ListenerHash(b); err != nil || herr != nil || h != entries["listener.toml"] {
+		t.Fatal("--add did not update the listener baseline")
+	}
+	// The owner may edit [updates] by hand: --add keeps working.
+	b = append(b, "\n[updates]\ncheck = false\n"...)
+	if err := os.WriteFile(path, b, 0o640); err != nil {
+		t.Fatal(err)
+	}
+	f.o.Instances = []Instance{{Name: "example-web"}}
+	if err := add(); err != nil {
+		t.Fatalf("--add refused an [updates] edit: %v", err)
+	}
+	if b, err = os.ReadFile(path); err != nil || !bytes.Contains(b, []byte("check = false")) {
+		t.Fatal("--add lost the [updates] edit")
+	}
+	if entries, err = owned.Load(s.StateDir, s.UID); err != nil {
+		t.Fatal(err)
+	}
+	f.o.Instances = []Instance{{Name: "example-api"}}
+	if err := os.WriteFile(path, append([]byte("x_outside = 1\n"), b...), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := add(); err == nil || !strings.Contains(err.Error(), "Fix:") {
+		t.Fatal("--add accepted a changed listener config")
+	}
+	after, err := owned.Load(s.StateDir, s.UID)
+	if err != nil || after["listener.toml"] != entries["listener.toml"] ||
+		after["bot-token"] != entries["bot-token"] {
+		t.Fatal("--add changed the baseline after refusing drift")
+	}
+}
