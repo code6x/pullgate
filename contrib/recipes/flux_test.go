@@ -157,6 +157,11 @@ func TestFluxCheckRefuses(t *testing.T) {
 		{"ssa Ignore", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\n  annotations:\n    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent\nspec:\n  ref:\n    commit: " + sha1 + "\n", nil, "kustomize.toolkit.fluxcd.io/ssa: IfNotPresent", false},
 		{"an ExternalArtifact", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: ExternalArtifact\nmetadata:\n  name: e\n", nil, "an ExternalArtifact can change", false},
 		{"a sourceRef to another namespace", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\nspec:\n  ref:\n    commit: " + sha1 + "\n---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: k2\nspec:\n  sourceRef:\n    kind: GitRepository\n    name: other\n    namespace: elsewhere\n", nil, "is not in the repo", false},
+		{"a SOPS object that is not a Secret", "", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: looks-fine\nsops:\n  mac: x\n", nil, "is SOPS encrypted, and is not a Secret", false},
+		{"a SOPS value in a name", "", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: ENC[AES256_GCM,data:x]\nsops:\n  mac: x\n", nil, "has a SOPS value", false},
+		{"a SOPS value in a Flux object", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\nspec:\n  url: ENC[AES256_GCM,data:x]\n  ref:\n    commit: " + sha1 + "\n", nil, "has a SOPS value", false},
+		{"an encrypted patch file", "patches:\n- path: p.yaml\n", good, map[string]string{"clusters/example/p.yaml": "- op: add\n  value: ENC[AES256_GCM,data:x]\n"}, "is SOPS encrypted", true},
+		{"an inline patchesStrategicMerge", "patchesStrategicMerge:\n- |\n  apiVersion: v1\n  kind: ConfigMap\n", good, nil, "an inline patchesStrategicMerge entry is not supported", true},
 		{"a HelmChart with no version", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmChart\nmetadata:\n  name: c\nspec:\n  chart: app\n", nil, "has no exact chart version", false},
 	}
 	for _, c := range cases {
@@ -297,12 +302,14 @@ func TestFluxApplyGated(t *testing.T) {
 		"a Kustomization not found": {"", "cannot be read"},
 		"components":                {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","components":["../c"],"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.components"},
 		"a source with ignore":      {"ignore", "has spec.ignore"},
+		"a name prefix":             {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","namePrefix":"prod-","sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.namePrefix"},
+		"postBuild from the repo":   {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","postBuild":{"substituteFrom":[{"kind":"ConfigMap","name":"vars"}]},"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "takes postBuild variables from ConfigMap vars"},
 		"a source with include":     {"include", "has spec.include"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFluxHost(t, "")
 			f.gated()
-			tree := f.fluxTree("", deploy("web", "a"), nil)
+			tree := f.fluxTree("", deploy("web", "a")+"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: vars\n", nil)
 			p := filepath.Join(f.k8s, "kustomization-apps.json")
 			switch c.body {
 			case "ignore", "include":

@@ -187,17 +187,33 @@ class Walker:
                 self.plugin(d, e, f"{name} {key}")
         for key in LIST_PATH_KEYS:
             for e in self.items(k, key, name):
+                if key == "patchesstrategicmerge" and isinstance(e, str) and "\n" in e:
+                    raise Refused(f"{name}: an inline patchesStrategicMerge entry is not supported. Fix: use patches: with patch:")
                 full = self.inside(d, e, f"{name} {key}")
+                if key == "patchesstrategicmerge":
+                    self.no_sops(full, f"{name} {key}")
                 if key in ("resources", "components", "bases") and os.path.isdir(full):
                     self.folder(full, os.path.relpath(full, self.tree))
         for key in ("patches", "patchesjson6902", "replacements"):
             for p in self.items(k, key, name):
                 if isinstance(p, dict) and "path" in p:
-                    self.inside(d, p["path"], f"{name} {key}")
+                    full = self.inside(d, p["path"], f"{name} {key}")
+                    if key != "replacements":
+                        self.no_sops(full, f"{name} {key}")
+                if isinstance(p, dict) and "ENC[" in str(p.get("patch", "")):
+                    raise Refused(f"{name} {key}: a patch is SOPS encrypted. Flux would decrypt it after this check. Fix: do not encrypt patches")
         for gen in ("configmapgenerator", "secretgenerator"):
             for g in self.items(k, gen, name):
                 if isinstance(g, dict):
                     self.files(d, g, ("files", "envs", "env"), f"{name} {gen}")
+
+    def no_sops(self, full, what):
+        """Flux decrypts patch files before its build, so a patch must be
+        plain: else it could change any object after this check."""
+        if os.path.isfile(full):
+            with open(full, "rb") as f:
+                if b"ENC[" in f.read(MAX_FILE):
+                    raise Refused(f"{what}: {os.path.relpath(full, self.tree)} is SOPS encrypted. Flux would decrypt it after this check. Fix: do not encrypt patches")
 
     def files(self, d, g, keys, what):
         for key in keys:
@@ -321,6 +337,14 @@ def cmd_objects(a):
         # must not change what makes an object gated or pinned.
         if any("${" in str(x) for x in (doc.get("apiVersion"), kind, md.get("name"), md.get("namespace"))) or (flux and "${" in json.dumps(doc)):
             problems.append(f"{label} has a ${{...}} variable in its kind, name, namespace, or (a Flux object) anywhere. Flux would change it in the cluster after this check. Fix: write the value out")
+            continue
+        # Flux decrypts a SOPS object as a whole, after this check: only a
+        # plain Secret may be encrypted.
+        if "sops" in doc and not (doc.get("apiVersion") == "v1" and kind == "Secret"):
+            problems.append(f"{label} is SOPS encrypted, and is not a Secret (apiVersion v1). Flux would decrypt it into any object after this check. Fix: encrypt only Secrets")
+            continue
+        if any("ENC[" in str(x) for x in (doc.get("apiVersion"), kind, md.get("name"), md.get("namespace"))) or (flux and "ENC[" in json.dumps(doc)):
+            problems.append(f"{label} has a SOPS value (ENC[...]) in its kind, name, namespace, or (a Flux object) anywhere. Flux would change it in the cluster after this check. Fix: do not encrypt it")
             continue
         ann = md.get("annotations") if isinstance(md.get("annotations"), dict) else {}
         for ak in ("kustomize.toolkit.fluxcd.io/ssa", "kustomize.toolkit.fluxcd.io/reconcile"):
@@ -529,6 +553,15 @@ def cmd_gated(a):
     got = os.path.normpath(str(s.get("path") or ".").lstrip("/") or ".")
     if got != want:
         raise Refused(f"the Kustomization {name} builds {clean(s.get('path') or './')}, but path in the settings is {clean(a.path)}. The rules of check would read another folder. Fix: use one instance of the recipe for each path")
+    for key in ("namePrefix", "nameSuffix"):
+        if s.get(key):
+            raise Refused(f"the Kustomization {name} has spec.{key}. Flux would rename the objects of the repo after this check, maybe onto the gated ones. Fix: put the prefix in the kustomization.yaml of the repo")
+    pb = s.get("postBuild") if isinstance(s.get("postBuild"), dict) else {}
+    if a.built:
+        built = {(k, n) for k, _, n, _ in objects(a.built)}
+        for f in pb.get("substituteFrom") or []:
+            if isinstance(f, dict) and (str(f.get("kind", "")), str(f.get("name", ""))) in built:
+                raise Refused(f"the Kustomization {name} takes postBuild variables from {clean(f.get('kind'))} {clean(f.get('name'))}, which the repo makes. A commit could then change the structure of any object after this check. Fix: keep that object out of the repo")
     if s.get("components"):
         raise Refused(f"the Kustomization {name} has spec.components, which add objects that the rules of check did not read. Fix: put the components in the kustomization.yaml of the repo")
     if str(s.get("targetNamespace") or "") == src[0]:
@@ -561,6 +594,7 @@ def main():
     g.add_argument("--file", required=True)
     g.add_argument("--source", required=True)
     g.add_argument("--path", required=True)
+    g.add_argument("--built", default="")
     a = p.parse_args()
     try:
         {"rules": cmd_rules, "objects": cmd_objects, "same": cmd_same, "summary": cmd_summary, "health": cmd_health, "gated": cmd_gated, "source": cmd_source}[a.cmd](a)

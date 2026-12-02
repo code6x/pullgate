@@ -23,7 +23,7 @@ fx_cluster
 FLUX=$(pg_setting flux)
 pg_program "$FLUX" flux
 timeout=$(pg_setting health_timeout)
-fx_gated || pg_die "apply: a gated Kustomization is not set up as this recipe needs (above). Nothing was changed."
+fx_gated "$FX_TMP/new.yaml" || pg_die "apply: a gated Kustomization is not set up as this recipe needs (above). Nothing was changed."
 
 # 2. Pin the gated GitRepository to the full SHA.
 fx_kubectl patch gitrepository "$SOURCE" --type merge -p "{\"spec\":{\"ref\":{\"commit\":\"$PULLGATE_SHA\"}}}" ||

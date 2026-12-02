@@ -102,8 +102,10 @@ fx_kubectl() {
 	"$KUBECTL" --kubeconfig "$KCONF" --namespace "$NAMESPACE" "$@"
 }
 
-# fx_gated: the gated GitRepository has no ignore or include, and each gated Kustomization in the cluster builds the path of the
-# settings from the gated source (root only, after fx_cluster).
+# fx_gated: the gated GitRepository has no ignore or include, and each
+# gated Kustomization in the cluster builds the path of the
+# settings from the gated source (root only, after fx_cluster). $1: the
+# build output, if there is one.
 fx_gated() {
 	fx_kubectl get gitrepository "$SOURCE" -o json >"$FX_TMP/gated.json" || {
 		echo "flux: the GitRepository $NAMESPACE/$SOURCE cannot be read with $KCONF (above). Fix: make it by hand (README.md of the recipe, \"Setup\") and check the Role." >&2
@@ -115,6 +117,6 @@ fx_gated() {
 			echo "flux: the Kustomization $NAMESPACE/$_k cannot be read with $KCONF (above). Fix: make it by hand (README.md of the recipe, \"Setup\") and check the Role." >&2
 			return 1
 		}
-		fx_py gated --file "$FX_TMP/gated.json" --source "$NAMESPACE/$SOURCE" --path "$KPATH" || return 1
+		fx_py gated --file "$FX_TMP/gated.json" --source "$NAMESPACE/$SOURCE" --path "$KPATH" --built "${1:-}" || return 1
 	done
 }
