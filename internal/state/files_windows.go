@@ -210,3 +210,7 @@ func moveStateFile(from, to string, flags uint32) error {
 type fileDispositionInfo struct {
 	DeleteFile bool
 }
+
+// readPrivateFile reads a small private file. Windows has no drift
+// report; the state file checks apply.
+func readPrivateFile(path string, _ int64) ([]byte, error) { return readStateFile(path) }

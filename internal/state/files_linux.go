@@ -34,7 +34,23 @@ func (d Dir) Ensure() error {
 			return err
 		}
 	}
-	return nil
+	// The drift folder: only root reads it (DESIGN.md section 25).
+	// pullgate-drift@.service can write only there, so the run makes it.
+	p := d.DriftDir()
+	if err := os.Mkdir(p, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("make %s: %w", p, err)
+	}
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory. Fix: remove it", p)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Geteuid() {
+		return fmt.Errorf("%s is not owned by this user (root). Fix: chown root:root %s", p, p)
+	}
+	return os.Chmod(p, 0o700)
 }
 
 // PauseIfNone writes the pause file only if there is none. It never
@@ -152,9 +168,50 @@ func (d Dir) Lock(wait bool) (*os.File, error) {
 	return f, nil
 }
 
+// LockReadOnly takes the lock like Lock with no wait, but opens the lock
+// file read-only and never makes it: pullgate drift runs where the state
+// directory is read-only (DESIGN.md section 25). flock works on a file
+// that is open read-only. A missing lock file is fs.ErrNotExist: no run
+// was ever made.
+func (d Dir) LockReadOnly() (*os.File, error) {
+	f, err := os.OpenFile(d.file("lock"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the lock: %w", err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		if errors.Is(err, syscall.EWOULDBLOCK) {
+			return nil, ErrBusy
+		}
+		return nil, fmt.Errorf("take the lock: %w", err)
+	}
+	return f, nil
+}
+
 func linuxTelegramPauseFile(f *os.File, fi os.FileInfo, uid uint32) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	return ok && st.Uid == uid && st.Nlink == 1 && telegramPauseFile(f, fi)
+}
+
+// readPrivateFile reads a small private file of root (the drift record):
+// never through a symlink, never a FIFO or a device, owned by this user
+// with no group or other bits, at most max bytes. The drift command can
+// write the drift folder, so pullgate run (/status) must not block on it.
+func readPrivateFile(path string, max int64) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // root's own state directory
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !fi.Mode().IsRegular() || !ok || int(st.Uid) != os.Geteuid() || fi.Mode().Perm()&0o077 != 0 || fi.Size() > max {
+		return nil, fmt.Errorf("%s is not a private regular file of this user of at most %d bytes. Fix: remove it", path, max)
+	}
+	return io.ReadAll(io.LimitReader(f, max+1))
 }
 
 func readStateFile(path string) ([]byte, error) {

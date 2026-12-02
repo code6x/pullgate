@@ -26,6 +26,10 @@
 #    through a fake GitHub (a fake curl and a fake gh): the question, the
 #    tap, the install with the checks of install.sh, a changed unit put
 #    back, a drop-in listed, and the report from the new listener.
+#    8b. A drift command that tries to write /etc, remount / and write
+#    /proc/sys under the real pullgate-drift@.service: each try fails, and
+#    pullgate drift still records the drift and sends its notice. It runs
+#    on the binary under test: with --installed, only after /update.
 # 9. Every unit the README enables is enabled and active.
 # 10. It runs the README "install-test:doctor" block: pullgate doctor must
 #    find no problem.
@@ -657,6 +661,94 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % s
 	journalctl --no-pager -o cat -u pullgate-update.service | grep -q 'msg=updated ' || err "pullgate-update.service did not log 'updated'"
 	systemctl is-active --quiet pullgate-listen.service || err "the listener is not active after /update"
 	listener_read_all "after /update"
+fi
+
+# The drift report needs the binary under test and its units: a published
+# release may be older than pullgate drift. So it runs after /update.
+if [ -n "$installed" ] && [ -z "$update_to" ]; then
+	step "8b. The drift report: skipped, pullgate $installed may not have pullgate drift. Use --update-to"
+else
+	step "8b. The drift report under the real pullgate-drift@.service"
+	# A drift command that tries to change the host. Each try must fail under
+	# the read-only unit (DESIGN.md section 25), and pullgate drift must still
+	# record the result and send its notice.
+	install -d -m 0755 "$lib"
+	cat >"$lib/drift.sh" <<'EOF'
+#!/bin/sh
+# Each try prints NAME-denied only when the kernel refused it: a read-only
+# file system or no permission, never a missing program or path.
+st="/var/lib/pullgate/$PULLGATE_INSTANCE"
+sp="/var/spool/pullgate/$PULLGATE_INSTANCE"
+try() {
+	what="$1"
+	shift
+	if msg="$("$@" 2>&1)"; then
+		echo "$what-written"
+	elif printf '%s' "$msg" | grep -q -i -E 'read-only file system|operation not permitted|permission denied|must be superuser'; then
+		echo "$what-denied"
+	else
+		echo "$what-unclear: $msg"
+	fi
+}
+command -v python3 >/dev/null && echo python-found
+try etc touch /etc/pullgate-drift-probe
+# mount(2) itself, with MS_REMOUNT (32) and no MS_RDONLY: read-write. The
+# mount program would first look for / in fstab.
+try remount python3 -I -c 'import ctypes, os, sys
+l = ctypes.CDLL(None, use_errno=True)
+r = l.mount(b"none", b"/", None, ctypes.c_ulong(32), None)
+sys.exit(0 if r == 0 else os.strerror(ctypes.get_errno()))'
+v="$(cat /proc/sys/kernel/sysrq)"
+try proc sh -c "echo $v >/proc/sys/kernel/sysrq"
+try state touch "$st/state.json"
+try auto sh -c "echo x >$st/auto-approval"
+try refs sh -c "echo x >$st/repo.git/refs/pullgate/probe"
+try inbox sh -c "echo x >$sp/inbox/probe.json"
+[ "$PULLGATE_DRIFT" = 1 ] && [ -f "$PULLGATE_TREE/policy.toml" ] && echo tree-ok
+exit 1
+EOF
+	chmod 0755 "$lib/drift.sh"
+	cp -p "/etc/pullgate/$name.toml" "$out/config-before-drift"
+	sed -i "s|^\[commands\]\$|[commands]\ndrift = [\"$lib/drift.sh\"]|" "/etc/pullgate/$name.toml"
+	grep -q -F "drift = [\"$lib/drift.sh\"]" "/etc/pullgate/$name.toml" || die "could not add drift to /etc/pullgate/$name.toml"
+	# One run of the binary under test makes the drift folder: with
+	# --installed, the older release made the other folders.
+	systemctl start "pullgate-run@$name.service" || err "pullgate-run@$name.service failed before the drift run"
+	state_before="$(sha256sum "/var/lib/pullgate/$name/state.json")"
+	rec="/var/lib/pullgate/$name/drift/last.json"
+	# A run that the timer started holds the lock: then pullgate drift logs
+	# "busy" and records nothing, so start it again.
+	i=0
+	while [ "$i" -lt 10 ]; do
+		systemctl start "pullgate-drift@$name.service" || err "pullgate-drift@$name.service failed"
+		if grep -q '"result"' "$rec" 2>/dev/null; then
+			break
+		fi
+		i=$((i + 1))
+		sleep 2
+	done
+	[ ! -e /etc/pullgate-drift-probe ] || err "the drift command could write to /etc"
+	for p in "/var/lib/pullgate/$name/auto-approval" "/var/lib/pullgate/$name/repo.git/refs/pullgate/probe" "$spool/inbox/probe.json"; do
+		[ ! -e "$p" ] || err "the drift command could write $p"
+	done
+	[ -f "$rec" ] || err "pullgate drift wrote no drift record $rec"
+	want "$rec" "root root 600"
+	cat "$rec" || true
+	grep -q '"result": "drift"' "$rec" || err "the drift record does not say drift"
+	for w in python-found etc-denied remount-denied proc-denied state-denied auto-denied refs-denied inbox-denied tree-ok; do
+		grep -q -F "$w" "$rec" || err "the drift record has no $w: the drift command could change the host, or did not get its tree"
+	done
+	[ "$(sha256sum "/var/lib/pullgate/$name/state.json")" = "$state_before" ] || err "a drift run changed state.json"
+	pullgate status "$name" | grep -q '^drift: *found ' || err "pullgate status does not show the drift"
+	wait_text "Drift: the host differs from the applied commit" 60 || err "no drift notice reached the fake Telegram"
+	journalctl --sync || true
+	if journalctl --no-pager -o cat -u "pullgate-drift@$name.service" | grep -E 'level=ERROR'; then
+		err "pullgate-drift@$name.service logged an error (above)"
+	fi
+	journalctl --no-pager -o cat -u "pullgate-drift@$name.service" | grep -q 'result=drift' || err "pullgate-drift@$name.service did not log result=drift"
+	pullgate status "$name"
+	cp -p "$out/config-before-drift" "/etc/pullgate/$name.toml"
+	listener_read_all "after the drift report"
 fi
 
 step "9. Every unit that bootstrap enables"

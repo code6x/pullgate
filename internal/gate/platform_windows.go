@@ -72,3 +72,7 @@ func (e *Env) showRecipe(_ func(string, string)) {}
 func (e *Env) writeView(*trees, string) (string, error) {
 	return "", errors.New("a manager instance ([instances]) is not supported on Windows. Fix: remove [instances] from " + e.Cfg.Path)
 }
+
+// DriftLine is the drift line of pullgate status: there is no drift
+// report on Windows.
+func (e *Env) DriftLine() string { return "" }

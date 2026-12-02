@@ -84,6 +84,16 @@ type Options struct {
 	// is not the listener user. As another user, check_user must be that
 	// user (gate.ResolveSandbox).
 	asRoot bool
+
+	// Now is the clock of the drift checks; nil is time.Now (tests).
+	Now func() time.Time
+}
+
+func (o *Options) now() time.Time {
+	if o.Now != nil {
+		return o.Now()
+	}
+	return time.Now()
 }
 
 // The units that must be enabled. The others of Enable are optional.
@@ -403,6 +413,7 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 		{sd.Path, u, -1, 0o711, false},
 		{sd.Repo(), u, -1, 0o700, false},
 		{sd.Trees(), u, -1, 0o711, false},
+		{sd.DriftDir(), u, -1, 0o700, false},
 		{sd.StateFile(), u, -1, 0o600, true},
 		{filepath.Dir(sp.Outbox()), u, -1, 0o755, false},
 		{sp.Outbox(), u, l.ListenerGID, 0o770, false},
@@ -429,6 +440,7 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 	}
 	d.outbox(ctx, name, sp, l)
 	d.github(ctx, env, sd)
+	d.drift(ctx, what, cfg, env, sd)
 	if o.Public {
 		d.note(what, "git and the deploy key not checked from Telegram. Run pullgate doctor as root to check them")
 		return
@@ -705,4 +717,52 @@ func (d *doc) checkSandbox(ctx context.Context, cfg *config.Instance, env *gate.
 		net = "with network (check_network = true)"
 	}
 	d.ok("check sandbox", fmt.Sprintf("systemd (%s, %s, %d tasks)", net, k.SandboxMemoryText, k.SandboxTasks))
+}
+
+// DriftPeriod is the period of pullgate-drift@.timer. A last drift run
+// older than three periods gets a note.
+const DriftPeriod = time.Hour
+
+// drift checks the drift report of an instance (DESIGN.md section 25):
+// the timer matches [commands] drift, and the last result and its age.
+func (d *doc) drift(ctx context.Context, what string, cfg *config.Instance, env *gate.Env, sd state.Dir) {
+	o := d.o
+	timer := "pullgate-drift@" + cfg.Name + ".timer"
+	set := len(cfg.Commands.Drift) > 0
+	enabled, known := false, false
+	if o.Systemctl != nil && !o.BeforeEnable {
+		out, _ := o.Systemctl(ctx, "is-enabled", timer)
+		// Only a state that systemctl names is known. No answer (a
+		// timeout, no bus: Systemctl says "no answer") gives no note.
+		switch out {
+		case "enabled", "enabled-runtime":
+			enabled, known = true, true
+		case "disabled", "masked", "masked-runtime", "static", "indirect", "linked", "linked-runtime", "alias", "generated", "transient", "not-found":
+			known = true
+		}
+	}
+	switch {
+	case set && known && !enabled:
+		d.note(what, "[commands] drift is set, but "+timer+" is not enabled, so no drift run happens. Fix: systemctl enable --now "+timer)
+	case !set && enabled:
+		d.note(what, timer+" is enabled, but [commands] drift is not set, so each drift run does nothing. Fix: set drift in "+cfg.Path+", or systemctl disable --now "+timer)
+	}
+	if !set {
+		d.ok(what, "drift: no drift command ([commands] drift is not set)")
+		return
+	}
+	rec, err := sd.LoadDrift()
+	if err != nil {
+		d.problem(what, err.Error())
+		return
+	}
+	line := env.DriftLine()
+	switch {
+	case rec.RunAt.IsZero():
+		d.note(what, "drift: "+line)
+	case enabled && o.now().Sub(rec.RunAt) > 3*DriftPeriod:
+		d.note(what, "drift: the last drift run was "+o.now().Sub(rec.RunAt).Round(time.Minute).String()+" ago, more than three timer periods: "+line+". Fix: see journalctl -u pullgate-drift@"+cfg.Name+".service")
+	default:
+		d.note(what, "drift: "+line+", "+o.now().Sub(rec.RunAt).Round(time.Minute).String()+" ago")
+	}
 }

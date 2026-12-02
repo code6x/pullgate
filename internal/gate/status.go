@@ -139,6 +139,9 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 	if l := e.ghStatusLine(); l != "" {
 		show("github", l)
 	}
+	if l := e.DriftLine(); l != "" {
+		show("drift", l)
+	}
 	if st.InProgress != nil {
 		show("in progress", fmt.Sprintf("%s of %s since %s", st.InProgress.Phase, st.InProgress.SHA, st.InProgress.Started.Format("2006-01-02 15:04 MST")))
 	}

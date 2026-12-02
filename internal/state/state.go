@@ -204,6 +204,12 @@ func (d Dir) AutoFile() string { return d.file("auto-approval") }
 // Repo is the path of the bare clone.
 func (d Dir) Repo() string { return d.file("repo.git") }
 
+// DriftDir is the folder of the drift record (DESIGN.md section 25).
+func (d Dir) DriftDir() string { return d.file("drift") }
+
+// DriftFile is the drift record.
+func (d Dir) DriftFile() string { return filepath.Join(d.DriftDir(), "last.json") }
+
 // Trees is the directory of the trees.
 func (d Dir) Trees() string { return d.file("trees") }
 

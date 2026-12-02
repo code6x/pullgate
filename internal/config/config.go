@@ -60,6 +60,10 @@ type Repo struct {
 	Dir string `toml:"dir"`
 }
 
+// MaxDriftTimeout is the longest drift_timeout: below the 30 minutes of
+// TimeoutStartSec in pullgate-drift@.service (DESIGN.md section 25).
+const MaxDriftTimeout = 25 * time.Minute
+
 // Commands is the [commands] section.
 type Commands struct {
 	Check        []string `toml:"check"`
@@ -84,6 +88,10 @@ type Commands struct {
 	SandboxMemory     int64  `toml:"-"` // bytes
 	SandboxMemoryText string `toml:"-"` // as written, like "1G"
 	SandboxTasks      int    `toml:"-"`
+	// Drift runs as root on a fresh tree of the applied commit, and says
+	// whether the host still matches it (DESIGN.md section 25). Optional.
+	Drift        []string `toml:"drift"`
+	DriftTimeout Duration `toml:"drift_timeout"`
 }
 
 // The kinds of check_sandbox.
@@ -199,6 +207,9 @@ type Limits struct {
 	// ReaskAfter asks a skipped or expired tip once more when its mark is
 	// this old (DESIGN.md section 7). 0 never asks again.
 	ReaskAfter Duration `toml:"reask_after"`
+	// DriftNoticesPerDay is the most drift notices in 24 hours
+	// (DESIGN.md section 25).
+	DriftNoticesPerDay int `toml:"drift_notices_per_day"`
 }
 
 // ListenerUser is the [listener] section of an instance.
@@ -410,6 +421,12 @@ func (c *Instance) defaults() {
 	if c.Commands.ApplyTimeout.Duration == 0 {
 		c.Commands.ApplyTimeout.Duration = 30 * time.Minute
 	}
+	if c.Commands.DriftTimeout.Duration == 0 {
+		c.Commands.DriftTimeout.Duration = 15 * time.Minute
+	}
+	if c.Limits.DriftNoticesPerDay == 0 {
+		c.Limits.DriftNoticesPerDay = 3
+	}
 	if c.Limits.QuestionsPerDay == 0 {
 		c.Limits.QuestionsPerDay = 10
 	}
@@ -462,7 +479,7 @@ func (c *Instance) validate() error {
 	if len(c.Commands.Apply) == 0 {
 		return c.errf("[commands] apply", "it is missing. Fix: set apply = [\"/absolute/path\", ...]")
 	}
-	for key, argv := range map[string][]string{"check": c.Commands.Check, "summary": c.Commands.Summary, "apply": c.Commands.Apply, "health": c.Commands.Health} {
+	for key, argv := range map[string][]string{"check": c.Commands.Check, "summary": c.Commands.Summary, "apply": c.Commands.Apply, "health": c.Commands.Health, "drift": c.Commands.Drift} {
 		if len(argv) > 0 && !filepath.IsAbs(argv[0]) {
 			return c.errf("[commands] "+key, "the program %q is not an absolute path. Fix: give the full path, like \"/usr/local/bin/x\"", argv[0])
 		}
@@ -478,7 +495,7 @@ func (c *Instance) validate() error {
 	if c.Limits.ApprovalTTL.Duration <= 0 || c.Limits.ApprovalTTL.Duration > MaxTTL {
 		return c.errf("[limits] approval_ttl", "must be more than 0 and at most 168h")
 	}
-	if c.Limits.QuestionsPerDay < 0 || c.Limits.MaxFailedTries < 0 || c.Limits.MaxFiles < 0 || c.Limits.MaxTreeBytes < 0 {
+	if c.Limits.QuestionsPerDay < 0 || c.Limits.DriftNoticesPerDay < 0 || c.Limits.MaxFailedTries < 0 || c.Limits.MaxFiles < 0 || c.Limits.MaxTreeBytes < 0 {
 		return c.errf("[limits]", "a limit is below 0. Fix: use a positive number")
 	}
 	if c.Limits.Settle.Duration < 0 || c.Limits.Settle.Duration > MaxTTL {
@@ -487,11 +504,14 @@ func (c *Instance) validate() error {
 	if c.Limits.ReaskAfter.Duration < 0 {
 		return c.errf("[limits] reask_after", "is below 0. Fix: use a time like \"24h\", or \"0\" to never ask again")
 	}
-	if c.Commands.CheckTimeout.Duration < 0 || c.Commands.ApplyTimeout.Duration < 0 {
+	if c.Commands.CheckTimeout.Duration < 0 || c.Commands.ApplyTimeout.Duration < 0 || c.Commands.DriftTimeout.Duration < 0 {
 		return c.errf("[commands]", "a timeout is below 0")
 	}
 	if err := c.validateSandbox(); err != nil {
 		return err
+	}
+	if c.Commands.DriftTimeout.Duration > MaxDriftTimeout {
+		return c.errf("[commands] drift_timeout", "is more than %s: pullgate-drift@.service stops a run after 30 minutes, and an apply waits for the lock of a drift run. Fix: use at most \"25m\"", MaxDriftTimeout)
 	}
 	for _, p := range c.Watch.Paths {
 		if p == "" || strings.HasPrefix(p, "/") {
@@ -561,7 +581,7 @@ func (c *Instance) CheckGateFiles(uid uint32) error {
 			return c.errf("[repo] known_hosts", "%v", err)
 		}
 	}
-	for key, argv := range map[string][]string{"check": c.Commands.Check, "summary": c.Commands.Summary, "apply": c.Commands.Apply, "health": c.Commands.Health} {
+	for key, argv := range map[string][]string{"check": c.Commands.Check, "summary": c.Commands.Summary, "apply": c.Commands.Apply, "health": c.Commands.Health, "drift": c.Commands.Drift} {
 		if len(argv) == 0 {
 			continue
 		}

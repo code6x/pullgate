@@ -99,3 +99,17 @@ func TestWindowsRefusesTheCheckSandbox(t *testing.T) {
 		}
 	}
 }
+
+func TestWindowsRefusesDrift(t *testing.T) {
+	text := strings.Join([]string{
+		"[repo]",
+		"url = 'C:\\ProgramData\\pullgate\\example.git'",
+		"[commands]",
+		"apply = ['C:\\ProgramData\\pullgate\\apply.ps1']",
+		"drift = ['C:\\ProgramData\\pullgate\\drift.ps1']",
+	}, "\n")
+	_, err := Parse("example.toml", "example", []byte(text))
+	if err == nil || !strings.Contains(err.Error(), "only on Linux") {
+		t.Fatalf("drift must be refused on Windows: %v", err)
+	}
+}

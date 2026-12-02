@@ -16,6 +16,9 @@ func validatePlatform(c *Instance) error {
 	if c.GitHub != nil {
 		return c.errf("[github]", "GitHub deployment reports work only on Linux. Fix: remove the [github] block")
 	}
+	if len(c.Commands.Drift) != 0 {
+		return c.errf("[commands] drift", "the drift report works only on Linux. Fix: remove drift")
+	}
 	if c.Mode == ModeAuto {
 		return c.errf("mode", "Windows needs approval before apply. Fix: set mode to ask or off")
 	}

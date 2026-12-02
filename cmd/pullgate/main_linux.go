@@ -41,6 +41,9 @@ const usage = `usage: pullgate [--config-dir DIR] [--state-dir DIR] [--spool-dir
 commands:
   run NAME       fetch, check, and ask (the timer runs it, as root)
   apply NAME     act on approvals (the path unit runs it, as root)
+  drift NAME     run the drift command on the applied commit and report a
+                 new drift once; it changes nothing (the drift timer runs
+                 it, as root)
   status NAME [--ask-again] [--pause] [--resume]
                  --ask-again: ask about the last tip again; it also closes
                  an open question for it, so the next run sends a new one
@@ -177,7 +180,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		return usageErr(stderr, "give a command: run, apply, status, listen, update, units, bootstrap, doctor or version")
+		return usageErr(stderr, "give a command: run, apply, drift, status, listen, update, units, bootstrap, doctor or version")
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -188,7 +191,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version":
 		_, _ = fmt.Fprintln(stdout, "pullgate", version)
 		return 0
-	case "run", "apply", "status":
+	case "run", "apply", "status", "drift":
 		sf := flag.NewFlagSet(cmd, flag.ContinueOnError)
 		sf.SetOutput(io.Discard)
 		var flags gate.StatusFlags
@@ -231,6 +234,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return done(log, string(res), err)
 		case "apply":
 			res, err := env.Apply(ctx)
+			return done(log, string(res), err)
+		case "drift":
+			// As root, the drift command runs only in the read-only unit
+			// (DESIGN.md section 25): a run by hand would have no sandbox.
+			if euid == 0 && os.Getenv("PULLGATE_DRIFT_UNIT") != "1" {
+				log.Error("pullgate drift runs the drift command as root only in pullgate-drift@" + name + ".service, whose file system is read-only. Fix: systemctl start pullgate-drift@" + name + ".service, then journalctl -u pullgate-drift@" + name + ".service")
+				return 64
+			}
+			res, err := env.Drift(ctx)
 			return done(log, string(res), err)
 		default:
 			if err := env.Status(stdout, flags); err != nil {

@@ -88,6 +88,18 @@ const OutputMax = 1500
 // last lines (at most n, and at most OutputMax characters), each cleaned
 // and cut in the middle, in a <pre> block. It is "" for empty output.
 func Output(out string, n int) string {
+	s := Tail(out, n)
+	if s == "" {
+		return ""
+	}
+	return "<pre>" + html.EscapeString(s) + "</pre>"
+}
+
+// Tail is the plain text that Output shows: the last lines of out (at
+// most n, and at most OutputMax characters), each cleaned and cut in the
+// middle. It is "" for output with only white space. The drift report
+// keeps it and its hash (DESIGN.md section 25).
+func Tail(out string, n int) string {
 	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
 	var keep []string
 	used := 0
@@ -98,13 +110,13 @@ func Output(out string, n int) string {
 			break
 		}
 		used += r
-		keep = append([]string{html.EscapeString(l)}, keep...)
+		keep = append([]string{l}, keep...)
 	}
 	s := strings.Join(keep, "\n")
 	if strings.TrimSpace(s) == "" {
 		return ""
 	}
-	return "<pre>" + s + "</pre>"
+	return s
 }
 
 // Reason is an error in a message: one line, cut in the middle so its

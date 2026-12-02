@@ -706,6 +706,9 @@ summary = ["/path/to/summary"]   # optional; runs as check_user; its output is i
 apply = ["/path/to/apply"]       # required; runs as root after Apply; the first 10 lines it
                                  # writes to $PULLGATE_REPORT_FILE are added to the applied/failed message
 health = ["/path/to/health"]     # optional; runs as root after apply
+drift = ["/path/to/drift"]       # optional; runs as root on the applied commit, read-only;
+                                 # exit 1 means drift (see "Drift report")
+drift_timeout = "15m"
 check_user = "pullgate-check"
 check_sandbox = "default"        # "default" or "systemd": a transient unit for each check and summary
 # check_network = false          # only with "systemd": true gives check and summary the network
@@ -722,6 +725,7 @@ max_failed_tries = 1
 allow_older = false
 settle = "0"           # e.g. "30m": ask only when the branch has not changed for this long
 reask_after = "0"      # e.g. "24h": ask a skipped or expired commit once more after this time
+drift_notices_per_day = 3
 ```
 
 The commands get these environment variables: `PULLGATE_SHA`,
@@ -876,6 +880,74 @@ post and how many posts wait. A recipe never sets `[github]`, and
 `bootstrap --recipe`, `recipe update` and `recipe use` keep the block of
 the old `NAME.toml`. Linux only.
 
+## Drift report
+
+pullgate knows which commit it applied. With a **drift command** it also
+finds out when the host no longer matches it: a file edited by hand, a
+package update that changed a service, a stopped container. It only
+reports. It never fixes anything.
+
+1. Write a drift command, or take one from a recipe. It runs as root, in a fresh copy of the **applied** commit
+   (`PULLGATE_TREE`, with `PULLGATE_SHA` and `PULLGATE_DRIFT=1`). It exits
+   **0** when the host matches, **1** when it differs (its output says
+   what), and anything else when it cannot tell.
+2. Set it in `/etc/pullgate/NAME.toml`:
+
+   ```toml
+   [commands]
+   drift = ["/usr/local/sbin/config-drift"]
+   drift_timeout = "15m"   # the default
+   ```
+
+3. Start the timer, which runs it every hour: as root,
+   `systemctl enable --now pullgate-drift@NAME.timer`. The timer is
+   optional, so `bootstrap` does not enable it.
+
+Rules for the drift command:
+
+- **Only read.** Use `--check`, `--diff`, `config`, `inspect`,
+  `is-active`, `cmp`. The unit makes the file system read-only, but it
+  cannot stop a command that asks systemd, Docker or Podman to change
+  something (`systemctl restart`, `docker stop`). Never do that.
+- **Print names, not content**: "policy.toml differs", not a diff of the
+  host file. The output goes to Telegram, and a host file may hold a
+  secret that someone put there by hand.
+- **Print stable text**: no times, no counters, a fixed order. pullgate
+  sends a notice only when the text (or the applied commit) changes, so
+  the same drift is reported once.
+
+An example that compares one installed file with the tree:
+
+```sh
+#!/bin/sh
+# /usr/local/sbin/config-drift
+[ -e /etc/app/app.conf ] || { echo "/etc/app/app.conf is missing"; exit 1; }
+cmp -s "$PULLGATE_TREE/app.conf" /etc/app/app.conf
+case $? in
+0) exit 0 ;;
+1) echo "/etc/app/app.conf differs from the applied commit"; exit 1 ;;
+*) echo "cmp could not compare /etc/app/app.conf"; exit 2 ;;
+esac
+```
+
+What you get on Telegram:
+
+- one notice for each new drift, with the end of the output;
+- "Drift is gone" once, when the host matches again;
+- a notice when the drift command fails, at most once a day;
+- at most `[limits] drift_notices_per_day` (default 3) in 24 hours.
+
+A drift run does nothing while the instance is paused, off, broken, holds
+a failed commit, or has no applied commit yet. When a run or an apply
+holds the lock, it logs "busy" and skips this time. It runs at most once
+per 10 minutes, and `drift_timeout` is at most 25 minutes; an apply that
+comes during a drift run waits for it.
+`pullgate status NAME` and `/status` show the last result in the line
+`drift:`, and `pullgate doctor` says when the timer and the config do not
+match, or the last drift run is old.
+
+Rules and details: [DESIGN.md section 25](DESIGN.md#25-the-drift-report-pullgate-drift).
+
 ## Example 1: a config file and a service reload
 
 A service reads one policy file from a private repo. pullgate checks the
@@ -889,6 +961,7 @@ Files: [contrib/examples/config-file/](contrib/examples/config-file/)
 - `summary.sh`: `diff -u` of the old and the new tree.
 - `apply.sh`: install the file and `systemctl reload`.
 - `health.sh`: `systemctl is-active`.
+- `drift.sh`: `cmp` of the installed file and the applied tree, and `systemctl is-active`; it prints only what differs, never the file; for the drift timer.
 
 ## Example 2: ansible-playbook on the tree
 
@@ -923,6 +996,7 @@ better):
 | `pullgate-listen.service` | 1.2 OK | own user, no capabilities, read-only system |
 | `pullgate-run@.service` | 2.4 OK | root, but only the capabilities it needs to run `check` as `check_user`, to stop it on a timeout, and to fix the spool; read-only system |
 | `pullgate-update.service` | not measured | it installs pullgate and its units as root, and restarts them, so its sandbox is light |
+| `pullgate-drift@.service` | not measured | root, so that the drift command can read root's files, but the file system is read-only, with no `CAP_SYS_ADMIN`, no mount calls and no `open_by_handle_at`; only the drift and trees folders and the outbox of the instance can be written |
 | `pullgate-apply@.service` | 7.9 EXPOSED | it runs your `apply` command as root, which must change the system. Add a drop-in for what your `apply` needs (`systemctl edit pullgate-apply@NAME.service`) |
 
 The run unit sets `MemoryDenyWriteExecute=yes`, which also holds for

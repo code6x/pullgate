@@ -1,0 +1,16 @@
+# Starts pullgate-drift@NAME.service every hour (DESIGN.md section 25).
+# Optional: enable it only when [commands] drift is set in
+# /etc/pullgate/NAME.toml:
+#   systemctl enable --now pullgate-drift@NAME.timer
+# pullgate drift runs at most once per 10 minutes, by root's own clock,
+# whatever this timer says.
+[Unit]
+Description=pullgate drift report for %i, every hour
+
+[Timer]
+OnBootSec=15min
+OnUnitInactiveSec=1h
+RandomizedDelaySec=10min
+
+[Install]
+WantedBy=timers.target
