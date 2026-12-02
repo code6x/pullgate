@@ -256,7 +256,9 @@ drift from later config tools. The baseline is root-owned, mode 0600, and
 holds file hashes and instance modes. Doctor never prints the hashes or
 the compared values. Telegram's `/doctor` skips the comparison. A process
 with root can change both the config and the baseline. This check is for
-diagnosis and does not change run or apply decisions.
+diagnosis and does not change run or apply decisions. The listener hash leaves
+out the `[updates]` table, which the owner edits by hand, so a change of
+`[updates] gh` or `listener_user` is not reported.
 
 *A rollback after such an apply.* If the new gate fails `health`, the
 rollback runs the **old** apply on the old tree, with the commands of the

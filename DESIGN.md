@@ -1582,7 +1582,7 @@ The checks:
   hashes or mode values for this check. Each fix says: find the tool that
   wrote the file and restore the expected value, or pair again without
   `--add` (listener config, token), remove the key and run bootstrap
-  (a new deploy key), run bootstrap (known hosts), or set `mode` back.
+  (a new deploy key), run bootstrap (known hosts), or set `mode = "ask"`.
   A missing state directory (before the first run) means no baseline.
   Telegram's `/doctor` skips this check because it reads secret files.
 - **Owners and modes, as read back.** The type (a directory, or a regular

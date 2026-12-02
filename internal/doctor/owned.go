@@ -13,7 +13,7 @@ const (
 	fixPair  = ", or pair again: run pullgate bootstrap without --add"
 	fixKey   = ", or remove the key and its .pub, run pullgate bootstrap again and give the new public key to the Git host"
 	fixHosts = ", or run pullgate bootstrap again to rewrite it"
-	fixMode  = ", or set mode back to the value that bootstrap wrote"
+	fixMode  = ", or set mode = \"ask\" again"
 )
 
 func (d *doc) checkOwnedFiles() {
