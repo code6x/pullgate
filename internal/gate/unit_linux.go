@@ -40,8 +40,9 @@ const MinSystemd = 248
 var ErrSandboxStart = errors.New("the sandbox did not start: systemd could not start the transient unit of check_sandbox = \"systemd\". Fix: see the journal of pullgate-run@NAME.service and run pullgate doctor")
 
 // unsetEnv are the variables that systemd itself gives a service. They are
-// taken out. The wrapper runs the command with env -i too, so it gets
-// the environment of DESIGN.md section 11 and PATH, and nothing else.
+// taken out. The command line starts with env -i too, so the wrapper and
+// the command get the environment of DESIGN.md section 11 and PATH. Only
+// the wrapper shell itself may add PWD (and SHLVL and _ for bash).
 var unsetEnv = []string{"HOME", "USER", "LOGNAME", "SHELL", "INVOCATION_ID", "SYSTEMD_EXEC_PID", "MEMORY_PRESSURE_WATCH", "MEMORY_PRESSURE_WRITE", "JOURNAL_STREAM", "LANG", "MANAGERPID", "NOTIFY_SOCKET", "MAINPID", "RUNTIME_DIRECTORY", "STATE_DIRECTORY", "CREDENTIALS_DIRECTORY", "TERM"}
 
 // UnitSandbox is the sandbox of the transient unit: the settings that are

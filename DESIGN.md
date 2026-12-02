@@ -966,7 +966,8 @@ bubblewrap, gVisor or microVM sandbox would need namespaces, `mount` or
 The command line of the unit is `/usr/bin/env -i` with only the
 variables of this section and `PATH`, then a short `/bin/sh -c` wrapper,
 then the command. So the wrapper and the command get nothing of systemd's
-own environment. The wrapper first traps `SIGHUP`, `SIGINT`, `SIGTERM`
+own environment; only the wrapper shell adds `PWD` (and `SHLVL` and `_`
+when `/bin/sh` is bash), as any `#!/bin/sh` check does for itself. The wrapper first traps `SIGHUP`, `SIGINT`, `SIGTERM`
 and `SIGPIPE` (see below) and writes a start line, which root takes out
 of the output; output without it means that the unit did not start, and
 the check fails with the fixed reason. Then it checks the groups of its
