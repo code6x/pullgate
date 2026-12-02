@@ -27,7 +27,7 @@ fx_gated "$FX_TMP/new.yaml" || pg_die "apply: a gated Kustomization is not set u
 
 # 2. Pin the gated GitRepository to the full SHA.
 fx_kubectl patch gitrepository "$SOURCE" --type merge -p "{\"spec\":{\"ref\":{\"commit\":\"$PULLGATE_SHA\"}}}" ||
-	pg_die "apply: kubectl patch of GitRepository $NAMESPACE/$SOURCE failed (above). Nothing was changed. Fix: check the kubeconfig and the Role (README.md of the recipe)."
+	pg_die "apply: kubectl patch of GitRepository $NAMESPACE/$SOURCE failed (above). The pin may or may not be set: look at 'kubectl get gitrepository $SOURCE -n $NAMESPACE -o yaml'. Fix: check the kubeconfig and the Role (README.md of the recipe)."
 
 # 3. Reconcile the source, then each Kustomization, in the order of the settings.
 "$FLUX" --kubeconfig "$KCONF" --namespace "$NAMESPACE" reconcile source git "$SOURCE" --timeout "${timeout}s" ||

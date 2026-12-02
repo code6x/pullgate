@@ -62,9 +62,13 @@ With `spec.ref.commit`, Flux fetches the branch and checks out that
 commit. The commit must be on the branch: pullgate only asks about
 commits of the branch.
 
+Do not set `dir` in `[repo]` of the instance config: Flux builds `path`
+from the top of the repo, so the check must read the whole repo too.
+
 **2. The Role.** A service account with only what the recipe needs:
-`get` and `patch` on the one `GitRepository`, and `get`, `list` and
-`patch` on the Kustomizations (`flux reconcile` sets an annotation).
+`get` and `patch` on the one `GitRepository`, and `get` and `patch` on
+the Kustomizations of the settings (`flux reconcile` sets an annotation),
+each by its name (`resourceNames`).
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -79,7 +83,8 @@ rules:
   verbs: ["get", "patch"]
 - apiGroups: ["kustomize.toolkit.fluxcd.io"]
   resources: ["kustomizations"]
-  verbs: ["get", "list", "patch"]
+  resourceNames: ["infra", "apps"]
+  verbs: ["get", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -160,7 +165,9 @@ objects:
   `ENC[…]` in the kind, name or namespace of any object or anywhere in a
   Flux object: Flux decrypts after the check, into any object;
 - an object with `kustomize.toolkit.fluxcd.io/ssa: Ignore` or
-  `IfNotPresent`, or `kustomize.toolkit.fluxcd.io/reconcile: disabled`, as
+  `IfNotPresent`, `kustomize.toolkit.fluxcd.io/reconcile: disabled` or
+  `kustomize.toolkit.fluxcd.io/prune: disabled` (it would stay after its
+  removal), as
   a label or an annotation, and a `${…}` or `ENC[…]` in any label or
   annotation (Flux would change them after the check): Flux
   would keep an object of the cluster that was not checked.
@@ -230,7 +237,8 @@ applies this with its own variable substitution and decryption
    not trusted. Then it reads each gated `Kustomization` from the cluster
    and stops unless its `spec.sourceRef` is `SOURCE`, its `spec.path` is
    `path` of the settings, it has no `spec.components`, `spec.patches`,
-   `spec.targetNamespace`, `spec.namePrefix` or `spec.nameSuffix`, and
+   `spec.targetNamespace`, `spec.ignore`, `spec.commonMetadata`,
+   `spec.images`, `spec.namePrefix` or `spec.nameSuffix`, and
    its `postBuild.substituteFrom` names no ConfigMap or Secret that the
    repo makes. It also stops if the gated
    `GitRepository` has no full `spec.ref.commit`, or has `spec.ignore` or

@@ -168,6 +168,8 @@ func TestFluxCheckRefuses(t *testing.T) {
 		{"ssa Ignore as a label, Merge as an annotation", "", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  labels:\n    kustomize.toolkit.fluxcd.io/ssa: Ignore\n  annotations:\n    kustomize.toolkit.fluxcd.io/ssa: Merge\n", nil, "ssa: Ignore (in labels)", false},
 		{"a SOPS value in a label", "", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: s\n  labels:\n    kustomize.toolkit.fluxcd.io/reconcile: ENC[AES256_GCM,data:x]\nsops:\n  mac: x\n", nil, "in its labels or annotations", false},
 		{"a variable in a label key", "", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  labels:\n    \"${X:=kustomize.toolkit.fluxcd.io/reconcile}\": disabled\n", nil, "in its labels or annotations", false},
+		{"the same key twice", "resources:\n- web.yaml\nresources:\n- https://example.com/x.yaml\n", good, map[string]string{"clusters/example/web.yaml": good}, "is there twice", true},
+		{"prune disabled", "", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  annotations:\n    kustomize.toolkit.fluxcd.io/prune: disabled\n", nil, "prune: disabled (in annotations)", false},
 		{"an ArtifactGenerator", "", "apiVersion: source.extensions.fluxcd.io/v1beta1\nkind: ArtifactGenerator\nmetadata:\n  name: a\n", nil, "is not one this recipe knows", false},
 		{"a HelmChart with no version", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmChart\nmetadata:\n  name: c\nspec:\n  chart: app\n", nil, "has no exact chart version", false},
 	}
@@ -313,6 +315,9 @@ func TestFluxApplyGated(t *testing.T) {
 		"components":                {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","components":["../c"],"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.components"},
 		"a source with ignore":      {"ignore", "has spec.ignore"},
 		"a source on a branch":      {"branch", "has no full spec.ref.commit"},
+		"live commonMetadata":       {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","commonMetadata":{"labels":{"a":"b"}},"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.commonMetadata"},
+		"live images":               {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","images":[{"name":"a"}],"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.images"},
+		"a live ignore":             {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","ignore":"*.yaml","sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.ignore"},
 		"a live overlay":            {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","patches":[{"patch":"x"}],"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.patches"},
 		"a name prefix":             {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","namePrefix":"prod-","sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.namePrefix"},
 		"postBuild from the repo":   {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","postBuild":{"substituteFrom":[{"kind":"ConfigMap","name":"vars"}]},"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "takes postBuild variables from ConfigMap vars"},
@@ -396,7 +401,7 @@ func TestFluxApply(t *testing.T) {
 	if _, code := f.run("apply", map[string]string{"PULLGATE_TREE": tree, "PULLGATE_SHA": sha2[:12]}); code == 0 || strings.Contains(f.dockerLog(), "kubectl") {
 		t.Fatal("a short SHA was applied")
 	}
-	if out, code := f.run("apply", map[string]string{"PULLGATE_TREE": tree, "PULLGATE_SHA": sha2, "FAKE_PATCH_FAIL": "1"}); code == 0 || strings.Contains(f.dockerLog(), "flux ") || !strings.Contains(out, "Nothing was changed") {
+	if out, code := f.run("apply", map[string]string{"PULLGATE_TREE": tree, "PULLGATE_SHA": sha2, "FAKE_PATCH_FAIL": "1"}); code == 0 || strings.Contains(f.dockerLog(), "flux ") || !strings.Contains(out, "may or may not be set") {
 		t.Fatalf("a failed patch: exit %d:\n%s", code, out)
 	}
 	if err := os.Chmod(f.conf, 0o644); err != nil {

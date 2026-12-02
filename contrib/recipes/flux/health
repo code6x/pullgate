@@ -24,11 +24,14 @@ while :; do
 	rc=0
 	set -f
 	args=
-	fx_kubectl --request-timeout=30s get gitrepository "$SOURCE" -o json >"$FX_TMP/source.json" || rc=1
+	left=$((end - $(date +%s)))
+	[ "$left" -le 30 ] || left=30
+	[ "$left" -ge 1 ] || left=1
+	fx_kubectl --request-timeout="${left}s" get gitrepository "$SOURCE" -o json >"$FX_TMP/source.json" || rc=1
 	n=0
 	for k in $KS; do
 		n=$((n + 1))
-		fx_kubectl --request-timeout=30s get kustomization "$k" -o json >"$FX_TMP/ks-$n.json" || rc=1
+		fx_kubectl --request-timeout="${left}s" get kustomization "$k" -o json >"$FX_TMP/ks-$n.json" || rc=1
 		args="$args --kustomization $FX_TMP/ks-$n.json"
 	done
 	if [ "$rc" = 0 ]; then

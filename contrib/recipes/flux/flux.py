@@ -95,6 +95,23 @@ def load_all(path):
     return docs
 
 
+class NoDupLoader(yaml.SafeLoader):
+    """SafeLoader that refuses a key twice in one mapping (PyYAML keeps the
+    last one without a word)."""
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for k, _ in node.value:
+            key = self.construct_object(k, deep=True)
+            try:
+                if key in seen:
+                    raise Refused(f"the key {clean(key)} is there twice in one mapping. Fix: keep one")
+                seen.add(key)
+            except TypeError:
+                raise Refused("a key of a mapping is not a plain value. Fix: use plain keys")
+        return super().construct_mapping(node, deep)
+
+
 def safe_docs(data, what):
     """YAML documents as data, with no alias: an alias can make a small
     file very large in memory."""
@@ -102,7 +119,7 @@ def safe_docs(data, what):
         for ev in yaml.parse(data, Loader=yaml.SafeLoader):
             if isinstance(ev, yaml.AliasEvent):
                 raise Refused(f"{what} uses a YAML alias (*name). Fix: write the value out")
-        return list(yaml.safe_load_all(data))
+        return list(yaml.load_all(data, Loader=NoDupLoader))
     except yaml.YAMLError as e:
         raise Refused(f"{what} is not valid YAML: {clean(e)}")
 
@@ -215,8 +232,10 @@ class Walker:
         """Flux decrypts patch files before its build, so a patch must be
         plain: else it could change any object after this check."""
         if os.path.isfile(full):
+            if os.path.getsize(full) > MAX_FILE:
+                raise Refused(f"{what}: {os.path.relpath(full, self.tree)} is larger than {MAX_FILE} bytes. Fix: make the patch smaller")
             with open(full, "rb") as f:
-                if b"ENC[" in f.read(MAX_FILE):
+                if b"ENC[" in f.read(MAX_FILE + 1):
                     raise Refused(f"{what}: {os.path.relpath(full, self.tree)} is SOPS encrypted. Flux would decrypt it after this check. Fix: do not encrypt patches")
 
     def files(self, d, g, keys, what):
@@ -356,7 +375,7 @@ def cmd_objects(a):
             continue
         for part in ("labels", "annotations"):
             ann = md.get(part) if isinstance(md.get(part), dict) else {}
-            for ak in ("kustomize.toolkit.fluxcd.io/ssa", "kustomize.toolkit.fluxcd.io/reconcile"):
+            for ak in ("kustomize.toolkit.fluxcd.io/ssa", "kustomize.toolkit.fluxcd.io/reconcile", "kustomize.toolkit.fluxcd.io/prune"):
                 if str(ann.get(ak, "")).lower() in ("ignore", "ifnotpresent", "disabled"):
                     problems.append(f"{label} has {ak}: {clean(ann.get(ak))} (in {part}), so Flux may keep an object of the cluster that this recipe did not check. Fix: remove it")
         group = str(doc.get("apiVersion", "")).split("/")[0]
@@ -575,13 +594,14 @@ def cmd_gated(a):
             raise Refused(f"the Kustomization {name} has spec.{key}. Flux would rename the objects of the repo after this check, maybe onto the gated ones. Fix: put the prefix in the kustomization.yaml of the repo")
     pb = s.get("postBuild") if isinstance(s.get("postBuild"), dict) else {}
     if a.built:
-        built = {(k, n) for k, _, n, _ in objects(a.built)}
+        kns = str((k.get("metadata") or {}).get("namespace") or src[0])
+        built = {(kd, n) for kd, ns, n, _ in objects(a.built) if ns in (kns, "")}
         for f in pb.get("substituteFrom") or []:
             if isinstance(f, dict) and (str(f.get("kind", "")), str(f.get("name", ""))) in built:
                 raise Refused(f"the Kustomization {name} takes postBuild variables from {clean(f.get('kind'))} {clean(f.get('name'))}, which the repo makes. A commit could then change the structure of any object after this check. Fix: keep that object out of the repo")
     if s.get("components"):
         raise Refused(f"the Kustomization {name} has spec.components, which add objects that the rules of check did not read. Fix: put the components in the kustomization.yaml of the repo")
-    for key in ("patches", "targetNamespace"):
+    for key in ("patches", "targetNamespace", "ignore", "commonMetadata", "images"):
         if s.get(key):
             raise Refused(f"the Kustomization {name} has spec.{key}. Flux would change the objects of the repo after this check (a pin, a name or a namespace). Fix: put it in the kustomization.yaml of the repo")
 
