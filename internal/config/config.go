@@ -151,6 +151,9 @@ func (c *Instance) validateSandbox() error {
 	}
 	for key, argv := range map[string][]string{"check": k.Check, "summary": k.Summary} {
 		for _, a := range argv {
+			if strings.Contains(argv[0], "=") {
+				return c.errf("[commands] "+key, "the program path holds a =, which env in the transient unit of check_sandbox = \"systemd\" would read as a variable. Fix: move the program to a path without =")
+			}
 			if strings.Contains(a, "$") {
 				return c.errf("[commands] "+key, "an argument holds a $, which systemd would expand in the transient unit of check_sandbox = \"systemd\", so it would mean something else than in the default sandbox. Fix: remove the $ from the argument, or use check_sandbox = \"default\"")
 			}

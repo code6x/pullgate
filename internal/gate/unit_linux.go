@@ -171,8 +171,8 @@ const (
 //   - that the kernel set the memory and task limits of the unit's
 //     cgroup (cgroup v2). A host without these controllers fails.
 //
-// Then it runs the command with only the environment of DESIGN.md
-// section 11 (env -i), and its stderr in its stdout, so that the stderr
+// Then it runs the command as its child, with only the environment of
+// DESIGN.md section 11 (env -i), and its stderr in its stdout, so that the stderr
 // of systemd-run holds only what systemd-run says itself. It uses no
 // "${" and no word that is only "$NAME", which systemd would expand.
 func unitWrapper(gid int, memory int64, tasks int, keys []string) string {
@@ -183,7 +183,10 @@ func unitWrapper(gid int, memory int64, tasks int, keys []string) string {
 	for _, k := range keys {
 		b.WriteString(` "` + k + `=$` + k + `"`)
 	}
-	b.WriteString(` "$0" "$@" 2>&1`)
+	// Not exec: a command that a signal ends must not count as a success
+	// (systemd counts SIGTERM as a clean end of the main process). The
+	// shell gives 128+N for it.
+	b.WriteString(` "$0" "$@" 2>&1; exit $?`)
 	return b.String()
 }
 
@@ -244,13 +247,22 @@ func CheckUserGroups(uid int) error {
 // output. Exit status 3 stays 3 (systemd-run --wait gives the status of
 // the command).
 func (e *Env) runUnit(parent context.Context, argv []string, c cmdEnv) (string, error) {
+	// The notice gets the fixed reason only; the cause goes to the
+	// journal.
 	if err := checkUserGroups(e.Sandbox.UID); err != nil {
 		e.Log.Warn("sandbox: not started", "err", err)
-		return "", fmt.Errorf("%w (%w)", ErrSandboxStart, err)
+		return "", ErrSandboxStart
 	}
 	if err := runnable(argv[0]); err != nil {
 		e.Log.Warn("sandbox: not started", "err", err)
-		return "", fmt.Errorf("%w (%w)", ErrSandboxStart, err)
+		return "", ErrSandboxStart
+	}
+	a := e.unitArgs("", argv, c)
+	for _, v := range a {
+		if strings.HasPrefix(v, "--property=") && !safeProperty(v) {
+			e.Log.Warn("sandbox: not started: a path has a character that systemd would read in another way", "property", v)
+			return "", ErrSandboxStart
+		}
 	}
 	unit, err := e.unitName("check")
 	if err != nil {
@@ -260,7 +272,7 @@ func (e *Env) runUnit(parent context.Context, argv []string, c cmdEnv) (string, 
 	e.killSandbox()
 	ctx, cancel := context.WithTimeout(parent, e.Cfg.Commands.CheckTimeout.Duration+30*time.Second)
 	defer cancel()
-	a := e.unitArgs(unit, argv, c)
+	a = e.unitArgs(unit, argv, c)
 	cmd := exec.CommandContext(ctx, a[0], a[1:]...) //nolint:gosec // fixed program; argv comes from the host config (rule 1)
 	cmd.Env = []string{"PATH=" + cmdPath, "LC_ALL=C"}
 	cmd.Dir = "/"
@@ -301,9 +313,28 @@ func (e *Env) runUnit(parent context.Context, argv []string, c cmdEnv) (string, 
 		// systemd's own exit statuses of a failed start (EXIT_USER,
 		// EXIT_NAMESPACE, ...): the command did not run.
 		e.Log.Warn("sandbox: the unit could not start the command", "unit", unit, "status", code)
-		return "", ErrSandboxStart
+		return out.b.String(), ErrSandboxStart
 	}
 	return out.b.String(), err
+}
+
+// safeProperty reports whether a path property (BindReadOnlyPaths=,
+// InaccessiblePaths=, WorkingDirectory=) holds only characters that
+// systemd reads as they are: no space, quote, backslash, % (a specifier),
+// $ or another ":". A path in the config or a flag with such a character
+// fails the check (fail closed). Other properties are pullgate's own.
+func safeProperty(v string) bool {
+	v = strings.TrimPrefix(v, "--property=")
+	k, val, _ := strings.Cut(v, "=")
+	colons := 0
+	switch k {
+	case "BindReadOnlyPaths":
+		colons = 1
+	case "InaccessiblePaths", "WorkingDirectory":
+	default:
+		return true
+	}
+	return !strings.ContainsAny(val, " \t\n\"'\\%$") && strings.Count(val, ":") == colons
 }
 
 // runnable refuses a program that is not an ELF binary or a script with
@@ -315,12 +346,15 @@ func runnable(path string) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	b := make([]byte, 4)
+	b := make([]byte, 64)
 	n, _ := io.ReadFull(f, b)
-	if (n >= 2 && string(b[:2]) == "#!") || (n == 4 && string(b) == "\x7fELF") {
+	if n >= 4 && string(b[:4]) == "\x7fELF" {
 		return nil
 	}
-	return fmt.Errorf("%s is not an ELF program or a script that starts with #!. Fix: give it a #! line", path)
+	if n >= 3 && string(b[:2]) == "#!" && strings.TrimLeft(string(b[2:n]), " \t") != "" && strings.TrimLeft(string(b[2:n]), " \t")[0] == '/' {
+		return nil
+	}
+	return fmt.Errorf("%s is not an ELF program or a script that starts with #!/ and its interpreter. Fix: give it a #! line like #!/bin/sh", path)
 }
 
 // stopUnit kills a transient unit that is still running.
@@ -336,24 +370,26 @@ func (e *Env) stopUnit(unit string) {
 // Systemctl is the systemctl program.
 var Systemctl = "/usr/bin/systemctl"
 
-// SystemdVersion reads the version of systemd from systemd-run --version
-// ("systemd 255 (255.4-1ubuntu8)").
+// SystemdVersion reads the version of the running systemd manager
+// (systemctl show --property=Version: "255.4-1ubuntu8"). The manager, not
+// the systemd-run program, must know every property of the unit.
 func SystemdVersion(ctx context.Context) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, SystemdRun, "--version")
+	cmd := exec.CommandContext(ctx, Systemctl, "show", "--property=Version", "--value")
 	cmd.Env = []string{"PATH=" + cmdPath, "LC_ALL=C"}
 	b, err := cmd.Output()
 	if err != nil {
-		return 0, fmt.Errorf("%s --version: %w", SystemdRun, err)
+		return 0, fmt.Errorf("%s show --property=Version: %w", Systemctl, err)
 	}
-	f := strings.Fields(string(b))
-	if len(f) < 2 || f[0] != "systemd" {
-		return 0, fmt.Errorf("%s --version: no version in its output", SystemdRun)
+	v := strings.TrimSpace(string(b))
+	i := 0
+	for i < len(v) && v[i] >= '0' && v[i] <= '9' {
+		i++
 	}
-	n, err := strconv.Atoi(f[1])
-	if err != nil {
-		return 0, fmt.Errorf("%s --version: no version in its output", SystemdRun)
+	n, err := strconv.Atoi(v[:i])
+	if err != nil || i > 6 {
+		return 0, fmt.Errorf("%s show --property=Version: no version in its output", Systemctl)
 	}
 	return n, nil
 }

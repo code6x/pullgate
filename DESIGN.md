@@ -983,6 +983,16 @@ anything else fails, and so does a command that ran until
 (`systemd-run` is missing or fails with a message, or the status is one of
 systemd's own start errors, 200 to 243), the check fails with a fixed
 reason ("the sandbox did not start: …"), and a summary shows that reason.
+The cause goes to the journal only. The same holds when root does not
+start the unit: a `check_user` in other groups, a program that is not an
+ELF file or a `#!/…` script, or a path for the unit with a space, a
+quote, a backslash, `%`, `$` or a `:` (systemd would read it in another
+way). A program path with `=` is a config error (`env` would read it as a
+variable). The wrapper runs the command as its child, not with `exec`:
+systemd counts a main process that `SIGTERM` ends as a success, and the
+shell gives 128+N for a command that a signal ends. `doctor` asks the
+running manager for its version (`systemctl show --property=Version`),
+not the `systemd-run` program.
 Before the unit starts and after it ends, root runs `kill -KILL -1` as
 `check_user`, so a unit that a killed pullgate left cannot touch the next
 command. If pullgate is stopped during a command, it kills the unit

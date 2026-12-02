@@ -74,6 +74,7 @@ write)
 	exit 1
 	;;
 tasks)
+	echo forking
 	i=0
 	while [ "\$i" -lt 40 ]; do
 		sleep 30 &
@@ -83,6 +84,7 @@ tasks)
 	exit 1
 	;;
 memory)
+	echo allocating
 	python3 -I -c 'b = b"x" * (200 << 20); print("LEAK-memory", len(b))'
 	exit 1
 	;;
@@ -238,10 +240,10 @@ blocked sandbox-sys net blocked-net
 commit write one
 blocked sandbox-sys write blocked-write
 commit tasks one
-blocked sandbox-sys tasks
+blocked sandbox-sys tasks forking
 leftover tasks
 commit memory one
-blocked sandbox-sys memory
+blocked sandbox-sys memory allocating
 commit leave one
 blocked sandbox-sys leave left-a-process
 leftover leave

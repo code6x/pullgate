@@ -175,8 +175,8 @@ func TestSystemdSandboxThatCannotStartIsAFailedCheck(t *testing.T) {
 			if !contains(out, "The check of") || !contains(out, "the sandbox did not start: systemd could not start the transient unit") {
 				t.Fatalf("notice: %+v", out)
 			}
-			if contains(out, "Access denied") {
-				t.Fatal("the text of systemd-run must not be in the notice")
+			if contains(out, "Access denied") || contains(out, "other groups") {
+				t.Fatal("the cause must not be in the notice: only the fixed reason")
 			}
 			if _, err := os.Stat(filepath.Join(f.ctrl, "check-uid")); err == nil {
 				t.Fatal("the check ran")
@@ -388,11 +388,11 @@ func TestCheckUserGroups(t *testing.T) {
 
 func TestSystemdVersion(t *testing.T) {
 	d := t.TempDir()
-	old := SystemdRun
-	t.Cleanup(func() { SystemdRun = old })
-	for out, want := range map[string]int{"systemd 255 (255.4-1ubuntu8)\n+PAM": 255, "systemd 248": 248, "nothing": 0, "systemd x": 0} {
-		SystemdRun = filepath.Join(d, "systemd-run")
-		if err := os.WriteFile(SystemdRun, []byte("#!/bin/sh\necho '"+out+"'\n"), 0o700); err != nil {
+	old := Systemctl
+	t.Cleanup(func() { Systemctl = old })
+	for out, want := range map[string]int{"255.4-1ubuntu8.18\n": 255, "248": 248, "nothing": 0, "": 0, "1234567": 0} {
+		Systemctl = filepath.Join(d, "systemctl")
+		if err := os.WriteFile(Systemctl, []byte("#!/bin/sh\n[ \"$*\" = 'show --property=Version --value' ] || exit 1\necho '"+out+"'\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		v, err := SystemdVersion(context.Background())
@@ -445,7 +445,7 @@ func TestUnitWrapper(t *testing.T) {
 
 func TestRunnable(t *testing.T) {
 	d := t.TempDir()
-	for body, ok := range map[string]bool{"#!/bin/sh\nexit 0\n": true, "\x7fELF\x02\x01": true, "": false, "exit 0\n": false, "#": false} {
+	for body, ok := range map[string]bool{"#!/bin/sh\nexit 0\n": true, "#! /bin/sh\n": true, "\x7fELF\x02\x01": true, "": false, "exit 0\n": false, "#": false, "#!": false, "#!\n": false, "#!  \n": false, "#!sh\n": false} {
 		p := filepath.Join(d, "p")
 		if err := os.WriteFile(p, []byte(body), 0o700); err != nil {
 			t.Fatal(err)
@@ -456,5 +456,35 @@ func TestRunnable(t *testing.T) {
 	}
 	if runnable(filepath.Join(d, "missing")) == nil {
 		t.Error("a missing program passed")
+	}
+}
+
+func TestSafeProperty(t *testing.T) {
+	for v, ok := range map[string]bool{
+		"--property=BindReadOnlyPaths=/var/lib/pullgate/x/t:/run/pullgate-check/new": true,
+		"--property=BindReadOnlyPaths=/var/lib/a b/t:/run/pullgate-check/new":        false,
+		"--property=BindReadOnlyPaths=/var/lib/a:b/t:/run/pullgate-check/new":        false,
+		"--property=InaccessiblePaths=-/etc/pullgate":                                true,
+		"--property=InaccessiblePaths=-/etc/pull%hgate":                              false,
+		"--property=InaccessiblePaths=-/etc/\"x":                                     false,
+		"--property=WorkingDirectory=/run/pullgate-check/new":                        true,
+		"--property=SystemCallFilter=~@resources @mount":                             true,
+	} {
+		if safeProperty(v) != ok {
+			t.Errorf("%s: want %v", v, ok)
+		}
+	}
+}
+
+func TestSystemdSandboxRefusesAnUnsafePath(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.useSystemd("")
+	f.env.Spool.Base = filepath.Join(f.base, "spool dir")
+	f.commit("first", "one", nil)
+	if r := f.run(); r != CheckFailed {
+		t.Fatalf("run: %s", r)
+	}
+	if _, err := os.Stat(filepath.Join(f.ctrl, "unit-args")); err == nil {
+		t.Fatal("systemd-run ran")
 	}
 }

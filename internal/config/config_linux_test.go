@@ -402,6 +402,7 @@ func TestCheckSandbox(t *testing.T) {
 		"tasks too many":          "check_sandbox = \"systemd\"\ncheck_tasks = 65537\n",
 		"network not a bool":      "check_sandbox = \"systemd\"\ncheck_network = \"yes\"\n",
 		"$ in check":              "check_sandbox = \"systemd\"\ncheck = [\"/usr/local/bin/x\", \"${HOME}\"]\n",
+		"= in the program":        "check_sandbox = \"systemd\"\ncheck = [\"/usr/local/bin/a=b\"]\n",
 		"$ in summary":            "check_sandbox = \"systemd\"\nsummary = [\"/usr/local/bin/x\", \"$HOME\"]\n",
 	}
 	for name, extra := range refused {

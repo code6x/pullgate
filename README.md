@@ -708,9 +708,9 @@ apply = ["/path/to/apply"]       # required; runs as root after Apply; the first
 health = ["/path/to/health"]     # optional; runs as root after apply
 check_user = "pullgate-check"
 check_sandbox = "default"        # "default" or "systemd": a transient unit for each check and summary
-check_network = false            # only with "systemd": true gives check and summary the network
-check_memory = "1G"              # only with "systemd": the most memory, "32M" to "64G" (M, G or T)
-check_tasks = 256                # only with "systemd": the most processes and threads, 8 to 65536
+# check_network = false          # only with "systemd": true gives check and summary the network
+# check_memory = "1G"            # only with "systemd": the most memory, "32M" to "64G" (M, G or T)
+# check_tasks = 256              # only with "systemd": the most processes and threads, 8 to 65536
 
 [watch]
 paths = ["policy/**", "*.toml"]  # a warning for each changed path that matches
