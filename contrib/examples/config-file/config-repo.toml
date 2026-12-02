@@ -20,6 +20,9 @@ check = ["/usr/local/lib/pullgate/config-repo/check.sh"]
 summary = ["/usr/local/lib/pullgate/config-repo/summary.sh"]
 apply = ["/usr/local/lib/pullgate/config-repo/apply.sh"]
 health = ["/usr/local/lib/pullgate/config-repo/health.sh"]
+# drift runs as root on the applied commit, read-only, and only reports
+# (README, "Drift report"). Enable pullgate-drift@config-repo.timer with it.
+drift = ["/usr/local/lib/pullgate/config-repo/drift.sh"]
 check_user = "pullgate-check-config-repo"
 
 [watch]

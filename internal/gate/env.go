@@ -78,6 +78,7 @@ type cmdEnv struct {
 	Report                                      string // PULLGATE_REPORT_FILE; only for apply
 	Instances                                   string // PULLGATE_INSTANCES_FILE; only for a manager
 	Rollback                                    bool
+	Drift                                       bool // PULLGATE_DRIFT=1; only for the drift command
 }
 
 func (e *Env) environ(c cmdEnv) []string {
@@ -100,6 +101,9 @@ func (e *Env) environ(c cmdEnv) []string {
 	}
 	if c.Instances != "" {
 		env = append(env, "PULLGATE_INSTANCES_FILE="+c.Instances)
+	}
+	if c.Drift {
+		env = append(env, "PULLGATE_DRIFT=1")
 	}
 	return env
 }

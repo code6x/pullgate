@@ -1,0 +1,57 @@
+# pullgate drift NAME: run the drift command on the applied commit, and
+# report a new drift once (DESIGN.md section 25). Started by
+# pullgate-drift@NAME.timer, which is optional: enable it when [commands]
+# drift is set. The drift command runs as root, because drift lives in
+# root's places (/etc, units, container and package state). It runs only
+# on the applied commit, which the owner approved and apply ran as root
+# already. The file system is read-only here, so that "it changes
+# nothing" holds for files. A command that asks a daemon over its socket
+# (systemd, dockerd, podman) to change something is not stopped by this:
+# a drift command must only read (THREAT-MODEL.md T31).
+[Unit]
+Description=pullgate drift report for %i
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pullgate drift %i
+# pullgate drift runs as root only with this, so a run by hand does not
+# run the drift command outside this sandbox.
+Environment=PULLGATE_DRIFT_UNIT=1
+SyslogIdentifier=pullgate
+UMask=0077
+TimeoutStartSec=30min
+# When the run ends, systemd stops every process left in its cgroup.
+KillMode=control-group
+
+# Read-only: only the drift folder, the trees folder and the outbox of
+# this instance can be written. The lock is opened read-only (flock works
+# on it). state.json, the clone and refs/pullgate/* cannot change here.
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/pullgate/%i/drift -/var/lib/pullgate/%i/trees -/var/spool/pullgate/%i/outbox
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+# A root process could undo the read-only mounts. So: no mount system
+# calls, and no CAP_SYS_ADMIN. Root keeps CAP_CHOWN and CAP_FOWNER to give
+# each outbox file the listener's group (DESIGN.md section 4), and
+# CAP_DAC_OVERRIDE to read files of other users. No CAP_DAC_READ_SEARCH:
+# with it, open_by_handle_at could open a file of a read-only path through
+# a writable one; that call is filtered too. No CAP_KILL: pullgate stops
+# the drift command (root, as itself) without it.
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+AmbientCapabilities=
+SystemCallFilter=~@mount @swap @reboot @module @raw-io @clock @cpu-emulation @obsolete open_by_handle_at
+SystemCallErrorNumber=EPERM

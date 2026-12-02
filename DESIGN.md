@@ -80,6 +80,8 @@ These rules come from issue #1. Each one has tests (section 14).
 | `check`, `summary` | `check_user` (default `pullgate-check`) | `pullgate run` | nothing |
 | `apply`, `health` | root | `pullgate apply` | what the owner's command needs |
 | `pullgate status NAME` | root | the owner | nothing |
+| `pullgate drift NAME` | root, in a read-only unit | a timer (`pullgate-drift@NAME.timer`, optional) | nothing; it only reads the host (section 25) |
+| `drift` | root, in the same read-only unit | `pullgate drift` | nothing |
 | `pullgate update` | root | a timer (`pullgate-update.timer`, daily), or a path unit (`pullgate-update.path`) for `/update` and a tap | the binary, the units, its own state (section 15) |
 
 Root and the listener never talk directly. They use a spool directory
@@ -107,6 +109,8 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/lib/pullgate/NAME/paused` | root | the pause file |
 | `/var/lib/pullgate/NAME/auto-approval` | root, 0600 | the approval that `auto` mode writes (section 13) |
 | `/var/lib/pullgate/NAME/trees/` | root, 0711 | the trees of one process (section 6) |
+| `/var/lib/pullgate/NAME/drift/` | root, 0700 | the drift folder; `pullgate run` makes it (section 25) |
+| `/var/lib/pullgate/NAME/drift/last.json` | root, 0600 | the drift record: the last drift run and the last drift notice (section 25) |
 | `/var/lib/pullgate/NAME/github/` | root, 0700 | the queue of the GitHub reports, only with `[github]` (section 22) |
 | `/var/lib/pullgate/NAME/github/queue.json` | root, 0600 | the posts that wait, the deployments, the last post (section 22) |
 | the GitHub token file (`[github] token_file`) | root, 0600 | the token of the GitHub reports (section 22) |
@@ -1133,7 +1137,8 @@ tip that does not change the folder; section 7), the open question,
 the held SHA, the mark of the last tip (`nothing` reads "nothing (the check
 found nothing to apply on this host)"), "settling until …" while the tip
 waits for `settle`, the broken state ("broken since …, last error …"), the
-pause file and an apply in progress. With `[github]` it also shows the
+pause file and an apply in progress, and the line `drift:` (section 25).
+With `[github]` it also shows the
 last GitHub post (when, which status, `OK` or the HTTP code and a fixed
 reason) and how many posts wait (section 22). Flags:
 
@@ -1704,7 +1709,7 @@ The checks:
   Telegram's `/doctor` skips this check because it reads secret files.
 - **Owners and modes, as read back.** The type (a directory, or a regular
   file for `state.json`), and: the state directory, the clone, the
-  trees, `state.json`, the spool, the outbox, the inbox, the check and the
+  trees, the drift folder, `state.json`, the spool, the outbox, the inbox, the check and the
   receipts directories have exactly the owner, the group and the mode of
   section 4 (setuid, setgid and sticky bits count). A path the first run
   has not made yet is a note.
@@ -1729,6 +1734,13 @@ The checks:
   one needs Deployments: read, so on a private repo it shows that the token
   has the permission. Doctor writes nothing to GitHub, and says: "Write
   access is checked only by the first post". The token is never printed.
+
+- **Drift** (section 25): a note when `[commands] drift` is set and
+  `pullgate-drift@NAME.timer` is not enabled, or the other way round; a
+  note with the last result (the `drift:` line of `pullgate status`) and
+  its age; and a note when the last drift run is older than three timer
+  periods (3 hours) while the timer is enabled. The drift unit and timer
+  are checked with the other units. None of these is a problem.
 
 The README "Install" ends with `pullgate doctor`, and the CI install test
 (`test/units/full-loop.sh`) runs that README block and needs exit 0.
@@ -2327,6 +2339,190 @@ rollback, refuses an instance config with another `on_failure` than
 nothing), then runs the tool with the database URL by environment where
 the tool allows it. The URL is in a root-only file that the check user
 never reads.
+
+## 25. The drift report (`pullgate drift`)
+
+pullgate knows which commit it applied. The drift report says whether the
+host **still** matches it: a person edits a file by hand, a package update
+changes a service, a container is stopped. It only reports. It never
+fixes, and it changes nothing on the host (code6x/pullgate#84).
+
+**Drift** means: the drift command says that the host differs from the
+applied commit.
+
+### The drift command
+
+Two optional keys of the instance config, and one limit:
+
+```toml
+[commands]
+drift = ["/usr/local/sbin/config-drift"]   # optional; runs as root on the applied tree
+drift_timeout = "15m"                      # the default
+
+[limits]
+drift_notices_per_day = 3                  # the default
+```
+
+- It is a command like the others (section 11): an argv list, an absolute
+  program, a gate file (section 4). It gets the environment of section 11
+  with `PULLGATE_SHA` and `PULLGATE_TREE` set to the **applied** SHA and a
+  fresh tree of it (with `[repo] dir`, of its folder),
+  `PULLGATE_OLD_SHA`, `PULLGATE_OLD_TREE` and `PULLGATE_CHANGED_FILES`
+  empty, and `PULLGATE_DRIFT=1`. There is no `PULLGATE_REPORT_FILE`. Its
+  working directory is the tree.
+- Exit status, as `diff(1)`: **0** no drift; **1** drift, and its output
+  says what; **anything else**, a timeout or a signal: the drift command
+  failed.
+- Its output is cut and cleaned like the output of a failed `check`
+  (section 7, step 7: the last 10 lines, at most 1500 characters, `NEW`
+  for the tree path), and shown only as code (section 12).
+- It must print **stable** text: no times, no counters. pullgate compares
+  the text with the last notice to know whether a drift is new.
+- It must **only read**: use `--check`, `config`, `inspect`,
+  `is-active`, `cmp`. A recipe may ship a drift command.
+- Its output **leaves root's trust zone**: it goes to an outbox file that
+  the listener user can read, and to Telegram. The drift command runs as
+  root and can read every file, so it must print names and short facts
+  ("policy.toml differs"), never the content of a host file, which may
+  hold a secret that someone put there by hand.
+- `drift_timeout` is at most 25 minutes: the unit stops a run after 30,
+  and an apply that comes during a drift run waits for the lock (section
+  9) until the drift run ends. A tap near the end of its time limit may so
+  come too late and be refused as expired (fail closed).
+
+### One drift run
+
+`pullgate drift NAME` is started by `pullgate-drift@NAME.timer` (every
+hour, with a random delay). The timer is optional: enable it when
+`drift` is set. `pullgate units` carries both units, so `bootstrap` and
+`/update` install them as the others.
+
+1. Read the config. No `drift` command: log it and exit 0.
+2. Take the instance lock **with no wait** (section 7). The lock file is
+   opened read-only: `flock` works on it, and the state directory is
+   read-only in the unit. Busy (a run or an apply): log "busy" and exit 0.
+   So a drift run never sees a host in the middle of an apply. A missing
+   lock file means that no run was ever made: nothing is applied.
+3. Do nothing, with a log line `not checked: …`, when: the pause file
+   exists, `mode = "off"`, there is no applied SHA, an apply is in
+   progress, the instance is broken, or a SHA is held. In these cases the
+   owner knows already that the host may differ.
+4. At most one drift run per 10 minutes, by root's own clock (`run_at` in
+   the drift record), whatever the timer says; also when the clock went
+   back by less than 10 minutes. (A clock that went back further allows
+   one run at once; then the limit holds again.)
+5. Save the time of the run, with the result `started`: a run that is
+   stopped or killed never reads as "no drift". Export a fresh tree of the applied SHA into
+   the trees folder (section 6), run the drift command as root with
+   `drift_timeout`, and remove the tree. On the timeout the whole process
+   group is killed.
+6. Write the drift record, and send a notice when the rules below say so.
+
+As root, `pullgate drift` runs only in `pullgate-drift@.service` (the unit
+sets `PULLGATE_DRIFT_UNIT=1`); a run by hand is refused with the fix
+`systemctl start pullgate-drift@NAME.service`, so the drift command never
+runs as root outside the read-only unit. The tree is exported as for an
+apply (section 6): with `refuse_symlinks`, a symlink out of the tree is a
+failed drift command. Of the output, the last 64 KiB are kept.
+
+`pullgate drift` never writes `state.json`, never asks a question, never
+applies, never touches `refs/pullgate/*`, and sends no GitHub post (it
+leaves the queue of section 22 alone). A test compares the bytes of every
+file in the state directory before and after drift runs.
+
+### As which user, and why
+
+**The drift command runs as root, in a unit whose file system is
+read-only** (`pullgate-drift@.service`).
+
+- **Root**, because drift lives in root's places: files under `/etc`,
+  units, container state, package state. As the check user most of it is
+  not readable, and the report would say "no drift" when there is one.
+- **This adds no trust.** The drift command runs only on the **applied**
+  commit: code that the owner approved, and that `apply` ran as root
+  already. It never runs on a new commit (that is `check`'s job, as the
+  check user). So rule 3 holds.
+- **Read-only**, so that "it changes nothing" is true for files, not only
+  a promise. The unit has `ProtectSystem=strict`, `ProtectHome=read-only`,
+  `PrivateTmp=yes`, `PrivateDevices=yes`, `ProtectKernelTunables=yes`,
+  `ProtectKernelModules=yes`, `ProtectKernelLogs=yes`,
+  `ProtectControlGroups=yes`, `ProtectClock=yes`, `NoNewPrivileges=yes`
+  and `KillMode=control-group`. A root process can undo these mounts, so
+  the unit also has `SystemCallFilter=~@mount …` and a
+  `CapabilityBoundingSet=` without `CAP_SYS_ADMIN`: it keeps `CAP_CHOWN`
+  and `CAP_FOWNER` (to give each outbox file the listener's group,
+  section 4), and `CAP_DAC_OVERRIDE` (to read files of other users). It
+  has no `CAP_DAC_READ_SEARCH`, and `open_by_handle_at` is filtered: with
+  them, a file of a read-only path could be opened through a writable
+  one. It also has `RestrictNamespaces=yes` and
+  `RestrictAddressFamilies=`. `ProtectSystem=strict` alone leaves
+  `/dev`, `/proc` and `/sys` writable; the `Protect…` settings close them.
+  The only writable paths are the drift folder of the instance, its
+  trees folder and its outbox. `state.json` and the clone are read-only
+  there: not even pullgate's own state can change in a drift run. The CI
+  test `test/units/full-loop.sh` runs a drift command that writes to
+  `/etc`, remounts `/` and writes to `/proc/sys` under the real unit:
+  each try fails, and the drift is still recorded and sent.
+- **What is left** (THREAT-MODEL.md T31): a read-only file system does
+  not stop a command that asks a daemon over its socket (systemd,
+  dockerd, podman) to change something. A drift command must only read.
+  The unit cannot block those sockets without making the drift command
+  blind.
+
+Other choices, and why not: the check user (blind, above); a new
+unprivileged drift user (the same problem, and one more user to set up);
+root with the light sandbox of the apply unit (a mistake in a drift
+command, for example a run without `--check`, would change the host).
+
+### The notices
+
+- **One notice per new drift.** The drift record keeps the SHA-256 of the
+  cleaned output, and the applied SHA, of the last drift notice. A notice
+  goes out when the drift command exits 1 and the hash or the applied SHA
+  differs from the last one that was sent. The same drift on the next run
+  sends nothing. A failed run in between does not change this.
+- **Drift is gone**: one short notice, when a run exits 0 after a drift
+  that was sent.
+- **The drift command failed**: one notice per day at most, with the end
+  of its output.
+- At most `[limits] drift_notices_per_day` (default 3) notices in 24
+  hours, of all three kinds. A drift that was not sent because of the
+  limit is sent by a later run, when the limit allows.
+- The notice:
+
+  ```
+  pullgate on <b>HOST</b>, instance <b>NAME</b>
+  ⚠ Drift: the host differs from the applied commit <code>SHORT SHA</code>.
+  <pre>output of the drift command</pre>
+  Found: 2026-11-28 10:00 UTC
+  ```
+
+  `Found` is when this drift (this text, on this applied SHA) was first
+  found.
+
+### The drift record
+
+`/var/lib/pullgate/NAME/drift/last.json` (root, 0600), read with unknown
+fields refused: the time of the last run (`run_at`), the applied SHA it
+checked, its result (`none`, `drift`, `failed`), its exit status (-1 for
+a timeout, a signal or no start), the hash and the cleaned text of the
+output, when the drift was found, the drift of the last notice
+(`sent_hash`, `sent_applied`, `sent_at`), the last notice of a failed
+command, and the times of the notices of the last 24 hours. `pullgate
+run` makes the folder (root, 0700), because the drift unit cannot.
+
+### Status and doctor
+
+`pullgate status NAME` and `/status` have one line `drift:` with the last
+result: `none (checked TIME on SHA)`, `found TIME on SHA, notice sent
+TIME`, `a drift run started TIME on SHA and has no result yet`, `found TIME on SHA, no notice sent yet (…)`, `the drift command
+failed TIME on SHA (exit N)`, `not checked yet`, or `no drift command`.
+`pullgate doctor`: section 18.
+
+### Windows
+
+Not supported yet: a `drift` key is a config error there, as `[github]`
+is.
 
 ## Windows
 

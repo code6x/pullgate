@@ -16,6 +16,7 @@ check = ["@RECIPE_DIR@/check.sh"]
 summary = ["@RECIPE_DIR@/summary.sh"]
 apply = ["@RECIPE_DIR@/apply.sh"]
 health = ["@RECIPE_DIR@/health.sh"]
+drift = ["@RECIPE_DIR@/drift.sh"]
 
 [watch]
 paths = ["policy.toml"]

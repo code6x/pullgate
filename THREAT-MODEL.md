@@ -1114,6 +1114,51 @@ or `VACUUM INTO` can write any file (the summary warns). golang-migrate
 takes the URL only in argv (for Postgres the password goes by
 `PGPASSWORD`). The backups stay on the host.
 
+### T31. A drift command that changes the host (`pullgate drift`)
+
+The drift command (DESIGN.md section 25) runs as root, on a timer, with
+no tap. It runs only on a fresh tree of the **applied** commit: code that
+the owner approved and that `apply` ran as root already. It never runs on
+a new commit, so a writer of the repo cannot make root run new code with
+it (rule 3 holds). Its program is a gate file of the host config, like
+`apply` (rule 1).
+
+The risk is a mistake in the drift command itself, for example a run of
+a tool without `--check`. pullgate limits what that mistake can do:
+
+- `pullgate-drift@.service` makes the file system read-only
+  (`ProtectSystem=strict`, `ProtectHome=read-only`, the `Protect…`
+  settings for `/dev`, `/proc` and `/sys`). The only writable paths are
+  the drift folder, the trees folder and the outbox of the instance.
+  `state.json`, the clone and `refs/pullgate/*` cannot change.
+- Root could undo the mounts, so the unit has no `CAP_SYS_ADMIN` and
+  filters the mount system calls. `NoNewPrivileges=yes` stops a setuid
+  program from getting more.
+- The CI test runs a drift command that tries to write `/etc`, remount
+  `/` and write `/proc/sys` under the real unit; each try must fail.
+- The drift run takes the instance lock with no wait, so it never runs
+  during an apply, and it never writes `state.json`, asks, applies or
+  posts to GitHub. A test compares every file of the state directory
+  before and after.
+- Its output goes to Telegram only as code, cut and cleaned like the
+  output of `check` (DESIGN.md section 12). The notices are limited
+  (`drift_notices_per_day`), and one drift is sent once.
+
+**Root's data in the output.** The drift command runs as root, and its
+output goes to an outbox file that the listener user can read, and to
+Telegram. Before the drift report, only the output of `check` and
+`summary` (as `check_user`, which cannot read root's files) went there. A
+drift command that prints a diff of a host file could so send a secret
+that someone wrote into that file by hand. The docs and the examples say:
+print names and short facts, never the content of a host file.
+
+**What is left.** A read-only file system does not stop a command that
+asks a daemon over its socket (systemd, dockerd, podman) to change
+something: `systemctl restart`, `docker stop`. The unit cannot block those
+sockets without making the drift command blind. A drift command must only
+read; the README says so. The owner writes it, or takes it from a recipe
+that they trust, as with `apply`.
+
 ## 6. Out of scope
 
 - An attacker who is root on the host.

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/code6x/pullgate/internal/recipe/recipetest"
 	"github.com/code6x/pullgate/internal/spool"
@@ -389,6 +390,39 @@ func TestTwoManagersAreAProblem(t *testing.T) {
 	}
 	f.write("etc/listener.toml", strings.Replace(string(l), fmt.Sprintf("instances = [%q]", name), fmt.Sprintf("instances = [%q, \"second\"]", name), 1), 0o600)
 	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "are both managers") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+}
+
+// TestDrift: doctor notes a drift timer that does not match [commands]
+// drift, the last drift result with its age, and a last run older than
+// three timer periods (DESIGN.md section 25). None is a problem.
+func TestDrift(t *testing.T) {
+	f := newFix(t)
+	timer := "pullgate-drift@" + name + ".timer"
+	f.enabled[timer] = "enabled"
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), timer+" is enabled, but [commands] drift is not set") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	delete(f.enabled, timer)
+	p := filepath.Join(f.base, "etc", name+".toml")
+	b, _ := os.ReadFile(p)
+	f.write("etc/"+name+".toml", strings.Replace(string(b), "[commands]\n", "[commands]\ndrift = ["+fmt.Sprintf("%q", filepath.Join(f.base, "bin/apply.sh"))+"]\n", 1), 0o600)
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "[commands] drift is set, but "+timer+" is not enabled") || !strings.Contains(f.out.String(), "drift: not checked yet") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	f.enabled[timer] = "enabled"
+	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
+	f.o.Now = func() time.Time { return now }
+	sd := state.Dir{Path: filepath.Join(f.o.StateDir, name)}
+	if err := sd.SaveDrift(&state.Drift{RunAt: now.Add(-30 * time.Minute), Result: state.DriftNone, Applied: strings.Repeat("a", 40)}); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "drift: none (checked 2026-11-28 09:30 UTC on aaaaaaaaaaaa), 30m0s ago") || strings.Contains(f.out.String(), "is not enabled") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	now = now.Add(4 * time.Hour)
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "more than three timer periods") {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/code6x/pullgate/internal/testgit"
 )
@@ -411,5 +412,54 @@ func TestCheckSandbox(t *testing.T) {
 		} else if !strings.Contains(err.Error(), "Fix") && name != "network not a bool" {
 			t.Errorf("%s: the error says no fix: %v", name, err)
 		}
+	}
+}
+
+// TestDrift: drift and drift_timeout are read and checked like the other
+// commands (DESIGN.md section 25).
+func TestDrift(t *testing.T) {
+	c, err := Load(write(t, good, 0o600), "x", uid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Commands.Drift) != 0 || c.Commands.DriftTimeout.Duration != 15*time.Minute || c.Limits.DriftNoticesPerDay != 3 {
+		t.Fatalf("drift defaults: %+v %+v", c.Commands, c.Limits)
+	}
+	body := strings.Replace(good, "[commands]", "[commands]\ndrift = [\"/usr/local/sbin/config-drift\", \"--check\"]\ndrift_timeout = \"2m\"", 1) + "[limits]\ndrift_notices_per_day = 5\n"
+	c, err = Load(write(t, body, 0o600), "x", uid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(c.Commands.Drift, " ") != "/usr/local/sbin/config-drift --check" || c.Commands.DriftTimeout.Duration != 2*time.Minute || c.Limits.DriftNoticesPerDay != 5 {
+		t.Fatalf("drift: %+v %+v", c.Commands, c.Limits)
+	}
+	for n, b := range map[string]string{
+		"relative drift":         strings.Replace(good, "[commands]", "[commands]\ndrift = [\"config-drift\"]", 1),
+		"drift with a NUL":       strings.Replace(good, "[commands]", "[commands]\ndrift = [\"/x\", \"a\\u0000b\"]", 1),
+		"drift_timeout below 0":  strings.Replace(good, "[commands]", "[commands]\ndrift_timeout = \"-1m\"", 1),
+		"notices below 0":        good + "[limits]\ndrift_notices_per_day = -1\n",
+		"drift_timeout too long": strings.Replace(good, "[commands]", "[commands]\ndrift_timeout = \"26m\"", 1),
+		"drift not a list":       strings.Replace(good, "[commands]", "[commands]\ndrift = \"/x\"", 1),
+	} {
+		if _, err := Load(write(t, b, 0o600), "x", uid()); err == nil {
+			t.Errorf("%s: must be refused", n)
+		} else if n == "relative drift" && !strings.Contains(err.Error(), "[commands] drift") {
+			t.Errorf("the error names the key: %v", err)
+		}
+	}
+	// The program of drift is a gate file, like apply.
+	d := testgit.PrivateDir(t)
+	prog := filepath.Join(d, "drift")
+	if err := os.WriteFile(prog, []byte("x"), 0o722); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(prog, 0o722)
+	apply := filepath.Join(d, "apply")
+	if err := os.WriteFile(apply, []byte("x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ic := &Instance{Path: "x.toml", Repo: Repo{URL: d}, Commands: Commands{Apply: []string{apply}, Drift: []string{prog}}}
+	if err := ic.CheckGateFiles(uid()); err == nil || !strings.Contains(err.Error(), "[commands] drift") {
+		t.Fatalf("a drift program that others can write must be refused: %v", err)
 	}
 }
