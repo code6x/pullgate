@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,7 +19,13 @@ func TestBootstrapRecordsOwnedFiles(t *testing.T) {
 		t.Skip("ssh-keygen required")
 	}
 	f := newSetupFx(t)
-	f.o.Instances[0].URL = "git@github.com:example/config-repo.git"
+	hosts := filepath.Join(f.etc, "example-host-keys")
+	fixture := base64.StdEncoding.EncodeToString([]byte("host key fixture"))
+	if err := os.WriteFile(hosts, []byte("git.example.com ssh-ed25519 "+fixture+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.o.Instances[0].URL = "git@git.example.com:example/config-repo.git"
+	f.o.Instances[0].KnownHosts = hosts
 	f.o.Probe = func(context.Context, string, string, string, string) error { return nil }
 	if err := f.pair(); err != nil {
 		t.Fatal(err)
