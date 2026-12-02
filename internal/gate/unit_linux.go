@@ -40,9 +40,8 @@ const MinSystemd = 248
 var ErrSandboxStart = errors.New("the sandbox did not start: systemd could not start the transient unit of check_sandbox = \"systemd\". Fix: see the journal of pullgate-run@NAME.service and run pullgate doctor")
 
 // unsetEnv are the variables that systemd itself gives a service. They are
-// taken out, so the command gets the environment of DESIGN.md section 11
-// and PATH. Only what root sets in systemd's own DefaultEnvironment= can
-// still come in.
+// taken out. The wrapper runs the command with env -i too, so it gets
+// the environment of DESIGN.md section 11 and PATH, and nothing else.
 var unsetEnv = []string{"HOME", "USER", "LOGNAME", "SHELL", "INVOCATION_ID", "SYSTEMD_EXEC_PID", "MEMORY_PRESSURE_WATCH", "MEMORY_PRESSURE_WRITE", "JOURNAL_STREAM", "LANG", "MANAGERPID", "NOTIFY_SOCKET", "MAINPID", "RUNTIME_DIRECTORY", "STATE_DIRECTORY", "CREDENTIALS_DIRECTORY", "TERM"}
 
 // UnitSandbox is the sandbox of the transient unit: the settings that are
@@ -179,13 +178,14 @@ func unitWrapper(gid int, memory int64, tasks int, keys []string) string {
 	var b strings.Builder
 	b.WriteString(`ok=; while read -r k v; do if [ "$k" = Groups: ]; then ok=1; for x in $v; do [ "$x" = ` + strconv.Itoa(gid) + ` ] || exit ` + strconv.Itoa(GroupStatus) + `; done; fi; done </proc/self/status; [ -n "$ok" ] || exit ` + strconv.Itoa(GroupStatus) + `; `)
 	b.WriteString(`c="$(cut -d: -f3 /proc/self/cgroup)"; [ "$(cat "/sys/fs/cgroup$c/memory.max" 2>/dev/null)" = ` + strconv.FormatInt(memory, 10) + ` ] && [ "$(cat "/sys/fs/cgroup$c/pids.max" 2>/dev/null)" = ` + strconv.Itoa(tasks) + ` ] || exit ` + strconv.Itoa(CgroupStatus) + `; `)
-	b.WriteString(`exec /usr/bin/env -i`)
+	// Not exec: the shell stays the main process. systemd counts a main
+	// process that SIGHUP, SIGINT, SIGTERM or SIGPIPE ends as a clean end
+	// (exit 0), so the shell turns these into exit 1. The command gets
+	// the default actions again, and a signal that ends it gives 128+N.
+	b.WriteString(`trap 'exit 1' HUP INT TERM PIPE; /usr/bin/env -i`)
 	for _, k := range keys {
 		b.WriteString(` "` + k + `=$` + k + `"`)
 	}
-	// Not exec: a command that a signal ends must not count as a success
-	// (systemd counts SIGTERM as a clean end of the main process). The
-	// shell gives 128+N for it.
 	b.WriteString(` "$0" "$@" 2>&1; exit $?`)
 	return b.String()
 }

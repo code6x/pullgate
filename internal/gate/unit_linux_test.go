@@ -426,6 +426,10 @@ func TestUnitWrapper(t *testing.T) {
 		err := cmd.Run()
 		return exitCode(err), buf.String()
 	}
+	w := unitWrapper(1, 1, 8, []string{"PATH"})
+	if strings.Contains(w, "exec ") || !strings.Contains(w, "trap 'exit 1' HUP INT TERM PIPE;") || strings.Contains(w, "${") || strings.Contains(w, "$$") {
+		t.Fatalf("the wrapper must keep the shell as the main process, trap the clean signals, and hold nothing systemd expands: %s", w)
+	}
 	// A group that the test process does not have: the wrapper refuses.
 	if code, out := run(unitWrapper(1<<30, 1<<30, 256, nil)); code != GroupStatus || out != "" {
 		t.Fatalf("other groups: exit %d %q, want %d and no output", code, out, GroupStatus)

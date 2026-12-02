@@ -88,6 +88,18 @@ memory)
 	python3 -I -c 'b = b"x" * (200 << 20); print("LEAK-memory", len(b))'
 	exit 1
 	;;
+sigterm-parent)
+	echo sending
+	kill -TERM "\$PPID"
+	sleep 2
+	exit 0
+	;;
+sigterm-all)
+	echo sending
+	kill -TERM -1
+	sleep 2
+	exit 0
+	;;
 leave)
 	setsid -f sleep 300
 	echo left-a-process
@@ -244,6 +256,12 @@ blocked sandbox-sys tasks forking
 leftover tasks
 commit memory one
 blocked sandbox-sys memory allocating
+# A SIGTERM to the main process is a clean end for systemd: it must not
+# turn a check into a pass.
+commit sigterm-parent one
+blocked sandbox-sys sigterm-parent sending
+commit sigterm-all one
+blocked sandbox-sys sigterm-all sending
 commit leave one
 blocked sandbox-sys leave left-a-process
 leftover leave

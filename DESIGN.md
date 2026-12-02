@@ -956,8 +956,8 @@ bubblewrap, gVisor or microVM sandbox would need namespaces, `mount` or
   `KillMode=control-group`.
 - The environment of this section (`--setenv=`), and `UnsetEnvironment=`
   for what systemd itself gives a service (`HOME`, `USER`, `LOGNAME`,
-  `SHELL`, `INVOCATION_ID`, …). Only what root sets in systemd's own
-  `DefaultEnvironment=` can still come in.
+  `SHELL`, `INVOCATION_ID`, …); the wrapper runs the command with
+  `env -i` too, so nothing of systemd's `DefaultEnvironment=` comes in.
 - systemd expands `$` in the arguments of a unit, so an argument of
   `check` or `summary` with a `$` is a config error with
   `check_sandbox = "systemd"`: it would mean something else than in the
@@ -988,9 +988,14 @@ start the unit: a `check_user` in other groups, a program that is not an
 ELF file or a `#!/…` script, or a path for the unit with a space, a
 quote, a backslash, `%`, `$` or a `:` (systemd would read it in another
 way). A program path with `=` is a config error (`env` would read it as a
-variable). The wrapper runs the command as its child, not with `exec`:
-systemd counts a main process that `SIGTERM` ends as a success, and the
-shell gives 128+N for a command that a signal ends. `doctor` asks the
+variable). The wrapper runs the command as its child, not with `exec`, and
+turns `SIGHUP`, `SIGINT`, `SIGTERM` and `SIGPIPE` to itself into exit 1:
+systemd counts a main process that one of these ends as a success, so a
+check could otherwise pass by a `kill -TERM` of its own parent. A command
+that a signal ends gives 128+N. *Left:* `env` uses `execvp`, which runs a
+file that the kernel refuses (`ENOEXEC`) with `/bin/sh`; root checks the
+first bytes of the program (ELF or `#!/…`), and the program is root's own
+file from the config, so only a broken program of the owner gets there. `doctor` asks the
 running manager for its version (`systemctl show --property=Version`),
 not the `systemd-run` program.
 Before the unit starts and after it ends, root runs `kill -KILL -1` as
