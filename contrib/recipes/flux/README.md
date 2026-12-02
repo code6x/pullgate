@@ -161,7 +161,8 @@ objects:
   Flux object: Flux decrypts after the check, into any object;
 - an object with `kustomize.toolkit.fluxcd.io/ssa: Ignore` or
   `IfNotPresent`, or `kustomize.toolkit.fluxcd.io/reconcile: disabled`, as
-  a label or an annotation: Flux
+  a label or an annotation, and a `${…}` or `ENC[…]` in any label or
+  annotation (Flux would change them after the check): Flux
   would keep an object of the cluster that was not checked.
 
 A `sourceRef` matches a source of the build only with the same kind,

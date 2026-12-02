@@ -350,11 +350,15 @@ def cmd_objects(a):
         if any("ENC[" in str(x) for x in (doc.get("apiVersion"), kind, md.get("name"), md.get("namespace"))) or (flux and "ENC[" in json.dumps(doc)):
             problems.append(f"{label} has a SOPS value (ENC[...]) in its kind, name, namespace, or (a Flux object) anywhere. Flux would change it in the cluster after this check. Fix: do not encrypt it")
             continue
-        ann = dict(md.get("labels") if isinstance(md.get("labels"), dict) else {})
-        ann.update(md.get("annotations") if isinstance(md.get("annotations"), dict) else {})
-        for ak in ("kustomize.toolkit.fluxcd.io/ssa", "kustomize.toolkit.fluxcd.io/reconcile"):
-            if str(ann.get(ak, "")).lower() in ("ignore", "ifnotpresent", "disabled"):
-                problems.append(f"{label} has {ak}: {clean(ann.get(ak))} (a label or an annotation), so Flux may keep an object of the cluster that this recipe did not check. Fix: remove it")
+        meta = json.dumps([md.get("labels"), md.get("annotations")], default=str)
+        if "${" in meta or "ENC[" in meta:
+            problems.append(f"{label} has a ${{...}} variable or a SOPS value (ENC[...]) in its labels or annotations. Flux would change them after this check, maybe into an apply policy. Fix: write them out, and encrypt only data and stringData")
+            continue
+        for part in ("labels", "annotations"):
+            ann = md.get(part) if isinstance(md.get(part), dict) else {}
+            for ak in ("kustomize.toolkit.fluxcd.io/ssa", "kustomize.toolkit.fluxcd.io/reconcile"):
+                if str(ann.get(ak, "")).lower() in ("ignore", "ifnotpresent", "disabled"):
+                    problems.append(f"{label} has {ak}: {clean(ann.get(ak))} (in {part}), so Flux may keep an object of the cluster that this recipe did not check. Fix: remove it")
         group = str(doc.get("apiVersion", "")).split("/")[0]
         if "fluxcd" in group and group not in FLUX_GROUPS:
             problems.append(f"{label}: the API group {clean(group)} is not one this recipe knows (it may make sources or artifacts that change with no tap, like an ArtifactGenerator, or a Flux Operator object). Fix: manage it outside the repo")

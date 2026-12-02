@@ -164,7 +164,10 @@ func TestFluxCheckRefuses(t *testing.T) {
 		{"an encrypted patch file", "patches:\n- path: p.yaml\n", good, map[string]string{"clusters/example/p.yaml": "- op: add\n  value: ENC[AES256_GCM,data:x]\n"}, "is SOPS encrypted", true},
 		{"an inline patchesStrategicMerge", "patchesStrategicMerge:\n- |\n  apiVersion: v1\n  kind: ConfigMap\n", good, nil, "an inline patchesStrategicMerge entry is not supported", true},
 		{"a patch that is a string", "patches:\n- https://example.com/p.yaml\n", good, nil, "an entry is not a mapping", true},
-		{"ssa Ignore as a label", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\n  labels:\n    kustomize.toolkit.fluxcd.io/ssa: Ignore\nspec:\n  ref:\n    commit: " + sha1 + "\n", nil, "kustomize.toolkit.fluxcd.io/ssa: Ignore (a label", false},
+		{"ssa Ignore as a label", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\n  labels:\n    kustomize.toolkit.fluxcd.io/ssa: Ignore\nspec:\n  ref:\n    commit: " + sha1 + "\n", nil, "kustomize.toolkit.fluxcd.io/ssa: Ignore (in labels)", false},
+		{"ssa Ignore as a label, Merge as an annotation", "", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  labels:\n    kustomize.toolkit.fluxcd.io/ssa: Ignore\n  annotations:\n    kustomize.toolkit.fluxcd.io/ssa: Merge\n", nil, "ssa: Ignore (in labels)", false},
+		{"a SOPS value in a label", "", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: s\n  labels:\n    kustomize.toolkit.fluxcd.io/reconcile: ENC[AES256_GCM,data:x]\nsops:\n  mac: x\n", nil, "in its labels or annotations", false},
+		{"a variable in a label key", "", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\n  labels:\n    \"${X:=kustomize.toolkit.fluxcd.io/reconcile}\": disabled\n", nil, "in its labels or annotations", false},
 		{"an ArtifactGenerator", "", "apiVersion: source.extensions.fluxcd.io/v1beta1\nkind: ArtifactGenerator\nmetadata:\n  name: a\n", nil, "is not one this recipe knows", false},
 		{"a HelmChart with no version", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmChart\nmetadata:\n  name: c\nspec:\n  chart: app\n", nil, "has no exact chart version", false},
 	}
