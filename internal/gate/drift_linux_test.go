@@ -227,6 +227,34 @@ func TestDriftEnvironment(t *testing.T) {
 	}
 }
 
+// TestDriftIgnoresCheckSandbox: check_sandbox = "systemd" is for check
+// and summary only. The drift command still runs as a child of pullgate
+// drift, inside pullgate-drift@.service, never in a transient unit.
+func TestDriftIgnoresCheckSandbox(t *testing.T) {
+	f := newFixture(t, ``, "")
+	sha := f.applyNew("one")
+	f.withDrift("check_sandbox = \"systemd\"\n")
+	if !f.env.Cfg.Commands.Systemd() {
+		t.Fatal("the config must have check_sandbox = \"systemd\"")
+	}
+	marker := filepath.Join(f.ctrl, "systemd-run-called")
+	f.script("no-systemd-run.sh", "touch "+marker+"\nexit 1\n")
+	old := SystemdRun
+	SystemdRun = filepath.Join(f.base, "bin", "no-systemd-run.sh")
+	t.Cleanup(func() { SystemdRun = old })
+	f.setDrift("1", "drift found\n")
+	f.drift()
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("the drift command must not run through systemd-run: %v", err)
+	}
+	if f.driftRuns() != 1 || !strings.Contains(f.read("drift-env"), "PULLGATE_DRIFT=1") || !strings.Contains(f.read("drift-env"), "PULLGATE_SHA="+sha) {
+		t.Fatalf("the drift command did not run as a child: %d runs, env %q", f.driftRuns(), f.read("drift-env"))
+	}
+	if r := f.driftRecord(); r.Result != state.DriftFound {
+		t.Fatalf("result %q, want drift", r.Result)
+	}
+}
+
 // snapshot is every file of the state directory but the drift record and
 // the trees, with its bytes: state.json, the clone with refs/pullgate/*,
 // and the GitHub queue.

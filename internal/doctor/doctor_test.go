@@ -413,7 +413,7 @@ func TestDrift(t *testing.T) {
 	}
 	// No answer from systemctl (a timeout): the state is not known, so no
 	// note about the timer.
-	f.enabled[timer] = ""
+	f.enabled[timer] = "no answer"
 	if n := f.run(); n != 0 || strings.Contains(f.out.String(), "is not enabled") {
 		t.Fatalf("no answer must give no timer note: %d problems:\n%s", n, f.out.String())
 	}

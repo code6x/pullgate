@@ -732,8 +732,14 @@ func (d *doc) drift(ctx context.Context, what string, cfg *config.Instance, env 
 	enabled, known := false, false
 	if o.Systemctl != nil && !o.BeforeEnable {
 		out, _ := o.Systemctl(ctx, "is-enabled", timer)
-		// No answer (a timeout, or systemctl failed): unknown, so no note.
-		enabled, known = out == "enabled" || out == "enabled-runtime", out != ""
+		// Only a state that systemctl names is known. No answer (a
+		// timeout, no bus: Systemctl says "no answer") gives no note.
+		switch out {
+		case "enabled", "enabled-runtime":
+			enabled, known = true, true
+		case "disabled", "masked", "masked-runtime", "static", "indirect", "linked", "linked-runtime", "alias", "generated", "transient", "not-found":
+			known = true
+		}
 	}
 	switch {
 	case set && known && !enabled:
