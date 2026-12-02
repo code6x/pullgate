@@ -732,7 +732,8 @@ func (d *doc) drift(ctx context.Context, what string, cfg *config.Instance, env 
 	enabled, known := false, false
 	if o.Systemctl != nil && !o.BeforeEnable {
 		out, _ := o.Systemctl(ctx, "is-enabled", timer)
-		enabled, known = out == "enabled" || out == "enabled-runtime", true
+		// No answer (a timeout, or systemctl failed): unknown, so no note.
+		enabled, known = out == "enabled" || out == "enabled-runtime", out != ""
 	}
 	switch {
 	case set && known && !enabled:

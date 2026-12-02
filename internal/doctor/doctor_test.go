@@ -411,6 +411,12 @@ func TestDrift(t *testing.T) {
 	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "[commands] drift is set, but "+timer+" is not enabled") || !strings.Contains(f.out.String(), "drift: not checked yet") {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
 	}
+	// No answer from systemctl (a timeout): the state is not known, so no
+	// note about the timer.
+	f.enabled[timer] = ""
+	if n := f.run(); n != 0 || strings.Contains(f.out.String(), "is not enabled") {
+		t.Fatalf("no answer must give no timer note: %d problems:\n%s", n, f.out.String())
+	}
 	f.enabled[timer] = "enabled"
 	now := time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)
 	f.o.Now = func() time.Time { return now }

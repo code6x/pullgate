@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"time"
 )
@@ -73,7 +74,7 @@ func (d Dir) LoadDrift() (*Drift, error) {
 	if err := dec.Decode(r); err != nil {
 		return nil, fmt.Errorf("the drift record %s is broken: %w. Fix: remove the file; the next drift run makes it again", d.DriftFile(), err)
 	}
-	if dec.More() {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("the drift record %s has more than one record in it. Fix: remove the file; the next drift run makes it again", d.DriftFile())
 	}
 	if r.Version != 1 {

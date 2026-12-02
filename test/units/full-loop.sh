@@ -711,6 +711,9 @@ EOF
 	cp -p "/etc/pullgate/$name.toml" "$out/config-before-drift"
 	sed -i "s|^\[commands\]\$|[commands]\ndrift = [\"$lib/drift.sh\"]|" "/etc/pullgate/$name.toml"
 	grep -q -F "drift = [\"$lib/drift.sh\"]" "/etc/pullgate/$name.toml" || die "could not add drift to /etc/pullgate/$name.toml"
+	# One run of the binary under test makes the drift folder: with
+	# --installed, the older release made the other folders.
+	systemctl start "pullgate-run@$name.service" || err "pullgate-run@$name.service failed before the drift run"
 	state_before="$(sha256sum "/var/lib/pullgate/$name/state.json")"
 	rec="/var/lib/pullgate/$name/drift/last.json"
 	# A run that the timer started holds the lock: then pullgate drift logs
