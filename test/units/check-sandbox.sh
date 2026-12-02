@@ -27,8 +27,8 @@ run() {
 		-p WorkingDirectory=/run/pullgate-check/new --setenv=PULLGATE_TREE=/run/pullgate-check/new \
 		/bin/sh -c 'exec "$0" "$@" 2>&1' "$@"
 }
-run /bin/sh -c 'id; env | sort; pwd; cat file; cat /etc/pullgate/probe.toml && echo LEAK-etc; ls /var/lib/pullgate && echo LEAK-var; echo x >file && echo LEAK-write; echo to-stderr >&2; exit 0'
-echo "probe: rc0=$?"
+out="$(run /bin/sh -c 'id; env | sort; pwd; cat file; cat /etc/pullgate/probe.toml && echo LEAK-etc; ls /var/lib/pullgate && echo LEAK-var; echo x >file && echo LEAK-write; echo to-stderr >&2; exit 0' 2>&1)"; echo "probe: rc0=$? out=[$out]"
+out="$(run /bin/sh -c 'exec 3<>/dev/tcp/127.0.0.1/22 2>&1 && echo LEAK-net; python3 -c "import socket; socket.create_connection((\"1.1.1.1\",53),2)" && echo LEAK-net2; for i in $(seq 1 40); do sleep 5 & done; echo forked; wait' 2>&1)"; echo "probe: rcnet=$? out=[$out]"
 run /bin/sh -c 'exit 3'; echo "probe: rc3=$?"
 run /bin/sh -c 'kill -KILL $$'; echo "probe: rckill=$?"
 systemd-run --wait --pipe --quiet --collect -p User=no-such-user-x /bin/true 2>/tmp/err; echo "probe: rcbad=$? err=$(cat /tmp/err)"
