@@ -69,6 +69,114 @@ type Commands struct {
 	CheckUser    string   `toml:"check_user"`
 	CheckTimeout Duration `toml:"check_timeout"`
 	ApplyTimeout Duration `toml:"apply_timeout"`
+	// CheckSandbox is the sandbox of check and summary (DESIGN.md
+	// section 11): "" or "default" is the sandbox of the run unit,
+	// "systemd" is a transient systemd unit for each command. The three
+	// keys below are only for "systemd". They are kept as written (nil:
+	// not set), so a rewrite of the config does not add them.
+	CheckSandbox string `toml:"check_sandbox"`
+	CheckNetwork *bool  `toml:"check_network"`
+	CheckMemory  string `toml:"check_memory"`
+	CheckTasks   *int   `toml:"check_tasks"`
+	// The values that the "systemd" sandbox uses, with the defaults; set
+	// by Load.
+	SandboxNetwork    bool   `toml:"-"`
+	SandboxMemory     int64  `toml:"-"` // bytes
+	SandboxMemoryText string `toml:"-"` // as written, like "1G"
+	SandboxTasks      int    `toml:"-"`
+}
+
+// The kinds of check_sandbox.
+const (
+	SandboxDefault = "default"
+	SandboxSystemd = "systemd"
+)
+
+// The defaults and limits of the "systemd" sandbox.
+const (
+	DefaultCheckMemory = "1G"
+	DefaultCheckTasks  = 256
+	MinCheckMemory     = 32 << 20
+	MaxCheckMemory     = 64 << 30
+	MinCheckTasks      = 8
+	MaxCheckTasks      = 65536
+)
+
+// Systemd reports whether check and summary run in transient systemd
+// units (check_sandbox = "systemd").
+func (c *Commands) Systemd() bool { return c.CheckSandbox == SandboxSystemd }
+
+// ParseMemory reads a size like "512M", "1G" or "1T" (powers of 1024).
+// Only M, G and T: a size in K or bytes may not be a whole number of
+// pages, and the unit checks the limit that the kernel set.
+func ParseMemory(s string) (int64, bool) {
+	if len(s) < 2 || len(s) > 20 {
+		return 0, false
+	}
+	var mult int64
+	switch s[len(s)-1] {
+	case 'M':
+		mult = 1 << 20
+	case 'G':
+		mult = 1 << 30
+	case 'T':
+		mult = 1 << 40
+	default:
+		return 0, false
+	}
+	var n int64
+	for _, r := range s[:len(s)-1] {
+		if r < '0' || r > '9' {
+			return 0, false
+		}
+		n = n*10 + int64(r-'0')
+		if n > MaxCheckMemory/mult {
+			return 0, false
+		}
+	}
+	return n * mult, true
+}
+
+func (c *Instance) validateSandbox() error {
+	k := &c.Commands
+	switch k.CheckSandbox {
+	case "", SandboxDefault:
+		if k.CheckNetwork != nil || k.CheckMemory != "" || k.CheckTasks != nil {
+			return c.errf("[commands]", "check_network, check_memory and check_tasks work only with check_sandbox = \"systemd\". Fix: set check_sandbox = \"systemd\", or remove these keys")
+		}
+		return nil
+	case SandboxSystemd:
+	default:
+		return c.errf("[commands] check_sandbox", "%q is not a sandbox. Fix: use \"default\" or \"systemd\"", k.CheckSandbox)
+	}
+	for key, argv := range map[string][]string{"check": k.Check, "summary": k.Summary} {
+		for _, a := range argv {
+			if strings.Contains(argv[0], "=") {
+				return c.errf("[commands] "+key, "the program path holds a =, which env in the transient unit of check_sandbox = \"systemd\" would read as a variable. Fix: move the program to a path without =")
+			}
+			if strings.Contains(a, "$") {
+				return c.errf("[commands] "+key, "an argument holds a $, which systemd would expand in the transient unit of check_sandbox = \"systemd\", so it would mean something else than in the default sandbox. Fix: remove the $ from the argument, or use check_sandbox = \"default\"")
+			}
+		}
+	}
+	k.SandboxNetwork = k.CheckNetwork != nil && *k.CheckNetwork
+	k.SandboxMemoryText = k.CheckMemory
+	if k.SandboxMemoryText == "" {
+		k.SandboxMemoryText = DefaultCheckMemory
+	}
+	n, ok := ParseMemory(k.SandboxMemoryText)
+	if !ok || n < MinCheckMemory || n > MaxCheckMemory {
+		return c.errf("[commands] check_memory", "%q is not a size from 32M to 64G. Fix: use a size in M, G or T, like \"512M\" or \"1G\"", k.SandboxMemoryText)
+	}
+	k.SandboxMemory = n
+	k.SandboxTasks = DefaultCheckTasks
+	if k.CheckTasks != nil {
+		k.SandboxTasks = *k.CheckTasks
+	}
+	if k.SandboxTasks < MinCheckTasks || k.SandboxTasks > MaxCheckTasks {
+		return c.errf("[commands] check_tasks", "%d is not from %d to %d. Fix: use a number like 256", k.SandboxTasks, MinCheckTasks, MaxCheckTasks)
+	}
+	return nil
 }
 
 // Watch is the [watch] section.
@@ -381,6 +489,9 @@ func (c *Instance) validate() error {
 	}
 	if c.Commands.CheckTimeout.Duration < 0 || c.Commands.ApplyTimeout.Duration < 0 {
 		return c.errf("[commands]", "a timeout is below 0")
+	}
+	if err := c.validateSandbox(); err != nil {
+		return err
 	}
 	for _, p := range c.Watch.Paths {
 		if p == "" || strings.HasPrefix(p, "/") {

@@ -633,7 +633,9 @@ func shortTrees(out, tree, oldTree string) string {
 	if oldTree != "" {
 		out = strings.ReplaceAll(out, oldTree, "OLD")
 	}
-	return out
+	// The paths in the transient unit of check_sandbox = "systemd".
+	out = strings.ReplaceAll(out, CheckMount+"/new", "NEW")
+	return strings.ReplaceAll(out, CheckMount+"/old", "OLD")
 }
 
 // failedSHA is PULLGATE_FAILED_SHA: the last commit that failed in the

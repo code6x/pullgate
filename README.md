@@ -707,6 +707,10 @@ apply = ["/path/to/apply"]       # required; runs as root after Apply; the first
                                  # writes to $PULLGATE_REPORT_FILE are added to the applied/failed message
 health = ["/path/to/health"]     # optional; runs as root after apply
 check_user = "pullgate-check"
+check_sandbox = "default"        # "default" or "systemd": a transient unit for each check and summary
+# check_network = false          # only with "systemd": true gives check and summary the network
+# check_memory = "1G"            # only with "systemd": the most memory, "32M" to "64G" (M, G or T)
+# check_tasks = 256              # only with "systemd": the most processes and threads, 8 to 65536
 
 [watch]
 paths = ["policy/**", "*.toml"]  # a warning for each changed path that matches
@@ -744,6 +748,38 @@ its data is in the repo. A folder that was applied and is gone later is
 refused, with one notice. `dir` is a path relative to the top of the
 repo, with no `..`, `.git` or empty part. Files outside the folder are
 not part of the instance: do not share a file between instances.
+
+**A stronger sandbox for check and summary: `check_sandbox = "systemd"`.**
+`check` and `summary` read text from the repo before the tap, so that text
+may be hostile. By default they run as `check_user` inside the sandbox of
+`pullgate-run@.service`: a read-only system and a private `/tmp`, but
+`check_user` can still read every file that others may read, and use the
+network. With `check_sandbox = "systemd"`, pullgate asks systemd to start
+each `check` and each `summary` in its own transient unit
+(`systemd-run`), as `check_user`, with:
+
+- only the trees and the list of changed files, read-only, under
+  `/run/pullgate-check/` (`PULLGATE_TREE` is `/run/pullgate-check/new`,
+  `PULLGATE_OLD_TREE` is `/run/pullgate-check/old`);
+- no `/etc/pullgate`, `/var/lib/pullgate`, `/var/spool/pullgate` or
+  `/var/lib/pullgate-listener` at all. The settings of the recipes
+  (`/etc/pullgate-recipes/NAME/`) stay readable;
+- no network and no `/run` (`check_network = false`), at most `check_memory` of memory
+  and no swap, at most `check_tasks` processes and threads, and
+  `check_timeout`;
+- every setting of the default sandbox, and no capabilities.
+
+Use it when your `check` or `summary` parses files from many writers (YAML,
+compose files, SQL), or runs a large parser. It needs systemd 248 or newer with cgroup v2
+(`pullgate doctor` checks the version), a `check_user` in no other groups than its
+own, `check` and `summary` programs outside pullgate's own folders
+(for example in `/usr/local/lib`), and no `$` in their arguments (systemd
+would expand it). A command that needs the network, for
+example to check a signature on a registry, needs `check_network = true`,
+or move that step to `apply`. A recipe says so in its README. A recipe
+template may set these keys; `pullgate recipe update` and
+`bootstrap --replace-config` keep a `check_sandbox = "systemd"` that you
+set. `pullgate doctor` and `/doctor` show which sandbox an instance uses.
 
 **What happens when an apply fails** is your choice per instance:
 

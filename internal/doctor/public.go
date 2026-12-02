@@ -28,6 +28,10 @@ func RunPublic(ctx context.Context, o *Options) string {
 	oks := 0
 	for _, l := range strings.Split(strings.TrimRight(buf.String(), "\n"), "\n") {
 		switch {
+		case strings.HasPrefix(l, "ok       check sandbox: "):
+			// The owner sees which sandbox runs check and summary.
+			oks++
+			keep = append(keep, l)
 		case strings.HasPrefix(l, "ok "):
 			oks++
 		case strings.HasPrefix(l, "PROBLEM ") || strings.HasPrefix(l, "note "):

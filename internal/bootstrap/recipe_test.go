@@ -581,3 +581,35 @@ func TestUpdateAndUseKeepGitHub(t *testing.T) {
 	}
 	wantKeptGitHub(t, ghOf(t, f.o.instanceConfig("config-repo")))
 }
+
+func TestRecipeTemplateMaySetTheSandbox(t *testing.T) {
+	fs := recipeFiles()
+	fs["example.toml.in"] = recipeTemplate + "check_sandbox = \"systemd\"\ncheck_network = true\ncheck_memory = \"512M\"\ncheck_tasks = 64\n"
+	f := newRecipeFx(t, fs)
+	if err := f.pair(); err != nil {
+		t.Fatalf("bootstrap: %v\n%s", err, f.out.String())
+	}
+	cmds, _ := f.config()["commands"].(map[string]any)
+	if cmds["check_sandbox"] != "systemd" || cmds["check_network"] != true || cmds["check_memory"] != "512M" || cmds["check_tasks"] != int64(64) {
+		t.Fatalf("commands: %v", cmds)
+	}
+}
+
+func TestRecipeReplaceConfigKeepsTheSystemdSandbox(t *testing.T) {
+	// The template says "default"; the owner chose "systemd": a rewrite
+	// never makes the sandbox weaker.
+	fs := recipeFiles()
+	fs["example.toml.in"] = recipeTemplate + "check_sandbox = \"default\"\n"
+	f := newRecipeFx(t, fs, "--replace-config")
+	text := "mode = \"ask\"\n\n[repo]\nurl = \"" + f.r.Bare + "\"\nbranch = \"main\"\n\n[commands]\napply = [\"/usr/local/lib/old/apply.sh\"]\ncheck_user = \"pullgate-check-old\"\ncheck_sandbox = \"systemd\"\ncheck_memory = \"256M\"\n"
+	if err := os.WriteFile(f.o.instanceConfig("config-repo"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pair(); err != nil {
+		t.Fatalf("bootstrap: %v\n%s", err, f.out.String())
+	}
+	cmds, _ := f.config()["commands"].(map[string]any)
+	if cmds["check_sandbox"] != "systemd" || cmds["check_memory"] != "256M" || cmds["check_tasks"] != nil || cmds["check_network"] != nil {
+		t.Fatalf("commands: %v", cmds)
+	}
+}

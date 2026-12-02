@@ -131,8 +131,9 @@ never in the repo. A failed verify fails `check`, so no question is
 asked. Notes:
 
 - `cosign` needs the network to reach the registry (and Rekor, for
-  keyless). With a sandbox of `check` that has no network, set
-  `verify_in = "apply"`.
+  keyless). With `check_sandbox = "systemd"` in `[commands]` (the
+  stronger sandbox, see the README of pullgate), set
+  `check_network = true`, or set `verify_in = "apply"`.
 - The check user has no registry login. For a private registry, set
   `verify_in = "apply"`.
 

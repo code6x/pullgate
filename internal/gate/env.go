@@ -64,6 +64,11 @@ func (e *Env) now() time.Time {
 	return time.Now()
 }
 
+// CheckMount is the folder in the transient unit of check_sandbox =
+// "systemd" where the trees and the list of changed files are bound,
+// read-only (unit_linux.go).
+const CheckMount = "/run/pullgate-check"
+
 // MaxCmdOutput is the most output kept from a command.
 const MaxCmdOutput = 64 << 10
 

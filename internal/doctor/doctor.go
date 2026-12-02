@@ -372,6 +372,7 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 		return
 	}
 	d.ok(what, cfg.Path+" is valid; its files, its programs and check_user "+cfg.Commands.CheckUser+" pass the checks")
+	d.checkSandbox(ctx, cfg, env)
 	if cfg.Repo.Dir != "" {
 		d.ok(what, "it acts only on the folder "+cfg.Repo.Dir+" of the repo ([repo] dir); pullgate status "+name+" shows the commit it acted on")
 	}
@@ -661,4 +662,47 @@ func (d *doc) manager(ctx context.Context, what string, cfg *config.Instance) {
 	if m.TestServer {
 		d.note(what, "[instances] test_server is on: recipes on http://127.0.0.1 may be added. Use it only for tests")
 	}
+}
+
+// systemdVersion and checkUserGroups are of gate; tests give fakes.
+var (
+	systemdVersion  = gate.SystemdVersion
+	checkUserGroups = gate.CheckUserGroups
+)
+
+// checkSandbox prints the line of the sandbox of check and summary
+// (check_sandbox, DESIGN.md section 11).
+func (d *doc) checkSandbox(ctx context.Context, cfg *config.Instance, env *gate.Env) {
+	k := cfg.Commands
+	if !k.Systemd() {
+		d.note("check sandbox", "default (the check user can read the whole system and use the network). For a stronger sandbox, set check_sandbox = \"systemd\" in [commands]")
+		return
+	}
+	v, err := systemdVersion(ctx)
+	switch {
+	case err != nil:
+		d.problem("check sandbox", "systemd: its version cannot be read ("+err.Error()+"), so every check and summary may fail. Fix: install systemd "+strconv.Itoa(gate.MinSystemd)+" or newer, or set check_sandbox = \"default\"")
+		return
+	case v < gate.MinSystemd:
+		d.problem("check sandbox", "systemd: this host has systemd "+strconv.Itoa(v)+", but check_sandbox = \"systemd\" needs systemd "+strconv.Itoa(gate.MinSystemd)+" or newer (PrivateIPC=), so every check and summary fails. Fix: update systemd, or set check_sandbox = \"default\"")
+		return
+	}
+	for key, argv := range map[string][]string{"check": k.Check, "summary": k.Summary} {
+		if len(argv) == 0 {
+			continue
+		}
+		if h := env.HiddenProgram(argv[0]); h != "" {
+			d.problem("check sandbox", "the program of [commands] "+key+" is in "+h+" (or links there), which the transient unit of check_sandbox = \"systemd\" cannot see, so it cannot start. Fix: move it out of pullgate's folders and /run, for example to /usr/local/lib")
+			return
+		}
+	}
+	if err := checkUserGroups(env.Sandbox.UID); err != nil {
+		d.problem("check sandbox", err.Error())
+		return
+	}
+	net := "no network"
+	if k.SandboxNetwork {
+		net = "with network (check_network = true)"
+	}
+	d.ok("check sandbox", fmt.Sprintf("systemd (%s, %s, %d tasks)", net, k.SandboxMemoryText, k.SandboxTasks))
 }

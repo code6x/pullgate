@@ -263,6 +263,26 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 		repo["dir"] = l.dir
 	}
 	cmds["check_user"] = l.checkUser
+	if l.kept != nil && l.kept.Commands.Systemd() {
+		// The owner chose the systemd sandbox of check and summary: a
+		// rewrite from the recipe never makes it weaker. A recipe may set
+		// these keys too (they only make the sandbox stronger, or say
+		// that its check needs the network).
+		k := l.kept.Commands
+		delete(cmds, "check_network")
+		delete(cmds, "check_memory")
+		delete(cmds, "check_tasks")
+		cmds["check_sandbox"] = k.CheckSandbox
+		if k.CheckNetwork != nil {
+			cmds["check_network"] = *k.CheckNetwork
+		}
+		if k.CheckMemory != "" {
+			cmds["check_memory"] = k.CheckMemory
+		}
+		if k.CheckTasks != nil {
+			cmds["check_tasks"] = int64(*k.CheckTasks)
+		}
+	}
 	if l.kept != nil && l.kept.GitHub != nil {
 		// Host config, not recipe config: a rewrite keeps it as it is.
 		t["github"] = l.kept.GitHub
