@@ -954,23 +954,28 @@ bubblewrap, gVisor or microVM sandbox would need namespaces, `mount` or
 - `PrivateIPC=yes`, `MemoryMax=` from `check_memory`, `MemorySwapMax=0`,
   `TasksMax=` from `check_tasks`, `RuntimeMaxSec=` from `check_timeout`,
   `KillMode=control-group`.
-- The environment of this section (`--setenv=`), and `UnsetEnvironment=`
+- The environment of this section (through `env -i`), and `UnsetEnvironment=`
   for what systemd itself gives a service (`HOME`, `USER`, `LOGNAME`,
-  `SHELL`, `INVOCATION_ID`, …); the wrapper runs the command with
-  `env -i` too, so nothing of systemd's `DefaultEnvironment=` comes in.
+  `SHELL`, `INVOCATION_ID`, …), so nothing of systemd's
+  `DefaultEnvironment=` comes in.
 - systemd expands `$` in the arguments of a unit, so an argument of
   `check` or `summary` with a `$` is a config error with
   `check_sandbox = "systemd"`: it would mean something else than in the
   default sandbox.
 
-The command runs through a short `/bin/sh -c` wrapper in the unit. The
-wrapper first checks the groups of its process (above), and that the
-kernel set `memory.max` and `pids.max` of the unit's cgroup to
-`check_memory` and `check_tasks` (cgroup v2; a host where systemd could
-not set them fails, status 219). Then it runs the command with
-`env -i` and only the variables of this section and `PATH`, and with its
-stderr in its stdout. Root reads that pipe with the cap of 64 KiB. The
-stderr of `systemd-run` is then only what `systemd-run` says itself; it
+The command line of the unit is `/usr/bin/env -i` with only the
+variables of this section and `PATH`, then a short `/bin/sh -c` wrapper,
+then the command. So the wrapper and the command get nothing of systemd's
+own environment. The wrapper first traps `SIGHUP`, `SIGINT`, `SIGTERM`
+and `SIGPIPE` (see below) and writes a start line, which root takes out
+of the output; output without it means that the unit did not start, and
+the check fails with the fixed reason. Then it checks the groups of its
+process (above), and that the kernel set `memory.max`, `memory.swap.max`
+(0) and `pids.max` of the unit's cgroup to `check_memory`, no swap and
+`check_tasks` (cgroup v2; a host where systemd could not set them fails,
+status 219). Then it runs the command with its stderr in its stdout.
+Root reads that pipe with the cap of 64 KiB. The stderr of
+`systemd-run` is then only what `systemd-run` says itself; it
 goes to the journal, never into a message. Before the start, root checks
 that the program is an ELF file or starts with `#!`: the shell would run
 any other file (an empty or cut file) as a shell script, where the default
@@ -985,14 +990,16 @@ systemd's own start errors, 200 to 243), the check fails with a fixed
 reason ("the sandbox did not start: …"), and a summary shows that reason.
 The cause goes to the journal only. The same holds when root does not
 start the unit: a `check_user` in other groups, a program that is not an
-ELF file or a `#!/…` script, or a path for the unit with a space, a
-quote, a backslash, `%`, `$` or a `:` (systemd would read it in another
-way). A program path with `=` is a config error (`env` would read it as a
+ELF file or a `#!/…` script, a program in a folder that the unit hides
+(pullgate's folders, and `/run` without the network; also through a
+symlink), or a path for the unit with a space, a quote, a backslash,
+`%`, `$` or a `:` (systemd would read it in another way). A program path with `=` is a config error (`env` would read it as a
 variable). The wrapper runs the command as its child, not with `exec`, and
-turns `SIGHUP`, `SIGINT`, `SIGTERM` and `SIGPIPE` to itself into exit 1:
+turns `SIGHUP`, `SIGINT`, `SIGTERM` and `SIGPIPE` to itself into exit 1
+(the trap is its first command):
 systemd counts a main process that one of these ends as a success, so a
 check could otherwise pass by a `kill -TERM` of its own parent. A command
-that a signal ends gives 128+N. *Left:* `env` uses `execvp`, which runs a
+that a signal ends gives 128+N. *Left:* `sh` and `env` use `execvp`, which runs a
 file that the kernel refuses (`ENOEXEC`) with `/bin/sh`; root checks the
 first bytes of the program (ELF or `#!/…`), and the program is root's own
 file from the config, so only a broken program of the owner gets there. `doctor` asks the

@@ -7,7 +7,7 @@
 #   sandbox-sys   check_sandbox = "systemd", check_memory = "64M",
 #                 check_tasks = 16
 #   sandbox-def   check_sandbox = "default"
-#   sandbox-net   check_sandbox = "systemd", check_network = true
+#   sandbox-net   the same as sandbox-sys, and check_network = true
 # Each commit writes the file "case" that tells the check what to try.
 # A check that gets something it must not prints LEAK and fails, so the
 # notice shows it. A blocked try fails too, and its notice holds no LEAK.
@@ -143,6 +143,8 @@ check_memory = "64M"
 check_tasks = 16' ;;
 	sandbox-def) extra='check_sandbox = "default"' ;;
 	sandbox-net) extra='check_sandbox = "systemd"
+check_memory = "64M"
+check_tasks = 16
 check_network = true' ;;
 	esac
 	cat >"/etc/pullgate/$n.toml" <<EOF
@@ -285,11 +287,17 @@ esac
 echo "$out" | grep -q "Apply this commit?" || err "sandbox-net: check_network = true, but the check did not reach the local server"
 commit read one
 blocked sandbox-net read blocked-read
+commit tasks one
+blocked sandbox-net tasks forking
+commit memory one
+blocked sandbox-net memory allocating
 
 # 5. doctor shows the sandbox line, with the real systemd.
 pullgate doctor sandbox-sys >/tmp/pullgate-sandbox-doctor.txt 2>&1 || true
 cat /tmp/pullgate-sandbox-doctor.txt
 grep -q -F "check sandbox: systemd (no network, 64M, 16 tasks)" /tmp/pullgate-sandbox-doctor.txt || err "doctor shows no 'ok check sandbox: systemd' line"
+pullgate doctor sandbox-net >/tmp/pullgate-sandbox-doctor.txt 2>&1 || true
+grep -q -F "check sandbox: systemd (with network (check_network = true), 64M, 16 tasks)" /tmp/pullgate-sandbox-doctor.txt || err "doctor shows no 'ok check sandbox: systemd (with network ...)' line"
 pullgate doctor sandbox-def >/tmp/pullgate-sandbox-doctor.txt 2>&1 || true
 grep -q -F "note     check sandbox: default" /tmp/pullgate-sandbox-doctor.txt || err "doctor shows no 'note check sandbox: default' line"
 

@@ -691,11 +691,9 @@ func (d *doc) checkSandbox(ctx context.Context, cfg *config.Instance, env *gate.
 		if len(argv) == 0 {
 			continue
 		}
-		for _, h := range env.HiddenDirs() {
-			if argv[0] == h || strings.HasPrefix(argv[0], h+"/") {
-				d.problem("check sandbox", "the program of [commands] "+key+" is in "+h+", which the transient unit of check_sandbox = \"systemd\" cannot see, so it cannot start. Fix: move it out of pullgate's folders, for example to /usr/local/lib")
-				return
-			}
+		if h := env.HiddenProgram(argv[0]); h != "" {
+			d.problem("check sandbox", "the program of [commands] "+key+" is in "+h+" (or links there), which the transient unit of check_sandbox = \"systemd\" cannot see, so it cannot start. Fix: move it out of pullgate's folders and /run, for example to /usr/local/lib")
+			return
 		}
 	}
 	if err := checkUserGroups(env.Sandbox.UID); err != nil {

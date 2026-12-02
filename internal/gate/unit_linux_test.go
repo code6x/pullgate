@@ -20,39 +20,47 @@ import (
 const fakeSystemdRun = `#!/bin/sh
 printf '%s\n' "$@" > CTRL/unit-args
 if [ -e CTRL/unit-fail ]; then echo "Failed to start transient service unit: Access denied" >&2; exit 1; fi
+if [ -e CTRL/unit-quiet-fail ]; then exit 1; fi
 if [ -e CTRL/unit-217 ]; then exit 217; fi
 binds=""
-envs=""
 wd=/
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--property=BindReadOnlyPaths=*) binds="$binds
 ${1#--property=BindReadOnlyPaths=}" ;;
 	--property=WorkingDirectory=*) wd="${1#--property=WorkingDirectory=}" ;;
-	--setenv=*) envs="$envs
-${1#--setenv=}" ;;
 	--) shift; break ;;
 	esac
 	shift
 done
 map() {
 	v="$1"
+	IFS='
+'
 	for b in $binds; do
 		if [ "$v" = "${b#*:}" ]; then v="${b%%:*}"; fi
 	done
+	unset IFS
 	printf '%s' "$v"
 }
+# "$1" "$2" are /usr/bin/env -i, then the variables, then /bin/sh -c
+# WRAPPER. The group and cgroup checks of the wrapper need a real unit
+# (TestUnitWrapper and test/units test them), so the fake writes the
+# start mark itself.
+shift 2
+vars=""
+while [ "$1" != /bin/sh ]; do
+	vars="$vars
+${1%%=*}=$(map "${1#*=}")"
+	shift
+done
+shift 3
+cd "$(map "$wd")" || exit 200
+printf 'pullgate: the sandbox started\n'
 IFS='
 '
-for l in $envs; do
-	export "${l%%=*}=$(map "${l#*=}")"
-done
-unset IFS
-cd "$(map "$wd")" || exit 200
-# "$1" "$2" "$3" are /bin/sh -c WRAPPER; its group check needs a user
-# without groups, which a test has not (TestUnitWrapper tests it).
-shift 3
-exec "$@" 2>&1
+# shellcheck disable=SC2086
+env -i $vars "$@" 2>&1
 `
 
 func (f *fixture) useSystemd(extra string) {
@@ -101,7 +109,7 @@ func TestSystemdSandboxAsksTheSameQuestion(t *testing.T) {
 		}
 		if sys {
 			a := f.unitArgs()
-			if !slices.Contains(a, "--setenv=PULLGATE_TREE="+CheckMount+"/new") || !slices.Contains(a, "--setenv=PULLGATE_CHANGED_FILES="+CheckMount+"/changed") {
+			if !slices.Contains(a, "PULLGATE_TREE="+CheckMount+"/new") || !slices.Contains(a, "PULLGATE_CHANGED_FILES="+CheckMount+"/changed") {
 				t.Fatalf("the unit does not name the bound tree:\n%s", strings.Join(a, "\n"))
 			}
 		}
@@ -150,6 +158,7 @@ func TestSystemdSandboxFailedCheck(t *testing.T) {
 func TestSystemdSandboxThatCannotStartIsAFailedCheck(t *testing.T) {
 	for _, c := range []struct{ name, file string }{
 		{"systemd-run fails", "unit-fail"},
+		{"systemd-run fails with no text", "unit-quiet-fail"},
 		{"the unit cannot start the command", "unit-217"},
 		{"no systemd-run", ""},
 		{"check_user has other groups", "groups"},
@@ -193,7 +202,7 @@ func TestSystemdSandboxSummaryThatCannotStart(t *testing.T) {
 	f.useSystemd("")
 	f.script("check.sh", "exit 0\n")
 	f.load()
-	f.script("systemd-run", "case \"$*\" in *summary.sh*) exit 217;; esac\n"+strings.ReplaceAll(strings.TrimPrefix(fakeSystemdRun, "#!/bin/sh\n"), "CTRL", f.ctrl))
+	f.script("systemd-run", "case \"$*\" in *summary.sh*) exit 1;; esac\n"+strings.ReplaceAll(strings.TrimPrefix(fakeSystemdRun, "#!/bin/sh\n"), "CTRL", f.ctrl))
 	f.commit("first", "one", nil)
 	if r := f.run(); r != Sent {
 		t.Fatalf("run: %s", r)
@@ -209,13 +218,9 @@ func TestUnitArgs(t *testing.T) {
 	c := cmdEnv{SHA: "a", OldSHA: "b", Tree: "/var/lib/pullgate/x/trees/p-1/run-new", OldTree: "/var/lib/pullgate/x/trees/p-1/run-old", Changed: "/var/lib/pullgate/x/trees/p-1/run-changed", Instances: "/var/lib/pullgate/x/trees/p-1/run-instances.json", Report: "/should/not/be/here"}
 	a := f.env.unitArgs("pullgate-check-x-1.service", []string{"/usr/local/bin/check", "--flag"}, c)
 	props := map[string]bool{}
-	var setenv []string
 	for _, s := range a {
 		if v, ok := strings.CutPrefix(s, "--property="); ok {
 			props[v] = true
-		}
-		if v, ok := strings.CutPrefix(s, "--setenv="); ok {
-			setenv = append(setenv, v)
 		}
 	}
 	want := []string{
@@ -243,16 +248,12 @@ func TestUnitArgs(t *testing.T) {
 	}
 	wantEnv := []string{"PULLGATE_INSTANCE=" + name, "PULLGATE_SHA=a", "PULLGATE_OLD_SHA=b", "PULLGATE_TREE=" + CheckMount + "/new", "PULLGATE_OLD_TREE=" + CheckMount + "/old",
 		"PULLGATE_CHANGED_FILES=" + CheckMount + "/changed", "PULLGATE_FAILED_SHA=", "PULLGATE_ROLLBACK=", "PULLGATE_INSTANCES_FILE=" + CheckMount + "/instances.json", "PATH=" + cmdPath}
-	if !slices.Equal(setenv, wantEnv) {
-		t.Errorf("environment:\n%s\nwant\n%s", strings.Join(setenv, "\n"), strings.Join(wantEnv, "\n"))
+	cmdline := append(append([]string{"/usr/bin/env", "-i"}, wantEnv...), "/bin/sh", "-c", unitWrapper(f.env.Sandbox.GID, 512<<20, 64), "/usr/local/bin/check", "--flag")
+	if i := slices.Index(a, "--"); i < 0 || !slices.Equal(a[i+1:], cmdline) {
+		t.Errorf("command line:\n%s\nwant\n%s", strings.Join(a[i+1:], "\n"), strings.Join(cmdline, "\n"))
 	}
-	var keys []string
-	for _, v := range wantEnv {
-		k, _, _ := strings.Cut(v, "=")
-		keys = append(keys, k)
-	}
-	if i := slices.Index(a, "--"); i < 0 || !slices.Equal(a[i+1:], []string{"/bin/sh", "-c", unitWrapper(f.env.Sandbox.GID, 512<<20, 64, keys), "/usr/local/bin/check", "--flag"}) {
-		t.Errorf("command: %v", a)
+	if slices.ContainsFunc(a, func(s string) bool { return strings.HasPrefix(s, "--setenv") }) {
+		t.Error("the environment is in the command line (env -i), not --setenv")
 	}
 	for _, flag := range []string{"--wait", "--pipe", "--quiet", "--collect", "--unit=pullgate-check-x-1.service"} {
 		if !slices.Contains(a, flag) {
@@ -266,7 +267,7 @@ func TestUnitArgs(t *testing.T) {
 	if slices.Contains(a, "--property=PrivateNetwork=yes") || slices.Contains(a, "--property=IPAddressDeny=any") || slices.Contains(a, "--property=TemporaryFileSystem=/run:ro") || !slices.Contains(a, "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6") {
 		t.Errorf("network: %v", a)
 	}
-	if slices.Contains(a, "--setenv=PULLGATE_OLD_TREE="+CheckMount+"/old") || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, ":"+CheckMount+"/old") }) {
+	if slices.Contains(a, "PULLGATE_OLD_TREE="+CheckMount+"/old") || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, ":"+CheckMount+"/old") }) {
 		t.Errorf("no old tree, but it is bound: %v", a)
 	}
 }
@@ -426,13 +427,13 @@ func TestUnitWrapper(t *testing.T) {
 		err := cmd.Run()
 		return exitCode(err), buf.String()
 	}
-	w := unitWrapper(1, 1, 8, []string{"PATH"})
-	if strings.Contains(w, "exec ") || !strings.Contains(w, "trap 'exit 1' HUP INT TERM PIPE;") || strings.Contains(w, "${") || strings.Contains(w, "$$") {
+	w := unitWrapper(1, 1, 8)
+	if strings.Contains(w, "exec ") || !strings.HasPrefix(w, "trap 'exit 1' HUP INT TERM PIPE; printf '"+strings.TrimSuffix(StartMark, "\n")+"\\n'; ") || strings.Contains(w, "${") || strings.Contains(w, "$$") {
 		t.Fatalf("the wrapper must keep the shell as the main process, trap the clean signals, and hold nothing systemd expands: %s", w)
 	}
 	// A group that the test process does not have: the wrapper refuses.
-	if code, out := run(unitWrapper(1<<30, 1<<30, 256, nil)); code != GroupStatus || out != "" {
-		t.Fatalf("other groups: exit %d %q, want %d and no output", code, out, GroupStatus)
+	if code, out := run(unitWrapper(1<<30, 1<<30, 256)); len(groups) > 0 && (code != GroupStatus || out != StartMark) {
+		t.Fatalf("other groups: exit %d %q, want %d and only the start mark", code, out, GroupStatus)
 	}
 	if len(groups) > 1 {
 		t.Skipf("the test user has %d groups; only the refusal is tested", len(groups))
@@ -442,7 +443,7 @@ func TestUnitWrapper(t *testing.T) {
 		gid, _ = strconv.Atoi(groups[0])
 	}
 	// The cgroup of the test has other limits: the wrapper refuses.
-	if code, out := run(unitWrapper(gid, 12345<<20, 7, nil)); code != CgroupStatus || out != "" {
+	if code, out := run(unitWrapper(gid, 12345<<20, 7)); code != CgroupStatus || out != StartMark {
 		t.Fatalf("cgroup limits: exit %d %q, want %d", code, out, CgroupStatus)
 	}
 }
@@ -490,5 +491,30 @@ func TestSystemdSandboxRefusesAnUnsafePath(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(f.ctrl, "unit-args")); err == nil {
 		t.Fatal("systemd-run ran")
+	}
+}
+
+func TestHiddenProgram(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.useSystemd("")
+	d := t.TempDir()
+	link := filepath.Join(d, "check")
+	if err := os.WriteFile(filepath.Join(f.cfg, "x"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(f.cfg, "x"), link); err != nil {
+		t.Fatal(err)
+	}
+	for p, want := range map[string]string{"/usr/local/lib/x/check": "", "/etc/pullgate/check": "/etc/pullgate", "/run/check": "/run", "/run/pullgate-check/new/check": "/run", link: f.cfg} {
+		if got := f.env.HiddenProgram(p); got != want {
+			t.Errorf("%s: %q, want %q", p, got, want)
+		}
+	}
+	f.env.Cfg.Commands.SandboxNetwork = true
+	if got := f.env.HiddenProgram("/run/check"); got != "" {
+		t.Errorf("with the network /run stays: %q", got)
+	}
+	if got := f.env.HiddenProgram("/run/pullgate-check/new/check"); got != CheckMount {
+		t.Errorf("the tree mount: %q", got)
 	}
 }
