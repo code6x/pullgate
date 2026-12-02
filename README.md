@@ -764,7 +764,7 @@ each `check` and each `summary` in its own transient unit
 - no `/etc/pullgate`, `/var/lib/pullgate`, `/var/spool/pullgate` or
   `/var/lib/pullgate-listener` at all. The settings of the recipes
   (`/etc/pullgate-recipes/NAME/`) stay readable;
-- no network (`check_network = false`), at most `check_memory` of memory
+- no network and no `/run` (`check_network = false`), at most `check_memory` of memory
   and no swap, at most `check_tasks` processes and threads, and
   `check_timeout`;
 - every setting of the default sandbox, and no capabilities.
@@ -772,8 +772,9 @@ each `check` and each `summary` in its own transient unit
 Use it when your `check` or `summary` parses files from many writers (YAML,
 compose files, SQL), or runs a large parser. It needs systemd 248 or newer
 (`pullgate doctor` says so), a `check_user` in no other groups than its
-own, and `check` and `summary` programs outside pullgate's own folders
-(for example in `/usr/local/lib`). A command that needs the network, for
+own, `check` and `summary` programs outside pullgate's own folders
+(for example in `/usr/local/lib`), and no `$` in their arguments (systemd
+would expand it). A command that needs the network, for
 example to check a signature on a registry, needs `check_network = true`,
 or move that step to `apply`. A recipe says so in its README. A recipe
 template may set these keys; `pullgate recipe update` and

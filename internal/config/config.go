@@ -149,6 +149,13 @@ func (c *Instance) validateSandbox() error {
 	default:
 		return c.errf("[commands] check_sandbox", "%q is not a sandbox. Fix: use \"default\" or \"systemd\"", k.CheckSandbox)
 	}
+	for key, argv := range map[string][]string{"check": k.Check, "summary": k.Summary} {
+		for _, a := range argv {
+			if strings.Contains(a, "$") {
+				return c.errf("[commands] "+key, "an argument holds a $, which systemd would expand in the transient unit of check_sandbox = \"systemd\", so it would mean something else than in the default sandbox. Fix: remove the $ from the argument, or use check_sandbox = \"default\"")
+			}
+		}
+	}
 	if k.CheckMemory == "" {
 		k.CheckMemory = DefaultCheckMemory
 	}

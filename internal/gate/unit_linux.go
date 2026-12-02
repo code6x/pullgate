@@ -39,7 +39,8 @@ var ErrSandboxStart = errors.New("the sandbox did not start: systemd could not s
 
 // unsetEnv are the variables that systemd itself gives a service. They are
 // taken out, so the command gets the environment of DESIGN.md section 11
-// and PATH, and nothing else.
+// and PATH. Only what root sets in systemd's own DefaultEnvironment= can
+// still come in.
 var unsetEnv = []string{"HOME", "USER", "LOGNAME", "SHELL", "INVOCATION_ID", "SYSTEMD_EXEC_PID", "MEMORY_PRESSURE_WATCH", "MEMORY_PRESSURE_WRITE", "JOURNAL_STREAM", "LANG", "MANAGERPID", "NOTIFY_SOCKET", "MAINPID", "RUNTIME_DIRECTORY", "STATE_DIRECTORY", "CREDENTIALS_DIRECTORY", "TERM"}
 
 // UnitSandbox is the sandbox of the transient unit: the settings that are
@@ -122,10 +123,14 @@ func (e *Env) unitArgs(unit string, argv []string, c cmdEnv) []string {
 		p("PrivateNetwork=yes")
 		p("IPAddressDeny=any")
 		p("RestrictAddressFamilies=AF_UNIX")
+		// The sockets in /run (systemd-resolved, D-Bus, nscd) could
+		// still send a DNS query out. An empty /run hides them; the
+		// trees are bound into it.
+		p("TemporaryFileSystem=/run:ro")
 	}
 	p("MemoryMax=" + strconv.FormatInt(k.CheckMemoryBytes, 10))
 	p("TasksMax=" + strconv.Itoa(k.CheckTasks))
-	p("RuntimeMaxSec=" + strconv.FormatInt(int64(k.CheckTimeout.Seconds()), 10))
+	p("RuntimeMaxSec=" + strconv.FormatInt(k.CheckTimeout.Milliseconds(), 10) + "ms")
 	p("TimeoutStopSec=10")
 	for _, d := range e.hiddenDirs() {
 		p("InaccessiblePaths=-" + d)
@@ -138,10 +143,22 @@ func (e *Env) unitArgs(unit string, argv []string, c cmdEnv) []string {
 	for _, v := range append(e.environ(inner), "PATH="+cmdPath) {
 		a = append(a, "--setenv="+v)
 	}
-	// The command's stderr goes into its stdout, so that the stderr of
-	// systemd-run holds only what systemd-run says itself.
-	a = append(a, "--", "/bin/sh", "-c", `exec "$0" "$@" 2>&1`)
-	return append(a, argv...)
+	return append(append(a, "--", "/bin/sh", "-c", unitWrapper(e.Sandbox.GID)), argv...)
+}
+
+// GroupStatus is the exit status of the wrapper when the process has a
+// group other than check_user's own: one of systemd's own start errors
+// (EXIT_GROUP), so it is a sandbox that did not start.
+const GroupStatus = 216
+
+// unitWrapper is the shell text that runs the command in the unit. It
+// checks the groups that the process really has (systemd adds the groups
+// of the user, also from NSS), then runs the command with its stderr in
+// its stdout, so that the stderr of systemd-run holds only what
+// systemd-run says itself. It uses no "${", which systemd would expand.
+func unitWrapper(gid int) string {
+	g := strconv.Itoa(gid)
+	return `while read -r k v; do if [ "$k" = Groups: ]; then for x in $v; do [ "$x" = ` + g + ` ] || exit ` + strconv.Itoa(GroupStatus) + `; done; fi; done </proc/self/status; exec "$0" "$@" 2>&1`
 }
 
 // cmdPath is the PATH of every command.
@@ -203,6 +220,8 @@ func (e *Env) runUnit(parent context.Context, argv []string, c cmdEnv) (string, 
 	if err != nil {
 		return "", err
 	}
+	// A unit that a killed pullgate left must not touch this command.
+	e.killSandbox()
 	ctx, cancel := context.WithTimeout(parent, e.Cfg.Commands.CheckTimeout.Duration+30*time.Second)
 	defer cancel()
 	a := e.unitArgs(unit, argv, c)

@@ -399,6 +399,8 @@ func TestCheckSandbox(t *testing.T) {
 		"tasks negative":          "check_sandbox = \"systemd\"\ncheck_tasks = -1\n",
 		"tasks too many":          "check_sandbox = \"systemd\"\ncheck_tasks = 65537\n",
 		"network not a bool":      "check_sandbox = \"systemd\"\ncheck_network = \"yes\"\n",
+		"$ in check":              "check_sandbox = \"systemd\"\ncheck = [\"/usr/local/bin/x\", \"${HOME}\"]\n",
+		"$ in summary":            "check_sandbox = \"systemd\"\nsummary = [\"/usr/local/bin/x\", \"$HOME\"]\n",
 	}
 	for name, extra := range refused {
 		if _, err := Load(write(t, good+extra, 0o600), "x", uid()); err == nil || !strings.Contains(err.Error(), "check_") {

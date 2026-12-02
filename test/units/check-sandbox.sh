@@ -56,6 +56,9 @@ read)
 	;;
 net)
 	ls /etc/pullgate >/dev/null 2>&1 && echo LEAK-list-etc
+	for sock in /run/dbus/system_bus_socket /run/systemd/resolve/io.systemd.Resolve; do
+		python3 -I -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])' "\$sock" 2>/dev/null && echo "LEAK-socket \$sock"
+	done
 	if connect; then echo reached-server; exit 0; fi
 	echo blocked-net
 	exit 1
@@ -238,6 +241,13 @@ commit leave one
 blocked sandbox-sys leave left-a-process
 leftover leave
 
+# 3b. A check_user in another group: the unit is not started.
+groupadd -f pullgate-sandbox-extra
+usermod -a -G pullgate-sandbox-extra "$check_user"
+commit good two
+blocked sandbox-sys groups "the sandbox did not start"
+gpasswd -d "$check_user" pullgate-sandbox-extra >/dev/null
+
 # 4. With check_network = true the check reaches the local server, and
 # the rest stays: it still cannot list /etc/pullgate.
 commit net one
@@ -259,7 +269,7 @@ pullgate doctor sandbox-def >/tmp/pullgate-sandbox-doctor.txt 2>&1 || true
 grep -q -F "note     check sandbox: default" /tmp/pullgate-sandbox-doctor.txt || err "doctor shows no 'note check sandbox: default' line"
 
 journalctl --sync || true
-bad='sandbox: systemd-run failed|sandbox: the unit could not start|sandbox: not started'
+bad='sandbox: systemd-run failed|sandbox: the unit could not start'
 journalctl --no-pager -o cat -u pullgate-run@sandbox-sys.service | grep "sandbox: " || true
 if journalctl --no-pager -o cat -u pullgate-run@sandbox-sys.service | grep -q -E "$bad"; then
 	err "sandbox-sys: pullgate logged a problem with the transient unit"

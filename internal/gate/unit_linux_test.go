@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -48,7 +49,10 @@ for l in $envs; do
 done
 unset IFS
 cd "$(map "$wd")" || exit 200
-exec "$@"
+# "$1" "$2" "$3" are /bin/sh -c WRAPPER; its group check needs a user
+# without groups, which a test has not (TestUnitWrapper tests it).
+shift 3
+exec "$@" 2>&1
 `
 
 func (f *fixture) useSystemd(extra string) {
@@ -217,7 +221,7 @@ func TestUnitArgs(t *testing.T) {
 	want := []string{
 		"User=" + strconv.Itoa(f.env.Sandbox.UID), "Group=" + strconv.Itoa(f.env.Sandbox.GID),
 		"PrivateNetwork=yes", "IPAddressDeny=any", "RestrictAddressFamilies=AF_UNIX",
-		"PrivateIPC=yes", "MemoryMax=536870912", "TasksMax=64", "RuntimeMaxSec=300", "KillMode=control-group",
+		"PrivateIPC=yes", "MemoryMax=536870912", "TasksMax=64", "RuntimeMaxSec=300000ms", "KillMode=control-group", "TemporaryFileSystem=/run:ro",
 		"CapabilityBoundingSet=", "ProtectProc=invisible", "ProcSubset=pid",
 		"BindReadOnlyPaths=" + c.Tree + ":" + CheckMount + "/new",
 		"BindReadOnlyPaths=" + c.OldTree + ":" + CheckMount + "/old",
@@ -242,7 +246,7 @@ func TestUnitArgs(t *testing.T) {
 	if !slices.Equal(setenv, wantEnv) {
 		t.Errorf("environment:\n%s\nwant\n%s", strings.Join(setenv, "\n"), strings.Join(wantEnv, "\n"))
 	}
-	if i := slices.Index(a, "--"); i < 0 || !slices.Equal(a[i+1:], []string{"/bin/sh", "-c", `exec "$0" "$@" 2>&1`, "/usr/local/bin/check", "--flag"}) {
+	if i := slices.Index(a, "--"); i < 0 || !slices.Equal(a[i+1:], []string{"/bin/sh", "-c", unitWrapper(f.env.Sandbox.GID), "/usr/local/bin/check", "--flag"}) {
 		t.Errorf("command: %v", a)
 	}
 	for _, flag := range []string{"--wait", "--pipe", "--quiet", "--collect", "--unit=pullgate-check-x-1.service"} {
@@ -254,7 +258,7 @@ func TestUnitArgs(t *testing.T) {
 	// With the network: no PrivateNetwork=, and the IP families.
 	f.env.Cfg.Commands.CheckNetwork = true
 	a = f.env.unitArgs("u.service", []string{"/bin/true"}, cmdEnv{Tree: "/t"})
-	if slices.Contains(a, "--property=PrivateNetwork=yes") || slices.Contains(a, "--property=IPAddressDeny=any") || !slices.Contains(a, "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6") {
+	if slices.Contains(a, "--property=PrivateNetwork=yes") || slices.Contains(a, "--property=IPAddressDeny=any") || slices.Contains(a, "--property=TemporaryFileSystem=/run:ro") || !slices.Contains(a, "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6") {
 		t.Errorf("network: %v", a)
 	}
 	if slices.Contains(a, "--setenv=PULLGATE_OLD_TREE="+CheckMount+"/old") || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, ":"+CheckMount+"/old") }) {
@@ -292,8 +296,15 @@ func unitSettings(t *testing.T, path string) map[string][]string {
 // process of check_user is the same, or stronger as said here.
 func TestUnitSandboxIsNeverWeaker(t *testing.T) {
 	run := unitSettings(t, filepath.Join("..", "..", "contrib", "systemd", "pullgate-run@.service"))
+	for _, network := range []bool{false, true} {
+		t.Run(map[bool]string{false: "no network", true: "network"}[network], func(t *testing.T) { compareWithRunUnit(t, run, network) })
+	}
+}
+
+func compareWithRunUnit(t *testing.T, run map[string][]string, network bool) {
 	f := newFixture(t, ``, "")
 	f.useSystemd("")
+	f.env.Cfg.Commands.CheckNetwork = network
 	unit := map[string][]string{}
 	for _, s := range f.env.unitArgs("u.service", []string{"/bin/true"}, cmdEnv{Tree: "/t"}) {
 		if v, ok := strings.CutPrefix(s, "--property="); ok {
@@ -341,7 +352,11 @@ func TestUnitSandboxIsNeverWeaker(t *testing.T) {
 	if !slices.Equal(unit["AmbientCapabilities"], []string{""}) {
 		t.Errorf("AmbientCapabilities= must be empty, got %q", unit["AmbientCapabilities"])
 	}
-	for _, k := range []string{"PrivateIPC", "PrivateNetwork", "IPAddressDeny", "MemoryMax", "TasksMax", "RuntimeMaxSec", "InaccessiblePaths", "BindReadOnlyPaths", "User", "Group"} {
+	need := []string{"PrivateIPC", "MemoryMax", "TasksMax", "RuntimeMaxSec", "InaccessiblePaths", "BindReadOnlyPaths", "User", "Group"}
+	if !network {
+		need = append(need, "PrivateNetwork", "IPAddressDeny", "TemporaryFileSystem")
+	}
+	for _, k := range need {
 		if len(unit[k]) == 0 {
 			t.Errorf("no %s=", k)
 		}
@@ -379,5 +394,43 @@ func TestSystemdVersion(t *testing.T) {
 		if v != want || (want == 0) != (err != nil) {
 			t.Errorf("%q: %d, %v", out, v, err)
 		}
+	}
+}
+
+func TestUnitWrapper(t *testing.T) {
+	d := t.TempDir()
+	prog := filepath.Join(d, "prog")
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\necho out; echo err >&2; exit 3\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A group that the test process does not have: the wrapper refuses.
+	cmd := exec.Command("/bin/sh", "-c", unitWrapper(1<<30), prog)
+	out, err := cmd.CombinedOutput()
+	if exitCode(err) != GroupStatus || len(out) != 0 {
+		t.Fatalf("other groups: %v %q, want exit %d and no output", err, out, GroupStatus)
+	}
+	// With only its own group the command runs, stderr in stdout.
+	b, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var groups []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(l, "Groups:"); ok {
+			groups = strings.Fields(v)
+		}
+	}
+	if len(groups) > 1 {
+		t.Skipf("the test user has %d groups; only the refusal is tested", len(groups))
+	}
+	gid := os.Getgid()
+	if len(groups) == 1 {
+		gid, _ = strconv.Atoi(groups[0])
+	}
+	cmd = exec.Command("/bin/sh", "-c", unitWrapper(gid), prog)
+	var buf strings.Builder
+	cmd.Stdout = &buf
+	if err := cmd.Run(); exitCode(err) != 3 || buf.String() != "out\nerr\n" {
+		t.Fatalf("own group: %v %q", err, buf.String())
 	}
 }

@@ -158,7 +158,9 @@ or during the review.
   and use memory and processes up to the run unit's limits. With
   `check_sandbox = "systemd"` each command runs in its own transient unit
   (DESIGN.md section 11): it sees only its trees, read-only, and none of
-  pullgate's folders, has no network unless `check_network = true`, has
+  pullgate's folders, has no network unless `check_network = true` (also
+  no `/run`, so no socket of systemd-resolved or D-Bus to send a DNS query
+  through), has
   `MemoryMax=`, `TasksMax=` and `RuntimeMaxSec=`, no capabilities, and
   every setting of the default sandbox; a test checks that no setting is
   weaker. A unit that does not start is a failed check (fail closed). Root

@@ -924,7 +924,10 @@ bubblewrap, gVisor or microVM sandbox would need namespaces, `mount` or
 
 - `User=` and `Group=` the numeric ids of `check_user`. systemd gives a
   service the supplementary groups of its user, so root refuses to start
-  the unit when `check_user` is in another group than its own.
+  the unit when `check_user` is in another group than its own
+  (`/etc/group`), and the unit itself checks the groups that its process
+  really has (`/proc/self/status`, also groups from NSS) before it runs
+  the command: another group ends it with status 216, a failed start.
 - The trees and the list of changed files bound read-only
   (`BindReadOnlyPaths=`) to `/run/pullgate-check/new`, `/old`, `/changed`
   and, for a manager, `/instances.json`. The environment names these paths.
@@ -942,15 +945,23 @@ bubblewrap, gVisor or microVM sandbox would need namespaces, `mount` or
   `CapabilityBoundingSet=` and `AmbientCapabilities=`. A test
   (`TestUnitSandboxIsNeverWeaker`) reads the run unit and compares, so the
   strong sandbox is never weaker in any setting.
-- `PrivateNetwork=yes`, `IPAddressDeny=any` and
-  `RestrictAddressFamilies=AF_UNIX`, unless `check_network = true`; then
-  `AF_UNIX AF_INET AF_INET6`, as in the run unit.
+- `PrivateNetwork=yes`, `IPAddressDeny=any`,
+  `RestrictAddressFamilies=AF_UNIX` and an empty, read-only `/run`
+  (`TemporaryFileSystem=/run:ro`, so the sockets of systemd-resolved,
+  D-Bus or nscd cannot send a DNS query out), unless
+  `check_network = true`; then `AF_UNIX AF_INET AF_INET6`, as in the run
+  unit, and `/run` as it is.
 - `PrivateIPC=yes`, `MemoryMax=` from `check_memory`, `MemorySwapMax=0`,
   `TasksMax=` from `check_tasks`, `RuntimeMaxSec=` from `check_timeout`,
   `KillMode=control-group`.
 - The environment of this section (`--setenv=`), and `UnsetEnvironment=`
   for what systemd itself gives a service (`HOME`, `USER`, `LOGNAME`,
-  `SHELL`, `INVOCATION_ID`, …).
+  `SHELL`, `INVOCATION_ID`, …). Only what root sets in systemd's own
+  `DefaultEnvironment=` can still come in.
+- systemd expands `$` in the arguments of a unit, so an argument of
+  `check` or `summary` with a `$` is a config error with
+  `check_sandbox = "systemd"`: it would mean something else than in the
+  default sandbox.
 
 The command runs as `/bin/sh -c 'exec "$0" "$@" 2>&1' ARGV`, so its
 stderr goes into its stdout. Root reads that pipe with the cap of 64 KiB.
@@ -961,7 +972,9 @@ apply on this host", anything else fails. When the unit does not start
 (`systemd-run` is missing or fails with a message, or the status is one of
 systemd's own start errors, 200 to 243), the check fails with a fixed
 reason ("the sandbox did not start: …"), and a summary shows that reason.
-After the unit ends, root still runs `kill -KILL -1` as `check_user`. If
+Before the unit starts and after it ends, root runs `kill -KILL -1` as
+`check_user`, so a unit that a killed pullgate left cannot touch the next
+command. If
 pullgate is stopped during a command, it kills the unit
 (`systemctl kill --signal=KILL`).
 
