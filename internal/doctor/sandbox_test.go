@@ -21,9 +21,10 @@ func (f *fix) sandbox(extra string) {
 
 func withSystemd(t *testing.T, v int, err error) {
 	t.Helper()
-	old := systemdVersion
+	old, oldGroups := systemdVersion, checkUserGroups
 	systemdVersion = func(context.Context) (int, error) { return v, err }
-	t.Cleanup(func() { systemdVersion = old })
+	checkUserGroups = func(int) error { return nil }
+	t.Cleanup(func() { systemdVersion, checkUserGroups = old, oldGroups })
 }
 
 func TestCheckSandboxLine(t *testing.T) {
@@ -57,5 +58,24 @@ func TestCheckSandboxLine(t *testing.T) {
 				t.Fatalf("/doctor has no %q:\n%s", c.want, pub)
 			}
 		})
+	}
+}
+
+func TestCheckSandboxProblems(t *testing.T) {
+	withSystemd(t, 255, nil)
+	f := newFix(t)
+	f.write("etc/check.sh", "#!/bin/sh\nexit 0\n", 0o700)
+	f.sandbox("check_sandbox = \"systemd\"\ncheck = [\"" + filepath.Join(f.base, "etc", "check.sh") + "\"]\n")
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  check sandbox: the program of [commands] check is in "+filepath.Join(f.base, "etc")) {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+
+	f = newFix(t)
+	f.sandbox("check_sandbox = \"systemd\"\n")
+	checkUserGroups = func(int) error {
+		return errors.New("check_user x is in other groups than its own (1, 2). Fix: remove the user from them")
+	}
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  check sandbox: check_user x is in other groups") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
 	}
 }

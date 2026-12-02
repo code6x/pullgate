@@ -973,7 +973,10 @@ The four keys are a config error on Windows, and `check_network`,
 came in systemd 248, the newest of the settings, so `pullgate doctor`
 shows a problem for an older systemd. `doctor` and `/doctor` show one line
 for the sandbox: `ok check sandbox: systemd (no network, 1G, 256 tasks)`,
-or `note check sandbox: default (…)`. A recipe template may set these keys
+or `note check sandbox: default (…)`. With `"systemd"`, doctor also shows a
+problem when `check_user` is in another group than its own, or when the
+program of `check` or `summary` is in one of the folders that the unit
+cannot see. A recipe template may set these keys
 (section 20): they only make the sandbox stronger, or say that the
 recipe's `check` needs the network, which the default sandbox has anyway.
 When the config that is there has `check_sandbox = "systemd"`, a rewrite

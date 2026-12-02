@@ -147,6 +147,9 @@ func (e *Env) unitArgs(unit string, argv []string, c cmdEnv) []string {
 // cmdPath is the PATH of every command.
 const cmdPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
+// HiddenDirs are the folders that the transient unit cannot see.
+func (e *Env) HiddenDirs() []string { return e.hiddenDirs() }
+
 // hiddenDirs are pullgate's own folders, which the transient unit cannot
 // see: the configs, root's state, the spool, and the listener's state.
 // The settings of the recipes (/etc/pullgate-recipes) stay readable.
@@ -168,7 +171,10 @@ func (e *Env) hiddenDirs() []string {
 // checkUserGroups refuses a check_user with supplementary groups: systemd
 // gives a service the groups of its user, and check and summary run with
 // no groups but their own (rule 3).
-var checkUserGroups = func(uid int) error {
+var checkUserGroups = CheckUserGroups
+
+// CheckUserGroups is the check of checkUserGroups, for doctor.
+func CheckUserGroups(uid int) error {
 	u, err := user.LookupId(strconv.Itoa(uid))
 	if err != nil {
 		return err
