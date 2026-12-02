@@ -14,11 +14,6 @@ on:
 permissions:
   pull-requests: read # read the pull request
 
-concurrency:
-  # Check only the newest title of a pull request.
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 jobs:
   title:
     name: Conventional Commits title
