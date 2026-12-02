@@ -215,9 +215,11 @@ key, known hosts file or instance mode are notes. Find the tool that
 wrote it and restore the expected value. Or let bootstrap write it again:
 pair again without `--add` for the listener config and bot token; remove
 the key (and its `.pub`) for a new deploy key; any run for the known hosts
-file. Set a changed `mode` back to `"ask"` by hand. Pairing again
-writes a new `listener.toml`: copy your `[updates]` table back after it. Comments and the `[updates]`
-table of `listener.toml` are yours to edit: they are not checked.
+file. Set a changed `mode` back to `"ask"` by hand.
+
+Comments and the `[updates]` table of `listener.toml` are yours to edit:
+they are not checked. Pairing again writes a new `listener.toml`, so copy
+your `[updates]` table back after it.
 
 **When a question does not come.** The listener writes a receipt for each
 message it sends. A run logs `asked` only after the receipt. Without one,

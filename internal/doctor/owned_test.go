@@ -112,7 +112,7 @@ func TestDoctorWithoutStateDir(t *testing.T) {
 }
 
 func TestDoctorRejectsUnsafeBaseline(t *testing.T) {
-	for _, kind := range []string{"symlink", "public", "invalid", "public-dir"} {
+	for _, kind := range []string{"symlink", "public", "invalid", "null", "public-dir"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newFix(t)
 			path := filepath.Join(f.o.StateDir, owned.Filename)
@@ -125,6 +125,8 @@ func TestDoctorRejectsUnsafeBaseline(t *testing.T) {
 				f.write("state/"+owned.Filename, "{}", 0o644)
 			case "invalid":
 				f.write("state/"+owned.Filename, "not JSON", 0o600)
+			case "null":
+				f.write("state/"+owned.Filename, "null", 0o600)
 			case "public-dir":
 				f.write("state/"+owned.Filename, "{}", 0o600)
 				if err := os.Chmod(f.o.StateDir, 0o777); err != nil {
