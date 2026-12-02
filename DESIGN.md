@@ -963,25 +963,35 @@ bubblewrap, gVisor or microVM sandbox would need namespaces, `mount` or
   `check_sandbox = "systemd"`: it would mean something else than in the
   default sandbox.
 
-The command runs as `/bin/sh -c 'exec "$0" "$@" 2>&1' ARGV`, so its
-stderr goes into its stdout. Root reads that pipe with the cap of 64 KiB.
-The stderr of `systemd-run` is then only what `systemd-run` says itself;
-it goes to the journal, never into a message. The exit status is the
-status of the command (`systemd-run --wait`): 0 passes, 3 is "nothing to
-apply on this host", anything else fails. When the unit does not start
+The command runs through a short `/bin/sh -c` wrapper in the unit. The
+wrapper first checks the groups of its process (above), and that the
+kernel set `memory.max` and `pids.max` of the unit's cgroup to
+`check_memory` and `check_tasks` (cgroup v2; a host where systemd could
+not set them fails, status 219). Then it runs the command with
+`env -i` and only the variables of this section and `PATH`, and with its
+stderr in its stdout. Root reads that pipe with the cap of 64 KiB. The
+stderr of `systemd-run` is then only what `systemd-run` says itself; it
+goes to the journal, never into a message. Before the start, root checks
+that the program is an ELF file or starts with `#!`: the shell would run
+any other file (an empty or cut file) as a shell script, where the default
+sandbox fails. A stop of the unit (`RuntimeMaxSec=`, a kill) is `SIGKILL`
+(`KillSignal=SIGKILL`), because systemd counts a command that `SIGTERM`
+ends as a success. The exit status is the status of the command
+(`systemd-run --wait`): 0 passes, 3 is "nothing to apply on this host",
+anything else fails, and so does a command that ran until
+`check_timeout`, whatever its status. When the unit does not start
 (`systemd-run` is missing or fails with a message, or the status is one of
 systemd's own start errors, 200 to 243), the check fails with a fixed
 reason ("the sandbox did not start: …"), and a summary shows that reason.
 Before the unit starts and after it ends, root runs `kill -KILL -1` as
 `check_user`, so a unit that a killed pullgate left cannot touch the next
-command. If
-pullgate is stopped during a command, it kills the unit
+command. If pullgate is stopped during a command, it kills the unit
 (`systemctl kill --signal=KILL`).
 
 The four keys are a config error on Windows, and `check_network`,
 `check_memory` and `check_tasks` are a config error without
-`check_sandbox = "systemd"`. `check_memory` is from `32M` to `64G`
-(`K`, `M`, `G`, `T` are powers of 1024; the default is `1G`);
+`check_sandbox = "systemd"`. `check_memory` is from `32M` to `64G`, in `M`, `G` or `T` (powers of
+1024; the default is `1G`), so it is a whole number of pages;
 `check_tasks` is from 8 to 65536 (the default is 256). `PrivateIPC=`
 came in systemd 248, the newest of the settings, so `pullgate doctor`
 shows a problem for an older systemd. `doctor` and `/doctor` show one line

@@ -19,7 +19,7 @@ func validatePlatform(c *Instance) error {
 	if c.Mode == ModeAuto {
 		return c.errf("mode", "Windows needs approval before apply. Fix: set mode to ask or off")
 	}
-	if c.Commands.CheckSandbox != "" || c.Commands.CheckNetwork || c.Commands.CheckMemory != "" || c.Commands.CheckTasks != 0 {
+	if c.Commands.CheckSandbox != "" || c.Commands.CheckNetwork != nil || c.Commands.CheckMemory != "" || c.Commands.CheckTasks != nil {
 		return c.errf("[commands]", "Windows runs no check or summary, so check_sandbox, check_network, check_memory and check_tasks have no use there. Fix: remove these keys")
 	}
 	if len(c.Commands.Check) != 0 || len(c.Commands.Summary) != 0 {

@@ -709,7 +709,7 @@ health = ["/path/to/health"]     # optional; runs as root after apply
 check_user = "pullgate-check"
 check_sandbox = "default"        # "default" or "systemd": a transient unit for each check and summary
 check_network = false            # only with "systemd": true gives check and summary the network
-check_memory = "1G"              # only with "systemd": the most memory, from "32M" to "64G"
+check_memory = "1G"              # only with "systemd": the most memory, "32M" to "64G" (M, G or T)
 check_tasks = 256                # only with "systemd": the most processes and threads, 8 to 65536
 
 [watch]
@@ -770,8 +770,8 @@ each `check` and each `summary` in its own transient unit
 - every setting of the default sandbox, and no capabilities.
 
 Use it when your `check` or `summary` parses files from many writers (YAML,
-compose files, SQL), or runs a large parser. It needs systemd 248 or newer
-(`pullgate doctor` says so), a `check_user` in no other groups than its
+compose files, SQL), or runs a large parser. It needs systemd 248 or newer with cgroup v2
+(`pullgate doctor` checks the version), a `check_user` in no other groups than its
 own, `check` and `summary` programs outside pullgate's own folders
 (for example in `/usr/local/lib`), and no `$` in their arguments (systemd
 would expand it). A command that needs the network, for

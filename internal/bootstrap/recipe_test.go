@@ -609,7 +609,7 @@ func TestRecipeReplaceConfigKeepsTheSystemdSandbox(t *testing.T) {
 		t.Fatalf("bootstrap: %v\n%s", err, f.out.String())
 	}
 	cmds, _ := f.config()["commands"].(map[string]any)
-	if cmds["check_sandbox"] != "systemd" || cmds["check_memory"] != "256M" || cmds["check_tasks"] != int64(config.DefaultCheckTasks) || cmds["check_network"] != false {
+	if cmds["check_sandbox"] != "systemd" || cmds["check_memory"] != "256M" || cmds["check_tasks"] != nil || cmds["check_network"] != nil {
 		t.Fatalf("commands: %v", cmds)
 	}
 }

@@ -356,7 +356,7 @@ func TestCheckSandbox(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Commands.Systemd() || c.Commands.CheckSandbox != "" || c.Commands.CheckNetwork || c.Commands.CheckMemory != "" || c.Commands.CheckTasks != 0 {
+	if c.Commands.Systemd() || c.Commands.CheckSandbox != "" || c.Commands.CheckNetwork != nil || c.Commands.CheckMemory != "" || c.Commands.CheckTasks != nil {
 		t.Fatalf("default sandbox: %+v", c.Commands)
 	}
 	if c, err = Load(write(t, good+"check_sandbox = \"default\"\n", 0o600), "x", uid()); err != nil || c.Commands.Systemd() {
@@ -367,19 +367,19 @@ func TestCheckSandbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	k := c.Commands
-	if !k.Systemd() || k.CheckNetwork || k.CheckMemory != "1G" || k.CheckMemoryBytes != 1<<30 || k.CheckTasks != 256 {
+	if !k.Systemd() || k.SandboxNetwork || k.SandboxMemoryText != "1G" || k.SandboxMemory != 1<<30 || k.SandboxTasks != 256 || k.CheckMemory != "" || k.CheckTasks != nil {
 		t.Fatalf("systemd defaults: %+v", k)
 	}
 	c, err = Load(write(t, good+"check_sandbox = \"systemd\"\ncheck_network = true\ncheck_memory = \"32M\"\ncheck_tasks = 8\n", 0o600), "x", uid())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if k := c.Commands; !k.CheckNetwork || k.CheckMemoryBytes != 32<<20 || k.CheckTasks != 8 {
+	if k := c.Commands; !k.SandboxNetwork || k.SandboxMemory != 32<<20 || k.SandboxTasks != 8 {
 		t.Fatalf("systemd keys: %+v", k)
 	}
-	for _, ok := range []string{"64G", "68719476736", "512K", "1T"} {
+	for _, ok := range []string{"64G", "65536M", "68719476736", "512K", "1T", "17179869185G"} {
 		_, err := Load(write(t, good+"check_sandbox = \"systemd\"\ncheck_memory = \""+ok+"\"\n", 0o600), "x", uid())
-		if (ok == "512K" || ok == "1T") != (err != nil) {
+		if (ok == "64G" || ok == "65536M") != (err == nil) {
 			t.Errorf("check_memory %q: %v", ok, err)
 		}
 	}
@@ -389,6 +389,8 @@ func TestCheckSandbox(t *testing.T) {
 		"network without systemd": "check_network = true\n",
 		"memory without systemd":  "check_sandbox = \"default\"\ncheck_memory = \"1G\"\n",
 		"tasks without systemd":   "check_tasks = 10\n",
+		"false network, default":  "check_network = false\n",
+		"tasks 0":                 "check_sandbox = \"systemd\"\ncheck_tasks = 0\n",
 		"memory too small":        "check_sandbox = \"systemd\"\ncheck_memory = \"31M\"\n",
 		"memory too big":          "check_sandbox = \"systemd\"\ncheck_memory = \"65G\"\n",
 		"memory not a size":       "check_sandbox = \"systemd\"\ncheck_memory = \"1 G\"\n",

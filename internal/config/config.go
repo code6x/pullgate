@@ -72,13 +72,18 @@ type Commands struct {
 	// CheckSandbox is the sandbox of check and summary (DESIGN.md
 	// section 11): "" or "default" is the sandbox of the run unit,
 	// "systemd" is a transient systemd unit for each command. The three
-	// keys below are only for "systemd".
+	// keys below are only for "systemd". They are kept as written (nil:
+	// not set), so a rewrite of the config does not add them.
 	CheckSandbox string `toml:"check_sandbox"`
-	CheckNetwork bool   `toml:"check_network"`
+	CheckNetwork *bool  `toml:"check_network"`
 	CheckMemory  string `toml:"check_memory"`
-	CheckTasks   int    `toml:"check_tasks"`
-	// CheckMemoryBytes is CheckMemory in bytes; set by Load.
-	CheckMemoryBytes int64 `toml:"-"`
+	CheckTasks   *int   `toml:"check_tasks"`
+	// The values that the "systemd" sandbox uses, with the defaults; set
+	// by Load.
+	SandboxNetwork    bool   `toml:"-"`
+	SandboxMemory     int64  `toml:"-"` // bytes
+	SandboxMemoryText string `toml:"-"` // as written, like "1G"
+	SandboxTasks      int    `toml:"-"`
 }
 
 // The kinds of check_sandbox.
@@ -101,36 +106,31 @@ const (
 // units (check_sandbox = "systemd").
 func (c *Commands) Systemd() bool { return c.CheckSandbox == SandboxSystemd }
 
-// ParseMemory reads a size like "512M" or "1G" (K, M, G, T are powers of
-// 1024), or a plain number of bytes.
+// ParseMemory reads a size like "512M", "1G" or "1T" (powers of 1024).
+// Only M, G and T: a size in K or bytes may not be a whole number of
+// pages, and the unit checks the limit that the kernel set.
 func ParseMemory(s string) (int64, bool) {
-	if s == "" || len(s) > 20 {
+	if len(s) < 2 || len(s) > 20 {
 		return 0, false
 	}
-	mult := int64(1)
+	var mult int64
 	switch s[len(s)-1] {
-	case 'K':
-		mult = 1 << 10
 	case 'M':
 		mult = 1 << 20
 	case 'G':
 		mult = 1 << 30
 	case 'T':
 		mult = 1 << 40
-	}
-	if mult != 1 {
-		s = s[:len(s)-1]
-	}
-	if s == "" {
+	default:
 		return 0, false
 	}
 	var n int64
-	for _, r := range s {
+	for _, r := range s[:len(s)-1] {
 		if r < '0' || r > '9' {
 			return 0, false
 		}
 		n = n*10 + int64(r-'0')
-		if n > 1<<50 {
+		if n > MaxCheckMemory/mult {
 			return 0, false
 		}
 	}
@@ -141,7 +141,7 @@ func (c *Instance) validateSandbox() error {
 	k := &c.Commands
 	switch k.CheckSandbox {
 	case "", SandboxDefault:
-		if k.CheckNetwork || k.CheckMemory != "" || k.CheckTasks != 0 {
+		if k.CheckNetwork != nil || k.CheckMemory != "" || k.CheckTasks != nil {
 			return c.errf("[commands]", "check_network, check_memory and check_tasks work only with check_sandbox = \"systemd\". Fix: set check_sandbox = \"systemd\", or remove these keys")
 		}
 		return nil
@@ -156,19 +156,22 @@ func (c *Instance) validateSandbox() error {
 			}
 		}
 	}
-	if k.CheckMemory == "" {
-		k.CheckMemory = DefaultCheckMemory
+	k.SandboxNetwork = k.CheckNetwork != nil && *k.CheckNetwork
+	k.SandboxMemoryText = k.CheckMemory
+	if k.SandboxMemoryText == "" {
+		k.SandboxMemoryText = DefaultCheckMemory
 	}
-	n, ok := ParseMemory(k.CheckMemory)
+	n, ok := ParseMemory(k.SandboxMemoryText)
 	if !ok || n < MinCheckMemory || n > MaxCheckMemory {
-		return c.errf("[commands] check_memory", "%q is not a size from 32M to 64G. Fix: use a size like \"512M\" or \"1G\"", k.CheckMemory)
+		return c.errf("[commands] check_memory", "%q is not a size from 32M to 64G. Fix: use a size in M, G or T, like \"512M\" or \"1G\"", k.SandboxMemoryText)
 	}
-	k.CheckMemoryBytes = n
-	if k.CheckTasks == 0 {
-		k.CheckTasks = DefaultCheckTasks
+	k.SandboxMemory = n
+	k.SandboxTasks = DefaultCheckTasks
+	if k.CheckTasks != nil {
+		k.SandboxTasks = *k.CheckTasks
 	}
-	if k.CheckTasks < MinCheckTasks || k.CheckTasks > MaxCheckTasks {
-		return c.errf("[commands] check_tasks", "%d is not from %d to %d. Fix: use a number like 256", k.CheckTasks, MinCheckTasks, MaxCheckTasks)
+	if k.SandboxTasks < MinCheckTasks || k.SandboxTasks > MaxCheckTasks {
+		return c.errf("[commands] check_tasks", "%d is not from %d to %d. Fix: use a number like 256", k.SandboxTasks, MinCheckTasks, MaxCheckTasks)
 	}
 	return nil
 }

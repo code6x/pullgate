@@ -221,7 +221,7 @@ func TestUnitArgs(t *testing.T) {
 	want := []string{
 		"User=" + strconv.Itoa(f.env.Sandbox.UID), "Group=" + strconv.Itoa(f.env.Sandbox.GID),
 		"PrivateNetwork=yes", "IPAddressDeny=any", "RestrictAddressFamilies=AF_UNIX",
-		"PrivateIPC=yes", "MemoryMax=536870912", "TasksMax=64", "RuntimeMaxSec=300000ms", "KillMode=control-group", "TemporaryFileSystem=/run:ro",
+		"PrivateIPC=yes", "MemoryMax=536870912", "TasksMax=64", "RuntimeMaxSec=300000ms", "KillMode=control-group", "KillSignal=SIGKILL", "TemporaryFileSystem=/run:ro",
 		"CapabilityBoundingSet=", "ProtectProc=invisible", "ProcSubset=pid",
 		"BindReadOnlyPaths=" + c.Tree + ":" + CheckMount + "/new",
 		"BindReadOnlyPaths=" + c.OldTree + ":" + CheckMount + "/old",
@@ -246,7 +246,12 @@ func TestUnitArgs(t *testing.T) {
 	if !slices.Equal(setenv, wantEnv) {
 		t.Errorf("environment:\n%s\nwant\n%s", strings.Join(setenv, "\n"), strings.Join(wantEnv, "\n"))
 	}
-	if i := slices.Index(a, "--"); i < 0 || !slices.Equal(a[i+1:], []string{"/bin/sh", "-c", unitWrapper(f.env.Sandbox.GID), "/usr/local/bin/check", "--flag"}) {
+	var keys []string
+	for _, v := range wantEnv {
+		k, _, _ := strings.Cut(v, "=")
+		keys = append(keys, k)
+	}
+	if i := slices.Index(a, "--"); i < 0 || !slices.Equal(a[i+1:], []string{"/bin/sh", "-c", unitWrapper(f.env.Sandbox.GID, 512<<20, 64, keys), "/usr/local/bin/check", "--flag"}) {
 		t.Errorf("command: %v", a)
 	}
 	for _, flag := range []string{"--wait", "--pipe", "--quiet", "--collect", "--unit=pullgate-check-x-1.service"} {
@@ -256,7 +261,7 @@ func TestUnitArgs(t *testing.T) {
 	}
 
 	// With the network: no PrivateNetwork=, and the IP families.
-	f.env.Cfg.Commands.CheckNetwork = true
+	f.env.Cfg.Commands.SandboxNetwork = true
 	a = f.env.unitArgs("u.service", []string{"/bin/true"}, cmdEnv{Tree: "/t"})
 	if slices.Contains(a, "--property=PrivateNetwork=yes") || slices.Contains(a, "--property=IPAddressDeny=any") || slices.Contains(a, "--property=TemporaryFileSystem=/run:ro") || !slices.Contains(a, "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6") {
 		t.Errorf("network: %v", a)
@@ -304,7 +309,7 @@ func TestUnitSandboxIsNeverWeaker(t *testing.T) {
 func compareWithRunUnit(t *testing.T, run map[string][]string, network bool) {
 	f := newFixture(t, ``, "")
 	f.useSystemd("")
-	f.env.Cfg.Commands.CheckNetwork = network
+	f.env.Cfg.Commands.SandboxNetwork = network
 	unit := map[string][]string{}
 	for _, s := range f.env.unitArgs("u.service", []string{"/bin/true"}, cmdEnv{Tree: "/t"}) {
 		if v, ok := strings.CutPrefix(s, "--property="); ok {
@@ -400,16 +405,9 @@ func TestSystemdVersion(t *testing.T) {
 func TestUnitWrapper(t *testing.T) {
 	d := t.TempDir()
 	prog := filepath.Join(d, "prog")
-	if err := os.WriteFile(prog, []byte("#!/bin/sh\necho out; echo err >&2; exit 3\n"), 0o700); err != nil {
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\necho out; echo err >&2; env | sort; exit 3\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	// A group that the test process does not have: the wrapper refuses.
-	cmd := exec.Command("/bin/sh", "-c", unitWrapper(1<<30), prog)
-	out, err := cmd.CombinedOutput()
-	if exitCode(err) != GroupStatus || len(out) != 0 {
-		t.Fatalf("other groups: %v %q, want exit %d and no output", err, out, GroupStatus)
-	}
-	// With only its own group the command runs, stderr in stdout.
 	b, err := os.ReadFile("/proc/self/status")
 	if err != nil {
 		t.Fatal(err)
@@ -420,6 +418,18 @@ func TestUnitWrapper(t *testing.T) {
 			groups = strings.Fields(v)
 		}
 	}
+	run := func(w string, env ...string) (int, string) {
+		cmd := exec.Command("/bin/sh", "-c", w, prog)
+		cmd.Env = env
+		var buf strings.Builder
+		cmd.Stdout = &buf
+		err := cmd.Run()
+		return exitCode(err), buf.String()
+	}
+	// A group that the test process does not have: the wrapper refuses.
+	if code, out := run(unitWrapper(1<<30, 1<<30, 256, nil)); code != GroupStatus || out != "" {
+		t.Fatalf("other groups: exit %d %q, want %d and no output", code, out, GroupStatus)
+	}
 	if len(groups) > 1 {
 		t.Skipf("the test user has %d groups; only the refusal is tested", len(groups))
 	}
@@ -427,10 +437,24 @@ func TestUnitWrapper(t *testing.T) {
 	if len(groups) == 1 {
 		gid, _ = strconv.Atoi(groups[0])
 	}
-	cmd = exec.Command("/bin/sh", "-c", unitWrapper(gid), prog)
-	var buf strings.Builder
-	cmd.Stdout = &buf
-	if err := cmd.Run(); exitCode(err) != 3 || buf.String() != "out\nerr\n" {
-		t.Fatalf("own group: %v %q", err, buf.String())
+	// The cgroup of the test has other limits: the wrapper refuses.
+	if code, out := run(unitWrapper(gid, 12345<<20, 7, nil)); code != CgroupStatus || out != "" {
+		t.Fatalf("cgroup limits: exit %d %q, want %d", code, out, CgroupStatus)
+	}
+}
+
+func TestRunnable(t *testing.T) {
+	d := t.TempDir()
+	for body, ok := range map[string]bool{"#!/bin/sh\nexit 0\n": true, "\x7fELF\x02\x01": true, "": false, "exit 0\n": false, "#": false} {
+		p := filepath.Join(d, "p")
+		if err := os.WriteFile(p, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := runnable(p); (err == nil) != ok {
+			t.Errorf("%q: %v", body, err)
+		}
+	}
+	if runnable(filepath.Join(d, "missing")) == nil {
+		t.Error("a missing program passed")
 	}
 }

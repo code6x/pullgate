@@ -269,7 +269,19 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 		// these keys too (they only make the sandbox stronger, or say
 		// that its check needs the network).
 		k := l.kept.Commands
-		cmds["check_sandbox"], cmds["check_network"], cmds["check_memory"], cmds["check_tasks"] = k.CheckSandbox, k.CheckNetwork, k.CheckMemory, int64(k.CheckTasks)
+		delete(cmds, "check_network")
+		delete(cmds, "check_memory")
+		delete(cmds, "check_tasks")
+		cmds["check_sandbox"] = k.CheckSandbox
+		if k.CheckNetwork != nil {
+			cmds["check_network"] = *k.CheckNetwork
+		}
+		if k.CheckMemory != "" {
+			cmds["check_memory"] = k.CheckMemory
+		}
+		if k.CheckTasks != nil {
+			cmds["check_tasks"] = int64(*k.CheckTasks)
+		}
 	}
 	if l.kept != nil && l.kept.GitHub != nil {
 		// Host config, not recipe config: a rewrite keeps it as it is.

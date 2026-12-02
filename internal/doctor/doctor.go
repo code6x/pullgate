@@ -703,8 +703,8 @@ func (d *doc) checkSandbox(ctx context.Context, cfg *config.Instance, env *gate.
 		return
 	}
 	net := "no network"
-	if k.CheckNetwork {
+	if k.SandboxNetwork {
 		net = "with network (check_network = true)"
 	}
-	d.ok("check sandbox", fmt.Sprintf("systemd (%s, %s, %d tasks)", net, k.CheckMemory, k.CheckTasks))
+	d.ok("check sandbox", fmt.Sprintf("systemd (%s, %s, %d tasks)", net, k.SandboxMemoryText, k.SandboxTasks))
 }

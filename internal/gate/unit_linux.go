@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"os/exec"
 	"os/user"
 	"path/filepath"
@@ -117,7 +119,7 @@ func (e *Env) unitArgs(unit string, argv []string, c cmdEnv) []string {
 	for _, s := range UnitSandbox {
 		p(s)
 	}
-	if k.CheckNetwork {
+	if k.SandboxNetwork {
 		p("RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6")
 	} else {
 		p("PrivateNetwork=yes")
@@ -128,9 +130,12 @@ func (e *Env) unitArgs(unit string, argv []string, c cmdEnv) []string {
 		// trees are bound into it.
 		p("TemporaryFileSystem=/run:ro")
 	}
-	p("MemoryMax=" + strconv.FormatInt(k.CheckMemoryBytes, 10))
-	p("TasksMax=" + strconv.Itoa(k.CheckTasks))
+	p("MemoryMax=" + strconv.FormatInt(k.SandboxMemory, 10))
+	p("TasksMax=" + strconv.Itoa(k.SandboxTasks))
 	p("RuntimeMaxSec=" + strconv.FormatInt(k.CheckTimeout.Milliseconds(), 10) + "ms")
+	// A stop (RuntimeMaxSec=, a kill) is SIGKILL: systemd counts a
+	// command that SIGTERM ends as a success.
+	p("KillSignal=SIGKILL")
 	p("TimeoutStopSec=10")
 	for _, d := range e.hiddenDirs() {
 		p("InaccessiblePaths=-" + d)
@@ -140,25 +145,46 @@ func (e *Env) unitArgs(unit string, argv []string, c cmdEnv) []string {
 	}
 	p("WorkingDirectory=" + inner.Tree)
 	p("UnsetEnvironment=" + strings.Join(unsetEnv, " "))
-	for _, v := range append(e.environ(inner), "PATH="+cmdPath) {
+	env := append(e.environ(inner), "PATH="+cmdPath)
+	var keys []string
+	for _, v := range env {
 		a = append(a, "--setenv="+v)
+		k, _, _ := strings.Cut(v, "=")
+		keys = append(keys, k)
 	}
-	return append(append(a, "--", "/bin/sh", "-c", unitWrapper(e.Sandbox.GID)), argv...)
+	w := unitWrapper(e.Sandbox.GID, k.SandboxMemory, k.SandboxTasks, keys)
+	return append(append(a, "--", "/bin/sh", "-c", w), argv...)
 }
 
-// GroupStatus is the exit status of the wrapper when the process has a
-// group other than check_user's own: one of systemd's own start errors
-// (EXIT_GROUP), so it is a sandbox that did not start.
-const GroupStatus = 216
+// The exit statuses of the wrapper when the unit is not as it must be.
+// They are systemd's own start errors, so the check fails as a sandbox
+// that did not start.
+const (
+	GroupStatus  = 216 // EXIT_GROUP: a group other than check_user's own
+	CgroupStatus = 219 // EXIT_CGROUP: MemoryMax= or TasksMax= is not set
+)
 
-// unitWrapper is the shell text that runs the command in the unit. It
-// checks the groups that the process really has (systemd adds the groups
-// of the user, also from NSS), then runs the command with its stderr in
-// its stdout, so that the stderr of systemd-run holds only what
-// systemd-run says itself. It uses no "${", which systemd would expand.
-func unitWrapper(gid int) string {
-	g := strconv.Itoa(gid)
-	return `while read -r k v; do if [ "$k" = Groups: ]; then for x in $v; do [ "$x" = ` + g + ` ] || exit ` + strconv.Itoa(GroupStatus) + `; done; fi; done </proc/self/status; exec "$0" "$@" 2>&1`
+// unitWrapper is the shell text that runs the command in the unit. Before
+// the command it checks, in the unit itself:
+//   - the groups that the process really has (systemd adds the groups of
+//     the user, also from NSS): only check_user's own group;
+//   - that the kernel set the memory and task limits of the unit's
+//     cgroup (cgroup v2). A host without these controllers fails.
+//
+// Then it runs the command with only the environment of DESIGN.md
+// section 11 (env -i), and its stderr in its stdout, so that the stderr
+// of systemd-run holds only what systemd-run says itself. It uses no
+// "${" and no word that is only "$NAME", which systemd would expand.
+func unitWrapper(gid int, memory int64, tasks int, keys []string) string {
+	var b strings.Builder
+	b.WriteString(`ok=; while read -r k v; do if [ "$k" = Groups: ]; then ok=1; for x in $v; do [ "$x" = ` + strconv.Itoa(gid) + ` ] || exit ` + strconv.Itoa(GroupStatus) + `; done; fi; done </proc/self/status; [ -n "$ok" ] || exit ` + strconv.Itoa(GroupStatus) + `; `)
+	b.WriteString(`c="$(cut -d: -f3 /proc/self/cgroup)"; [ "$(cat "/sys/fs/cgroup$c/memory.max" 2>/dev/null)" = ` + strconv.FormatInt(memory, 10) + ` ] && [ "$(cat "/sys/fs/cgroup$c/pids.max" 2>/dev/null)" = ` + strconv.Itoa(tasks) + ` ] || exit ` + strconv.Itoa(CgroupStatus) + `; `)
+	b.WriteString(`exec /usr/bin/env -i`)
+	for _, k := range keys {
+		b.WriteString(` "` + k + `=$` + k + `"`)
+	}
+	b.WriteString(` "$0" "$@" 2>&1`)
+	return b.String()
 }
 
 // cmdPath is the PATH of every command.
@@ -178,8 +204,14 @@ func (e *Env) hiddenDirs() []string {
 	d = append(d, filepath.Dir(e.Dir.Path), e.Spool.Base)
 	var out []string
 	for _, p := range d {
-		if p != "" && p != "/" && p != "." && !slices.Contains(out, p) {
-			out = append(out, filepath.Clean(p))
+		if p == "" {
+			continue
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		if p != "/" && !slices.Contains(out, p) {
+			out = append(out, p)
 		}
 	}
 	return out
@@ -216,6 +248,10 @@ func (e *Env) runUnit(parent context.Context, argv []string, c cmdEnv) (string, 
 		e.Log.Warn("sandbox: not started", "err", err)
 		return "", fmt.Errorf("%w (%w)", ErrSandboxStart, err)
 	}
+	if err := runnable(argv[0]); err != nil {
+		e.Log.Warn("sandbox: not started", "err", err)
+		return "", fmt.Errorf("%w (%w)", ErrSandboxStart, err)
+	}
 	unit, err := e.unitName("check")
 	if err != nil {
 		return "", err
@@ -245,12 +281,12 @@ func (e *Env) runUnit(parent context.Context, argv []string, c cmdEnv) (string, 
 	if msg := strings.TrimSpace(sys.b.String()); msg != "" {
 		e.Log.Warn("sandbox: systemd-run said", "unit", unit, "text", msg)
 	}
-	if err == nil {
-		return out.b.String(), nil
-	}
 	if ctx.Err() != nil || time.Since(start) >= e.Cfg.Commands.CheckTimeout.Duration {
 		// RuntimeMaxSec= stopped the unit, or the context systemd-run.
 		return out.b.String(), fmt.Errorf("timed out after %s", e.Cfg.Commands.CheckTimeout.Duration)
+	}
+	if err == nil {
+		return out.b.String(), nil
 	}
 	code := exitCode(err)
 	switch {
@@ -268,6 +304,23 @@ func (e *Env) runUnit(parent context.Context, argv []string, c cmdEnv) (string, 
 		return "", ErrSandboxStart
 	}
 	return out.b.String(), err
+}
+
+// runnable refuses a program that is not an ELF binary or a script with
+// "#!": the shell in the unit would run such a file (an empty or cut
+// file, ENOEXEC) as a shell script, where the default sandbox fails.
+func runnable(path string) error {
+	f, err := os.Open(path) //nolint:gosec // the program of the host config, checked by config.CheckGateFiles
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	b := make([]byte, 4)
+	n, _ := io.ReadFull(f, b)
+	if (n >= 2 && string(b[:2]) == "#!") || (n == 4 && string(b) == "\x7fELF") {
+		return nil
+	}
+	return fmt.Errorf("%s is not an ELF program or a script that starts with #!. Fix: give it a #! line", path)
 }
 
 // stopUnit kills a transient unit that is still running.

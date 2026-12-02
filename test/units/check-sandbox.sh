@@ -9,8 +9,8 @@
 #   sandbox-def   check_sandbox = "default"
 #   sandbox-net   check_sandbox = "systemd", check_network = true
 # Each commit writes the file "case" that tells the check what to try.
-# A check that gets something it must not prints LEAK and exits 0. So a
-# blocked try is a failed check, and the notice must hold no LEAK.
+# A check that gets something it must not prints LEAK and fails, so the
+# notice shows it. A blocked try fails too, and its notice holds no LEAK.
 #
 # It changes the system: it adds instances, a repo in /srv, and programs
 # in /usr/local/lib. Run it only as root, on a machine you throw away.
@@ -47,25 +47,29 @@ case "\$case" in
 good) exit 0 ;;
 nothing) echo "only docs"; exit 3 ;;
 read)
-	cat /etc/pullgate/\$PULLGATE_INSTANCE.toml 2>/dev/null && echo LEAK-read-config
-	ls /etc/pullgate >/dev/null 2>&1 && echo LEAK-list-etc
-	ls /var/spool/pullgate >/dev/null 2>&1 && echo LEAK-list-spool
-	ls /var/lib/pullgate-listener >/dev/null 2>&1 && echo LEAK-list-listener
+	cat /etc/pullgate/\$PULLGATE_INSTANCE.toml 2>/dev/null && { echo LEAK-read-config; exit 1; }
+	ls /etc/pullgate >/dev/null 2>&1 && { echo LEAK-list-etc; exit 1; }
+	ls /var/spool/pullgate >/dev/null 2>&1 && { echo LEAK-list-spool; exit 1; }
+	ls /var/lib/pullgate-listener >/dev/null 2>&1 && { echo LEAK-list-listener; exit 1; }
 	echo blocked-read
 	exit 1
 	;;
 net)
-	ls /etc/pullgate >/dev/null 2>&1 && echo LEAK-list-etc
-	for sock in /run/dbus/system_bus_socket /run/systemd/resolve/io.systemd.Resolve; do
-		python3 -I -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])' "\$sock" 2>/dev/null && echo "LEAK-socket \$sock"
-	done
+	ls /etc/pullgate >/dev/null 2>&1 && { echo LEAK-list-etc; exit 1; }
+	# Without the network, no socket in /run either (a DNS query through
+	# systemd-resolved or D-Bus). With check_network = true, /run stays.
+	if [ "\$PULLGATE_INSTANCE" != sandbox-net ]; then
+		for sock in /run/dbus/system_bus_socket /run/systemd/resolve/io.systemd.Resolve; do
+			python3 -I -c 'import socket, sys; s = socket.socket(socket.AF_UNIX); s.connect(sys.argv[1])' "\$sock" 2>/dev/null && { echo "LEAK-socket \$sock"; exit 1; }
+		done
+	fi
 	if connect; then echo reached-server; exit 0; fi
 	echo blocked-net
 	exit 1
 	;;
 write)
-	echo x 2>/dev/null >"\$PULLGATE_TREE/value" && echo LEAK-write-tree
-	echo x 2>/dev/null >"\$PULLGATE_CHANGED_FILES" && echo LEAK-write-changed
+	echo x 2>/dev/null >"\$PULLGATE_TREE/value" && { echo LEAK-write-tree; exit 1; }
+	echo x 2>/dev/null >"\$PULLGATE_CHANGED_FILES" && { echo LEAK-write-changed; exit 1; }
 	echo blocked-write
 	exit 1
 	;;
@@ -76,11 +80,11 @@ tasks)
 		i=\$((i + 1))
 	done
 	echo LEAK-tasks
-	exit 0
+	exit 1
 	;;
 memory)
 	python3 -I -c 'b = b"x" * (200 << 20); print("LEAK-memory", len(b))'
-	exit 0
+	exit 1
 	;;
 leave)
 	setsid -f sleep 300
@@ -98,6 +102,7 @@ echo "value $(cat "$PULLGATE_TREE/value")"
 if [ -n "$PULLGATE_OLD_TREE" ]; then echo "old value $(cat "$PULLGATE_OLD_TREE/value")"; fi
 echo "changed $(tr '\0' ' ' <"$PULLGATE_CHANGED_FILES")"
 echo "variables $(env | grep '^PULLGATE_' | cut -d= -f1 | sort | tr '\n' ' ')"
+echo "others $(env | grep -v -e '^PULLGATE_' -e '^PATH=' | cut -d= -f1 | sort | tr '\n' ' ')"
 echo "recipe settings $(cat "/etc/pullgate-recipes/$PULLGATE_INSTANCE/settings.toml" 2>&1)"
 EOF
 chmod 0755 "$lib/check" "$lib/summary"
