@@ -37,8 +37,5 @@ fi
 fx_cluster
 fx_kubectl get gitrepository "$SOURCE" -o name >/dev/null ||
 	pg_die "the GitRepository $NAMESPACE/$SOURCE cannot be read with $KCONF. Fix: make it by hand (README.md of the recipe, \"Setup\") and check the Role."
-for k in $KS; do
-	fx_kubectl get kustomization "$k" -o name >/dev/null ||
-		pg_die "the Kustomization $NAMESPACE/$k cannot be read with $KCONF. Fix: make it by hand (README.md of the recipe, \"Setup\") and check the Role."
-done
+fx_gated || pg_die "setup: a gated Kustomization is not set up as this recipe needs (above)."
 echo "flux: setup of $NAME is done."

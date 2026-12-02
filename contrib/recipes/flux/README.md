@@ -143,7 +143,13 @@ objects:
 - a `Bucket` (it cannot be pinned);
 - a `HelmRelease` or `HelmChart` without one exact chart version (no `*`,
   `>`, `<`, `^`, `~`, `x` or range), and a `HelmRelease` whose `chartRef`
-  is not in the repo (so its pin cannot be checked).
+  is not in the repo (so its pin cannot be checked);
+- a `sourceRef` of a `Kustomization`, `HelmRelease` or `HelmChart`, or a
+  `GitRepository` `spec.include`, that names a source that is not in the
+  repo (only a `HelmRepository` may be outside), or names the gated
+  `GitRepository` (a new `Kustomization` on it would apply a folder that
+  no rule read);
+- every Flux Operator object (`fluxcd.controlplane.io`).
 
 Use an OCI `HelmRepository` with a pinned `OCIRepository` where you can.
 
@@ -152,16 +158,27 @@ Use an OCI `HelmRepository` with a pinned `OCIRepository` where you can.
 **First the raw files.** `kustomize build` fetches a URL in `resources:`
 (a remote base) before any rule could refuse it. So `check` first reads
 every `kustomization.yaml` of `path` and of the folders it names, with a
-YAML parser that loads data only, and refuses:
+YAML parser that loads data only. kustomize reads keys in any case, so the
+keys are folded to lower case first, and two keys with the same folded
+name are refused. Then it refuses:
 
-- a URL, an absolute path, or a path out of the tree (also through a
-  symlink) in `resources:`, `components:`, `bases:`, `crds:`,
-  `configurations:`, `patchesStrategicMerge:`, `patches:`, `replacements:`
-  and the files of `configMapGenerator:` and `secretGenerator:`;
-- `helmCharts:` (this recipe never enables Helm in kustomize; pin a chart
-  in a `HelmRelease`) and `openapi:`;
-- a generator, transformer or validator that is not one of kustomize's
-  own (`apiVersion: builtin`), or that names a function.
+- every key that the recipe does not know, also `helmCharts:` (this recipe
+  never enables Helm in kustomize; pin a chart in a `HelmRelease`) and
+  `openapi:`;
+- in `resources:`, `components:`, `bases:`, `crds:`, `configurations:`,
+  `patchesStrategicMerge:`, `patches:`, `patchesJson6902:`,
+  `replacements:` and the files of `configMapGenerator:` and
+  `secretGenerator:`: a URL, an absolute path, a path out of the tree
+  (also through a symlink), a path that is not in the commit, and a path
+  that kustomize could read as a remote repo (a `:`, `@`, `?` or `\`, or a
+  first folder with a dot, like `github.com/…`);
+- a generator, transformer or validator that is not in the recipe's list
+  of kustomize's own (`apiVersion: builtin`, no Helm), that names a
+  function, or that is a folder. The file keys of a builtin
+  (`path`, `paths`, `files`, `envs`, `env`) follow the path rules above.
+
+For one more wall, set `check_sandbox = "systemd"` in the instance config
+(the main README): then `check` has no network, so a fetch fails.
 
 **Then** it runs `kustomize build --load-restrictor
 LoadRestrictionsRootOnly PATH`, with no Helm, no plugins and no exec
@@ -187,7 +204,10 @@ applies this with its own variable substitution and decryption
 ## apply (root, after the tap)
 
 1. The rules of `check` again, and the build again, as root: `check` is
-   not trusted.
+   not trusted. Then it reads each gated `Kustomization` from the cluster
+   and stops unless its `spec.sourceRef` is `SOURCE`, its `spec.path` is
+   `path` of the settings, and its `spec.targetNamespace` is not
+   `namespace`. `setup` checks the same.
 2. Pin: `kubectl patch gitrepository SOURCE --type merge` with
    `spec.ref.commit` = the full SHA.
 3. `flux reconcile source git SOURCE`, then

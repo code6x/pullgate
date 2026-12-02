@@ -1225,15 +1225,22 @@ fetch or run something before the tap: a remote base, a plugin, an exec
 function, Helm.
 
 *Defense.* `check` runs as the check user with no kubeconfig. It reads
-the kustomization files as data first, and refuses URLs, absolute paths,
-paths out of the tree, `helmCharts:` and plugins before `kustomize`
-reads them. `kustomize build` runs with no Helm, no plugins, no exec,
+the kustomization files as data first, with keys folded to lower case as
+kustomize reads them. It refuses unknown keys, URLs and paths kustomize
+could read as a remote repo, absolute paths, paths out of the tree or not
+in the commit, `helmCharts:` and plugins before `kustomize` reads them. `kustomize build` runs with no Helm, no plugins, no exec,
 and `LoadRestrictionsRootOnly`. The built objects may not hold the gated
-objects or any source that is not pinned. `apply` does all of it again as
-root before the patch, and pins the full SHA from pullgate.
+objects, any source that is not pinned, a `sourceRef` to a source outside
+the repo or to the gated one, or a Flux Operator object. `apply` does all
+of it again as root before the patch, checks that each gated
+`Kustomization` builds the checked path from the gated source, and pins
+the full SHA from pullgate.
 
 *Left.* Flux applies with its own `postBuild` substitution and SOPS
 decryption in the cluster, which the summary cannot show. Objects that
 Flux already has from elsewhere (not in the repo) are not checked. The
+content of another pinned source of the repo is not read by the rules: a
+pin fixes it, but the owner must trust it. `apply` rebuilds as root with
+network access; the rules above are what keeps it local. The
 kubeconfig of the recipe can patch the gated `GitRepository`: whoever
 gets root on the pullgate host can pin any commit of the branch.

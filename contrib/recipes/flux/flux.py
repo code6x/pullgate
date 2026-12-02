@@ -10,6 +10,7 @@ says what each rule is for. Run it with python3 -I.
   flux.py same     --built F --old F            (exit 3: the same objects)
   flux.py summary  --built F [--old F]
   flux.py health   --sha SHA --source F --kustomization F...  (exit 10: wait)
+  flux.py gated    --file F --source NS/NAME --path P   (a gated Kustomization)
 """
 
 import argparse
@@ -25,14 +26,41 @@ MAX_FILES = 2000
 MAX_DOCS = 20000
 KUSTOMIZATION_NAMES = ("kustomization.yaml", "kustomization.yml", "Kustomization")
 
-# The keys of a kustomization.yaml that name files or folders.
-LIST_PATH_KEYS = ("resources", "components", "bases", "crds", "configurations", "patchesStrategicMerge")
+# The keys of a kustomization.yaml that this recipe knows, in lower case.
+# kustomize reads keys in any case (Go's encoding/json), so the keys are
+# folded to lower case before any rule, and every other key is refused.
+LIST_PATH_KEYS = ("resources", "components", "bases", "crds", "configurations", "patchesstrategicmerge")
 PLUGIN_KEYS = ("generators", "transformers", "validators")
+DATA_KEYS = ("apiversion", "kind", "metadata", "namespace", "nameprefix", "namesuffix", "commonlabels",
+             "commonannotations", "labels", "images", "replicas", "vars", "sortoptions", "buildmetadata",
+             "generatoroptions")
+OTHER_KEYS = ("patches", "patchesjson6902", "configmapgenerator", "secretgenerator", "replacements")
+KNOWN_KEYS = set(LIST_PATH_KEYS + PLUGIN_KEYS + DATA_KEYS + OTHER_KEYS)
 REFUSED_KEYS = {
-    "helmCharts": "needs Helm, which this recipe never enables (pin the chart in a HelmRelease instead)",
-    "helmChartInflationGenerator": "needs Helm, which this recipe never enables",
-    "helmGlobals": "needs Helm, which this recipe never enables",
+    "helmcharts": "needs Helm, which this recipe never enables (pin the chart in a HelmRelease instead)",
+    "helmchartinflationgenerator": "needs Helm, which this recipe never enables",
+    "helmglobals": "needs Helm, which this recipe never enables",
     "openapi": "can load a schema from a URL",
+}
+# The builtin plugins that a generators or transformers entry may name, and
+# their keys that name files.
+BUILTIN_FILES = {
+    "patchtransformer": ("path",),
+    "patchjson6902transformer": ("path",),
+    "patchstrategicmergetransformer": ("paths",),
+    "configmapgenerator": ("files", "envs", "env"),
+    "secretgenerator": ("files", "envs", "env"),
+    "replacementtransformer": (),
+    "labeltransformer": (),
+    "annotationstransformer": (),
+    "namespacetransformer": (),
+    "prefixsuffixtransformer": (),
+    "prefixtransformer": (),
+    "suffixtransformer": (),
+    "imagetagtransformer": (),
+    "replicacounttransformer": (),
+    "hashtransformer": (),
+    "sortordertransformer": (),
 }
 
 FLUX = "toolkit.fluxcd.io/"
@@ -72,6 +100,33 @@ def is_url(s):
     return "://" in s or s.startswith(("git@", "github.com/", "gitlab.com/", "bitbucket.org/")) or "?ref=" in s or "//" in s.lstrip("./")
 
 
+def remote_like(rel):
+    """kustomize reads an entry as a remote repo before it looks for a local
+    folder. Refuse every form it may read so: a scheme, user@host:path,
+    host:path, a query, and a first folder that looks like a host name
+    (github.com/..., GitHub.com/..., git.example.com/...)."""
+    if is_url(rel) or is_url(rel.lower()) or any(c in rel for c in ":@?\\"):
+        return True
+    parts = [x for x in rel.split("/") if x not in ("", ".", "..")]
+    return len(parts) > 1 and "." in parts[0]
+
+
+def fold(o, what):
+    """The keys of a mapping, all the way down, in lower case, as kustomize
+    matches them. Two keys that fold to the same name are refused."""
+    if isinstance(o, dict):
+        out = {}
+        for k, v in o.items():
+            lk = str(k).lower()
+            if lk in out:
+                raise Refused(f"{what}: the key {clean(k)} is there twice (kustomize reads keys in any case). Fix: keep one")
+            out[lk] = fold(v, what)
+        return out
+    if isinstance(o, list):
+        return [fold(v, what) for v in o]
+    return o
+
+
 class Walker:
     def __init__(self, tree):
         self.tree = os.path.realpath(tree)
@@ -80,13 +135,16 @@ class Walker:
     def inside(self, base, rel, what):
         if not isinstance(rel, str) or rel == "":
             raise Refused(f"{what}: an entry is not a path")
-        if is_url(rel):
-            raise Refused(f"{what}: {clean(rel)} is a URL (a remote base). Only files of the commit are allowed. Fix: copy it into the repo")
         if rel.startswith("/"):
             raise Refused(f"{what}: {clean(rel)} is an absolute path. Fix: use a path inside the repo")
-        full = os.path.realpath(os.path.join(base, rel))
+        if remote_like(rel):
+            raise Refused(f"{what}: {clean(rel)} is a URL (a remote base), or looks like one to kustomize (a :, @, ? or \\, or a first folder with a dot). Only files of the commit are allowed. Fix: copy it into the repo, under a folder name without a dot")
+        joined = os.path.join(base, rel)
+        full = os.path.realpath(joined)
         if full != self.tree and not full.startswith(self.tree + os.sep):
             raise Refused(f"{what}: {clean(rel)} is outside the tree (also through a symlink). Fix: use a path inside the repo")
+        if not os.path.lexists(joined) or not os.path.exists(full):
+            raise Refused(f"{what}: {clean(rel)} is not in the commit. kustomize could read a missing path as a remote repo. Fix: add it, or remove the entry")
         return full
 
     def folder(self, d, rel):
@@ -105,10 +163,12 @@ class Walker:
         docs = load_all(os.path.join(d, found[0]))
         if len(docs) != 1 or not isinstance(docs[0], dict):
             raise Refused(f"{name} is not one YAML mapping")
-        k = docs[0]
-        for key, why in REFUSED_KEYS.items():
-            if key in k:
-                raise Refused(f"{name}: {key} is not allowed: it {why}")
+        k = fold(docs[0], name)
+        for key in k:
+            if key in REFUSED_KEYS:
+                raise Refused(f"{name}: {key} is not allowed: it {REFUSED_KEYS[key]}")
+            if key not in KNOWN_KEYS:
+                raise Refused(f"{name}: the key {clean(key)} is not known to this recipe, so it cannot check it. Fix: remove it, or ask for it in an issue")
         for key in PLUGIN_KEYS:
             for e in self.items(k, key, name):
                 self.plugin(d, e, f"{name} {key}")
@@ -117,23 +177,25 @@ class Walker:
                 full = self.inside(d, e, f"{name} {key}")
                 if key in ("resources", "components", "bases") and os.path.isdir(full):
                     self.folder(full, os.path.relpath(full, self.tree))
-        for p in k.get("patches") or []:
-            if isinstance(p, dict) and "path" in p:
-                self.inside(d, p["path"], f"{name} patches")
-        for gen in ("configMapGenerator", "secretGenerator"):
-            for g in k.get(gen) or []:
-                if not isinstance(g, dict):
-                    continue
-                for key in ("files", "envs"):
-                    for f in g.get(key) or []:
-                        f = str(f).split("=", 1)[-1] if "=" in str(f) else f
-                        self.inside(d, f, f"{name} {gen} {key}")
-                if "env" in g:
-                    self.inside(d, g["env"], f"{name} {gen} env")
-        rep = k.get("replacements") or []
-        for r in rep:
-            if isinstance(r, dict) and "path" in r:
-                self.inside(d, r["path"], f"{name} replacements")
+        for key in ("patches", "patchesjson6902", "replacements"):
+            for p in self.items(k, key, name):
+                if isinstance(p, dict) and "path" in p:
+                    self.inside(d, p["path"], f"{name} {key}")
+        for gen in ("configmapgenerator", "secretgenerator"):
+            for g in self.items(k, gen, name):
+                if isinstance(g, dict):
+                    self.files(d, g, ("files", "envs", "env"), f"{name} {gen}")
+
+    def files(self, d, g, keys, what):
+        for key in keys:
+            v = g.get(key)
+            if v is None:
+                continue
+            for f in v if isinstance(v, list) else [v]:
+                f = str(f)
+                if key == "files" and "=" in f:
+                    f = f.split("=", 1)[1]
+                self.inside(d, f, f"{what} {key}")
 
     def items(self, k, key, name):
         v = k.get(key)
@@ -145,21 +207,31 @@ class Walker:
 
     def plugin(self, d, e, what):
         """A generator, transformer or validator: only kustomize's builtin
-        ones, never a plugin (an exec or a container function)."""
+        ones that read no file out of the commit, never a plugin (an exec or
+        a container function)."""
         if isinstance(e, str) and "\n" not in e:
             full = self.inside(d, e, what)
             if os.path.isdir(full):
-                self.folder(full, os.path.relpath(full, self.tree))
-                return
+                raise Refused(f"{what}: {clean(e)} is a folder. This recipe cannot check what a folder of plugin configs builds. Fix: name each config file")
             docs = load_all(full)
         else:
-            docs = list(yaml.safe_load_all(e)) if isinstance(e, str) else [e]
+            try:
+                docs = list(yaml.safe_load_all(e)) if isinstance(e, str) else [e]
+            except yaml.YAMLError as err:
+                raise Refused(f"{what}: an entry is not valid YAML: {clean(err)}")
         for doc in docs:
             if not isinstance(doc, dict):
                 raise Refused(f"{what}: an entry is not a YAML mapping")
-            ann = ((doc.get("metadata") or {}).get("annotations") or {})
-            if doc.get("apiVersion") != "builtin" or any("function" in str(a) for a in ann):
-                raise Refused(f"{what}: {clean(doc.get('kind'))} is a plugin (apiVersion {clean(doc.get('apiVersion'))}). Only kustomize's builtin ones (apiVersion: builtin) are allowed")
+            doc = fold(doc, what)
+            md = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+            ann = md.get("annotations") if isinstance(md.get("annotations"), dict) else {}
+            kind = str(doc.get("kind", "")).lower()
+            if doc.get("apiversion") != "builtin" or any("function" in str(a).lower() for a in ann) or kind not in BUILTIN_FILES:
+                raise Refused(f"{what}: {clean(doc.get('kind'))} is a plugin, or a builtin this recipe does not allow (apiVersion {clean(doc.get('apiversion'))}). Only these builtins are allowed: {', '.join(sorted(BUILTIN_FILES))}")
+            self.files(d, doc, BUILTIN_FILES[kind], what)
+            for r in doc.get("replacements") or []:
+                if isinstance(r, dict) and "path" in r:
+                    self.inside(d, r["path"], f"{what} replacements")
 
 
 def cmd_rules(a):
@@ -195,6 +267,29 @@ def spec(doc):
     return s if isinstance(s, dict) else {}
 
 
+def source_refs(kind, s):
+    """The references to a source in a Flux object: (what, ref, (default
+    kind, kinds that may be outside the repo...))."""
+    out = []
+    def add(what, r, kinds):
+        if isinstance(r, dict):
+            out.append((what, r, kinds))
+    if kind == "Kustomization":
+        add("spec.sourceRef", s.get("sourceRef"), ("GitRepository",))
+    elif kind == "HelmRelease":
+        chart = s.get("chart") if isinstance(s.get("chart"), dict) else {}
+        cs = chart.get("spec") if isinstance(chart.get("spec"), dict) else {}
+        # A HelmRepository only serves charts by their exact version.
+        add("spec.chart.spec.sourceRef", cs.get("sourceRef"), ("HelmRepository", "HelmRepository"))
+    elif kind == "HelmChart":
+        add("spec.sourceRef", s.get("sourceRef"), ("HelmRepository", "HelmRepository"))
+    elif kind == "GitRepository":
+        for i in s.get("include") or []:
+            if isinstance(i, dict):
+                add("spec.include repository", i.get("repository"), ("GitRepository",))
+    return out
+
+
 def cmd_objects(a):
     src = ref(a.source)
     gated = {("GitRepository",) + src}
@@ -211,9 +306,19 @@ def cmd_objects(a):
         if flux and ((kind, ns, name) in gated or (kind, src[0], name) in gated and ns == ""):
             problems.append(f"{label} is a gated object of this recipe. It must not be in the repo: Flux would apply it and follow the branch with no tap. Fix: remove it from the repo; make it once by hand (README of the recipe)")
             continue
+        if "fluxcd.controlplane.io" in str(doc.get("apiVersion", "")):
+            problems.append(f"{label} is a Flux Operator object. It can make sources and Flux objects that this recipe cannot check. Fix: manage it outside the repo")
+            continue
         if not flux:
             continue
         s = spec(doc)
+        for what, sref, kinds in source_refs(kind, s):
+            t_kind = str(sref.get("kind") or kinds[0])
+            t_ns, t_name = str(sref.get("namespace") or ns), str(sref.get("name") or "")
+            if t_kind == "GitRepository" and t_name == src[1] and t_ns in (src[0], ""):
+                problems.append(f"{label}: its {what} is the gated GitRepository {src[1]}. It would apply a part of the commit that no rule of this recipe read. Fix: use only the Kustomizations of the settings with it")
+            elif t_kind not in kinds[1:] and (t_kind, t_ns, t_name) not in names and (t_kind, "", t_name) not in names:
+                problems.append(f"{label}: its {what} {clean(t_kind)} {clean(t_name)} is not in the repo, so this recipe cannot check that it is pinned. Fix: put the source in the repo, pinned")
         r = s.get("ref") if isinstance(s.get("ref"), dict) else {}
         if kind == "GitRepository" and not SHA.match(str(r.get("commit", ""))):
             problems.append(f"{label} follows {clean(r.get('branch') or r.get('tag') or r.get('semver') or r.get('name') or 'the default branch')}, not an exact commit (spec.ref.commit). Its content would change with no tap. Fix: pin spec.ref.commit, or move it out of the repo behind its own gate")
@@ -368,6 +473,25 @@ def cmd_health(a):
     print("flux: the source and every Kustomization are Ready at the commit.")
 
 
+def cmd_gated(a):
+    """A gated Kustomization, read from the cluster by root: it must build
+    the path of the settings from the gated source, and no other folder,
+    else the rules of check read the wrong folder."""
+    src = ref(a.source)
+    k = get_json(a.file)
+    s = spec(k)
+    name = clean((k.get("metadata") or {}).get("name"))
+    sref = s.get("sourceRef") if isinstance(s.get("sourceRef"), dict) else {}
+    if str(sref.get("kind") or "") != "GitRepository" or str(sref.get("name") or "") != src[1] or str(sref.get("namespace") or src[0]) != src[0]:
+        raise Refused(f"the Kustomization {name} does not use the GitRepository {src[0]}/{src[1]} as its spec.sourceRef. Fix: set it, or remove the Kustomization from kustomizations in the settings")
+    want = os.path.normpath(a.path or ".")
+    got = os.path.normpath(str(s.get("path") or ".").lstrip("/") or ".")
+    if got != want:
+        raise Refused(f"the Kustomization {name} builds {clean(s.get('path') or './')}, but path in the settings is {clean(a.path)}. The rules of check would read another folder. Fix: use one instance of the recipe for each path")
+    if str(s.get("targetNamespace") or "") == src[0]:
+        raise Refused(f"the Kustomization {name} has spec.targetNamespace {src[0]}, the namespace of the gated objects. An object of the repo could then replace them. Fix: use another targetNamespace")
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -388,9 +512,13 @@ def main():
     h.add_argument("--sha", required=True)
     h.add_argument("--source", required=True)
     h.add_argument("--kustomization", action="append")
+    g = sub.add_parser("gated")
+    g.add_argument("--file", required=True)
+    g.add_argument("--source", required=True)
+    g.add_argument("--path", required=True)
     a = p.parse_args()
     try:
-        {"rules": cmd_rules, "objects": cmd_objects, "same": cmd_same, "summary": cmd_summary, "health": cmd_health}[a.cmd](a)
+        {"rules": cmd_rules, "objects": cmd_objects, "same": cmd_same, "summary": cmd_summary, "health": cmd_health, "gated": cmd_gated}[a.cmd](a)
     except Refused as e:
         print(f"flux: {e}.", file=sys.stderr)
         sys.exit(1)

@@ -110,7 +110,7 @@ func TestFluxCheckRefuses(t *testing.T) {
 		{"an absolute path", "resources:\n- /etc/passwd\n", good, nil, "is an absolute path", true},
 		{"a path out of the tree", "resources:\n- ../../../outside.yaml\n", good, nil, "is outside the tree", true},
 		{"a symlink out of the tree", "resources:\n- link.yaml\n", good, map[string]string{"clusters/example/link.yaml": "->/etc/hostname"}, "is outside the tree", true},
-		{"helmCharts", "helmCharts:\n- name: app\n  repo: https://charts.example.com\n", good, nil, "helmCharts is not allowed", true},
+		{"helmCharts", "helmCharts:\n- name: app\n  repo: https://charts.example.com\n", good, nil, "helmcharts is not allowed", true},
 		{"a generator plugin", "generators:\n- gen.yaml\n", good, map[string]string{"clusters/example/gen.yaml": "apiVersion: example.com/v1\nkind: Exec\n"}, "is a plugin", true},
 		{"a transformer function", "transformers:\n- |\n  apiVersion: builtin\n  kind: X\n  metadata:\n    annotations:\n      config.kubernetes.io/function: x\n", good, nil, "is a plugin", true},
 		{"a remote patch", "patches:\n- path: https://example.com/p.yaml\n", good, nil, "is a URL", true},
@@ -128,6 +128,26 @@ func TestFluxCheckRefuses(t *testing.T) {
 		{"a HelmRelease with 1.x", "", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chart:\n    spec:\n      version: 1.x\n", nil, "has no exact chart version", false},
 		{"a HelmRelease with ~", "", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chart:\n    spec:\n      version: ~1.2.0\n", nil, "has no exact chart version", false},
 		{"a HelmRelease with a chartRef out of the repo", "", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chartRef:\n    kind: OCIRepository\n    name: elsewhere\n", nil, "is not in the repo", false},
+		{"a key in another case", "Resources:\n- https://example.com/x.yaml\n", good, nil, "is a URL", true},
+		{"an unknown key", "openAPI:\n  path: https://example.com/s.json\n", good, nil, "openapi is not allowed", true},
+		{"a key not known", "fooBar: 1\n", good, nil, "is not known to this recipe", true},
+		{"a key twice in two cases", "resources:\n- web.yaml\nRESOURCES:\n- web.yaml\n", good, map[string]string{"clusters/example/web.yaml": good}, "is there twice", true},
+		{"a host in another case", "resources:\n- GitHub.com/example/base\n", good, nil, "looks like one to kustomize", true},
+		{"a host with a dot and the folder in the tree", "resources:\n- git.example.com/org/repo\n", good, map[string]string{"clusters/example/git.example.com/org/repo/kustomization.yaml": kz}, "looks like one to kustomize", true},
+		{"host:path", "resources:\n- github.com:org/repo\n", good, nil, "looks like one to kustomize", true},
+		{"user@host:path", "resources:\n- deploy@git.example.com:org/repo\n", good, nil, "looks like one to kustomize", true},
+		{"gh: form", "resources:\n- gh:org/repo\n", good, nil, "looks like one to kustomize", true},
+		{"a path not in the commit", "resources:\n- missing\n", good, nil, "is not in the commit", true},
+		{"a remote patchesJson6902", "patchesJson6902:\n- path: https://example.com/p.yaml\n", good, nil, "is a URL", true},
+		{"a builtin PatchTransformer with a URL", "transformers:\n- |\n  apiVersion: builtin\n  kind: PatchTransformer\n  metadata:\n    name: x\n  path: https://example.com/p.yaml\n", good, nil, "is a URL", true},
+		{"a builtin with a key in another case", "transformers:\n- |\n  apiVersion: builtin\n  kind: PatchTransformer\n  metadata:\n    name: x\n  Path: https://example.com/p.yaml\n", good, nil, "is a URL", true},
+		{"a builtin Helm generator", "generators:\n- |\n  apiVersion: builtin\n  kind: HelmChartInflationGenerator\n  metadata:\n    name: x\n", good, nil, "a builtin this recipe does not allow", true},
+		{"a generator folder", "generators:\n- gens\n", good, map[string]string{"clusters/example/gens/kustomization.yaml": kz}, "is a folder", true},
+		{"a Kustomization on the gated source", "", good + "---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: k2\n  namespace: flux-system\nspec:\n  path: ./sneaky\n  sourceRef:\n    kind: GitRepository\n    name: example-app\n", nil, "is the gated GitRepository", false},
+		{"a Kustomization on a source out of the repo", "", "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: k2\n  namespace: flux-system\nspec:\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n", nil, "is not in the repo", false},
+		{"a HelmRelease on a git source out of the repo", "", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chart:\n    spec:\n      version: 1.2.3\n      sourceRef:\n        kind: GitRepository\n        name: charts\n", nil, "is not in the repo", false},
+		{"an include of a source out of the repo", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\nspec:\n  ref:\n    commit: " + sha1 + "\n  include:\n  - repository:\n      name: elsewhere\n", nil, "is not in the repo", false},
+		{"a Flux Operator object", "", "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata:\n  name: r\n", nil, "is a Flux Operator object", false},
 		{"a HelmChart with no version", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmChart\nmetadata:\n  name: c\nspec:\n  chart: app\n", nil, "has no exact chart version", false},
 	}
 	for _, c := range cases {
@@ -248,8 +268,47 @@ func TestFluxSummary(t *testing.T) {
 	}
 }
 
+// gatedKs is a gated Kustomization as kubectl get prints it.
+func gatedKs(name, path, source, target string) string {
+	return `{"metadata":{"name":"` + name + `"},"spec":{"path":"` + path + `","targetNamespace":"` + target + `","sourceRef":{"kind":"GitRepository","name":"` + source + `"}}}`
+}
+
+func (f *fhost) gated() {
+	for _, k := range []string{"infra", "apps"} {
+		write(f.t, filepath.Join(f.k8s, "kustomization-"+k+".json"), gatedKs(k, "./clusters/example", "example-app", ""), 0o644)
+	}
+}
+
+func TestFluxApplyGated(t *testing.T) {
+	for name, c := range map[string]struct{ body, want string }{
+		"another source":            {gatedKs("apps", "./clusters/example", "other", ""), "does not use the GitRepository"},
+		"another path":              {gatedKs("apps", "./clusters/other", "example-app", ""), "builds ./clusters/other"},
+		"the gated namespace":       {gatedKs("apps", "clusters/example", "example-app", "flux-system"), "has spec.targetNamespace flux-system"},
+		"a Kustomization not found": {"", "cannot be read"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFluxHost(t, "")
+			f.gated()
+			tree := f.fluxTree("", deploy("web", "a"), nil)
+			p := filepath.Join(f.k8s, "kustomization-apps.json")
+			if c.body == "" {
+				if err := os.Remove(p); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				write(t, p, c.body, 0o644)
+			}
+			out, code := f.run("apply", map[string]string{"PULLGATE_TREE": tree, "PULLGATE_SHA": sha2})
+			if code == 0 || !strings.Contains(out, c.want) || !strings.Contains(out, "Nothing was changed") || strings.Contains(f.dockerLog(), "patch") || strings.Contains(f.dockerLog(), "flux ") {
+				t.Fatalf("exit %d, want %q:\n%s\n%s", code, c.want, out, f.dockerLog())
+			}
+		})
+	}
+}
+
 func TestFluxApply(t *testing.T) {
 	f := newFluxHost(t, "")
+	f.gated()
 	report := filepath.Join(f.base, "report")
 	write(t, report, "", 0o600)
 	tree := f.fluxTree("", deploy("web", "a"), nil)
@@ -265,6 +324,8 @@ func TestFluxApply(t *testing.T) {
 	}
 	k := "--kubeconfig " + f.conf + " --namespace flux-system "
 	want := []string{
+		"kubectl " + k + "get kustomization infra -o json",
+		"kubectl " + k + "get kustomization apps -o json",
 		"kubectl " + k + `patch gitrepository example-app --type merge -p {"spec":{"ref":{"commit":"` + sha2 + `"}}}`,
 		"flux " + k + "reconcile source git example-app --timeout 2s",
 		"flux " + k + "reconcile kustomization infra --timeout 2s",
@@ -311,6 +372,7 @@ func TestFluxApply(t *testing.T) {
 
 func TestFluxRollback(t *testing.T) {
 	f := newFluxHost(t, "")
+	f.gated()
 	old := f.fluxTree("", deploy("web", "a"), nil)
 	failed := f.fluxTree("", deploy("web", "b"), nil)
 	// pullgate gives no report file in a rollback (DESIGN.md section 11).
