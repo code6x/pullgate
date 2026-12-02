@@ -64,6 +64,8 @@ BUILTIN_FILES = {
 }
 
 FLUX = "toolkit.fluxcd.io/"
+FLUX_GROUPS = ("source.toolkit.fluxcd.io", "kustomize.toolkit.fluxcd.io", "helm.toolkit.fluxcd.io",
+               "notification.toolkit.fluxcd.io", "image.toolkit.fluxcd.io")
 EXACT_VERSION = re.compile(r"^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 SHA = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
@@ -196,7 +198,9 @@ class Walker:
                     self.folder(full, os.path.relpath(full, self.tree))
         for key in ("patches", "patchesjson6902", "replacements"):
             for p in self.items(k, key, name):
-                if isinstance(p, dict) and "path" in p:
+                if not isinstance(p, dict):
+                    raise Refused(f"{name} {key}: an entry is not a mapping (kustomize could read it as a path or a URL). Fix: use - path: FILE or - patch: TEXT")
+                if "path" in p:
                     full = self.inside(d, p["path"], f"{name} {key}")
                     if key != "replacements":
                         self.no_sops(full, f"{name} {key}")
@@ -346,10 +350,15 @@ def cmd_objects(a):
         if any("ENC[" in str(x) for x in (doc.get("apiVersion"), kind, md.get("name"), md.get("namespace"))) or (flux and "ENC[" in json.dumps(doc)):
             problems.append(f"{label} has a SOPS value (ENC[...]) in its kind, name, namespace, or (a Flux object) anywhere. Flux would change it in the cluster after this check. Fix: do not encrypt it")
             continue
-        ann = md.get("annotations") if isinstance(md.get("annotations"), dict) else {}
+        ann = dict(md.get("labels") if isinstance(md.get("labels"), dict) else {})
+        ann.update(md.get("annotations") if isinstance(md.get("annotations"), dict) else {})
         for ak in ("kustomize.toolkit.fluxcd.io/ssa", "kustomize.toolkit.fluxcd.io/reconcile"):
-            if flux and str(ann.get(ak, "")).lower() in ("ignore", "ifnotpresent", "disabled"):
-                problems.append(f"{label} has {ak}: {clean(ann.get(ak))}, so Flux may keep an object of the cluster that this recipe did not check. Fix: remove the annotation")
+            if str(ann.get(ak, "")).lower() in ("ignore", "ifnotpresent", "disabled"):
+                problems.append(f"{label} has {ak}: {clean(ann.get(ak))} (a label or an annotation), so Flux may keep an object of the cluster that this recipe did not check. Fix: remove it")
+        group = str(doc.get("apiVersion", "")).split("/")[0]
+        if "fluxcd" in group and group not in FLUX_GROUPS:
+            problems.append(f"{label}: the API group {clean(group)} is not one this recipe knows (it may make sources or artifacts that change with no tap, like an ArtifactGenerator, or a Flux Operator object). Fix: manage it outside the repo")
+            continue
         if kind == "ExternalArtifact":
             problems.append(f"{label}: an ExternalArtifact can change with no tap. Fix: use a pinned GitRepository or OCIRepository")
             continue
@@ -357,9 +366,6 @@ def cmd_objects(a):
         # Kustomization; treat it as that one too.
         if flux and ((kind, ns, name) in gated or (kind, src[0], name) in gated and ns == ""):
             problems.append(f"{label} is a gated object of this recipe. It must not be in the repo: Flux would apply it and follow the branch with no tap. Fix: remove it from the repo; make it once by hand (README of the recipe)")
-            continue
-        if "fluxcd.controlplane.io" in str(doc.get("apiVersion", "")):
-            problems.append(f"{label} is a Flux Operator object. It can make sources and Flux objects that this recipe cannot check. Fix: manage it outside the repo")
             continue
         if not flux:
             continue
@@ -431,10 +437,12 @@ def walk_keys(o, found, path=()):
 
 
 def cmd_summary(a):
-    new = {(k, ns, n): doc for k, ns, n, doc in objects(a.built)}
-    old = {(k, ns, n): doc for k, ns, n, doc in objects(a.old)} if a.old and os.path.exists(a.old) else {}
+    def group(doc):
+        return str(doc.get("apiVersion", "")).split("/")[0] if "/" in str(doc.get("apiVersion", "")) else ""
+    new = {(k, ns, n, group(doc)): doc for k, ns, n, doc in objects(a.built)}
+    old = {(k, ns, n, group(doc)): doc for k, ns, n, doc in objects(a.old)} if a.old and os.path.exists(a.old) else {}
     def label(key):
-        k, ns, n = key
+        k, ns, n, _ = key
         return clean(f"{k} {ns}/{n}" if ns else f"{k} {n}", 120)
     added = sorted(set(new) - set(old))
     removed = sorted(set(old) - set(new))
@@ -455,6 +463,8 @@ def cmd_summary(a):
     for key in removed:
         if key[0] == "Namespace":
             warns.append(f"{label(key)} is removed (with prune, Flux deletes all in it)")
+        elif FLUX in str(old[key].get("apiVersion", "")):
+            warns.append(f"{label(key)} is a Flux object (removed)")
         elif key[0] in WARN_KINDS:
             warns.append(f"{label(key)} is removed")
     for w in warns:
@@ -532,6 +542,9 @@ def cmd_source(a):
     """The gated GitRepository, read from the cluster by root: no
     spec.ignore, which could leave files out of what Flux applies."""
     g = get_json(a.file)
+    r = spec(g).get("ref") if isinstance(spec(g).get("ref"), dict) else {}
+    if not SHA.match(str(r.get("commit", ""))):
+        raise Refused(f"the GitRepository {clean((g.get('metadata') or {}).get('name'))} has no full spec.ref.commit, so Flux follows the branch with no tap. Fix: set spec.ref.commit to the commit that runs now (README.md of the recipe, \"Setup\")")
     if spec(g).get("ignore"):
         raise Refused(f"the GitRepository {clean((g.get('metadata') or {}).get('name'))} has spec.ignore, so Flux could apply other objects than the rules of check read. Fix: remove spec.ignore")
     if spec(g).get("include"):
@@ -564,8 +577,9 @@ def cmd_gated(a):
                 raise Refused(f"the Kustomization {name} takes postBuild variables from {clean(f.get('kind'))} {clean(f.get('name'))}, which the repo makes. A commit could then change the structure of any object after this check. Fix: keep that object out of the repo")
     if s.get("components"):
         raise Refused(f"the Kustomization {name} has spec.components, which add objects that the rules of check did not read. Fix: put the components in the kustomization.yaml of the repo")
-    if str(s.get("targetNamespace") or "") == src[0]:
-        raise Refused(f"the Kustomization {name} has spec.targetNamespace {src[0]}, the namespace of the gated objects. An object of the repo could then replace them. Fix: use another targetNamespace")
+    for key in ("patches", "targetNamespace"):
+        if s.get(key):
+            raise Refused(f"the Kustomization {name} has spec.{key}. Flux would change the objects of the repo after this check (a pin, a name or a namespace). Fix: put it in the kustomization.yaml of the repo")
 
 
 def main():

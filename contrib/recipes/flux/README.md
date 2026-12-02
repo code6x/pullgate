@@ -149,16 +149,19 @@ objects:
   repo (only a `HelmRepository` may be outside), or names the gated
   `GitRepository` (a new `Kustomization` on it would apply a folder that
   no rule read);
-- every Flux Operator object (`fluxcd.controlplane.io`) and every
-  `ExternalArtifact` (they can change with no tap);
+- every object of a Flux API group that the recipe does not know (the Flux
+  Operator's `fluxcd.controlplane.io`, `source.extensions.fluxcd.io` with
+  its `ArtifactGenerator`), and every `ExternalArtifact`: they can change
+  with no tap;
 - a `${…}` variable in the kind, name or namespace of any object, or
   anywhere in a Flux object: Flux's `postBuild` substitution would change
   it after the check;
 - a SOPS encrypted object that is not a `Secret` (`apiVersion: v1`), and
   `ENC[…]` in the kind, name or namespace of any object or anywhere in a
   Flux object: Flux decrypts after the check, into any object;
-- a Flux object with `kustomize.toolkit.fluxcd.io/ssa: Ignore` or
-  `IfNotPresent`, or `kustomize.toolkit.fluxcd.io/reconcile: disabled`: Flux
+- an object with `kustomize.toolkit.fluxcd.io/ssa: Ignore` or
+  `IfNotPresent`, or `kustomize.toolkit.fluxcd.io/reconcile: disabled`, as
+  a label or an annotation: Flux
   would keep an object of the cluster that was not checked.
 
 A `sourceRef` matches a source of the build only with the same kind,
@@ -189,7 +192,7 @@ files than the check read. Then it refuses:
   not in the commit, and a path
   that kustomize could read as a remote repo (a `:`, `@`, `?` or `\`, or a
   first folder with a dot, like `github.com/…`);
-- a patch file with `ENC[` (Flux decrypts patches before its build), and
+- a `patches:` or `patchesJson6902:` entry that is not a mapping, a patch file with `ENC[` (Flux decrypts patches before its build), and
   an inline `patchesStrategicMerge` entry (use `patches:` with `patch:`);
 - a generator, transformer or validator that is not in the recipe's list
   of kustomize's own (`apiVersion: builtin`, no Helm), that names a
@@ -225,11 +228,12 @@ applies this with its own variable substitution and decryption
 1. The rules of `check` again, and the build again, as root: `check` is
    not trusted. Then it reads each gated `Kustomization` from the cluster
    and stops unless its `spec.sourceRef` is `SOURCE`, its `spec.path` is
-   `path` of the settings, it has no `spec.components`, `spec.namePrefix`
-   or `spec.nameSuffix`, its `postBuild.substituteFrom` names no ConfigMap
-   or Secret that the repo makes, and its
-   `spec.targetNamespace` is not `namespace`. It also stops if the gated
-   `GitRepository` has `spec.ignore` or `spec.include`. `setup` checks the
+   `path` of the settings, it has no `spec.components`, `spec.patches`,
+   `spec.targetNamespace`, `spec.namePrefix` or `spec.nameSuffix`, and
+   its `postBuild.substituteFrom` names no ConfigMap or Secret that the
+   repo makes. It also stops if the gated
+   `GitRepository` has no full `spec.ref.commit`, or has `spec.ignore` or
+   `spec.include`. `setup` checks the
    same.
 2. Pin: `kubectl patch gitrepository SOURCE --type merge` with
    `spec.ref.commit` = the full SHA.
@@ -249,7 +253,7 @@ It waits up to `health_timeout` until:
   `status.observedGeneration` equal to `metadata.generation`.
 
 A Ready state that comes after `health_timeout` (a slow read) is a
-failure too. On failure, what is not well comes last, cleaned.
+failure too; each read has a 30 second limit. On failure, what is not well comes last, cleaned.
 
 ## Rollback
 

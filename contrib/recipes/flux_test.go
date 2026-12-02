@@ -28,6 +28,7 @@ printf 'kubectl %s\n' "$*" >>"$FAKE_LOG"
 while [ $# -gt 0 ]; do
 	case "$1" in
 	--kubeconfig | --namespace) shift 2 ;;
+	--request-timeout=*) shift ;;
 	*) break ;;
 	esac
 done
@@ -147,7 +148,7 @@ func TestFluxCheckRefuses(t *testing.T) {
 		{"a Kustomization on a source out of the repo", "", "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: k2\n  namespace: flux-system\nspec:\n  sourceRef:\n    kind: GitRepository\n    name: flux-system\n", nil, "is not in the repo", false},
 		{"a HelmRelease on a git source out of the repo", "", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chart:\n    spec:\n      version: 1.2.3\n      sourceRef:\n        kind: GitRepository\n        name: charts\n", nil, "is not in the repo", false},
 		{"an include of a source out of the repo", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\nspec:\n  ref:\n    commit: " + sha1 + "\n  include:\n  - repository:\n      name: elsewhere\n", nil, "is not in the repo", false},
-		{"a Flux Operator object", "", "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata:\n  name: r\n", nil, "is a Flux Operator object", false},
+		{"a Flux Operator object", "", "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata:\n  name: r\n", nil, "is not one this recipe knows", false},
 		{"a YAML alias", "commonLabels: &a\n  x: y\nnamePrefix: *a\n", good, nil, "uses a YAML alias", true},
 		{"a key not ASCII", "re\u017fources:\n- https://example.com/x.yaml\n", good, nil, "is not ASCII", true},
 		{"a symlink and then ..", "resources:\n- link/../web.yaml\n", good, map[string]string{"clusters/example/web.yaml": good, "clusters/example/link": "->../other/deep", "clusters/other/deep/x": "", "clusters/other/web.yaml": good}, "goes through a symlink and then ..", true},
@@ -162,6 +163,9 @@ func TestFluxCheckRefuses(t *testing.T) {
 		{"a SOPS value in a Flux object", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\nspec:\n  url: ENC[AES256_GCM,data:x]\n  ref:\n    commit: " + sha1 + "\n", nil, "has a SOPS value", false},
 		{"an encrypted patch file", "patches:\n- path: p.yaml\n", good, map[string]string{"clusters/example/p.yaml": "- op: add\n  value: ENC[AES256_GCM,data:x]\n"}, "is SOPS encrypted", true},
 		{"an inline patchesStrategicMerge", "patchesStrategicMerge:\n- |\n  apiVersion: v1\n  kind: ConfigMap\n", good, nil, "an inline patchesStrategicMerge entry is not supported", true},
+		{"a patch that is a string", "patches:\n- https://example.com/p.yaml\n", good, nil, "an entry is not a mapping", true},
+		{"ssa Ignore as a label", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\n  labels:\n    kustomize.toolkit.fluxcd.io/ssa: Ignore\nspec:\n  ref:\n    commit: " + sha1 + "\n", nil, "kustomize.toolkit.fluxcd.io/ssa: Ignore (a label", false},
+		{"an ArtifactGenerator", "", "apiVersion: source.extensions.fluxcd.io/v1beta1\nkind: ArtifactGenerator\nmetadata:\n  name: a\n", nil, "is not one this recipe knows", false},
 		{"a HelmChart with no version", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmChart\nmetadata:\n  name: c\nspec:\n  chart: app\n", nil, "has no exact chart version", false},
 	}
 	for _, c := range cases {
@@ -243,12 +247,14 @@ func TestFluxSummary(t *testing.T) {
 	secret := func(v string) string {
 		return "apiVersion: v1\nkind: Secret\nmetadata:\n  name: token\n  namespace: example\ndata:\n  key: " + v + "\n"
 	}
-	old := f.fluxTree("", deploy("web", "a")+"---\n"+deploy("gone", "a")+"---\n"+secret("b2xk")+"---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: legacy\n", nil)
+	old := f.fluxTree("", deploy("web", "a")+"---\n"+deploy("gone", "a")+"---\n"+secret("b2xk")+"---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: legacy\n"+
+		"---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: gone-src\n  namespace: flux-system\n", nil)
 	newBuilt := deploy("web", "b") + "---\n" + deploy("new", "a") + "---\n" + secret("c2VjcmV0LXZhbHVl") +
 		"---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: admin2\n" +
 		"---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: admin2\n" +
 		"---\napiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: x.example.com\n" +
 		"---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: other\n  namespace: flux-system\n" +
+		"---\napiVersion: example.com/v1\nkind: Deployment\nmetadata:\n  name: web\n  namespace: example\n" +
 		"---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n  namespace: example\nspec:\n  hostNetwork: true\n  volumes:\n  - name: h\n    hostPath:\n      path: /\n  containers:\n  - name: c\n    securityContext:\n      privileged: true\n"
 	tree := f.fluxTree("", newBuilt, nil)
 	out, code := f.run("summary", map[string]string{"PULLGATE_TREE": tree, "PULLGATE_OLD_TREE": old})
@@ -260,7 +266,8 @@ func TestFluxSummary(t *testing.T) {
 		"WARN: Namespace legacy is removed", "WARN: Secret example/token changed (its values are not shown)",
 		"WARN: Kustomization flux-system/other is a Flux object (new)", "WARN: Pod example/p uses hostNetwork: true",
 		"WARN: Pod example/p uses hostPath", "WARN: Pod example/p uses privileged: true",
-		"New (6):", "Deployment example/new", "Removed (2):", "Deployment example/gone", "Changed (2):", "Deployment example/web",
+		"WARN: GitRepository flux-system/gone-src is a Flux object (removed)",
+		"New (7):", "Deployment example/new", "Removed (3):", "Deployment example/gone", "Changed (2):", "Deployment example/web",
 		"postBuild, SOPS",
 	} {
 		if !strings.Contains(out, w) {
@@ -277,7 +284,7 @@ func TestFluxSummary(t *testing.T) {
 		t.Log(out)
 	}
 	// The first apply: no old tree, all new.
-	if out, code := f.run("summary", map[string]string{"PULLGATE_TREE": tree}); code != 0 || !strings.Contains(out, "New (8):") {
+	if out, code := f.run("summary", map[string]string{"PULLGATE_TREE": tree}); code != 0 || !strings.Contains(out, "New (9):") {
 		t.Fatalf("first apply: exit %d:\n%s", code, out)
 	}
 }
@@ -288,7 +295,7 @@ func gatedKs(name, path, source, target string) string {
 }
 
 func (f *fhost) gated() {
-	write(f.t, filepath.Join(f.k8s, "gitrepository-example-app.json"), `{"metadata":{"name":"example-app"},"spec":{"ref":{"branch":"main"}}}`, 0o644)
+	write(f.t, filepath.Join(f.k8s, "gitrepository-example-app.json"), `{"metadata":{"name":"example-app"},"spec":{"ref":{"branch":"main","commit":"`+sha1+`"}}}`, 0o644)
 	for _, k := range []string{"infra", "apps"} {
 		write(f.t, filepath.Join(f.k8s, "kustomization-"+k+".json"), gatedKs(k, "./clusters/example", "example-app", ""), 0o644)
 	}
@@ -298,10 +305,12 @@ func TestFluxApplyGated(t *testing.T) {
 	for name, c := range map[string]struct{ body, want string }{
 		"another source":            {gatedKs("apps", "./clusters/example", "other", ""), "does not use the GitRepository"},
 		"another path":              {gatedKs("apps", "./clusters/other", "example-app", ""), "builds ./clusters/other"},
-		"the gated namespace":       {gatedKs("apps", "clusters/example", "example-app", "flux-system"), "has spec.targetNamespace flux-system"},
+		"the gated namespace":       {gatedKs("apps", "clusters/example", "example-app", "flux-system"), "has spec.targetNamespace"},
 		"a Kustomization not found": {"", "cannot be read"},
 		"components":                {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","components":["../c"],"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.components"},
 		"a source with ignore":      {"ignore", "has spec.ignore"},
+		"a source on a branch":      {"branch", "has no full spec.ref.commit"},
+		"a live overlay":            {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","patches":[{"patch":"x"}],"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.patches"},
 		"a name prefix":             {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","namePrefix":"prod-","sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.namePrefix"},
 		"postBuild from the repo":   {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","postBuild":{"substituteFrom":[{"kind":"ConfigMap","name":"vars"}]},"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "takes postBuild variables from ConfigMap vars"},
 		"a source with include":     {"include", "has spec.include"},
@@ -312,8 +321,10 @@ func TestFluxApplyGated(t *testing.T) {
 			tree := f.fluxTree("", deploy("web", "a")+"---\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: vars\n", nil)
 			p := filepath.Join(f.k8s, "kustomization-apps.json")
 			switch c.body {
+			case "branch":
+				write(t, filepath.Join(f.k8s, "gitrepository-example-app.json"), `{"metadata":{"name":"example-app"},"spec":{"ref":{"branch":"main"}}}`, 0o644)
 			case "ignore", "include":
-				write(t, filepath.Join(f.k8s, "gitrepository-example-app.json"), `{"metadata":{"name":"example-app"},"spec":{"`+c.body+`":[{"x":1}]}}`, 0o644)
+				write(t, filepath.Join(f.k8s, "gitrepository-example-app.json"), `{"metadata":{"name":"example-app"},"spec":{"ref":{"commit":"`+sha1+`"},"`+c.body+`":[{"x":1}]}}`, 0o644)
 			case "":
 				if err := os.Remove(p); err != nil {
 					t.Fatal(err)

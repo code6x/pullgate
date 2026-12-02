@@ -1239,8 +1239,9 @@ YAML aliases,
 non-ASCII keys, and a `.sourceignore`. `apply` does all
 of it again as root before the patch, checks that each gated
 `Kustomization` builds the checked path from the gated source with no
-`spec.components`, name prefix or suffix, and no `postBuild` variables from
-an object of the repo, that the gated source has no `spec.ignore` or
+`spec.components`, `spec.patches`, `spec.targetNamespace`, name prefix or
+suffix, and no `postBuild` variables from
+an object of the repo, that the gated source is pinned to a commit and has no `spec.ignore` or
 `spec.include`, and pins
 the full SHA from pullgate.
 
