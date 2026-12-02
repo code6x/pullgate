@@ -13,7 +13,6 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
-	"github.com/code6x/pullgate/internal/state"
 )
 
 // ManagerApplyTimeout is the apply_timeout of a manager: a recipe's
@@ -138,7 +137,7 @@ const managerHeader = `# Written by pullgate bootstrap --manager on %s. pullgate
 // managerConfig writes the config of a manager instance (DESIGN.md
 // section 23): ask mode, on_failure = "pause", pullgate's own commands,
 // the longer apply_timeout and the allow list.
-func (o *Options) managerConfig(in Instance, key, kh string) error {
+func (o *Options) managerConfig(ctx context.Context, in Instance, key, kh string) error {
 	p := o.instanceConfig(in.Name)
 	if _, err := os.Lstat(p); err == nil {
 		o.say("Instance %s: %s exists; it is kept.", in.Name, p)
@@ -163,7 +162,7 @@ func (o *Options) managerConfig(in Instance, key, kh string) error {
 	if _, err := config.Parse(p, in.Name, b.Bytes()); err != nil {
 		return fmt.Errorf("the manager config: %w", err)
 	}
-	if err := state.WriteFileAtomic(p, b.Bytes(), 0o600); err != nil {
+	if err := o.writeInstanceMode(ctx, p, b.Bytes()); err != nil {
 		return err
 	}
 	o.say("Instance %s: wrote the manager config %s. It adds instances from %s/instances.toml of the host repo, after a tap on Apply.", in.Name, p, in.Dir)

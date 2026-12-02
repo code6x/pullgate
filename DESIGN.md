@@ -1528,6 +1528,17 @@ second one checks the folder of the first one (section 19 step 7).
 config tool, for example Ansible run by an instance, must not write them.
 `listener.toml` says so in its first lines.
 
+Bootstrap records the SHA-256 of each of those files it writes and the
+effective mode of each instance config it writes. It saves the baseline
+atomically in `/var/lib/pullgate/bootstrap-owned.json`, owned by root,
+mode 0600. It holds the update lock for each write and its baseline update.
+`--add` updates the listener hash after adding the instance names. If a
+recorded listener config has changed, `--add` stops before rewriting it.
+It keeps the token hash and the entries for other instances. A file kept
+as-is, a shared deploy key supplied by path, and a mode carried over by
+a recipe update do not get a new baseline. Older installs without a
+baseline still use the regular doctor checks.
+
 ## 18. Doctor (`pullgate doctor`)
 
 `pullgate doctor [NAME] [--telegram] [--github] [--config FILE] [--unit-dir DIR]`
@@ -1560,6 +1571,15 @@ The checks:
   a gh that is missing or older than 2.93.0 is a problem; an empty allow
   list or `test_server` is a note. A deploy key
   that several instances use is a note: a new key for one breaks all.
+- **Changes to bootstrap files.** Local doctor compares the recorded
+  hashes and the instance mode with the current values. A changed,
+  missing or unreadable recorded `listener.toml` or `bot-token` is a
+  problem. A recorded key, known hosts file or mode that differs gets a
+  note. The regular safety checks still apply. Doctor also reports an
+  unsafe or unreadable baseline as a problem. It prints no file contents,
+  hashes or mode values for this check. Find the tool that wrote the file
+  and restore the expected value, or run bootstrap to rewrite the file.
+  Telegram's `/doctor` skips this check because it reads secret files.
 - **Owners and modes, as read back.** The type (a directory, or a regular
   file for `state.json`), and: the state directory, the clone, the
   trees, `state.json`, the spool, the outbox, the inbox, the check and the

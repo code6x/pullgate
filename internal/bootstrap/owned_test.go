@@ -1,0 +1,89 @@
+package bootstrap
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/owned"
+)
+
+func TestBootstrapRecordsOwnedFiles(t *testing.T) {
+	if _, err := exec.LookPath("ssh-keygen"); err != nil {
+		t.Skip("ssh-keygen required")
+	}
+	f := newSetupFx(t)
+	f.o.Instances[0].URL = "git@github.com:example/config-repo.git"
+	f.o.Probe = func(context.Context, string, string, string, string) error { return nil }
+	if err := f.pair(); err != nil {
+		t.Fatal(err)
+	}
+	s := f.o.Setup
+	entries, err := owned.Load(s.StateDir, s.UID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"listener.toml", "bot-token", "config-repo.key", "config-repo.known_hosts"} {
+		hash, err := owned.FileHash(filepath.Join(f.etc, name), s.UID)
+		if err != nil || hash != entries[name] {
+			t.Fatalf("incorrect baseline for %s: %v", name, err)
+		}
+	}
+	if len(entries) != 5 || entries["config-repo.toml"] != config.ModeAsk {
+		t.Fatal("baseline does not contain only the expected files and mode")
+	}
+	path := filepath.Join(s.StateDir, owned.Filename)
+	fi, err := os.Stat(path)
+	if err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("baseline must be private: %v", err)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || bytes.Contains(b, []byte(token)) || bytes.Contains(b, []byte("PRIVATE KEY")) {
+		t.Fatal("could not read baseline safely")
+	}
+}
+
+func TestAddDoesNotAcceptListenerDrift(t *testing.T) {
+	f := newSetupFx(t)
+	if err := f.pair(); err != nil {
+		t.Fatal(err)
+	}
+	s := f.o.Setup
+	ctx := context.Background()
+	gid, err := f.o.listenerGID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func() error {
+		return f.o.withUpdateLock(ctx, func() error { return f.o.addInstances(gid) })
+	}
+	f.o.Instances = []Instance{{Name: "example-app"}}
+	if err := add(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := owned.Load(s.StateDir, s.UID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := f.o.listenerPath()
+	b, err := os.ReadFile(path)
+	if err != nil || owned.Hash(b) != entries["listener.toml"] {
+		t.Fatal("--add did not update the listener baseline")
+	}
+	if err := os.WriteFile(path, append(b, '\n'), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := add(); err == nil || !strings.Contains(err.Error(), "Fix:") {
+		t.Fatal("--add accepted a changed listener config")
+	}
+	after, err := owned.Load(s.StateDir, s.UID)
+	if err != nil || after["listener.toml"] != entries["listener.toml"] ||
+		after["bot-token"] != entries["bot-token"] {
+		t.Fatal("--add changed the baseline after refusing drift")
+	}
+}

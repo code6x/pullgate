@@ -102,7 +102,7 @@ func (u *Update) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err := o.recipeConfig(u.Name, rr); err != nil {
+	if _, err := o.recipeConfig(ctx, u.Name, rr); err != nil {
 		return err
 	}
 	if err := o.writeRecord(u.Name, rr); err != nil {

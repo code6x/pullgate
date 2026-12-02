@@ -34,6 +34,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/owned"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/state"
@@ -375,7 +376,7 @@ func Run(ctx context.Context, o *Options) error {
 			}
 		}
 		for _, in := range o.Instances {
-			ok, err := o.recipeConfig(in.Name, rr)
+			ok, err := o.recipeConfig(ctx, in.Name, rr)
 			if err != nil {
 				return err
 			}
@@ -436,7 +437,7 @@ func (o *Options) pairAndWrite(ctx context.Context, gid int) error {
 		}
 		return err
 	}
-	if err := o.withUpdateLock(ctx, func() error { return o.writeListener(token, owner, chat, gid) }); err != nil {
+	if err := o.trackWrite(ctx, func(entries map[string]string) error { return o.writeListener(token, owner, chat, gid, entries) }); err != nil {
 		return err
 	}
 	o.say("Paired. Wrote %s and %s.", filepath.Join(o.EtcDir, "bot-token"), filepath.Join(o.EtcDir, "listener.toml"))
@@ -575,7 +576,7 @@ type listenerFile struct {
 
 const header = "# Written by pullgate bootstrap on %s. pullgate owns this file:\n# no other config tool may write it (DESIGN.md section 17).\n"
 
-func (o *Options) writeListener(token string, owner, chat int64, gid int) error {
+func (o *Options) writeListener(token string, owner, chat int64, gid int, entries map[string]string) error {
 	lf := listenerFile{OwnerID: owner, ChatID: chat}
 	for _, in := range o.Instances {
 		lf.Instances = append(lf.Instances, in.Name)
@@ -593,7 +594,12 @@ func (o *Options) writeListener(token string, owner, chat int64, gid int) error 
 	if err := writeOwned(filepath.Join(o.EtcDir, "listener.toml"), b.Bytes(), 0o640, gid); err != nil {
 		return err
 	}
-	return state.WriteFileAtomic(filepath.Join(o.EtcDir, "bot-token"), []byte(token+"\n"), 0o600)
+	data := []byte(token + "\n")
+	if err := state.WriteFileAtomic(filepath.Join(o.EtcDir, "bot-token"), data, 0o600); err != nil {
+		return err
+	}
+	entries["listener.toml"], entries["bot-token"] = owned.Hash(b.Bytes()), owned.Hash(data)
+	return nil
 }
 
 // writeOwned writes a file atomically with its group set before the rename.
@@ -717,7 +723,7 @@ func (o *Options) instance(ctx context.Context, in Instance, rr *recipeRun) erro
 		} else if err := o.deployKey(ctx, in.Name, key); err != nil {
 			return err
 		}
-		if err := o.knownHosts(in, kh); err != nil {
+		if err := o.knownHosts(ctx, in, kh); err != nil {
 			return err
 		}
 	} else {
@@ -727,7 +733,7 @@ func (o *Options) instance(ctx context.Context, in Instance, rr *recipeRun) erro
 	if o.Manager {
 		write = o.managerConfig
 	}
-	if err := write(in, key, kh); err != nil {
+	if err := write(ctx, in, key, kh); err != nil {
 		return err
 	}
 	return o.waitRemote(ctx, in, key, kh)
@@ -743,7 +749,7 @@ func (o *Options) recipeInstance(ctx context.Context, in Instance, rr *recipeRun
 		} else if err := o.deployKey(ctx, in.Name, l.key); err != nil {
 			return err
 		}
-		if err := o.knownHosts(in, l.knownHosts); err != nil {
+		if err := o.knownHosts(ctx, in, l.knownHosts); err != nil {
 			return err
 		}
 	}
@@ -753,24 +759,37 @@ func (o *Options) recipeInstance(ctx context.Context, in Instance, rr *recipeRun
 }
 
 func (o *Options) deployKey(ctx context.Context, name, key string) error {
-	fi, err := os.Lstat(key)
-	if errors.Is(err, os.ErrNotExist) {
-		if _, perr := os.Lstat(key + ".pub"); perr == nil {
-			return fmt.Errorf("%s.pub exists without %s. Fix: remove %s.pub, then run bootstrap again", key, key, key)
+	if err := o.trackWrite(ctx, func(entries map[string]string) error {
+		fi, err := os.Lstat(key)
+		created := errors.Is(err, os.ErrNotExist)
+		if created {
+			if _, perr := os.Lstat(key + ".pub"); perr == nil {
+				return fmt.Errorf("%s.pub exists without %s. Fix: remove %s.pub, then run bootstrap again", key, key, key)
+			}
+			cmd := exec.CommandContext(ctx, o.SSHKeygen, "-q", "-t", "ed25519", "-N", "", "-C", "pullgate-"+name, "-f", key) //nolint:gosec // fixed program, checked name
+			cmd.Env = childEnv()
+			if out, err := cmd.CombinedOutput(); err != nil {
+				return fmt.Errorf("ssh-keygen for %s: %w: %s", name, err, strings.TrimSpace(string(out)))
+			}
+		} else if err != nil {
+			return err
+		} else if st, ok := fi.Sys().(*syscall.Stat_t); !fi.Mode().IsRegular() || !ok || st.Uid != uint32(os.Geteuid()) { //nolint:gosec // a uid fits in uint32
+			return fmt.Errorf("%s is not a regular file of root. Fix: remove it, then run bootstrap again", key)
+		} else {
+			o.say("Instance %s: the deploy key %s exists; it is kept. Remove it to make a new one.", name, key)
 		}
-		cmd := exec.CommandContext(ctx, o.SSHKeygen, "-q", "-t", "ed25519", "-N", "", "-C", "pullgate-"+name, "-f", key) //nolint:gosec // fixed program, checked name
-		cmd.Env = childEnv()
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("ssh-keygen for %s: %w: %s", name, err, strings.TrimSpace(string(out)))
+		if err := os.Chmod(key, 0o600); err != nil {
+			return err
 		}
-	} else if err != nil {
-		return err
-	} else if st, ok := fi.Sys().(*syscall.Stat_t); !fi.Mode().IsRegular() || !ok || st.Uid != uint32(os.Geteuid()) { //nolint:gosec // a uid fits in uint32
-		return fmt.Errorf("%s is not a regular file of root. Fix: remove it, then run bootstrap again", key)
-	} else {
-		o.say("Instance %s: the deploy key %s exists; it is kept. Remove it to make a new one.", name, key)
-	}
-	if err := os.Chmod(key, 0o600); err != nil {
+		if created && o.Setup != nil {
+			hash, err := owned.FileHash(key, o.Setup.UID)
+			if err != nil {
+				return fmt.Errorf("%s cannot be recorded safely. Fix: check the deploy key, then run pullgate bootstrap again", key)
+			}
+			entries[filepath.Base(key)] = hash
+		}
+		return nil
+	}); err != nil {
 		return err
 	}
 	pub, err := os.ReadFile(key + ".pub") //nolint:gosec // root's own config directory
@@ -781,7 +800,7 @@ func (o *Options) deployKey(ctx context.Context, name, key string) error {
 	return nil
 }
 
-func (o *Options) knownHosts(in Instance, kh string) error {
+func (o *Options) knownHosts(ctx context.Context, in Instance, kh string) error {
 	text := GitHubKnownHosts
 	from := "the GitHub key that pullgate carries. Compare it with the fingerprint that GitHub publishes in its docs (\"GitHub's SSH key fingerprints\")"
 	if in.KnownHosts != "" {
@@ -795,7 +814,14 @@ func (o *Options) knownHosts(in Instance, kh string) error {
 	if err != nil {
 		return fmt.Errorf("--instance %s known hosts: %w", in.Name, err)
 	}
-	if err := state.WriteFileAtomic(kh, []byte(text), 0o600); err != nil {
+	if err := o.trackWrite(ctx, func(entries map[string]string) error {
+		data := []byte(text)
+		if err := state.WriteFileAtomic(kh, data, 0o600); err != nil {
+			return err
+		}
+		entries[filepath.Base(kh)] = owned.Hash(data)
+		return nil
+	}); err != nil {
 		return err
 	}
 	o.say("Instance %s: the host keys come from %s:\n    %s", in.Name, from, strings.Join(fps, "\n    "))
@@ -818,7 +844,7 @@ type instanceFile struct {
 	} `toml:"commands"`
 }
 
-func (o *Options) minimalConfig(in Instance, key, kh string) error {
+func (o *Options) minimalConfig(ctx context.Context, in Instance, key, kh string) error {
 	p := o.instanceConfig(in.Name)
 	if _, err := os.Lstat(p); err == nil {
 		o.say("Instance %s: %s exists; it is kept.", in.Name, p)
@@ -833,7 +859,7 @@ func (o *Options) minimalConfig(in Instance, key, kh string) error {
 	if err := toml.NewEncoder(&b).Encode(f); err != nil {
 		return err
 	}
-	if err := state.WriteFileAtomic(p, b.Bytes(), 0o600); err != nil {
+	if err := o.writeInstanceMode(ctx, p, b.Bytes()); err != nil {
 		return err
 	}
 	o.say("Instance %s: wrote a minimal %s. Add check, health and watch as the README says.", in.Name, p)

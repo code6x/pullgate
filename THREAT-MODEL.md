@@ -250,6 +250,14 @@ the repo, or list them in `watch`, so the question shows "⚠ Watched path
 changed" for them. The listener's owner ID and chat ID are in a separate
 file that `apply` should not touch.
 
+Local doctor compares bootstrap-owned files and instance modes with the
+baseline that bootstrap saves (DESIGN.md sections 17 and 18). It reports
+drift from later config tools. The baseline is root-owned, mode 0600, and
+holds file hashes and instance modes. Doctor never prints the hashes or
+the compared values. Telegram's `/doctor` skips the comparison. A process
+with root can change both the config and the baseline. This check is for
+diagnosis and does not change run or apply decisions.
+
 *A rollback after such an apply.* If the new gate fails `health`, the
 rollback runs the **old** apply on the old tree, with the commands of the
 current process (the old gate). So a rollback puts the old gate files back
