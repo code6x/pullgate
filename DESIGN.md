@@ -911,6 +911,74 @@ ends, systemd stops everything left in its cgroup. Use one `check_user` per
 instance. The run unit's sandbox (read-only system, private `/tmp`, no new
 privileges) also applies to them.
 
+**The systemd sandbox (`check_sandbox = "systemd"`, code6x/pullgate#86).**
+The default sandbox above leaves `check_user` the whole file system to
+read (what others may read), the network, and the limits of the run unit
+only. With `check_sandbox = "systemd"`, root starts each `check` and each
+`summary` in its own transient unit, with `systemd-run --wait --pipe
+--quiet --collect --service-type=exec`, named
+`pullgate-check-NAME-RANDOM.service`. The unit runs under systemd itself,
+outside the run unit, so the run unit stays as strict as it is: a
+bubblewrap, gVisor or microVM sandbox would need namespaces, `mount` or
+`/dev/kvm`, which the run unit does not give its children. The unit has:
+
+- `User=` and `Group=` the numeric ids of `check_user`. systemd gives a
+  service the supplementary groups of its user, so root refuses to start
+  the unit when `check_user` is in another group than its own.
+- The trees and the list of changed files bound read-only
+  (`BindReadOnlyPaths=`) to `/run/pullgate-check/new`, `/old`, `/changed`
+  and, for a manager, `/instances.json`. The environment names these paths.
+  The working directory is `/run/pullgate-check/new`.
+- `InaccessiblePaths=` for `/etc/pullgate`, `/var/lib/pullgate`,
+  `/var/spool/pullgate`, `/var/lib/pullgate-listener`, and the config,
+  state and spool folders that pullgate was started with. The settings of
+  the recipes (`/etc/pullgate-recipes/NAME/`) stay readable.
+- Every setting of `pullgate-run@.service` that applies to a process of
+  `check_user`, with the same value (`ProtectSystem=strict`, `ProtectHome=`,
+  `PrivateTmp=`, `PrivateDevices=`, the `Protect…` settings,
+  `ProtectProc=invisible`, `ProcSubset=pid`, `RestrictNamespaces=`,
+  `RestrictSUIDSGID=`, `MemoryDenyWriteExecute=`, `LockPersonality=`,
+  `NoNewPrivileges=`, the system call filter, `UMask=0077`), and an empty
+  `CapabilityBoundingSet=` and `AmbientCapabilities=`. A test
+  (`TestUnitSandboxIsNeverWeaker`) reads the run unit and compares, so the
+  strong sandbox is never weaker in any setting.
+- `PrivateNetwork=yes`, `IPAddressDeny=any` and
+  `RestrictAddressFamilies=AF_UNIX`, unless `check_network = true`; then
+  `AF_UNIX AF_INET AF_INET6`, as in the run unit.
+- `PrivateIPC=yes`, `MemoryMax=` from `check_memory`, `MemorySwapMax=0`,
+  `TasksMax=` from `check_tasks`, `RuntimeMaxSec=` from `check_timeout`,
+  `KillMode=control-group`.
+- The environment of this section (`--setenv=`), and `UnsetEnvironment=`
+  for what systemd itself gives a service (`HOME`, `USER`, `LOGNAME`,
+  `SHELL`, `INVOCATION_ID`, …).
+
+The command runs as `/bin/sh -c 'exec "$0" "$@" 2>&1' ARGV`, so its
+stderr goes into its stdout. Root reads that pipe with the cap of 64 KiB.
+The stderr of `systemd-run` is then only what `systemd-run` says itself;
+it goes to the journal, never into a message. The exit status is the
+status of the command (`systemd-run --wait`): 0 passes, 3 is "nothing to
+apply on this host", anything else fails. When the unit does not start
+(`systemd-run` is missing or fails with a message, or the status is one of
+systemd's own start errors, 200 to 243), the check fails with a fixed
+reason ("the sandbox did not start: …"), and a summary shows that reason.
+After the unit ends, root still runs `kill -KILL -1` as `check_user`. If
+pullgate is stopped during a command, it kills the unit
+(`systemctl kill --signal=KILL`).
+
+The four keys are a config error on Windows, and `check_network`,
+`check_memory` and `check_tasks` are a config error without
+`check_sandbox = "systemd"`. `check_memory` is from `32M` to `64G`
+(`K`, `M`, `G`, `T` are powers of 1024; the default is `1G`);
+`check_tasks` is from 8 to 65536 (the default is 256). `PrivateIPC=`
+came in systemd 248, the newest of the settings, so `pullgate doctor`
+shows a problem for an older systemd. `doctor` and `/doctor` show one line
+for the sandbox: `ok check sandbox: systemd (no network, 1G, 256 tasks)`,
+or `note check sandbox: default (…)`. A recipe template may set these keys
+(section 20): they only make the sandbox stronger, or say that the
+recipe's `check` needs the network, which the default sandbox has anyway.
+When the config that is there has `check_sandbox = "systemd"`, a rewrite
+from a recipe keeps the owner's four keys.
+
 ## 12. The message
 
 The question is HTML (`parse_mode = HTML`), with link previews off:

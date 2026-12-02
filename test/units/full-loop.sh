@@ -685,8 +685,10 @@ if printf '%s\n' "$doctor_out" | grep -q '^PROBLEM'; then
 	err "pullgate doctor printed a PROBLEM line"
 fi
 # A note is no problem, but here every check must be ok: only the note
-# that Telegram was not checked (no --telegram) is expected.
-if printf '%s\n' "$doctor_out" | grep '^note' | grep -v '^note *telegram: not checked'; then
+# that Telegram was not checked (no --telegram), and the note that check
+# and summary use the default sandbox (check_sandbox, issue #86), are
+# expected.
+if printf '%s\n' "$doctor_out" | grep '^note' | grep -v -e '^note *telegram: not checked' -e '^note *check sandbox: default '; then
 	err "pullgate doctor printed a note (above); on this host every check must be ok"
 fi
 
@@ -701,6 +703,7 @@ doctor_tg="$(grep -F "Doctor of $name" "$texts")"
 printf '%s\n' "$doctor_tg"
 printf '%s\n' "$doctor_tg" | grep -q -F 'All checks passed.' || err "/doctor did not say: All checks passed (the checks fail in the run unit)"
 printf '%s\n' "$doctor_tg" | grep -q -F 'PROBLEM' && err "/doctor printed a PROBLEM line"
+printf '%s\n' "$doctor_tg" | grep -q -F 'check sandbox: default' || err "/doctor shows no line for the sandbox of check and summary (issue #86)"
 h="$(hostname)"
 if [ -n "$h" ] && printf '%s\n' "$doctor_tg" | grep -q -i -F -- "$h"; then
 	err "the /doctor answer holds the host name"

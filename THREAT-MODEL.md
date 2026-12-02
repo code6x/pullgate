@@ -152,6 +152,26 @@ or during the review.
   check or summary is stopped with `kill -KILL -1` as `check_user` after
   each command, and by systemd when the run unit ends. Use one `check_user`
   per instance.
+- **The stronger sandbox (`check_sandbox = "systemd"`).** In the default
+  sandbox, a parser bug in `check` or `summary` can still read every file
+  that others may read (also of other services), send it over the network,
+  and use memory and processes up to the run unit's limits. With
+  `check_sandbox = "systemd"` each command runs in its own transient unit
+  (DESIGN.md section 11): it sees only its trees, read-only, and none of
+  pullgate's folders, has no network unless `check_network = true`, has
+  `MemoryMax=`, `TasksMax=` and `RuntimeMaxSec=`, no capabilities, and
+  every setting of the default sandbox; a test checks that no setting is
+  weaker. A unit that does not start is a failed check (fail closed). Root
+  takes nothing from the unit but its output and exit status, as before.
+  *Left:* a parser bug still sees the whole tree and may lie in its output
+  (a summary that hides a change, a check that passes); the question still
+  shows root's own list of changed files and the watched-path warnings.
+  The rest of the system that others may read (`/usr`, `/etc` outside
+  pullgate's folders) is still readable. With `check_network = true` it
+  can still send what it reads. A `check_user` in other groups is
+  refused, because systemd would give the unit those groups. The unit is
+  started by systemd as root: the run unit (root) asks for it, so this
+  adds no power that root did not have.
 - **A tree that changed.** Trees are written to a temporary name and renamed
   only when complete. Each process exports its own fresh trees and removes
   them at the end; `apply` never runs on a tree that a check, an earlier
