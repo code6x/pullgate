@@ -87,13 +87,22 @@ def load_all(path):
         raise Refused(f"{path} is larger than {MAX_FILE} bytes")
     with open(path, "rb") as f:
         data = f.read()
-    try:
-        docs = list(yaml.safe_load_all(data))
-    except yaml.YAMLError as e:
-        raise Refused(f"{path} is not valid YAML: {clean(e)}")
+    docs = safe_docs(data, path)
     if len(docs) > MAX_DOCS:
         raise Refused(f"{path} has more than {MAX_DOCS} documents")
     return docs
+
+
+def safe_docs(data, what):
+    """YAML documents as data, with no alias: an alias can make a small
+    file very large in memory."""
+    try:
+        for ev in yaml.parse(data, Loader=yaml.SafeLoader):
+            if isinstance(ev, yaml.AliasEvent):
+                raise Refused(f"{what} uses a YAML alias (*name). Fix: write the value out")
+        return list(yaml.safe_load_all(data))
+    except yaml.YAMLError as e:
+        raise Refused(f"{what} is not valid YAML: {clean(e)}")
 
 
 def is_url(s):
@@ -117,6 +126,8 @@ def fold(o, what):
     if isinstance(o, dict):
         out = {}
         for k, v in o.items():
+            if not str(k).isascii():
+                raise Refused(f"{what}: the key {clean(k)} is not ASCII (kustomize folds such keys in its own way). Fix: use ASCII keys")
             lk = str(k).lower()
             if lk in out:
                 raise Refused(f"{what}: the key {clean(k)} is there twice (kustomize reads keys in any case). Fix: keep one")
@@ -141,6 +152,8 @@ class Walker:
             raise Refused(f"{what}: {clean(rel)} is a URL (a remote base), or looks like one to kustomize (a :, @, ? or \\, or a first folder with a dot). Only files of the commit are allowed. Fix: copy it into the repo, under a folder name without a dot")
         joined = os.path.join(base, rel)
         full = os.path.realpath(joined)
+        if full != os.path.realpath(os.path.normpath(joined)):
+            raise Refused(f"{what}: {clean(rel)} goes through a symlink and then .., which kustomize reads in another way. Fix: use a path without a symlink before ..")
         if full != self.tree and not full.startswith(self.tree + os.sep):
             raise Refused(f"{what}: {clean(rel)} is outside the tree (also through a symlink). Fix: use a path inside the repo")
         if not os.path.lexists(joined) or not os.path.exists(full):
@@ -215,10 +228,7 @@ class Walker:
                 raise Refused(f"{what}: {clean(e)} is a folder. This recipe cannot check what a folder of plugin configs builds. Fix: name each config file")
             docs = load_all(full)
         else:
-            try:
-                docs = list(yaml.safe_load_all(e)) if isinstance(e, str) else [e]
-            except yaml.YAMLError as err:
-                raise Refused(f"{what}: an entry is not valid YAML: {clean(err)}")
+            docs = safe_docs(e, what) if isinstance(e, str) else [e]
         for doc in docs:
             if not isinstance(doc, dict):
                 raise Refused(f"{what}: an entry is not a YAML mapping")
@@ -241,6 +251,10 @@ def cmd_rules(a):
     if not os.path.isdir(start):
         raise Refused(f"the path {clean(a.path)} of the settings is not a folder of the commit")
     w.folder(start, "" if start == tree else os.path.relpath(start, tree))
+    for d, dirs, files in os.walk(tree):
+        dirs[:] = [x for x in dirs if x != ".git"]
+        if ".sourceignore" in files:
+            raise Refused(f"{os.path.relpath(os.path.join(d, '.sourceignore'), tree)}: Flux would leave files out of what it applies, so it would apply other objects than this recipe checked. Fix: remove the .sourceignore")
 
 
 def objects(path):
@@ -296,11 +310,25 @@ def cmd_objects(a):
     for k in a.kustomization or []:
         gated.add(("Kustomization",) + ref(k))
     objs = objects(a.built)
-    names = {(k, ns, n) for k, ns, n, _ in objs}
+    # The Flux sources of the build, by kind, namespace ("" for none) and name.
+    names = {(k, ns, n) for k, ns, n, d in objs if str(d.get("apiVersion", "")).startswith("source.toolkit.fluxcd.io/")}
     problems = []
     for kind, ns, name, doc in objs:
         flux = str(doc.get("apiVersion", "")).find(FLUX) >= 0
         label = f"{kind} {ns}/{name}" if ns else f"{kind} {name}"
+        md = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+        # Flux's postBuild substitution changes ${...} in the cluster; it
+        # must not change what makes an object gated or pinned.
+        if any("${" in str(x) for x in (doc.get("apiVersion"), kind, md.get("name"), md.get("namespace"))) or (flux and "${" in json.dumps(doc)):
+            problems.append(f"{label} has a ${{...}} variable in its kind, name, namespace, or (a Flux object) anywhere. Flux would change it in the cluster after this check. Fix: write the value out")
+            continue
+        ann = md.get("annotations") if isinstance(md.get("annotations"), dict) else {}
+        for ak in ("kustomize.toolkit.fluxcd.io/ssa", "kustomize.toolkit.fluxcd.io/reconcile"):
+            if flux and str(ann.get(ak, "")).lower() in ("ignore", "ifnotpresent", "disabled"):
+                problems.append(f"{label} has {ak}: {clean(ann.get(ak))}, so Flux may keep an object of the cluster that this recipe did not check. Fix: remove the annotation")
+        if kind == "ExternalArtifact":
+            problems.append(f"{label}: an ExternalArtifact can change with no tap. Fix: use a pinned GitRepository or OCIRepository")
+            continue
         # An object without a namespace is applied in the namespace of the
         # Kustomization; treat it as that one too.
         if flux and ((kind, ns, name) in gated or (kind, src[0], name) in gated and ns == ""):
@@ -317,7 +345,7 @@ def cmd_objects(a):
             t_ns, t_name = str(sref.get("namespace") or ns), str(sref.get("name") or "")
             if t_kind == "GitRepository" and t_name == src[1] and t_ns in (src[0], ""):
                 problems.append(f"{label}: its {what} is the gated GitRepository {src[1]}. It would apply a part of the commit that no rule of this recipe read. Fix: use only the Kustomizations of the settings with it")
-            elif t_kind not in kinds[1:] and (t_kind, t_ns, t_name) not in names and (t_kind, "", t_name) not in names:
+            elif t_kind not in kinds[1:] and (t_kind, t_ns, t_name) not in names:
                 problems.append(f"{label}: its {what} {clean(t_kind)} {clean(t_name)} is not in the repo, so this recipe cannot check that it is pinned. Fix: put the source in the repo, pinned")
         r = s.get("ref") if isinstance(s.get("ref"), dict) else {}
         if kind == "GitRepository" and not SHA.match(str(r.get("commit", ""))):
@@ -337,7 +365,7 @@ def cmd_objects(a):
                     problems.append(f"{label} has no exact chart version (spec.chart.spec.version {clean(cs.get('version', ''))}). No *, >, <, ^, ~, x or range. Fix: set one version, like 1.2.3")
             elif cref:
                 target = (str(cref.get("kind", "")), str(cref.get("namespace") or ns), str(cref.get("name", "")))
-                if target not in names and (target[0], "", target[2]) not in names:
+                if target not in names:
                     problems.append(f"{label}: its chartRef {clean(target[0])} {clean(target[2])} is not in the repo, so this recipe cannot check that it is pinned. Fix: put the OCIRepository or HelmChart in the repo, pinned")
             else:
                 problems.append(f"{label} names no chart")
@@ -452,8 +480,11 @@ def cmd_health(a):
     src = get_json(a.source)
     rev = (src.get("status") or {}).get("artifact", {}).get("revision") if isinstance((src.get("status") or {}).get("artifact"), dict) else None
     name = clean((src.get("metadata") or {}).get("name"))
+    sc = ready(src)
     if not at_sha(rev, a.sha):
         waiting.append(f"GitRepository {name}: the artifact is at {clean(rev or 'nothing yet')}, not at the commit")
+    elif not sc or sc.get("status") != "True":
+        waiting.append(f"GitRepository {name}: not Ready: {clean(sc.get('reason') if sc else 'no Ready condition')}: {clean(sc.get('message') if sc else '')}")
     for path in a.kustomization or []:
         k = get_json(path)
         md, st = k.get("metadata") or {}, k.get("status") or {}
@@ -473,6 +504,16 @@ def cmd_health(a):
     print("flux: the source and every Kustomization are Ready at the commit.")
 
 
+def cmd_source(a):
+    """The gated GitRepository, read from the cluster by root: no
+    spec.ignore, which could leave files out of what Flux applies."""
+    g = get_json(a.file)
+    if spec(g).get("ignore"):
+        raise Refused(f"the GitRepository {clean((g.get('metadata') or {}).get('name'))} has spec.ignore, so Flux could apply other objects than the rules of check read. Fix: remove spec.ignore")
+    if spec(g).get("include"):
+        raise Refused(f"the GitRepository {clean((g.get('metadata') or {}).get('name'))} has spec.include, which adds files that the rules of check did not read. Fix: remove spec.include")
+
+
 def cmd_gated(a):
     """A gated Kustomization, read from the cluster by root: it must build
     the path of the settings from the gated source, and no other folder,
@@ -488,6 +529,8 @@ def cmd_gated(a):
     got = os.path.normpath(str(s.get("path") or ".").lstrip("/") or ".")
     if got != want:
         raise Refused(f"the Kustomization {name} builds {clean(s.get('path') or './')}, but path in the settings is {clean(a.path)}. The rules of check would read another folder. Fix: use one instance of the recipe for each path")
+    if s.get("components"):
+        raise Refused(f"the Kustomization {name} has spec.components, which add objects that the rules of check did not read. Fix: put the components in the kustomization.yaml of the repo")
     if str(s.get("targetNamespace") or "") == src[0]:
         raise Refused(f"the Kustomization {name} has spec.targetNamespace {src[0]}, the namespace of the gated objects. An object of the repo could then replace them. Fix: use another targetNamespace")
 
@@ -512,13 +555,15 @@ def main():
     h.add_argument("--sha", required=True)
     h.add_argument("--source", required=True)
     h.add_argument("--kustomization", action="append")
+    gs = sub.add_parser("source")
+    gs.add_argument("--file", required=True)
     g = sub.add_parser("gated")
     g.add_argument("--file", required=True)
     g.add_argument("--source", required=True)
     g.add_argument("--path", required=True)
     a = p.parse_args()
     try:
-        {"rules": cmd_rules, "objects": cmd_objects, "same": cmd_same, "summary": cmd_summary, "health": cmd_health, "gated": cmd_gated}[a.cmd](a)
+        {"rules": cmd_rules, "objects": cmd_objects, "same": cmd_same, "summary": cmd_summary, "health": cmd_health, "gated": cmd_gated, "source": cmd_source}[a.cmd](a)
     except Refused as e:
         print(f"flux: {e}.", file=sys.stderr)
         sys.exit(1)

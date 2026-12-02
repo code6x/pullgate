@@ -1231,9 +1231,14 @@ could read as a remote repo, absolute paths, paths out of the tree or not
 in the commit, `helmCharts:` and plugins before `kustomize` reads them. `kustomize build` runs with no Helm, no plugins, no exec,
 and `LoadRestrictionsRootOnly`. The built objects may not hold the gated
 objects, any source that is not pinned, a `sourceRef` to a source outside
-the repo or to the gated one, or a Flux Operator object. `apply` does all
+the repo or to the gated one, a Flux Operator object or an
+`ExternalArtifact`, a `${…}` that `postBuild` could change in a name or a
+Flux object, an apply policy that keeps an unchecked object, YAML aliases,
+non-ASCII keys, and a `.sourceignore`. `apply` does all
 of it again as root before the patch, checks that each gated
-`Kustomization` builds the checked path from the gated source, and pins
+`Kustomization` builds the checked path from the gated source with no
+`spec.components`, that the gated source has no `spec.ignore` or
+`spec.include`, and pins
 the full SHA from pullgate.
 
 *Left.* Flux applies with its own `postBuild` substitution and SOPS

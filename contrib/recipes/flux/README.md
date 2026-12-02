@@ -149,7 +149,18 @@ objects:
   repo (only a `HelmRepository` may be outside), or names the gated
   `GitRepository` (a new `Kustomization` on it would apply a folder that
   no rule read);
-- every Flux Operator object (`fluxcd.controlplane.io`).
+- every Flux Operator object (`fluxcd.controlplane.io`) and every
+  `ExternalArtifact` (they can change with no tap);
+- a `${…}` variable in the kind, name or namespace of any object, or
+  anywhere in a Flux object: Flux's `postBuild` substitution would change
+  it after the check;
+- a Flux object with `kustomize.toolkit.fluxcd.io/ssa: Ignore` or
+  `IfNotPresent`, or `kustomize.toolkit.fluxcd.io/reconcile: disabled`: Flux
+  would keep an object of the cluster that was not checked.
+
+A `sourceRef` matches a source of the build only with the same kind,
+namespace and name (an object with no namespace matches only a reference
+with no namespace).
 
 Use an OCI `HelmRepository` with a pinned `OCIRepository` where you can.
 
@@ -158,9 +169,11 @@ Use an OCI `HelmRepository` with a pinned `OCIRepository` where you can.
 **First the raw files.** `kustomize build` fetches a URL in `resources:`
 (a remote base) before any rule could refuse it. So `check` first reads
 every `kustomization.yaml` of `path` and of the folders it names, with a
-YAML parser that loads data only. kustomize reads keys in any case, so the
-keys are folded to lower case first, and two keys with the same folded
-name are refused. Then it refuses:
+YAML parser that loads data only, and with no YAML alias. kustomize reads
+keys in any case, so the keys are folded to lower case first; a key that
+is not ASCII, and two keys with the same folded name, are refused. A
+`.sourceignore` anywhere in the commit is refused: Flux would apply other
+files than the check read. Then it refuses:
 
 - every key that the recipe does not know, also `helmCharts:` (this recipe
   never enables Helm in kustomize; pin a chart in a `HelmRelease`) and
@@ -169,7 +182,8 @@ name are refused. Then it refuses:
   `patchesStrategicMerge:`, `patches:`, `patchesJson6902:`,
   `replacements:` and the files of `configMapGenerator:` and
   `secretGenerator:`: a URL, an absolute path, a path out of the tree
-  (also through a symlink), a path that is not in the commit, and a path
+  (also through a symlink), a symlink followed by `..`, a path that is
+  not in the commit, and a path
   that kustomize could read as a remote repo (a `:`, `@`, `?` or `\`, or a
   first folder with a dot, like `github.com/…`);
 - a generator, transformer or validator that is not in the recipe's list
@@ -206,8 +220,10 @@ applies this with its own variable substitution and decryption
 1. The rules of `check` again, and the build again, as root: `check` is
    not trusted. Then it reads each gated `Kustomization` from the cluster
    and stops unless its `spec.sourceRef` is `SOURCE`, its `spec.path` is
-   `path` of the settings, and its `spec.targetNamespace` is not
-   `namespace`. `setup` checks the same.
+   `path` of the settings, it has no `spec.components`, and its
+   `spec.targetNamespace` is not `namespace`. It also stops if the gated
+   `GitRepository` has `spec.ignore` or `spec.include`. `setup` checks the
+   same.
 2. Pin: `kubectl patch gitrepository SOURCE --type merge` with
    `spec.ref.commit` = the full SHA.
 3. `flux reconcile source git SOURCE`, then
@@ -220,12 +236,13 @@ applies this with its own variable substitution and decryption
 It waits up to `health_timeout` until:
 
 - the `GitRepository` has `status.artifact.revision` at the full SHA
-  (`main@sha1:SHA`, `sha1:SHA`, or the older `main/SHA`);
+  (`main@sha1:SHA`, `sha1:SHA`, or the older `main/SHA`) and `Ready=True`;
 - each Kustomization of the settings has `Ready=True`,
   `status.lastAppliedRevision` at the full SHA, and
   `status.observedGeneration` equal to `metadata.generation`.
 
-On failure, what is not well comes last, cleaned.
+A Ready state that comes after `health_timeout` (a slow read) is a
+failure too. On failure, what is not well comes last, cleaned.
 
 ## Rollback
 

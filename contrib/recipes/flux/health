@@ -41,6 +41,11 @@ while :; do
 	set +f
 	case $rc in
 	0)
+		# Ready only counts within the time: a slow read must not stretch it.
+		[ "$(date +%s)" -le "$end" ] || {
+			cat "$FX_TMP/health.out" >&2
+			pg_die "health: Flux was Ready only after $timeout seconds. Fix: raise health_timeout in $PG_SETTINGS."
+		}
 		cat "$FX_TMP/health.out"
 		exit 0
 		;;

@@ -148,6 +148,15 @@ func TestFluxCheckRefuses(t *testing.T) {
 		{"a HelmRelease on a git source out of the repo", "", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chart:\n    spec:\n      version: 1.2.3\n      sourceRef:\n        kind: GitRepository\n        name: charts\n", nil, "is not in the repo", false},
 		{"an include of a source out of the repo", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\nspec:\n  ref:\n    commit: " + sha1 + "\n  include:\n  - repository:\n      name: elsewhere\n", nil, "is not in the repo", false},
 		{"a Flux Operator object", "", "apiVersion: fluxcd.controlplane.io/v1\nkind: ResourceSet\nmetadata:\n  name: r\n", nil, "is a Flux Operator object", false},
+		{"a YAML alias", "commonLabels: &a\n  x: y\nnamePrefix: *a\n", good, nil, "uses a YAML alias", true},
+		{"a key not ASCII", "re\u017fources:\n- https://example.com/x.yaml\n", good, nil, "is not ASCII", true},
+		{"a symlink and then ..", "resources:\n- link/../web.yaml\n", good, map[string]string{"clusters/example/web.yaml": good, "clusters/example/link": "->../other/deep", "clusters/other/deep/x": "", "clusters/other/web.yaml": good}, "goes through a symlink and then ..", true},
+		{"a .sourceignore", "", good, map[string]string{"clusters/.sourceignore": "*.yaml\n"}, "Fix: remove the .sourceignore", true},
+		{"a variable in a name", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: ${NAME}\n  namespace: flux-system\nspec:\n  ref:\n    commit: " + sha1 + "\n", nil, "has a ${...} variable", false},
+		{"a variable in a Flux object", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\nspec:\n  ref:\n    commit: ${SHA}\n", nil, "has a ${...} variable", false},
+		{"ssa Ignore", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\n  annotations:\n    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent\nspec:\n  ref:\n    commit: " + sha1 + "\n", nil, "kustomize.toolkit.fluxcd.io/ssa: IfNotPresent", false},
+		{"an ExternalArtifact", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: ExternalArtifact\nmetadata:\n  name: e\n", nil, "an ExternalArtifact can change", false},
+		{"a sourceRef to another namespace", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\nspec:\n  ref:\n    commit: " + sha1 + "\n---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: k2\nspec:\n  sourceRef:\n    kind: GitRepository\n    name: other\n    namespace: elsewhere\n", nil, "is not in the repo", false},
 		{"a HelmChart with no version", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmChart\nmetadata:\n  name: c\nspec:\n  chart: app\n", nil, "has no exact chart version", false},
 	}
 	for _, c := range cases {
@@ -171,8 +180,8 @@ func TestFluxCheckRefuses(t *testing.T) {
 
 func TestFluxCheckPasses(t *testing.T) {
 	f := newFluxHost(t, "")
-	built := deploy("web", "example/app@sha256:"+d1) + "---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\nspec:\n  ref:\n    commit: " + sha1 + "\n---\napiVersion: source.toolkit.fluxcd.io/v1beta2\nkind: OCIRepository\nmetadata:\n  name: charts\nspec:\n  ref:\n    digest: sha256:" + d2 + "\n---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chartRef:\n    kind: OCIRepository\n    name: charts\n---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h2\nspec:\n  chart:\n    spec:\n      version: 1.2.3\n"
-	tree := f.fluxTree("resources:\n- ../../base\n- web.yaml\ngenerators:\n- gen.yaml\n", built, map[string]string{
+	built := deploy("web", "example/app@sha256:"+d1) + "---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\nspec:\n  ref:\n    commit: " + sha1 + "\n---\napiVersion: source.toolkit.fluxcd.io/v1beta2\nkind: OCIRepository\nmetadata:\n  name: charts\nspec:\n  ref:\n    digest: sha256:" + d2 + "\n---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chartRef:\n    kind: OCIRepository\n    name: charts\n---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h2\nspec:\n  chart:\n    spec:\n      version: 1.2.3\n      sourceRef:\n        kind: HelmRepository\n        name: anywhere\n---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: k2\nspec:\n  path: ./x\n  sourceRef:\n    kind: GitRepository\n    name: other\n"
+	tree := f.fluxTree("Resources:\n- ../../base\n- web.yaml\ngenerators:\n- gen.yaml\ntransformers:\n- |\n  apiVersion: builtin\n  kind: PatchTransformer\n  metadata:\n    name: p\n  path: web.yaml\n", built, map[string]string{
 		"base/kustomization.yaml":      kz + "resources:\n- ns.yaml\n",
 		"base/ns.yaml":                 "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: example\n",
 		"clusters/example/web.yaml":    "x: 1\n",
@@ -274,6 +283,7 @@ func gatedKs(name, path, source, target string) string {
 }
 
 func (f *fhost) gated() {
+	write(f.t, filepath.Join(f.k8s, "gitrepository-example-app.json"), `{"metadata":{"name":"example-app"},"spec":{"ref":{"branch":"main"}}}`, 0o644)
 	for _, k := range []string{"infra", "apps"} {
 		write(f.t, filepath.Join(f.k8s, "kustomization-"+k+".json"), gatedKs(k, "./clusters/example", "example-app", ""), 0o644)
 	}
@@ -285,17 +295,23 @@ func TestFluxApplyGated(t *testing.T) {
 		"another path":              {gatedKs("apps", "./clusters/other", "example-app", ""), "builds ./clusters/other"},
 		"the gated namespace":       {gatedKs("apps", "clusters/example", "example-app", "flux-system"), "has spec.targetNamespace flux-system"},
 		"a Kustomization not found": {"", "cannot be read"},
+		"components":                {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","components":["../c"],"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.components"},
+		"a source with ignore":      {"ignore", "has spec.ignore"},
+		"a source with include":     {"include", "has spec.include"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFluxHost(t, "")
 			f.gated()
 			tree := f.fluxTree("", deploy("web", "a"), nil)
 			p := filepath.Join(f.k8s, "kustomization-apps.json")
-			if c.body == "" {
+			switch c.body {
+			case "ignore", "include":
+				write(t, filepath.Join(f.k8s, "gitrepository-example-app.json"), `{"metadata":{"name":"example-app"},"spec":{"`+c.body+`":[{"x":1}]}}`, 0o644)
+			case "":
 				if err := os.Remove(p); err != nil {
 					t.Fatal(err)
 				}
-			} else {
+			default:
 				write(t, p, c.body, 0o644)
 			}
 			out, code := f.run("apply", map[string]string{"PULLGATE_TREE": tree, "PULLGATE_SHA": sha2})
@@ -324,6 +340,7 @@ func TestFluxApply(t *testing.T) {
 	}
 	k := "--kubeconfig " + f.conf + " --namespace flux-system "
 	want := []string{
+		"kubectl " + k + "get gitrepository example-app -o json",
 		"kubectl " + k + "get kustomization infra -o json",
 		"kubectl " + k + "get kustomization apps -o json",
 		"kubectl " + k + `patch gitrepository example-app --type merge -p {"spec":{"ref":{"commit":"` + sha2 + `"}}}`,
@@ -386,7 +403,11 @@ func TestFluxRollback(t *testing.T) {
 }
 
 func gitrepo(rev string) string {
-	return `{"metadata":{"name":"example-app","generation":2},"status":{"artifact":{"revision":"` + rev + `"}}}`
+	return gitrepoReady(rev, "True")
+}
+
+func gitrepoReady(rev, ready string) string {
+	return `{"metadata":{"name":"example-app","generation":2},"status":{"artifact":{"revision":"` + rev + `"},"conditions":[{"type":"Ready","status":"` + ready + `","reason":"R","message":"m"}]}}`
 }
 
 func ks(name string, gen, observed int, rev, ready, msg string) string {
@@ -409,6 +430,7 @@ func TestFluxHealth(t *testing.T) {
 		{"not Ready", map[string]string{"gitrepository-example-app.json": gitrepo(at), "kustomization-infra.json": ks("infra", 3, 3, at, "False", "health check failed\\u001b[31m"), "kustomization-apps.json": ks("apps", 1, 1, at, "True", "")}, false, "Kustomization infra: not Ready: R: health check failed?[31m"},
 		{"an old observedGeneration", map[string]string{"gitrepository-example-app.json": gitrepo(at), "kustomization-infra.json": ks("infra", 4, 3, at, "True", ""), "kustomization-apps.json": ks("apps", 1, 1, at, "True", "")}, false, "generation 4 is not observed yet"},
 		{"a short SHA only", map[string]string{"gitrepository-example-app.json": gitrepo("main@sha1:" + sha2[:12]), "kustomization-infra.json": ks("infra", 3, 3, at, "True", ""), "kustomization-apps.json": ks("apps", 1, 1, at, "True", "")}, false, "not at the commit"},
+		{"the source not Ready", map[string]string{"gitrepository-example-app.json": gitrepoReady(at, "False"), "kustomization-infra.json": ks("infra", 3, 3, at, "True", ""), "kustomization-apps.json": ks("apps", 1, 1, at, "True", "")}, false, "GitRepository example-app: not Ready"},
 		{"a Kustomization that is missing", map[string]string{"gitrepository-example-app.json": gitrepo(at), "kustomization-infra.json": ks("infra", 3, 3, at, "True", "")}, false, "kubectl get failed"},
 	}
 	for _, c := range cases {
