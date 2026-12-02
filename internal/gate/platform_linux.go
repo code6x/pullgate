@@ -112,7 +112,7 @@ func New(cfg *config.Instance, stateBase, spoolBase string, uid uint32, log *slo
 // with no extra groups (rule 3).
 func (e *Env) command(ctx context.Context, argv []string, c cmdEnv, sandbox bool) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // argv comes from the host config (rule 1)
-	cmd.Env = append(e.environ(c), "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin")
+	cmd.Env = append(e.environ(c), "PATH="+cmdPath)
 	cmd.Dir = c.Tree
 	attr := &syscall.SysProcAttr{Setpgid: true}
 	if sandbox && e.Sandbox.Switch {
@@ -125,7 +125,11 @@ func (e *Env) command(ctx context.Context, argv []string, c cmdEnv, sandbox bool
 }
 
 // runSandboxed runs check or summary as check_user and returns its output.
+// With check_sandbox = "systemd", each runs in its own transient unit.
 func (e *Env) runSandboxed(parent context.Context, argv []string, c cmdEnv) (string, error) {
+	if e.Cfg.Commands.Systemd() {
+		return e.runUnit(parent, argv, c)
+	}
 	ctx, cancel := context.WithTimeout(parent, e.Cfg.Commands.CheckTimeout.Duration)
 	defer cancel()
 	cmd := e.command(ctx, argv, c, true)

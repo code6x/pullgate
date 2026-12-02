@@ -350,3 +350,61 @@ func TestInstancesBlock(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckSandbox(t *testing.T) {
+	c, err := Load(write(t, good, 0o600), "x", uid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Commands.Systemd() || c.Commands.CheckSandbox != "" || c.Commands.CheckNetwork || c.Commands.CheckMemory != "" || c.Commands.CheckTasks != 0 {
+		t.Fatalf("default sandbox: %+v", c.Commands)
+	}
+	if c, err = Load(write(t, good+"check_sandbox = \"default\"\n", 0o600), "x", uid()); err != nil || c.Commands.Systemd() {
+		t.Fatalf("\"default\": %v", err)
+	}
+	c, err = Load(write(t, good+"check_sandbox = \"systemd\"\n", 0o600), "x", uid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := c.Commands
+	if !k.Systemd() || k.CheckNetwork || k.CheckMemory != "1G" || k.CheckMemoryBytes != 1<<30 || k.CheckTasks != 256 {
+		t.Fatalf("systemd defaults: %+v", k)
+	}
+	c, err = Load(write(t, good+"check_sandbox = \"systemd\"\ncheck_network = true\ncheck_memory = \"32M\"\ncheck_tasks = 8\n", 0o600), "x", uid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k := c.Commands; !k.CheckNetwork || k.CheckMemoryBytes != 32<<20 || k.CheckTasks != 8 {
+		t.Fatalf("systemd keys: %+v", k)
+	}
+	for _, ok := range []string{"64G", "68719476736", "512K", "1T"} {
+		_, err := Load(write(t, good+"check_sandbox = \"systemd\"\ncheck_memory = \""+ok+"\"\n", 0o600), "x", uid())
+		if (ok == "512K" || ok == "1T") != (err != nil) {
+			t.Errorf("check_memory %q: %v", ok, err)
+		}
+	}
+	refused := map[string]string{
+		"unknown sandbox":         "check_sandbox = \"bwrap\"\n",
+		"upper case sandbox":      "check_sandbox = \"Systemd\"\n",
+		"network without systemd": "check_network = true\n",
+		"memory without systemd":  "check_sandbox = \"default\"\ncheck_memory = \"1G\"\n",
+		"tasks without systemd":   "check_tasks = 10\n",
+		"memory too small":        "check_sandbox = \"systemd\"\ncheck_memory = \"31M\"\n",
+		"memory too big":          "check_sandbox = \"systemd\"\ncheck_memory = \"65G\"\n",
+		"memory not a size":       "check_sandbox = \"systemd\"\ncheck_memory = \"1 G\"\n",
+		"memory negative":         "check_sandbox = \"systemd\"\ncheck_memory = \"-1G\"\n",
+		"memory unit only":        "check_sandbox = \"systemd\"\ncheck_memory = \"G\"\n",
+		"memory huge number":      "check_sandbox = \"systemd\"\ncheck_memory = \"99999999999999999999\"\n",
+		"tasks too few":           "check_sandbox = \"systemd\"\ncheck_tasks = 7\n",
+		"tasks negative":          "check_sandbox = \"systemd\"\ncheck_tasks = -1\n",
+		"tasks too many":          "check_sandbox = \"systemd\"\ncheck_tasks = 65537\n",
+		"network not a bool":      "check_sandbox = \"systemd\"\ncheck_network = \"yes\"\n",
+	}
+	for name, extra := range refused {
+		if _, err := Load(write(t, good+extra, 0o600), "x", uid()); err == nil || !strings.Contains(err.Error(), "check_") {
+			t.Errorf("%s: accepted or no key in the error: %v", name, err)
+		} else if !strings.Contains(err.Error(), "Fix") && name != "network not a bool" {
+			t.Errorf("%s: the error says no fix: %v", name, err)
+		}
+	}
+}

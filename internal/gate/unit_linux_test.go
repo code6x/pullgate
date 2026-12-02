@@ -1,0 +1,383 @@
+package gate
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+// fakeSystemdRun is a systemd-run for the tests. It writes its arguments
+// to CTRL/unit-args, and fails as the files in CTRL ask. Else it runs the
+// command with the --setenv variables, with the bound paths mapped back
+// to their sources (there is no mount here), and gives its exit status.
+const fakeSystemdRun = `#!/bin/sh
+printf '%s\n' "$@" > CTRL/unit-args
+if [ -e CTRL/unit-fail ]; then echo "Failed to start transient service unit: Access denied" >&2; exit 1; fi
+if [ -e CTRL/unit-217 ]; then exit 217; fi
+binds=""
+envs=""
+wd=/
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--property=BindReadOnlyPaths=*) binds="$binds
+${1#--property=BindReadOnlyPaths=}" ;;
+	--property=WorkingDirectory=*) wd="${1#--property=WorkingDirectory=}" ;;
+	--setenv=*) envs="$envs
+${1#--setenv=}" ;;
+	--) shift; break ;;
+	esac
+	shift
+done
+map() {
+	v="$1"
+	for b in $binds; do
+		if [ "$v" = "${b#*:}" ]; then v="${b%%:*}"; fi
+	done
+	printf '%s' "$v"
+}
+IFS='
+'
+for l in $envs; do
+	export "${l%%=*}=$(map "${l#*=}")"
+done
+unset IFS
+cd "$(map "$wd")" || exit 200
+exec "$@"
+`
+
+func (f *fixture) useSystemd(extra string) {
+	f.t.Helper()
+	p := filepath.Join(f.cfg, name+".toml")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	text := strings.Replace(string(b), "[commands]\n", "[commands]\ncheck_sandbox = \"systemd\"\n"+extra, 1)
+	if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	f.script("systemd-run", strings.ReplaceAll(strings.TrimPrefix(fakeSystemdRun, "#!/bin/sh\n"), "CTRL", f.ctrl))
+	old, oldGroups := SystemdRun, checkUserGroups
+	SystemdRun = filepath.Join(f.base, "bin", "systemd-run")
+	checkUserGroups = func(int) error { return nil }
+	f.t.Cleanup(func() { SystemdRun, checkUserGroups = old, oldGroups })
+	f.load()
+}
+
+func (f *fixture) unitArgs() []string {
+	f.t.Helper()
+	b, err := os.ReadFile(filepath.Join(f.ctrl, "unit-args"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return strings.Split(strings.TrimRight(string(b), "\n"), "\n")
+}
+
+func TestSystemdSandboxAsksTheSameQuestion(t *testing.T) {
+	var texts [2]string
+	for i, sys := range []bool{false, true} {
+		f := newFixture(t, ``, "")
+		if sys {
+			f.useSystemd("")
+		}
+		f.commit("first", "one", nil)
+		f.r.Commit("second", map[string]string{"value": "two\n"})
+		if r := f.run(); r != Sent {
+			t.Fatalf("systemd=%v: run: %s", sys, r)
+		}
+		texts[i] = f.ask().Text
+		if _, err := os.Stat(filepath.Join(f.ctrl, "check-uid")); err != nil {
+			t.Fatalf("systemd=%v: the check did not run", sys)
+		}
+		if sys {
+			a := f.unitArgs()
+			if !slices.Contains(a, "--setenv=PULLGATE_TREE="+CheckMount+"/new") || !slices.Contains(a, "--setenv=PULLGATE_CHANGED_FILES="+CheckMount+"/changed") {
+				t.Fatalf("the unit does not name the bound tree:\n%s", strings.Join(a, "\n"))
+			}
+		}
+	}
+	// The SHAs differ between the two remotes; the rest is the same.
+	if strip(texts[0]) != strip(texts[1]) || !strings.Contains(texts[1], "value two") {
+		t.Fatalf("questions differ:\n%s\n---\n%s", texts[0], texts[1])
+	}
+}
+
+// strip takes out the words with a SHA in them.
+func strip(s string) string {
+	var out []string
+	for _, w := range strings.Fields(s) {
+		if !strings.Contains(w, "<code>") && !strings.Contains(w, "href") {
+			out = append(out, w)
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+func TestSystemdSandboxExit3IsNothingToApply(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.useSystemd("")
+	f.commit("docs", "one", map[string]string{"nothing-here": "x"})
+	if r := f.run(); r != NothingToDo {
+		t.Fatalf("run: %s, want %s", r, NothingToDo)
+	}
+	if contains(f.outbox(), "") {
+		t.Fatal("exit 3 must send no message")
+	}
+}
+
+func TestSystemdSandboxFailedCheck(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.useSystemd("")
+	f.commit("bad", "one", map[string]string{"fail-check": "x"})
+	if r := f.run(); r != CheckFailed {
+		t.Fatalf("run: %s", r)
+	}
+	if !contains(f.outbox(), "bad config &lt;b&gt;") {
+		t.Fatal("the notice must show the output of the check")
+	}
+}
+
+func TestSystemdSandboxThatCannotStartIsAFailedCheck(t *testing.T) {
+	for _, c := range []struct{ name, file string }{
+		{"systemd-run fails", "unit-fail"},
+		{"the unit cannot start the command", "unit-217"},
+		{"no systemd-run", ""},
+		{"check_user has other groups", "groups"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t, ``, "")
+			f.useSystemd("")
+			switch c.file {
+			case "":
+				SystemdRun = filepath.Join(f.base, "no-such-systemd-run")
+			case "groups":
+				checkUserGroups = func(int) error { return errors.New("check_user x is in other groups") }
+			default:
+				if err := os.WriteFile(filepath.Join(f.ctrl, c.file), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.commit("first", "one", nil)
+			if r := f.run(); r != CheckFailed {
+				t.Fatalf("run: %s, want %s", r, CheckFailed)
+			}
+			out := f.outbox()
+			if !contains(out, "The check of") || !contains(out, "the sandbox did not start: systemd could not start the transient unit") {
+				t.Fatalf("notice: %+v", out)
+			}
+			if contains(out, "Access denied") {
+				t.Fatal("the text of systemd-run must not be in the notice")
+			}
+			if _, err := os.Stat(filepath.Join(f.ctrl, "check-uid")); err == nil {
+				t.Fatal("the check ran")
+			}
+			if r := f.run(); r != Nothing {
+				t.Fatalf("second run: %s: a failed check is not tried again", r)
+			}
+		})
+	}
+}
+
+func TestSystemdSandboxSummaryThatCannotStart(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.useSystemd("")
+	f.script("check.sh", "exit 0\n")
+	f.load()
+	f.script("systemd-run", "case \"$*\" in *summary.sh*) exit 217;; esac\n"+strings.ReplaceAll(strings.TrimPrefix(fakeSystemdRun, "#!/bin/sh\n"), "CTRL", f.ctrl))
+	f.commit("first", "one", nil)
+	if r := f.run(); r != Sent {
+		t.Fatalf("run: %s", r)
+	}
+	if q := f.ask(); !strings.Contains(q.Text, "the sandbox did not start") {
+		t.Fatalf("question: %s", q.Text)
+	}
+}
+
+func TestUnitArgs(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.useSystemd("check_memory = \"512M\"\ncheck_tasks = 64\n")
+	c := cmdEnv{SHA: "a", OldSHA: "b", Tree: "/var/lib/pullgate/x/trees/p-1/run-new", OldTree: "/var/lib/pullgate/x/trees/p-1/run-old", Changed: "/var/lib/pullgate/x/trees/p-1/run-changed", Instances: "/var/lib/pullgate/x/trees/p-1/run-instances.json", Report: "/should/not/be/here"}
+	a := f.env.unitArgs("pullgate-check-x-1.service", []string{"/usr/local/bin/check", "--flag"}, c)
+	props := map[string]bool{}
+	var setenv []string
+	for _, s := range a {
+		if v, ok := strings.CutPrefix(s, "--property="); ok {
+			props[v] = true
+		}
+		if v, ok := strings.CutPrefix(s, "--setenv="); ok {
+			setenv = append(setenv, v)
+		}
+	}
+	want := []string{
+		"User=" + strconv.Itoa(f.env.Sandbox.UID), "Group=" + strconv.Itoa(f.env.Sandbox.GID),
+		"PrivateNetwork=yes", "IPAddressDeny=any", "RestrictAddressFamilies=AF_UNIX",
+		"PrivateIPC=yes", "MemoryMax=536870912", "TasksMax=64", "RuntimeMaxSec=300", "KillMode=control-group",
+		"CapabilityBoundingSet=", "ProtectProc=invisible", "ProcSubset=pid",
+		"BindReadOnlyPaths=" + c.Tree + ":" + CheckMount + "/new",
+		"BindReadOnlyPaths=" + c.OldTree + ":" + CheckMount + "/old",
+		"BindReadOnlyPaths=" + c.Changed + ":" + CheckMount + "/changed",
+		"BindReadOnlyPaths=" + c.Instances + ":" + CheckMount + "/instances.json",
+		"InaccessiblePaths=-/etc/pullgate", "InaccessiblePaths=-/var/lib/pullgate", "InaccessiblePaths=-/var/spool/pullgate", "InaccessiblePaths=-" + ListenerStateDir,
+		"InaccessiblePaths=-" + f.cfg, "InaccessiblePaths=-" + filepath.Join(f.base, "state"), "InaccessiblePaths=-" + filepath.Join(f.base, "spool"),
+		"WorkingDirectory=" + CheckMount + "/new",
+	}
+	for _, w := range want {
+		if !props[w] {
+			t.Errorf("no --property=%s", w)
+		}
+	}
+	for p := range props {
+		if strings.HasPrefix(p, "InaccessiblePaths=-/etc/pullgate-recipes") || strings.Contains(p, "AF_INET") {
+			t.Errorf("unwanted property %s", p)
+		}
+	}
+	wantEnv := []string{"PULLGATE_INSTANCE=" + name, "PULLGATE_SHA=a", "PULLGATE_OLD_SHA=b", "PULLGATE_TREE=" + CheckMount + "/new", "PULLGATE_OLD_TREE=" + CheckMount + "/old",
+		"PULLGATE_CHANGED_FILES=" + CheckMount + "/changed", "PULLGATE_FAILED_SHA=", "PULLGATE_ROLLBACK=", "PULLGATE_INSTANCES_FILE=" + CheckMount + "/instances.json", "PATH=" + cmdPath}
+	if !slices.Equal(setenv, wantEnv) {
+		t.Errorf("environment:\n%s\nwant\n%s", strings.Join(setenv, "\n"), strings.Join(wantEnv, "\n"))
+	}
+	if i := slices.Index(a, "--"); i < 0 || !slices.Equal(a[i+1:], []string{"/bin/sh", "-c", `exec "$0" "$@" 2>&1`, "/usr/local/bin/check", "--flag"}) {
+		t.Errorf("command: %v", a)
+	}
+	for _, flag := range []string{"--wait", "--pipe", "--quiet", "--collect", "--unit=pullgate-check-x-1.service"} {
+		if !slices.Contains(a, flag) {
+			t.Errorf("no %s", flag)
+		}
+	}
+
+	// With the network: no PrivateNetwork=, and the IP families.
+	f.env.Cfg.Commands.CheckNetwork = true
+	a = f.env.unitArgs("u.service", []string{"/bin/true"}, cmdEnv{Tree: "/t"})
+	if slices.Contains(a, "--property=PrivateNetwork=yes") || slices.Contains(a, "--property=IPAddressDeny=any") || !slices.Contains(a, "--property=RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6") {
+		t.Errorf("network: %v", a)
+	}
+	if slices.Contains(a, "--setenv=PULLGATE_OLD_TREE="+CheckMount+"/old") || slices.ContainsFunc(a, func(s string) bool { return strings.Contains(s, ":"+CheckMount+"/old") }) {
+		t.Errorf("no old tree, but it is bound: %v", a)
+	}
+}
+
+// unitSettings reads the [Service] settings of a unit file: each key with
+// its values, in order.
+func unitSettings(t *testing.T, path string) map[string][]string {
+	t.Helper()
+	fh, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = fh.Close() }()
+	m := map[string][]string{}
+	in := false
+	s := bufio.NewScanner(fh)
+	for s.Scan() {
+		l := strings.TrimSpace(s.Text())
+		switch {
+		case strings.HasPrefix(l, "["):
+			in = l == "[Service]"
+		case in && l != "" && !strings.HasPrefix(l, "#"):
+			k, v, _ := strings.Cut(l, "=")
+			m[k] = append(m[k], v)
+		}
+	}
+	return m
+}
+
+// TestUnitSandboxIsNeverWeaker compares the transient unit with the
+// sandbox of pullgate-run@.service: every setting that applies to a
+// process of check_user is the same, or stronger as said here.
+func TestUnitSandboxIsNeverWeaker(t *testing.T) {
+	run := unitSettings(t, filepath.Join("..", "..", "contrib", "systemd", "pullgate-run@.service"))
+	f := newFixture(t, ``, "")
+	f.useSystemd("")
+	unit := map[string][]string{}
+	for _, s := range f.env.unitArgs("u.service", []string{"/bin/true"}, cmdEnv{Tree: "/t"}) {
+		if v, ok := strings.CutPrefix(s, "--property="); ok {
+			k, val, _ := strings.Cut(v, "=")
+			unit[k] = append(unit[k], val)
+		}
+	}
+	// The settings of root's process, not of check_user's.
+	notForCheck := map[string]string{
+		"Type":                "the transient unit runs one command",
+		"ExecStart":           "the transient unit runs check or summary",
+		"SyslogIdentifier":    "the output goes to pullgate through the pipe, not the journal",
+		"TimeoutStartSec":     "RuntimeMaxSec= is check_timeout",
+		"StateDirectory":      "root's state; the unit cannot see it at all",
+		"StateDirectoryMode":  "root's state; the unit cannot see it at all",
+		"ReadWritePaths":      "root writes the spool; the unit cannot see it at all",
+		"AmbientCapabilities": "checked below",
+	}
+	for k, want := range run {
+		if why, ok := notForCheck[k]; ok {
+			t.Logf("%s: not compared: %s", k, why)
+			continue
+		}
+		got := unit[k]
+		switch k {
+		case "CapabilityBoundingSet":
+			if !slices.Equal(got, []string{""}) {
+				t.Errorf("CapabilityBoundingSet= must be empty, got %q", got)
+			}
+		case "RestrictAddressFamilies":
+			if len(got) != 1 || len(strings.Fields(got[0])) > len(strings.Fields(want[0])) {
+				t.Errorf("RestrictAddressFamilies: %q is not a part of %q", got, want)
+			}
+			for _, fam := range strings.Fields(got[0]) {
+				if !slices.Contains(strings.Fields(want[0]), fam) {
+					t.Errorf("RestrictAddressFamilies: %s is more than the run unit allows", fam)
+				}
+			}
+		default:
+			if !slices.Equal(got, want) {
+				t.Errorf("%s: the transient unit has %q, the run unit %q", k, got, want)
+			}
+		}
+	}
+	if !slices.Equal(unit["AmbientCapabilities"], []string{""}) {
+		t.Errorf("AmbientCapabilities= must be empty, got %q", unit["AmbientCapabilities"])
+	}
+	for _, k := range []string{"PrivateIPC", "PrivateNetwork", "IPAddressDeny", "MemoryMax", "TasksMax", "RuntimeMaxSec", "InaccessiblePaths", "BindReadOnlyPaths", "User", "Group"} {
+		if len(unit[k]) == 0 {
+			t.Errorf("no %s=", k)
+		}
+	}
+}
+
+func TestShortTreesInTheUnit(t *testing.T) {
+	if got := shortTrees("error in "+CheckMount+"/new/a.yaml, was "+CheckMount+"/old/a.yaml", "/x", "/y"); got != "error in NEW/a.yaml, was OLD/a.yaml" {
+		t.Fatal(got)
+	}
+}
+
+func TestCheckUserGroups(t *testing.T) {
+	// The test user: the result depends on its groups, but it must not
+	// fail on a lookup.
+	err := checkUserGroups(os.Getuid())
+	if err != nil && !strings.Contains(err.Error(), "Fix:") {
+		t.Fatalf("no fix in %v", err)
+	}
+	if checkUserGroups(1<<30) == nil {
+		t.Fatal("an unknown user passed")
+	}
+}
+
+func TestSystemdVersion(t *testing.T) {
+	d := t.TempDir()
+	old := SystemdRun
+	t.Cleanup(func() { SystemdRun = old })
+	for out, want := range map[string]int{"systemd 255 (255.4-1ubuntu8)\n+PAM": 255, "systemd 248": 248, "nothing": 0, "systemd x": 0} {
+		SystemdRun = filepath.Join(d, "systemd-run")
+		if err := os.WriteFile(SystemdRun, []byte("#!/bin/sh\necho '"+out+"'\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		v, err := SystemdVersion(context.Background())
+		if v != want || (want == 0) != (err != nil) {
+			t.Errorf("%q: %d, %v", out, v, err)
+		}
+	}
+}

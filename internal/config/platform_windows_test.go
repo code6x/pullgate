@@ -84,3 +84,18 @@ func TestWindowsToken(t *testing.T) {
 		t.Fatal("read a plaintext bot token")
 	}
 }
+
+func TestWindowsRefusesTheCheckSandbox(t *testing.T) {
+	base := strings.Join([]string{
+		"[repo]",
+		"url = 'C:\\ProgramData\\pullgate\\example.git'",
+		"[commands]",
+		"apply = ['C:\\ProgramData\\pullgate\\apply.ps1']",
+	}, "\n")
+	for _, extra := range []string{"check_sandbox = 'default'", "check_sandbox = 'systemd'", "check_sandbox = 'systemd'\ncheck_network = true", "check_sandbox = 'systemd'\ncheck_memory = '1G'", "check_sandbox = 'systemd'\ncheck_tasks = 64"} {
+		_, err := Parse("example.toml", "example", []byte(base+"\n"+extra))
+		if err == nil || !strings.Contains(err.Error(), "check_") {
+			t.Errorf("%q: accepted on Windows: %v", extra, err)
+		}
+	}
+}
