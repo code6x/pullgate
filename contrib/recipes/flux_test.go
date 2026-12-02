@@ -1,0 +1,387 @@
+//go:build linux
+
+package recipes_test
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/code6x/pullgate/internal/testgit"
+)
+
+// The fakes write each call to FAKE_LOG. The fake kustomize prints the
+// file .build.yaml of the folder it builds (the test writes the "built"
+// objects there). The fake kubectl prints FAKE_K8S/KIND-NAME.json, or
+// KIND-NAME.N.json on its Nth get of that object.
+const fakeKustomize = `#!/bin/sh
+printf 'kustomize %s\n' "$*" >>"$FAKE_LOG"
+for a; do d=$a; done
+[ -f "$d/.build.yaml" ] || { echo "Error: build failed" >&2; exit 1; }
+cat "$d/.build.yaml"
+`
+
+const fakeKubectl = `#!/bin/sh
+printf 'kubectl %s\n' "$*" >>"$FAKE_LOG"
+while [ $# -gt 0 ]; do
+	case "$1" in
+	--kubeconfig | --namespace) shift 2 ;;
+	*) break ;;
+	esac
+done
+case "$1" in
+patch) [ -z "$FAKE_PATCH_FAIL" ] || { echo "forbidden" >&2; exit 1; } ;;
+get)
+	f="$FAKE_K8S/$2-$3"
+	n=$(cat "$f.count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$f.count"
+	if [ -f "$f.$n.json" ]; then cat "$f.$n.json"; elif [ -f "$f.json" ]; then cat "$f.json"; else echo "not found" >&2; exit 1; fi ;;
+esac
+`
+
+const fakeFlux = `#!/bin/sh
+printf 'flux %s\n' "$*" >>"$FAKE_LOG"
+[ -z "$FAKE_RECONCILE_FAIL" ] || { echo "reconcile failed" >&2; exit 1; }
+`
+
+type fhost struct {
+	*host
+	k8s  string
+	conf string
+}
+
+func newFluxHost(t *testing.T, extra string) *fhost {
+	t.Helper()
+	needPython(t)
+	h := &host{t: t, recipe: unpack(t, recipeTarball(t, "flux")), base: testgit.PrivateDir(t), env: map[string]string{}}
+	f := &fhost{host: h, k8s: filepath.Join(h.base, "k8s"), conf: filepath.Join(h.base, "etc", "example.kubeconfig")}
+	bin := filepath.Join(h.base, "bin")
+	for n, body := range map[string]string{"kustomize": fakeKustomize, "kubectl": fakeKubectl, "flux": fakeFlux} {
+		write(t, filepath.Join(bin, n), body, 0o755)
+	}
+	if err := os.MkdirAll(f.k8s, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	write(t, f.conf, "apiVersion: v1\nkind: Config\n", 0o600)
+	h.log = filepath.Join(h.base, "calls.log")
+	h.settings = filepath.Join(h.base, "etc", "example", "settings.toml")
+	var b strings.Builder
+	for _, l := range []string{`kubectl = "` + bin + `/kubectl"`, `flux = "` + bin + `/flux"`, `kustomize = "` + bin + `/kustomize"`,
+		`python3 = "` + python + `"`, `kubeconfig = "` + f.conf + `"`, `source = "example-app"`, `kustomizations = ["infra", "apps"]`,
+		`path = "clusters/example"`, `health_timeout = 2`, `health_interval = 1`} {
+		key, _, _ := strings.Cut(l, " ")
+		if !strings.HasPrefix(extra, key+" ") && !strings.Contains(extra, "\n"+key+" ") {
+			b.WriteString(l + "\n")
+		}
+	}
+	write(t, h.settings, b.String()+extra, 0o644)
+	h.env["FAKE_K8S"] = f.k8s
+	return f
+}
+
+const kz = "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\n"
+
+// fluxTree is a tree with the kustomization of the settings' path and its
+// built objects.
+func (f *fhost) fluxTree(kustomization, built string, more map[string]string) string {
+	files := map[string]string{"clusters/example/kustomization.yaml": kz + kustomization, "clusters/example/.build.yaml": built}
+	for k, v := range more {
+		files[k] = v
+	}
+	return f.tree(files)
+}
+
+func deploy(name, image string) string {
+	return "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: " + name + "\n  namespace: example\nspec:\n  template:\n    spec:\n      containers:\n      - name: app\n        image: " + image + "\n"
+}
+
+func TestFluxCheckRefuses(t *testing.T) {
+	good := deploy("web", "example/app@sha256:"+d1)
+	cases := []struct {
+		name, kust, built string
+		more              map[string]string
+		want              string
+		noBuild           bool
+	}{
+		{"a remote base", "resources:\n- https://github.com/example/base//app?ref=main\n", good, nil, "is a URL (a remote base)", true},
+		{"a remote base without a scheme", "resources:\n- github.com/example/base/app\n", good, nil, "is a URL", true},
+		{"a remote base in a sub folder", "resources:\n- ../../base\n", good, map[string]string{"base/kustomization.yaml": kz + "resources:\n- git@git.example.com:owner/repo.git\n"}, "is a URL", true},
+		{"an absolute path", "resources:\n- /etc/passwd\n", good, nil, "is an absolute path", true},
+		{"a path out of the tree", "resources:\n- ../../../outside.yaml\n", good, nil, "is outside the tree", true},
+		{"a symlink out of the tree", "resources:\n- link.yaml\n", good, map[string]string{"clusters/example/link.yaml": "->/etc/hostname"}, "is outside the tree", true},
+		{"helmCharts", "helmCharts:\n- name: app\n  repo: https://charts.example.com\n", good, nil, "helmCharts is not allowed", true},
+		{"a generator plugin", "generators:\n- gen.yaml\n", good, map[string]string{"clusters/example/gen.yaml": "apiVersion: example.com/v1\nkind: Exec\n"}, "is a plugin", true},
+		{"a transformer function", "transformers:\n- |\n  apiVersion: builtin\n  kind: X\n  metadata:\n    annotations:\n      config.kubernetes.io/function: x\n", good, nil, "is a plugin", true},
+		{"a remote patch", "patches:\n- path: https://example.com/p.yaml\n", good, nil, "is a URL", true},
+		{"a configMapGenerator file out of the tree", "configMapGenerator:\n- name: x\n  files:\n  - k=../../../secret\n", good, nil, "is outside the tree", true},
+		{"no kustomization", "", good, map[string]string{"clusters/example/kustomization.yaml": "->nothing"}, "is not a regular file", true},
+		{"the build fails", "", "", map[string]string{"clusters/example/.build.yaml": "->missing"}, "kustomize build failed", false},
+		{"the gated GitRepository", "", good + "---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: example-app\n  namespace: flux-system\nspec:\n  ref:\n    branch: main\n", nil, "is a gated object of this recipe", false},
+		{"a gated Kustomization", "", good + "---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: apps\n  namespace: flux-system\n", nil, "is a gated object of this recipe", false},
+		{"a GitRepository on a branch", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\n  namespace: flux-system\nspec:\n  ref:\n    branch: main\n", nil, "follows main, not an exact commit", false},
+		{"an OCIRepository with a tag", "", "apiVersion: source.toolkit.fluxcd.io/v1beta2\nkind: OCIRepository\nmetadata:\n  name: o\nspec:\n  ref:\n    tag: latest\n", nil, "has no spec.ref.digest", false},
+		{"a Bucket", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: Bucket\nmetadata:\n  name: b\n", nil, "a Bucket source cannot be pinned", false},
+		{"a HelmRelease with a range", "", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chart:\n    spec:\n      chart: app\n      version: \">=1.2.0\"\n", nil, "has no exact chart version", false},
+		{"a HelmRelease with ^", "", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chart:\n    spec:\n      version: ^1.2.0\n", nil, "has no exact chart version", false},
+		{"a HelmRelease with *", "", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chart:\n    spec:\n      version: \"*\"\n", nil, "has no exact chart version", false},
+		{"a HelmRelease with 1.x", "", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chart:\n    spec:\n      version: 1.x\n", nil, "has no exact chart version", false},
+		{"a HelmRelease with ~", "", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chart:\n    spec:\n      version: ~1.2.0\n", nil, "has no exact chart version", false},
+		{"a HelmRelease with a chartRef out of the repo", "", "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chartRef:\n    kind: OCIRepository\n    name: elsewhere\n", nil, "is not in the repo", false},
+		{"a HelmChart with no version", "", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: HelmChart\nmetadata:\n  name: c\nspec:\n  chart: app\n", nil, "has no exact chart version", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFluxHost(t, "")
+			tree := f.fluxTree(c.kust, c.built, c.more)
+			out, code := f.run("check", map[string]string{"PULLGATE_TREE": tree})
+			if code != 1 || !strings.Contains(out, c.want) {
+				t.Fatalf("exit %d, want 1 and %q:\n%s", code, c.want, out)
+			}
+			log := f.dockerLog()
+			if c.noBuild && strings.Contains(log, "kustomize") {
+				t.Fatalf("kustomize ran before the rules refused the files:\n%s", log)
+			}
+			if strings.Contains(log, "kubectl") || strings.Contains(log, "flux ") {
+				t.Fatalf("check must not reach the cluster:\n%s", log)
+			}
+		})
+	}
+}
+
+func TestFluxCheckPasses(t *testing.T) {
+	f := newFluxHost(t, "")
+	built := deploy("web", "example/app@sha256:"+d1) + "---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\nspec:\n  ref:\n    commit: " + sha1 + "\n---\napiVersion: source.toolkit.fluxcd.io/v1beta2\nkind: OCIRepository\nmetadata:\n  name: charts\nspec:\n  ref:\n    digest: sha256:" + d2 + "\n---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chartRef:\n    kind: OCIRepository\n    name: charts\n---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h2\nspec:\n  chart:\n    spec:\n      version: 1.2.3\n"
+	tree := f.fluxTree("resources:\n- ../../base\n- web.yaml\ngenerators:\n- gen.yaml\n", built, map[string]string{
+		"base/kustomization.yaml":      kz + "resources:\n- ns.yaml\n",
+		"base/ns.yaml":                 "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: example\n",
+		"clusters/example/web.yaml":    "x: 1\n",
+		"clusters/example/gen.yaml":    "apiVersion: builtin\nkind: ConfigMapGenerator\nmetadata:\n  name: c\n",
+		"clusters/example/unused.yaml": "not: [valid",
+	})
+	out, code := f.run("check", map[string]string{"PULLGATE_TREE": tree})
+	if code != 0 || !strings.Contains(out, "passes the checks") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	log := f.dockerLog()
+	if !strings.Contains(log, "kustomize build --load-restrictor LoadRestrictionsRootOnly -- "+tree+"/clusters/example") {
+		t.Fatalf("build flags:\n%s", log)
+	}
+	for _, bad := range []string{"--enable-helm", "--enable-alpha-plugins", "--enable-exec", "--enable-star", "--network", "kubectl", "flux "} {
+		if strings.Contains(log, bad) {
+			t.Fatalf("%s in:\n%s", bad, log)
+		}
+	}
+
+	// kustomize = "": kubectl kustomize, with the same flags and no cluster.
+	g := newFluxHost(t, "kustomize = \"\"\n")
+	write(t, filepath.Join(g.base, "bin", "kubectl"), "#!/bin/sh\nprintf 'kubectl %s\\n' \"$*\" >>\"$FAKE_LOG\"\nfor a; do d=$a; done\ncat \"$d/.build.yaml\"\n", 0o755)
+	tree = g.fluxTree("", deploy("web", "x"), nil)
+	if out, code := g.run("check", map[string]string{"PULLGATE_TREE": tree}); code != 0 {
+		t.Fatalf("kubectl kustomize: exit %d:\n%s", code, out)
+	}
+	if log := g.dockerLog(); !strings.HasPrefix(log, "kubectl kustomize --load-restrictor LoadRestrictionsRootOnly -- ") || strings.Contains(log, "--kubeconfig") {
+		t.Fatalf("kubectl kustomize:\n%s", log)
+	}
+}
+
+func TestFluxCheckNothingToApply(t *testing.T) {
+	f := newFluxHost(t, "")
+	old := f.fluxTree("", deploy("web", "a")+"---\n"+deploy("db", "b"), nil)
+	same := f.fluxTree("# a comment\n", deploy("db", "b")+"---\n"+deploy("web", "a"), map[string]string{"README.md": "changed"})
+	if out, code := f.run("check", map[string]string{"PULLGATE_TREE": same, "PULLGATE_OLD_TREE": old}); code != 3 {
+		t.Fatalf("the same objects: exit %d:\n%s", code, out)
+	}
+	other := f.fluxTree("", deploy("web", "c"), nil)
+	if out, code := f.run("check", map[string]string{"PULLGATE_TREE": other, "PULLGATE_OLD_TREE": old}); code != 0 {
+		t.Fatalf("other objects: exit %d:\n%s", code, out)
+	}
+	// An old tree with a remote base is never built: no exit 3.
+	bad := f.fluxTree("resources:\n- https://example.com/x\n", deploy("web", "c"), nil)
+	f.resetLogs()
+	if out, code := f.run("check", map[string]string{"PULLGATE_TREE": other, "PULLGATE_OLD_TREE": bad}); code != 0 || strings.Count(f.dockerLog(), "kustomize") != 1 {
+		t.Fatalf("a bad old tree: exit %d:\n%s\n%s", code, out, f.dockerLog())
+	}
+}
+
+func TestFluxSummary(t *testing.T) {
+	f := newFluxHost(t, "")
+	secret := func(v string) string {
+		return "apiVersion: v1\nkind: Secret\nmetadata:\n  name: token\n  namespace: example\ndata:\n  key: " + v + "\n"
+	}
+	old := f.fluxTree("", deploy("web", "a")+"---\n"+deploy("gone", "a")+"---\n"+secret("b2xk")+"---\napiVersion: v1\nkind: Namespace\nmetadata:\n  name: legacy\n", nil)
+	newBuilt := deploy("web", "b") + "---\n" + deploy("new", "a") + "---\n" + secret("c2VjcmV0LXZhbHVl") +
+		"---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRole\nmetadata:\n  name: admin2\n" +
+		"---\napiVersion: rbac.authorization.k8s.io/v1\nkind: ClusterRoleBinding\nmetadata:\n  name: admin2\n" +
+		"---\napiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: x.example.com\n" +
+		"---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: other\n  namespace: flux-system\n" +
+		"---\napiVersion: v1\nkind: Pod\nmetadata:\n  name: p\n  namespace: example\nspec:\n  hostNetwork: true\n  volumes:\n  - name: h\n    hostPath:\n      path: /\n  containers:\n  - name: c\n    securityContext:\n      privileged: true\n"
+	tree := f.fluxTree("", newBuilt, nil)
+	out, code := f.run("summary", map[string]string{"PULLGATE_TREE": tree, "PULLGATE_OLD_TREE": old})
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	for _, w := range []string{
+		"WARN: ClusterRole admin2 (new)", "WARN: ClusterRoleBinding admin2 (new)", "WARN: CustomResourceDefinition x.example.com (new)",
+		"WARN: Namespace legacy is removed", "WARN: Secret example/token changed (its values are not shown)",
+		"WARN: Kustomization flux-system/other is a Flux object (new)", "WARN: Pod example/p uses hostNetwork: true",
+		"WARN: Pod example/p uses hostPath", "WARN: Pod example/p uses privileged: true",
+		"New (6):", "Deployment example/new", "Removed (2):", "Deployment example/gone", "Changed (2):", "Deployment example/web",
+		"postBuild, SOPS",
+	} {
+		if !strings.Contains(out, w) {
+			t.Errorf("no %q", w)
+		}
+	}
+	if strings.Contains(out, "c2VjcmV0") || strings.Contains(out, "b2xk") {
+		t.Error("the summary shows a value of a Secret")
+	}
+	if i, j := strings.Index(out, "WARN: "), strings.Index(out, "New ("); i < 0 || j < i || strings.LastIndex(out, "WARN: ") > j {
+		t.Errorf("the WARN: lines must come first:\n%s", out)
+	}
+	if t.Failed() {
+		t.Log(out)
+	}
+	// The first apply: no old tree, all new.
+	if out, code := f.run("summary", map[string]string{"PULLGATE_TREE": tree}); code != 0 || !strings.Contains(out, "New (8):") {
+		t.Fatalf("first apply: exit %d:\n%s", code, out)
+	}
+}
+
+func TestFluxApply(t *testing.T) {
+	f := newFluxHost(t, "")
+	report := filepath.Join(f.base, "report")
+	write(t, report, "", 0o600)
+	tree := f.fluxTree("", deploy("web", "a"), nil)
+	out, code := f.run("apply", map[string]string{"PULLGATE_TREE": tree, "PULLGATE_SHA": sha2, "PULLGATE_REPORT_FILE": report})
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	var calls []string
+	for _, l := range strings.Split(strings.TrimSpace(f.dockerLog()), "\n") {
+		if !strings.HasPrefix(l, "kustomize ") {
+			calls = append(calls, l)
+		}
+	}
+	k := "--kubeconfig " + f.conf + " --namespace flux-system "
+	want := []string{
+		"kubectl " + k + `patch gitrepository example-app --type merge -p {"spec":{"ref":{"commit":"` + sha2 + `"}}}`,
+		"flux " + k + "reconcile source git example-app --timeout 2s",
+		"flux " + k + "reconcile kustomization infra --timeout 2s",
+		"flux " + k + "reconcile kustomization apps --timeout 2s",
+	}
+	if strings.Join(calls, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("calls:\n%s\nwant:\n%s", strings.Join(calls, "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.HasPrefix(f.dockerLog(), "kustomize build") {
+		t.Fatal("apply must build and check the tree again before the patch")
+	}
+	b, _ := os.ReadFile(report)
+	if !strings.Contains(string(b), "pinned to "+sha2) || !strings.Contains(string(b), "reconciled the Kustomizations infra apps") {
+		t.Fatalf("report:\n%s", b)
+	}
+
+	// The rules again, as root: a tree that check would refuse changes nothing.
+	for name, tr := range map[string]string{
+		"a remote base":  f.fluxTree("resources:\n- https://example.com/x\n", deploy("web", "a"), nil),
+		"a gated object": f.fluxTree("", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: example-app\n  namespace: flux-system\n", nil),
+	} {
+		f.resetLogs()
+		out, code := f.run("apply", map[string]string{"PULLGATE_TREE": tr, "PULLGATE_SHA": sha2})
+		if code == 0 || !strings.Contains(out, "Nothing was changed") || strings.Contains(f.dockerLog(), "kubectl") {
+			t.Fatalf("%s: exit %d:\n%s\n%s", name, code, out, f.dockerLog())
+		}
+	}
+	// A short SHA, a kubeconfig that others can read, a failed patch.
+	f.resetLogs()
+	if _, code := f.run("apply", map[string]string{"PULLGATE_TREE": tree, "PULLGATE_SHA": sha2[:12]}); code == 0 || strings.Contains(f.dockerLog(), "kubectl") {
+		t.Fatal("a short SHA was applied")
+	}
+	if out, code := f.run("apply", map[string]string{"PULLGATE_TREE": tree, "PULLGATE_SHA": sha2, "FAKE_PATCH_FAIL": "1"}); code == 0 || strings.Contains(f.dockerLog(), "flux ") || !strings.Contains(out, "Nothing was changed") {
+		t.Fatalf("a failed patch: exit %d:\n%s", code, out)
+	}
+	if err := os.Chmod(f.conf, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.resetLogs()
+	if out, code := f.run("apply", map[string]string{"PULLGATE_TREE": tree, "PULLGATE_SHA": sha2}); code == 0 || !strings.Contains(out, "chmod 0600") || strings.Contains(f.dockerLog(), "kubectl") {
+		t.Fatalf("a kubeconfig that others can read: exit %d:\n%s", code, out)
+	}
+}
+
+func TestFluxRollback(t *testing.T) {
+	f := newFluxHost(t, "")
+	old := f.fluxTree("", deploy("web", "a"), nil)
+	failed := f.fluxTree("", deploy("web", "b"), nil)
+	// pullgate gives no report file in a rollback (DESIGN.md section 11).
+	out, code := f.run("apply", map[string]string{"PULLGATE_TREE": old, "PULLGATE_OLD_TREE": failed, "PULLGATE_SHA": sha1, "PULLGATE_OLD_SHA": sha2, "PULLGATE_ROLLBACK": "1", "PULLGATE_REPORT_FILE": ""})
+	if code != 0 || !strings.Contains(f.dockerLog(), `{"spec":{"ref":{"commit":"`+sha1+`"}}}`) || strings.Contains(f.dockerLog(), sha2) {
+		t.Fatalf("exit %d:\n%s\n%s", code, out, f.dockerLog())
+	}
+	if _, err := os.Stat(filepath.Join(old, "report")); err == nil {
+		t.Fatal("a report was written in the rollback")
+	}
+}
+
+func gitrepo(rev string) string {
+	return `{"metadata":{"name":"example-app","generation":2},"status":{"artifact":{"revision":"` + rev + `"}}}`
+}
+
+func ks(name string, gen, observed int, rev, ready, msg string) string {
+	return `{"metadata":{"name":"` + name + `","generation":` + strconv.Itoa(gen) + `},"status":{"observedGeneration":` + strconv.Itoa(observed) +
+		`,"lastAppliedRevision":"` + rev + `","conditions":[{"type":"Ready","status":"` + ready + `","reason":"R","message":"` + msg + `"}]}}`
+}
+
+func TestFluxHealth(t *testing.T) {
+	at := "main@sha1:" + sha2
+	cases := []struct {
+		name  string
+		files map[string]string
+		ok    bool
+		want  string
+	}{
+		{"Ready at the SHA", map[string]string{"gitrepository-example-app.json": gitrepo(at), "kustomization-infra.json": ks("infra", 3, 3, at, "True", ""), "kustomization-apps.json": ks("apps", 1, 1, "sha1:"+sha2, "True", "")}, true, "Ready at the commit"},
+		{"Ready after a wait", map[string]string{"gitrepository-example-app.1.json": gitrepo("main@sha1:" + sha1), "gitrepository-example-app.json": gitrepo(at), "kustomization-infra.json": ks("infra", 3, 3, at, "True", ""), "kustomization-apps.1.json": ks("apps", 2, 1, at, "True", ""), "kustomization-apps.json": ks("apps", 2, 2, at, "True", "")}, true, "Ready at the commit"},
+		{"Ready at another revision", map[string]string{"gitrepository-example-app.json": gitrepo(at), "kustomization-infra.json": ks("infra", 3, 3, at, "True", ""), "kustomization-apps.json": ks("apps", 1, 1, "main@sha1:"+sha1, "True", "")}, false, "Kustomization apps: the last applied revision is main@sha1:" + sha1},
+		{"the source at another revision", map[string]string{"gitrepository-example-app.json": gitrepo("main@sha1:" + sha1), "kustomization-infra.json": ks("infra", 3, 3, at, "True", ""), "kustomization-apps.json": ks("apps", 1, 1, at, "True", "")}, false, "GitRepository example-app: the artifact is at main@sha1:" + sha1},
+		{"not Ready", map[string]string{"gitrepository-example-app.json": gitrepo(at), "kustomization-infra.json": ks("infra", 3, 3, at, "False", "health check failed\\u001b[31m"), "kustomization-apps.json": ks("apps", 1, 1, at, "True", "")}, false, "Kustomization infra: not Ready: R: health check failed?[31m"},
+		{"an old observedGeneration", map[string]string{"gitrepository-example-app.json": gitrepo(at), "kustomization-infra.json": ks("infra", 4, 3, at, "True", ""), "kustomization-apps.json": ks("apps", 1, 1, at, "True", "")}, false, "generation 4 is not observed yet"},
+		{"a short SHA only", map[string]string{"gitrepository-example-app.json": gitrepo("main@sha1:" + sha2[:12]), "kustomization-infra.json": ks("infra", 3, 3, at, "True", ""), "kustomization-apps.json": ks("apps", 1, 1, at, "True", "")}, false, "not at the commit"},
+		{"a Kustomization that is missing", map[string]string{"gitrepository-example-app.json": gitrepo(at), "kustomization-infra.json": ks("infra", 3, 3, at, "True", "")}, false, "kubectl get failed"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFluxHost(t, "")
+			for n, body := range c.files {
+				write(t, filepath.Join(f.k8s, n), body, 0o644)
+			}
+			out, code := f.run("health", map[string]string{"PULLGATE_TREE": f.fluxTree("", "", nil), "PULLGATE_SHA": sha2})
+			if (code == 0) != c.ok || !strings.Contains(out, c.want) {
+				t.Fatalf("exit %d, want ok=%v and %q:\n%s", code, c.ok, c.want, out)
+			}
+			if !c.ok && !strings.Contains(out, "did not apply "+sha2+" in 2 seconds") {
+				t.Fatalf("no timeout reason last:\n%s", out)
+			}
+		})
+	}
+}
+
+func TestFluxSettings(t *testing.T) {
+	for name, extra := range map[string]string{
+		"no source":           "source = \"\"\n",
+		"a bad source":        "source = \"Example App\"\n",
+		"no kustomizations":   "kustomizations = []\n",
+		"a bad kustomization": "kustomizations = [\"a/b\"]\n",
+		"a bad namespace":     "namespace = \"-x\"\n",
+		"an absolute path":    "path = \"/etc\"\n",
+		"a path with ..":      "path = \"../x\"\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFluxHost(t, extra)
+			tree := f.fluxTree("", deploy("web", "a"), nil)
+			if out, code := f.run("check", map[string]string{"PULLGATE_TREE": tree}); code != 1 || !strings.Contains(out, "Fix:") || strings.Contains(f.dockerLog(), "kustomize") {
+				t.Fatalf("exit %d:\n%s", code, out)
+			}
+		})
+	}
+}

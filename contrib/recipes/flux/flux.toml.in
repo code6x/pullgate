@@ -1,0 +1,23 @@
+# The template of /etc/pullgate/@NAME@.toml for the flux recipe.
+# The host settings are in /etc/pullgate-recipes/@NAME@/settings.toml.
+host = "@HOST@"
+# A failed apply or health pins Flux to the last good commit again. With
+# prune, Flux then removes the new objects, but a CRD or the data of an
+# app may not go back cleanly. So the default is to pause; README.md of
+# the recipe says when "rollback" is fine.
+on_failure = "pause"
+
+[repo]
+url = "@REPO_URL@"
+branch = "@BRANCH@"
+
+[commands]
+check = ["@RECIPE_DIR@/check"]
+summary = ["@RECIPE_DIR@/summary"]
+apply = ["@RECIPE_DIR@/apply"]
+health = ["@RECIPE_DIR@/health"]
+# The reconcile can take a while; health waits up to health_timeout.
+apply_timeout = "30m"
+
+[watch]
+paths = ["**/kustomization.yaml", "**/kustomization.yml"]

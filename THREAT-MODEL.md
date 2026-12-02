@@ -1214,3 +1214,26 @@ under every name. Managed gate files still require one link. An apply or
 health script must be under the protected root. The Windows config
 rejects pre-approval commands. The approval still names one full SHA
 from the gate's own state.
+
+### T31. A hostile Flux repo (the `flux` recipe)
+
+*Attack.* A commit takes the gate away: it adds the gated
+`GitRepository` with `ref.branch` (Flux would apply it and follow the
+branch), or a source that is not pinned (a branch, a tag, a chart range),
+so the cluster changes later with no tap. Or it makes `kustomize build`
+fetch or run something before the tap: a remote base, a plugin, an exec
+function, Helm.
+
+*Defense.* `check` runs as the check user with no kubeconfig. It reads
+the kustomization files as data first, and refuses URLs, absolute paths,
+paths out of the tree, `helmCharts:` and plugins before `kustomize`
+reads them. `kustomize build` runs with no Helm, no plugins, no exec,
+and `LoadRestrictionsRootOnly`. The built objects may not hold the gated
+objects or any source that is not pinned. `apply` does all of it again as
+root before the patch, and pins the full SHA from pullgate.
+
+*Left.* Flux applies with its own `postBuild` substitution and SOPS
+decryption in the cluster, which the summary cannot show. Objects that
+Flux already has from elsewhere (not in the repo) are not checked. The
+kubeconfig of the recipe can patch the gated `GitRepository`: whoever
+gets root on the pullgate host can pin any commit of the branch.

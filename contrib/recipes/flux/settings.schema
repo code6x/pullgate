@@ -1,0 +1,13 @@
+# The keys of settings.toml: key, type, default ("-" is empty, a list is
+# comma separated). README.md of the recipe says what each one does.
+kubectl program /usr/bin/kubectl
+flux program /usr/bin/flux
+kustomize string /usr/bin/kustomize
+python3 program /usr/bin/python3
+kubeconfig string -
+namespace string flux-system
+source string -
+kustomizations list -
+path string .
+health_timeout int 600
+health_interval int 5

@@ -1,0 +1,223 @@
+# The flux recipe
+
+This recipe puts pullgate in front of [Flux](https://fluxcd.io/) on
+Kubernetes. Flux normally follows a branch, so every push goes live with
+no person in between. With this recipe, Flux follows one exact commit
+(`spec.ref.commit` of a `GitRepository`). pullgate asks the owner about a
+new commit; after the tap it **pins** Flux to that commit and waits until
+Flux has applied it. No operator, no change to Flux.
+
+It is one of the recipes that pullgate ships (README "Recipes that
+pullgate ships"): `pullgate_X.Y.Z_recipe_flux.tar.gz` in each release.
+
+## Setup
+
+pullgate runs on a machine that can reach the API of the cluster (for
+example an admin host), and follows the same repo as Flux. Flux keeps its
+own read access to the repo.
+
+**1. The gated objects, made once by hand, outside the repo.** A
+`GitRepository` that the recipe pins, and the `Kustomization` objects
+that build from it:
+
+```yaml
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: GitRepository
+metadata:
+  name: example-app
+  namespace: flux-system
+spec:
+  interval: 10m
+  url: ssh://git@git.example.com/example-org/config-repo.git
+  secretRef:
+    name: example-app-deploy-key
+  ref:
+    branch: main
+    commit: 0123456789abcdef0123456789abcdef01234567   # the commit that runs now
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: apps
+  namespace: flux-system
+spec:
+  interval: 10m
+  sourceRef:
+    kind: GitRepository
+    name: example-app
+  path: ./clusters/example
+  prune: true
+```
+
+`kubectl apply -f` this file once. **These objects must not be in the
+repo.** Many Flux setups keep their own objects in the repo
+(`flux-system/gotk-sync.yaml`, with `ref.branch`). Then Flux would apply
+that file, take the pin away again, and follow the branch with no gate.
+So `check` refuses a commit whose build has the gated `GitRepository` or
+one of the gated `Kustomization` objects. If your repo has
+`flux-system/gotk-sync.yaml`, take it out of the path that these
+Kustomizations build.
+
+With `spec.ref.commit`, Flux fetches the branch and checks out that
+commit. The commit must be on the branch: pullgate only asks about
+commits of the branch.
+
+**2. The Role.** A service account with only what the recipe needs:
+`get` and `patch` on the one `GitRepository`, and `get`, `list` and
+`patch` on the Kustomizations (`flux reconcile` sets an annotation).
+
+```yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: pullgate-example-app
+  namespace: flux-system
+rules:
+- apiGroups: ["source.toolkit.fluxcd.io"]
+  resources: ["gitrepositories"]
+  resourceNames: ["example-app"]
+  verbs: ["get", "patch"]
+- apiGroups: ["kustomize.toolkit.fluxcd.io"]
+  resources: ["kustomizations"]
+  verbs: ["get", "list", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: pullgate-example-app
+  namespace: flux-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: pullgate-example-app
+subjects:
+- kind: ServiceAccount
+  name: pullgate-example-app
+  namespace: flux-system
+```
+
+Write a kubeconfig for that service account to a file of root, mode
+0600, for example `/etc/pullgate/example-app.kubeconfig`. Only `apply`,
+`health` and `setup` read it; the check user never gets it.
+
+**3. Bootstrap.**
+
+```sh
+pullgate bootstrap --recipe https://github.com/code6x/pullgate/releases/download/vX.Y.Z/pullgate_X.Y.Z_recipe_flux.tar.gz \
+    --instance example-app --repo git@git.example.com:example-org/config-repo.git
+```
+
+`setup` runs once, as root. It writes
+`/etc/pullgate-recipes/example-app/settings.toml` with the defaults if
+there is none. Set `source`, `kustomizations`, `path` and `kubeconfig`
+there, and run the bootstrap again: `setup` then checks the tools and that
+it can read the gated objects.
+
+The host needs `kubectl`, `flux`, `kustomize` (or `kubectl kustomize`) and
+`python3` with PyYAML.
+
+## Settings
+
+| key | default | what |
+|---|---|---|
+| `kubectl`, `flux` | `/usr/bin/kubectl`, `/usr/bin/flux` | the programs |
+| `kustomize` | `/usr/bin/kustomize` | the program for `kustomize build`; empty: `kubectl kustomize` |
+| `python3` | `/usr/bin/python3` | python3 with PyYAML |
+| `kubeconfig` | | the kubeconfig of the service account: a file of root, mode 0600 |
+| `namespace` | `flux-system` | the namespace of the gated objects |
+| `source` | | the name of the gated `GitRepository` |
+| `kustomizations` | | the gated `Kustomization` objects, reconciled and waited for in this order |
+| `path` | `.` | the folder of the repo that they build (their `spec.path`) |
+| `health_timeout` | `600` | seconds to wait for Ready at the commit |
+| `health_interval` | `5` | seconds between two looks |
+
+## Pinned artifacts
+
+The gate covers git. Anything that Flux takes from elsewhere must be
+pinned too, else it changes with no tap. So `check` refuses, in the built
+objects:
+
+- a `GitRepository` without an exact `spec.ref.commit` (a branch, a tag or
+  a semver can move);
+- an `OCIRepository` without `spec.ref.digest` (`sha256:…`);
+- a `Bucket` (it cannot be pinned);
+- a `HelmRelease` or `HelmChart` without one exact chart version (no `*`,
+  `>`, `<`, `^`, `~`, `x` or range), and a `HelmRelease` whose `chartRef`
+  is not in the repo (so its pin cannot be checked).
+
+Use an OCI `HelmRepository` with a pinned `OCIRepository` where you can.
+
+## check (the check user, data only)
+
+**First the raw files.** `kustomize build` fetches a URL in `resources:`
+(a remote base) before any rule could refuse it. So `check` first reads
+every `kustomization.yaml` of `path` and of the folders it names, with a
+YAML parser that loads data only, and refuses:
+
+- a URL, an absolute path, or a path out of the tree (also through a
+  symlink) in `resources:`, `components:`, `bases:`, `crds:`,
+  `configurations:`, `patchesStrategicMerge:`, `patches:`, `replacements:`
+  and the files of `configMapGenerator:` and `secretGenerator:`;
+- `helmCharts:` (this recipe never enables Helm in kustomize; pin a chart
+  in a `HelmRelease`) and `openapi:`;
+- a generator, transformer or validator that is not one of kustomize's
+  own (`apiVersion: builtin`), or that names a function.
+
+**Then** it runs `kustomize build --load-restrictor
+LoadRestrictionsRootOnly PATH`, with no Helm, no plugins and no exec
+functions, in a private `HOME`, and with no cluster access. Then it reads
+the objects as data and refuses:
+
+- the gated `GitRepository` or a gated `Kustomization`;
+- an object that breaks a rule of "Pinned artifacts".
+
+It exits 3 ("nothing to apply") when the built objects of the old tree and
+the new tree are the same.
+
+## summary (the check user, data only)
+
+The objects that are new, removed or changed (`kind namespace/name`).
+`WARN: ` lines come first: a `ClusterRole`, `ClusterRoleBinding` or
+`CustomResourceDefinition`, a removed `Namespace`, a changed `Secret` (by
+name only, never a value), `hostPath`, `privileged: true`,
+`hostNetwork: true`, and every Flux object. A last line says that Flux
+applies this with its own variable substitution and decryption
+(`postBuild`, SOPS), so the cluster sees more than this list.
+
+## apply (root, after the tap)
+
+1. The rules of `check` again, and the build again, as root: `check` is
+   not trusted.
+2. Pin: `kubectl patch gitrepository SOURCE --type merge` with
+   `spec.ref.commit` = the full SHA.
+3. `flux reconcile source git SOURCE`, then
+   `flux reconcile kustomization K` for each Kustomization of the
+   settings, in their order.
+4. Two lines for the "applied" message: what was pinned and reconciled.
+
+## health (root)
+
+It waits up to `health_timeout` until:
+
+- the `GitRepository` has `status.artifact.revision` at the full SHA
+  (`main@sha1:SHA`, `sha1:SHA`, or the older `main/SHA`);
+- each Kustomization of the settings has `Ready=True`,
+  `status.lastAppliedRevision` at the full SHA, and
+  `status.observedGeneration` equal to `metadata.generation`.
+
+On failure, what is not well comes last, cleaned.
+
+## Rollback
+
+pullgate's rollback runs `apply` with the last good tree, so Flux is
+pinned to the old commit again, and with `prune: true` it removes the new
+objects. A CRD, a removed field or the data of an app may not go back
+cleanly, so the template sets `on_failure = "pause"`. Use
+`on_failure = "rollback"` only when the objects have no state, for example
+a plain app with no CRD and no volume.
+
+## Tests
+
+The Go tests (`contrib/recipes/flux_test.go`) use a fake `kubectl`, `flux`
+and `kustomize` that record each call. There is no test against a real
+cluster yet (`kind` with `flux install`).

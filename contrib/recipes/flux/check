@@ -1,0 +1,28 @@
+#!/bin/sh
+# check: the kustomization of the commit, as the check user, data only,
+# with no cluster access (DESIGN.md rule 3). Exit 0: pass. Exit 3: the
+# build output is the same as of the applied commit. Else: refused, with
+# the reason last.
+set -eu
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+umask 022
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/flux.sh"
+pg_init "$@"
+fx_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+
+# First the raw files (no remote base), then kustomize, then the objects.
+fx_all "$PULLGATE_TREE" "$FX_TMP/new.yaml" || exit 1
+
+if [ -n "${PULLGATE_OLD_TREE:-}" ]; then
+	# The old tree gets the same rules before kustomize reads it.
+	if fx_rules "$PULLGATE_OLD_TREE" >/dev/null 2>&1 && fx_build "$PULLGATE_OLD_TREE" "$FX_TMP/old.yaml" 2>/dev/null; then
+		rc=0
+		fx_py same --built "$FX_TMP/new.yaml" --old "$FX_TMP/old.yaml" || rc=$?
+		[ "$rc" != 3 ] || exit 3
+	fi
+fi
+echo "flux: the commit passes the checks."

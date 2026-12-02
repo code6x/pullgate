@@ -2329,6 +2329,20 @@ temporary folder and its own `ANSIBLE_CONFIG`, runs `--check --diff`
 first, then the real run; never `ansible-galaxy`. The template sets
 `on_failure = "pause"`.
 
+`flux` ([contrib/recipes/flux/](contrib/recipes/flux/README.md)): Flux
+on Kubernetes. The gated `GitRepository` and its `Kustomization` objects
+are made by hand, outside the repo. `check` reads the kustomization files
+as data first and refuses a remote base, an absolute path, a path out of
+the tree, `helmCharts:` and plugins before `kustomize build` runs (with
+no Helm, no plugins, no exec, `LoadRestrictionsRootOnly`, no cluster
+access); then it refuses the gated objects in the build, and every
+source that is not pinned (a `GitRepository` without `ref.commit`, an
+`OCIRepository` without a digest, a `Bucket`, a chart without one exact
+version). `apply` checks again as root, patches `spec.ref.commit` with the
+full SHA, and reconciles; `health` waits until the source and each
+Kustomization are Ready at that SHA. The template sets
+`on_failure = "pause"`.
+
 `migrate` ([contrib/recipes/migrate/](contrib/recipes/migrate/README.md),
 [docs/database-migrations.md](docs/database-migrations.md)): database
 migrations with dbmate, golang-migrate or Atlas. `check` reads only file

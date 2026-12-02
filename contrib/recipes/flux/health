@@ -1,0 +1,58 @@
+#!/bin/sh
+# health: as root. Waits up to health_timeout seconds until the gated
+# GitRepository has the commit, and each Kustomization of the settings is
+# Ready with that commit applied and its generation observed. On failure,
+# what is not well comes last.
+set -eu
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+umask 022
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/flux.sh"
+pg_init "$@"
+fx_load
+case ${PULLGATE_SHA:-} in
+'' | *[!0-9a-f]*) pg_die "PULLGATE_SHA is not a SHA. Fix: run this script from pullgate." ;;
+esac
+fx_cluster
+timeout=$(pg_setting health_timeout)
+interval=$(pg_setting health_interval)
+[ "$interval" -ge 1 ] || interval=1
+end=$(($(date +%s) + timeout))
+while :; do
+	rc=0
+	set -f
+	args=
+	fx_kubectl get gitrepository "$SOURCE" -o json >"$FX_TMP/source.json" || rc=1
+	n=0
+	for k in $KS; do
+		n=$((n + 1))
+		fx_kubectl get kustomization "$k" -o json >"$FX_TMP/ks-$n.json" || rc=1
+		args="$args --kustomization $FX_TMP/ks-$n.json"
+	done
+	if [ "$rc" = 0 ]; then
+		# shellcheck disable=SC2086 # the paths are our own, with no space
+		fx_py health --sha "$PULLGATE_SHA" --source "$FX_TMP/source.json" $args >"$FX_TMP/health.out" 2>&1 || rc=$?
+	else
+		echo "kubectl get failed (above)" >"$FX_TMP/health.out"
+		rc=10
+	fi
+	set +f
+	case $rc in
+	0)
+		cat "$FX_TMP/health.out"
+		exit 0
+		;;
+	10) ;;
+	*)
+		cat "$FX_TMP/health.out" >&2
+		pg_die "health: the state of Flux cannot be read (above)."
+		;;
+	esac
+	if [ "$(date +%s)" -ge "$end" ]; then
+		cat "$FX_TMP/health.out" >&2
+		pg_die "health: Flux did not apply $PULLGATE_SHA in $timeout seconds (above). Fix: look at 'flux get kustomizations -n $NAMESPACE' and 'flux logs', or raise health_timeout in $PG_SETTINGS."
+	fi
+	sleep "$interval"
+done

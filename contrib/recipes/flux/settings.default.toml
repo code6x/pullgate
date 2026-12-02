@@ -1,0 +1,27 @@
+# The host settings of the flux recipe of pullgate, for one instance.
+# The setup of the recipe wrote this file. pullgate recipe update and
+# recipe use never change it. The check user reads it: no secret here.
+# README.md of the recipe says what each key does.
+
+kubectl = "/usr/bin/kubectl"
+flux = "/usr/bin/flux"
+# "kustomize build" for check and summary. Empty: "kubectl kustomize".
+kustomize = "/usr/bin/kustomize"
+python3 = "/usr/bin/python3"
+
+# The kubeconfig of the service account of the recipe (README.md, "The
+# Role"): a file of root, mode 0600. Only apply and health read it.
+# kubeconfig = "/etc/pullgate/NAME.kubeconfig"
+
+# The gated GitRepository and the Kustomization objects to wait for. They
+# are NOT in the repo: make them once by hand (README.md, "Setup").
+namespace = "flux-system"
+# source = "example-app"
+# kustomizations = ["example-app"]
+
+# The folder of the repo that the Kustomization builds (its spec.path).
+path = "."
+
+# How long health waits for Ready at the commit, in seconds.
+health_timeout = 600
+health_interval = 5
