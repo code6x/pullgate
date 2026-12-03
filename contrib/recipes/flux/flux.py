@@ -20,12 +20,14 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 
 import yaml
 
 MAX_FILE = 4 << 20
 MAX_FILES = 2000
 MAX_DOCS = 20000
+MAX_LIST = 256 << 20  # a list of all Kustomizations or HelmCharts of a cluster
 KUSTOMIZATION_NAMES = ("kustomization.yaml", "kustomization.yml", "Kustomization")
 
 # The keys of a kustomization.yaml that this recipe knows, in lower case.
@@ -500,10 +502,32 @@ def cmd_objects(a):
         raise Refused(f"{len(problems)} object(s) of the build are not allowed (above)")
 
 
+def exact(node):
+    """A YAML node as text that keeps how each scalar is written: plain or
+    quoted. PyYAML reads 1e-05 and "1e-05" as the same string, but
+    Kubernetes reads the first as a number."""
+    if isinstance(node, yaml.ScalarNode):
+        return ("plain:" if node.style is None else "quoted:") + node.value
+    if isinstance(node, yaml.SequenceNode):
+        return [exact(n) for n in node.value]
+    return {json.dumps(exact(k), sort_keys=True): exact(v) for k, v in node.value}
+
+
+def exact_docs(path):
+    """objects(path), each with its exact text (in the same order)."""
+    objs = objects(path)
+    with open(path, "rb") as f:
+        data = f.read(MAX_FILE + 1)
+    nodes = [n for n in yaml.compose_all(data, Loader=yaml.SafeLoader) if not (isinstance(n, yaml.ScalarNode) and n.tag == "tag:yaml.org,2002:null")]
+    if len(nodes) != len(objs):
+        raise Refused(f"{path}: the documents cannot be compared")
+    return [(o, json.dumps(exact(n), sort_keys=True)) for o, n in zip(objs, nodes)]
+
+
 def canon(path):
     if not path or not os.path.exists(path):
         return None
-    return sorted(json.dumps(doc, sort_keys=True, default=str) for _, _, _, doc in objects(path))
+    return sorted(t for _, t in exact_docs(path))
 
 
 def cmd_same(a):
@@ -555,14 +579,16 @@ def flux_detail(doc):
 def cmd_summary(a):
     def group(doc):
         return str(doc.get("apiVersion", "")).split("/")[0] if "/" in str(doc.get("apiVersion", "")) else ""
-    new = {(k, ns, n, group(doc)): doc for k, ns, n, doc in objects(a.built)}
-    old = {(k, ns, n, group(doc)): doc for k, ns, n, doc in objects(a.old)} if a.old and os.path.exists(a.old) else {}
+    new_x = {(k, ns, n, group(doc)): (doc, t) for (k, ns, n, doc), t in exact_docs(a.built)}
+    old_x = {(k, ns, n, group(doc)): (doc, t) for (k, ns, n, doc), t in exact_docs(a.old)} if a.old and os.path.exists(a.old) else {}
+    new = {k: v[0] for k, v in new_x.items()}
+    old = {k: v[0] for k, v in old_x.items()}
     def label(key):
         k, ns, n, _ = key
         return clean(f"{k} {ns}/{n}" if ns else f"{k} {n}", 120)
     added = sorted(set(new) - set(old))
     removed = sorted(set(old) - set(new))
-    changed = sorted(k for k in set(new) & set(old) if json.dumps(new[k], sort_keys=True, default=str) != json.dumps(old[k], sort_keys=True, default=str))
+    changed = sorted(k for k in set(new) & set(old) if new_x[k][1] != old_x[k][1])
     warns = []
     for key in added + changed:
         doc = new[key]
@@ -597,9 +623,11 @@ def cmd_summary(a):
     print("Flux applies this in the cluster with its own variable substitution and decryption (postBuild, SOPS), so the cluster sees more than this list.")
 
 
-def get_json(path):
+def get_json(path, limit=MAX_FILE):
     with open(path, "rb") as f:
-        b = f.read(MAX_FILE)
+        b = f.read(limit + 1)
+    if len(b) > limit:
+        raise Refused(f"{path} is larger than {limit} bytes")
     try:
         d = json.loads(b)
     except ValueError:
@@ -658,7 +686,7 @@ def repo_key(url):
     """A git URL as a lower case path with no scheme, user, host or .git:
     two forms of one repo give the same key. Shorter keys match more (fail
     closed)."""
-    u = str(url or "").strip().lower()
+    u = urllib.parse.unquote(str(url or "")).strip().lower()
     if "://" in u:
         u = u.split("://", 1)[1]
         u = u.split("/", 1)[1] if "/" in u else ""
@@ -701,21 +729,29 @@ def cmd_source(a):
 
 
 def cmd_others(a):
-    """Every Kustomization of the cluster, read from the cluster by root:
-    only those of the settings may build from the gated source, else Flux
-    applies a folder that no rule read."""
+    """Every Kustomization and HelmChart of the cluster, read from the
+    cluster by root: only the Kustomizations of the settings may read the
+    gated source, else Flux applies a folder or a chart that no rule
+    read. (A HelmRelease with a chart from a GitRepository reads it
+    through a HelmChart.)"""
     src = ref(a.source)
-    want = {ref(k)[1] for k in a.kustomization or []}
-    items = get_json(a.file).get("items")
-    if not isinstance(items, list):
-        raise Refused(f"{a.file} has no list of Kustomizations")
-    for k in items:
-        if not isinstance(k, dict):
-            raise Refused(f"{a.file} holds an item that is not an object")
-        md = k.get("metadata") if isinstance(k.get("metadata"), dict) else {}
-        sref = spec(k).get("sourceRef") if isinstance(spec(k).get("sourceRef"), dict) else {}
-        if str(sref.get("kind") or "") == "GitRepository" and str(sref.get("name") or "") == src[1] and str(sref.get("namespace") or md.get("namespace") or src[0]) == src[0] and str(md.get("name") or "") not in want:
-            raise Refused(f"the Kustomization {clean(md.get('name'))} builds from the gated GitRepository {src[1]}, but it is not in kustomizations of the settings, so no rule reads its path. Fix: add it to kustomizations (with the same path), or point it to another source")
+    want = {ref(k) for k in a.kustomization or []}
+    for path in a.file:
+        items = get_json(path, MAX_LIST).get("items")
+        if not isinstance(items, list):
+            raise Refused(f"{path} has no list of objects")
+        for k in items:
+            if not isinstance(k, dict):
+                raise Refused(f"{path} holds an item that is not an object")
+            md = k.get("metadata") if isinstance(k.get("metadata"), dict) else {}
+            kind, ns, name = str(k.get("kind") or ""), str(md.get("namespace") or ""), str(md.get("name") or "")
+            if not ns or kind not in ("Kustomization", "HelmChart"):
+                raise Refused(f"{path} holds an object with no namespace, or of the kind {clean(kind)}")
+            sref = spec(k).get("sourceRef") if isinstance(spec(k).get("sourceRef"), dict) else {}
+            # A HelmChart's sourceRef has no namespace: its own one.
+            on_gated = str(sref.get("kind") or "") == "GitRepository" and str(sref.get("name") or "") == src[1] and str(sref.get("namespace") or ns) == src[0]
+            if on_gated and (kind != "Kustomization" or (ns, name) not in want):
+                raise Refused(f"the {kind} {clean(ns)}/{clean(name)} reads the gated GitRepository {src[1]}, but it is not a Kustomization of the settings, so no rule reads what it applies. Fix: add a Kustomization to kustomizations (with the same path), or point it to another source")
 
 
 def cmd_gated(a):
@@ -733,6 +769,8 @@ def cmd_gated(a):
     got = os.path.normpath(str(s.get("path") or ".").lstrip("/") or ".")
     if got != want:
         raise Refused(f"the Kustomization {name} builds {clean(s.get('path') or './')}, but path in the settings is {clean(a.path)}. The rules of check would read another folder. Fix: use one instance of the recipe for each path")
+    if s.get("suspend", False) is not False:
+        raise Refused(f"the Kustomization {name} is suspended (spec.suspend). The pin would move and the other Kustomizations apply, but this one not. Fix: resume it, or remove it from kustomizations in the settings")
     for key in ("namePrefix", "nameSuffix"):
         if s.get(key):
             raise Refused(f"the Kustomization {name} has spec.{key}. Flux would rename the objects of the repo after this check, maybe onto the gated ones. Fix: put the prefix in the kustomization.yaml of the repo")
@@ -799,7 +837,7 @@ def main():
     g.add_argument("--path", required=True)
     g.add_argument("--built", default="")
     ot = sub.add_parser("others")
-    ot.add_argument("--file", required=True)
+    ot.add_argument("--file", action="append", required=True)
     ot.add_argument("--source", required=True)
     ot.add_argument("--kustomization", action="append")
     i = sub.add_parser("instance")

@@ -72,11 +72,18 @@ The gated `GitRepository` must not have `spec.ignore`, `spec.include`,
 other files than the check read, or keep the old artifact. `apply`
 checks this before the patch.
 
-Only the Kustomizations of the settings may build from the gated
-`GitRepository`. `apply` lists the Kustomizations of all namespaces and
-refuses to run when another one uses the gated source (also one of
-another pullgate instance with another path): no rule of this instance
-would read its path. Use one `GitRepository` for each instance.
+A gated Kustomization must not be suspended: the pin would move, and the
+other Kustomizations would apply while this one does not. `apply`
+refuses it.
+
+Only the Kustomizations of the settings may read the gated
+`GitRepository`. `apply` lists the Kustomizations and `HelmChart` objects
+of all namespaces and refuses to run when another one uses the gated
+source (also one of another pullgate instance with another path, or a
+`HelmRelease` with a chart from it): no rule of this instance would read
+what it applies. Use one `GitRepository` for each instance. A Flux
+`ArtifactGenerator` (`source.extensions.fluxcd.io`) is not listed: do not
+make one on the gated source.
 
 No `GitRepository` in the repo may point to this same repo: it could pin
 another commit (also of another branch) that the owner never saw. `apply`
@@ -87,8 +94,8 @@ compares its `spec.url` with the URL of the gated source and of
 `get` and `patch` on the one `GitRepository`, `get` and `patch` on
 the Kustomizations of the settings (`flux reconcile` sets an annotation),
 each by its name (`resourceNames`), and, in a `ClusterRole`, `list` on
-Kustomizations in all namespaces (to find another one on the gated
-source; `list` cannot be limited by name). The `list` shows the specs of
+Kustomizations and HelmCharts in all namespaces (to find another one on
+the gated source; `list` cannot be limited by name). The `list` shows the specs of
 all Kustomizations, with their `postBuild.substitute` values: keep no
 secret there.
 
@@ -115,6 +122,9 @@ metadata:
 rules:
 - apiGroups: ["kustomize.toolkit.fluxcd.io"]
   resources: ["kustomizations"]
+  verbs: ["list"]
+- apiGroups: ["source.toolkit.fluxcd.io"]
+  resources: ["helmcharts"]
   verbs: ["list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -288,7 +298,7 @@ the objects as data and refuses:
 It exits 3 ("nothing to apply") when the built objects of the old tree and
 the new tree are the same, but never after a failed apply
 (`PULLGATE_FAILED_SHA` is set): Flux may still be pinned to the failed
-commit, so a commit with the old objects must still be asked.
+commit, so a commit with the old objects must still be asked. Two values that PyYAML reads the same but Kubernetes does not (`1e-05` and `"1e-05"`) count as a change.
 
 ## summary (the check user, data only)
 

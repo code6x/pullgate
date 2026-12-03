@@ -262,6 +262,15 @@ func TestFluxCheckNothingToApply(t *testing.T) {
 	if out, code := f.run("check", map[string]string{"PULLGATE_TREE": same, "PULLGATE_OLD_TREE": old}); code != 3 {
 		t.Fatalf("the same objects: exit %d:\n%s", code, out)
 	}
+	// A number and a string that PyYAML reads the same are not the same.
+	num := f.fluxTree("", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\nspec:\n  v: 1e-05\n", nil)
+	str := f.fluxTree("", "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: c\nspec:\n  v: \"1e-05\"\n", nil)
+	if out, code := f.run("check", map[string]string{"PULLGATE_TREE": str, "PULLGATE_OLD_TREE": num}); code != 0 {
+		t.Fatalf("a number that became a string: exit %d:\n%s", code, out)
+	}
+	if out, code := f.run("summary", map[string]string{"PULLGATE_TREE": str, "PULLGATE_OLD_TREE": num}); code != 0 || !strings.Contains(out, "Changed (1):") {
+		t.Fatalf("a number that became a string, summary: exit %d:\n%s", code, out)
+	}
 	// After a failed apply, Flux may still be pinned to the failed commit:
 	// the same objects must still be asked.
 	if out, code := f.run("check", map[string]string{"PULLGATE_TREE": same, "PULLGATE_OLD_TREE": old, "PULLGATE_FAILED_SHA": sha2}); code != 0 {
@@ -330,7 +339,7 @@ func TestFluxSummary(t *testing.T) {
 
 // gatedKs is a gated Kustomization as kubectl get prints it.
 func gatedKs(name, path, source, target string) string {
-	return `{"metadata":{"name":"` + name + `"},"spec":{"path":"` + path + `","targetNamespace":"` + target + `","sourceRef":{"kind":"GitRepository","name":"` + source + `"}}}`
+	return `{"kind":"Kustomization","metadata":{"name":"` + name + `","namespace":"flux-system"},"spec":{"path":"` + path + `","targetNamespace":"` + target + `","sourceRef":{"kind":"GitRepository","name":"` + source + `"}}}`
 }
 
 func (f *fhost) gated() {
@@ -339,6 +348,12 @@ func (f *fhost) gated() {
 		write(f.t, filepath.Join(f.k8s, "kustomization-"+k+".json"), gatedKs(k, "./clusters/example", "example-app", ""), 0o644)
 	}
 	f.kustomizations(gatedKs("infra", "./clusters/example", "example-app", ""), gatedKs("apps", "./clusters/example", "example-app", ""), gatedKs("other", "./x", "other-source", ""))
+	f.helmcharts(`{"kind":"HelmChart","metadata":{"name":"c","namespace":"flux-system"},"spec":{"sourceRef":{"kind":"HelmRepository","name":"example-app"}}}`)
+}
+
+// helmcharts is what "kubectl get helmcharts -o json" prints.
+func (f *fhost) helmcharts(items ...string) {
+	write(f.t, filepath.Join(f.k8s, "helmcharts.json"), `{"items":[`+strings.Join(items, ",")+`]}`, 0o644)
 }
 
 // kustomizations is what "kubectl get kustomizations -o json" prints.
@@ -348,25 +363,29 @@ func (f *fhost) kustomizations(items ...string) {
 
 func TestFluxApplyGated(t *testing.T) {
 	for name, c := range map[string]struct{ body, want string }{
-		"another source":                            {gatedKs("apps", "./clusters/example", "other", ""), "does not use the GitRepository"},
-		"another path":                              {gatedKs("apps", "./clusters/other", "example-app", ""), "builds ./clusters/other"},
-		"the gated namespace":                       {gatedKs("apps", "clusters/example", "example-app", "flux-system"), "has spec.targetNamespace"},
-		"a Kustomization not found":                 {"", "cannot be read"},
-		"components":                                {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","components":["../c"],"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.components"},
-		"a source with ignore":                      {"ignore", "has spec.ignore"},
-		"a source on a branch":                      {"branch", "has no full spec.ref.commit"},
-		"live commonMetadata":                       {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","commonMetadata":{"labels":{"a":"b"}},"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.commonMetadata"},
-		"live images":                               {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","images":[{"name":"a"}],"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.images"},
-		"a live ignore":                             {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","ignore":"*.yaml","sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.ignore"},
-		"a live overlay":                            {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","patches":[{"patch":"x"}],"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.patches"},
-		"a name prefix":                             {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","namePrefix":"prod-","sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.namePrefix"},
-		"postBuild from the repo":                   {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","postBuild":{"substituteFrom":[{"kind":"ConfigMap","name":"vars"}]},"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "takes postBuild variables from ConfigMap vars"},
-		"a source with include":                     {"include", "has spec.include"},
-		"a source with sparseCheckout":              {"sparseCheckout", "has spec.sparseCheckout"},
-		"a suspended source":                        {"suspend", "has spec.suspend"},
-		"another Kustomization on the gated source": {"others", "the Kustomization sneaky builds from the gated GitRepository"},
-		"no list of Kustomizations":                 {"nolist", "cannot be listed"},
-		"a GitRepository of the build on this repo": {"samerepo", "on this same repo"},
+		"another source":               {gatedKs("apps", "./clusters/example", "other", ""), "does not use the GitRepository"},
+		"another path":                 {gatedKs("apps", "./clusters/other", "example-app", ""), "builds ./clusters/other"},
+		"the gated namespace":          {gatedKs("apps", "clusters/example", "example-app", "flux-system"), "has spec.targetNamespace"},
+		"a Kustomization not found":    {"", "cannot be read"},
+		"components":                   {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","components":["../c"],"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.components"},
+		"a source with ignore":         {"ignore", "has spec.ignore"},
+		"a source on a branch":         {"branch", "has no full spec.ref.commit"},
+		"live commonMetadata":          {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","commonMetadata":{"labels":{"a":"b"}},"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.commonMetadata"},
+		"live images":                  {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","images":[{"name":"a"}],"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.images"},
+		"a live ignore":                {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","ignore":"*.yaml","sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.ignore"},
+		"a live overlay":               {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","patches":[{"patch":"x"}],"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.patches"},
+		"a name prefix":                {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","namePrefix":"prod-","sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "has spec.namePrefix"},
+		"postBuild from the repo":      {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","postBuild":{"substituteFrom":[{"kind":"ConfigMap","name":"vars"}]},"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "takes postBuild variables from ConfigMap vars"},
+		"a source with include":        {"include", "has spec.include"},
+		"a source with sparseCheckout": {"sparseCheckout", "has spec.sparseCheckout"},
+		"a suspended source":           {"suspend", "has spec.suspend"},
+		"a suspended Kustomization":    {`{"metadata":{"name":"apps"},"spec":{"path":"clusters/example","suspend":true,"sourceRef":{"kind":"GitRepository","name":"example-app"}}}`, "is suspended"},
+		"a GitRepository of the build on this repo, percent escaped": {"samerepo%", "on this same repo"},
+		"another Kustomization on the gated source":                  {"others", "the Kustomization flux-system/sneaky reads the gated GitRepository"},
+		"no list of Kustomizations":                                  {"nolist", "cannot be listed"},
+		"a gated name in another namespace":                          {"samename", "the Kustomization team/apps reads the gated GitRepository"},
+		"a HelmChart on the gated source":                            {"chart", "the HelmChart flux-system/app reads the gated GitRepository"},
+		"a GitRepository of the build on this repo":                  {"samerepo", "on this same repo"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newFluxHost(t, "")
@@ -379,13 +398,19 @@ func TestFluxApplyGated(t *testing.T) {
 			case "ignore", "include", "sparseCheckout":
 				write(t, filepath.Join(f.k8s, "gitrepository-example-app.json"), `{"metadata":{"name":"example-app"},"spec":{"ref":{"commit":"`+sha1+`"},"`+c.body+`":[{"x":1}]}}`, 0o644)
 			case "others":
-				f.kustomizations(gatedKs("apps", "./clusters/example", "example-app", ""), `{"metadata":{"name":"sneaky","namespace":"flux-system"},"spec":{"path":"./other","sourceRef":{"kind":"GitRepository","name":"example-app"}}}`)
+				f.kustomizations(gatedKs("apps", "./clusters/example", "example-app", ""), `{"kind":"Kustomization","metadata":{"name":"sneaky","namespace":"flux-system"},"spec":{"path":"./other","sourceRef":{"kind":"GitRepository","name":"example-app"}}}`)
+			case "samename":
+				f.kustomizations(gatedKs("apps", "./clusters/example", "example-app", ""), `{"kind":"Kustomization","metadata":{"name":"apps","namespace":"team"},"spec":{"path":"./other","sourceRef":{"kind":"GitRepository","name":"example-app","namespace":"flux-system"}}}`)
+			case "chart":
+				f.helmcharts(`{"kind":"HelmChart","metadata":{"name":"app","namespace":"flux-system"},"spec":{"chart":"./charts/app","sourceRef":{"kind":"GitRepository","name":"example-app"}}}`)
 			case "nolist":
 				if err := os.Remove(filepath.Join(f.k8s, "kustomizations.json")); err != nil {
 					t.Fatal(err)
 				}
 			case "samerepo":
 				tree = f.fluxTree("", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: side\n  namespace: flux-system\nspec:\n  url: https://GIT.example.com/owner/config-repo/\n  ref:\n    commit: "+sha1+"\n", nil)
+			case "samerepo%":
+				tree = f.fluxTree("", "apiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: side\n  namespace: flux-system\nspec:\n  url: https://git.example.com/owner/config%2Drepo.git\n  ref:\n    commit: "+sha1+"\n", nil)
 			case "suspend":
 				write(t, filepath.Join(f.k8s, "gitrepository-example-app.json"), `{"metadata":{"name":"example-app"},"spec":{"ref":{"commit":"`+sha1+`"},"suspend":true}}`, 0o644)
 			case "":
@@ -423,6 +448,7 @@ func TestFluxApply(t *testing.T) {
 	want := []string{
 		"kubectl " + k + "get gitrepository example-app -o json",
 		"kubectl " + k + "get kustomizations --all-namespaces -o json",
+		"kubectl " + k + "get helmcharts --all-namespaces -o json",
 		"kubectl " + k + "get kustomization infra -o json",
 		"kubectl " + k + "get kustomization apps -o json",
 		"kubectl " + k + `patch gitrepository example-app --type merge -p {"spec":{"ref":{"commit":"` + sha2 + `"}}}`,

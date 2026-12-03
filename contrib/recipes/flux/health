@@ -30,7 +30,8 @@ fx_get() {
 		late=1
 		return 1
 	}
-	fx_kubectl --request-timeout="${_left}s" get "$1" "$2" -o json >"$3"
+	# timeout limits the whole process (discovery too), not one request.
+	timeout -k 5 "$_left" "$KUBECTL" --kubeconfig "$KCONF" --namespace "$NAMESPACE" --request-timeout="${_left}s" get "$1" "$2" -o json >"$3"
 }
 while :; do
 	rc=0

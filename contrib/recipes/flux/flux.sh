@@ -121,13 +121,14 @@ fx_gated() {
 		return 1
 	}
 	fx_py source --file "$FX_TMP/gated.json" --built "${1:-}" --instance "${FX_INSTANCE:-}" || return 1
-	fx_kubectl get kustomizations --all-namespaces -o json >"$FX_TMP/all.json" || {
-		echo "flux: the Kustomizations of the cluster cannot be listed with $KCONF (above). Fix: give the service account list on kustomizations in all namespaces (README.md of the recipe, \"The Role\")." >&2
+	if ! fx_kubectl get kustomizations --all-namespaces -o json >"$FX_TMP/all.json" ||
+		! fx_kubectl get helmcharts --all-namespaces -o json >"$FX_TMP/charts.json"; then
+		echo "flux: the Kustomizations and HelmCharts of the cluster cannot be listed with $KCONF (above). Fix: give the service account list on kustomizations and helmcharts in all namespaces (README.md of the recipe, \"The Role\")." >&2
 		return 1
-	}
+	fi
 	set -f
 	# shellcheck disable=SC2046
-	fx_py others --file "$FX_TMP/all.json" --source "$NAMESPACE/$SOURCE" $(fx_ks_args) || {
+	fx_py others --file "$FX_TMP/all.json" --file "$FX_TMP/charts.json" --source "$NAMESPACE/$SOURCE" $(fx_ks_args) || {
 		set +f
 		return 1
 	}
