@@ -17,7 +17,10 @@ fx_load
 # First the raw files (no remote base), then kustomize, then the objects.
 fx_all "$PULLGATE_TREE" "$FX_TMP/new.yaml" || exit 1
 
-if [ -n "${PULLGATE_OLD_TREE:-}" ]; then
+# After a failed apply, Flux may still be pinned to the failed commit:
+# then a commit with the old objects must still be asked, so that the pin
+# moves off it.
+if [ -n "${PULLGATE_OLD_TREE:-}" ] && [ -z "${PULLGATE_FAILED_SHA:-}" ]; then
 	# The old tree gets the same rules before kustomize reads it.
 	if fx_rules "$PULLGATE_OLD_TREE" >/dev/null 2>&1 && fx_build "$PULLGATE_OLD_TREE" "$FX_TMP/old.yaml" 2>/dev/null; then
 		rc=0

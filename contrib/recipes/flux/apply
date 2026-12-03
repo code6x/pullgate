@@ -19,6 +19,9 @@ esac
 
 # 1. The rules of check again, as root: check is not trusted (THREAT-MODEL T3).
 fx_all "$PULLGATE_TREE" "$FX_TMP/new.yaml" || pg_die "apply: the tree fails the rules of check. Nothing was changed."
+# Flux builds path from the top of the repo: the tree must be the whole
+# repo, so no [repo] dir in the instance config.
+fx_instance
 fx_cluster
 FLUX=$(pg_setting flux)
 pg_program "$FLUX" flux

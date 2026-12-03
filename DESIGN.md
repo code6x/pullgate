@@ -2338,8 +2338,10 @@ no Helm, no plugins, no exec, `LoadRestrictionsRootOnly`, no cluster
 access); then it refuses the gated objects in the build, and every
 source that is not pinned (a `GitRepository` without `ref.commit`, an
 `OCIRepository` without a digest, a `Bucket`, a chart without one exact
-version). `apply` checks again as root, patches `spec.ref.commit` with the
-full SHA, and reconciles; `health` waits until the source and each
+version; the full list is in the recipe's README and THREAT-MODEL.md
+T32). `apply` checks again as root, checks the live gated objects and
+that the instance config has no `[repo] dir`, patches `spec.ref.commit`
+with the full SHA, and reconciles; `health` waits until the source and each
 Kustomization are Ready at that SHA. The template sets
 `on_failure = "pause"`.
 

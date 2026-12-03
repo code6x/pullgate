@@ -1215,7 +1215,7 @@ health script must be under the protected root. The Windows config
 rejects pre-approval commands. The approval still names one full SHA
 from the gate's own state.
 
-### T31. A hostile Flux repo (the `flux` recipe)
+### T32. A hostile Flux repo (the `flux` recipe)
 
 *Attack.* A commit takes the gate away: it adds the gated
 `GitRepository` with `ref.branch` (Flux would apply it and follow the
@@ -1234,23 +1234,31 @@ objects, any source that is not pinned, a `sourceRef` to a source outside
 the repo or to the gated one, a Flux Operator object or an
 `ExternalArtifact`, a `${…}` that `postBuild` could change in a name or a
 Flux object, a SOPS object that is not a Secret or `ENC[…]` in a name or
-a Flux object or a patch, an apply policy that keeps an unchecked object,
+a Flux object or a patch or a generator input, an apply policy that
+keeps an unchecked object, a `${` that does not close in the same value
+(Flux substitutes the YAML text, so it could take in the next fields), a
+suspended source, a Flux kind it does not know, a document with `items:`,
 YAML aliases,
 non-ASCII keys, and a `.sourceignore`. `apply` does all
 of it again as root before the patch, checks that each gated
 `Kustomization` builds the checked path from the gated source with no
 `spec.components`, `spec.patches`, `spec.targetNamespace`, name prefix or
 suffix, and no `postBuild` variables from
-an object of the repo, that the gated source is pinned to a commit and has no `spec.ignore` or
-`spec.include`, and pins
-the full SHA from pullgate.
+an object of the repo, that the gated source is pinned to a commit and has no `spec.ignore`,
+`spec.include`, `spec.sparseCheckout` or `spec.suspend`, that the
+instance config has no `[repo] dir`, and pins
+the full SHA from pullgate. The summary shows where each new or changed
+Flux object points (URL, commit, digest, version, path), so the owner can
+judge a new source.
 
 *Left.* Flux applies with its own `postBuild` substitution (from
 variables kept outside the repo) and the SOPS decryption of Secrets in the
 cluster, which the summary cannot show. Objects that
 Flux already has from elsewhere (not in the repo) are not checked. The
 content of another pinned source of the repo is not read by the rules: a
-pin fixes it, but the owner must trust it. `apply` rebuilds as root with
+pin fixes it, but the owner must trust it. A chart version of a
+`HelmRepository` is a name, not a pin of the content: the chart server
+can publish it again. `apply` rebuilds as root with
 network access; the rules above are what keeps it local. The
 kubeconfig of the recipe can patch the gated `GitRepository`: whoever
 gets root on the pullgate host can pin any commit of the branch.

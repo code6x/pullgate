@@ -5,6 +5,7 @@ flux program /usr/bin/flux
 kustomize string /usr/bin/kustomize
 python3 program /usr/bin/python3
 kubeconfig string -
+instance_config string -
 namespace string flux-system
 source string -
 kustomizations list -

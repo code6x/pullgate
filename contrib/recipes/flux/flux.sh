@@ -89,6 +89,14 @@ fx_all() {
 	fx_objects "$2" || return 1
 }
 
+# fx_instance: the instance config of pullgate has no [repo] dir, else the
+# rules read another folder than Flux builds (root only).
+fx_instance() {
+	_ic=$(pg_setting instance_config)
+	[ -n "$_ic" ] || _ic=/etc/pullgate/$NAME.toml
+	fx_py instance --file "$_ic" || pg_die "apply: the instance config $_ic is not as this recipe needs (above). Nothing was changed."
+}
+
 # fx_cluster: the kubeconfig, for apply and health (root only).
 fx_cluster() {
 	pg_program "$KUBECTL" kubectl

@@ -20,18 +20,23 @@ timeout=$(pg_setting health_timeout)
 interval=$(pg_setting health_interval)
 [ "$interval" -ge 1 ] || interval=1
 end=$(($(date +%s) + timeout))
+# fx_get KIND NAME OUT: one read, limited to the time that is left of the
+# one deadline (at most 30 seconds), so that slow reads cannot stretch it.
+fx_get() {
+	_left=$((end - $(date +%s)))
+	[ "$_left" -le 30 ] || _left=30
+	[ "$_left" -ge 1 ] || _left=1
+	fx_kubectl --request-timeout="${_left}s" get "$1" "$2" -o json >"$3"
+}
 while :; do
 	rc=0
 	set -f
 	args=
-	left=$((end - $(date +%s)))
-	[ "$left" -le 30 ] || left=30
-	[ "$left" -ge 1 ] || left=1
-	fx_kubectl --request-timeout="${left}s" get gitrepository "$SOURCE" -o json >"$FX_TMP/source.json" || rc=1
+	fx_get gitrepository "$SOURCE" "$FX_TMP/source.json" || rc=1
 	n=0
 	for k in $KS; do
 		n=$((n + 1))
-		fx_kubectl --request-timeout="${left}s" get kustomization "$k" -o json >"$FX_TMP/ks-$n.json" || rc=1
+		fx_get kustomization "$k" "$FX_TMP/ks-$n.json" || rc=1
 		args="$args --kustomization $FX_TMP/ks-$n.json"
 	done
 	if [ "$rc" = 0 ]; then

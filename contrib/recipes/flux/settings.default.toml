@@ -13,6 +13,10 @@ python3 = "/usr/bin/python3"
 # Role"): a file of root, mode 0600. Only apply and health read it.
 # kubeconfig = "/etc/pullgate/NAME.kubeconfig"
 
+# The instance config of pullgate. Empty: /etc/pullgate/NAME.toml. apply
+# refuses to run when it sets [repo] dir (README.md, "Setup").
+# instance_config = ""
+
 # The gated GitRepository and the Kustomization objects to wait for. They
 # are NOT in the repo: make them once by hand (README.md, "Setup").
 namespace = "flux-system"

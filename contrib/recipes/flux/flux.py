@@ -11,6 +11,7 @@ says what each rule is for. Run it with python3 -I.
   flux.py summary  --built F [--old F]
   flux.py health   --sha SHA --source F --kustomization F...  (exit 10: wait)
   flux.py gated    --file F --source NS/NAME --path P   (a gated Kustomization)
+  flux.py instance --file F                     (the instance config: no [repo] dir)
 """
 
 import argparse
@@ -64,8 +65,21 @@ BUILTIN_FILES = {
 }
 
 FLUX = "toolkit.fluxcd.io/"
-FLUX_GROUPS = ("source.toolkit.fluxcd.io", "kustomize.toolkit.fluxcd.io", "helm.toolkit.fluxcd.io",
-               "notification.toolkit.fluxcd.io", "image.toolkit.fluxcd.io")
+# The Flux API groups and kinds this recipe knows. Every other kind of a
+# Flux group is refused: a new kind may follow a ref that moves.
+FLUX_KINDS = {
+    "source.toolkit.fluxcd.io": {"GitRepository", "OCIRepository", "HelmRepository", "HelmChart", "Bucket", "ExternalArtifact"},
+    "kustomize.toolkit.fluxcd.io": {"Kustomization"},
+    "helm.toolkit.fluxcd.io": {"HelmRelease"},
+    "notification.toolkit.fluxcd.io": {"Alert", "Provider", "Receiver"},
+    "image.toolkit.fluxcd.io": {"ImageRepository", "ImagePolicy", "ImageUpdateAutomation"},
+}
+FLUX_GROUPS = tuple(FLUX_KINDS)
+# Flux's postBuild substitution works on the YAML text of an object. A
+# ${...} that does not close in the same string could take in the next
+# fields. Only ${NAME}, ${NAME:=default} and ${NAME:-default} with a plain
+# default are allowed, in one string.
+PLAIN_VAR = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*(:?[-=][^${}\n\r]*)?\}")
 EXACT_VERSION = re.compile(r"^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")
 SHA = re.compile(r"^[0-9a-f]{40}([0-9a-f]{24})?$")
@@ -221,24 +235,27 @@ class Walker:
                     full = self.inside(d, p["path"], f"{name} {key}")
                     if key != "replacements":
                         self.no_sops(full, f"{name} {key}")
-                if isinstance(p, dict) and "ENC[" in str(p.get("patch", "")):
+                if "ENC[" in str(p.get("patch", "")):
                     raise Refused(f"{name} {key}: a patch is SOPS encrypted. Flux would decrypt it after this check. Fix: do not encrypt patches")
         for gen in ("configmapgenerator", "secretgenerator"):
             for g in self.items(k, gen, name):
                 if isinstance(g, dict):
-                    self.files(d, g, ("files", "envs", "env"), f"{name} {gen}")
+                    if "ENC[" in json.dumps(g.get("literals"), default=str):
+                        raise Refused(f"{name} {gen}: a literal is SOPS encrypted. Flux would decrypt it after this check, and the name hash would change. Fix: use a SOPS encrypted Secret instead")
+                    self.files(d, g, ("files", "envs", "env"), f"{name} {gen}", sops=True)
 
-    def no_sops(self, full, what):
-        """Flux decrypts patch files before its build, so a patch must be
-        plain: else it could change any object after this check."""
+    def no_sops(self, full, what, kind="patches"):
+        """Flux decrypts patch and generator files before its build, so they
+        must be plain: else they could change objects after this check."""
         if os.path.isfile(full):
             if os.path.getsize(full) > MAX_FILE:
-                raise Refused(f"{what}: {os.path.relpath(full, self.tree)} is larger than {MAX_FILE} bytes. Fix: make the patch smaller")
+                raise Refused(f"{what}: {os.path.relpath(full, self.tree)} is larger than {MAX_FILE} bytes. Fix: make the file smaller")
             with open(full, "rb") as f:
-                if b"ENC[" in f.read(MAX_FILE + 1):
-                    raise Refused(f"{what}: {os.path.relpath(full, self.tree)} is SOPS encrypted. Flux would decrypt it after this check. Fix: do not encrypt patches")
+                data = f.read(MAX_FILE + 1)
+            if b"ENC[" in data:
+                raise Refused(f"{what}: {os.path.relpath(full, self.tree)} is SOPS encrypted. Flux would decrypt it after this check. Fix: do not encrypt {kind}; use a SOPS encrypted Secret")
 
-    def files(self, d, g, keys, what):
+    def files(self, d, g, keys, what, sops=False):
         for key in keys:
             v = g.get(key)
             if v is None:
@@ -247,7 +264,12 @@ class Walker:
                 f = str(f)
                 if key == "files" and "=" in f:
                     f = f.split("=", 1)[1]
-                self.inside(d, f, f"{what} {key}")
+                full = self.inside(d, f, f"{what} {key}")
+                if sops:
+                    # Flux decrypts generator files before its build: the
+                    # content, and so the name hash, would differ from
+                    # what this check built.
+                    self.no_sops(full, f"{what} {key}", "generator inputs")
 
     def items(self, k, key, name):
         v = k.get(key)
@@ -303,6 +325,10 @@ def objects(path):
             continue
         if not isinstance(doc, dict):
             raise Refused("the build output holds a document that is not an object")
+        if "items" in doc:
+            # Flux applies each item of a list as an object of its own, and
+            # the rules here read only the outer object.
+            raise Refused(f"the build output holds a {clean(doc.get('kind'))} with items (a list of objects). Fix: write each object out on its own")
         md = doc.get("metadata") or {}
         out.append((str(doc.get("kind", "")), str(md.get("namespace") or ""), str(md.get("name") or ""), doc))
     return out
@@ -320,6 +346,27 @@ def spec(doc):
     return s if isinstance(s, dict) else {}
 
 
+def strings(o):
+    """Every key and string value of a document, all the way down."""
+    if isinstance(o, dict):
+        for k, v in o.items():
+            yield str(k)
+            yield from strings(v)
+    elif isinstance(o, list):
+        for v in o:
+            yield from strings(v)
+    elif isinstance(o, str):
+        yield o
+
+
+def open_var(doc):
+    """A string with a ${ that is not a plain, closed variable (PLAIN_VAR)."""
+    for x in strings(doc):
+        if "${" in PLAIN_VAR.sub("", x):
+            return x
+    return None
+
+
 def source_refs(kind, s):
     """The references to a source in a Flux object: (what, ref, (default
     kind, kinds that may be outside the repo...))."""
@@ -332,7 +379,8 @@ def source_refs(kind, s):
     elif kind == "HelmRelease":
         chart = s.get("chart") if isinstance(s.get("chart"), dict) else {}
         cs = chart.get("spec") if isinstance(chart.get("spec"), dict) else {}
-        # A HelmRepository only serves charts by their exact version.
+        # A chart version of a HelmRepository is exact, but its content can
+        # be published again (README of the recipe, "Pinned artifacts").
         add("spec.chart.spec.sourceRef", cs.get("sourceRef"), ("HelmRepository", "HelmRepository"))
     elif kind == "HelmChart":
         add("spec.sourceRef", s.get("sourceRef"), ("HelmRepository", "HelmRepository"))
@@ -350,7 +398,9 @@ def cmd_objects(a):
         gated.add(("Kustomization",) + ref(k))
     objs = objects(a.built)
     # The Flux sources of the build, by kind, namespace ("" for none) and name.
-    names = {(k, ns, n) for k, ns, n, d in objs if str(d.get("apiVersion", "")).startswith("source.toolkit.fluxcd.io/")}
+    # A suspended source keeps its old artifact when its pin changes, so it
+    # does not count as pinned.
+    names = {(k, ns, n) for k, ns, n, d in objs if str(d.get("apiVersion", "")).startswith("source.toolkit.fluxcd.io/") and spec(d).get("suspend") is not True}
     problems = []
     for kind, ns, name, doc in objs:
         flux = str(doc.get("apiVersion", "")).find(FLUX) >= 0
@@ -360,6 +410,10 @@ def cmd_objects(a):
         # must not change what makes an object gated or pinned.
         if any("${" in str(x) for x in (doc.get("apiVersion"), kind, md.get("name"), md.get("namespace"))) or (flux and "${" in json.dumps(doc)):
             problems.append(f"{label} has a ${{...}} variable in its kind, name, namespace, or (a Flux object) anywhere. Flux would change it in the cluster after this check. Fix: write the value out")
+            continue
+        bad = open_var(doc)
+        if bad is not None:
+            problems.append(f"{label} has {clean(bad, 80)}: a ${{ that is not one closed ${{NAME}}, ${{NAME:=default}} or ${{NAME:-default}} in the same value. Flux's substitution could take in the next fields and change them after this check. Fix: close each variable in the same value")
             continue
         # Flux decrypts a SOPS object as a whole, after this check: only a
         # plain Secret may be encrypted.
@@ -382,6 +436,9 @@ def cmd_objects(a):
         if "fluxcd" in group and group not in FLUX_GROUPS:
             problems.append(f"{label}: the API group {clean(group)} is not one this recipe knows (it may make sources or artifacts that change with no tap, like an ArtifactGenerator, or a Flux Operator object). Fix: manage it outside the repo")
             continue
+        if group in FLUX_KINDS and kind not in FLUX_KINDS[group]:
+            problems.append(f"{label}: the kind {clean(kind)} of {clean(group)} is not one this recipe knows, so it cannot check that it is pinned. Fix: manage it outside the repo, or ask for it in an issue")
+            continue
         if kind == "ExternalArtifact":
             problems.append(f"{label}: an ExternalArtifact can change with no tap. Fix: use a pinned GitRepository or OCIRepository")
             continue
@@ -400,6 +457,8 @@ def cmd_objects(a):
                 problems.append(f"{label}: its {what} is the gated GitRepository {src[1]}. It would apply a part of the commit that no rule of this recipe read. Fix: use only the Kustomizations of the settings with it")
             elif t_kind not in kinds[1:] and (t_kind, t_ns, t_name) not in names:
                 problems.append(f"{label}: its {what} {clean(t_kind)} {clean(t_name)} is not in the repo, so this recipe cannot check that it is pinned. Fix: put the source in the repo, pinned")
+        if group == "source.toolkit.fluxcd.io" and s.get("suspend") is True:
+            problems.append(f"{label} is suspended (spec.suspend: true). Flux keeps its old artifact when its pin changes, so a Kustomization could apply content that is not the pinned one. Fix: remove spec.suspend")
         r = s.get("ref") if isinstance(s.get("ref"), dict) else {}
         if kind == "GitRepository" and not SHA.match(str(r.get("commit", ""))):
             problems.append(f"{label} follows {clean(r.get('branch') or r.get('tag') or r.get('semver') or r.get('name') or 'the default branch')}, not an exact commit (spec.ref.commit). Its content would change with no tap. Fix: pin spec.ref.commit, or move it out of the repo behind its own gate")
@@ -459,6 +518,27 @@ def walk_keys(o, found, path=()):
             walk_keys(v, found, path)
 
 
+def flux_detail(doc):
+    """Where a Flux source or Kustomization points: the owner must judge it,
+    as the content behind it is not checked here."""
+    s = spec(doc)
+    r = s.get("ref") if isinstance(s.get("ref"), dict) else {}
+    parts = []
+    for key, val in (("url", s.get("url")), ("commit", r.get("commit")), ("digest", r.get("digest")),
+                     ("tag", r.get("tag")), ("branch", r.get("branch")), ("chart", s.get("chart") if isinstance(s.get("chart"), str) else None),
+                     ("version", s.get("version")), ("path", s.get("path"))):
+        if val:
+            parts.append(f"{key} {clean(val, 100)}")
+    sref = s.get("sourceRef") if isinstance(s.get("sourceRef"), dict) else {}
+    if sref:
+        parts.append(f"source {clean(sref.get('kind'), 40)} {clean(sref.get('name'), 60)}")
+    chart = s.get("chart") if isinstance(s.get("chart"), dict) else {}
+    cs = chart.get("spec") if isinstance(chart.get("spec"), dict) else {}
+    if cs:
+        parts.append(f"chart {clean(cs.get('chart'), 60)} {clean(cs.get('version'), 40)}")
+    return ": " + ", ".join(parts) if parts else ""
+
+
 def cmd_summary(a):
     def group(doc):
         return str(doc.get("apiVersion", "")).split("/")[0] if "/" in str(doc.get("apiVersion", "")) else ""
@@ -478,7 +558,7 @@ def cmd_summary(a):
         if key[0] == "Secret" and key in changed:
             warns.append(f"{label(key)} changed (its values are not shown)")
         if FLUX in str(doc.get("apiVersion", "")):
-            warns.append(f"{label(key)} is a Flux object ({'new' if key in added else 'changed'})")
+            warns.append(f"{label(key)} is a Flux object ({'new' if key in added else 'changed'}){flux_detail(doc)}")
         found = set()
         walk_keys(doc, found)
         for f in sorted(found):
@@ -570,6 +650,10 @@ def cmd_source(a):
         raise Refused(f"the GitRepository {clean((g.get('metadata') or {}).get('name'))} has no full spec.ref.commit, so Flux follows the branch with no tap. Fix: set spec.ref.commit to the commit that runs now (README.md of the recipe, \"Setup\")")
     if spec(g).get("ignore"):
         raise Refused(f"the GitRepository {clean((g.get('metadata') or {}).get('name'))} has spec.ignore, so Flux could apply other objects than the rules of check read. Fix: remove spec.ignore")
+    for key, why in (("sparseCheckout", "keeps only some folders, so Flux could build another kustomization than check did"),
+                     ("suspend", "keeps the old artifact, so the pin would not take effect")):
+        if spec(g).get(key):
+            raise Refused(f"the GitRepository {clean((g.get('metadata') or {}).get('name'))} has spec.{key}, which {why}. Fix: remove spec.{key}")
     if spec(g).get("include"):
         raise Refused(f"the GitRepository {clean((g.get('metadata') or {}).get('name'))} has spec.include, which adds files that the rules of check did not read. Fix: remove spec.include")
 
@@ -606,6 +690,25 @@ def cmd_gated(a):
             raise Refused(f"the Kustomization {name} has spec.{key}. Flux would change the objects of the repo after this check (a pin, a name or a namespace). Fix: put it in the kustomization.yaml of the repo")
 
 
+def cmd_instance(a):
+    """The instance config of pullgate, read by root: Flux builds path from
+    the top of the repo, so the tree must be the whole repo (no dir)."""
+    try:
+        import tomllib
+    except ImportError:
+        raise Refused("python3 has no tomllib (Python 3.11 or later is needed). Fix: set python3 in the settings to a newer python3")
+    try:
+        with open(a.file, "rb") as f:
+            c = tomllib.load(f)
+    except OSError as e:
+        raise Refused(f"{a.file} cannot be read: {clean(e)}. Fix: set instance_config in the settings to the instance config of pullgate")
+    except tomllib.TOMLDecodeError as e:
+        raise Refused(f"{a.file} is not valid TOML: {clean(e)}")
+    repo = c.get("repo") if isinstance(c.get("repo"), dict) else {}
+    if repo.get("dir"):
+        raise Refused(f"{a.file} sets [repo] dir = {clean(repo.get('dir'))}. Flux builds path from the top of the repo, so the rules of check would read another folder. Fix: remove dir, and set path in the settings of the recipe instead")
+
+
 def main():
     p = argparse.ArgumentParser()
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -633,9 +736,11 @@ def main():
     g.add_argument("--source", required=True)
     g.add_argument("--path", required=True)
     g.add_argument("--built", default="")
+    i = sub.add_parser("instance")
+    i.add_argument("--file", required=True)
     a = p.parse_args()
     try:
-        {"rules": cmd_rules, "objects": cmd_objects, "same": cmd_same, "summary": cmd_summary, "health": cmd_health, "gated": cmd_gated, "source": cmd_source}[a.cmd](a)
+        {"rules": cmd_rules, "objects": cmd_objects, "same": cmd_same, "summary": cmd_summary, "health": cmd_health, "gated": cmd_gated, "source": cmd_source, "instance": cmd_instance}[a.cmd](a)
     except Refused as e:
         print(f"flux: {e}.", file=sys.stderr)
         sys.exit(1)

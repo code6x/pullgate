@@ -64,6 +64,13 @@ commits of the branch.
 
 Do not set `dir` in `[repo]` of the instance config: Flux builds `path`
 from the top of the repo, so the check must read the whole repo too.
+`apply` reads the instance config (`instance_config`, by default
+`/etc/pullgate/NAME.toml`) and refuses to run when it sets `dir`.
+
+The gated `GitRepository` must not have `spec.ignore`, `spec.include`,
+`spec.sparseCheckout` or `spec.suspend`: each one would make Flux build
+other files than the check read, or keep the old artifact. `apply`
+checks this before the patch.
 
 **2. The Role.** A service account with only what the recipe needs:
 `get` and `patch` on the one `GitRepository`, and `get` and `patch` on
@@ -129,6 +136,7 @@ The host needs `kubectl`, `flux`, `kustomize` (or `kubectl kustomize`) and
 | `kustomize` | `/usr/bin/kustomize` | the program for `kustomize build`; empty: `kubectl kustomize` |
 | `python3` | `/usr/bin/python3` | python3 with PyYAML |
 | `kubeconfig` | | the kubeconfig of the service account: a file of root, mode 0600 |
+| `instance_config` | `/etc/pullgate/NAME.toml` | the instance config of pullgate; `apply` refuses it with `[repo] dir` |
 | `namespace` | `flux-system` | the namespace of the gated objects |
 | `source` | | the name of the gated `GitRepository` |
 | `kustomizations` | | the gated `Kustomization` objects, reconciled and waited for in this order |
@@ -146,6 +154,12 @@ objects:
   a semver can move);
 - an `OCIRepository` without `spec.ref.digest` (`sha256:…`);
 - a `Bucket` (it cannot be pinned);
+- a source with `spec.suspend: true`: Flux keeps its old artifact when
+  its pin changes, so it does not count as pinned;
+- a kind of a Flux API group that the recipe does not know (a new kind
+  may follow a ref that moves);
+- a document with `items:` (a `List`): Flux applies each item, but the
+  rules read only the outer object;
 - a `HelmRelease` or `HelmChart` without one exact chart version (no `*`,
   `>`, `<`, `^`, `~`, `x` or range), and a `HelmRelease` whose `chartRef`
   is not in the repo (so its pin cannot be checked);
@@ -161,6 +175,10 @@ objects:
 - a `${…}` variable in the kind, name or namespace of any object, or
   anywhere in a Flux object: Flux's `postBuild` substitution would change
   it after the check;
+- in any object, a `${` that is not one closed `${NAME}`,
+  `${NAME:=default}` or `${NAME:-default}` (a plain default) in the same
+  value or key: Flux substitutes the YAML text of the object, so an open
+  `${X:=` could take in the next fields and change them;
 - a SOPS encrypted object that is not a `Secret` (`apiVersion: v1`), and
   `ENC[…]` in the kind, name or namespace of any object or anywhere in a
   Flux object: Flux decrypts after the check, into any object;
@@ -177,6 +195,10 @@ namespace and name (an object with no namespace matches only a reference
 with no namespace).
 
 Use an OCI `HelmRepository` with a pinned `OCIRepository` where you can.
+An exact chart version from a `HelmRepository` is a name, not a pin of
+the content: the chart server can publish that version again with other
+content, and Flux could install it later with no tap. Only a `chartRef`
+to an `OCIRepository` with a digest pins the content.
 
 ## check (the check user, data only)
 
@@ -200,7 +222,10 @@ files than the check read. Then it refuses:
   not in the commit, and a path
   that kustomize could read as a remote repo (a `:`, `@`, `?` or `\`, or a
   first folder with a dot, like `github.com/…`);
-- a `patches:` or `patchesJson6902:` entry that is not a mapping, a patch file with `ENC[` (Flux decrypts patches before its build), and
+- a `patches:` or `patchesJson6902:` entry that is not a mapping, a patch file with `ENC[` (Flux decrypts patches before its build), a
+  `configMapGenerator:` or `secretGenerator:` file or literal with
+  `ENC[` (Flux decrypts them before its build too, so the content and the
+  name hash would differ), and
   an inline `patchesStrategicMerge` entry (use `patches:` with `patch:`);
 - a generator, transformer or validator that is not in the recipe's list
   of kustomize's own (`apiVersion: builtin`, no Helm), that names a
@@ -219,7 +244,9 @@ the objects as data and refuses:
 - an object that breaks a rule of "Pinned artifacts".
 
 It exits 3 ("nothing to apply") when the built objects of the old tree and
-the new tree are the same.
+the new tree are the same, but never after a failed apply
+(`PULLGATE_FAILED_SHA` is set): Flux may still be pinned to the failed
+commit, so a commit with the old objects must still be asked.
 
 ## summary (the check user, data only)
 
@@ -227,7 +254,10 @@ The objects that are new, removed or changed (`kind namespace/name`).
 `WARN: ` lines come first: a `ClusterRole`, `ClusterRoleBinding` or
 `CustomResourceDefinition`, a removed `Namespace`, a changed `Secret` (by
 name only, never a value), `hostPath`, `privileged: true`,
-`hostNetwork: true`, and every Flux object. A last line says that Flux
+`hostNetwork: true`, and every Flux object. For a Flux object the line
+also shows where it points (`url`, `commit`, `digest`, `tag`, `branch`,
+`version`, `path`, its source and chart): the recipe does not read the
+content behind another source, so the owner must judge it. A last line says that Flux
 applies this with its own variable substitution and decryption
 (`postBuild`, SOPS), so the cluster sees more than this list.
 
