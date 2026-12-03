@@ -72,10 +72,25 @@ The gated `GitRepository` must not have `spec.ignore`, `spec.include`,
 other files than the check read, or keep the old artifact. `apply`
 checks this before the patch.
 
+Only the Kustomizations of the settings may build from the gated
+`GitRepository`. `apply` lists the Kustomizations of all namespaces and
+refuses to run when another one uses the gated source (also one of
+another pullgate instance with another path): no rule of this instance
+would read its path. Use one `GitRepository` for each instance.
+
+No `GitRepository` in the repo may point to this same repo: it could pin
+another commit (also of another branch) that the owner never saw. `apply`
+compares its `spec.url` with the URL of the gated source and of
+`[repo]` in the instance config, and refuses it.
+
 **2. The Role.** A service account with only what the recipe needs:
-`get` and `patch` on the one `GitRepository`, and `get` and `patch` on
+`get` and `patch` on the one `GitRepository`, `get` and `patch` on
 the Kustomizations of the settings (`flux reconcile` sets an annotation),
-each by its name (`resourceNames`).
+each by its name (`resourceNames`), and, in a `ClusterRole`, `list` on
+Kustomizations in all namespaces (to find another one on the gated
+source; `list` cannot be limited by name). The `list` shows the specs of
+all Kustomizations, with their `postBuild.substitute` values: keep no
+secret there.
 
 ```yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -92,6 +107,28 @@ rules:
   resources: ["kustomizations"]
   resourceNames: ["infra", "apps"]
   verbs: ["get", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: pullgate-example-app-list
+rules:
+- apiGroups: ["kustomize.toolkit.fluxcd.io"]
+  resources: ["kustomizations"]
+  verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: pullgate-example-app-list
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: pullgate-example-app-list
+subjects:
+- kind: ServiceAccount
+  name: pullgate-example-app
+  namespace: flux-system
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -154,12 +191,16 @@ objects:
   a semver can move);
 - an `OCIRepository` without `spec.ref.digest` (`sha256:…`);
 - a `Bucket` (it cannot be pinned);
-- a source with `spec.suspend: true`: Flux keeps its old artifact when
+- a source with `spec.suspend` set to anything but `false`: Flux keeps its old artifact when
   its pin changes, so it does not count as pinned;
 - a kind of a Flux API group that the recipe does not know (a new kind
   may follow a ref that moves);
 - a document with `items:` (a `List`): Flux applies each item, but the
   rules read only the outer object;
+- a YAML merge key (`<<`), here and in the kustomization files: YAML
+  parsers do not agree on which key wins;
+- a `${` in any key: after the substitution it could be another key
+  (like `items`);
 - a `HelmRelease` or `HelmChart` without one exact chart version (no `*`,
   `>`, `<`, `^`, `~`, `x` or range), and a `HelmRelease` whose `chartRef`
   is not in the repo (so its pin cannot be checked);
@@ -225,7 +266,8 @@ files than the check read. Then it refuses:
 - a `patches:` or `patchesJson6902:` entry that is not a mapping, a patch file with `ENC[` (Flux decrypts patches before its build), a
   `configMapGenerator:` or `secretGenerator:` file or literal with
   `ENC[` (Flux decrypts them before its build too, so the content and the
-  name hash would differ), and
+  name hash would differ), a generator file that is a kustomization file
+  (Flux may write it before its build), and
   an inline `patchesStrategicMerge` entry (use `patches:` with `patch:`);
 - a generator, transformer or validator that is not in the recipe's list
   of kustomize's own (`apiVersion: builtin`, no Helm), that names a

@@ -1246,7 +1246,10 @@ of it again as root before the patch, checks that each gated
 suffix, and no `postBuild` variables from
 an object of the repo, that the gated source is pinned to a commit and has no `spec.ignore`,
 `spec.include`, `spec.sparseCheckout` or `spec.suspend`, that the
-instance config has no `[repo] dir`, and pins
+instance config has no `[repo] dir`, that no other Kustomization of the
+cluster builds from the gated source, and that no `GitRepository` of
+the build points to this same repo (it could pin a commit that the owner
+never saw), and pins
 the full SHA from pullgate. The summary shows where each new or changed
 Flux object points (URL, commit, digest, version, path), so the owner can
 judge a new source.
@@ -1258,7 +1261,9 @@ Flux already has from elsewhere (not in the repo) are not checked. The
 content of another pinned source of the repo is not read by the rules: a
 pin fixes it, but the owner must trust it. A chart version of a
 `HelmRepository` is a name, not a pin of the content: the chart server
-can publish it again. `apply` rebuilds as root with
+can publish it again. The service account can list all Kustomizations
+of the cluster, with their specs. The same-repo check compares
+URLs as text, so a mirror of the repo under another path is not found. `apply` rebuilds as root with
 network access; the rules above are what keeps it local. The
 kubeconfig of the recipe can patch the gated `GitRepository`: whoever
 gets root on the pullgate host can pin any commit of the branch.

@@ -94,6 +94,7 @@ fx_all() {
 fx_instance() {
 	_ic=$(pg_setting instance_config)
 	[ -n "$_ic" ] || _ic=/etc/pullgate/$NAME.toml
+	FX_INSTANCE=$_ic
 	fx_py instance --file "$_ic" || pg_die "apply: the instance config $_ic is not as this recipe needs (above). Nothing was changed."
 }
 
@@ -119,7 +120,18 @@ fx_gated() {
 		echo "flux: the GitRepository $NAMESPACE/$SOURCE cannot be read with $KCONF (above). Fix: make it by hand (README.md of the recipe, \"Setup\") and check the Role." >&2
 		return 1
 	}
-	fx_py source --file "$FX_TMP/gated.json" || return 1
+	fx_py source --file "$FX_TMP/gated.json" --built "${1:-}" --instance "${FX_INSTANCE:-}" || return 1
+	fx_kubectl get kustomizations --all-namespaces -o json >"$FX_TMP/all.json" || {
+		echo "flux: the Kustomizations of the cluster cannot be listed with $KCONF (above). Fix: give the service account list on kustomizations in all namespaces (README.md of the recipe, \"The Role\")." >&2
+		return 1
+	}
+	set -f
+	# shellcheck disable=SC2046
+	fx_py others --file "$FX_TMP/all.json" --source "$NAMESPACE/$SOURCE" $(fx_ks_args) || {
+		set +f
+		return 1
+	}
+	set +f
 	for _k in $KS; do
 		fx_kubectl get kustomization "$_k" -o json >"$FX_TMP/gated.json" || {
 			echo "flux: the Kustomization $NAMESPACE/$_k cannot be read with $KCONF (above). Fix: make it by hand (README.md of the recipe, \"Setup\") and check the Role." >&2

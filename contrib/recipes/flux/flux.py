@@ -12,6 +12,7 @@ says what each rule is for. Run it with python3 -I.
   flux.py health   --sha SHA --source F --kustomization F...  (exit 10: wait)
   flux.py gated    --file F --source NS/NAME --path P   (a gated Kustomization)
   flux.py instance --file F                     (the instance config: no [repo] dir)
+  flux.py others   --file F --source NS/NAME --kustomization NS/NAME...
 """
 
 import argparse
@@ -116,6 +117,9 @@ class NoDupLoader(yaml.SafeLoader):
     def construct_mapping(self, node, deep=False):
         seen = set()
         for k, _ in node.value:
+            if k.tag == "tag:yaml.org,2002:merge" or getattr(k, "value", None) == "<<":
+                # YAML parsers do not agree on which key wins with <<.
+                raise Refused("a YAML merge key (<<) is used. Fix: write the keys out")
             key = self.construct_object(k, deep=True)
             try:
                 if key in seen:
@@ -265,6 +269,10 @@ class Walker:
                 if key == "files" and "=" in f:
                     f = f.split("=", 1)[1]
                 full = self.inside(d, f, f"{what} {key}")
+                if os.path.basename(full) in KUSTOMIZATION_NAMES:
+                    # Flux may write the kustomization file before its
+                    # build, so its content would differ from this check.
+                    raise Refused(f"{what} {key}: {clean(f)} is a kustomization file. Flux may change it before its build. Fix: read another file")
                 if sops:
                     # Flux decrypts generator files before its build: the
                     # content, and so the name hash, would differ from
@@ -346,24 +354,29 @@ def spec(doc):
     return s if isinstance(s, dict) else {}
 
 
-def strings(o):
-    """Every key and string value of a document, all the way down."""
+def strings(o, path=""):
+    """Every key and string value of a document, all the way down: (the
+    path of keys where it is, the text, whether it is a key)."""
     if isinstance(o, dict):
         for k, v in o.items():
-            yield str(k)
-            yield from strings(v)
+            p = f"{path}.{k}" if path else str(k)
+            yield p, str(k), True
+            yield from strings(v, p)
     elif isinstance(o, list):
-        for v in o:
-            yield from strings(v)
+        for i, v in enumerate(o):
+            yield from strings(v, f"{path}[{i}]")
     elif isinstance(o, str):
-        yield o
+        yield path, o, False
 
 
 def open_var(doc):
-    """A string with a ${ that is not a plain, closed variable (PLAIN_VAR)."""
-    for x in strings(doc):
-        if "${" in PLAIN_VAR.sub("", x):
-            return x
+    """The key path of a key with any ${ (after the substitution it could
+    be another key, like items), or of a value with a ${ that is not a
+    plain, closed variable (PLAIN_VAR). Never the value: it may be a
+    Secret's."""
+    for p, x, key in strings(doc):
+        if "${" in (x if key else PLAIN_VAR.sub("", x)):
+            return p
     return None
 
 
@@ -400,7 +413,7 @@ def cmd_objects(a):
     # The Flux sources of the build, by kind, namespace ("" for none) and name.
     # A suspended source keeps its old artifact when its pin changes, so it
     # does not count as pinned.
-    names = {(k, ns, n) for k, ns, n, d in objs if str(d.get("apiVersion", "")).startswith("source.toolkit.fluxcd.io/") and spec(d).get("suspend") is not True}
+    names = {(k, ns, n) for k, ns, n, d in objs if str(d.get("apiVersion", "")).startswith("source.toolkit.fluxcd.io/") and spec(d).get("suspend", False) is False}
     problems = []
     for kind, ns, name, doc in objs:
         flux = str(doc.get("apiVersion", "")).find(FLUX) >= 0
@@ -408,24 +421,24 @@ def cmd_objects(a):
         md = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
         # Flux's postBuild substitution changes ${...} in the cluster; it
         # must not change what makes an object gated or pinned.
-        if any("${" in str(x) for x in (doc.get("apiVersion"), kind, md.get("name"), md.get("namespace"))) or (flux and "${" in json.dumps(doc)):
+        if any("${" in str(x) for x in (doc.get("apiVersion"), kind, md.get("name"), md.get("namespace"))) or (flux and "${" in json.dumps(doc, default=str)):
             problems.append(f"{label} has a ${{...}} variable in its kind, name, namespace, or (a Flux object) anywhere. Flux would change it in the cluster after this check. Fix: write the value out")
-            continue
-        bad = open_var(doc)
-        if bad is not None:
-            problems.append(f"{label} has {clean(bad, 80)}: a ${{ that is not one closed ${{NAME}}, ${{NAME:=default}} or ${{NAME:-default}} in the same value. Flux's substitution could take in the next fields and change them after this check. Fix: close each variable in the same value")
             continue
         # Flux decrypts a SOPS object as a whole, after this check: only a
         # plain Secret may be encrypted.
         if "sops" in doc and not (doc.get("apiVersion") == "v1" and kind == "Secret"):
             problems.append(f"{label} is SOPS encrypted, and is not a Secret (apiVersion v1). Flux would decrypt it into any object after this check. Fix: encrypt only Secrets")
             continue
-        if any("ENC[" in str(x) for x in (doc.get("apiVersion"), kind, md.get("name"), md.get("namespace"))) or (flux and "ENC[" in json.dumps(doc)):
+        if any("ENC[" in str(x) for x in (doc.get("apiVersion"), kind, md.get("name"), md.get("namespace"))) or (flux and "ENC[" in json.dumps(doc, default=str)):
             problems.append(f"{label} has a SOPS value (ENC[...]) in its kind, name, namespace, or (a Flux object) anywhere. Flux would change it in the cluster after this check. Fix: do not encrypt it")
             continue
         meta = json.dumps([md.get("labels"), md.get("annotations")], default=str)
         if "${" in meta or "ENC[" in meta:
             problems.append(f"{label} has a ${{...}} variable or a SOPS value (ENC[...]) in its labels or annotations. Flux would change them after this check, maybe into an apply policy. Fix: write them out, and encrypt only data and stringData")
+            continue
+        bad = open_var(doc)
+        if bad is not None:
+            problems.append(f"{label} has, at {clean(bad, 80)}, a ${{ in a key, or a ${{ that is not one closed ${{NAME}}, ${{NAME:=default}} or ${{NAME:-default}} in the same value. Flux's substitution could take in the next fields and change them after this check. Fix: close each variable in the same value")
             continue
         for part in ("labels", "annotations"):
             ann = md.get(part) if isinstance(md.get(part), dict) else {}
@@ -457,8 +470,8 @@ def cmd_objects(a):
                 problems.append(f"{label}: its {what} is the gated GitRepository {src[1]}. It would apply a part of the commit that no rule of this recipe read. Fix: use only the Kustomizations of the settings with it")
             elif t_kind not in kinds[1:] and (t_kind, t_ns, t_name) not in names:
                 problems.append(f"{label}: its {what} {clean(t_kind)} {clean(t_name)} is not in the repo, so this recipe cannot check that it is pinned. Fix: put the source in the repo, pinned")
-        if group == "source.toolkit.fluxcd.io" and s.get("suspend") is True:
-            problems.append(f"{label} is suspended (spec.suspend: true). Flux keeps its old artifact when its pin changes, so a Kustomization could apply content that is not the pinned one. Fix: remove spec.suspend")
+        if group == "source.toolkit.fluxcd.io" and s.get("suspend", False) is not False:
+            problems.append(f"{label} is suspended, or may be (spec.suspend is not false). Flux keeps its old artifact when its pin changes, so a Kustomization could apply content that is not the pinned one. Fix: remove spec.suspend")
         r = s.get("ref") if isinstance(s.get("ref"), dict) else {}
         if kind == "GitRepository" and not SHA.match(str(r.get("commit", ""))):
             problems.append(f"{label} follows {clean(r.get('branch') or r.get('tag') or r.get('semver') or r.get('name') or 'the default branch')}, not an exact commit (spec.ref.commit). Its content would change with no tap. Fix: pin spec.ref.commit, or move it out of the repo behind its own gate")
@@ -641,10 +654,39 @@ def cmd_health(a):
     print("flux: the source and every Kustomization are Ready at the commit.")
 
 
+def repo_key(url):
+    """A git URL as a lower case path with no scheme, user, host or .git:
+    two forms of one repo give the same key. Shorter keys match more (fail
+    closed)."""
+    u = str(url or "").strip().lower()
+    if "://" in u:
+        u = u.split("://", 1)[1]
+        u = u.split("/", 1)[1] if "/" in u else ""
+    elif ":" in u:
+        u = u.split(":", 1)[1]
+    u = u.strip("/")
+    if u.endswith(".git"):
+        u = u[:-4]
+    return u.strip("/")
+
+
 def cmd_source(a):
     """The gated GitRepository, read from the cluster by root: no
     spec.ignore, which could leave files out of what Flux applies."""
     g = get_json(a.file)
+    if a.built:
+        # Another GitRepository of the build on this repo could pin a
+        # commit that the owner never saw (also of another branch).
+        keys = {repo_key(spec(g).get("url"))}
+        if a.instance:
+            import tomllib
+            with open(a.instance, "rb") as f:
+                repo = tomllib.load(f).get("repo")
+            keys.add(repo_key(repo.get("url") if isinstance(repo, dict) else ""))
+        keys.discard("")
+        for kind, ns, name, doc in objects(a.built):
+            if kind == "GitRepository" and str(doc.get("apiVersion", "")).startswith("source.toolkit.fluxcd.io/") and repo_key(spec(doc).get("url")) in keys:
+                raise Refused(f"the build has the GitRepository {clean(ns)}/{clean(name)} on this same repo. It would apply a commit that the owner did not approve. Fix: use only the gated source for this repo")
     r = spec(g).get("ref") if isinstance(spec(g).get("ref"), dict) else {}
     if not SHA.match(str(r.get("commit", ""))):
         raise Refused(f"the GitRepository {clean((g.get('metadata') or {}).get('name'))} has no full spec.ref.commit, so Flux follows the branch with no tap. Fix: set spec.ref.commit to the commit that runs now (README.md of the recipe, \"Setup\")")
@@ -656,6 +698,24 @@ def cmd_source(a):
             raise Refused(f"the GitRepository {clean((g.get('metadata') or {}).get('name'))} has spec.{key}, which {why}. Fix: remove spec.{key}")
     if spec(g).get("include"):
         raise Refused(f"the GitRepository {clean((g.get('metadata') or {}).get('name'))} has spec.include, which adds files that the rules of check did not read. Fix: remove spec.include")
+
+
+def cmd_others(a):
+    """Every Kustomization of the cluster, read from the cluster by root:
+    only those of the settings may build from the gated source, else Flux
+    applies a folder that no rule read."""
+    src = ref(a.source)
+    want = {ref(k)[1] for k in a.kustomization or []}
+    items = get_json(a.file).get("items")
+    if not isinstance(items, list):
+        raise Refused(f"{a.file} has no list of Kustomizations")
+    for k in items:
+        if not isinstance(k, dict):
+            raise Refused(f"{a.file} holds an item that is not an object")
+        md = k.get("metadata") if isinstance(k.get("metadata"), dict) else {}
+        sref = spec(k).get("sourceRef") if isinstance(spec(k).get("sourceRef"), dict) else {}
+        if str(sref.get("kind") or "") == "GitRepository" and str(sref.get("name") or "") == src[1] and str(sref.get("namespace") or md.get("namespace") or src[0]) == src[0] and str(md.get("name") or "") not in want:
+            raise Refused(f"the Kustomization {clean(md.get('name'))} builds from the gated GitRepository {src[1]}, but it is not in kustomizations of the settings, so no rule reads its path. Fix: add it to kustomizations (with the same path), or point it to another source")
 
 
 def cmd_gated(a):
@@ -731,20 +791,26 @@ def main():
     h.add_argument("--kustomization", action="append")
     gs = sub.add_parser("source")
     gs.add_argument("--file", required=True)
+    gs.add_argument("--built", default="")
+    gs.add_argument("--instance", default="")
     g = sub.add_parser("gated")
     g.add_argument("--file", required=True)
     g.add_argument("--source", required=True)
     g.add_argument("--path", required=True)
     g.add_argument("--built", default="")
+    ot = sub.add_parser("others")
+    ot.add_argument("--file", required=True)
+    ot.add_argument("--source", required=True)
+    ot.add_argument("--kustomization", action="append")
     i = sub.add_parser("instance")
     i.add_argument("--file", required=True)
     a = p.parse_args()
     try:
-        {"rules": cmd_rules, "objects": cmd_objects, "same": cmd_same, "summary": cmd_summary, "health": cmd_health, "gated": cmd_gated, "source": cmd_source, "instance": cmd_instance}[a.cmd](a)
+        {"rules": cmd_rules, "objects": cmd_objects, "same": cmd_same, "summary": cmd_summary, "health": cmd_health, "gated": cmd_gated, "source": cmd_source, "instance": cmd_instance, "others": cmd_others}[a.cmd](a)
     except Refused as e:
         print(f"flux: {e}.", file=sys.stderr)
         sys.exit(1)
-    except (OSError, RecursionError) as e:
+    except (OSError, RecursionError, TypeError, ValueError) as e:
         print(f"flux: {clean(e)}. Fix: check the files of the commit.", file=sys.stderr)
         sys.exit(1)
 

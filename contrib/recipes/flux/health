@@ -25,11 +25,16 @@ end=$(($(date +%s) + timeout))
 fx_get() {
 	_left=$((end - $(date +%s)))
 	[ "$_left" -le 30 ] || _left=30
-	[ "$_left" -ge 1 ] || _left=1
+	# No time is left: no more reads.
+	[ "$_left" -ge 1 ] || {
+		late=1
+		return 1
+	}
 	fx_kubectl --request-timeout="${_left}s" get "$1" "$2" -o json >"$3"
 }
 while :; do
 	rc=0
+	late=
 	set -f
 	args=
 	fx_get gitrepository "$SOURCE" "$FX_TMP/source.json" || rc=1
@@ -43,7 +48,8 @@ while :; do
 		# shellcheck disable=SC2086 # the paths are our own, with no space
 		fx_py health --sha "$PULLGATE_SHA" --source "$FX_TMP/source.json" $args >"$FX_TMP/health.out" 2>&1 || rc=$?
 	else
-		echo "kubectl get failed (above)" >"$FX_TMP/health.out"
+		# With no time left for a read, the last state read is the reason.
+		[ -n "$late" ] && [ -s "$FX_TMP/health.out" ] || echo "kubectl get failed (above)" >"$FX_TMP/health.out"
 		rc=10
 	fi
 	set +f
