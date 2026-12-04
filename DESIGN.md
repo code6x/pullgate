@@ -962,7 +962,9 @@ boot ID is new, and health decides. That is safe, because `apply` exits
 health after the boot leaves the phase: health runs again at the next
 boot, or at `systemctl start pullgate-boot@NAME.service`. A
 re-apply after a drift cannot end with a reboot: there, exit 10 is a
-failure.
+failure. The reboot is for the whole host: on a host with more than one
+instance, it cuts off an apply of another instance that runs at the same
+time, and that instance pauses (a crash, below).
 
 **Changes to the gate.** An approved commit may change the gate itself: the
 host config, the units, or the pullgate binary, when the `apply` command

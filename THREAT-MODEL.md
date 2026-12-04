@@ -1330,4 +1330,6 @@ trusted like `apply`. A host that reboots by itself during the phase
 `boot` (a power loss) runs health after that boot: that is safe, because
 `apply` exits 10 only when the staged change is in place. pullgate cannot
 see whether the boot loader booted the staged change: health must check
-it (the `bootc` recipe checks the booted image digest).
+it (the `bootc` recipe checks the booted image digest). The reboot is for
+the whole host: an apply of another instance that runs at the same time
+is cut off, and that instance pauses (fail closed).
