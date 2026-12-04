@@ -2867,9 +2867,9 @@ GitHub not reachable, a timeout, a `5xx`, a `429`, a redirect, or any
 answer that pullgate cannot read: the tip **waits** (fail closed). A
 refused token (`401`, a `403` that is not a rate limit, `404`) gives the
 same once-a-day log line and notice as section 22; the posts and the
-promotion reads share that limit. A run makes one check for the tip and
-one for each question that can still be applied (open or replaced), each
-with the calls above; GitHub's rate limit of the token counts them all.
+promotion reads share that limit. A run makes at most one check for each
+commit: the tip, and each question that can still be applied (open or
+replaced), each with the calls above; GitHub's rate limit of the token counts them all.
 
 `pullgate status NAME` and `/status` have one line `promotion:` with what
 the last run found (in `state.json`, field `promotion`, absent without the
