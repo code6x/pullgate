@@ -53,7 +53,7 @@ type Env struct {
 	// ghdeploy.SendLimit.
 	GitHubSendLimit time.Duration
 	// BootIDFile is where the kernel's boot ID is read; "" is
-	// DefaultBootIDFile. Tests give their own file (--boot-id-file).
+	// DefaultBootIDFile. Only tests set it.
 	BootIDFile string
 
 	ghToken string // the token of [github]; read by New, never printed

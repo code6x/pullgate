@@ -169,8 +169,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	configDir := fs.String("config-dir", "/etc/pullgate", "")
 	stateDir := fs.String("state-dir", "/var/lib/pullgate", "")
 	spoolDir := fs.String("spool-dir", "/var/spool/pullgate", "")
-	// Tests only: where the kernel's boot ID is read.
-	bootIDFile := fs.String("boot-id-file", gate.DefaultBootIDFile, "")
 	showVersion := fs.Bool("version", false, "")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -227,7 +225,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 			log.Error("setup", "err", err)
 			return 78
 		}
-		env.BootIDFile = *bootIDFile
 		switch cmd {
 		case "run":
 			// /doctor from Telegram: root runs the checks that need no

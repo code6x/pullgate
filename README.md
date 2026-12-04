@@ -1011,7 +1011,12 @@ Health after the boot passed.". A failed health rolls back or holds by
   `pullgate status` and `/status` show `in progress: boot: waiting for the
   reboot since …`.
 - If the reboot command fails, reboot the host by hand: pullgate reports
-  after that boot. After one day with no reboot, one notice says so.
+  after that boot. After one day with no reboot, a notice says so, and
+  one more each day.
+- A reboot while the instance is paused or off runs no health; a notice
+  says how to start it after the resume.
+- The boot unit also runs the rollback `apply` when health fails. Give it
+  the same drop-in as `pullgate-apply@NAME.service`.
 - A power loss after the staging counts as the reboot: health decides.
 - In `mode = "auto"`, a push can reboot the host with no tap.
   `pullgate doctor` shows a note for it.

@@ -1312,7 +1312,9 @@ make root run it. The boot ID comes from the kernel
 (`/proc/sys/kernel/random/boot_id`), not from the repo or the listener,
 and must be a UUID. During the phase `boot`, root applies nothing else:
 `run` asks nothing, and every tap that comes in is dropped with a reply.
-After one day with no reboot, one notice says so. A re-apply after a drift
+After one day with no reboot, a notice says so, and one more each day.
+A reboot while the instance is paused or off runs no health, and a notice
+says so. A re-apply after a drift
 (DESIGN.md section 25) cannot end with a reboot: there, exit 10 is a
 failure. Health after the boot checks the booted system, and a failure
 rolls back or holds by `on_failure`, as any failed apply.

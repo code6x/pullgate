@@ -83,8 +83,8 @@ These rules come from issue #1. Each one has tests (section 14).
 | `check`, `summary` | `check_user` (default `pullgate-check`) | `pullgate run` | nothing |
 | `apply`, `health` | root | `pullgate apply` | what the owner's command needs |
 | `pullgate status NAME` | root | the owner | nothing |
-| `pullgate apply NAME --after-boot` | root | a service at each boot (`pullgate-boot@NAME.service`, only with `[commands] reboot`) | the state (section 10, "An apply that ends with a reboot") |
-| `reboot` | root | `pullgate apply`, after `apply` exited 10 | what the owner's command needs |
+| `pullgate apply NAME --after-boot` | root | a service at each boot (`pullgate-boot@NAME.service`, only with `[commands] reboot`) | the state; it runs `health`, and on a failure the rollback `apply` and `reboot` (section 10, "An apply that ends with a reboot") |
+| `reboot` | root | `pullgate apply` (also `--after-boot`, for a rollback), after `apply` exited 10 | what the owner's command needs |
 | `pullgate drift NAME` | root, in a read-only unit | a timer (`pullgate-drift@NAME.timer`, optional) | nothing; it only reads the host (section 25) |
 | `drift` | root, in the same read-only unit | `pullgate drift` | nothing |
 | `pullgate update` | root | a timer (`pullgate-update.timer`, daily), or a path unit (`pullgate-update.path`) for `/update` and a tap | the binary, the units, its own state (section 15) |
@@ -908,13 +908,20 @@ it". A recipe template may set `reboot` (it names a program, like
 3. It reports "SHA is staged. The host reboots now; pullgate reports after
    the boot.", with the report lines of `apply` (a rollback has none,
    section 11), and sends what waits for GitHub.
-4. It runs `reboot` as root, for at most 2 minutes. If it fails, the phase
+4. It runs `reboot` as root, for at most 2 minutes, with the environment
+   of section 11: `PULLGATE_SHA` is the commit that boots (in a rollback,
+   the last good one, with `PULLGATE_ROLLBACK=1`). If it fails, the phase
    stays, and a reply says "reboot the host by hand": the staged change is
-   the next boot anyway, and a reboot by hand finishes the apply.
+   the next boot anyway, and a reboot by hand finishes the apply. A
+   shutdown may end the command by a signal a moment before it stops
+   pullgate, so after a signal root waits 10 seconds before that reply.
 5. At each boot, `pullgate-boot@NAME.service` runs `pullgate apply NAME
    --after-boot`. It takes the lock and acts only in the phase `boot` or
    `boot-rollback`, and only when the boot ID differs from the saved one.
-   It does nothing while the instance is paused or off. It exports a fresh
+   While the instance is paused or off it runs no health, keeps the phase,
+   and sends a notice: "the host rebooted, but NAME is paused, so health
+   after the boot did not run", with the fix (resume, then `systemctl
+   start pullgate-boot@NAME.service`). Else it exports a fresh
    tree of the staged SHA and runs `health` with `PULLGATE_AFTER_BOOT=1`,
    for at most `boot_timeout` (no `health`: the boot is the check). Then:
    - success: step 3 above ("applied"), or "rolled back" after
@@ -935,9 +942,13 @@ treat it as a cut-off. They do nothing else: `run` fetches nothing and
 asks nothing (a `/check` gets the reply "pullgate waits for the reboot of
 SHA"), and every approval that comes in gets the reply "pullgate waits for
 the reboot of SHA" and is dropped. A re-apply after a drift (section 25)
-is not asked. When the phase is older than 24 hours, one notice goes
-out: "the host has not rebooted yet", or, when the boot ID is new already,
-that health after the boot has not run (the unit is not enabled).
+is not asked. When the phase is older than 24 hours, a notice goes out,
+and then one more each 24 hours while the phase lasts: "the host has not
+rebooted yet", or, when the boot ID is new already, that health after the
+boot has not run (the unit is not enabled, or it ran while the instance
+was paused). `pullgate status NAME --resume` in this phase clears it as a
+cut-off (section 13): the staged change may still be the next boot, so
+check the host first.
 
 **Crashes.** A crash or power loss before the save of step 2 is a
 cut-off, as below (phase `apply`). A power loss after it is a reboot: the
@@ -977,7 +988,9 @@ They run with an empty environment plus:
 - `PULLGATE_REAPPLY`: `1` for `apply` and `health` of the same commit
   again after a drift (section 25); not set otherwise.
 - `PULLGATE_AFTER_BOOT`: `1` for `health` after the boot, in an apply that
-  ends with a reboot (section 10); not set otherwise.
+  ends with a reboot (section 10); not set otherwise. The `reboot` command
+  gets `PULLGATE_INSTANCE`, `PULLGATE_SHA` (the commit that boots),
+  `PULLGATE_OLD_SHA` and `PULLGATE_ROLLBACK`, and no trees.
 - `PULLGATE_INSTANCES_FILE`: only for a manager (section 23): a
   read-only JSON file of root with its view of the host. Only `check`
   and `summary` use it; `apply` and `health` make it again themselves.

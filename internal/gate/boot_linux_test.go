@@ -176,6 +176,10 @@ func TestBootHealthFailsThenRollbackRebootsToo(t *testing.T) {
 	if got := f.read("reboots"); got != "\"phase\": \"boot\"\n\"phase\": \"boot-rollback\"" {
 		t.Fatalf("two reboots, each after its save: %q", got)
 	}
+	// As for apply: in a rollback, PULLGATE_SHA is the commit that boots.
+	if got := f.read("reboot-env"); got != "rb= sha="+b+"\nrb=1 sha="+a {
+		t.Fatalf("the environment of the reboot command: %q", got)
+	}
 	// The rollback has no report file (DESIGN.md section 11).
 	if !strings.Contains(f.read("log"), "apply rb staged report=\n") && !strings.HasSuffix(f.read("log"), "apply rb staged report=") {
 		t.Fatalf("the rollback got a report file: %s", f.read("log"))
@@ -374,6 +378,12 @@ func TestBootRunAndApplyWait(t *testing.T) {
 	if ms := f.outbox(); len(ms) != 0 {
 		t.Fatalf("a second notice: %+v", ms)
 	}
+	// One more a day later: the wait never goes quiet.
+	f.now = f.now.Add(BootWaitNotice)
+	f.run()
+	if ms := f.outbox(); !contains(ms, "The host has not rebooted yet") {
+		t.Fatalf("no notice on the second day: %+v", ms)
+	}
 }
 
 func TestBootRebootedButNoHealthNotice(t *testing.T) {
@@ -427,7 +437,7 @@ func TestBootStatusLines(t *testing.T) {
 		t.Fatalf("status:\n%s", s)
 	}
 	f.boot(2)
-	if s := status(); !strings.Contains(s, "boot: booted; health after the boot runs (staged "+sha) {
+	if s := status(); !strings.Contains(s, "boot: booted; health after the boot runs, or has not run yet (staged "+sha) || !strings.Contains(s, "systemctl status pullgate-boot@"+name+".service") {
 		t.Fatalf("status:\n%s", s)
 	}
 	// /status sends the same line.
@@ -539,4 +549,135 @@ func exitErr(t *testing.T, code int) error {
 		t.Fatalf("exit %d: %v", code, err)
 	}
 	return err
+}
+
+// TestBootAfterBootPausedOrOff: a reboot while the instance is paused or
+// off runs no health, keeps the phase, and says so; a start of the unit
+// after the resume ends the apply.
+func TestBootAfterBootPausedOrOff(t *testing.T) {
+	f := newFixture(t, ``, "")
+	withReboot(f, "")
+	sha := f.stageNew("one")
+	f.outbox()
+	if err := f.env.Dir.Pause("test"); err != nil {
+		t.Fatal(err)
+	}
+	f.boot(2)
+	if r := f.afterBoot(); r != Paused {
+		t.Fatalf("after the boot while paused: %s", r)
+	}
+	if f.read("health") != "" || f.state().InProgress == nil || f.state().Applied != "" {
+		t.Fatalf("health ran while paused: %s", f.read("health"))
+	}
+	if ms := f.outbox(); !contains(ms, "is paused, so health after the boot of") || !contains(ms, "systemctl start pullgate-boot@"+name+".service") {
+		t.Fatalf("%+v", ms)
+	}
+	if err := f.env.Dir.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	// Off: the same.
+	p := filepath.Join(f.cfg, f.name+".toml")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, append([]byte("mode = \"off\"\n"), b...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.load()
+	if r := f.afterBoot(); r != Off {
+		t.Fatalf("after the boot while off: %s", r)
+	}
+	if ms := f.outbox(); !contains(ms, "is off (mode = \"off\")") {
+		t.Fatalf("%+v", ms)
+	}
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.load()
+	if r := f.afterBoot(); r != Applied || f.state().Applied != sha {
+		t.Fatalf("after the resume: %s", r)
+	}
+}
+
+// TestBootIDUnreadableAfterBoot: no boot ID, no health; the phase stays.
+func TestBootIDUnreadableAfterBoot(t *testing.T) {
+	f := newFixture(t, ``, "")
+	withReboot(f, "")
+	f.stageNew("one")
+	if err := os.Remove(filepath.Join(f.ctrl, "boot_id")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.env.AfterBoot(context.Background()); err == nil || !strings.Contains(err.Error(), "Fix:") {
+		t.Fatalf("want an error with a fix: %v", err)
+	}
+	if f.read("health") != "" || f.state().InProgress == nil || f.state().InProgress.Phase != state.PhaseBoot {
+		t.Fatal("health ran, or the phase is gone, with no boot ID")
+	}
+	// A boot ID file that is not a regular file is refused too.
+	if err := os.Mkdir(filepath.Join(f.ctrl, "boot_id"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.env.AfterBoot(context.Background()); err == nil {
+		t.Fatal("a folder as the boot ID file must be refused")
+	}
+}
+
+// TestBootFixForward: a fix forward of a broken instance that ends with a
+// reboot ends the broken state when health after the boot passes, and
+// keeps it (no rollback) when it fails.
+func TestBootFixForward(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		f := newFixture(t, `on_failure = "rollback"`, "")
+		withReboot(f, "")
+		a := f.applyNew("one")
+		sha := f.stageNew("two")
+		f.outbox()
+		st := f.state()
+		st.Broken = &state.Broken{Since: f.now, SHA: a, OldSHA: a, Reason: "test"}
+		if err := f.env.Dir.Save(st); err != nil {
+			t.Fatal(err)
+		}
+		if fail {
+			f.touch("fail-boot-health")
+			f.touch("stage-rollback")
+		}
+		f.boot(2)
+		r := f.afterBoot()
+		st = f.state()
+		switch {
+		case !fail && (r != Applied || st.Broken != nil || st.Applied != sha):
+			t.Fatalf("fix forward passed: %s, %+v", r, st.Broken)
+		case fail && (r != StillBroken || st.Broken == nil || st.Broken.SHA != sha || st.InProgress != nil || strings.Contains(f.read("log"), "apply rb")):
+			t.Fatalf("fix forward failed: %s, %+v, log %s", r, st.Broken, f.read("log"))
+		}
+		ms := f.outbox()
+		if !fail && !contains(ms, "The fix forward worked") {
+			t.Fatalf("%+v", ms)
+		}
+		if fail && !contains(ms, "No rollback was tried") {
+			t.Fatalf("%+v", ms)
+		}
+	}
+}
+
+// TestBootRebootCommandKilled: a reboot command that a signal ends (a
+// shutdown) gets a short wait before the "failed" reply.
+func TestBootRebootCommandKilled(t *testing.T) {
+	old := rebootGrace
+	rebootGrace = 10 * time.Millisecond
+	defer func() { rebootGrace = old }()
+	f := newFixture(t, ``, "")
+	withReboot(f, "")
+	f.prepend("reboot.sh", `kill -TERM $$`)
+	f.stageNew("one")
+	if ip := f.state().InProgress; ip == nil || ip.Phase != state.PhaseBoot {
+		t.Fatalf("%+v", ip)
+	}
+	if ms := f.outbox(); !contains(ms, "The reboot command failed") {
+		t.Fatalf("%+v", ms)
+	}
+	if !killedBySignal(exec.Command("/bin/sh", "-c", "kill -TERM $$").Run()) || killedBySignal(exitErr(t, 1)) {
+		t.Fatal("killedBySignal")
+	}
 }

@@ -4,9 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
@@ -38,10 +41,25 @@ const DefaultBootIDFile = "/proc/sys/kernel/random/boot_id"
 // for the reboot and returns; the reboot itself comes after.
 const RebootTimeout = 2 * time.Minute
 
-// BootWaitNotice is how long the phase boot waits before one notice
-// that the host has not rebooted yet (or that health after the boot has
-// not run).
+// BootWaitNotice is how long the phase boot waits before a notice that
+// the host has not rebooted yet (or that health after the boot has not
+// run), and then between two such notices.
 const BootWaitNotice = 24 * time.Hour
+
+// rebootGrace is how long root waits after the reboot command was ended
+// by a signal, before it says that the command failed: a shutdown stops
+// that command and pullgate at about the same time. Tests make it short.
+var rebootGrace = 10 * time.Second
+
+// killedBySignal reports whether a command ended by a signal.
+func killedBySignal(err error) bool {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return false
+	}
+	ws, ok := ee.Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled()
+}
 
 // errStaged: apply exited 10 and [commands] reboot is set. Health did
 // not run.
@@ -72,7 +90,17 @@ func (e *Env) bootID() (string, error) {
 	if p == "" {
 		p = DefaultBootIDFile
 	}
-	b, err := os.ReadFile(p) //nolint:gosec // a kernel file, or the file of a test
+	// Only a regular file (the kernel's /proc file is one), with no
+	// link and no wait, and at most 128 bytes: a UUID is 37.
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // a kernel file, or the file of a test
+	if err != nil {
+		return "", fmt.Errorf("read the boot ID: %w. Fix: check that %s can be read", err, p)
+	}
+	defer func() { _ = f.Close() }()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return "", fmt.Errorf("read the boot ID: %s is not a regular file. Fix: check the kernel of the host", p)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, 128))
 	if err != nil {
 		return "", fmt.Errorf("read the boot ID: %w. Fix: check that %s can be read", err, p)
 	}
@@ -120,8 +148,22 @@ func (e *Env) stage(ctx context.Context, st *state.State, phase string, qid int6
 	e.reply(qid, withReport(text, report))
 	e.ghSend() // what waits goes out before the reboot
 	argv := e.Cfg.Commands.Reboot
-	rerr := e.runRootFor(ctx, "reboot", argv, cmdEnv{SHA: ip.SHA, OldSHA: ip.OldSHA, Rollback: phase == state.PhaseBootRollback}, RebootTimeout)
-	if stopped(ctx, rerr) {
+	// As for apply: in a rollback, PULLGATE_SHA is the commit that boots
+	// (the last good one), and PULLGATE_OLD_SHA the one that failed.
+	c := cmdEnv{SHA: ip.SHA, OldSHA: ip.OldSHA}
+	if phase == state.PhaseBootRollback {
+		c = cmdEnv{SHA: ip.OldSHA, OldSHA: ip.SHA, Rollback: true}
+	}
+	rerr := e.runRootFor(ctx, "reboot", argv, c, RebootTimeout)
+	if rerr != nil && killedBySignal(rerr) && ctx.Err() == nil {
+		// The shutdown may stop the reboot command a moment before it
+		// stops pullgate: wait a little before a "failed" reply.
+		select {
+		case <-ctx.Done():
+		case <-time.After(rebootGrace):
+		}
+	}
+	if stopped(ctx, rerr) || (rerr != nil && ctx.Err() != nil) {
 		return Staged, nil // the reboot stops pullgate: the phase is saved
 	}
 	if rerr != nil {
@@ -156,14 +198,6 @@ func (e *Env) AfterBoot(ctx context.Context) (Result, error) {
 		e.Log.Info("after the boot: nothing waits for a reboot")
 		return Nothing, nil
 	}
-	if e.Dir.Paused() {
-		e.Log.Info("after the boot: paused; health after the boot does not run", "sha", bootSHA(ip))
-		return Paused, nil
-	}
-	if e.Cfg.Mode == config.ModeOff {
-		e.Log.Info("after the boot: off; health after the boot does not run", "sha", bootSHA(ip))
-		return Off, nil
-	}
 	id, err := e.bootID()
 	if err != nil {
 		return "", err
@@ -171,6 +205,15 @@ func (e *Env) AfterBoot(ctx context.Context) (Result, error) {
 	if id == ip.BootID {
 		e.Log.Info("after the boot: the host has not rebooted since the change was staged", "sha", bootSHA(ip))
 		return Waiting, nil
+	}
+	if res, why := Paused, "paused"; e.Dir.Paused() || e.Cfg.Mode == config.ModeOff {
+		if !e.Dir.Paused() {
+			res, why = Off, "off (mode = \"off\")"
+		}
+		// Nothing runs health later in this boot by itself: say so.
+		e.Log.Info("after the boot: health after the boot does not run", "why", why, "sha", bootSHA(ip))
+		e.notice("⚠ The host rebooted, but " + e.Cfg.Name + " is " + why + ", so health after the boot of " + code(bootSHA(ip)) + " did not run. pullgate still waits for it. Fix: resume the instance, then run as root: <code>systemctl start pullgate-boot@" + e.Cfg.Name + ".service</code>")
+		return res, nil
 	}
 	t, err := e.newTrees()
 	if err != nil {
@@ -238,7 +281,11 @@ func (e *Env) waitRun(st *state.State, requested, reapply bool) (Result, error) 
 		e.resendDrift()
 	}
 	now := e.now()
-	if ip.WaitNote.IsZero() && now.Sub(ip.Staged) >= BootWaitNotice {
+	last := ip.WaitNote
+	if last.IsZero() {
+		last = ip.Staged
+	}
+	if now.Sub(last) >= BootWaitNotice {
 		ip.WaitNote = now
 		id, _ := e.bootID()
 		if id != "" && id != ip.BootID {
@@ -262,7 +309,7 @@ func (e *Env) bootState(ip *state.InProgress) string {
 	case err != nil:
 		return "waiting for the reboot since " + since + " (" + what + "); the boot ID cannot be read"
 	case id != ip.BootID:
-		return "booted; health after the boot runs (" + what + ", since " + since + ")"
+		return "booted; health after the boot runs, or has not run yet (" + what + ", since " + since + "; see systemctl status pullgate-boot@" + e.Cfg.Name + ".service)"
 	}
 	return "waiting for the reboot since " + since + " (" + what + ")"
 }

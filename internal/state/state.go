@@ -106,8 +106,8 @@ type InProgress struct {
 	// Failure is the reason of the failed apply that the rollback of
 	// phase boot-rollback answers, as one line.
 	Failure string `json:"failure,omitempty"`
-	// WaitNote is when the notice "the host has not rebooted yet" went
-	// out (once per phase).
+	// WaitNote is when the last notice "the host has not rebooted yet"
+	// went out (at most one in BootWaitNotice).
 	WaitNote time.Time `json:"wait_note,omitzero"`
 }
 
