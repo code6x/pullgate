@@ -32,6 +32,17 @@ booted_only() {
 
 # 2. The image is booted already: nothing to stage.
 bc_status
+if [ "$BOOTED" = "$want" ] && [ "$STAGED" = "- -" ] && [ "$QUEUED" = true ]; then
+	# The wanted image is booted, but a rollback to another one is queued
+	# (the boot loader fell back from a failed image, or someone queued
+	# it by hand). "bootc rollback" with a queued rollback puts the
+	# booted deployment first again.
+	"$BOOTC" rollback >"$BC_TMP/out" 2>&1 || {
+		tail -n 5 "$BC_TMP/out" >&2
+		pg_die "apply: bootc rollback (to keep the booted $ref) failed (above). Fix: check bootc status on the host."
+	}
+	bc_status
+fi
 if booted_only; then
 	echo "bootc: $ref is booted already."
 	exit 0

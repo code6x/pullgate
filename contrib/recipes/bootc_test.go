@@ -65,7 +65,7 @@ const fakeBootcSystemctl = `#!/bin/sh
 printf 'systemctl %s\n' "$*" >>"$FAKE_LOG"
 case "$1" in
 is-system-running) s=${FAKE_SYSTEM:-running}; echo "$s"; [ "$s" = running ] ;;
-is-active) for a; do u=$a; done; if [ -f "$FAKE_ACTIVE/$u" ]; then cat "$FAKE_ACTIVE/$u"; else echo active; fi ;;
+is-active) for a; do u=$a; done; if [ "$u" = bootc-fetch-apply-updates.timer ]; then echo "${FAKE_UPDATE_ACTIVE:-inactive}"; exit 0; fi; if [ -f "$FAKE_ACTIVE/$u" ]; then cat "$FAKE_ACTIVE/$u"; else echo active; fi ;;
 --failed) echo "example-app.service loaded failed failed Example" ;;
 is-enabled) echo "${FAKE_UPDATE_TIMER:-masked}" ;;
 enable) [ -z "$FAKE_ENABLE_FAIL" ] || { echo "Unit file does not exist." >&2; exit 1; } ;;
@@ -126,6 +126,11 @@ func (b *bhost) get(kind string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(s))
+}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
 }
 
 func img(digest string) map[string]string {
@@ -293,6 +298,11 @@ func TestBootcApply(t *testing.T) {
 		if code != 1 || !strings.Contains(out, "systemctl mask --now bootc-fetch-apply-updates.timer") || strings.Contains(b.dockerLog(), "switch") {
 			t.Fatalf("code %d:\n%s", code, out)
 		}
+		b.env["FAKE_UPDATE_TIMER"] = "disabled"
+		b.env["FAKE_UPDATE_ACTIVE"] = "active"
+		if out, code := b.run("apply", env); code != 1 || !strings.Contains(out, "timer is active") {
+			t.Fatalf("a disabled timer that still runs: code %d:\n%s", code, out)
+		}
 	})
 	t.Run("bootc status fails", func(t *testing.T) {
 		b := newBootcHost(t, "")
@@ -343,6 +353,17 @@ func TestBootcRollback(t *testing.T) {
 		out, code := b.run("apply", old)
 		if code != 10 || b.get("staged") != osImage+"@sha256:"+d1 {
 			t.Fatalf("the staged failed image must go: code %d, staged %q:\n%s", code, b.get("staged"), out)
+		}
+	})
+	t.Run("the boot loader fell back: the old image is booted, the failed one queued", func(t *testing.T) {
+		b := newBootcHost(t, "")
+		b.set("booted", osImage, d1)
+		b.set("rollback", osImage, d2)
+		write(t, filepath.Join(b.bootc, "queued"), "", 0o644)
+		old["PULLGATE_TREE"], old["PULLGATE_OLD_TREE"] = b.tree(img(d1)), b.tree(img(d2))
+		out, code := b.run("apply", old)
+		if code != 0 || !strings.Contains(b.dockerLog(), "bootc rollback") || fileExists(filepath.Join(b.bootc, "queued")) {
+			t.Fatalf("the failed image must not stay the next boot: code %d:\n%s\n%s", code, out, b.dockerLog())
 		}
 	})
 	t.Run("a queued rollback and a staged image", func(t *testing.T) {

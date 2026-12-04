@@ -73,7 +73,10 @@ The template sets `reboot = ["/usr/bin/systemctl", "reboot"]`,
 - **`apply`** (root, after the tap):
   1. the rules of `check` again;
   2. `bootc status --json`: the wanted image is booted and nothing else
-     is staged: exit 0 (nothing to stage; health runs at once);
+     is staged: exit 0 (nothing to stage; health runs at once). When a
+     rollback to another image is queued (the boot loader fell back from
+     a failed image), `bootc rollback` first puts the booted image first
+     again;
   3. in a rollback (`PULLGATE_ROLLBACK=1`), when the old image is bootc's
      rollback deployment and nothing is staged: `bootc rollback` (no
      download; not again when it is queued already, because it swaps the
