@@ -136,7 +136,7 @@ func (c *Client) Post(ctx context.Context, d *Deployment, p *Post) Answer {
 		a.Kind, a.Reason = Retry, fmt.Sprintf("HTTP %d: an error of GitHub", code)
 	case code == http.StatusTooManyRequests:
 		a.Kind, a.Reason = Retry, "HTTP 429: the rate limit of GitHub"
-	case code == http.StatusForbidden && (hdr.Get("X-Ratelimit-Remaining") == "0" || hdr.Get("Retry-After") != "" || bytes.Contains(bytes.ToLower(ans), []byte("rate limit"))):
+	case code == http.StatusForbidden && rateLimited(hdr, ans):
 		a.Kind, a.Reason = Retry, "HTTP 403: the rate limit of GitHub"
 	case code == http.StatusUnauthorized || code == http.StatusForbidden:
 		a.Kind, a.Reason, a.Refused = Retry, fmt.Sprintf("HTTP %d: the token is refused", code), true
@@ -150,6 +150,12 @@ func (c *Client) Post(ctx context.Context, d *Deployment, p *Post) Answer {
 		a.Kind, a.Reason = Drop, fmt.Sprintf("HTTP %d: an answer that pullgate does not take", code)
 	}
 	return a
+}
+
+// rateLimited says whether a 403 is the rate limit of GitHub, not a
+// refused token.
+func rateLimited(hdr http.Header, ans []byte) bool {
+	return hdr.Get("X-Ratelimit-Remaining") == "0" || hdr.Get("Retry-After") != "" || bytes.Contains(bytes.ToLower(ans), []byte("rate limit"))
 }
 
 // Get calls GET path of the repo (doctor) and returns the HTTP code.
@@ -300,7 +306,13 @@ func (s *Sender) Send(ctx context.Context) {
 }
 
 func (s *Sender) refused(now time.Time) {
-	q := s.Q
+	NoteRefused(s.Q, now, s.Log, s.Instance, s.C.Repository, s.Refused)
+}
+
+// NoteRefused logs the token-refused text and calls notify with it, at
+// most once a day for the queue q: the deployment posts and the reads of
+// the promotion rule share the limit.
+func NoteRefused(q *Queue, now time.Time, log *slog.Logger, instance, repo string, notify func(text string)) {
 	if !q.RefusedNote.IsZero() && now.Sub(q.RefusedNote) < 24*time.Hour && !q.RefusedNote.After(now) {
 		return
 	}
@@ -309,12 +321,12 @@ func (s *Sender) refused(now time.Time) {
 	// Saved before the notice, so a crash never repeats it the same day.
 	if err := q.Save(); err != nil {
 		q.RefusedNote = prev // not sent: the next try sends it
-		s.Log.Error("save the GitHub queue; the token-refused notice waits", "err", err)
+		log.Error("save the GitHub queue; the token-refused notice waits", "err", err)
 		return
 	}
-	text := RefusedText(s.Instance, s.C.Repository)
-	s.Log.Error(text)
-	if s.Refused != nil {
-		s.Refused(text)
+	text := RefusedText(instance, repo)
+	log.Error(text)
+	if notify != nil {
+		notify(text)
 	}
 }

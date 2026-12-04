@@ -225,6 +225,8 @@ func (e *Env) checkReply(st *state.State, res Result, err error, limitSent bool)
 			e.notice("No new question: the check said that " + code(tip) + " has nothing to apply on this host. The applied commit is still " + code(st.Applied) + ".")
 		case st.Marks[tip] != nil && st.Marks[tip].Mark == state.MarkNoFolder:
 			e.notice("No new question: " + code(tip) + " has no folder " + message.Code(e.Cfg.Repo.Dir) + " ([repo] dir), so it was refused. Commit the folder again, or change [repo] dir in the host config.")
+		case st.Marks[tip] != nil && st.Marks[tip].Mark == state.MarkPromoFailed && e.Cfg.Promotion != nil:
+			e.notice("No new question: " + message.Code(e.Cfg.Promotion.From) + " had a failure after the success of " + code(tip) + " there, so its question was closed ([promotion]). Only a newer commit with a success there is asked.")
 		case st.Marks[tip] != nil && st.Marks[tip].Mark == state.MarkRefused:
 			e.notice("No new question: " + code(tip) + " is not a descendant of the applied commit " + code(st.Applied) + ", so it was refused. To allow it, set <code>allow_older = true</code> in [limits] of the host config.")
 		default:
@@ -241,6 +243,10 @@ func (e *Env) checkReply(st *state.State, res Result, err error, limitSent bool)
 	case Settling:
 		until, _ := e.settling(st, e.now())
 		e.notice("New commit " + code(tip) + ". It is settling: it is asked when the branch has not changed until " + until.UTC().Format("2006-01-02 15:04 MST") + " ([limits] settle).")
+	case Promoting:
+		if p := st.Promotion; p != nil && p.SHA == tip {
+			e.notice("New commit " + code(tip) + ". It waits for promotion ([promotion]): " + message.Code(e.promoText(p)) + ". It is asked when it has had success in " + message.Code(e.Cfg.Promotion.From) + ".")
+		}
 	case NothingToDo:
 		e.notice("New commit " + code(tip) + ". The check says it has nothing to apply on this host, so nothing is asked. The applied commit is still " + code(st.Applied) + ".")
 	case AutoQueued:

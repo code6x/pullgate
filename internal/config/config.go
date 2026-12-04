@@ -257,6 +257,10 @@ type Instance struct {
 	// GitHub is the optional [github] block: the deployment reports
 	// (DESIGN.md section 22). nil: no GitHub code runs.
 	GitHub *GitHub `toml:"github"`
+	// Promotion is the optional [promotion] block: ask only for a commit
+	// that has had success in another GitHub deployments environment
+	// (DESIGN.md section 26). nil: no promotion rule. It needs [github].
+	Promotion *Promotion `toml:"promotion"`
 	// Instances is the optional [instances] block: this instance is a
 	// manager, which adds instances from its folder of the host repo
 	// (DESIGN.md section 23). nil: an ordinary instance.
@@ -345,6 +349,48 @@ type GitHub struct {
 	// APIURL is "" when the key is not set: API() gives the default. So
 	// a recipe rewrite keeps the block as the owner wrote it.
 	APIURL string `toml:"api_url,omitempty"`
+}
+
+// Promotion is the [promotion] block of an instance (DESIGN.md section
+// 26).
+type Promotion struct {
+	// From is the GitHub deployments environment, of the repo of
+	// [github], where a commit must have had success first.
+	From string `toml:"from"`
+	// MinAgeText is min_age as the owner wrote it ("" when not set), so a
+	// recipe rewrite keeps the block as it is. MinAge is its value.
+	MinAgeText string        `toml:"min_age,omitempty"`
+	MinAge     time.Duration `toml:"-"`
+}
+
+// MaxPromotionAge is the longest [promotion] min_age. The limit keeps a
+// typo from making a wait of years.
+const MaxPromotionAge = 720 * time.Hour
+
+func (c *Instance) validatePromotion() error {
+	p := c.Promotion
+	if p == nil {
+		return nil
+	}
+	switch {
+	case c.GitHub == nil:
+		return c.errf("[promotion]", "it needs the [github] block: promotion reads the GitHub deployments of the repo with its token. Fix: add [github], or remove [promotion]")
+	case p.From == "":
+		return c.errf("[promotion] from", "it is missing. Fix: set the GitHub deployments environment of the host that applies a commit first, like \"test-host\"")
+	case !ValidName(p.From):
+		return c.errf("[promotion] from", "%q is not a valid name. Fix: use [a-z0-9][a-z0-9-]{0,31}, the environment of another host", p.From)
+	case p.From == c.GitHub.Environment:
+		return c.errf("[promotion] from", "%q is the environment of this instance ([github] environment). Fix: set the environment of the host that applies a commit first", p.From)
+	}
+	p.MinAge = 0
+	if p.MinAgeText != "" {
+		d, err := time.ParseDuration(p.MinAgeText)
+		if err != nil || d < 0 || d > MaxPromotionAge {
+			return c.errf("[promotion] min_age", "%q is not a time from 0s to 720h. Fix: use a time like \"0s\" or \"24h\", or remove the key (default 0s)", p.MinAgeText)
+		}
+		p.MinAge = d
+	}
+	return nil
 }
 
 // DefaultGitHubAPI is the GitHub API that [github] api_url defaults to.
@@ -559,6 +605,9 @@ func (c *Instance) validate() error {
 		}
 	}
 	if err := c.validateGitHub(); err != nil {
+		return err
+	}
+	if err := c.validatePromotion(); err != nil {
 		return err
 	}
 	if err := c.validateInstances(); err != nil {

@@ -889,6 +889,87 @@ post and how many posts wait. A recipe never sets `[github]`, and
 `bootstrap --recipe`, `recipe update` and `recipe use` keep the block of
 the old `NAME.toml`. Linux only.
 
+## Promotion (optional)
+
+Many owners have a test host and a real host that follow the same config
+repo. With `[promotion]`, the real host asks about a commit only when the
+test host has applied it with `success`, as GitHub deployments show
+(section "GitHub deployments" above). It makes pullgate ask **less**,
+never apply more. Both hosts need the `[github]` block, each with its own
+`environment`.
+
+On the real host, in `/etc/pullgate/NAME.toml`, after `[github]`:
+
+```toml
+[promotion]
+from = "test-host"  # the [github] environment of the test host
+min_age = "0s"      # optional, default 0s: ask at once after the success there
+```
+
+- A run asks about the tip only when the environment `from` has a
+  deployment of **this exact commit** with `success`, and **no `failure`
+  and no `error`** of any deployment there since that success. Until then
+  the run logs "waiting for promotion" and does nothing else: no check, no
+  summary, no question. The next run looks again.
+- **GitHub not reachable**, a rate limit or an answer that pullgate
+  cannot read: the commit waits. A refused token gives the notice of
+  "GitHub deployments" once a day.
+- A failure in `from` while the question is open **closes the
+  question** at the next run: a tap on it applies nothing, and the same
+  commit is not asked again. The way forward is a newer commit that
+  passes the test host.
+- `pullgate status NAME` and `/status` show a line `promotion:`, for
+  example `waiting: no success of SHA in test-host yet` or
+  `promoted at TIME`. The question has the line "Promoted from test-host:
+  success since TIME."
+- It also holds in `auto` mode, for a fix forward in the broken state,
+  and after `--ask-again`. In an emergency, remove the block.
+  `pullgate apply` never asks GitHub: an outage never blocks a tap.
+
+**Make the success mean "accepted".** A wait proves little when nobody
+uses the test host. Let the test host's `health` run your acceptance
+tests: pullgate posts `success` only after `apply` and `health` pass, so
+the real host is asked as soon as the tests pass. On the test host:
+
+```toml
+[commands]
+apply = ["/usr/local/lib/pullgate/apply.sh"]
+# health runs after apply; a failure is a failed apply (a rollback or a
+# hold, by on_failure), and GitHub gets "failure", so the real host waits.
+health = ["/usr/local/lib/pullgate/acceptance-tests.sh"]
+apply_timeout = "30m"   # the most time of apply, and of health
+```
+
+```sh
+#!/bin/sh
+# /usr/local/lib/pullgate/acceptance-tests.sh (root, 0755): exit 0 only
+# when the host really works.
+set -eu
+curl --fail --silent --max-time 10 https://test-host.example.com/health >/dev/null
+/usr/local/lib/pullgate/smoke-tests.sh
+```
+
+Use `min_age` only when the test host is really used, for example
+`min_age = "24h"` for a day of real use.
+
+**Known limits.**
+
+- **A busy branch can wait for ever.** Only the tip is asked. When commits
+  come faster than the test host applies them (or than `min_age`), no tip
+  is promoted.
+- **The test host must act on the same commit.** A commit that the test
+  host's check marks "nothing to apply" (exit 3), or, with `[repo] dir`,
+  a commit that does not change the test host's folder, gets no
+  deployment there, and the real host waits for it.
+- **Any token of the repo can post a `success`.** A fine-grained token is
+  for a repo, not for an environment. Give each host its own token, and
+  use `mode = "auto"` with `[promotion]` only when every host with a token
+  of the repo is trusted as much as the real host (THREAT-MODEL.md T34).
+
+A recipe never sets `[promotion]`; `bootstrap --recipe`, `recipe update`
+and `recipe use` keep the block. Linux only. The details:
+[DESIGN.md section 26](DESIGN.md#26-promotion-between-environments-promotion).
+
 ## Drift report
 
 pullgate knows which commit it applied. With a **drift command** it also

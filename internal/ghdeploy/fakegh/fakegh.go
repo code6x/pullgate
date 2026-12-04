@@ -8,10 +8,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Call is one request the server got.
@@ -46,6 +48,115 @@ type Server struct {
 	// optional body. It runs before the call is taken.
 	Answer func(c Call) (int, string)
 	hang   chan struct{}
+	// remote are the deployments of other environments, that the GETs
+	// list (the promotion rule).
+	remote []*Remote
+}
+
+// Remote is a deployment that another host posted, with its statuses.
+type Remote struct {
+	ID                     int64
+	SHA, Task, Environment string
+	Created                time.Time
+	Statuses               []RemoteStatus
+}
+
+// RemoteStatus is one status of a Remote deployment.
+type RemoteStatus struct {
+	State   string
+	Created time.Time
+}
+
+// AddRemote adds a deployment of another environment, and returns its id.
+func (s *Server) AddRemote(env, sha, task string, created time.Time) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nextID++
+	s.remote = append(s.remote, &Remote{ID: s.nextID, SHA: sha, Task: task, Environment: env, Created: created})
+	return s.nextID
+}
+
+// AddRemoteStatus adds a status to the Remote deployment id.
+func (s *Server) AddRemoteStatus(id int64, state string, at time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, r := range s.remote {
+		if r.ID == id {
+			r.Statuses = append(r.Statuses, RemoteStatus{State: state, Created: at})
+		}
+	}
+}
+
+// Gets are the GET requests so far.
+func (s *Server) Gets() []Call {
+	var out []Call
+	for _, c := range s.All() {
+		if c.Method == http.MethodGet {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// page cuts a list as GitHub does with per_page and page.
+func page[T any](r *http.Request, all []T) []T {
+	per, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+	if per <= 0 {
+		per = 30
+	}
+	p, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	if p <= 0 {
+		p = 1
+	}
+	from := (p - 1) * per
+	if from >= len(all) {
+		return nil
+	}
+	return all[from:min(from+per, len(all))]
+}
+
+// list answers a GET of the remote deployments or of their statuses,
+// newest first, as GitHub does.
+func (s *Server) list(r *http.Request) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	q := r.URL.Query()
+	parts := strings.Split(r.URL.Path, "/")
+	if parts[len(parts)-1] == "statuses" {
+		id, _ := strconv.ParseInt(parts[len(parts)-2], 10, 64)
+		var ss []map[string]any
+		for _, d := range s.remote {
+			if d.ID != id {
+				continue
+			}
+			for i := len(d.Statuses) - 1; i >= 0; i-- {
+				st := d.Statuses[i]
+				ss = append(ss, map[string]any{"id": i + 1, "state": st.State, "created_at": st.Created.UTC().Format(time.RFC3339), "description": "pullgate", "creator": map[string]any{"login": "example"}})
+			}
+		}
+		ss = page(r, ss)
+		if ss == nil {
+			return "[]"
+		}
+		b, _ := json.Marshal(ss)
+		return string(b)
+	}
+	var ds []*Remote
+	for _, d := range s.remote {
+		if (q.Get("sha") == "" || q.Get("sha") == d.SHA) && (q.Get("environment") == "" || q.Get("environment") == d.Environment) && (q.Get("task") == "" || q.Get("task") == d.Task) {
+			ds = append(ds, d)
+		}
+	}
+	sort.SliceStable(ds, func(i, j int) bool { return ds[i].Created.After(ds[j].Created) })
+	var out []map[string]any
+	for _, d := range page(r, ds) {
+		out = append(out, map[string]any{"id": d.ID, "sha": d.SHA, "ref": d.SHA, "task": d.Task, "environment": d.Environment, "created_at": d.Created.UTC().Format(time.RFC3339), "payload": map[string]any{}, "creator": map[string]any{"login": "example"}})
+	}
+	if out == nil {
+		return "[]"
+	}
+	b, _ := json.Marshal(out)
+	return string(b)
 }
 
 // New starts a server on 127.0.0.1 (plain HTTP); it stops at the end of
@@ -134,7 +245,7 @@ func (s *Server) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	if code == 0 && c.Method == http.MethodGet {
 		w.WriteHeader(http.StatusOK)
-		_, _ = io.WriteString(w, `[]`)
+		_, _ = io.WriteString(w, s.list(r)) //nolint:gosec // a test server: JSON of the test's own data
 		return
 	}
 	s.mu.Lock()

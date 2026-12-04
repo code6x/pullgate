@@ -16,6 +16,7 @@ type Question struct {
 	Held           string // the held SHA, if any
 	Broken         string // why the instance is broken, if it is (DESIGN.md section 10)
 	NotDescendant  bool   // with allow_older
+	Promotion      string // the promotion head line ([promotion], DESIGN.md section 26), if any
 	Subjects       []string
 	TotalCommits   int
 	Files          []string
@@ -58,6 +59,9 @@ func (q *Question) Text() string {
 	}
 	if q.NotDescendant {
 		head = append(head, "⚠ This commit is not a descendant of the applied commit.")
+	}
+	if q.Promotion != "" {
+		head = append(head, html.EscapeString(q.Promotion))
 	}
 	head = append(head, "Apply this commit?", SHA(q.SHA))
 	if q.Applied == "" {

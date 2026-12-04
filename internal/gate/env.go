@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/ghdeploy"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -58,6 +59,8 @@ type Env struct {
 
 	ghToken string // the token of [github]; read by New, never printed
 	gh      *ghRun
+	// promoSeen is what the promotion rule found in this process, by SHA.
+	promoSeen map[string]ghdeploy.Verdict
 }
 
 func (e *Env) now() time.Time {
