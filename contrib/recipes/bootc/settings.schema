@@ -1,0 +1,11 @@
+# The keys of settings.toml: key, type, default ("-" is empty, a list is
+# comma separated). README.md of the recipe says what each one does.
+bootc program /usr/bin/bootc
+systemctl program /usr/bin/systemctl
+python3 program /usr/bin/python3
+file string bootc-image
+allowed_images list -
+sigpolicy bool true
+post_boot_units list -
+health_timeout int 600
+health_interval int 5

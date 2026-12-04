@@ -565,6 +565,7 @@ attestation bundle under the name of each recipe
 | `ansible` | the Ansible playbooks of the repo, on the host itself, with a dry run first, and a drift command (a dry run of the applied commit) | [contrib/recipes/ansible/](contrib/recipes/ansible/README.md) |
 | `migrate` | database migrations with dbmate, golang-migrate or Atlas, a backup first, never rolled back | [contrib/recipes/migrate/](contrib/recipes/migrate/README.md), and [docs/database-migrations.md](docs/database-migrations.md) |
 | `flux` | Flux on Kubernetes, pinned to the approved commit (`spec.ref.commit`), then Ready at it | [contrib/recipes/flux/](contrib/recipes/flux/README.md) |
+| `bootc` | the OS image of an image-based host (bootc), pinned by digest: staged, a reboot, health after the boot | [contrib/recipes/bootc/](contrib/recipes/bootc/README.md) |
 
 **Host settings.** A recipe needs a few settings per host: which tool,
 which files, how long to wait. They are not in `/etc/pullgate/NAME.toml`
@@ -1023,6 +1024,7 @@ Health after the boot passed.". A failed health rolls back or holds by
   `pullgate doctor` shows a note for it.
 - Windows has no `reboot`.
 
+The `bootc` recipe uses this ([contrib/recipes/bootc/](contrib/recipes/bootc/README.md)).
 Rules and details: [DESIGN.md section 10](DESIGN.md#10-the-apply).
 
 ## Example 1: a config file and a service reload

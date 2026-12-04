@@ -1330,6 +1330,17 @@ trusted like `apply`. A host that reboots by itself during the phase
 `boot` (a power loss) runs health after that boot: that is safe, because
 `apply` exits 10 only when the staged change is in place. pullgate cannot
 see whether the boot loader booted the staged change: health must check
-it (the `bootc` recipe checks the booted image digest). The reboot is for
+it (the `bootc` recipe checks the booted image digest).
+
+*The `bootc` recipe.* The repo names one image by digest; the host's
+`allowed_images` decides which image names it may boot, so a commit can
+pick only another digest of an allowed image (rule 1), and a new name is
+a `WARN: ` line. `check` reads one line as data and runs no bootc. With
+`sigpolicy = true` (the default), `bootc switch` also needs the host's
+signature policy (`/etc/containers/policy.json`) to accept the image, so a
+digest that a push names but no trusted key signed is not staged. Without
+a policy that demands signatures, the tap is the only check of what the
+image holds. `/etc` and `/var` are kept across images: a rollback of the
+image does not roll back data there. The reboot is for
 the whole host: an apply of another instance that runs at the same time
 is cut off, and that instance pauses (fail closed).

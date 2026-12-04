@@ -1,0 +1,70 @@
+#!/bin/sh
+# apply: as root, after the tap. It checks the image file again, stages
+# the image for the next boot (bootc switch, or bootc rollback in a
+# rollback), checks that the staged image is the wanted one, and exits 10:
+# pullgate then reboots the host (README.md of the recipe). It never
+# passes --apply: the reboot is pullgate's step.
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/bootc.sh"
+pg_init "$@"
+bc_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+pg_program "$BOOTC" bootc
+
+# 1. The rules of check again, as root (THREAT-MODEL T3).
+want=$(bc_image "$PULLGATE_TREE") || pg_die "apply: the image file fails the rules of check. Nothing was changed."
+wname=${want% *}
+wdig=${want#* }
+ref=$wname@sha256:$wdig
+
+# booted_only: the wanted image is booted, and nothing else waits for the
+# next boot.
+booted_only() {
+	[ "$BOOTED" = "$want" ] && [ "$STAGED" = "- -" ] && [ "$QUEUED" != true ]
+}
+
+# 2. The image is booted already: nothing to stage.
+bc_status
+if booted_only; then
+	echo "bootc: $ref is booted already."
+	exit 0
+fi
+
+# 3. Stage it. In a rollback, the old image is the rollback deployment of
+# bootc in most cases: "bootc rollback" needs no download. It swaps the
+# boot order, so it never runs when that rollback is queued already.
+if [ -n "${PULLGATE_ROLLBACK:-}" ] && [ "$ROLLBACK" = "$want" ]; then
+	if [ "$QUEUED" != true ] || [ "$STAGED" != "- -" ]; then
+		"$BOOTC" rollback >"$BC_TMP/out" 2>&1 || {
+			tail -n 5 "$BC_TMP/out" >&2
+			pg_die "apply: bootc rollback failed (above)."
+		}
+	fi
+else
+	set -- switch --transport registry
+	if [ "$SIGPOLICY" = true ]; then
+		set -- "$@" --enforce-container-sigpolicy
+	fi
+	"$BOOTC" "$@" -- "$ref" >"$BC_TMP/out" 2>&1 || {
+		tail -n 5 "$BC_TMP/out" >&2
+		pg_die "apply: bootc switch to $ref failed (above). The booted image is not changed."
+	}
+fi
+
+# 4. The staged image (or the queued rollback) must be the wanted one.
+bc_status
+if [ "$STAGED" = "$want" ] || { [ "$STAGED" = "- -" ] && [ "$QUEUED" = true ] && [ "$ROLLBACK" = "$want" ]; }; then
+	pg_report "staged $ref"
+	echo "bootc: $ref is staged for the next boot."
+	exit 10
+fi
+if booted_only; then
+	echo "bootc: $ref is booted, and nothing else is staged."
+	exit 0
+fi
+pg_die "apply: after bootc, the next boot is not $ref (staged: $STAGED; booted: $BOOTED; rollback queued: $QUEUED). Fix: check bootc status on the host."
