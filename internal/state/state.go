@@ -146,8 +146,28 @@ type State struct {
 	PauseNote  time.Time        `json:"pause_note,omitzero"` // the last reply to /pause
 	DoctorAt   time.Time        `json:"doctor_at,omitzero"`  // the last /doctor that was answered
 	ReapplyAt  time.Time        `json:"reapply_at,omitzero"` // the last re-apply request that was taken (DESIGN.md section 25)
+	Promotion  *Promotion       `json:"promotion,omitempty"` // what the promotion rule found last (DESIGN.md section 26)
 	NextID     int64            `json:"next_id"`
 }
+
+// Promotion is what the promotion rule found last, for SHA ([promotion],
+// DESIGN.md section 26). It is only shown: each run checks again.
+type Promotion struct {
+	SHA    string    `json:"sha"`
+	Status string    `json:"status"`
+	Since  time.Time `json:"since,omitzero"`   // the first success of SHA in from
+	At     time.Time `json:"at,omitzero"`      // the failure after Since, or when SHA was found promoted
+	Reason string    `json:"reason,omitempty"` // why GitHub could not be read: a fixed text with the HTTP code
+}
+
+// The statuses of a Promotion.
+const (
+	PromoWaitSuccess = "waiting-success" // no success of SHA in from yet
+	PromoWaitAge     = "waiting-age"     // a success, younger than min_age
+	PromoWaitFailure = "waiting-failure" // a failure or an error in from after the success
+	PromoWaitGitHub  = "waiting-github"  // GitHub could not be read
+	PromoPromoted    = "promoted"
+)
 
 // MaxMarks is the most SHA marks kept; the oldest go first.
 const MaxMarks = 500

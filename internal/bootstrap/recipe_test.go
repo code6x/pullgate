@@ -178,6 +178,7 @@ func TestRecipeDeny(t *testing.T) {
 		{"listener", tpl(recipeTemplate + "[listener]\nuser = \"root\"\n"), nil, "", "[listener]"},
 		{"instances", tpl(recipeTemplate + "[instances]\nallow = [{ repo = \"other-org/other-recipe\" }]\n"), []string{"--repo-dir", "app"}, "", "it sets [instances]"},
 		{"github", tpl(recipeTemplate + "[github]\nrepository = \"owner/config-repo\"\nenvironment = \"example-host\"\ntoken_file = \"/etc/pullgate/x\"\n"), nil, "", "it sets [github]"},
+		{"promotion", tpl(recipeTemplate + "[promotion]\nfrom = \"test-host\"\n"), nil, "", "it sets [promotion]"},
 		{"GitHub", tpl(recipeTemplate + "[GitHub]\nrepository = \"owner/config-repo\"\n"), nil, "", "lower case"},
 		{"Mode", tpl("Mode = \"auto\"\n" + recipeTemplate), nil, "", "lower case"},
 		{"Repo URL", tpl(recipeTemplate + "[Repo]\nURL = \"/srv/other.git\"\n"), nil, "", "lower case"},
@@ -560,16 +561,31 @@ func TestRecipeKeptConfigDiffCountsGitHub(t *testing.T) {
 	}
 }
 
-// recipe update and recipe use keep the [github] block.
+const promoKept = "\n[promotion]\nfrom = \"test-host\"\nmin_age = \"90m\"\n"
+
+func wantKeptPromotion(t *testing.T, path string) {
+	t.Helper()
+	var m map[string]any
+	if _, err := toml.DecodeFile(path, &m); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := m["promotion"].(map[string]any)
+	if len(p) != 2 || p["from"] != "test-host" || p["min_age"] != "90m" {
+		t.Fatalf("the [promotion] block must be kept as it is: %v", p)
+	}
+}
+
+// recipe update and recipe use keep the [github] and [promotion] blocks.
 func TestUpdateAndUseKeepGitHub(t *testing.T) {
 	f := newUpdateFx(t)
-	if err := os.WriteFile(f.o.instanceConfig("config-repo"), []byte(f.text()+ghKept), 0o600); err != nil {
+	if err := os.WriteFile(f.o.instanceConfig("config-repo"), []byte(f.text()+ghKept+promoKept), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.update("1.2.4", false, false); err != nil {
 		t.Fatalf("update: %v\n%s", err, f.out.String())
 	}
 	wantKeptGitHub(t, ghOf(t, f.o.instanceConfig("config-repo")))
+	wantKeptPromotion(t, f.o.instanceConfig("config-repo"))
 	if _, err := f.o.Fetcher.Fetch(context.Background(), strings.Replace(f.url, "1.2.3", "1.2.5", 2)); err != nil {
 		t.Fatal(err)
 	}
@@ -580,6 +596,7 @@ func TestUpdateAndUseKeepGitHub(t *testing.T) {
 		t.Fatal(f.text())
 	}
 	wantKeptGitHub(t, ghOf(t, f.o.instanceConfig("config-repo")))
+	wantKeptPromotion(t, f.o.instanceConfig("config-repo"))
 }
 
 func TestRecipeTemplateMaySetTheSandbox(t *testing.T) {

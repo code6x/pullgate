@@ -241,6 +241,8 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 		return nil, bad("it sets [commands] check_user; pullgate writes it")
 	case t["github"] != nil:
 		return nil, bad("it sets [github]; the GitHub reports are host config, written by the owner")
+	case t["promotion"] != nil:
+		return nil, bad("it sets [promotion]; the promotion rule is host config, written by the owner")
 	case t["listener"] != nil:
 		return nil, bad("it sets [listener]; the listener user is pullgate's")
 	case t["instances"] != nil:
@@ -286,6 +288,10 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 	if l.kept != nil && l.kept.GitHub != nil {
 		// Host config, not recipe config: a rewrite keeps it as it is.
 		t["github"] = l.kept.GitHub
+	}
+	if l.kept != nil && l.kept.Promotion != nil {
+		// Host config too, like [github], which it needs.
+		t["promotion"] = l.kept.Promotion
 	}
 	var b bytes.Buffer
 	// No date: the same recipe makes the same file, so a run again shows

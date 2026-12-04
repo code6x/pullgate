@@ -127,3 +127,18 @@ func TestWindowsRefusesReboot(t *testing.T) {
 		t.Fatalf("reboot must be refused on Windows: %v", err)
 	}
 }
+
+func TestWindowsRefusesPromotion(t *testing.T) {
+	text := strings.Join([]string{
+		"[repo]",
+		"url = 'C:\\ProgramData\\pullgate\\example.git'",
+		"[commands]",
+		"apply = ['C:\\ProgramData\\pullgate\\apply.ps1']",
+		"[promotion]",
+		"from = 'test-host'",
+	}, "\n")
+	_, err := Parse("example.toml", "example", []byte(text))
+	if err == nil || !strings.Contains(err.Error(), "[promotion]") {
+		t.Fatalf("[promotion] must be refused on Windows: %v", err)
+	}
+}

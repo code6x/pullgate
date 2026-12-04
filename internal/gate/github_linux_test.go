@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -713,19 +714,50 @@ func TestGitHubProblemsNeverChangeTheDeploy(t *testing.T) {
 func (f *fixture) fixtureRef() *fixture { return f }
 
 // The fake token never shows in the spool, the state, the queue, the
-// log, pullgate status, or the environment of the commands.
+// log, pullgate status, or the environment of the commands. With
+// [promotion], the GETs of the promotion rule run too (DESIGN.md
+// section 26): first refused, then with a success of every commit.
 func TestGitHubTokenNeverShows(t *testing.T) {
-	f := newGH(t, `on_failure = "rollback"`, "")
+	t.Run("posts", func(t *testing.T) { tokenNeverShows(t, "") })
+	t.Run("promotion", func(t *testing.T) { tokenNeverShows(t, "\n[promotion]\nfrom = \"test-host\"\n") })
+}
+
+func tokenNeverShows(t *testing.T, sections string) {
+	f := newGH(t, `on_failure = "rollback"`, sections)
 	for _, s := range []string{"check.sh", "summary.sh", "apply.sh", "health.sh"} {
 		f.prepend(s, "env >> "+f.ctrl+"/envdump")
 	}
+	promo := sections != ""
+	if promo {
+		// Refused, with the token in the answer text.
+		f.srv.Answer = func(fakegh.Call) (int, string) { return 401, `{"message": "` + f.token + `"}` }
+		f.commit("first", "first", nil)
+		if r := f.run(); r != Promoting {
+			t.Fatalf("run: %s", r)
+		}
+		f.outbox()
+	}
 	f.srv.Answer = func(c fakegh.Call) (int, string) {
+		if promo && c.Method == http.MethodGet {
+			// A success of every commit in test-host, at once.
+			if strings.Contains(c.Path, "/statuses") {
+				return 200, `[{"state": "success", "created_at": "2026-11-11T11:00:00Z", "description": "` + f.token + `"}]`
+			}
+			sha := "0123456789012345678901234567890123456789"
+			if _, q, ok := strings.Cut(c.Path, "sha="); ok {
+				sha, _, _ = strings.Cut(q, "&")
+			}
+			return 200, `[{"id": 7, "sha": "` + sha + `", "task": "deploy", "environment": "test-host", "created_at": "2026-11-11T10:00:00Z", "description": "` + f.token + `"}]`
+		}
 		if strings.HasSuffix(c.Path, "/statuses") {
 			return 422, ""
 		}
 		return 401, ""
 	}
 	scenario(t, f.fixture)
+	if promo && f.state().Applied == "" {
+		t.Fatal("the scenario must apply its promoted commits")
+	}
 	var out bytes.Buffer
 	if err := f.env.Status(&out, StatusFlags{}); err != nil {
 		t.Fatal(err)

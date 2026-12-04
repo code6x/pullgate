@@ -139,6 +139,9 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 	if l := e.ghStatusLine(); l != "" {
 		show("github", l)
 	}
+	if l := e.promoLine(st); l != "" {
+		show("promotion", l)
+	}
 	if l := e.DriftLine(); l != "" {
 		show("drift", l)
 	}

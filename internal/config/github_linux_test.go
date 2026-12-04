@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/code6x/pullgate/internal/testgit"
 )
@@ -165,5 +166,59 @@ func TestGitHubToken(t *testing.T) {
 	defer func() { _ = os.Chmod(d, 0o700) }()
 	if _, err := c.ReadGitHubToken(uid()); err == nil {
 		t.Error("a token file in a folder that others can write must be refused")
+	}
+}
+
+const promoBlock = `
+[promotion]
+from = "test-host"
+`
+
+func TestPromotionBlock(t *testing.T) {
+	c, err := Load(write(t, good+ghBlock, 0o600), "x", uid())
+	if err != nil || c.Promotion != nil {
+		t.Fatalf("no block: %+v %v", c.Promotion, err)
+	}
+	c, err = Load(write(t, good+ghBlock+promoBlock, 0o600), "x", uid())
+	if err != nil || c.Promotion == nil || c.Promotion.From != "test-host" || c.Promotion.MinAge != 0 || c.Promotion.MinAgeText != "" {
+		t.Fatalf("block with the default min_age: %+v %v", c.Promotion, err)
+	}
+	for text, want := range map[string]time.Duration{"0s": 0, "90m": 90 * time.Minute, "720h": MaxPromotionAge} {
+		c, err = Load(write(t, good+ghBlock+promoBlock+"min_age = \""+text+"\"\n", 0o600), "x", uid())
+		if err != nil || c.Promotion.MinAge != want || c.Promotion.MinAgeText != text {
+			t.Fatalf("min_age %s: %+v %v", text, c.Promotion, err)
+		}
+	}
+}
+
+func TestPromotionBlockRefused(t *testing.T) {
+	cases := map[string]struct{ body, key string }{
+		"no [github]":       {good + promoBlock, "[promotion]: it needs the [github] block"},
+		"no from":           {good + ghBlock + "\n[promotion]\nmin_age = \"1h\"\n", "[promotion] from"},
+		"bad from":          {good + ghBlock + "\n[promotion]\nfrom = \"Test Host\"\n", "[promotion] from"},
+		"the own env":       {good + ghBlock + "\n[promotion]\nfrom = \"example-host\"\n", "is the environment of this instance"},
+		"min_age too long":  {good + ghBlock + promoBlock + "min_age = \"721h\"\n", "[promotion] min_age"},
+		"min_age negative":  {good + ghBlock + promoBlock + "min_age = \"-1s\"\n", "[promotion] min_age"},
+		"min_age bad":       {good + ghBlock + promoBlock + "min_age = \"a day\"\n", "[promotion] min_age"},
+		"min_age a number":  {good + ghBlock + promoBlock + "min_age = 60\n", "min_age"},
+		"unknown key":       {good + ghBlock + promoBlock + "environment = \"x\"\n", "environment"},
+		"two from":          {good + ghBlock + promoBlock + "from = \"other-host\"\n", "from"},
+		"from a list":       {good + ghBlock + "\n[promotion]\nfrom = [\"a\", \"b\"]\n", "from"},
+		"github after only": {good + promoBlock + ghBlock, ""},
+	}
+	for n, c := range cases {
+		_, err := Load(write(t, c.body, 0o600), "x", uid())
+		if c.key == "" {
+			if err != nil {
+				t.Errorf("%s: %v", n, err)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), c.key) {
+			t.Errorf("%s: want an error with %q: %v", n, c.key, err)
+		}
+		if err != nil && strings.Contains(n, "from") && !strings.Contains(err.Error(), "Fix:") && n != "two from" && n != "from a list" {
+			t.Errorf("%s: the error must say how to fix it: %v", n, err)
+		}
 	}
 }

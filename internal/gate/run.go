@@ -149,6 +149,7 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	e.promoSeen = nil // the promotion rule asks GitHub again in each run
 	// GitHub reports (DESIGN.md section 22): only with the lock, so no
 	// step of another process is half way; sent on every exit below.
 	if e.Cfg.GitHub != nil {
@@ -393,6 +394,12 @@ func (e *Env) actedTip(ctx context.Context, st *state.State, tip string) (string
 
 func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, error) {
 	now := e.now()
+	if tip != st.Applied {
+		// [promotion]: a failure in from closes the open question.
+		if err := e.promoRecheck(ctx, st); err != nil {
+			return "", err
+		}
+	}
 	open := st.Open()
 	switch {
 	case tip == st.Applied && open != nil && open.Reapply:
@@ -473,6 +480,11 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 			return Refused, nil
 		}
 	}
+	// [promotion] (DESIGN.md section 26): only a commit that has had
+	// success in another environment is checked and asked.
+	if !e.promoted(ctx, st, tip) {
+		return Promoting, nil
+	}
 	// Questions per day.
 	var recent []time.Time
 	for _, t := range st.AskTimes {
@@ -530,7 +542,7 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	q := &message.Question{
 		Host: e.Cfg.Host, Instance: e.Cfg.Name, SHA: tip, Applied: st.Applied,
 		Held: st.Held, Broken: brokenReason(st), NotDescendant: notDesc, Files: p.files, Watch: e.Cfg.Watch.Paths,
-		Submodules: p.tree.Submodules,
+		Submodules: p.tree.Submodules, Promotion: e.promoHead(st, tip),
 	}
 	for _, s := range p.tree.Symlinks {
 		q.Symlinks = append(q.Symlinks, message.Symlink{Path: s.Path, Target: s.Target})
