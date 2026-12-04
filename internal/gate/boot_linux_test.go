@@ -27,6 +27,7 @@ func withReboot(f *fixture, more string) {
 	f.t.Helper()
 	c := f.ctrl
 	f.script("reboot.sh", `grep -o '"phase": "[a-z-]*"' `+filepath.Join(f.base, "state", f.name, "state.json")+` >> `+c+`/reboots
+grep -o '"boot_id": "[0-9a-f-]*"' `+filepath.Join(f.base, "state", f.name, "state.json")+` >> `+c+`/reboot-ids
 echo "rb=$PULLGATE_ROLLBACK sha=$PULLGATE_SHA" >> `+c+`/reboot-env
 if [ -e `+c+`/fail-reboot ]; then echo "no bus"; exit 1; fi
 `)
@@ -103,6 +104,9 @@ func TestBootStagesSavesThenReboots(t *testing.T) {
 	// The phase boot was on disk before the reboot command ran.
 	if got := f.read("reboots"); got != `"phase": "boot"` {
 		t.Fatalf("the reboot command saw %q", got)
+	}
+	if got := f.read("reboot-ids"); got != `"boot_id": "00000001-0000-4000-8000-000000000000"` {
+		t.Fatalf("the boot ID was not on disk before the reboot command: %q", got)
 	}
 	if f.read("health") != "" {
 		t.Fatalf("health ran before the boot: %s", f.read("health"))
@@ -635,7 +639,7 @@ func TestBootIDUnreadableAfterBoot(t *testing.T) {
 	if err := f.env.Dir.Save(st); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.env.AfterBoot(context.Background()); err == nil || !strings.Contains(err.Error(), "not a UUID") {
+	if _, err := f.env.AfterBoot(context.Background()); err == nil || !strings.Contains(err.Error(), "no valid boot ID") {
 		t.Fatalf("a saved boot ID that is not a UUID: %v", err)
 	}
 	if f.read("health") != "" || f.state().Applied != "" {
@@ -709,5 +713,66 @@ func TestBootRebootCommandKilled(t *testing.T) {
 	}
 	if !killedBySignal(exec.Command("/bin/sh", "-c", "kill -TERM $$").Run()) || killedBySignal(exitErr(t, 1)) {
 		t.Fatal("killedBySignal")
+	}
+}
+
+// TestBootStagingClosesOtherQuestions: no question asked before the
+// staging can apply after it.
+func TestBootStagingClosesOtherQuestions(t *testing.T) {
+	f := newFixture(t, ``, "")
+	withReboot(f, "")
+	sha := f.commit("stage one", "one", map[string]string{"stage": "1"})
+	if r := f.run(); r != Sent {
+		t.Fatal(r)
+	}
+	q := f.ask()
+	other, err := state.NewCode()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := f.state()
+	st.Questions = append(st.Questions, state.Question{ID: 99, Code: other, SHA: sha, Asked: f.now, Expires: f.now.Add(time.Hour), Open: true})
+	if err := f.env.Dir.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	f.tap(q.Code, "apply")
+	if r := f.apply(); r != Staged {
+		t.Fatal(r)
+	}
+	if st := f.state(); len(st.Questions) != 0 {
+		t.Fatalf("questions after the staging: %+v", st.Questions)
+	}
+	if ms := f.outbox(); !contains(ms, "is closed: pullgate waits for the reboot of") {
+		t.Fatalf("%+v", ms)
+	}
+	// Its tap after the boot finds no question.
+	f.boot(2)
+	if r := f.afterBoot(); r != Applied {
+		t.Fatal(r)
+	}
+	f.tap(other, "apply")
+	if r := f.apply(); r == Applied || r == Staged {
+		t.Fatalf("an old tap applied after the boot: %s", r)
+	}
+}
+
+// TestBootResumeFromTelegramKeepsTheWait: /resume of a pause from root
+// during the phase boot says how to lift it without ending the wait.
+func TestBootResumeFromTelegramKeepsTheWait(t *testing.T) {
+	f := newFixture(t, ``, "")
+	withReboot(f, "")
+	f.stageNew("one")
+	f.outbox()
+	if err := f.env.Dir.Pause("set by root"); err != nil {
+		t.Fatal(err)
+	}
+	f.requestKind(spool.RequestResume)
+	f.run()
+	ms := f.outbox()
+	if !contains(ms, "To keep that wait, run as root: <code>rm ") || contains(ms, "pullgate status "+name+" --resume") {
+		t.Fatalf("%+v", ms)
+	}
+	if ip := f.state().InProgress; !ip.Booting() {
+		t.Fatalf("%+v", ip)
 	}
 }

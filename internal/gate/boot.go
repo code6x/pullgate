@@ -81,6 +81,9 @@ func stagedOr(err error, reboot, reapply bool) error {
 	return errStaged
 }
 
+// fullSHARE is the form of a full commit ID (SHA-1 or SHA-256).
+var fullSHARE = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+
 // bootIDRE is the form of a boot ID: a UUID.
 var bootIDRE = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
@@ -140,6 +143,15 @@ func (e *Env) stage(ctx context.Context, st *state.State, phase string, qid int6
 		return "", err
 	}
 	sha := bootSHA(ip)
+	// No question asked before the staging may apply after it: a tap that
+	// waits for the lock while health after the boot runs would apply
+	// once the phase ends. The next run after the boot asks again.
+	if len(st.Questions) > 0 {
+		e.dropQuestions(st, "pullgate waits for the reboot of "+code(sha)+". The next run after the boot asks again.")
+		if err := e.Dir.Save(st); err != nil {
+			e.Log.Error("save the state after closing the questions", "err", err)
+		}
+	}
 	e.Log.Info("staged; the host reboots now", "phase", phase, "sha", sha)
 	text := "⏳ " + code(sha) + " is staged. The host reboots now; pullgate reports after the boot."
 	if phase == state.PhaseBootRollback {
@@ -198,9 +210,9 @@ func (e *Env) AfterBoot(ctx context.Context) (Result, error) {
 		e.Log.Info("after the boot: nothing waits for a reboot")
 		return Nothing, nil
 	}
-	if !bootIDRE.MatchString(ip.BootID) {
+	if !bootIDRE.MatchString(ip.BootID) || !fullSHARE.MatchString(ip.SHA) || (ip.OldSHA != "" && !fullSHARE.MatchString(ip.OldSHA)) || (ip.Phase == state.PhaseBootRollback && ip.OldSHA == "") {
 		// Only a broken state file has this: no reboot can be seen.
-		return "", fmt.Errorf("the boot ID of the phase %s in the state file is not a UUID, so pullgate cannot see whether the host rebooted. Fix: check the host, then run as root: pullgate status %s --resume", ip.Phase, e.Cfg.Name)
+		return "", fmt.Errorf("the phase %s in the state file has no valid boot ID or commit, so pullgate cannot see whether the host rebooted or what booted. Fix: check the host, then run as root: pullgate status %s --resume", ip.Phase, e.Cfg.Name)
 	}
 	id, err := e.bootID()
 	if err != nil {

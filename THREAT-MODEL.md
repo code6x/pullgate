@@ -1307,8 +1307,12 @@ commit cannot change by itself (rule 1). Exit 10 of `apply` counts only
 with it; without it, exit 10 is a normal failure. `apply` runs only after
 a tap in `ask` mode, so in `ask` mode no commit reboots the host without
 a tap. The listener and the bot token can only write approvals with a
-code from root's state, as before: they cannot run the reboot command or
-make root run it. The boot ID comes from the kernel
+code from root's state, as before (T2): they cannot run the reboot
+command by other means. A taken-over listener can approve an open
+question without the owner (T2 *Left*), and that apply may then end with
+a reboot: the reboot has the same guarantees and limits as the apply. At
+the staging root closes every other open question, so no tap waits to
+apply after the boot. The boot ID comes from the kernel
 (`/proc/sys/kernel/random/boot_id`), not from the repo or the listener,
 and must be a UUID. During the phase `boot`, root applies nothing else:
 `run` asks nothing, and every tap that comes in is dropped with a reply.

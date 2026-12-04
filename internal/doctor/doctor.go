@@ -746,7 +746,7 @@ func (d *doc) boot(ctx context.Context, what string, cfg *config.Instance) {
 	case set:
 		d.note(what, "reboot: an apply may end with a reboot; whether "+unit+" is enabled is not known. Fix: check systemctl is-enabled "+unit)
 	case enabled:
-		d.note(what, unit+" is enabled, but [commands] reboot is not set, so it does nothing. Fix: set reboot in "+cfg.Path+", or systemctl disable "+unit)
+		d.note(what, unit+" is enabled, but [commands] reboot is not set, so it only ends an apply that was staged before reboot was removed. Fix: set reboot in "+cfg.Path+", or, once pullgate status "+cfg.Name+" shows no phase boot, systemctl disable "+unit)
 	}
 	if set && cfg.Mode == config.ModeAuto {
 		d.note(what, "mode is auto and [commands] reboot is set: every commit is applied with no tap, so a push can reboot the host (THREAT-MODEL.md T33). Fix: use mode = \"ask\" if that is not what you want")

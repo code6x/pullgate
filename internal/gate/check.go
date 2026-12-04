@@ -82,6 +82,11 @@ func (e *Env) resumeRequest(st *state.State) {
 			text = "Error: " + e.Cfg.Name + " could not be resumed. See the journal of the host."
 			break
 		}
+		if !lifted && st.InProgress.Booting() {
+			// status --resume would end the wait for the reboot too.
+			text = "⏸ " + e.Cfg.Name + " stays paused: this pause was not set from Telegram (" + message.Code(e.Dir.PauseReason()) + "), so /resume does not lift it. pullgate waits for the reboot of " + code(bootSHA(st.InProgress)) + ". To keep that wait, run as root: <code>rm " + e.Dir.PauseFile() + "</code>, then, if the host rebooted already, <code>systemctl start pullgate-boot@" + e.Cfg.Name + ".service</code>"
+			break
+		}
 		if !lifted {
 			text = "⏸ " + e.Cfg.Name + " stays paused: this pause was not set from Telegram (" + message.Code(e.Dir.PauseReason()) + "), so /resume does not lift it. Check the host, then run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>"
 			break

@@ -443,7 +443,7 @@ func TestBoot(t *testing.T) {
 		t.Fatalf("no reboot, no unit: %d problems:\n%s", n, f.out.String())
 	}
 	f.enabled[unit] = "enabled"
-	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), unit+" is enabled, but [commands] reboot is not set") {
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), unit+" is enabled, but [commands] reboot is not set, so it only ends") {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
 	}
 	delete(f.enabled, unit)

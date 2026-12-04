@@ -907,8 +907,10 @@ it". A recipe template may set `reboot` (it names a program, like
    the next start pauses (fail closed). A saved boot ID that is not a UUID
    (a broken state file) never counts as a reboot: `--after-boot` fails
    with a fix.
-3. It reports "SHA is staged. The host reboots now; pullgate reports after
-   the boot.", with the report lines of `apply` (a rollback has none,
+3. It closes every other open question ("pullgate waits for the reboot";
+   the next run after the boot asks again), so no tap that waits for the
+   lock applies once the phase ends. It reports "SHA is staged. The host
+   reboots now; pullgate reports after the boot.", with the report lines of `apply` (a rollback has none,
    section 11), and sends what waits for GitHub.
 4. It runs `reboot` as root, for at most 2 minutes, with the environment
    of section 11: `PULLGATE_SHA` is the commit that boots (in a rollback,
@@ -950,7 +952,8 @@ rebooted yet", or, when the boot ID is new already, that health after the
 boot has not run (the unit is not enabled, or it ran while the instance
 was paused). `pullgate status NAME --resume` in this phase clears it as a
 cut-off (section 13): the staged change may still be the next boot, so
-check the host first.
+check the host first. A `/resume` of a pause that root set says how to
+lift only the pause file, so the wait stays.
 
 **Crashes.** A crash or power loss before the save of step 2 is a
 cut-off, as below (phase `apply`). A power loss after it is a reboot: the
