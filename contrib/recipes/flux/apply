@@ -1,0 +1,48 @@
+#!/bin/sh
+# apply: as root, after the tap. It checks the tree again, pins the gated
+# GitRepository to the commit, and asks Flux to reconcile (README.md of the
+# recipe, "apply"). In a rollback, PULLGATE_SHA is the last good commit.
+set -eu
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+umask 022
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/flux.sh"
+pg_init "$@"
+fx_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+case ${PULLGATE_SHA:-} in
+'' | *[!0-9a-f]*) pg_die "PULLGATE_SHA is not a SHA. Fix: run this script from pullgate." ;;
+esac
+[ ${#PULLGATE_SHA} = 40 ] || [ ${#PULLGATE_SHA} = 64 ] || pg_die "PULLGATE_SHA is not a full SHA. Fix: run this script from pullgate."
+
+# 1. The rules of check again, as root: check is not trusted (THREAT-MODEL T3).
+fx_all "$PULLGATE_TREE" "$FX_TMP/new.yaml" || pg_die "apply: the tree fails the rules of check. Nothing was changed."
+# Flux builds path from the top of the repo: the tree must be the whole
+# repo, so no [repo] dir in the instance config.
+fx_instance
+fx_cluster
+FLUX=$(pg_setting flux)
+pg_program "$FLUX" flux
+timeout=$(pg_setting health_timeout)
+fx_gated "$FX_TMP/new.yaml" || pg_die "apply: a gated Kustomization is not set up as this recipe needs (above). Nothing was changed."
+
+# 2. Pin the gated GitRepository to the full SHA.
+fx_kubectl patch gitrepository "$SOURCE" --type merge -p "{\"spec\":{\"ref\":{\"commit\":\"$PULLGATE_SHA\"}}}" ||
+	pg_die "apply: kubectl patch of GitRepository $NAMESPACE/$SOURCE failed (above). The pin may or may not be set: look at 'kubectl get gitrepository $SOURCE -n $NAMESPACE -o yaml'. Fix: check the kubeconfig and the Role (README.md of the recipe)."
+
+# 3. Reconcile the source, then each Kustomization, in the order of the settings.
+"$FLUX" --kubeconfig "$KCONF" --namespace "$NAMESPACE" reconcile source git "$SOURCE" --timeout "${timeout}s" ||
+	pg_die "apply: flux reconcile source git $SOURCE failed (above)."
+done_ks=
+for k in $KS; do
+	"$FLUX" --kubeconfig "$KCONF" --namespace "$NAMESPACE" reconcile kustomization "$k" --timeout "${timeout}s" ||
+		pg_die "apply: flux reconcile kustomization $k failed (above)."
+	done_ks="$done_ks $k"
+done
+
+# 4. For the "applied" message (not in a rollback: pg_report does nothing).
+pg_report "Flux: GitRepository $NAMESPACE/$SOURCE pinned to $PULLGATE_SHA"
+pg_report "Flux: reconciled the Kustomizations$done_ks"
+echo "flux: $NAMESPACE/$SOURCE pinned to $PULLGATE_SHA; reconciled$done_ks."

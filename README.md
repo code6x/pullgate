@@ -564,6 +564,7 @@ attestation bundle under the name of each recipe
 | `quadlet` | Podman Quadlet units, every image pinned by digest, no `AutoUpdate=` | [contrib/recipes/quadlet/](contrib/recipes/quadlet/README.md) |
 | `ansible` | the Ansible playbooks of the repo, on the host itself, with a dry run first, and a drift command (a dry run of the applied commit) | [contrib/recipes/ansible/](contrib/recipes/ansible/README.md) |
 | `migrate` | database migrations with dbmate, golang-migrate or Atlas, a backup first, never rolled back | [contrib/recipes/migrate/](contrib/recipes/migrate/README.md), and [docs/database-migrations.md](docs/database-migrations.md) |
+| `flux` | Flux on Kubernetes, pinned to the approved commit (`spec.ref.commit`), then Ready at it | [contrib/recipes/flux/](contrib/recipes/flux/README.md) |
 
 **Host settings.** A recipe needs a few settings per host: which tool,
 which files, how long to wait. They are not in `/etc/pullgate/NAME.toml`
