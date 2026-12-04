@@ -432,3 +432,34 @@ func TestDrift(t *testing.T) {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
 	}
 }
+
+// TestBoot: with [commands] reboot, pullgate-boot@NAME.service must be
+// enabled (a problem), a note for mode auto, and a note for an enabled
+// unit with no reboot (DESIGN.md section 10).
+func TestBoot(t *testing.T) {
+	f := newFix(t)
+	unit := "pullgate-boot@" + name + ".service"
+	if n := f.run(); n != 0 || strings.Contains(f.out.String(), unit) {
+		t.Fatalf("no reboot, no unit: %d problems:\n%s", n, f.out.String())
+	}
+	f.enabled[unit] = "enabled"
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), unit+" is enabled, but [commands] reboot is not set") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	delete(f.enabled, unit)
+	p := filepath.Join(f.base, "etc", name+".toml")
+	b, _ := os.ReadFile(p)
+	withReboot := strings.Replace(string(b), "[commands]\n", "[commands]\nreboot = ["+fmt.Sprintf("%q", filepath.Join(f.base, "bin/apply.sh"))+"]\n", 1)
+	f.write("etc/"+name+".toml", withReboot, 0o600)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM") || !strings.Contains(f.out.String(), "[commands] reboot is set, but "+unit+" is not enabled") || !strings.Contains(f.out.String(), "Fix: systemctl enable "+unit) {
+		t.Fatalf("want one problem: %d problems:\n%s", n, f.out.String())
+	}
+	f.enabled[unit] = "enabled"
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), unit+" is enabled") || strings.Contains(f.out.String(), "a push can reboot") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	f.write("etc/"+name+".toml", "mode = \"auto\"\n"+withReboot, 0o600)
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "a push can reboot the host") {
+		t.Fatalf("auto with reboot: %d problems:\n%s", n, f.out.String())
+	}
+}

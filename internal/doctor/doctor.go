@@ -441,6 +441,7 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 	d.outbox(ctx, name, sp, l)
 	d.github(ctx, env, sd)
 	d.drift(ctx, what, cfg, env, sd)
+	d.boot(ctx, what, cfg)
 	if o.Public {
 		d.note(what, "git and the deploy key not checked from Telegram. Run pullgate doctor as root to check them")
 		return
@@ -717,6 +718,38 @@ func (d *doc) checkSandbox(ctx context.Context, cfg *config.Instance, env *gate.
 		net = "with network (check_network = true)"
 	}
 	d.ok("check sandbox", fmt.Sprintf("systemd (%s, %s, %d tasks)", net, k.SandboxMemoryText, k.SandboxTasks))
+}
+
+// boot checks an apply that ends with a reboot (DESIGN.md section 10):
+// with [commands] reboot, pullgate-boot@NAME.service must be enabled, or
+// no health runs after the boot and the apply never ends.
+func (d *doc) boot(ctx context.Context, what string, cfg *config.Instance) {
+	o := d.o
+	unit := "pullgate-boot@" + cfg.Name + ".service"
+	set := len(cfg.Commands.Reboot) > 0
+	enabled, known := false, false
+	if o.Systemctl != nil && !o.BeforeEnable {
+		out, _ := o.Systemctl(ctx, "is-enabled", unit)
+		switch out {
+		case "enabled", "enabled-runtime":
+			enabled, known = true, true
+		case "disabled", "masked", "masked-runtime", "static", "indirect", "linked", "linked-runtime", "alias", "generated", "transient", "not-found":
+			known = true
+		}
+	}
+	switch {
+	case set && known && !enabled:
+		d.problem(what, "[commands] reboot is set, but "+unit+" is not enabled, so no health runs after the boot and an apply that ends with a reboot never ends. Fix: systemctl enable "+unit)
+	case set && enabled:
+		d.ok(what, "reboot: an apply may end with a reboot; "+unit+" is enabled")
+	case set:
+		d.note(what, "reboot: an apply may end with a reboot; whether "+unit+" is enabled is not known. Fix: check systemctl is-enabled "+unit)
+	case enabled:
+		d.note(what, unit+" is enabled, but [commands] reboot is not set, so it does nothing. Fix: set reboot in "+cfg.Path+", or systemctl disable "+unit)
+	}
+	if set && cfg.Mode == config.ModeAuto {
+		d.note(what, "mode is auto and [commands] reboot is set: every commit is applied with no tap, so a push can reboot the host (THREAT-MODEL.md T33). Fix: use mode = \"ask\" if that is not what you want")
+	}
 }
 
 // DriftPeriod is the period of pullgate-drift@.timer. A last drift run

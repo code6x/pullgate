@@ -241,6 +241,11 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		}
 		return res, nil
 	}
+	if st.InProgress.Booting() {
+		// Not a cut-off: the change waits for the reboot (DESIGN.md
+		// section 10).
+		return e.waitRun(st, requested, requests.Reapply > 0)
+	}
 	if st.InProgress != nil {
 		if requests.Reapply > 0 {
 			e.notice("Not asked to apply the same commit again: an apply was cut off, and the instance is paused.")

@@ -92,7 +92,16 @@ type Commands struct {
 	// whether the host still matches it (DESIGN.md section 25). Optional.
 	Drift        []string `toml:"drift"`
 	DriftTimeout Duration `toml:"drift_timeout"`
+	// Reboot turns on "an apply that ends with a reboot" (DESIGN.md
+	// section 10): with it, apply may exit 10, "staged; a reboot finishes
+	// it". Root then runs this command, and health runs after the boot,
+	// for at most BootTimeout. Optional; Linux only.
+	Reboot      []string `toml:"reboot"`
+	BootTimeout Duration `toml:"boot_timeout"`
 }
+
+// DefaultBootTimeout is the default boot_timeout.
+const DefaultBootTimeout = 30 * time.Minute
 
 // The kinds of check_sandbox.
 const (
@@ -440,6 +449,9 @@ func (c *Instance) defaults() {
 	if c.Drift.Reapply == "" {
 		c.Drift.Reapply = ReapplyOff
 	}
+	if c.Commands.BootTimeout.Duration == 0 {
+		c.Commands.BootTimeout.Duration = DefaultBootTimeout
+	}
 	if c.Commands.DriftTimeout.Duration == 0 {
 		c.Commands.DriftTimeout.Duration = 15 * time.Minute
 	}
@@ -498,7 +510,7 @@ func (c *Instance) validate() error {
 	if len(c.Commands.Apply) == 0 {
 		return c.errf("[commands] apply", "it is missing. Fix: set apply = [\"/absolute/path\", ...]")
 	}
-	for key, argv := range map[string][]string{"check": c.Commands.Check, "summary": c.Commands.Summary, "apply": c.Commands.Apply, "health": c.Commands.Health, "drift": c.Commands.Drift} {
+	for key, argv := range map[string][]string{"check": c.Commands.Check, "summary": c.Commands.Summary, "apply": c.Commands.Apply, "health": c.Commands.Health, "drift": c.Commands.Drift, "reboot": c.Commands.Reboot} {
 		if len(argv) > 0 && !filepath.IsAbs(argv[0]) {
 			return c.errf("[commands] "+key, "the program %q is not an absolute path. Fix: give the full path, like \"/usr/local/bin/x\"", argv[0])
 		}
@@ -523,7 +535,7 @@ func (c *Instance) validate() error {
 	if c.Limits.ReaskAfter.Duration < 0 {
 		return c.errf("[limits] reask_after", "is below 0. Fix: use a time like \"24h\", or \"0\" to never ask again")
 	}
-	if c.Commands.CheckTimeout.Duration < 0 || c.Commands.ApplyTimeout.Duration < 0 || c.Commands.DriftTimeout.Duration < 0 {
+	if c.Commands.CheckTimeout.Duration < 0 || c.Commands.ApplyTimeout.Duration < 0 || c.Commands.DriftTimeout.Duration < 0 || c.Commands.BootTimeout.Duration < 0 {
 		return c.errf("[commands]", "a timeout is below 0")
 	}
 	if err := c.validateSandbox(); err != nil {
@@ -609,7 +621,7 @@ func (c *Instance) CheckGateFiles(uid uint32) error {
 			return c.errf("[repo] known_hosts", "%v", err)
 		}
 	}
-	for key, argv := range map[string][]string{"check": c.Commands.Check, "summary": c.Commands.Summary, "apply": c.Commands.Apply, "health": c.Commands.Health, "drift": c.Commands.Drift} {
+	for key, argv := range map[string][]string{"check": c.Commands.Check, "summary": c.Commands.Summary, "apply": c.Commands.Apply, "health": c.Commands.Health, "drift": c.Commands.Drift, "reboot": c.Commands.Reboot} {
 		if len(argv) == 0 {
 			continue
 		}

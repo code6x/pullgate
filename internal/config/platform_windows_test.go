@@ -113,3 +113,17 @@ func TestWindowsRefusesDrift(t *testing.T) {
 		t.Fatalf("drift must be refused on Windows: %v", err)
 	}
 }
+
+func TestWindowsRefusesReboot(t *testing.T) {
+	text := strings.Join([]string{
+		"[repo]",
+		"url = 'C:\\ProgramData\\pullgate\\example.git'",
+		"[commands]",
+		"apply = ['C:\\ProgramData\\pullgate\\apply.ps1']",
+		"reboot = ['C:\\Windows\\System32\\shutdown.exe', '/r']",
+	}, "\n")
+	_, err := Parse("example.toml", "example", []byte(text))
+	if err == nil || !strings.Contains(err.Error(), "[commands] reboot") || !strings.Contains(err.Error(), "only on Linux") {
+		t.Fatalf("reboot must be refused on Windows: %v", err)
+	}
+}
