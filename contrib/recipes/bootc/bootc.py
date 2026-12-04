@@ -1,9 +1,10 @@
 """The data part of the bootc recipe of pullgate: the image file of the
 repo and the JSON of "bootc status". It reads data only and runs nothing.
 
-  bootc.py image --file PATH [--allow NAME]...
+  bootc.py image --file PATH [--allow NAME]... [--any]
       Prints "NAME DIGEST" for the one line NAME@sha256:DIGEST of PATH,
-      or the reason and exit 1.
+      or the reason and exit 1. --any takes any name (only for the old
+      tree in summary: the host may have changed allowed_images since).
   bootc.py status
       Reads "bootc status --json" on stdin. Prints one line for each of
       booted, staged and rollback: "KIND NAME DIGEST" ("-" for none), and
@@ -28,9 +29,13 @@ def die(msg):
 
 
 def image(args):
-    path, allow = None, []
+    path, allow, anyname = None, [], False
     i = 0
     while i < len(args):
+        if args[i] == "--any":
+            anyname = True
+            i += 1
+            continue
         if args[i] == "--file" and i + 1 < len(args):
             path = args[i + 1]
         elif args[i] == "--allow" and i + 1 < len(args):
@@ -67,7 +72,7 @@ def image(args):
     name, digest = m.group("name"), m.group("digest")
     if not NAME_RE.fullmatch(name) or not _qualified(name):
         die("%s: the image name %r is not REGISTRY/NAME in lower case, with a registry host and no tag. Fix: use the full name as in allowed_images, then @sha256:DIGEST." % (base, name[:200]))
-    if name not in allow:
+    if not anyname and name not in allow:
         die("%s: the image %s is not in allowed_images of the host settings. Fix: use an allowed image, or add it to allowed_images on the host (the host decides which images it boots)." % (base, name))
     print(name, digest)
 

@@ -14,7 +14,8 @@ bc_load
 new=$(bc_image "$PULLGATE_TREE") || exit 1
 old=
 if [ -n "${PULLGATE_OLD_TREE:-}" ]; then
-	old=$(bc_image "$PULLGATE_OLD_TREE" 2>/dev/null) || old=
+	# Any name: allowed_images may have changed since the old commit.
+	old=$(bc_py image --any --file "$PULLGATE_OLD_TREE/$FILE" 2>/dev/null) || old=
 fi
 nname=${new% *}
 ndig=${new#* }

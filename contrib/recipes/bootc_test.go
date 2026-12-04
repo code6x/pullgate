@@ -205,6 +205,13 @@ func TestBootcSummary(t *testing.T) {
 	if code != 0 || !strings.HasPrefix(out, "WARN: the image name changes: "+osImage+" → registry.example.com/example-org/other-os\n") {
 		t.Fatalf("a new name: code %d:\n%s", code, out)
 	}
+	// The old name is no longer allowed on the host: still shown, with the
+	// warning.
+	b2 := newBootcHost(t, "allowed_images = [\"registry.example.com/example-org/other-os\"]\n")
+	out, code = b2.run("summary", map[string]string{"PULLGATE_TREE": b2.tree(map[string]string{"bootc-image": "registry.example.com/example-org/other-os@sha256:" + d2}), "PULLGATE_OLD_TREE": b2.tree(img(d1))})
+	if code != 0 || !strings.HasPrefix(out, "WARN: the image name changes: "+osImage+" → ") || !strings.Contains(out, "digest: sha256:"+d1+" → sha256:"+d2) {
+		t.Fatalf("an old name that is no longer allowed: code %d:\n%s", code, out)
+	}
 	out, code = b.run("summary", map[string]string{"PULLGATE_TREE": b.tree(img(d2))})
 	if code != 0 || !strings.Contains(out, "digest: (none) → sha256:"+d2) {
 		t.Fatalf("first commit: code %d:\n%s", code, out)
