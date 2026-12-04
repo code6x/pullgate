@@ -27,7 +27,7 @@ jobs:
           TITLE: ${{ github.event.pull_request.title }}
         run: |
           types='security|feat|fix|perf|revert|docs|chore|ci|test|refactor|build|style'
-          re="^(${types})(\([A-Za-z0-9._/-]+\))?!?: [^ ].*\$"
+          re="^(${types})(\([^()]+\))?!?: [^[:space:]].*\$"
           # One line only: a newline in the title fails the check.
           if [[ $TITLE != *$'\n'* && $TITLE =~ $re ]]; then
             echo "The title follows Conventional Commits."
