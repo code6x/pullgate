@@ -79,6 +79,7 @@ type cmdEnv struct {
 	Instances                                   string // PULLGATE_INSTANCES_FILE; only for a manager
 	Rollback                                    bool
 	Drift                                       bool // PULLGATE_DRIFT=1; only for the drift command
+	Reapply                                     bool // PULLGATE_REAPPLY=1; apply and health of the same commit again
 }
 
 func (e *Env) environ(c cmdEnv) []string {
@@ -104,6 +105,9 @@ func (e *Env) environ(c cmdEnv) []string {
 	}
 	if c.Drift {
 		env = append(env, "PULLGATE_DRIFT=1")
+	}
+	if c.Reapply {
+		env = append(env, "PULLGATE_REAPPLY=1")
 	}
 	return env
 }

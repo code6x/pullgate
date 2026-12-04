@@ -430,6 +430,9 @@ func TestDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if c.Drift.Reapply != "off" {
+		t.Fatalf("reapply defaults to off: %q", c.Drift.Reapply)
+	}
 	if strings.Join(c.Commands.Drift, " ") != "/usr/local/sbin/config-drift --check" || c.Commands.DriftTimeout.Duration != 2*time.Minute || c.Limits.DriftNoticesPerDay != 5 {
 		t.Fatalf("drift: %+v %+v", c.Commands, c.Limits)
 	}
@@ -439,6 +442,8 @@ func TestDrift(t *testing.T) {
 		"drift_timeout below 0":  strings.Replace(good, "[commands]", "[commands]\ndrift_timeout = \"-1m\"", 1),
 		"notices below 0":        good + "[limits]\ndrift_notices_per_day = -1\n",
 		"drift_timeout too long": strings.Replace(good, "[commands]", "[commands]\ndrift_timeout = \"26m\"", 1),
+		"reapply unknown":        strings.Replace(good, "[commands]", "[commands]\ndrift = [\"/x\"]", 1) + "[drift]\nreapply = \"yes\"\n",
+		"reapply ask, no drift":  good + "[drift]\nreapply = \"ask\"\n",
 		"drift not a list":       strings.Replace(good, "[commands]", "[commands]\ndrift = \"/x\"", 1),
 	} {
 		if _, err := Load(write(t, b, 0o600), "x", uid()); err == nil {

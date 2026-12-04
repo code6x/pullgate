@@ -122,6 +122,22 @@ the limit (one run per minute from requests) in its own state, so the
 listener cannot make root fetch more often by writing files; a bad file
 is not a request (T18).
 
+*Re-apply requests.* With `[drift] reapply = "ask"` (DESIGN.md section
+25), the listener can also write the request `check/reapply`, a check
+request with the fixed content `reapply\n`. Root asks the normal question
+about the **applied** SHA only when its own drift record says that the
+last drift run found a drift on that SHA, not older than 24 hours, and the
+instance is not paused, off, broken or held, has no open question, and is
+within `questions_per_day` and one request per minute. So a stolen bot
+token, or a listener that was taken over, can at most make root **ask**
+about the applied commit while there is real drift, once a minute and
+within `questions_per_day`. A listener that was taken over can approve
+that question, as it can approve any open question: the effect is a new
+run of `apply` on the commit that the owner approved and that was applied
+before, never new code. Nothing is applied again by itself, also not in
+`auto` mode. A failed apply of it is not rolled back; the SHA is held. With
+`reapply = "off"` (the default) root takes no such request.
+
 *Receipts.* The listener writes a receipt for each outbox file it handled
 (DESIGN.md section 8). Root reads them with the checks of an approval
 (`O_NOFOLLOW`, regular file, owned by the listener, at most 16 bytes, one

@@ -57,7 +57,10 @@ These rules come from issue #1. Each one has tests (section 14).
    for that open question. The approval carries only the code. Root looks
    up the SHA in its own state. The only other thing it can write is a
    check request for `/check` of the owner. That request holds no data, and
-   it only starts a normal run sooner (sections 8 and 9).
+   it only starts a normal run sooner (sections 8 and 9). The re-apply
+   request of a drift notice (section 25) is such a check request too: it
+   holds no data, and root asks the normal question about the applied
+   commit only when its own drift record shows a drift on it.
 5. **Root does the apply.** It acts only on an approval whose code matches a
    question that root recorded itself, and only within the time limit of that
    question. By default it moves forward only: the new SHA must descend from
@@ -474,7 +477,12 @@ name order and skips names that start with `.`. Kinds:
   its buttons. The listener forgets the code of the question;
 - `notice`: `text`: a new message;
 - `reply`: `question`, `text`: a reply to that question, or a new message
-  when the listener does not know the question.
+  when the listener does not know the question;
+- `drift`: `text`, `expires`: a drift notice with the button "Apply the
+  same commit again" (section 25). It holds no code. The listener keeps
+  its message ID, the hash of its text and `expires`, at most one per
+  instance (a newer one replaces it). After `expires` it is sent with no
+  button.
 
 A file the listener cannot read or parse is removed and logged. The owner
 also gets one notice per round for such files: "an outbox message of
@@ -537,7 +545,8 @@ a SHA, not a code. A check request can only start a normal run. It is not
 an approval, and `pullgate apply` never reads this directory.
 
 `pullgate-check@NAME.path` watches the files `check/request`,
-`check/status`, `check/pause` and `check/doctor` (`PathExists=`; `resume`
+`check/status`, `check/pause`, `check/doctor` and `check/reapply` (the tap
+on the re-apply button of a drift notice, section 25) (`PathExists=`; `resume`
 and `ask-again` wait for the timer; another file there starts
 nothing) and starts `pullgate-run@NAME.service`, the unit of the timer. `pullgate run`,
 with the lock held (a run that had to wait for the lock, and then finds
@@ -623,6 +632,17 @@ these hold, else it answers "This question is closed." and writes nothing:
 
 Then it writes the approval, edits the question ("Apply tapped. Waiting for
 the host." or "Skipped."), and answers the tap.
+
+**A tap on a drift notice** (section 25). The data of the button is the
+fixed `reapply`. The listener accepts it with the checks of a question
+tap: `from.id` is `owner_id`, `message.chat.id` is `chat_id`, the message
+ID is that of a drift notice with a button that it sent, the message was
+not edited and has the same text hash, and its `expires` has not passed
+(24 hours). Then it writes the request file `check/reapply` with the fixed
+content `reapply\n` and nothing from the message, edits the notice
+("Re-apply asked …", no button), and forgets it, so a second tap does
+nothing. Any other tap gets "This question is closed." and writes
+nothing.
 
 **`/status` and `/pause`** (code6x/pullgate#32). The same checks of the
 sender, the chat and the edit hold, as for `/check`. The text is `/status`
@@ -873,6 +893,9 @@ They run with an empty environment plus:
 - `PULLGATE_FAILED_SHA`: the held SHA, if there is one. The host may be
   part way to it, not at `PULLGATE_OLD_SHA`.
 - `PULLGATE_ROLLBACK`: `1` during a rollback, else empty.
+- `PULLGATE_DRIFT`: `1` for the drift command only (section 25).
+- `PULLGATE_REAPPLY`: `1` for `apply` and `health` of the same commit
+  again after a drift (section 25); not set otherwise.
 - `PULLGATE_INSTANCES_FILE`: only for a manager (section 23): a
   read-only JSON file of root with its view of the host. Only `check`
   and `summary` use it; `apply` and `health` make it again themselves.
@@ -2499,6 +2522,75 @@ command, for example a run without `--check`, would change the host).
 
   `Found` is when this drift (this text, on this applied SHA) was first
   found.
+
+### "Apply the same commit again" (`[drift] reapply`)
+
+Putting the host back may be wanted or not, depending on the setup. So it
+is an option of the host config:
+
+```toml
+[drift]
+reapply = "off"   # the default: the notice only reports, with no button
+# reapply = "ask" # the notice has the button "Apply the same commit again"
+```
+
+`"ask"` needs `[commands] drift`. With it, the drift notice (only the one
+for a new drift, not "drift is gone" or a failed command) is an outbox
+message of kind `drift` (section 8), whose button works for 24 hours.
+
+- **The button is a request, not an approval.** A tap makes the listener
+  write the fixed request file `check/reapply` (section 9), as `/check`
+  does. The listener keeps no code.
+- **Root then asks the normal question.** `pullgate run` (started by the
+  path unit) takes the request with the checks of a check request, after
+  the normal run, so a new commit comes first. It asks only when **all**
+  of these hold, else it replies why and asks nothing:
+  - `reapply = "ask"` (with `"off"`, a request is logged and dropped);
+  - root's own drift record says that the last drift run found a drift on
+    the **applied SHA**, and it is not older than 24 hours;
+  - the instance is not paused, off, broken or held, no apply is in
+    progress, and no question is open;
+  - `questions_per_day`, and one request per minute (`reapply_at` in
+    `state.json`, by root's clock).
+- The question is a normal question (code, buttons, time limit, the rules
+  of section 9), with `"reapply": true` in `state.json`, the head line "⚠
+  This commit is applied already. The host differs from it (drift found at
+  TIME). Apply runs it again.", "Apply this commit again?", and the drift
+  output (as code) instead of the commits and the files. It sets no SHA
+  mark. A later run keeps it open while the branch tip is the applied
+  commit; a new commit replaces it, as any question.
+- **In `auto` mode** this asks too: nothing is applied again by itself (as
+  in the broken state, section 10).
+- **The button is not lost.** The listener forgets a notice after its tap.
+  So when root does not ask (a rule above fails, the request came within a
+  minute, a check ran within a minute), or the question expires, or its tap
+  comes too late, or it could not be written, root clears the drift of the
+  last notice in the drift record (`sent_hash`), and each such case gets a
+  reply. If the drift stays, the next drift run sends the drift notice with
+  its button again, within `drift_notices_per_day`. Skip does not do this:
+  the same drift is not sent again.
+- At the tap root also refuses the re-apply when `[drift] reapply` is not
+  `"ask"` any more.
+- **The apply.** `applySHA` refuses a SHA that is the applied SHA ("is
+  applied already"); a question that root marked as a re-apply is the one
+  exception. At the tap root checks again that the SHA is still the applied
+  SHA, and that the instance is not broken or held. The environment:
+  `PULLGATE_SHA` = `PULLGATE_OLD_SHA` = the applied SHA, both trees of it,
+  an empty `PULLGATE_CHANGED_FILES`, and `PULLGATE_REAPPLY=1`.
+  - Success: the applied SHA (and its time) stays; the drift of the drift
+    record is cleared, so a drift that is still there is sent again by the
+    next drift run; the report says "applied again".
+  - Failure: **no rollback** (there is no older commit to go to), also
+    with `on_failure = "rollback"`. The SHA becomes the held SHA, as with
+    `on_failure = "pause"`. The applied SHA does not change. A newer
+    commit is asked with the warning of a held SHA.
+  - GitHub (section 22): a new deployment of the same SHA, then `success`
+    or `failure`, as for any apply.
+  - Skip: nothing is applied and no mark is set.
+
+So a stolen bot token, or a listener that was taken over, can at most make
+root **ask** about the applied commit while there is real drift, at most
+once a minute and within `questions_per_day` (THREAT-MODEL.md T2).
 
 ### The drift record
 

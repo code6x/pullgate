@@ -42,11 +42,28 @@ type Question struct {
 	Expires  time.Time `json:"expires"`
 }
 
+// DriftNotice is a drift notice with the re-apply button that the
+// listener sent (DESIGN.md section 25). It holds no code: a tap only
+// writes the fixed request file spool.RequestReapply.
+type DriftNotice struct {
+	Instance string    `json:"instance"`
+	MsgID    int64     `json:"msg_id"`
+	Text     string    `json:"text"`
+	TextHash string    `json:"text_hash"` // SHA-256 of the text Telegram gave back
+	Expires  time.Time `json:"expires"`
+}
+
+// ReapplyData is the callback data of the re-apply button.
+const ReapplyData = "reapply"
+
 // State is the listener's state file.
 type State struct {
 	Offset    int64      `json:"offset"`
 	Seen      []int64    `json:"seen,omitempty"` // the last update IDs handled, at most MaxSeen
 	Questions []Question `json:"questions"`
+	// Drift holds at most one drift notice with a button per instance:
+	// a newer one replaces it.
+	Drift []DriftNotice `json:"drift,omitempty"`
 }
 
 // MaxSeen is how many handled update IDs the listener keeps, so that a
@@ -114,6 +131,13 @@ func (l *Listener) save() error {
 		}
 	}
 	l.st.Questions = keep
+	var drift []DriftNotice
+	for _, d := range l.st.Drift {
+		if l.now().Before(d.Expires.Add(24 * time.Hour)) {
+			drift = append(drift, d)
+		}
+	}
+	l.st.Drift = drift
 	b, err := json.Marshal(&l.st)
 	if err != nil {
 		return err
@@ -337,6 +361,25 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 	case spool.KindNotice:
 		_, err := l.TG.SendMessage(ctx, chat, m.Text, nil, 0)
 		return err
+	case spool.KindDrift:
+		if !l.now().Before(m.Expires) {
+			// Too old for its button: the text still goes out.
+			_, err := l.TG.SendMessage(ctx, chat, m.Text, nil, 0)
+			return err
+		}
+		msg, err := l.TG.SendMessage(ctx, chat, m.Text, []telegram.Button{{Text: "Apply the same commit again", CallbackData: ReapplyData}}, 0)
+		if err != nil {
+			return err
+		}
+		keep := l.st.Drift[:0]
+		for _, d := range l.st.Drift {
+			if d.Instance != inst {
+				keep = append(keep, d)
+			}
+		}
+		l.st.Drift = append(keep, DriftNotice{Instance: inst, MsgID: msg.MessageID, Text: m.Text, TextHash: hash(msg.Text), Expires: m.Expires})
+		l.Log.Info("drift notice sent", "instance", inst)
+		return nil
 	default:
 		return &telegram.APIError{Method: "outbox", Code: 400, Desc: "unknown kind"}
 	}
@@ -382,6 +425,10 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 			l.Log.Warn("answer a tap", "err", err)
 		}
 	}()
+	if cq.Data == ReapplyData {
+		answer = l.reapplyTap(ctx, cq)
+		return
+	}
 	q, action, why := l.check(cq)
 	if q == nil {
 		l.Log.Info("tap ignored", "reason", why, "from", cq.From.ID)
@@ -403,6 +450,57 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 	if err := l.TG.EditMessageText(ctx, l.Cfg.ChatID, q.MsgID, q.Text); err != nil {
 		l.Log.Warn("edit the question", "err", err)
 	}
+}
+
+// reapplyTap handles a tap on "Apply the same commit again" of a drift
+// notice (DESIGN.md section 25): with the checks of a question tap, it
+// writes the fixed request file "reapply", and nothing from the message.
+// Root then decides by its own drift record whether it asks.
+func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) string {
+	var d *DriftNotice
+	why := ""
+	switch {
+	case cq.From.ID != l.Cfg.OwnerID:
+		why = "not the owner"
+	case cq.Message == nil || cq.Message.Chat.ID != l.Cfg.ChatID:
+		why = "not the configured chat"
+	default:
+		for i := range l.st.Drift {
+			if l.st.Drift[i].MsgID == cq.Message.MessageID {
+				d = &l.st.Drift[i]
+			}
+		}
+		switch {
+		case d == nil || !slices.Contains(l.Cfg.Instances, d.Instance):
+			why, d = "no drift notice with a button in this message", nil
+		case cq.Message.EditDate != 0 || subtle.ConstantTimeCompare([]byte(hash(cq.Message.Text)), []byte(d.TextHash)) != 1:
+			why, d = "the message text was changed", nil
+		case !l.now().Before(d.Expires):
+			why, d = "the drift notice is too old", nil
+		}
+	}
+	if d == nil {
+		l.Log.Info("tap ignored", "reason", why, "from", cq.From.ID)
+		return Closed
+	}
+	inst := d.Instance
+	if err := l.dirs(inst).WriteRequest(spool.RequestReapply); err != nil {
+		l.Log.Error("write the re-apply request", "instance", inst, "err", err)
+		return "Error: the request was not saved. Tap again."
+	}
+	text := d.Text + "\n\n<b>Re-apply asked. The host checks its drift record, then asks the normal question.</b>"
+	keep := l.st.Drift[:0]
+	for _, x := range l.st.Drift {
+		if x.MsgID != d.MsgID {
+			keep = append(keep, x)
+		}
+	}
+	l.st.Drift = keep // one tap per notice
+	l.Log.Info("re-apply tap taken", "instance", inst)
+	if err := l.TG.EditMessageText(ctx, l.Cfg.ChatID, cq.Message.MessageID, text); err != nil {
+		l.Log.Warn("edit the drift notice", "err", err)
+	}
+	return "Re-apply asked."
 }
 
 // check returns the question that a tap is for, or nil and why not.
