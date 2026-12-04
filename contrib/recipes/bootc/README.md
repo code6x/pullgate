@@ -49,7 +49,7 @@ reads it, so no secret goes there):
 | `bootc` | `/usr/bin/bootc` | the bootc program |
 | `systemctl` | `/usr/bin/systemctl` | for health |
 | `python3` | `/usr/bin/python3` | reads the image file and the JSON of `bootc status` (no other module) |
-| `file` | `bootc-image` | the file at the top of the repo |
+| `file` | `bootc-image` | the file at the top of the repo. If you change it, change `[watch] paths` in `/etc/pullgate/NAME.toml` too, so the question marks a change to this file |
 | `allowed_images` | (none: set it) | the images that this host may boot, by name, with no tag and no digest. The host decides this, never the repo (rule 1) |
 | `sigpolicy` | `true` | `bootc switch --enforce-container-sigpolicy`: the host's `/etc/containers/policy.json` must accept the image |
 | `post_boot_units` | (none) | units that must be active after the boot |
