@@ -950,7 +950,11 @@ is not asked. When the phase is older than 24 hours, a notice goes out,
 and then one more each 24 hours while the phase lasts: "the host has not
 rebooted yet", or, when the boot ID is new already, that health after the
 boot has not run (the unit is not enabled, or it ran while the instance
-was paused). `pullgate status NAME --resume` in this phase clears it as a
+was paused). The run unit cannot read the boot ID (`ProcSubset=pid`), so
+there the notice says both: "the host has not rebooted yet, or health
+after the boot has not run". While the instance is paused or off, `run`
+stops before this, so no such notice goes out; `--after-boot` sends its
+own notice after the reboot. `pullgate status NAME --resume` in this phase clears it as a
 cut-off (section 13): the staged change may still be the next boot, so
 check the host first. A `/resume` of a pause that root set says how to
 lift only the pause file, so the wait stays.
