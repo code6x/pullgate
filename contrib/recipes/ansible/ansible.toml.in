@@ -14,6 +14,11 @@ check = ["@RECIPE_DIR@/check"]
 summary = ["@RECIPE_DIR@/summary"]
 apply = ["@RECIPE_DIR@/apply"]
 apply_timeout = "60m"
+# The drift report (pullgate DESIGN.md section 25): a dry run of the
+# applied commit, as root, in the read-only drift unit. It runs only when
+# you enable pullgate-drift@@NAME@.timer.
+drift = ["@RECIPE_DIR@/drift"]
+drift_timeout = "20m"
 
 [watch]
 paths = ["ansible.cfg", "library/**", "module_utils/**", "collections/**", "**/*_plugins/**", "requirements.yml"]
