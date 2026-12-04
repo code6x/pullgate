@@ -52,6 +52,9 @@ type Env struct {
 	// GitHubSendLimit is the most time one process sends to GitHub; 0 is
 	// ghdeploy.SendLimit.
 	GitHubSendLimit time.Duration
+	// BootIDFile is where the kernel's boot ID is read; "" is
+	// DefaultBootIDFile. Only tests set it.
+	BootIDFile string
 
 	ghToken string // the token of [github]; read by New, never printed
 	gh      *ghRun
@@ -80,6 +83,7 @@ type cmdEnv struct {
 	Rollback                                    bool
 	Drift                                       bool // PULLGATE_DRIFT=1; only for the drift command
 	Reapply                                     bool // PULLGATE_REAPPLY=1; apply and health of the same commit again
+	AfterBoot                                   bool // PULLGATE_AFTER_BOOT=1; health after the boot (DESIGN.md section 10)
 }
 
 func (e *Env) environ(c cmdEnv) []string {
@@ -109,11 +113,19 @@ func (e *Env) environ(c cmdEnv) []string {
 	if c.Reapply {
 		env = append(env, "PULLGATE_REAPPLY=1")
 	}
+	if c.AfterBoot {
+		env = append(env, "PULLGATE_AFTER_BOOT=1")
+	}
 	return env
 }
 
 func (e *Env) runRoot(parent context.Context, what string, argv []string, c cmdEnv) error {
-	ctx, cancel := context.WithTimeout(parent, e.Cfg.Commands.ApplyTimeout.Duration)
+	return e.runRootFor(parent, what, argv, c, e.Cfg.Commands.ApplyTimeout.Duration)
+}
+
+// runRootFor runs a command as root for at most limit.
+func (e *Env) runRootFor(parent context.Context, what string, argv []string, c cmdEnv, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 	w := e.CmdOut
 	if w == nil {
@@ -125,7 +137,7 @@ func (e *Env) runRoot(parent context.Context, what string, argv []string, c cmdE
 		return fmt.Errorf("%s stopped: %w", what, ErrStopped)
 	}
 	if ctx.Err() != nil && err != nil {
-		err = fmt.Errorf("timed out after %s", e.Cfg.Commands.ApplyTimeout.Duration)
+		err = fmt.Errorf("timed out after %s", limit)
 	}
 	if err != nil {
 		e.Log.Warn(what+" failed", "sha", c.SHA, "err", err)

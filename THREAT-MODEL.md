@@ -380,6 +380,16 @@ file, marks the SHA failed, and reports. It does not guess. The state is
 written to a temporary file, synced, and renamed, so it is never half
 written.
 
+*An apply that ends with a reboot* (DESIGN.md section 10). `apply` exits
+10 only after the change is staged for the next boot. Root then saves the
+phase `boot` with the kernel's boot ID, synced, before it runs the reboot
+command. A crash or power loss before that save leaves the phase `apply`:
+the next start pauses, as above. A power loss after it is a reboot: the
+boot ID is new, and health after the boot decides. If the boot ID cannot
+be read, root does not save the phase `boot`, so the next start pauses.
+A crash during health after the boot leaves the phase `boot`: health
+runs again at the next start of `pullgate-boot@NAME.service`. See T33.
+
 *The update of pullgate itself* (T20) has the same rule. Root syncs
 `in_progress` before it touches the binary. The old binary gets a second
 name (`.pullgate.prev`, a hard link in the same directory). `install.sh`
@@ -1285,3 +1295,41 @@ URLs as text, so a mirror of the repo under another path is not found. `apply` r
 network access; the rules above are what keeps it local. The
 kubeconfig of the recipe can patch the gated `GitRepository`: whoever
 gets root on the pullgate host can pin any commit of the branch.
+
+### T33. A commit that reboots the host (`[commands] reboot`)
+
+*Attack or accident.* A commit makes pullgate reboot the host, or it keeps
+the instance waiting for a reboot that never comes. Or a hostile listener
+(T2) or a stolen bot token tries to start a reboot.
+
+*Defense.* A reboot needs `[commands] reboot` in the host config, which a
+commit cannot change by itself (rule 1). Exit 10 of `apply` counts only
+with it; without it, exit 10 is a normal failure. `apply` runs only after
+a tap in `ask` mode, so in `ask` mode no commit reboots the host without
+a tap. The listener and the bot token can only write approvals with a
+code from root's state, as before (T2): they cannot run the reboot
+command by other means. A taken-over listener can approve an open
+question without the owner (T2 *Left*), and that apply may then end with
+a reboot: the reboot has the same guarantees and limits as the apply. At
+the staging root closes every other open question, so no tap waits to
+apply after the boot. The boot ID comes from the kernel
+(`/proc/sys/kernel/random/boot_id`), not from the repo or the listener,
+and must be a UUID. During the phase `boot`, root applies nothing else:
+`run` asks nothing, and every tap that comes in is dropped with a reply.
+After one day with no reboot, a notice says so, and one more each day.
+A reboot while the instance is paused or off runs no health, and a notice
+says so. A re-apply after a drift
+(DESIGN.md section 25) cannot end with a reboot: there, exit 10 is a
+failure. Health after the boot checks the booted system, and a failure
+rolls back or holds by `on_failure`, as any failed apply.
+
+*Left.* In `auto` mode every commit is applied with no tap (DESIGN.md
+section 13), so with `reboot` a push can reboot the host. `pullgate
+doctor` prints a note for this. The reboot command runs as root and is
+trusted like `apply`. A host that reboots by itself during the phase
+`boot` (a power loss) runs health after that boot: that is safe, because
+`apply` exits 10 only when the staged change is in place. pullgate cannot
+see whether the boot loader booted the staged change: health must check
+it (the `bootc` recipe checks the booted image digest). The reboot is for
+the whole host: an apply of another instance that runs at the same time
+is cut off, and that instance pauses (fail closed).

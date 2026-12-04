@@ -83,6 +83,8 @@ These rules come from issue #1. Each one has tests (section 14).
 | `check`, `summary` | `check_user` (default `pullgate-check`) | `pullgate run` | nothing |
 | `apply`, `health` | root | `pullgate apply` | what the owner's command needs |
 | `pullgate status NAME` | root | the owner | nothing |
+| `pullgate apply NAME --after-boot` | root | a service at each boot (`pullgate-boot@NAME.service`, only with `[commands] reboot`) | the state; it runs `health`, and on a failure the rollback `apply` and `reboot` (section 10, "An apply that ends with a reboot") |
+| `reboot` | root | `pullgate apply` (also `--after-boot`, for a rollback), after `apply` exited 10 | what the owner's command needs |
 | `pullgate drift NAME` | root, in a read-only unit | a timer (`pullgate-drift@NAME.timer`, optional) | nothing; it only reads the host (section 25) |
 | `drift` | root, in the same read-only unit | `pullgate drift` | nothing |
 | `pullgate update` | root | a timer (`pullgate-update.timer`, daily), or a path unit (`pullgate-update.path`) for `/update` and a tap | the binary, the units, its own state (section 15) |
@@ -110,6 +112,8 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/lib/pullgate/NAME/state.json` | root, 0600 | the state (section 9) |
 | `/var/lib/pullgate/NAME/lock` | root, 0600 | the lock (`flock`) |
 | `/var/lib/pullgate/NAME/paused` | root | the pause file |
+| `/proc/sys/kernel/random/boot_id` | the kernel | the boot ID, new at each boot; only with `[commands] reboot` (section 10) |
+| `/etc/systemd/system/pullgate-boot@.service` | root, 0644 | health after the boot; enabled only with `[commands] reboot` (section 10) |
 | `/var/lib/pullgate/NAME/auto-approval` | root, 0600 | the approval that `auto` mode writes (section 13) |
 | `/var/lib/pullgate/NAME/trees/` | root, 0711 | the trees of one process (section 6) |
 | `/var/lib/pullgate/NAME/drift/` | root, 0700 | the drift folder; `pullgate run` makes it (section 25) |
@@ -195,6 +199,8 @@ check = ["/usr/local/bin/check-config", "--strict"]   # optional
 summary = ["/usr/local/bin/config-diff"]              # optional
 apply = ["/usr/local/sbin/install-config"]            # required
 health = ["/usr/local/sbin/health-check"]             # optional
+reboot = ["/usr/bin/systemctl", "reboot"]             # optional: apply may exit 10 (section 10)
+boot_timeout = "30m"                                  # health after the boot; default 30m
 check_user = "pullgate-check"
 check_timeout = "5m"
 apply_timeout = "30m"
@@ -868,10 +874,109 @@ know what happened on the host. It writes the pause file, marks the SHA
 failed and reports "the apply (or rollback) of SHA was cut off; check the
 host, then run `pullgate status NAME --resume`".
 
+### An apply that ends with a reboot (`[commands] reboot`)
+
+Some changes run only after a reboot: an image-based host (the `bootc`
+recipe) boots a whole OS image. An apply cannot live through a reboot: a
+reboot during `apply` leaves the phase `apply`, and the next start pauses
+(a crash, below). And an apply that reports "applied" before the reboot
+would record a commit as live before it ever ran. So the config can name
+a reboot command:
+
+```toml
+[commands]
+reboot = ["/usr/bin/systemctl", "reboot"]   # optional
+boot_timeout = "30m"                        # the most time health may take after the boot
+```
+
+Without `reboot`, nothing changes: an exit status 10 of `apply` is a normal
+failure. With it, `apply` may exit **10**: "staged; a reboot finishes
+it". A recipe template may set `reboot` (it names a program, like
+`apply`). On Windows, `reboot` is a config error. The steps:
+
+1. `apply` runs as in step 2 above (phase `apply`), stages the change for
+   the next boot, and exits 10. `health` does not run now.
+2. Root reads the kernel's boot ID (`/proc/sys/kernel/random/boot_id`, a
+   UUID) and writes `in_progress = {phase: "boot", sha, old_sha, started,
+   boot_id, staged, question}` →. `started` stays the start of the apply,
+   so the GitHub deployment of the step is still found (section 22). In a
+   rollback the phase is `boot-rollback`, and `failure` holds the reason
+   of the failed apply. The new fields are absent from the file in every
+   other phase: an older pullgate refuses unknown fields. If the boot ID
+   cannot be read, root saves nothing new: the phase `apply` stays, and
+   the next start pauses (fail closed). A saved boot ID that is not a UUID
+   (a broken state file) never counts as a reboot: `--after-boot` fails
+   with a fix.
+3. It closes every other open question ("pullgate waits for the reboot";
+   the next run after the boot asks again), so no tap that waits for the
+   lock applies once the phase ends. It reports "SHA is staged. The host
+   reboots now; pullgate reports after the boot.", with the report lines of `apply` (a rollback has none,
+   section 11), and sends what waits for GitHub.
+4. It runs `reboot` as root, for at most 2 minutes, with the environment
+   of section 11: `PULLGATE_SHA` is the commit that boots (in a rollback,
+   the last good one, with `PULLGATE_ROLLBACK=1`). If it fails, the phase
+   stays, and a reply says "reboot the host by hand": the staged change is
+   the next boot anyway, and a reboot by hand finishes the apply. A
+   shutdown may end the command by a signal a moment before it stops
+   pullgate, so after a signal root waits 10 seconds before that reply.
+5. At each boot, `pullgate-boot@NAME.service` runs `pullgate apply NAME
+   --after-boot`. It takes the lock and acts only in the phase `boot` or
+   `boot-rollback`, and only when the boot ID differs from the saved one.
+   While the instance is paused or off it runs no health, keeps the phase,
+   and sends a notice: "the host rebooted, but NAME is paused, so health
+   after the boot did not run", with the fix (resume, then `systemctl
+   start pullgate-boot@NAME.service`). Else it exports a fresh
+   tree of the staged SHA and runs `health` with `PULLGATE_AFTER_BOOT=1`,
+   for at most `boot_timeout` (no `health`: the boot is the check). Then:
+   - success: step 3 above ("applied"), or "rolled back" after
+     `boot-rollback`. The reply says "Health after the boot passed.";
+   - failure: step 4 above, by `on_failure`. A rollback runs `apply` with
+     the old tree, which may exit 10 again: phase `boot-rollback`, a second
+     reboot, and health after it. A failed health after `boot-rollback`
+     makes the instance broken, as a failed rollback does.
+6. The same boot ID (no reboot yet): `--after-boot` does nothing.
+
+The unit is `Type=exec`, not `oneshot`: a oneshot unit that
+`multi-user.target` wants would hold the boot until it ends, so a
+`health` that waits for the end of the boot (`systemctl
+is-system-running --wait`) would wait for itself.
+
+**During the phase `boot`**, `pullgate run` and `pullgate apply` do not
+treat it as a cut-off. They do nothing else: `run` fetches nothing and
+asks nothing (a `/check` gets the reply "pullgate waits for the reboot of
+SHA"), and every approval that comes in gets the reply "pullgate waits for
+the reboot of SHA" and is dropped. A re-apply after a drift (section 25)
+is not asked. When the phase is older than 24 hours, a notice goes out,
+and then one more each 24 hours while the phase lasts: "the host has not
+rebooted yet", or, when the boot ID is new already, that health after the
+boot has not run (the unit is not enabled, or it ran while the instance
+was paused). The run unit cannot read the boot ID (`ProcSubset=pid`), so
+there the notice says both: "the host has not rebooted yet, or health
+after the boot has not run". While the instance is paused or off, `run`
+stops before this, so no such notice goes out; `--after-boot` sends its
+own notice after the reboot. `pullgate status NAME --resume` in this phase clears it as a
+cut-off (section 13): the staged change may still be the next boot, so
+check the host first. A `/resume` of a pause that root set says how to
+lift only the pause file, so the wait stays.
+
+**Crashes.** A crash or power loss before the save of step 2 is a
+cut-off, as below (phase `apply`). A power loss after it is a reboot: the
+boot ID is new, and health decides. That is safe, because `apply` exits
+10 only after the staged change is in place and checked. A crash during
+health after the boot leaves the phase: health runs again at the next
+boot, or at `systemctl start pullgate-boot@NAME.service`. A
+re-apply after a drift cannot end with a reboot: there, exit 10 is a
+failure. The reboot is for the whole host: on a host with more than one
+instance, it cuts off an apply of another instance that runs at the same
+time, and that instance pauses (a crash, below).
+
 **Changes to the gate.** An approved commit may change the gate itself: the
 host config, the units, or the pullgate binary, when the `apply` command
 installs them. pullgate reads its config once when a process starts, so a
-rollback uses the commands of the process that did the apply. Put the gate
+rollback uses the commands of the process that did the apply. After a
+reboot (section 10) a new process starts: health after the boot, and a
+rollback from there, use the config as it is after the boot, so an
+approved commit that changed the host config changed them too. Put the gate
 files of the repo in the `watch` list, so the question warns about them.
 
 ## 11. Commands and their environment
@@ -896,6 +1001,10 @@ They run with an empty environment plus:
 - `PULLGATE_DRIFT`: `1` for the drift command only (section 25).
 - `PULLGATE_REAPPLY`: `1` for `apply` and `health` of the same commit
   again after a drift (section 25); not set otherwise.
+- `PULLGATE_AFTER_BOOT`: `1` for `health` after the boot, in an apply that
+  ends with a reboot (section 10); not set otherwise. The `reboot` command
+  gets `PULLGATE_INSTANCE`, `PULLGATE_SHA` (the commit that boots),
+  `PULLGATE_OLD_SHA` and `PULLGATE_ROLLBACK`, and no trees.
 - `PULLGATE_INSTANCES_FILE`: only for a manager (section 23): a
   read-only JSON file of root with its view of the host. Only `check`
   and `summary` use it; `apply` and `health` make it again themselves.
@@ -921,7 +1030,8 @@ killed and the command counts as failed. pullgate keeps at most 64 KiB of
 their output. The output of `apply` and `health` goes to the journal; the
 report shows only the exit status. `check` exits 0 to pass, 3 for
 "nothing to apply on this host" (section 7, step 7), and anything else to
-fail. The output of `check` (its last lines)
+fail. `apply` exits 10 for "staged; a reboot finishes it", only with
+`[commands] reboot` (section 10); without it, 10 is a failure. The output of `check` (its last lines)
 and of `summary` goes into Telegram messages, after the cleaning of
 section 12.
 
@@ -1150,6 +1260,8 @@ the summary" line, so that the message still fits.
   `/check` only makes it sooner. It cannot apply a commit that the timer
   would not apply. The reply says "it is applied now, without a tap". Who
   does not want this keeps the instance in `ask` mode.
+  **With `[commands] reboot`** (section 10), an `auto` instance reboots
+  the host for a push with no tap. `pullgate doctor` prints a note for it.
 - `off`: `pullgate run` and `pullgate apply` do nothing. With `[github]`
   they still send the GitHub reports that wait in the queue (section 22),
   also when the instance is paused.
@@ -1161,6 +1273,13 @@ the held SHA, the mark of the last tip (`nothing` reads "nothing (the check
 found nothing to apply on this host)"), "settling until …" while the tip
 waits for `settle`, the broken state ("broken since …, last error …"), the
 pause file and an apply in progress, and the line `drift:` (section 25).
+In the phase `boot` or `boot-rollback` (section 10), the line `in
+progress:` says "waiting for the reboot since TIME (staged SHA)", or,
+after the boot, "booted; health after the boot runs, or has not run
+yet". `/status` comes from `pullgate-run@NAME.service`, which cannot read
+the boot ID (`ProcSubset=pid`), so it says "waiting for the reboot, or for
+health after the boot, since TIME (staged SHA)", and so does the daily
+notice from a run.
 With `[github]` it also shows the
 last GitHub post (when, which status, `OK` or the HTTP code and a fixed
 reason) and how many posts wait (section 22). Flags:
@@ -1765,6 +1884,12 @@ The checks:
   periods (3 hours) while the timer is enabled. The drift unit and timer
   are checked with the other units. None of these is a problem.
 
+- **Reboot** (section 10): with `[commands] reboot`,
+  `pullgate-boot@NAME.service` must be enabled (not only `enabled-runtime`, which is gone after the reboot), else a problem: no health
+  runs after the boot, and the apply never ends. A note when the unit is
+  enabled with no `reboot`, and a note for `mode = "auto"` with `reboot`:
+  a push can reboot the host.
+
 The README "Install" ends with `pullgate doctor`, and the CI install test
 (`test/units/full-loop.sh`) runs that README block and needs exit 0.
 
@@ -2050,9 +2175,11 @@ and has no final status (`success`, `failure`, `error`) queued or sent.
 before the paused or off exit (a run that finds the lock busy checks
 nothing):
 
-- the open deployment of the state's apply in progress (phase `apply`: of
-  `in_progress.sha`; phase `rollback`: of `in_progress.old_sha`) is left
-  open; the cut-off of section 10 posts its `error`;
+- the open deployment of the state's apply in progress (phases `apply`
+  and `boot`: of `in_progress.sha`; phases `rollback` and `boot-rollback`:
+  of `in_progress.old_sha`) is left open; the cut-off of section 10 posts
+  its `error`. In the phases `boot` and `boot-rollback` it stays
+  `in_progress` until health after the boot ends the step;
 - every other open deployment belongs to a step whose state save never
   happened, so its command never ran: it gets `error`, "stopped before the
   step started", and nothing pauses.
@@ -2067,7 +2194,9 @@ deployment already (a `success` queued before a failed state save), so it
 is the last status. A deployment whose last status is `error` already (a
 failed save of the broken state) gets no second one, and a deployment that
 was queued more than 10 minutes before or after the start of the apply in
-progress is not its deployment (a step that was never queued).
+progress is not its deployment (a step that was never queued). The
+phases `boot` and `boot-rollback` keep the start of their apply step, so
+this holds while they wait for a reboot, for hours if need be.
 
 **Sending.** Under the instance lock, in order. `apply` sends the create
 and `in_progress` right after the `in_progress` save, before the apply

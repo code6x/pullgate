@@ -30,6 +30,10 @@
 #    /proc/sys under the real pullgate-drift@.service: each try fails, and
 #    pullgate drift still records the drift and sends its notice. It runs
 #    on the binary under test: with --installed, only after /update.
+#    8c. pullgate-boot@.service passes systemd-analyze verify, can be
+#    enabled, does nothing without a staged apply or without a reboot,
+#    and runs health and ends the apply after a boot (a state with
+#    another boot ID).
 # 9. Every unit the README enables is enabled and active.
 # 10. It runs the README "install-test:doctor" block: pullgate doctor must
 #    find no problem.
@@ -749,6 +753,74 @@ EOF
 	pullgate status "$name"
 	cp -p "$out/config-before-drift" "/etc/pullgate/$name.toml"
 	listener_read_all "after the drift report"
+fi
+
+# The boot unit of an apply that ends with a reboot (DESIGN.md section
+# 10). It needs the binary under test, as 8b does. CI cannot reboot, so a
+# reboot is a state.json in phase boot with a boot ID that is not this
+# boot's: the same as a power loss after the staging.
+if [ -n "$installed" ] && [ -z "$update_to" ]; then
+	step "8c. pullgate-boot@.service: skipped, pullgate $installed may not have it. Use --update-to"
+else
+	step "8c. pullgate-boot@.service: verify, enable, and health after a boot"
+	unit=/etc/systemd/system/pullgate-boot@.service
+	[ -f "$unit" ] || err "$unit was not installed"
+	want "$unit" "root root 644"
+	vout="$(systemd-analyze verify --man=no "$unit" 2>&1)" || err "systemd-analyze verify $unit failed: $vout"
+	# Only messages about our own unit count, as in the CI job of the
+	# example units.
+	if printf '%s\n' "$vout" | grep -F 'pullgate-boot@'; then
+		err "systemd-analyze verify $unit printed a message about it (above)"
+	fi
+	systemctl enable "pullgate-boot@$name.service" || err "systemctl enable pullgate-boot@$name.service failed"
+	[ "$(systemctl is-enabled "pullgate-boot@$name.service" 2>/dev/null || true)" = enabled ] || err "pullgate-boot@$name.service is not enabled"
+	stf="/var/lib/pullgate/$name/state.json"
+	# boot_unit RESULT: start the unit, wait for its end, and check that
+	# it logged result=RESULT.
+	boot_unit() {
+		since="$(date '+%Y-%m-%d %H:%M:%S')"
+		sleep 1
+		systemctl start "pullgate-boot@$name.service" || err "pullgate-boot@$name.service did not start"
+		i=0
+		while [ "$i" -lt 60 ] && systemctl is-active --quiet "pullgate-boot@$name.service"; do
+			i=$((i + 1))
+			sleep 1
+		done
+		journalctl --sync || true
+		journalctl --no-pager -o cat -u "pullgate-boot@$name.service" --since "$since" | grep -q "result=$1" ||
+			err "pullgate-boot@$name.service did not log result=$1: $(journalctl --no-pager -o cat -u "pullgate-boot@$name.service" --since "$since" | tail -n 5)"
+	}
+	# stage BOOT_ID: the phase boot of the applied commit, as apply
+	# writes it after exit 10.
+	stage() {
+		python3 -I -c 'import json, sys
+p, boot = sys.argv[1], sys.argv[2]
+with open(p) as f:
+    st = json.load(f)
+st["in_progress"] = {"phase": "boot", "sha": st["applied"], "old_sha": "", "started": "2026-01-01T00:00:00Z", "boot_id": boot, "staged": "2026-01-01T00:00:00Z"}
+with open(p, "w") as f:
+    json.dump(st, f, indent=2)' "$stf" "$1" || err "could not write the phase boot to $stf"
+	}
+	# 1. No phase boot: it does nothing.
+	boot_unit nothing
+	# 2. The same boot ID: not rebooted yet; the phase stays.
+	stage "$(cat /proc/sys/kernel/random/boot_id)"
+	boot_unit waiting-for-reboot
+	grep -q '"phase": "boot"' "$stf" || err "the phase boot is gone without a reboot"
+	pullgate status "$name" | grep -q '^in progress: *boot: waiting for the reboot since ' || err "pullgate status does not show the wait for the reboot"
+	# 3. Another boot ID (a reboot): health runs and ends the apply.
+	stage 00000000-0000-4000-8000-000000000000
+	boot_unit applied
+	if grep -q in_progress "$stf"; then
+		err "health after the boot did not end the phase boot"
+	fi
+	want "$stf" "root root 600"
+	wait_text "Health after the boot passed." 60 || err "no report after the boot reached the fake Telegram"
+	systemctl disable "pullgate-boot@$name.service" || err "systemctl disable pullgate-boot@$name.service failed"
+	if journalctl --no-pager -o cat -u "pullgate-boot@$name.service" | grep -E 'level=ERROR'; then
+		err "pullgate-boot@$name.service logged an error (above)"
+	fi
+	listener_read_all "after the boot unit"
 fi
 
 step "9. Every unit that bootstrap enables"

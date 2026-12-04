@@ -79,10 +79,12 @@ func (e *Env) ghStatus(key int64, st, desc string) {
 const ghStepWindow = 10 * time.Minute
 
 // ghStateRole is the role and the SHA of the deployment of an apply in
-// progress: phase apply is the deployment of SHA, phase rollback the one
-// of OldSHA.
+// progress: phases apply and boot are the deployment of SHA, phases
+// rollback and boot-rollback the one of OldSHA. A phase boot keeps the
+// start time of its step, so the 10-minute window of ghCutOff holds
+// while it waits for the reboot, for hours if need be.
 func ghStateRole(ip *state.InProgress) (string, string) {
-	if ip.Phase == "rollback" {
+	if ip.Phase == state.PhaseRollback || ip.Phase == state.PhaseBootRollback {
 		return ghdeploy.RoleRollback, ip.OldSHA
 	}
 	return ghdeploy.RoleApply, ip.SHA

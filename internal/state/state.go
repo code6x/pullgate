@@ -74,12 +74,46 @@ type Mark struct {
 	At    time.Time `json:"at"`
 }
 
+// The phases of an apply in progress (DESIGN.md section 10).
+const (
+	PhaseApply    = "apply"
+	PhaseRollback = "rollback"
+	// PhaseBoot: apply staged the change and exited 10; a reboot
+	// finishes it, and health runs after the boot.
+	PhaseBoot = "boot"
+	// PhaseBootRollback: the same, for the apply of a rollback.
+	PhaseBootRollback = "boot-rollback"
+)
+
 // InProgress is an apply or a rollback that started and has not ended.
+// The fields after Started are set only in the phases boot and
+// boot-rollback, and are absent from the file otherwise: an older
+// pullgate refuses unknown fields, so it must never see them in a normal
+// state.
 type InProgress struct {
-	Phase   string    `json:"phase"` // "apply" or "rollback"
+	Phase   string    `json:"phase"` // a Phase constant
 	SHA     string    `json:"sha"`
 	OldSHA  string    `json:"old_sha"`
-	Started time.Time `json:"started"`
+	Started time.Time `json:"started"` // the start of the step (apply or rollback) whose GitHub deployment is open
+	// BootID is the kernel's boot ID when the change was staged. Health
+	// after the boot runs only when the boot ID differs.
+	BootID string `json:"boot_id,omitempty"`
+	// Staged is when apply exited 10.
+	Staged time.Time `json:"staged,omitzero"`
+	// Question is the question of the tap; the report after the boot
+	// replies to it.
+	Question int64 `json:"question,omitempty"`
+	// Failure is the reason of the failed apply that the rollback of
+	// phase boot-rollback answers, as one line.
+	Failure string `json:"failure,omitempty"`
+	// WaitNote is when the last notice "the host has not rebooted yet"
+	// went out (at most one in BootWaitNotice).
+	WaitNote time.Time `json:"wait_note,omitzero"`
+}
+
+// Booting reports whether the phase waits for a reboot.
+func (ip *InProgress) Booting() bool {
+	return ip != nil && (ip.Phase == PhaseBoot || ip.Phase == PhaseBootRollback)
 }
 
 // Broken is the state after an apply failed and its rollback failed too

@@ -468,3 +468,50 @@ func TestDrift(t *testing.T) {
 		t.Fatalf("a drift program that others can write must be refused: %v", err)
 	}
 }
+
+// TestReboot: reboot and boot_timeout, an apply that ends with a reboot
+// (DESIGN.md section 10).
+func TestReboot(t *testing.T) {
+	c, err := Load(write(t, good, 0o600), "x", uid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Commands.Reboot) != 0 || c.Commands.BootTimeout.Duration != 30*time.Minute {
+		t.Fatalf("reboot defaults: %+v", c.Commands)
+	}
+	body := strings.Replace(good, "[commands]", "[commands]\nreboot = [\"/usr/bin/systemctl\", \"reboot\"]\nboot_timeout = \"45m\"", 1)
+	c, err = Load(write(t, body, 0o600), "x", uid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(c.Commands.Reboot, " ") != "/usr/bin/systemctl reboot" || c.Commands.BootTimeout.Duration != 45*time.Minute {
+		t.Fatalf("reboot: %+v", c.Commands)
+	}
+	for n, b := range map[string]string{
+		"relative reboot":      strings.Replace(good, "[commands]", "[commands]\nreboot = [\"systemctl\", \"reboot\"]", 1),
+		"reboot with a NUL":    strings.Replace(good, "[commands]", "[commands]\nreboot = [\"/x\", \"a\\u0000b\"]", 1),
+		"boot_timeout below 0": strings.Replace(good, "[commands]", "[commands]\nreboot = [\"/x\"]\nboot_timeout = \"-1m\"", 1),
+		"reboot not a list":    strings.Replace(good, "[commands]", "[commands]\nreboot = \"/x\"", 1),
+	} {
+		if _, err := Load(write(t, b, 0o600), "x", uid()); err == nil {
+			t.Errorf("%s: must be refused", n)
+		} else if n == "relative reboot" && !strings.Contains(err.Error(), "[commands] reboot") {
+			t.Errorf("the error names the key: %v", err)
+		}
+	}
+	// The program of reboot is a gate file, like apply.
+	d := testgit.PrivateDir(t)
+	prog := filepath.Join(d, "reboot")
+	if err := os.WriteFile(prog, []byte("x"), 0o722); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(prog, 0o722)
+	apply := filepath.Join(d, "apply")
+	if err := os.WriteFile(apply, []byte("x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ic := &Instance{Path: "x.toml", Repo: Repo{URL: d}, Commands: Commands{Apply: []string{apply}, Reboot: []string{prog}}}
+	if err := ic.CheckGateFiles(uid()); err == nil || !strings.Contains(err.Error(), "[commands] reboot") {
+		t.Fatalf("a reboot program that others can write must be refused: %v", err)
+	}
+}

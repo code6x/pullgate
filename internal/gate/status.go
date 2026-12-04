@@ -142,8 +142,10 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 	if l := e.DriftLine(); l != "" {
 		show("drift", l)
 	}
-	if st.InProgress != nil {
-		show("in progress", fmt.Sprintf("%s of %s since %s", st.InProgress.Phase, st.InProgress.SHA, st.InProgress.Started.Format("2006-01-02 15:04 MST")))
+	if ip := st.InProgress; ip.Booting() {
+		show("in progress", ip.Phase+": "+e.bootState(ip))
+	} else if ip != nil {
+		show("in progress", fmt.Sprintf("%s of %s since %s", ip.Phase, ip.SHA, ip.Started.Format("2006-01-02 15:04 MST")))
 	}
 }
 
