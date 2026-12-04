@@ -564,7 +564,14 @@ func TestFluxHealth(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			f := newFluxHost(t, "")
+			// The deadline counts whole seconds, so with 2 seconds the
+			// second look may come too late on a slow runner. A case that
+			// must pass after a wait gets more time; the failures keep 2.
+			extra := ""
+			if c.ok {
+				extra = "health_timeout = 10\n"
+			}
+			f := newFluxHost(t, extra)
 			for n, body := range c.files {
 				write(t, filepath.Join(f.k8s, n), body, 0o644)
 			}
