@@ -41,7 +41,7 @@ on the host, out of reach of the repo.
 | other local users | Not trusted. |
 | the `apply` and `health` commands | Trusted: the owner wrote them. They run as root on the approved tree. |
 | GitHub, the release workflow on `main`, and the gh that `install.sh` pins | Trusted to build and serve the release that `install.sh` installs (T16, T17). |
-| the GitHub API of the `[github]` reports | Not trusted with any decision. It gets reports; its answers never change a deploy (T24). |
+| the GitHub API of the `[github]` reports | Not trusted with any decision that applies more. It gets reports; its answers never change an apply (T24). With `[promotion]` its answers decide **when** a commit is asked, but they can only make pullgate ask less (T34). |
 
 ## 4. What pullgate promises
 
@@ -925,16 +925,23 @@ and environment that each deployment was queued with. When `[github]`
 changes, the posts that wait for the old values are dropped, so an id is
 never sent to another server. At most 1000 posts wait.
 
-*GitHub cannot change a deploy.* A post is a report in a root-only queue.
+*GitHub cannot change an apply.* A post is a report in a root-only queue.
 GitHub down, slow, or answering with any error never changes the apply,
 the health check, the rollback, the state or the messages; it adds at most
-10 seconds to a process. The one exception is a bad token file on the
+10 seconds to a process. With `[promotion]` (T34) this is no longer all:
+GitHub's answers decide when a commit is asked, and a GitHub problem makes
+the tip wait. They can never make pullgate ask or apply a commit that it
+would not ask or apply without the block. The one exception is a bad token file on the
 host: it is a config error and the instance does not start (fail closed,
 like a bad deploy key). A refused token gives one notice a day.
 
 *Left.* Someone who steals the token can start deployment workflows and
 write false deployment statuses, so the Deployments page can lie; it is a
-report, never a source of truth for pullgate. Give the token an expiry
+report, never a source of truth for an apply. With `[promotion]`, a false
+`success` can make a commit asked sooner, and a false `failure` can hold
+promotion back (T34). A fine-grained token is for a repo, not for an
+environment: the token of **any** host that posts to the repo can post
+statuses in any environment of it. Give the token an expiry
 date, and make a new one when it is refused.
 
 ### T25. Instances that share one repo and one key (`[repo] dir`)
@@ -1350,3 +1357,49 @@ next boot. Image names
 must name their registry host, so `registries.conf` never picks one. The reboot is for
 the whole host: an apply of another instance that runs at the same time
 is cut off, and that instance pauses (fail closed).
+
+### T34. Promotion between environments (`[promotion]`)
+
+*Attack or accident.* A commit is asked on the real host before it ran
+well on the test host. Or someone makes GitHub say that it did.
+
+*Defense.* The rule (DESIGN.md section 26) only removes questions: a
+tip that is not promoted is not checked, not summarized and not asked. In
+`ask` mode nothing is applied without a tap, as before. In `auto` mode a
+commit is applied only when it is promoted; a faked `success` can make it
+apply sooner than a real test would allow, but never a commit that the
+instance would not apply without the block. GitHub not reachable, a
+timeout, a rate limit, a redirect, an answer larger than 64 KiB, an
+answer that pullgate cannot read, or more pages than it reads: the tip
+waits (fail closed). The rule uses the exact full SHA, `task = deploy`
+and the environment `from`, and checks these again on each item of the
+answer. pullgate counts the pages itself and never follows a url from
+GitHub (no `Link` header, no redirect), so the token goes only to
+`api_url`. Only root reads the token; GitHub's answer text is never logged
+or shown (fixed text with the HTTP code only), and the tests look for the
+fake token everywhere, also after the promotion calls. A `failure` or an
+`error` in `from` after the success removes an open question from root's
+state, so a tap on it applies nothing. `pullgate apply` makes no promotion
+call, so a GitHub outage never blocks a tap. A recipe template cannot set
+the block.
+
+*Left.*
+
+- **Any token of the repo can post a false `success` in `from`.** A
+  fine-grained token is for a repo, not for an environment, so the token
+  of any host that posts to the repo can do it. In `ask` mode this only
+  makes a question come sooner; in `auto` mode it can make a commit apply
+  without the test. Give each host its own token, and use `auto` mode with
+  `[promotion]` only when every host with a token of the repo is trusted
+  as much as the real host.
+- **GitHub, or anyone with a token, can hold promotion back** by posting
+  a `failure` in `from`, or by being down. That is a denial: the owner
+  sees it in `pullgate status` (`promotion: waiting: …`). In an emergency,
+  root removes the block from `NAME.toml`.
+- **A busy branch can wait for ever**, and a commit that the test host
+  does not deploy (its check exits 3, or `[repo] dir` on the test host)
+  is never promoted. DESIGN.md section 26 lists these limits.
+- A question that a newer commit replaced is not checked again: a tap on
+  it still applies its commit, as without the block (T2, rule 2).
+- A status of a deployment made more than 24 hours before the success is
+  not read for rule 3.

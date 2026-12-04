@@ -439,6 +439,14 @@ used again.
      is committed. After an apply, the tip is refused with one notice and
      the mark `no-folder`; a later tip with no folder has the same (no)
      folder, so it acts on the same commit and is silent.
+   - **`[promotion]`** (section 26): the tip must have had success in the
+     environment `from` (and be `min_age` old there, and nothing failed
+     there since). Else the run logs "waiting for promotion" and stops:
+     no check, no summary, no question, no notice (a `/check` gets a
+     reply). The next run looks again. This also holds in `auto` mode,
+     for a fix forward, for a retry and after `--ask-again`. While a
+     question is open, each run checks the environment again: a failure
+     there removes the question (section 26).
    - the questions in the last 24 hours reached `questions_per_day`: log it,
      send one notice per day, and do not ask.
 6. Export the tree of the tip, and the tree of the applied SHA
@@ -1282,7 +1290,8 @@ health after the boot, since TIME (staged SHA)", and so does the daily
 notice from a run.
 With `[github]` it also shows the
 last GitHub post (when, which status, `OK` or the HTTP code and a fixed
-reason) and how many posts wait (section 22). Flags:
+reason) and how many posts wait (section 22). With `[promotion]` it has
+one line `promotion:` with what the last run found (section 26). Flags:
 
 - `--ask-again`: clear the marks of the last fetched tip (expired, skipped,
   check failed, nothing, refused, failed, held), so the next run asks again. If a
@@ -2227,7 +2236,11 @@ moved". TLS 1.2 or newer, no proxy (as in section 19), and no idle connections
 text is never logged or shown: `pullgate status` shows the HTTP code and a
 fixed reason, because `/status` sends it to Telegram. Apart from the
 token-refused notice, a GitHub problem never changes the apply, the health
-check, the rollback, the state or the messages.
+check, the rollback, the state or the messages. With `[promotion]`
+(section 26), GitHub's answers also decide **when** a commit is asked:
+a GitHub that cannot be read makes the tip wait. They never make a run
+ask or apply a commit that it would not ask without the block, and they
+never change `apply`, which makes no promotion call.
 
 **Recipes.** The `[github]` block is host config. Every command that writes
 `NAME.toml` from a recipe template (`bootstrap --recipe`, with or without
@@ -2773,6 +2786,137 @@ failed TIME on SHA (exit N)`, `not checked yet`, or `no drift command`.
 
 Not supported yet: a `drift` key is a config error there, as `[github]`
 is.
+
+## 26. Promotion between environments (`[promotion]`)
+
+Many owners have a test host and a real host that follow the same config
+repo. The safe order is: the test host applies a commit first, the commit
+runs well there, and only then the real host gets it. With `[github]`
+(section 22) each host posts its applies to the repo's GitHub
+deployments, one environment per host. With `[promotion]`, the real host
+reads the environment of the test host, and asks about a commit only when
+that commit has had `success` there. It makes pullgate ask **less**, never
+apply more.
+
+```toml
+[promotion]
+from = "test-host"  # required: a GitHub deployments environment of the same repo
+min_age = "0s"      # optional, default 0s: no wait after the success there
+```
+
+**The config.** The block needs `[github]`: it uses its `repository`,
+`api_url` and `token_file`. Deployments: read, which the token of section
+22 has already, is enough. `from` has the rules of `[github]
+environment`, and must not be this instance's own `environment`.
+`min_age` is a time from `0s` to `720h` (the limit keeps a typo from
+making a wait of years). A recipe template cannot set `[promotion]`, like
+`[github]`; every command that writes `NAME.toml` from a recipe keeps the
+block of the old `NAME.toml`. On Windows the block is a config error, as
+`[github]` is.
+
+**The success should mean "accepted", not only "applied".** A fixed wait
+proves little when nothing uses the test host. So the test host's own
+`health` runs acceptance tests (or its `apply` ends with them): its
+`success` status comes only after they pass (section 22: `success` comes
+after apply and health). Then the real host goes on at once, with the
+default `min_age = "0s"`. A `min_age` makes sense only when the test host
+is really used.
+
+**The rule (exact SHA).** In `pullgate run`, step 5 of section 7, after
+`settle` and the other checks of the tip, and before the export, `check`
+and `summary`, the tip T may be asked only when **all** of these hold:
+
+1. The environment `from` has a deployment with `sha` = T (the full SHA)
+   and `task` = `deploy`, with a `success` status. S is the time of the
+   first such `success`. A `success` that GitHub dates more than 5 minutes
+   after root's clock does not count.
+2. At least `min_age` has passed since S, by root's clock. With the
+   default `0s` this always holds.
+3. The environment `from` has no `failure` and no `error` status after S,
+   of any deployment. A failure of anything on the test host after T went
+   live there means the owner should look first. The way forward is a
+   newer commit that passes the test host.
+
+The calls, all `GET`, with the token: `/repos/OWNER/REPO/deployments?sha=T&environment=FROM&task=deploy`;
+`/deployments/ID/statuses` of each; and, for rule 3,
+`/deployments?environment=FROM`, newest first, back to the deployments
+made 24 hours before S, with the statuses of each. 24 hours is the time
+that pullgate tries a post before it drops it (section 22), so a later
+status of an older deployment is not seen: a known limit. pullgate counts
+the pages itself (20 items each, `page=1`, `2`, …) and never follows the
+`Link` header, so no url comes from GitHub. At most 5 pages of the
+deployments of T, 25 pages of the environment and 5 pages of the statuses
+of one deployment; more is an answer that pullgate cannot read. The HTTP
+rules of section 22 hold: no redirect, TLS 1.2 or newer, no proxy, at
+most 64 KiB read per answer, each call at most 5 seconds, all calls of
+one check at most 30 seconds. Only the fields `id`, `sha`, `task`,
+`environment`, `state` and `created_at` are read, and the filters of the
+call are checked again on each item. GitHub's answer text is never logged
+or shown.
+
+**While it waits.** Not promoted yet: the run logs "waiting for
+promotion" and stops. No `check`, no `summary`, no question, no notice:
+nothing new runs for a commit that may never be asked. A `/check` gets a
+reply that says why. The next run looks again.
+
+GitHub not reachable, a timeout, a `5xx`, a `429`, a redirect, or any
+answer that pullgate cannot read: the tip **waits** (fail closed). A
+refused token (`401`, a `403` that is not a rate limit, `404`) gives the
+same once-a-day log line and notice as section 22; the posts and the
+promotion reads share that limit.
+
+`pullgate status NAME` and `/status` have one line `promotion:` with what
+the last run found (in `state.json`, field `promotion`, absent without the
+block):
+
+- `not checked yet (from FROM)`;
+- `waiting: no success of SHA in FROM yet`;
+- `waiting: success of SHA in FROM since TIME; asks after TIME`;
+- `waiting: FROM had a failure at TIME after the success of SHA`;
+- `waiting: GitHub not reachable (HTTP code or reason, fixed text)`;
+- `promoted at TIME: SHA, success in FROM since TIME`.
+
+The question has one more head line: "Promoted from FROM: success since
+TIME."
+
+**After the question is asked.** While a question for T is open, each
+run checks rule 3 again. A new `failure` or `error` in `from` after S
+**removes** the question from root's state, as `--ask-again` does, and
+asks the listener to edit its message ("FROM had a failure at TIME, after
+the success of this commit there"). A tap on it, also one written before,
+then finds no question and applies nothing; an auto approval of it finds
+no question either. T waits again: rule 3 counts from the first success,
+so only a newer commit with a newer success is asked. GitHub not
+reachable while a question is open changes nothing: the question stays. A
+question that a newer commit replaced (step 9 of section 7) is not
+checked again: a tap on it still applies its commit (section 9), as
+without the block.
+
+`pullgate apply` makes no promotion call. It still sends its deployment
+posts (section 22). A GitHub outage never blocks a tap.
+
+**The other states.** In `auto` mode the rule holds too: an auto instance
+applies only promoted commits. In the broken state a fix forward needs
+promotion too: a fix that did not run on the test host has the same risk
+as any other commit. In an emergency, root removes the block from
+`NAME.toml`. `--ask-again` and `/ask_again` do not skip the rule.
+
+**Known limits.**
+
+- **A busy branch can wait for ever.** The rule looks only at the tip.
+  When commits come faster than `min_age`, or faster than the test host
+  applies them, no tip is ever promoted. pullgate asks only about the tip
+  today.
+- **The test host must act on the same commit.** A commit that the test
+  host's `check` marks "nothing to apply" (exit 3) gets no deployment
+  there, so the real host waits for it for ever. This rule fits hosts
+  that apply the same things.
+- **`[repo] dir` (section 5).** With `dir`, the test host posts
+  deployments only for commits that change its own folder (it acts on an
+  older commit with the same folder). The real host then waits when its
+  tip is not that commit.
+- **Any token of the repo can post a `success`.** A fine-grained token is
+  for a repo, not for an environment (THREAT-MODEL.md T34).
 
 ## Windows
 

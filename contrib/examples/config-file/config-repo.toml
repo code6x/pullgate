@@ -44,3 +44,10 @@ user = "pullgate"
 # repository = "owner/config-repo"
 # environment = "example-host"
 # token_file = "/etc/pullgate/config-repo.github-token"
+
+# Optional, needs [github] (README "Promotion"): ask only for a commit
+# that has had success in the GitHub deployments environment of another
+# host first, for example a test host.
+# [promotion]
+# from = "test-host"
+# min_age = "0s"
