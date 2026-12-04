@@ -61,15 +61,22 @@ def image(args):
         text = text[:-1]
     if "\n" in text or "\r" in text or text != text.strip() or text == "":
         die("%s must hold exactly one line, NAME@sha256:DIGEST, and nothing else. Fix: remove the other lines and spaces." % base)
-    m = REF_RE.match(text)
+    m = REF_RE.fullmatch(text)
     if not m:
         die("%s: the image %r has no digest. Fix: pin it as NAME@sha256: and 64 hex digits (a tag is not pinned)." % (base, text[:200]))
     name, digest = m.group("name"), m.group("digest")
-    if not NAME_RE.match(name):
-        die("%s: the image name %r is not REGISTRY/NAME in lower case, with no tag. Fix: use the name as in allowed_images, then @sha256:DIGEST." % (base, name[:200]))
+    if not NAME_RE.fullmatch(name) or not _qualified(name):
+        die("%s: the image name %r is not REGISTRY/NAME in lower case, with a registry host and no tag. Fix: use the full name as in allowed_images, then @sha256:DIGEST." % (base, name[:200]))
     if name not in allow:
         die("%s: the image %s is not in allowed_images of the host settings. Fix: use an allowed image, or add it to allowed_images on the host (the host decides which images it boots)." % (base, name))
     print(name, digest)
+
+
+def _qualified(name):
+    """The first part names a registry (a dot, a port, or localhost), so
+    registries.conf never picks one for a short name."""
+    first = name.split("/", 1)[0]
+    return "." in first or ":" in first or first == "localhost"
 
 
 def _entry(e):
@@ -84,16 +91,26 @@ def _entry(e):
     digest = img.get("imageDigest")
     if not isinstance(name, str) or not isinstance(digest, str):
         return "- -"
-    if not re.match(r"^sha256:[0-9a-f]{64}$", digest):
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
         return "- -"
-    # bootc keeps the reference as it was given: drop a digest or a tag.
-    name = name.split("@", 1)[0]
+    digest = digest[len("sha256:"):]
+    # bootc keeps the reference as it was given. A reference with a digest
+    # is what pullgate switched to: that digest is the one of the repo.
+    # For a multi-arch image it is the digest of the index, while
+    # imageDigest is the one of the platform's manifest; both name the
+    # same content.
+    if "@" in name:
+        name, _, ref = name.partition("@")
+        if re.fullmatch(r"sha256:[0-9a-f]{64}", ref):
+            digest = ref[len("sha256:"):]
+        else:
+            name = "?"
     last = name.rsplit("/", 1)
     if len(last) == 2 and ":" in last[1]:
         name = last[0] + "/" + last[1].split(":", 1)[0]
-    if not NAME_RE.match(name):
+    if not NAME_RE.fullmatch(name):
         name = "?"
-    return "%s %s" % (name, digest[len("sha256:"):])
+    return "%s %s" % (name, digest)
 
 
 def status():

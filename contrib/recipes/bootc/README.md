@@ -18,7 +18,10 @@ One file, `bootc-image` (the setting `file`), with one line:
 registry.example.com/example-org/example-os@sha256:0123…(64 hex digits)
 ```
 
-The name has no tag; the digest pins the image. Kernel arguments are not
+The name is the full name with the registry host, with no tag; the
+digest pins the image. For a multi-arch image, the digest of the index
+(what `skopeo inspect` gives) is fine: bootc keeps the reference as it was
+given, and the recipe compares that digest. Kernel arguments are not
 handled.
 
 ## Setup
@@ -31,6 +34,12 @@ The first run writes `/etc/pullgate-recipes/NAME/settings.toml` and stops.
 Set `allowed_images`, then run the bootstrap again. The setup checks the
 tools and that the host boots a bootc image, and enables
 `pullgate-boot@NAME.service`.
+
+**Turn off bootc's own updates.** Many bootc images enable
+`bootc-fetch-apply-updates.timer`, which runs `bootc upgrade --apply`: it
+follows a tag and reboots with no tap. `setup` and `apply` refuse to run
+while it is enabled. Fix: `systemctl mask --now
+bootc-fetch-apply-updates.timer`.
 
 The settings (`/etc/pullgate-recipes/NAME/settings.toml`; the check user
 reads it, so no secret goes there):
@@ -66,10 +75,14 @@ The template sets `reboot = ["/usr/bin/systemctl", "reboot"]`,
   2. `bootc status --json`: the wanted image is booted and nothing else
      is staged: exit 0 (nothing to stage; health runs at once);
   3. in a rollback (`PULLGATE_ROLLBACK=1`), when the old image is bootc's
-     rollback deployment: `bootc rollback` (no download; not again when it
-     is queued already, because it swaps the boot order); else `bootc
-     switch --transport registry [--enforce-container-sigpolicy]
-     NAME@sha256:DIGEST`. Never `--apply`: the reboot is pullgate's step;
+     rollback deployment and nothing is staged: `bootc rollback` (no
+     download; not again when it is queued already, because it swaps the
+     boot order); else `bootc switch --transport registry
+     [--enforce-container-sigpolicy] NAME@sha256:DIGEST`. Never `--apply`:
+     the reboot is pullgate's step. When the failed image is staged and the
+     old one is booted (an apply that failed before the reboot), the switch
+     stages the old image again: one reboot more, but the failed image is
+     not the next boot;
   4. `bootc status` again: the staged image (or the queued rollback) must
      be the wanted one, else exit 1;
   5. writes `staged NAME@sha256:DIGEST` to the report (not in a rollback)

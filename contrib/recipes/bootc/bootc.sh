@@ -26,6 +26,16 @@ bc_load() {
 	export HOME
 }
 
+# bc_no_auto_update: bootc's own update timer runs "bootc upgrade
+# --apply", which boots a new image with no tap. Root only.
+bc_no_auto_update() {
+	_s=$("$SYSTEMCTL" is-enabled bootc-fetch-apply-updates.timer 2>/dev/null || true)
+	case $_s in
+	enabled | enabled-runtime | static | alias | indirect)
+		pg_die "bootc-fetch-apply-updates.timer is $_s: it would update and reboot the host with no tap. Fix: systemctl mask --now bootc-fetch-apply-updates.timer" ;;
+	esac
+}
+
 bc_py() {
 	"$PY" -I -B "$RECIPE_DIR/bootc.py" "$@"
 }
@@ -51,7 +61,7 @@ bc_status() {
 		tail -n 5 "$BC_TMP/status.err" >&2
 		pg_die "bootc status failed (above). Fix: check bootc on the host."
 	}
-	bc_py status <"$BC_TMP/status.json" >"$BC_TMP/status.txt" || pg_die "could not read bootc status (above)."
+	bc_py status <"$BC_TMP/status.json" >"$BC_TMP/status.txt" || pg_die "could not read bootc status (above). Fix: check bootc status --json on the host; this recipe reads the JSON of bootc 1.1."
 	BOOTED=$(sed -n 's/^booted //p' "$BC_TMP/status.txt")
 	STAGED=$(sed -n 's/^staged //p' "$BC_TMP/status.txt")
 	ROLLBACK=$(sed -n 's/^rollback //p' "$BC_TMP/status.txt")

@@ -28,7 +28,13 @@ s=$FAKE_BOOTC
 entry() {
 	if [ -f "$s/$1" ]; then
 		r=$(cat "$s/$1")
-		printf '{"image":{"image":{"image":"%s","transport":"registry"},"imageDigest":"%s"}}' "${r%@*}:latest" "${r#*@}"
+		if [ -n "$FAKE_PLATFORM" ]; then
+			# A multi-arch image: bootc keeps the reference as given, and
+			# imageDigest is the digest of the platform's manifest.
+			printf '{"image":{"image":{"image":"%s","transport":"registry"},"imageDigest":"sha256:%s"}}' "$r" "$FAKE_PLATFORM"
+		else
+			printf '{"image":{"image":{"image":"%s","transport":"registry"},"imageDigest":"%s"}}' "${r%@*}:latest" "${r#*@}"
+		fi
 	else
 		printf 'null'
 	fi
@@ -43,7 +49,7 @@ switch)
 	[ -z "$FAKE_SWITCH_FAIL" ] || { echo "pull failed: denied" >&2; exit 1; }
 	for a; do ref=$a; done
 	if [ -n "$FAKE_SWITCH_WRONG" ]; then ref="${ref%@*}@sha256:$FAKE_SWITCH_WRONG"; fi
-	if [ "$(cat "$s/booted")" = "$ref" ]; then rm -f "$s/staged"; else printf '%s\n' "$ref" >"$s/staged"; fi
+	printf '%s\n' "$ref" >"$s/staged"
 	;;
 rollback)
 	rm -f "$s/staged"
@@ -61,6 +67,7 @@ case "$1" in
 is-system-running) s=${FAKE_SYSTEM:-running}; echo "$s"; [ "$s" = running ] ;;
 is-active) for a; do u=$a; done; if [ -f "$FAKE_ACTIVE/$u" ]; then cat "$FAKE_ACTIVE/$u"; else echo active; fi ;;
 --failed) echo "example-app.service loaded failed failed Example" ;;
+is-enabled) echo "${FAKE_UPDATE_TIMER:-masked}" ;;
 enable) [ -z "$FAKE_ENABLE_FAIL" ] || { echo "Unit file does not exist." >&2; exit 1; } ;;
 esac
 `
@@ -134,6 +141,7 @@ func TestBootcCheckRefuses(t *testing.T) {
 		{"a tag only", osImage + ":42\n", "", "has no digest"},
 		{"a short digest", osImage + "@sha256:abc\n", "", "has no digest"},
 		{"a tag and a digest", osImage + ":42@sha256:" + d1 + "\n", "", "is not REGISTRY/NAME"},
+		{"a short name", "example-org/example-os@sha256:" + d1 + "\n", "allowed_images = [\"example-org/example-os\"]\n", "with a registry host"},
 		{"upper case", "registry.example.com/Example/os@sha256:" + d1 + "\n", "", "is not REGISTRY/NAME"},
 		{"not allowed", "registry.example.com/other/os@sha256:" + d1 + "\n", "", "is not in allowed_images"},
 		{"a symlink", "->/etc/hostname", "", "is a symlink"},
@@ -259,8 +267,31 @@ func TestBootcApply(t *testing.T) {
 		b.set("booted", osImage, d1)
 		tree := b.tree(map[string]string{"bootc-image": "registry.example.com/other/os@sha256:" + d2})
 		out, code := b.run("apply", map[string]string{"PULLGATE_TREE": tree})
-		if code != 1 || !strings.Contains(out, "is not in allowed_images") || strings.Contains(b.dockerLog(), "bootc") {
+		if code != 1 || !strings.Contains(out, "is not in allowed_images") || strings.Contains(b.dockerLog(), "bootc status") || strings.Contains(b.dockerLog(), "bootc switch") {
 			t.Fatalf("code %d:\n%s\n%s", code, out, b.dockerLog())
+		}
+	})
+	t.Run("a multi-arch image", func(t *testing.T) {
+		b := newBootcHost(t, "")
+		b.set("booted", osImage, d1)
+		_, env := report(b)
+		b.env["FAKE_PLATFORM"] = strings.Repeat("e", 64)
+		if out, code := b.run("apply", env); code != 10 {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		b.set("booted", osImage, d2)
+		if out, code := b.run("health", map[string]string{"PULLGATE_TREE": env["PULLGATE_TREE"], "PULLGATE_AFTER_BOOT": "1"}); code != 0 {
+			t.Fatalf("health: code %d:\n%s", code, out)
+		}
+	})
+	t.Run("bootc's own update timer", func(t *testing.T) {
+		b := newBootcHost(t, "")
+		b.set("booted", osImage, d1)
+		_, env := report(b)
+		b.env["FAKE_UPDATE_TIMER"] = "enabled"
+		out, code := b.run("apply", env)
+		if code != 1 || !strings.Contains(out, "systemctl mask --now bootc-fetch-apply-updates.timer") || strings.Contains(b.dockerLog(), "switch") {
+			t.Fatalf("code %d:\n%s", code, out)
 		}
 	})
 	t.Run("bootc status fails", func(t *testing.T) {
@@ -303,13 +334,27 @@ func TestBootcRollback(t *testing.T) {
 		}
 	})
 	t.Run("the failed image is staged, the old one booted", func(t *testing.T) {
+		// bootc switch stages the booted image again: one more reboot,
+		// but the failed image is no longer the next boot.
 		b := newBootcHost(t, "")
 		b.set("booted", osImage, d1)
 		b.set("staged", osImage, d2)
 		old["PULLGATE_TREE"], old["PULLGATE_OLD_TREE"] = b.tree(img(d1)), b.tree(img(d2))
 		out, code := b.run("apply", old)
-		if code != 0 || b.get("staged") != "" {
+		if code != 10 || b.get("staged") != osImage+"@sha256:"+d1 {
 			t.Fatalf("the staged failed image must go: code %d, staged %q:\n%s", code, b.get("staged"), out)
+		}
+	})
+	t.Run("a queued rollback and a staged image", func(t *testing.T) {
+		b := newBootcHost(t, "")
+		b.set("booted", osImage, d2)
+		b.set("rollback", osImage, d1)
+		b.set("staged", osImage, d3)
+		write(t, filepath.Join(b.bootc, "queued"), "", 0o644)
+		old["PULLGATE_TREE"], old["PULLGATE_OLD_TREE"] = b.tree(img(d1)), b.tree(img(d2))
+		out, code := b.run("apply", old)
+		if code != 10 || strings.Contains(b.dockerLog(), "bootc rollback") || b.get("staged") != osImage+"@sha256:"+d1 {
+			t.Fatalf("code %d:\n%s\n%s", code, out, b.dockerLog())
 		}
 	})
 }
@@ -357,6 +402,13 @@ func TestBootcHealth(t *testing.T) {
 			t.Fatalf("code %d:\n%s", code, out)
 		}
 	})
+	t.Run("health_timeout 0", func(t *testing.T) {
+		b := newBootcHost(t, "health_timeout = 0\n")
+		b.set("booted", osImage, d2)
+		if out, code := b.run("health", env(b, true)); code != 1 || !strings.Contains(out, "Fix: set it to 1 or more seconds") {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+	})
 	t.Run("no boot: no wait for the system", func(t *testing.T) {
 		b := newBootcHost(t, "")
 		b.set("booted", osImage, d2)
@@ -385,6 +437,9 @@ func TestBootcSetup(t *testing.T) {
 	b.set("booted", osImage, d1)
 	if out, code := run(); code != 0 || !strings.Contains(b.dockerLog(), "systemctl enable pullgate-boot@example.service") {
 		t.Fatalf("setup: code %d:\n%s", code, out)
+	}
+	if out, code := run("FAKE_UPDATE_TIMER=enabled"); code != 1 || !strings.Contains(out, "systemctl mask --now bootc-fetch-apply-updates.timer") {
+		t.Fatalf("setup with the update timer: code %d:\n%s", code, out)
 	}
 	if out, code := run("FAKE_ENABLE_FAIL=1"); code != 1 || !strings.Contains(out, "systemctl enable pullgate-boot@example.service failed") {
 		t.Fatalf("setup with no boot unit: code %d:\n%s", code, out)

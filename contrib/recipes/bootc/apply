@@ -15,9 +15,11 @@ pg_init "$@"
 bc_load
 [ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
 pg_program "$BOOTC" bootc
+pg_program "$SYSTEMCTL" systemctl
+bc_no_auto_update
 
 # 1. The rules of check again, as root (THREAT-MODEL T3).
-want=$(bc_image "$PULLGATE_TREE") || pg_die "apply: the image file fails the rules of check. Nothing was changed."
+want=$(bc_image "$PULLGATE_TREE") || pg_die "apply: the image file fails the rules of check (above). Nothing was changed. Fix: push a commit with a file that passes check."
 wname=${want% *}
 wdig=${want#* }
 ref=$wname@sha256:$wdig
@@ -37,12 +39,14 @@ fi
 
 # 3. Stage it. In a rollback, the old image is the rollback deployment of
 # bootc in most cases: "bootc rollback" needs no download. It swaps the
-# boot order, so it never runs when that rollback is queued already.
-if [ -n "${PULLGATE_ROLLBACK:-}" ] && [ "$ROLLBACK" = "$want" ]; then
-	if [ "$QUEUED" != true ] || [ "$STAGED" != "- -" ]; then
+# boot order, so it runs only when no rollback is queued and nothing is
+# staged; when the rollback is queued already, nothing is to do. In any
+# other state, bootc switch stages the old image again.
+if [ -n "${PULLGATE_ROLLBACK:-}" ] && [ "$ROLLBACK" = "$want" ] && [ "$STAGED" = "- -" ]; then
+	if [ "$QUEUED" != true ]; then
 		"$BOOTC" rollback >"$BC_TMP/out" 2>&1 || {
 			tail -n 5 "$BC_TMP/out" >&2
-			pg_die "apply: bootc rollback failed (above)."
+			pg_die "apply: bootc rollback failed (above). Fix: check bootc status on the host."
 		}
 	fi
 else
