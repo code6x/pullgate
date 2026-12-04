@@ -24,6 +24,10 @@ type Question struct {
 	Submodules     []string
 	Summary        string // the output of the summary command
 	SummaryFailed  string // why the summary command failed, if it did
+	// Reapply is set for a question that applies the applied commit again
+	// after a drift (DESIGN.md section 25): the time the drift was found.
+	// Summary is then the output of the drift command.
+	Reapply string
 }
 
 // Head is the first line of every message.
@@ -41,6 +45,9 @@ func Short(sha string) string {
 
 // Text builds the question text, cut to fit one message.
 func (q *Question) Text() string {
+	if q.Reapply != "" {
+		return q.reapplyText()
+	}
 	head := []string{Head(q.Host, q.Instance)}
 	if q.Broken != "" {
 		head = append(head, "⚠ The instance is broken: an apply failed and pullgate could not roll it back. The host may be in a half state. This commit is a fix forward.",
@@ -212,4 +219,28 @@ func buildHead(fixed, watched, warns, other []string) []string {
 		out = append(out, fmt.Sprintf("⚠ … and %d more warnings", left))
 	}
 	return out
+}
+
+// reapplyText is the question to apply the applied commit again after a
+// drift (DESIGN.md section 25). It has no commits and no changed files;
+// the drift output is shown as code.
+func (q *Question) reapplyText() string {
+	head := []string{Head(q.Host, q.Instance),
+		"⚠ This commit is applied already. The host differs from it (drift found at " + esc(q.Reapply) + "). Apply runs it again.",
+		"Apply this commit again?", SHA(q.SHA)}
+	var body []string
+	pre := -1
+	if strings.TrimSpace(q.Summary) != "" {
+		body = append(body, "", "Drift:")
+		pre = len(body)
+		lines := strings.Split(strings.TrimRight(q.Summary, "\n"), "\n")
+		// The text is the drift record's, cleaned and cut by Tail already:
+		// only escaped here, so the end of a long line stays.
+		body = append(body, "<pre>"+html.EscapeString(cutMiddle(lines[0], OutputLine)))
+		for _, l := range lines[1:] {
+			body = append(body, html.EscapeString(cutMiddle(l, OutputLine)))
+		}
+		body = append(body, "</pre>")
+	}
+	return Fit(head, body, "Full: "+Code(q.SHA), pre)
 }

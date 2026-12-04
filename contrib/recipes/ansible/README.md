@@ -134,11 +134,36 @@ exit 3. When unsure, it does not exit 3.
   wants more can stop when the dry run shows a change in a playbook that
   the summary did not list, and fix it forward. The recipe does not build
   this compare: it needs a plan that is specific to the repo.
-- **On the applied commit, in a drift report**
-  ([#84](https://github.com/code6x/pullgate/issues/84)). The applied
-  commit is approved code, so its `--check --diff` as root is fine at any
-  time. Any changed task is drift. The rules of that command are written
-  on #84; it comes with that issue.
+- **On the applied commit, in a drift report**: the script `drift`
+  (below). The applied commit is approved code, so its `--check --diff`
+  as root is fine at any time. Any changed task is drift.
+
+## drift
+
+The config sets `drift = ["…/drift"]` (pullgate's drift report, README
+"Drift report"). It runs only when you enable the timer:
+`systemctl enable --now pullgate-drift@NAME.timer`. As root, on a fresh
+tree of the **applied** commit only, in the read-only drift unit:
+
+1. The rules of `check`.
+2. `ansible-playbook --check --diff` with exactly the arguments of
+   `apply` (`-i`, `-c`, `--limit`, `--vault-password-file`, `--
+   PLAYBOOK…`), in the same private temporary folder and with the config
+   of `apply`. Never `ansible-galaxy`.
+3. Its output: one line `PLAY / TASK` per task that reported `changed`,
+   with the names as Ansible prints them, sorted, with no duplicates. No
+   times, no counts, no values and no diff text, so the same drift gives
+   the same text, and no secret of `--diff` reaches Telegram.
+
+The names of plays and tasks go to Telegram, after Ansible filled in
+their variables: never put a secret variable in a `name:`.
+
+Exit 0: no changed task. Exit 1: drift (the lines above). Exit 2: an
+error (the rules fail, a setting is wrong, `ansible-playbook` fails or is
+cut off, or its output cannot be read); the last line says what and how
+to fix it. A task that always reports `changed` (for example a `command`
+task without `changed_when`) is drift on every run: give it
+a `changed_when:` that is true only on a real change. Never `check_mode: false`: that task would then run for real in the drift run.
 
 ## A fixed playbook and data in the repo
 

@@ -9,7 +9,20 @@ it.**
 Every pull request is squash merged, and its title becomes the commit
 message on `main`. So the title must follow
 [Conventional Commits](https://www.conventionalcommits.org/). The PR title
-workflow checks it.
+workflow (`.github/workflows/pr-title.yml`) checks it. Its job
+"Conventional Commits title" is a required check of `main`.
+
+The workflow is a plain `pull_request` workflow with one shell step: no
+token, no action from outside. Until 2026-12-03 it was a
+`pull_request_target` workflow with an action; then every run ended with
+`startup_failure`, the required check never reported, and no pull request
+could be merged (#119). **Watch for this:** if a pull request waits for
+"Conventional Commits title" and the run of "PR title" shows
+`startup_failure` or never starts, the check is broken, not the title. Fix
+the workflow; do not remove the required check.
+
+The workflow file now comes from the pull request itself. So read a pull
+request that changes `pr-title.yml` before you trust its green check.
 
 | type | release | changelog section |
 |---|---|---|

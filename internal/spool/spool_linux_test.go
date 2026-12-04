@@ -323,3 +323,30 @@ func TestSendDeny(t *testing.T) {
 		t.Fatalf("a refused message must leave no file: %v", left)
 	}
 }
+
+// TestReapplyRequest: the request of a tap on the re-apply button is the
+// fixed file "reapply" with exactly "reapply\n" (DESIGN.md section 25).
+func TestReapplyRequest(t *testing.T) {
+	d := Dirs{Base: filepath.Join(t.TempDir(), "spool"), Name: "config-repo"}
+	if err := d.Ensure(uint32(os.Geteuid()), Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteRequest(RequestReapply); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(d.CheckDir(), "reapply"))
+	if err != nil || string(b) != "reapply\n" {
+		t.Fatalf("file %q, %v", b, err)
+	}
+	r, bad, err := d.TakeRequests(os.Geteuid())
+	if err != nil || len(bad) != 0 || r.Reapply != 1 || r.Check != 0 || !r.Any() {
+		t.Fatalf("requests %+v, bad %v, err %v", r, bad, err)
+	}
+	// Any other content is not a request.
+	if err := os.WriteFile(filepath.Join(d.CheckDir(), "reapply"), []byte("reapply now\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r, bad, _ := d.TakeRequests(os.Geteuid()); r.Reapply != 0 || len(bad) != 1 {
+		t.Fatalf("a bad file: %+v %v", r, bad)
+	}
+}

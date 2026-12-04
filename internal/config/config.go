@@ -212,6 +212,20 @@ type Limits struct {
 	DriftNoticesPerDay int `toml:"drift_notices_per_day"`
 }
 
+// Drift is the [drift] section: what a drift notice offers.
+type Drift struct {
+	// Reapply is ReapplyOff (the default: the notice only reports) or
+	// ReapplyAsk (the notice has the button "Apply the same commit
+	// again", which makes root ask the normal question).
+	Reapply string `toml:"reapply"`
+}
+
+// The values of [drift] reapply.
+const (
+	ReapplyOff = "off"
+	ReapplyAsk = "ask"
+)
+
 // ListenerUser is the [listener] section of an instance.
 type ListenerUser struct {
 	User string `toml:"user"`
@@ -229,6 +243,8 @@ type Instance struct {
 	Watch     Watch        `toml:"watch"`
 	Limits    Limits       `toml:"limits"`
 	Listener  ListenerUser `toml:"listener"`
+	// Drift is the [drift] section (DESIGN.md section 25).
+	Drift Drift `toml:"drift"`
 	// GitHub is the optional [github] block: the deployment reports
 	// (DESIGN.md section 22). nil: no GitHub code runs.
 	GitHub *GitHub `toml:"github"`
@@ -421,6 +437,9 @@ func (c *Instance) defaults() {
 	if c.Commands.ApplyTimeout.Duration == 0 {
 		c.Commands.ApplyTimeout.Duration = 30 * time.Minute
 	}
+	if c.Drift.Reapply == "" {
+		c.Drift.Reapply = ReapplyOff
+	}
 	if c.Commands.DriftTimeout.Duration == 0 {
 		c.Commands.DriftTimeout.Duration = 15 * time.Minute
 	}
@@ -509,6 +528,15 @@ func (c *Instance) validate() error {
 	}
 	if err := c.validateSandbox(); err != nil {
 		return err
+	}
+	switch c.Drift.Reapply {
+	case ReapplyOff:
+	case ReapplyAsk:
+		if len(c.Commands.Drift) == 0 {
+			return c.errf("[drift] reapply", "\"ask\" needs a drift command. Fix: set [commands] drift, or set reapply = \"off\"")
+		}
+	default:
+		return c.errf("[drift] reapply", "%q is not allowed. Fix: use \"off\" (the notice only reports) or \"ask\" (the notice has the button \"Apply the same commit again\")", c.Drift.Reapply)
 	}
 	if c.Commands.DriftTimeout.Duration > MaxDriftTimeout {
 		return c.errf("[commands] drift_timeout", "is more than %s: pullgate-drift@.service stops a run after 30 minutes, and an apply waits for the lock of a drift run. Fix: use at most \"25m\"", MaxDriftTimeout)
