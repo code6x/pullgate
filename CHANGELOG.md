@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.7.0](https://github.com/code6x/pullgate/compare/v0.6.0...v0.7.0) (2026-12-04)
+
+
+### Features
+
+* an apply that ends with a reboot: apply exits 10, pullgate reboots, health runs after the boot ([#125](https://github.com/code6x/pullgate/issues/125)) ([066fe2d](https://github.com/code6x/pullgate/commit/066fe2d5ac24f2b9e4cff524d56f247338187703))
+* check_sandbox = "systemd": check and summary in their own transient units ([#108](https://github.com/code6x/pullgate/issues/108)) ([d00cc54](https://github.com/code6x/pullgate/commit/d00cc545ce75dec40406cef1e854781006060983)), closes [#86](https://github.com/code6x/pullgate/issues/86)
+* contrib recipe bootc: stage the OS image by digest, reboot, health after the boot ([#126](https://github.com/code6x/pullgate/issues/126)) ([901104a](https://github.com/code6x/pullgate/commit/901104a7759d3f327e93ef90d1c3d0075f4b9859))
+* contrib recipe flux: pin Flux's GitRepository to the approved commit and wait for the Kustomizations at that revision ([#109](https://github.com/code6x/pullgate/issues/109)) ([e02ddcc](https://github.com/code6x/pullgate/commit/e02ddccddd9849ae4f40d913000b1a6fc703795a))
+* drift report: [drift] reapply = "ask" adds the button "Apply the same commit again", which makes root ask the normal question ([#101](https://github.com/code6x/pullgate/issues/101)) ([565f5dc](https://github.com/code6x/pullgate/commit/565f5dc60acd7cb23e5c50316da1c5721e65456f))
+* drift report: pullgate drift runs a read-only drift command on the applied commit and reports each new drift once ([#100](https://github.com/code6x/pullgate/issues/100)) ([2e868c8](https://github.com/code6x/pullgate/commit/2e868c858997190fb94ecb523fad72512e213635))
+* drift report: the ansible recipe ships a drift command, a dry run of the applied commit with one sorted line per changed task ([#102](https://github.com/code6x/pullgate/issues/102)) ([30424f3](https://github.com/code6x/pullgate/commit/30424f3b6a79618429953c3195306c33575b1d01)), closes [#84](https://github.com/code6x/pullgate/issues/84)
+* promotion between environments: ask only for a commit that has had success in another GitHub deployments environment ([#128](https://github.com/code6x/pullgate/issues/128)) ([437f605](https://github.com/code6x/pullgate/commit/437f605d4aec97eb99a6b3c4be6713547618f730))
+* report changes to pullgate-owned files ([#105](https://github.com/code6x/pullgate/issues/105)) ([69105b7](https://github.com/code6x/pullgate/commit/69105b7a7c69a078ebd2ba454097a658f1e99618))
+
+
+### Bug Fixes
+
+* run the PR title check as a plain pull_request workflow, so it starts again ([#122](https://github.com/code6x/pullgate/issues/122)) ([9aa3199](https://github.com/code6x/pullgate/commit/9aa3199d9241ce4676ec2b3423592a473ef2bd4e))
+
 ## [0.6.0](https://github.com/code6x/pullgate/compare/v0.5.0...v0.6.0) (2026-11-30)
 
 
