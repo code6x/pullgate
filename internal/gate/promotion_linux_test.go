@@ -450,3 +450,28 @@ func TestPromotionFailureRemovesReplacedQuestions(t *testing.T) {
 		t.Fatalf("a tap on the replaced question must not apply: %s", r)
 	}
 }
+
+// A failure between two successes removes only the question of the older
+// commit; the open question of the newer one stays.
+func TestPromotionFailureBetweenTwoSuccesses(t *testing.T) {
+	f := newPromo(t, "", "")
+	a := f.commit("one", "one", nil)
+	f.promote(a, 3*time.Hour)
+	f.run()
+	b := f.commit("two", "two", nil)
+	f.promote(b, time.Hour)
+	f.run()
+	f.outbox()
+	d := f.srv.AddRemote("test-host", strings.Repeat("3", 40), "deploy", f.now.Add(-150*time.Minute))
+	f.srv.AddRemoteStatus(d, "failure", f.now.Add(-2*time.Hour))
+	if r := f.run(); r != Nothing {
+		t.Fatalf("run: %s", r)
+	}
+	st := f.state()
+	if len(st.Questions) != 1 || st.Open() == nil || st.Open().SHA != b || st.Marks[a].Mark != state.MarkPromoFailed {
+		t.Fatalf("only the older question goes: %+v %+v", st.Questions, st.Marks)
+	}
+	if st.Promotion == nil || st.Promotion.SHA != b || st.Promotion.Status == state.PromoWaitFailure {
+		t.Fatalf("the record of the tip stays: %+v", st.Promotion)
+	}
+}

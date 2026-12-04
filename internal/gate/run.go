@@ -257,7 +257,8 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	if e.Cfg.Promotion == nil {
 		st.Promotion = nil // the block was removed: an older pullgate can read the state
 	}
-	// [promotion]: a failure in from removes the open question. Before
+	// [promotion]: a failure in from removes the open question and the
+	// replaced ones. Before
 	// the fetch, so a git server that is down does not keep it open.
 	if err := e.promoRecheck(ctx, st); err != nil {
 		return "", err
