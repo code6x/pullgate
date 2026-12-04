@@ -731,9 +731,10 @@ func (d *doc) boot(ctx context.Context, what string, cfg *config.Instance) {
 	if o.Systemctl != nil && !o.BeforeEnable {
 		out, _ := o.Systemctl(ctx, "is-enabled", unit)
 		switch out {
-		case "enabled", "enabled-runtime":
+		case "enabled":
+			// enabled-runtime is gone after the reboot that needs it.
 			enabled, known = true, true
-		case "disabled", "masked", "masked-runtime", "static", "indirect", "linked", "linked-runtime", "alias", "generated", "transient", "not-found":
+		case "enabled-runtime", "disabled", "masked", "masked-runtime", "static", "indirect", "linked", "linked-runtime", "alias", "generated", "transient", "not-found":
 			known = true
 		}
 	}

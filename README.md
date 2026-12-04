@@ -1008,8 +1008,9 @@ Health after the boot passed.". A failed health rolls back or holds by
 - Without `reboot`, exit 10 is a normal failure.
 - While pullgate waits for the reboot, it fetches nothing and asks
   nothing. A tap gets the reply "pullgate waits for the reboot of SHA".
-  `pullgate status` and `/status` show `in progress: boot: waiting for the
-  reboot since …`.
+  `pullgate status` shows `in progress: boot: waiting for the reboot since
+  …`; `/status` cannot see the boot ID, so it shows "waiting for the
+  reboot, or for health after the boot".
 - If the reboot command fails, reboot the host by hand: pullgate reports
   after that boot. After one day with no reboot, a notice says so, and
   one more each day.

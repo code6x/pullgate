@@ -92,7 +92,7 @@ func (e *Env) bootID() (string, error) {
 	}
 	// Only a regular file (the kernel's /proc file is one), with no
 	// link and no wait, and at most 128 bytes: a UUID is 37.
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // a kernel file, or the file of a test
+	f, err := os.OpenFile(p, reportReadFlags, 0) //nolint:gosec // a kernel file, or the file of a test
 	if err != nil {
 		return "", fmt.Errorf("read the boot ID: %w. Fix: check that %s can be read", err, p)
 	}
@@ -198,6 +198,10 @@ func (e *Env) AfterBoot(ctx context.Context) (Result, error) {
 		e.Log.Info("after the boot: nothing waits for a reboot")
 		return Nothing, nil
 	}
+	if !bootIDRE.MatchString(ip.BootID) {
+		// Only a broken state file has this: no reboot can be seen.
+		return "", fmt.Errorf("the boot ID of the phase %s in the state file is not a UUID, so pullgate cannot see whether the host rebooted. Fix: check the host, then run as root: pullgate status %s --resume", ip.Phase, e.Cfg.Name)
+	}
 	id, err := e.bootID()
 	if err != nil {
 		return "", err
@@ -212,7 +216,11 @@ func (e *Env) AfterBoot(ctx context.Context) (Result, error) {
 		}
 		// Nothing runs health later in this boot by itself: say so.
 		e.Log.Info("after the boot: health after the boot does not run", "why", why, "sha", bootSHA(ip))
-		e.notice("⚠ The host rebooted, but " + e.Cfg.Name + " is " + why + ", so health after the boot of " + code(bootSHA(ip)) + " did not run. pullgate still waits for it. Fix: resume the instance, then run as root: <code>systemctl start pullgate-boot@" + e.Cfg.Name + ".service</code>")
+		fix := "set the mode back to ask or auto"
+		if res == Paused {
+			fix = "send /resume " + e.Cfg.Name + " after a /pause, or as root remove " + e.Dir.PauseFile() + " (not pullgate status --resume: it ends the wait for the reboot)"
+		}
+		e.notice("⚠ The host rebooted, but " + e.Cfg.Name + " is " + why + ", so health after the boot of " + code(bootSHA(ip)) + " did not run. pullgate still waits for it. Fix: " + fix + ", then run as root: <code>systemctl start pullgate-boot@" + e.Cfg.Name + ".service</code>")
 		return res, nil
 	}
 	t, err := e.newTrees()
@@ -223,14 +231,14 @@ func (e *Env) AfterBoot(ctx context.Context) (Result, error) {
 	sha, old := ip.SHA, ip.OldSHA
 	e.Log.Info("after the boot: health runs", "phase", ip.Phase, "sha", bootSHA(ip))
 	if ip.Phase == state.PhaseBootRollback {
-		rk := e.ghOpenKey(ghdeploy.RoleRollback, old)
+		rk := e.ghStepKey(ip, ghdeploy.RoleRollback, old)
 		herr := e.bootHealth(ctx, t, "rb", old, sha, sha, true)
 		if stopped(ctx, herr) {
 			return "", herr // the phase stays: health runs again
 		}
 		return e.finishRollback(st, ip.Question, sha, old, ip.Failure, "", herr, rk, true)
 	}
-	gk := e.ghOpenKey(ghdeploy.RoleApply, sha)
+	gk := e.ghStepKey(ip, ghdeploy.RoleApply, sha)
 	herr := e.bootHealth(ctx, t, "apply", sha, old, failedSHA(st), false)
 	if stopped(ctx, herr) {
 		return "", herr
@@ -254,16 +262,21 @@ func (e *Env) bootHealth(ctx context.Context, t *trees, tag, sha, old, failed st
 	return e.runRootFor(ctx, "health", argv, p.env, e.Cfg.Commands.BootTimeout.Duration)
 }
 
-// ghOpenKey is the key of the open GitHub deployment of role and sha, or
-// 0.
-func (e *Env) ghOpenKey(role, sha string) int64 {
+// ghStepKey is the key of the GitHub deployment of the step of ip (role
+// and sha), or 0. It finds it also when a final status is queued for it
+// already: a crash after that queue and before the state save leaves the
+// phase, and health after the boot then runs again and may fail. Only a
+// deployment queued within the window of the step's start is its own, as
+// in ghCutOff.
+func (e *Env) ghStepKey(ip *state.InProgress, role, sha string) int64 {
 	if !e.ghOn() {
 		return 0
 	}
-	if d := e.gh.q.Newest(role, sha, true); d != nil {
-		return d.Key
+	d := e.gh.q.Newest(role, sha, false)
+	if d == nil || d.Dropped || d.Queued.Sub(ip.Started).Abs() > ghStepWindow {
+		return 0
 	}
-	return 0
+	return d.Key
 }
 
 // waitRun is a run in the phase boot: no fetch, no question. A check
@@ -287,10 +300,14 @@ func (e *Env) waitRun(st *state.State, requested, reapply bool) (Result, error) 
 	}
 	if now.Sub(last) >= BootWaitNotice {
 		ip.WaitNote = now
-		id, _ := e.bootID()
-		if id != "" && id != ip.BootID {
+		id, err := e.bootID()
+		switch {
+		case err != nil:
+			// pullgate-run@.service has ProcSubset=pid: no boot ID there.
+			e.notice("⚠ " + code(sha) + " is staged since " + ip.Staged.UTC().Format("2006-01-02 15:04 MST") + ", and the apply has not ended: the host has not rebooted yet, or health after the boot has not run. Fix: reboot the host, or, if it rebooted, run as root: <code>systemctl status pullgate-boot@" + e.Cfg.Name + ".service</code>")
+		case id != ip.BootID:
 			e.notice("⚠ The host rebooted, but health after the boot has not run for " + code(sha) + " (staged " + ip.Staged.UTC().Format("2006-01-02 15:04 MST") + "). Fix: run as root: <code>systemctl enable pullgate-boot@" + e.Cfg.Name + ".service</code> and <code>systemctl start pullgate-boot@" + e.Cfg.Name + ".service</code>")
-		} else {
+		default:
 			e.notice("⚠ The host has not rebooted yet: " + code(sha) + " is staged since " + ip.Staged.UTC().Format("2006-01-02 15:04 MST") + ". The apply ends only after a reboot. Reboot the host: pullgate reports after the boot.")
 		}
 	}
@@ -307,7 +324,9 @@ func (e *Env) bootState(ip *state.InProgress) string {
 	id, err := e.bootID()
 	switch {
 	case err != nil:
-		return "waiting for the reboot since " + since + " (" + what + "); the boot ID cannot be read"
+		// pullgate-run@.service (/status) has ProcSubset=pid: it cannot
+		// read the boot ID, so it cannot tell the two cases apart.
+		return "waiting for the reboot, or for health after the boot, since " + since + " (" + what + ")"
 	case id != ip.BootID:
 		return "booted; health after the boot runs, or has not run yet (" + what + ", since " + since + "; see systemctl status pullgate-boot@" + e.Cfg.Name + ".service)"
 	}

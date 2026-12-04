@@ -904,7 +904,9 @@ it". A recipe template may set `reboot` (it names a program, like
    of the failed apply. The new fields are absent from the file in every
    other phase: an older pullgate refuses unknown fields. If the boot ID
    cannot be read, root saves nothing new: the phase `apply` stays, and
-   the next start pauses (fail closed).
+   the next start pauses (fail closed). A saved boot ID that is not a UUID
+   (a broken state file) never counts as a reboot: `--after-boot` fails
+   with a fix.
 3. It reports "SHA is staged. The host reboots now; pullgate reports after
    the boot.", with the report lines of `apply` (a rollback has none,
    section 11), and sends what waits for GitHub.
@@ -962,7 +964,10 @@ failure.
 **Changes to the gate.** An approved commit may change the gate itself: the
 host config, the units, or the pullgate binary, when the `apply` command
 installs them. pullgate reads its config once when a process starts, so a
-rollback uses the commands of the process that did the apply. Put the gate
+rollback uses the commands of the process that did the apply. After a
+reboot (section 10) a new process starts: health after the boot, and a
+rollback from there, use the config as it is after the boot, so an
+approved commit that changed the host config changed them too. Put the gate
 files of the repo in the `watch` list, so the question warns about them.
 
 ## 11. Commands and their environment
@@ -1261,8 +1266,11 @@ waits for `settle`, the broken state ("broken since …, last error …"), the
 pause file and an apply in progress, and the line `drift:` (section 25).
 In the phase `boot` or `boot-rollback` (section 10), the line `in
 progress:` says "waiting for the reboot since TIME (staged SHA)", or,
-after the boot, "booted; health after the boot runs". `/status` shows the
-same.
+after the boot, "booted; health after the boot runs, or has not run
+yet". `/status` comes from `pullgate-run@NAME.service`, which cannot read
+the boot ID (`ProcSubset=pid`), so it says "waiting for the reboot, or for
+health after the boot, since TIME (staged SHA)", and so does the daily
+notice from a run.
 With `[github]` it also shows the
 last GitHub post (when, which status, `OK` or the HTTP code and a fixed
 reason) and how many posts wait (section 22). Flags:
@@ -1868,7 +1876,7 @@ The checks:
   are checked with the other units. None of these is a problem.
 
 - **Reboot** (section 10): with `[commands] reboot`,
-  `pullgate-boot@NAME.service` must be enabled, else a problem: no health
+  `pullgate-boot@NAME.service` must be enabled (not only `enabled-runtime`, which is gone after the reboot), else a problem: no health
   runs after the boot, and the apply never ends. A note when the unit is
   enabled with no `reboot`, and a note for `mode = "auto"` with `reboot`:
   a push can reboot the host.

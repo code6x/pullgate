@@ -288,14 +288,27 @@ func TestBootPowerLossGoesToHealth(t *testing.T) {
 	// lost): the next boot has a new boot ID, and health decides.
 	f := newFixture(t, ``, "")
 	withReboot(f, "")
-	f.touch("fail-reboot") // as if it never ran
-	sha := f.stageNew("one")
+	a := f.applyNew("one")
+	sha := f.commit("stage two", "two", map[string]string{"stage": "1"})
+	f.run() // fetch it
+	f.outbox()
+	st := f.state()
+	st.InProgress = &state.InProgress{Phase: state.PhaseBoot, SHA: sha, OldSHA: a, Started: f.now, BootID: "00000001-0000-4000-8000-000000000000", Staged: f.now}
+	if err := f.env.Dir.Save(st); err != nil {
+		t.Fatal(err)
+	}
 	f.boot(2)
 	if r := f.afterBoot(); r != Applied {
-		t.Fatalf("%s", r)
+		t.Fatalf("%s: %+v %s", r, f.outbox(), f.read("health"))
 	}
-	if f.state().Applied != sha {
+	if f.state().Applied != sha || f.state().InProgress != nil {
 		t.Fatal("not applied")
+	}
+	if f.read("reboots") != "" {
+		t.Fatalf("the reboot command ran: %q", f.read("reboots"))
+	}
+	if got := f.read("health"); !strings.HasSuffix(got, "health after_boot=1 rb= sha="+sha) {
+		t.Fatalf("health: %q", got)
 	}
 }
 
@@ -613,6 +626,23 @@ func TestBootIDUnreadableAfterBoot(t *testing.T) {
 	}
 	if f.read("health") != "" || f.state().InProgress == nil || f.state().InProgress.Phase != state.PhaseBoot {
 		t.Fatal("health ran, or the phase is gone, with no boot ID")
+	}
+	// A saved boot ID that is not a UUID (a broken state file) never
+	// counts as a reboot.
+	f.boot(2)
+	st := f.state()
+	st.InProgress.BootID = ""
+	if err := f.env.Dir.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.env.AfterBoot(context.Background()); err == nil || !strings.Contains(err.Error(), "not a UUID") {
+		t.Fatalf("a saved boot ID that is not a UUID: %v", err)
+	}
+	if f.read("health") != "" || f.state().Applied != "" {
+		t.Fatal("health ran with no saved boot ID")
+	}
+	if err := os.Remove(filepath.Join(f.ctrl, "boot_id")); err != nil {
+		t.Fatal(err)
 	}
 	// A boot ID file that is not a regular file is refused too.
 	if err := os.Mkdir(filepath.Join(f.ctrl, "boot_id"), 0o700); err != nil {

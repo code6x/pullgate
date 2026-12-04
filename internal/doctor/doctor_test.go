@@ -454,6 +454,11 @@ func TestBoot(t *testing.T) {
 	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM") || !strings.Contains(f.out.String(), "[commands] reboot is set, but "+unit+" is not enabled") || !strings.Contains(f.out.String(), "Fix: systemctl enable "+unit) {
 		t.Fatalf("want one problem: %d problems:\n%s", n, f.out.String())
 	}
+	// Enabled only until the next boot is not enough.
+	f.enabled[unit] = "enabled-runtime"
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "is not enabled") {
+		t.Fatalf("enabled-runtime: %d problems:\n%s", n, f.out.String())
+	}
 	f.enabled[unit] = "enabled"
 	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), unit+" is enabled") || strings.Contains(f.out.String(), "a push can reboot") {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
