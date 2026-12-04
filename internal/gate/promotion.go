@@ -96,7 +96,8 @@ func (e *Env) promoRecheck(ctx context.Context, st *state.State) error {
 	st.Promotion = &state.Promotion{SHA: open.SHA, Status: state.PromoWaitFailure, Since: v.Since, At: v.Failure}
 	q := forgetOpen(st, open.SHA)
 	// Marked, so the same commit is not asked again when the failure is
-	// gone from GitHub later: only a newer commit, or --ask-again.
+	// gone from GitHub later: only a newer commit. --ask-again removes
+	// the mark, and then the rule decides again.
 	st.SetMark(q.SHA, state.MarkPromoFailed, e.now())
 	if err := e.Dir.Save(st); err != nil {
 		return err

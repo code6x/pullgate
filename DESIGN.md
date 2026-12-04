@@ -2893,7 +2893,8 @@ the success of this commit there"). A tap on it, also one written before,
 then finds no question and applies nothing; an auto approval of it finds
 no question either. The mark keeps T from being asked again when the
 failure is gone from GitHub later: only a newer commit with a success in
-`from`, or `--ask-again`, asks again. A tap that comes between the failure
+`from` is asked. `--ask-again` removes the mark, and then the rule decides
+again: T still waits while the failure is in `from`. A tap that comes between the failure
 on GitHub and the next run still applies: the window is one run interval
 (and longer while the instance is paused or off, when `run` stops early;
 `apply` does nothing then either). GitHub not
@@ -2925,6 +2926,11 @@ as any other commit. In an emergency, root removes the block from
   deployments only for commits that change its own folder (it acts on an
   older commit with the same folder). The real host then waits when its
   tip is not that commit.
+- **A busy `from` costs calls.** Rule 3 reads the statuses of each
+  deployment of `from` back to 24 hours before S, in every run, also
+  while a question is open. With many deployments there (more than 500,
+  or more than the 30 seconds allow) each run waits with "GitHub not
+  reachable". It fails closed; the status line names the reason.
 - **Any token of the repo can post a `success`.** A fine-grained token is
   for a repo, not for an environment (THREAT-MODEL.md T34).
 

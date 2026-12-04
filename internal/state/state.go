@@ -37,7 +37,8 @@ const (
 	MarkNoFolder = "no-folder"
 	// MarkPromoFailed: [promotion] removed the open question, because the
 	// environment from had a failure after the success (DESIGN.md section
-	// 26). Only a newer commit, or --ask-again, asks again.
+	// 26). Only a newer commit is asked; --ask-again removes the mark,
+	// and the rule decides again.
 	MarkPromoFailed = "promotion-failed"
 )
 

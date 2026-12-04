@@ -916,9 +916,8 @@ min_age = "0s"      # optional, default 0s: ask at once after the success there
   "GitHub deployments" once a day.
 - A failure in `from` while the question is open **closes the
   question** at the next run: a tap on it applies nothing, and the same
-  commit is not asked again (only with `pullgate status NAME
-  --ask-again`). The way forward is a newer commit that passes the test
-  host.
+  commit is not asked again. The way forward is a newer commit that
+  passes the test host.
 - `pullgate status NAME` and `/status` show a line `promotion:`, for
   example `waiting: no success of SHA in test-host yet` or
   `promoted at TIME`. The question has the line "Promoted from test-host:
