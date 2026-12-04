@@ -1,0 +1,63 @@
+#!/bin/sh
+# health: as root. The booted image must be the one of the commit. After
+# a boot (PULLGATE_AFTER_BOOT=1) the system must be "running" too. Each
+# unit of post_boot_units must be active. It waits up to health_timeout
+# seconds. On failure, the reason comes last.
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/bootc.sh"
+pg_init "$@"
+bc_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+pg_program "$BOOTC" bootc
+pg_program "$SYSTEMCTL" systemctl
+timeout=$(pg_setting health_timeout)
+interval=$(pg_setting health_interval)
+[ "$interval" -ge 1 ] || interval=1
+[ "$timeout" -ge 1 ] || pg_die "health_timeout in $PG_SETTINGS is $timeout. Fix: set it to 1 or more seconds."
+want=$(bc_image "$PULLGATE_TREE") || pg_die "health: the image file fails the rules of check (above). Fix: push a commit with a file that passes check."
+ref=${want% *}@sha256:${want#* }
+
+bc_status
+if [ "$BOOTED" != "$want" ]; then
+	pg_die "health: the booted image is ${BOOTED% *}@sha256:${BOOTED#* }, not $ref: the boot loader fell back, or another image booted. Fix: check bootc status and the boot log of the host."
+fi
+# And nothing else is the next boot.
+if [ "$STAGED" != "- -" ] || [ "$QUEUED" = true ]; then
+	pg_die "health: $ref is booted, but the next boot is another deployment (staged: $STAGED; rollback queued: $QUEUED). Fix: check bootc status on the host."
+fi
+
+end=$(($(date +%s) + timeout))
+if [ "${PULLGATE_AFTER_BOOT:-}" = 1 ]; then
+	# The end of the boot. "degraded" (a failed unit) fails.
+	s=$(timeout "$timeout" "$SYSTEMCTL" is-system-running --wait 2>/dev/null) || true
+	if [ "$s" != running ]; then
+		"$SYSTEMCTL" --failed --no-legend --plain 2>/dev/null | head -n 10 >&2 || true
+		pg_die "health: after the boot the system is \"${s:-not ready after $timeout seconds}\", not running (the failed units are above). Fix: look at journalctl -b on the host."
+	fi
+fi
+
+set -f
+while :; do
+	wait=
+	for unit in $UNITS; do
+		state=$("$SYSTEMCTL" is-active -- "$unit" 2>/dev/null || true)
+		case $state in
+		active) ;;
+		failed) pg_die "health: the unit $unit failed. Fix: look at journalctl -u $unit on the host." ;;
+		*) wait="$wait $unit:${state:-unknown}" ;;
+		esac
+	done
+	if [ -z "$wait" ]; then
+		echo "bootc: $ref is booted, and the units are active."
+		exit 0
+	fi
+	if [ "$(date +%s)" -ge "$end" ]; then
+		pg_die "health: these units are not active after $timeout seconds:$wait. Fix: look at journalctl -u UNIT on the host, or raise health_timeout in $PG_SETTINGS."
+	fi
+	sleep "$interval"
+done

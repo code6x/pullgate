@@ -1,0 +1,26 @@
+# The template of /etc/pullgate/@NAME@.toml for the bootc recipe.
+# The host settings are in /etc/pullgate-recipes/@NAME@/settings.toml.
+host = "@HOST@"
+# bootc keeps the deployment that booted before, so a rollback needs no
+# download: apply runs "bootc rollback" and the host boots the old image
+# again. /etc and /var stay as they are (README.md of the recipe).
+on_failure = "rollback"
+
+[repo]
+url = "@REPO_URL@"
+branch = "@BRANCH@"
+
+[commands]
+check = ["@RECIPE_DIR@/check"]
+summary = ["@RECIPE_DIR@/summary"]
+apply = ["@RECIPE_DIR@/apply"]
+health = ["@RECIPE_DIR@/health"]
+# apply stages the image and exits 10; pullgate then reboots the host,
+# and health runs after the boot (the unit pullgate-boot@ of this instance).
+reboot = ["/usr/bin/systemctl", "reboot"]
+# The download of a new image can take a while.
+apply_timeout = "60m"
+boot_timeout = "30m"
+
+[watch]
+paths = ["bootc-image"]

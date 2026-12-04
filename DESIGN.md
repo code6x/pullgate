@@ -2497,6 +2497,17 @@ with the full SHA, and reconciles; `health` waits until the source and each
 Kustomization are Ready at that SHA. The template sets
 `on_failure = "pause"`.
 
+`bootc` ([contrib/recipes/bootc/](contrib/recipes/bootc/README.md)):
+the OS image of an image-based host, one line `NAME@sha256:DIGEST` in
+`bootc-image`. `check` refuses anything else and a name that is not in
+the host's `allowed_images`; `apply` checks again as root, stages the
+image (`bootc switch`, with `--enforce-container-sigpolicy` by default,
+or `bootc rollback` in a rollback when the old image is bootc's rollback
+deployment), checks the staged digest, and exits 10: an apply that ends
+with a reboot (section 10). `health` checks the **booted** digest, and
+after a boot that the system is `running` and the `post_boot_units` are
+active. The template sets `reboot` and `on_failure = "rollback"`.
+
 `migrate` ([contrib/recipes/migrate/](contrib/recipes/migrate/README.md),
 [docs/database-migrations.md](docs/database-migrations.md)): database
 migrations with dbmate, golang-migrate or Atlas. `check` reads only file
