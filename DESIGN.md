@@ -2843,16 +2843,20 @@ The calls, all `GET`, with the token: `/repos/OWNER/REPO/deployments?sha=T&envir
 made 24 hours before S, with the statuses of each. 24 hours is the time
 that pullgate tries a post before it drops it (section 22), so a later
 status of an older deployment is not seen: a known limit. pullgate counts
-the pages itself (20 items each, `page=1`, `2`, …) and never follows the
-`Link` header, so no url comes from GitHub. At most 5 pages of the
-deployments of T, 25 pages of the environment and 5 pages of the statuses
-of one deployment; more is an answer that pullgate cannot read. The HTTP
+the pages itself (10 items each, `page=1`, `2`, …) and never follows the
+`Link` header, so no url comes from GitHub. At most 10 pages of the
+deployments of T, 50 pages of the environment and 10 pages of the
+statuses of one deployment; more is an answer that pullgate cannot read.
+The list of the environment must be newest first, and must hold each
+deployment of T from rule 1 in its time; else it is an answer that
+pullgate cannot read. The HTTP
 rules of section 22 hold: no redirect, TLS 1.2 or newer, no proxy, at
 most 64 KiB read per answer, each call at most 5 seconds, all calls of
 one check at most 30 seconds. Only the fields `id`, `sha`, `task`,
 `environment`, `state` and `created_at` are read, and the filters of the
 call are checked again on each item. GitHub's answer text is never logged
-or shown.
+or shown. Without the block, a run removes the `promotion` field from
+`state.json`, so an older pullgate can read the state again.
 
 **While it waits.** Not promoted yet: the run logs "waiting for
 promotion" and stops. No `check`, no `summary`, no question, no notice:
@@ -2880,13 +2884,19 @@ The question has one more head line: "Promoted from FROM: success since
 TIME."
 
 **After the question is asked.** While a question for T is open, each
-run checks rule 3 again. A new `failure` or `error` in `from` after S
-**removes** the question from root's state, as `--ask-again` does, and
+run checks rule 3 again, before the fetch (step 3 of section 7), so a git
+server that is down does not keep the question open. A new `failure` or
+`error` in `from` after S **removes** the question from root's state, as
+`--ask-again` does, marks T `promotion-failed`, saves the state, and then
 asks the listener to edit its message ("FROM had a failure at TIME, after
 the success of this commit there"). A tap on it, also one written before,
 then finds no question and applies nothing; an auto approval of it finds
-no question either. T waits again: rule 3 counts from the first success,
-so only a newer commit with a newer success is asked. GitHub not
+no question either. The mark keeps T from being asked again when the
+failure is gone from GitHub later: only a newer commit with a success in
+`from`, or `--ask-again`, asks again. A tap that comes between the failure
+on GitHub and the next run still applies: the window is one run interval
+(and longer while the instance is paused or off, when `run` stops early;
+`apply` does nothing then either). GitHub not
 reachable while a question is open changes nothing: the question stays. A
 question that a newer commit replaced (step 9 of section 7) is not
 checked again: a tap on it still applies its commit (section 9), as

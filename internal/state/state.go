@@ -35,6 +35,10 @@ const (
 	// MarkNoFolder: the commit has no folder [repo] dir, after an apply
 	// (DESIGN.md section 7). It is refused, with one notice.
 	MarkNoFolder = "no-folder"
+	// MarkPromoFailed: [promotion] removed the open question, because the
+	// environment from had a failure after the success (DESIGN.md section
+	// 26). Only a newer commit, or --ask-again, asks again.
+	MarkPromoFailed = "promotion-failed"
 )
 
 // Question is one question that root asked.

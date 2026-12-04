@@ -2,7 +2,9 @@ package ghdeploy
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -154,7 +156,7 @@ func TestPromotionCalls(t *testing.T) {
 	if len(g) != 3 {
 		t.Fatalf("want 3 calls, got %d: %+v", len(g), g)
 	}
-	for _, w := range []string{"sha=" + promoSHA, "environment=test-host", "task=deploy", "per_page=20", "page=1"} {
+	for _, w := range []string{"sha=" + promoSHA, "environment=test-host", "task=deploy", "per_page=10", "page=1"} {
 		if !strings.Contains(g[0].Path, w) {
 			t.Fatalf("the first call must have %s: %s", w, g[0].Path)
 		}
@@ -167,6 +169,34 @@ func TestPromotionCalls(t *testing.T) {
 	}
 	if v := f.client().Promotion(context.Background(), "test-host", "abc", f.now); v.Kind != PromoWait {
 		t.Fatalf("a short SHA must wait: %+v", v)
+	}
+}
+
+// A page of GitHub-sized objects (a creator, and the app of a deployment
+// that an Actions job made) fits in what pullgate reads.
+func TestPromotionGitHubSizedPages(t *testing.T) {
+	f := newPromo(t)
+	app := `"performed_via_github_app": {"id": 15368, "slug": "github-actions", "owner": {"login": "github", "id": 9919, "avatar_url": "https://avatars.githubusercontent.com/u/9919?v=4", "url": "https://api.github.com/users/github", "html_url": "https://github.com/github", "type": "Organization"}, "name": "GitHub Actions", "description": "` + strings.Repeat("Automate your workflow. ", 20) + `", "external_url": "https://help.github.com/en/actions", "html_url": "https://github.com/apps/github-actions", "permissions": {"actions": "write", "checks": "write", "contents": "write", "deployments": "write", "issues": "write", "metadata": "read", "packages": "write", "pages": "write", "pull_requests": "write", "statuses": "write"}, "events": ["check_run", "check_suite", "create", "delete", "deployment", "deployment_status", "fork", "gollum", "issues", "issue_comment", "label", "milestone", "page_build", "project", "public", "pull_request", "push", "registry_package", "release", "repository", "status", "watch", "workflow_dispatch", "workflow_run"]}`
+	creator := `"creator": {"login": "example", "id": 1, "node_id": "MDQ6VXNlcjE=", "avatar_url": "https://avatars.githubusercontent.com/u/1?v=4", "url": "https://api.github.com/users/example", "html_url": "https://github.com/example", "followers_url": "https://api.github.com/users/example/followers", "following_url": "https://api.github.com/users/example/following{/other_user}", "gists_url": "https://api.github.com/users/example/gists{/gist_id}", "starred_url": "https://api.github.com/users/example/starred{/owner}{/repo}", "repos_url": "https://api.github.com/users/example/repos", "events_url": "https://api.github.com/users/example/events{/privacy}", "type": "User", "site_admin": false}`
+	var items []string
+	for i := range 10 {
+		items = append(items, `{"url": "https://api.github.com/repos/owner/config-repo/deployments/`+strconv.Itoa(100+i)+`", "id": `+strconv.Itoa(100+i)+`, "node_id": "DE_kwDOxxxxxxxxxxxxxxxx", "sha": "`+promoSHA+`", "ref": "`+promoSHA+`", "task": "deploy", "payload": {}, "original_environment": "test-host", "environment": "test-host", "description": "pullgate apply", `+creator+`, "created_at": "2026-11-11T`+fmt.Sprintf("%02d", 10-i/6)+`:`+fmt.Sprintf("%02d", 50-i)+`:00Z", "updated_at": "2026-11-11T11:00:00Z", "statuses_url": "https://api.github.com/repos/owner/config-repo/deployments/1/statuses", "repository_url": "https://api.github.com/repos/owner/config-repo", "transient_environment": false, "production_environment": false, `+app+`}`)
+	}
+	page := "[" + strings.Join(items, ",") + "]"
+	if len(page) < 20<<10 || len(page) > maxAnswer {
+		t.Fatalf("a page of %d bytes is not GitHub-sized", len(page))
+	}
+	f.srv.Answer = func(c fakegh.Call) (int, string) {
+		switch {
+		case strings.Contains(c.Path, "/statuses"):
+			return 200, `[{"state": "success", "created_at": "2026-11-11T11:00:00Z", ` + creator + `, ` + app + `}]`
+		case strings.Contains(c.Path, "&page=1&"):
+			return 200, page
+		}
+		return 200, "[]"
+	}
+	if v := f.check(); v.Kind != PromoOK {
+		t.Fatalf("%+v", v)
 	}
 }
 
@@ -232,6 +262,31 @@ func TestPromotionWaits(t *testing.T) {
 		}
 		if v := f.check(); v.Kind != PromoWait {
 			t.Fatalf("a success with an unknown rule 3 must wait: %+v", v)
+		}
+	})
+	t.Run("not newest first", func(t *testing.T) {
+		f := newPromo(t)
+		f.srv.Answer = func(c fakegh.Call) (int, string) {
+			if strings.Contains(c.Path, "/statuses") {
+				return 200, `[{"state": "success", "created_at": "2026-11-11T11:00:00Z"}]`
+			}
+			return 200, `[{"id": 1, "sha": "` + promoSHA + `", "task": "deploy", "environment": "test-host", "created_at": "2026-11-11T10:00:00Z"}, {"id": 2, "sha": "` + promoOther + `", "task": "deploy", "environment": "test-host", "created_at": "2026-11-11T11:30:00Z"}]`
+		}
+		if v := f.check(); v.Kind != PromoWait || !strings.Contains(v.Reason, "not newest first") {
+			t.Fatalf("%+v", v)
+		}
+	})
+	t.Run("the list of the environment leaves out the commit", func(t *testing.T) {
+		f := newPromo(t)
+		f.dep(promoSHA, "deploy", 2*time.Hour, "success", time.Hour)
+		f.srv.Answer = func(c fakegh.Call) (int, string) {
+			if !strings.Contains(c.Path, "sha=") && !strings.Contains(c.Path, "/statuses") {
+				return 200, "[]"
+			}
+			return 0, ""
+		}
+		if v := f.check(); v.Kind != PromoWait || !strings.Contains(v.Reason, "does not hold the deployment of the commit") {
+			t.Fatalf("%+v", v)
 		}
 	})
 	t.Run("too many deployments of the commit", func(t *testing.T) {

@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -214,7 +215,7 @@ func TestPromotionFailureClosesTheOpenQuestion(t *testing.T) {
 	other := strings.Repeat("3", 40)
 	d := f.srv.AddRemote("test-host", other, "deploy", f.now.Add(-30*time.Minute))
 	f.srv.AddRemoteStatus(d, "failure", f.now.Add(-10*time.Minute))
-	if r := f.run(); r != Promoting {
+	if r := f.run(); r != Nothing {
 		t.Fatalf("run: %s", r)
 	}
 	out := f.outbox()
@@ -234,11 +235,15 @@ func TestPromotionFailureClosesTheOpenQuestion(t *testing.T) {
 		t.Fatal("a closed question must not apply")
 	}
 	f.outbox()
-	// It waits for a newer success: a new deployment of a in test-host
-	// with success after the failure does not help (rule 3 looks from the
-	// first success). A newer commit with success does.
+	if m := f.state().Marks[a]; m == nil || m.Mark != state.MarkPromoFailed {
+		t.Fatalf("mark: %+v", m)
+	}
+	// The same commit is not asked again, also with a newer success of it
+	// in test-host. A newer commit with a success is.
 	f.srv.AddRemoteStatus(id, "success", f.now.Add(-time.Minute))
-	f.waits()
+	if r := f.run(); r != Nothing || len(f.outbox()) != 0 {
+		t.Fatalf("run: %s", r)
+	}
 	b := f.commit("two", "two", nil)
 	f.promote(b, time.Minute)
 	if r := f.run(); r != Sent {
@@ -351,10 +356,67 @@ func TestPromotionFailureDropsTheAutoApproval(t *testing.T) {
 	}
 	d := f.srv.AddRemote("test-host", strings.Repeat("3", 40), "deploy", f.now.Add(-30*time.Minute))
 	f.srv.AddRemoteStatus(d, "error", f.now.Add(-10*time.Minute))
-	if r := f.run(); r != Promoting {
+	if r := f.run(); r != Nothing {
 		t.Fatalf("run: %s", r)
 	}
 	if r := f.apply(); r == Applied || f.state().Applied != "" {
 		t.Fatalf("apply: %s", r)
+	}
+}
+
+// A tap written before the run that removes the question applies
+// nothing, and a failure is found also when the git server is down.
+func TestPromotionFailureBeatsAnEarlierTap(t *testing.T) {
+	f := newPromo(t, "", "")
+	a := f.commit("one", "one", nil)
+	f.promote(a, time.Hour)
+	if r := f.run(); r != Sent {
+		t.Fatalf("run: %s", r)
+	}
+	q := f.ask()
+	f.tap(q.Code, "apply")
+	d := f.srv.AddRemote("test-host", strings.Repeat("3", 40), "deploy", f.now.Add(-30*time.Minute))
+	f.srv.AddRemoteStatus(d, "failure", f.now.Add(-10*time.Minute))
+	// The git server is down: the fetch fails, but the question goes.
+	if err := os.Rename(f.r.Bare, f.r.Bare+".away"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.env.Run(context.Background()); err == nil {
+		t.Fatal("the fetch must fail")
+	}
+	if st := f.state(); st.Open() != nil || len(st.Questions) != 0 {
+		t.Fatalf("the question must be gone: %+v", st.Questions)
+	}
+	if r := f.apply(); r == Applied {
+		t.Fatal("an earlier tap must not apply")
+	}
+	if st := f.state(); st.Applied != "" || st.Marks[a] == nil || st.Marks[a].Mark != state.MarkPromoFailed {
+		t.Fatalf("state: %+v", st)
+	}
+}
+
+// Without the block, the promotion record is dropped from the state, so
+// an older pullgate can read it.
+func TestPromotionRecordDroppedWithTheBlock(t *testing.T) {
+	f := newPromo(t, "", "")
+	f.commit("one", "one", nil)
+	f.waits()
+	if f.state().Promotion == nil {
+		t.Fatal("want a record")
+	}
+	cfg := filepath.Join(f.cfg, f.name+".toml")
+	b, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg, []byte(strings.Replace(string(b), "[promotion]\nfrom = \"test-host\"\n", "", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.load()
+	if r := f.run(); r != Sent {
+		t.Fatalf("run: %s", r)
+	}
+	if f.state().Promotion != nil {
+		t.Fatal("the record must go with the block")
 	}
 }

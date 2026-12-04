@@ -254,6 +254,14 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		}
 		return CutOff, e.cutOff(st)
 	}
+	if e.Cfg.Promotion == nil {
+		st.Promotion = nil // the block was removed: an older pullgate can read the state
+	}
+	// [promotion]: a failure in from removes the open question. Before
+	// the fetch, so a git server that is down does not keep it open.
+	if err := e.promoRecheck(ctx, st); err != nil {
+		return "", err
+	}
 	limitNote := st.LimitNote
 	res, err := e.fetchAndDecide(ctx, st)
 	if requested {
@@ -394,12 +402,6 @@ func (e *Env) actedTip(ctx context.Context, st *state.State, tip string) (string
 
 func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, error) {
 	now := e.now()
-	if tip != st.Applied {
-		// [promotion]: a failure in from closes the open question.
-		if err := e.promoRecheck(ctx, st); err != nil {
-			return "", err
-		}
-	}
 	open := st.Open()
 	switch {
 	case tip == st.Applied && open != nil && open.Reapply:

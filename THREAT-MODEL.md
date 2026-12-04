@@ -1401,5 +1401,7 @@ the block.
   is never promoted. DESIGN.md section 26 lists these limits.
 - A question that a newer commit replaced is not checked again: a tap on
   it still applies its commit, as without the block (T2, rule 2).
+- A tap that comes after a failure on GitHub, but before the next run
+  checks it, still applies: the window is one run interval.
 - A status of a deployment made more than 24 hours before the success is
   not read for rule 3.

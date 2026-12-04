@@ -49,16 +49,17 @@ const PromoFuture = 5 * time.Minute
 const PromoLookBack = MaxAge
 
 // promoPage is the number of items in one page. GitHub's deployment and
-// status objects are 1 to 3 KiB each, so a page stays below the 64 KiB
+// status objects are 2 to 5 KiB each (with the creator, and the app of a
+// deployment that an Actions job made), so a page stays below the 64 KiB
 // that pullgate reads.
-const promoPage = 20
+const promoPage = 10
 
 // The most pages pullgate reads for one list. More is an answer that
 // pullgate cannot read: the tip waits (fail closed).
 const (
-	promoMaxPagesSHA      = 5
-	promoMaxPagesEnv      = 25
-	promoMaxPagesStatuses = 5
+	promoMaxPagesSHA      = 10
+	promoMaxPagesEnv      = 50
+	promoMaxPagesStatuses = 10
 )
 
 // PromoTimeout is the most time of all the calls of one check.
@@ -144,7 +145,14 @@ func (c *Client) deployments(ctx context.Context, q url.Values, maxPages int, st
 				return nil, &errPromo{reason: "HTTP 200: a deployment that pullgate cannot read"}
 			}
 		}
-		all = append(all, ds...)
+		for _, d := range ds {
+			// Newest first, as GitHub lists them: else the early stop
+			// could miss a newer failure.
+			if len(all) > 0 && d.CreatedAt.After(all[len(all)-1].CreatedAt) {
+				return nil, &errPromo{reason: "HTTP 200: deployments that are not newest first"}
+			}
+			all = append(all, d)
+		}
 		if len(ds) < promoPage || (stop != nil && stop(ds)) {
 			return all, nil
 		}
@@ -225,6 +233,17 @@ func (c *Client) Promotion(ctx context.Context, from, sha string, now time.Time)
 	})
 	if e != nil {
 		return wait(e)
+	}
+	// The list must hold each deployment of rule 1 in its time: an answer
+	// that leaves one out is not a list of the environment.
+	listed := map[int64]bool{}
+	for _, d := range all {
+		listed[d.ID] = true
+	}
+	for _, d := range ds {
+		if d.SHA == sha && d.Task == "deploy" && d.Environment == from && !d.CreatedAt.Before(cutoff) && !listed[d.ID] {
+			return Verdict{Kind: PromoWait, Reason: "HTTP 200: the list of the environment does not hold the deployment of the commit"}
+		}
 	}
 	v := Verdict{Kind: PromoOK, Since: since}
 	for _, d := range all {

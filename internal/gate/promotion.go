@@ -95,9 +95,9 @@ func (e *Env) promoRecheck(ctx context.Context, st *state.State) error {
 	e.Log.Warn("promotion: a failure in the environment after the success; the question is closed", "sha", open.SHA, "from", from, "failure", v.Failure)
 	st.Promotion = &state.Promotion{SHA: open.SHA, Status: state.PromoWaitFailure, Since: v.Since, At: v.Failure}
 	q := forgetOpen(st, open.SHA)
-	if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-		delete(st.Marks, q.SHA)
-	}
+	// Marked, so the same commit is not asked again when the failure is
+	// gone from GitHub later: only a newer commit, or --ask-again.
+	st.SetMark(q.SHA, state.MarkPromoFailed, e.now())
 	if err := e.Dir.Save(st); err != nil {
 		return err
 	}
@@ -105,7 +105,7 @@ func (e *Env) promoRecheck(ctx context.Context, st *state.State) error {
 		// An auto approval of its code finds no question either.
 		// After the save: the listener forgets the code only when root
 		// has forgotten it too.
-		e.edit(q.ID, "This question for "+code(q.SHA)+" is closed: "+from+" had a failure at "+promoTime(v.Failure)+", after the success of this commit there. The commit waits for a newer success in "+from+".")
+		e.edit(q.ID, "This question for "+code(q.SHA)+" is closed: "+from+" had a failure at "+promoTime(v.Failure)+", after the success of this commit there. A newer commit with a success in "+from+" is asked.")
 	}
 	return nil
 }
