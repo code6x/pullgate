@@ -26,6 +26,10 @@ bc_status
 if [ "$BOOTED" != "$want" ]; then
 	pg_die "health: the booted image is ${BOOTED% *}@sha256:${BOOTED#* }, not $ref: the boot loader fell back, or another image booted. Fix: check bootc status and the boot log of the host."
 fi
+# And nothing else is the next boot.
+if [ "$STAGED" != "- -" ] || [ "$QUEUED" = true ]; then
+	pg_die "health: $ref is booted, but the next boot is another deployment (staged: $STAGED; rollback queued: $QUEUED). Fix: check bootc status on the host."
+fi
 
 end=$(($(date +%s) + timeout))
 if [ "${PULLGATE_AFTER_BOOT:-}" = 1 ]; then

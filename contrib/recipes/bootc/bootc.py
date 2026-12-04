@@ -79,20 +79,30 @@ def _qualified(name):
     return "." in first or ":" in first or first == "localhost"
 
 
+UNKNOWN = "? ?"
+
+
 def _entry(e):
-    """NAME DIGEST of a bootc deployment entry, or "- -"."""
-    if not isinstance(e, dict):
+    """NAME DIGEST of a bootc deployment entry; "- -" when there is none,
+    and "? ?" when there is one that this recipe cannot read (not from a
+    registry, not a sha256 digest, incompatible): that never counts as the
+    wanted image, nor as "nothing"."""
+    if e is None:
         return "- -"
+    if not isinstance(e, dict) or e.get("incompatible") is True:
+        return UNKNOWN
     img = e.get("image")
     if not isinstance(img, dict):
-        return "- -"
+        return UNKNOWN
     ref = img.get("image")
-    name = ref.get("image") if isinstance(ref, dict) else None
+    if not isinstance(ref, dict) or ref.get("transport") != "registry":
+        return UNKNOWN
+    name = ref.get("image")
     digest = img.get("imageDigest")
     if not isinstance(name, str) or not isinstance(digest, str):
-        return "- -"
+        return UNKNOWN
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
-        return "- -"
+        return UNKNOWN
     digest = digest[len("sha256:"):]
     # bootc keeps the reference as it was given. A reference with a digest
     # is what pullgate switched to: that digest is the one of the repo.
@@ -101,15 +111,14 @@ def _entry(e):
     # same content.
     if "@" in name:
         name, _, ref = name.partition("@")
-        if re.fullmatch(r"sha256:[0-9a-f]{64}", ref):
-            digest = ref[len("sha256:"):]
-        else:
-            name = "?"
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", ref):
+            return UNKNOWN
+        digest = ref[len("sha256:"):]
     last = name.rsplit("/", 1)
     if len(last) == 2 and ":" in last[1]:
         name = last[0] + "/" + last[1].split(":", 1)[0]
     if not NAME_RE.fullmatch(name):
-        name = "?"
+        return UNKNOWN
     return "%s %s" % (name, digest)
 
 
@@ -123,9 +132,12 @@ def status():
     st = doc.get("status")
     if not isinstance(st, dict):
         die("bootc status has no status. Fix: check the version of bootc on the host.")
+    q = st.get("rollbackQueued")
+    if not isinstance(q, bool):
+        die("bootc status has no rollbackQueued. Fix: check the version of bootc on the host; this recipe reads the JSON of bootc 1.1.")
     for kind in ("booted", "staged", "rollback"):
         print(kind, _entry(st.get(kind)))
-    print("rollback_queued", "true" if st.get("rollbackQueued") is True else "false")
+    print("rollback_queued", "true" if q else "false")
 
 
 def main():

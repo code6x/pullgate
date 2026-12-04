@@ -38,8 +38,8 @@ tools and that the host boots a bootc image, and enables
 **Turn off bootc's own updates.** Many bootc images enable
 `bootc-fetch-apply-updates.timer`, which runs `bootc upgrade --apply`: it
 follows a tag and reboots with no tap. `setup` and `apply` refuse to run
-while it is enabled. Fix: `systemctl mask --now
-bootc-fetch-apply-updates.timer`.
+unless it is masked, disabled or not there, and not active. Fix:
+`systemctl mask --now bootc-fetch-apply-updates.timer`.
 
 The settings (`/etc/pullgate-recipes/NAME/settings.toml`; the check user
 reads it, so no secret goes there):
@@ -91,14 +91,18 @@ The template sets `reboot = ["/usr/bin/systemctl", "reboot"]`,
   5. writes `staged NAME@sha256:DIGEST` to the report (not in a rollback)
      and exits 10.
 - **`health`** (root): the **booted** digest must be the wanted one (else
-  the boot loader fell back, or another image booted: fail). After a boot
+  the boot loader fell back, or another image booted: fail), and nothing
+  else may be the next boot (no staged deployment, no queued rollback). After a boot
   (`PULLGATE_AFTER_BOOT=1`), `systemctl is-system-running --wait` must say
   `running` (`degraded` fails, and the failed units are shown). Each unit
   of `post_boot_units` must be active.
 
 The JSON fields it reads are those of bootc 1.1 (`status.booted`,
-`status.staged`, `status.rollback`, each `image.image.image` and
-`image.imageDigest`, and `status.rollbackQueued`).
+`status.staged`, `status.rollback`, each `image.image.image`,
+`image.image.transport`, `image.imageDigest` and `incompatible`, and
+`status.rollbackQueued`). A deployment that it cannot read (not from a
+registry, not a `sha256` digest, `incompatible`) never counts as the
+wanted image, nor as "nothing": `apply` and `health` fail.
 
 ## Rollback
 

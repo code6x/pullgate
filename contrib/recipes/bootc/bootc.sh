@@ -29,15 +29,18 @@ bc_load() {
 # bc_no_auto_update: bootc's own update timer runs "bootc upgrade
 # --apply", which boots a new image with no tap. Root only.
 bc_no_auto_update() {
+	# Only known "off" states pass; anything else, also no answer, fails.
 	_s=$("$SYSTEMCTL" is-enabled bootc-fetch-apply-updates.timer 2>/dev/null || true)
 	case $_s in
-	enabled | enabled-runtime | static | alias | indirect)
-		pg_die "bootc-fetch-apply-updates.timer is $_s: it would update and reboot the host with no tap. Fix: systemctl mask --now bootc-fetch-apply-updates.timer" ;;
+	masked | masked-runtime | disabled | not-found) ;;
+	*) pg_die "bootc-fetch-apply-updates.timer is ${_s:-in an unknown state}: it could update and reboot the host with no tap. Fix: systemctl mask --now bootc-fetch-apply-updates.timer" ;;
 	esac
 	# Disabled but still running until the next boot: the same.
-	if [ "$("$SYSTEMCTL" is-active bootc-fetch-apply-updates.timer 2>/dev/null || true)" = active ]; then
-		pg_die "bootc-fetch-apply-updates.timer is active: it would update and reboot the host with no tap. Fix: systemctl mask --now bootc-fetch-apply-updates.timer"
-	fi
+	_s=$("$SYSTEMCTL" is-active bootc-fetch-apply-updates.timer 2>/dev/null || true)
+	case $_s in
+	inactive | failed | unknown) ;;
+	*) pg_die "bootc-fetch-apply-updates.timer is ${_s:-in an unknown state} (is-active): it could update and reboot the host with no tap. Fix: systemctl mask --now bootc-fetch-apply-updates.timer" ;;
+	esac
 }
 
 bc_py() {

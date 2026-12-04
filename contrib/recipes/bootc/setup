@@ -31,7 +31,9 @@ pg_program "$BOOTC" bootc
 pg_program "$SYSTEMCTL" systemctl
 bc_no_auto_update
 bc_status
-[ "$BOOTED" != "- -" ] || pg_die "setup: bootc status shows no booted image from a registry. Fix: run this recipe only on a host that boots a bootc image."
+case $BOOTED in
+"- -" | "? ?") pg_die "setup: bootc status shows no booted image from a registry. Fix: run this recipe only on a host that boots a bootc image." ;;
+esac
 "$SYSTEMCTL" enable "pullgate-boot@$PULLGATE_INSTANCE.service" >"$BC_TMP/out" 2>&1 || {
 	tail -n 5 "$BC_TMP/out" >&2
 	pg_die "setup: systemctl enable pullgate-boot@$PULLGATE_INSTANCE.service failed (above). Fix: install a pullgate that has this unit (pullgate units), then run the bootstrap again."

@@ -26,7 +26,9 @@ const fakeBootc = `#!/bin/sh
 printf 'bootc %s\n' "$*" >>"$FAKE_LOG"
 s=$FAKE_BOOTC
 entry() {
-	if [ -f "$s/$1" ]; then
+	if [ -f "$s/$1.json" ]; then
+		cat "$s/$1.json"
+	elif [ -f "$s/$1" ]; then
 		r=$(cat "$s/$1")
 		if [ -n "$FAKE_PLATFORM" ]; then
 			# A multi-arch image: bootc keeps the reference as given, and
@@ -284,7 +286,9 @@ func TestBootcApply(t *testing.T) {
 		if out, code := b.run("apply", env); code != 10 {
 			t.Fatalf("code %d:\n%s", code, out)
 		}
+		// The reboot: the staged image is booted.
 		b.set("booted", osImage, d2)
+		b.set("staged", osImage, "")
 		if out, code := b.run("health", map[string]string{"PULLGATE_TREE": env["PULLGATE_TREE"], "PULLGATE_AFTER_BOOT": "1"}); code != 0 {
 			t.Fatalf("health: code %d:\n%s", code, out)
 		}
@@ -302,6 +306,34 @@ func TestBootcApply(t *testing.T) {
 		b.env["FAKE_UPDATE_ACTIVE"] = "active"
 		if out, code := b.run("apply", env); code != 1 || !strings.Contains(out, "timer is active") {
 			t.Fatalf("a disabled timer that still runs: code %d:\n%s", code, out)
+		}
+	})
+	for what, entry := range map[string]string{
+		"not from a registry": `{"image":{"image":{"image":"` + osImage + `@sha256:` + d2 + `","transport":"containers-storage"},"imageDigest":"sha256:` + d2 + `"}}`,
+		"no image":            `{"image":null,"incompatible":true}`,
+		"a sha512 digest":     `{"image":{"image":{"image":"` + osImage + `","transport":"registry"},"imageDigest":"sha512:` + d2 + d2 + `"}}`,
+		"incompatible":        `{"image":{"image":{"image":"` + osImage + `@sha256:` + d2 + `","transport":"registry"},"imageDigest":"sha256:` + d2 + `"},"incompatible":true}`,
+	} {
+		t.Run("a staged deployment that the recipe cannot read: "+what, func(t *testing.T) {
+			b := newBootcHost(t, "")
+			b.set("booted", osImage, d2)
+			write(t, filepath.Join(b.bootc, "staged.json"), entry, 0o644)
+			_, env := report(b)
+			if out, code := b.run("apply", env); code != 1 || !strings.Contains(out, "the next boot is not") {
+				t.Fatalf("code %d:\n%s", code, out)
+			}
+			if out, code := b.run("health", map[string]string{"PULLGATE_TREE": env["PULLGATE_TREE"]}); code != 1 || !strings.Contains(out, "the next boot is another deployment") {
+				t.Fatalf("health: code %d:\n%s", code, out)
+			}
+		})
+	}
+	t.Run("bootc's own update timer in an unknown state", func(t *testing.T) {
+		b := newBootcHost(t, "")
+		b.set("booted", osImage, d1)
+		_, env := report(b)
+		b.env["FAKE_UPDATE_TIMER"] = "generated"
+		if out, code := b.run("apply", env); code != 1 || !strings.Contains(out, "is generated") {
+			t.Fatalf("code %d:\n%s", code, out)
 		}
 	})
 	t.Run("bootc status fails", func(t *testing.T) {

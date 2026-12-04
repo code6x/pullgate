@@ -1343,7 +1343,10 @@ a policy that demands signatures, the tap is the only check of what the
 image holds. `/etc` and `/var` are kept across images: a rollback of the
 image does not roll back data there. bootc's own
 `bootc-fetch-apply-updates.timer` would follow a tag and reboot with no
-tap: `setup` and `apply` refuse to run while it is enabled. Image names
+tap: `setup` and `apply` refuse to run unless it is masked, disabled or
+not there, and not active. A deployment that the recipe cannot read never
+counts as the wanted image, and health fails when anything else is the
+next boot. Image names
 must name their registry host, so `registries.conf` never picks one. The reboot is for
 the whole host: an apply of another instance that runs at the same time
 is cut off, and that instance pauses (fail closed).
