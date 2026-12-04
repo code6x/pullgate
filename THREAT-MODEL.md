@@ -1378,8 +1378,9 @@ GitHub (no `Link` header, no redirect), so the token goes only to
 `api_url`. Only root reads the token; GitHub's answer text is never logged
 or shown (fixed text with the HTTP code only), and the tests look for the
 fake token everywhere, also after the promotion calls. A `failure` or an
-`error` in `from` after the success removes an open question from root's
-state, so a tap on it applies nothing. `pullgate apply` makes no promotion
+`error` in `from` after the success removes the question from root's
+state (the open one, and one that a newer commit replaced), so a tap on
+it applies nothing. `pullgate apply` makes no promotion
 call, so a GitHub outage never blocks a tap. A recipe template cannot set
 the block.
 
@@ -1392,6 +1393,11 @@ the block.
   without the test. Give each host its own token, and use `auto` mode with
   `[promotion]` only when every host with a token of the repo is trusted
   as much as the real host.
+- **Someone who can push to the repo can post a false `success` too**: a
+  workflow on a pushed branch can get `deployments: write`, unless GitHub
+  Actions or the environment `from` is restricted. So in `auto` mode
+  `[promotion]` is no defense against a pusher; `auto` without the block
+  applies every push anyway (DESIGN.md section 13).
 - **GitHub, or anyone with a token, can hold promotion back** by posting
   a `failure` in `from`, or by being down. That is a denial: the owner
   sees it in `pullgate status` (`promotion: waiting: …`). In an emergency,
@@ -1399,8 +1405,6 @@ the block.
 - **A busy branch can wait for ever**, and a commit that the test host
   does not deploy (its check exits 3, or `[repo] dir` on the test host)
   is never promoted. DESIGN.md section 26 lists these limits.
-- A question that a newer commit replaced is not checked again: a tap on
-  it still applies its commit, as without the block (T2, rule 2).
 - A tap that comes after a failure on GitHub, but before the next run
   checks it, still applies: the window is one run interval.
 - A status of a deployment made more than 24 hours before the success is

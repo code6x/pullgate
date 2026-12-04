@@ -420,3 +420,33 @@ func TestPromotionRecordDroppedWithTheBlock(t *testing.T) {
 		t.Fatal("the record must go with the block")
 	}
 }
+
+// A question that a newer commit replaced still applies on a tap
+// (section 9): a failure in from removes it too.
+func TestPromotionFailureRemovesReplacedQuestions(t *testing.T) {
+	f := newPromo(t, "", "")
+	a := f.commit("one", "one", nil)
+	f.promote(a, 2*time.Hour)
+	f.run()
+	q1 := f.ask()
+	b := f.commit("two", "two", nil)
+	f.promote(b, time.Hour)
+	f.run()
+	f.outbox()
+	if st := f.state(); len(st.Questions) != 2 || st.Open().SHA != b {
+		t.Fatalf("want the replaced and the open question: %+v", st.Questions)
+	}
+	d := f.srv.AddRemote("test-host", strings.Repeat("3", 40), "deploy", f.now.Add(-30*time.Minute))
+	f.srv.AddRemoteStatus(d, "failure", f.now.Add(-10*time.Minute))
+	f.tap(q1.Code, "apply")
+	f.run()
+	if st := f.state(); len(st.Questions) != 0 || st.Marks[a].Mark != state.MarkPromoFailed || st.Marks[b].Mark != state.MarkPromoFailed {
+		t.Fatalf("both questions must be gone: %+v %+v", st.Questions, st.Marks)
+	}
+	if n := len(f.outbox()); n != 2 {
+		t.Fatalf("two edits, got %d", n)
+	}
+	if r := f.apply(); r == Applied || f.state().Applied != "" {
+		t.Fatalf("a tap on the replaced question must not apply: %s", r)
+	}
+}

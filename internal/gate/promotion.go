@@ -77,33 +77,52 @@ func (e *Env) promoted(ctx context.Context, st *state.State, tip string) bool {
 	return true
 }
 
-// promoRecheck checks rule 3 again for the open question (DESIGN.md
-// section 26): a failure or an error in from after the success closes
-// it, and its commit waits again. The question is removed, not only
-// closed: a tap on it, also one written before, finds no question and
-// applies nothing. GitHub not reachable changes nothing.
+// promoRecheck checks rule 3 again for each question that can still be
+// applied (DESIGN.md section 26): the open one, and the ones that a
+// newer commit replaced, whose taps still count (section 9). A failure or
+// an error in from after the success removes the question, not only
+// closes it: a tap on it, also one written before, and an auto approval
+// find no question and apply nothing. Its commit is marked, so it is not
+// asked again. GitHub not reachable changes nothing.
 func (e *Env) promoRecheck(ctx context.Context, st *state.State) error {
-	open := st.Open()
-	if e.Cfg.Promotion == nil || open == nil || open.Reapply || open.SHA == st.Applied {
-		return nil
-	}
-	v := e.promoVerdict(ctx, open.SHA)
-	if v.Kind != ghdeploy.PromoFailure {
+	if e.Cfg.Promotion == nil {
 		return nil
 	}
 	from := e.Cfg.Promotion.From
-	e.Log.Warn("promotion: a failure in the environment after the success; the question is closed", "sha", open.SHA, "from", from, "failure", v.Failure)
-	st.Promotion = &state.Promotion{SHA: open.SHA, Status: state.PromoWaitFailure, Since: v.Since, At: v.Failure}
-	q := forgetOpen(st, open.SHA)
-	// Marked, so the same commit is not asked again when the failure is
-	// gone from GitHub later: only a newer commit. --ask-again removes
-	// the mark, and then the rule decides again.
-	st.SetMark(q.SHA, state.MarkPromoFailed, e.now())
+	var removed []state.Question
+	for i := 0; i < len(st.Questions); {
+		q := st.Questions[i]
+		if q.Reapply || q.SHA == st.Applied {
+			i++
+			continue
+		}
+		v := e.promoVerdict(ctx, q.SHA)
+		if v.Kind != ghdeploy.PromoFailure {
+			i++
+			continue
+		}
+		e.Log.Warn("promotion: a failure in the environment after the success; the question is removed", "sha", q.SHA, "question", q.ID, "from", from, "failure", v.Failure)
+		if q.Open {
+			st.Promotion = &state.Promotion{SHA: q.SHA, Status: state.PromoWaitFailure, Since: v.Since, At: v.Failure}
+		}
+		st.Remove(i)
+		// Marked, so the same commit is not asked again when the failure
+		// is gone from GitHub later: only a newer commit. --ask-again
+		// removes the mark, and then the rule decides again.
+		st.SetMark(q.SHA, state.MarkPromoFailed, e.now())
+		removed = append(removed, q)
+	}
+	if len(removed) == 0 {
+		return nil
+	}
 	if err := e.Dir.Save(st); err != nil {
 		return err
 	}
-	if !q.Auto {
-		// An auto approval of its code finds no question either.
+	for _, q := range removed {
+		if q.Auto {
+			continue // an auto approval of its code finds no question either
+		}
+		v := e.promoSeen[q.SHA]
 		// After the save: the listener forgets the code only when root
 		// has forgotten it too.
 		e.edit(q.ID, "This question for "+code(q.SHA)+" is closed: "+from+" had a failure at "+promoTime(v.Failure)+", after the success of this commit there. A newer commit with a success in "+from+" is asked.")

@@ -2891,17 +2891,16 @@ server that is down does not keep the question open. A new `failure` or
 asks the listener to edit its message ("FROM had a failure at TIME, after
 the success of this commit there"). A tap on it, also one written before,
 then finds no question and applies nothing; an auto approval of it finds
-no question either. The mark keeps T from being asked again when the
+no question either. A question that a newer commit replaced (step 9 of
+section 7) can still be applied by a tap (section 9), so it is checked the
+same way and removed the same way. The mark keeps T from being asked again when the
 failure is gone from GitHub later: only a newer commit with a success in
 `from` is asked. `--ask-again` removes the mark, and then the rule decides
 again: T still waits while the failure is in `from`. A tap that comes between the failure
 on GitHub and the next run still applies: the window is one run interval
 (and longer while the instance is paused or off, when `run` stops early;
 `apply` does nothing then either). GitHub not
-reachable while a question is open changes nothing: the question stays. A
-question that a newer commit replaced (step 9 of section 7) is not
-checked again: a tap on it still applies its commit (section 9), as
-without the block.
+reachable while a question is open changes nothing: the question stays.
 
 `pullgate apply` makes no promotion call. It still sends its deployment
 posts (section 22). A GitHub outage never blocks a tap.
@@ -2932,7 +2931,9 @@ as any other commit. In an emergency, root removes the block from
   or more than the 30 seconds allow) each run waits with "GitHub not
   reachable". It fails closed; the status line names the reason.
 - **Any token of the repo can post a `success`.** A fine-grained token is
-  for a repo, not for an environment (THREAT-MODEL.md T34).
+  for a repo, not for an environment. A workflow that someone pushes to
+  the repo can post one too, unless GitHub Actions or the environment is
+  restricted (THREAT-MODEL.md T34).
 
 ## Windows
 
