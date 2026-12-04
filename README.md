@@ -710,6 +710,8 @@ health = ["/path/to/health"]     # optional; runs as root after apply
 drift = ["/path/to/drift"]       # optional; runs as root on the applied commit, read-only;
                                  # exit 1 means drift (see "Drift report")
 drift_timeout = "15m"
+reboot = ["/usr/bin/systemctl", "reboot"]  # optional; apply may exit 10: "staged; a reboot finishes it"
+boot_timeout = "30m"             # the most time health may take after the boot
 check_user = "pullgate-check"
 check_sandbox = "default"        # "default" or "systemd": a transient unit for each check and summary
 # check_network = false          # only with "systemd": true gives check and summary the network
@@ -738,7 +740,8 @@ The commands get these environment variables: `PULLGATE_SHA`,
 `PULLGATE_CHANGED_FILES` (a file with the changed paths, each ended by a NUL
 byte), `PULLGATE_FAILED_SHA`, `PULLGATE_ROLLBACK` and `PULLGATE_INSTANCE`
 (and `PULLGATE_INSTANCES_FILE` for a manager, above; `PULLGATE_DRIFT` and
-`PULLGATE_REAPPLY` for the drift report, below).
+`PULLGATE_REAPPLY` for the drift report, below; `PULLGATE_AFTER_BOOT` for
+health after a boot, in "Applies that need a reboot").
 The full list of keys and what they do is in [DESIGN.md](DESIGN.md),
 sections 5 and 11.
 
@@ -972,6 +975,50 @@ match, or the last drift run is old.
 
 Rules and details: [DESIGN.md section 25](DESIGN.md#25-the-drift-report-pullgate-drift).
 
+## Applies that need a reboot
+
+Some changes run only after a reboot, for example a new OS image on an
+image-based host. pullgate cannot report such a change as applied before
+the host has booted it. With a **reboot command**, `apply` can say
+"staged; a reboot finishes it", and pullgate reports after the boot:
+
+1. Set the reboot command in the instance config:
+
+   ```toml
+   [commands]
+   reboot = ["/usr/bin/systemctl", "reboot"]
+   boot_timeout = "30m"   # the default: the most time health may take after the boot
+   ```
+
+2. Enable the boot unit: `systemctl enable pullgate-boot@NAME.service`.
+   It runs `pullgate apply NAME --after-boot` at each boot. `pullgate
+   doctor` shows a problem when `reboot` is set and the unit is not
+   enabled.
+
+3. Make `apply` stage the change and **exit 10** only when the staged
+   change is in place and checked. Health does not run then.
+
+After the tap, `apply` exits 10. pullgate saves "waiting for the reboot"
+with the kernel's boot ID, replies "SHA is staged. The host reboots now",
+and runs the reboot command. After the boot, the boot unit sees a new boot
+ID, runs `health` with `PULLGATE_AFTER_BOOT=1`, and replies "Applied …
+Health after the boot passed.". A failed health rolls back or holds by
+`on_failure`; a rollback may be staged and reboot again.
+
+- Without `reboot`, exit 10 is a normal failure.
+- While pullgate waits for the reboot, it fetches nothing and asks
+  nothing. A tap gets the reply "pullgate waits for the reboot of SHA".
+  `pullgate status` and `/status` show `in progress: boot: waiting for the
+  reboot since …`.
+- If the reboot command fails, reboot the host by hand: pullgate reports
+  after that boot. After one day with no reboot, one notice says so.
+- A power loss after the staging counts as the reboot: health decides.
+- In `mode = "auto"`, a push can reboot the host with no tap.
+  `pullgate doctor` shows a note for it.
+- Windows has no `reboot`.
+
+Rules and details: [DESIGN.md section 10](DESIGN.md#10-the-apply).
+
 ## Example 1: a config file and a service reload
 
 A service reads one policy file from a private repo. pullgate checks the
@@ -1021,6 +1068,7 @@ better):
 | `pullgate-run@.service` | 2.4 OK | root, but only the capabilities it needs to run `check` as `check_user`, to stop it on a timeout, and to fix the spool; read-only system |
 | `pullgate-update.service` | not measured | it installs pullgate and its units as root, and restarts them, so its sandbox is light |
 | `pullgate-drift@.service` | not measured | root, so that the drift command can read root's files, but the file system is read-only, with no `CAP_SYS_ADMIN`, no mount calls and no `open_by_handle_at`; only the drift and trees folders and the outbox of the instance can be written |
+| `pullgate-boot@.service` | not measured | health after the boot, only with `[commands] reboot` (see "Applies that need a reboot"); it runs your `health` command as root, with the same light sandbox as the apply unit. Give it the same drop-in |
 | `pullgate-apply@.service` | 7.9 EXPOSED | it runs your `apply` command as root, which must change the system. Add a drop-in for what your `apply` needs (`systemctl edit pullgate-apply@NAME.service`) |
 
 The run unit sets `MemoryDenyWriteExecute=yes`, which also holds for

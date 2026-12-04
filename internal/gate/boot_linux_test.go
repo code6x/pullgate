@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -440,13 +441,13 @@ func TestBootStatusLines(t *testing.T) {
 func TestBootReapplyCannotReboot(t *testing.T) {
 	f := newFixture(t, ``, "")
 	withReboot(f, "")
-	if err := stagedOr(fmt.Errorf("apply: %w", exitErr(t, 10)), true, true); err == nil || err == errStaged || !strings.Contains(err.Error(), "cannot end with a reboot") {
+	if err := stagedOr(fmt.Errorf("apply: %w", exitErr(t, 10)), true, true); err == nil || errors.Is(err, errStaged) || !strings.Contains(err.Error(), "cannot end with a reboot") {
 		t.Fatalf("%v", err)
 	}
-	if err := stagedOr(fmt.Errorf("apply: %w", exitErr(t, 10)), true, false); err != errStaged {
+	if err := stagedOr(fmt.Errorf("apply: %w", exitErr(t, 10)), true, false); !errors.Is(err, errStaged) {
 		t.Fatalf("%v", err)
 	}
-	if err := stagedOr(fmt.Errorf("apply: %w", exitErr(t, 2)), true, false); err == errStaged {
+	if err := stagedOr(fmt.Errorf("apply: %w", exitErr(t, 2)), true, false); errors.Is(err, errStaged) {
 		t.Fatal("exit 2 staged")
 	}
 }
