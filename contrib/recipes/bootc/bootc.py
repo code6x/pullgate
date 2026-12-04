@@ -137,6 +137,9 @@ def status():
     st = doc.get("status")
     if not isinstance(st, dict):
         die("bootc status has no status. Fix: check the version of bootc on the host.")
+    for kind in ("booted", "staged", "rollback"):
+        if kind not in st:
+            die("bootc status has no %s. Fix: check the version of bootc on the host; this recipe reads the JSON of bootc 1.1." % kind)
     q = st.get("rollbackQueued")
     if not isinstance(q, bool):
         die("bootc status has no rollbackQueued. Fix: check the version of bootc on the host; this recipe reads the JSON of bootc 1.1.")

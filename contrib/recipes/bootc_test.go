@@ -45,6 +45,7 @@ case "$1" in
 status)
 	[ -z "$FAKE_STATUS_FAIL" ] || { echo "no sysroot" >&2; exit 1; }
 	q=false; [ ! -f "$s/queued" ] || q=true
+	[ -z "$FAKE_QUEUED_RAW" ] || q=$FAKE_QUEUED_RAW
 	printf '{"apiVersion":"org.containers.bootc/v1","kind":"BootcHost","spec":{},"status":{"staged":%s,"booted":%s,"rollback":%s,"rollbackQueued":%s}}\n' "$(entry staged)" "$(entry booted)" "$(entry rollback)" "$q"
 	;;
 switch)
@@ -334,6 +335,28 @@ func TestBootcApply(t *testing.T) {
 			}
 		})
 	}
+	t.Run("rollbackQueued is not a bool", func(t *testing.T) {
+		b := newBootcHost(t, "")
+		b.set("booted", osImage, d1)
+		_, env := report(b)
+		b.env["FAKE_QUEUED_RAW"] = `"false"`
+		if out, code := b.run("apply", env); code != 1 || !strings.Contains(out, "has no rollbackQueued") || strings.Contains(b.dockerLog(), "switch") {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+	})
+	t.Run("an unreadable booted deployment", func(t *testing.T) {
+		b := newBootcHost(t, "")
+		write(t, filepath.Join(b.bootc, "booted.json"), `{"image":{"image":{"image":"`+osImage+`@sha256:`+d2+`","transport":"containers-storage"},"imageDigest":"sha256:`+d2+`"}}`, 0o644)
+		_, env := report(b)
+		if out, code := b.run("health", map[string]string{"PULLGATE_TREE": env["PULLGATE_TREE"]}); code != 1 || !strings.Contains(out, "the boot loader fell back, or another image booted") {
+			t.Fatalf("health: code %d:\n%s", code, out)
+		}
+		cmd := exec.Command(filepath.Join(b.recipe, "setup"), "--settings", b.settings)
+		cmd.Env = []string{"PATH=" + sysPath, "PULLGATE_INSTANCE=example", "FAKE_LOG=" + b.log, "FAKE_BOOTC=" + b.bootc}
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "no booted image from a registry") {
+			t.Fatalf("setup: %v:\n%s", err, out)
+		}
+	})
 	t.Run("bootc's own update timer in an unknown state", func(t *testing.T) {
 		b := newBootcHost(t, "")
 		b.set("booted", osImage, d1)
