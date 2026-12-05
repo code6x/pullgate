@@ -1,0 +1,193 @@
+package verify_test
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/code6x/pullgate/internal/plugin"
+	"github.com/code6x/pullgate/internal/verify"
+	"github.com/code6x/pullgate/internal/verify/verifytest"
+)
+
+var sum = strings.Repeat("ab", 32)
+
+func TestPolicyNormal(t *testing.T) {
+	good := verifytest.GitHubPolicy
+	p, err := good.Normal()
+	if err != nil || p.Issuer != verify.GitHubIssuer {
+		t.Fatalf("Normal = %+v, %v", p, err)
+	}
+	if _, err := verifytest.KeylessPolicy.Normal(); err != nil {
+		t.Fatal(err)
+	}
+	bad := map[string]func(p *verify.Policy){
+		"no profile":         func(p *verify.Policy) { p.Profile = "" },
+		"unknown profile":    func(p *verify.Policy) { p.Profile = "trust-me" },
+		"no repository":      func(p *verify.Policy) { p.Repository = "" },
+		"repository no repo": func(p *verify.Policy) { p.Repository = "owner" },
+		"repository path":    func(p *verify.Policy) { p.Repository = "o/r/x" },
+		"workflow elsewhere": func(p *verify.Policy) { p.Workflow = "release.yml" },
+		"workflow up":        func(p *verify.Policy) { p.Workflow = ".github/workflows/../x.yml" },
+		"ref not a ref":      func(p *verify.Policy) { p.Ref = "main" },
+		"ref with dots":      func(p *verify.Policy) { p.Ref = "refs/heads/a/../b" },
+		"ref with @":         func(p *verify.Policy) { p.Ref = "refs/heads/a@b" },
+		"repository id text": func(p *verify.Policy) { p.RepositoryID = "abc" },
+		"identity set":       func(p *verify.Policy) { p.Identity = "https://x" },
+	}
+	for name, f := range bad {
+		p := good
+		f(&p)
+		if _, err := p.Normal(); err == nil {
+			t.Errorf("%s: the policy was accepted", name)
+		}
+	}
+	kbad := map[string]func(p *verify.Policy){
+		"http issuer":  func(p *verify.Policy) { p.Issuer = "http://gitlab.example.com" },
+		"no identity":  func(p *verify.Policy) { p.Identity = "" },
+		"a repository": func(p *verify.Policy) { p.Repository = "o/r" },
+		"a workflow":   func(p *verify.Policy) { p.Workflow = ".github/workflows/x.yml" },
+		"a ref":        func(p *verify.Policy) { p.Ref = "refs/heads/main" },
+		"a repo ID":    func(p *verify.Policy) { p.RepositoryID = "1" },
+		"empty issuer": func(p *verify.Policy) { p.Issuer = "" },
+	}
+	for name, f := range kbad {
+		p := verifytest.KeylessPolicy
+		f(&p)
+		if _, err := p.Normal(); err == nil {
+			t.Errorf("keyless %s: the policy was accepted", name)
+		}
+	}
+}
+
+func TestCheck(t *testing.T) {
+	p := verifytest.GitHubPolicy
+	c := verifytest.GitHubClaims(p, "f.tar.gz", sum)
+	if err := verify.Check(p, "f.tar.gz", sum, c); err != nil {
+		t.Fatal(err)
+	}
+	// Upper-case hex from a tool is the same SHA-256.
+	c2 := c
+	c2.SubjectSHA256 = strings.ToUpper(sum)
+	if err := verify.Check(p, "f.tar.gz", sum, c2); err != nil {
+		t.Fatal(err)
+	}
+	// A policy without a repository ID does not check it.
+	p2 := p
+	p2.RepositoryID = ""
+	c3 := c
+	c3.RepositoryID = "999"
+	if err := verify.Check(p2, "f.tar.gz", sum, c3); err != nil {
+		t.Fatal(err)
+	}
+	// Empty claims are never enough.
+	if err := verify.Check(p, "f.tar.gz", sum, verify.Claims{}); err == nil {
+		t.Fatal("empty claims passed")
+	}
+	// A SHA-256 that is not hex is refused, even when it matches.
+	if err := verify.Check(p, "f.tar.gz", "zz", verifytest.GitHubClaims(p, "f.tar.gz", "zz")); err == nil {
+		t.Fatal("a SHA-256 that is not hex passed")
+	}
+	// A claim with a newline does not reach the error as a new line.
+	c4 := c
+	c4.Repository = "o/r\nfake line"
+	if err := verify.Check(p, "f.tar.gz", sum, c4); err == nil || strings.Contains(err.Error(), "\n") {
+		t.Fatalf("err = %q", err)
+	}
+	k := verifytest.KeylessPolicy
+	if err := verify.Check(k, "f.tar.gz", sum, verifytest.KeylessClaims(k, "f.tar.gz", sum)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// lying is a verifier that says ok with the claims it is given.
+type lying struct {
+	out verify.Out
+}
+
+func (l *lying) Describe() plugin.Description {
+	return plugin.Description{ID: "example.tools/verify-lie", Contract: verify.Type, ContractVersion: verify.ContractVersion,
+		Operations: []string{plugin.Describe, verify.OpVerify}, Can: []string{verify.ProfileGitHub}}
+}
+
+func (l *lying) Verify(context.Context, verify.In) verify.Out { return l.out }
+
+func in() verify.In {
+	return verify.In{File: "/x/f.tar.gz", Name: "f.tar.gz", SHA256: sum, Evidence: "/x/b.json", Policy: verifytest.GitHubPolicy}
+}
+
+func TestVerifyNeverTrustsAnOKAlone(t *testing.T) {
+	p := verifytest.GitHubPolicy
+	good := verifytest.GitHubClaims(p, "f.tar.gz", sum)
+	if _, err := verify.Verify(context.Background(), verifytest.Serve{Impl: &lying{verify.Out{OK: true, Claims: good}}}, "example.tools/verify-lie", in()); err != nil {
+		t.Fatal(err)
+	}
+	bad := good
+	bad.Runner = "self-hosted"
+	for name, out := range map[string]verify.Out{
+		"ok with bad claims":  {OK: true, Claims: bad},
+		"ok without claims":   {OK: true},
+		"not ok, good claims": {Claims: good, Reason: "no"},
+	} {
+		_, err := verify.Verify(context.Background(), verifytest.Serve{Impl: &lying{out}}, "example.tools/verify-lie", in())
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	// A bad policy is refused before any call.
+	i := in()
+	i.Policy.Workflow = "x"
+	if _, err := verify.Verify(context.Background(), failCaller{}, "example.tools/verify-lie", i); err == nil || !strings.Contains(err.Error(), "policy") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := verify.Verify(context.Background(), failCaller{}, "example.tools/verify-lie", in()); err == nil {
+		t.Fatal("a failed call was accepted")
+	}
+}
+
+type failCaller struct{}
+
+func (failCaller) Call(context.Context, string, string, any, any) error {
+	return errors.New("timed out")
+}
+
+func TestServeRefusesBadRequests(t *testing.T) {
+	impl := &lying{verify.Out{OK: true}}
+	for name, req := range map[string]string{
+		"not json":       `nope`,
+		"two values":     `{"contract":"verifier","contract_version":1,"op":"verify","data":{}} {}`,
+		"wrong contract": `{"contract":"sink","contract_version":1,"op":"verify","data":{}}`,
+		"wrong version":  `{"contract":"verifier","contract_version":2,"op":"verify","data":{}}`,
+		"other op":       `{"contract":"verifier","contract_version":1,"op":"describe"}`,
+		"no data":        `{"contract":"verifier","contract_version":1,"op":"verify"}`,
+		"no file":        `{"contract":"verifier","contract_version":1,"op":"verify","data":{"name":"f","sha256":"` + sum + `","evidence":"/b","policy":{"profile":"keyless","issuer":"https://i","identity":"x"}}}`,
+		"bad sha":        `{"contract":"verifier","contract_version":1,"op":"verify","data":{"file":"/f","name":"f","sha256":"x","evidence":"/b","policy":{"profile":"keyless","issuer":"https://i","identity":"x"}}}`,
+		"bad policy":     `{"contract":"verifier","contract_version":1,"op":"verify","data":{"file":"/f","name":"f","sha256":"` + sum + `","evidence":"/b","policy":{"profile":"none"}}}`,
+	} {
+		var out, errOut bytes.Buffer
+		if code := verify.Serve(context.Background(), impl, verify.OpVerify, strings.NewReader(req), &out, &errOut); code == 0 || out.Len() != 0 {
+			t.Errorf("%s: exit %d, out %q", name, code, out.String())
+		}
+	}
+	var out, errOut bytes.Buffer
+	if code := verify.Serve(context.Background(), impl, "publish", strings.NewReader(`{"contract":"verifier","contract_version":1,"op":"publish"}`), &out, &errOut); code == 0 {
+		t.Error("an unknown op was served")
+	}
+}
+
+func TestBuiltin(t *testing.T) {
+	var found bool
+	for _, e := range plugin.Builtins {
+		if e.ID == verify.GH {
+			found = true
+			if e.Type != verify.Type || e.SHA256 != plugin.SelfSHA || e.User != verify.DefaultUser || e.Timeout.Duration != verify.BuiltinTimeout {
+				t.Fatalf("builtin = %+v", e)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("verify-gh is not a builtin")
+	}
+}

@@ -52,6 +52,10 @@ goes into core and what goes into a recipe.
     the GitHub deployments of section 22, with a fake GitHub in
     `fakegh/`), `sinktest/` is the conformance suite every sink passes,
     and `firstparty/` runs the shipped plugins (`pullgate plugin NAME`).
+  - `internal/verify/` - the artifact verifier contract and its policy
+    (DESIGN.md section 29). `verifygh/` is the shipped verifier
+    (`gh attestation verify`), and `verifytest/` is the conformance suite
+    every verifier passes.
   - `internal/selfupdate/` - `pullgate update`: the notice of a new release,
     `/update`, and the install with its units (DESIGN.md section 15).
 - `embed.go` - the files that the binary carries: `install.sh` and the

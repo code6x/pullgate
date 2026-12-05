@@ -3024,7 +3024,8 @@ pullgate adds an entry for each of them (a **builtin** entry) unless the
 catalog has a `[[plugin]]` with the same `id`. So `pullgate update`
 changes them in the same step as the binary, and they go through the same
 catalog, checks and tests as any other plugin. Today they are
-`sink-http` and `sink-github` (sections 27 and 22).
+`sink-http`, `sink-github` (sections 28 and 22) and `verify-gh` (section
+29).
 
 **Before each call** root checks again:
 
@@ -3236,6 +3237,86 @@ recipe template that sets it is refused, and every rewrite of `NAME.toml`
 from a recipe keeps the blocks of the old file as they are.
 
 **Windows.** Not supported yet: `[[sink]]` is a config error there.
+
+## 29. Artifact verifiers (`verifier` plugins)
+
+pullgate downloads files that it must trust: a recipe (section 19), a
+release of itself (sections 15 and 16). Each comes with evidence, today a
+Sigstore bundle of a GitHub Actions build. A **verifier** is a plugin
+(section 27) of the type `verifier` that checks the evidence. pullgate
+ships `code6x.pullgate/verify-gh`, which runs `gh attestation verify`.
+Other verifiers can check other evidence (for example a bundle of a
+GitLab CI job) without a change in core.
+
+**The contract (version 1).** One operation besides `describe`:
+`verify`. `describe` lists in `can` the profiles that the verifier can
+check. `verify` gets:
+
+```json
+{"file": "/path/recipe.tar.gz", "name": "recipe.tar.gz",
+ "sha256": "HEX", "evidence": "/path/bundle.sigstore.json",
+ "policy": {"profile": "github-actions", "repository": "OWNER/REPO",
+            "repository_id": "123", "workflow": ".github/workflows/release.yml",
+            "ref": "refs/heads/main"},
+ "settings": {}}
+```
+
+and answers `{"ok": true|false, "claims": {…}, "reason": "…"}`. The
+claims are values of the signed evidence, never of the request:
+`subject_name`, `subject_sha256`, `issuer`, `identity`, `repository`,
+`repository_id`, `workflow` (the signer workflow URI), `ref`, `runner`
+and `predicate_type`. `verify` does not read a commit, so the catalog may
+run it as root.
+
+**The policy** comes from root: from the host config and the release
+that root asked for, never from the file, the bundle or a commit. Two
+profiles:
+
+- `github-actions`: the issuer is `https://token.actions.githubusercontent.com`
+  (when the policy names none), the repository is `OWNER/REPO`, the
+  workflow is one exact file in `.github/workflows/`, and the ref is one
+  exact `refs/heads/NAME` or `refs/tags/NAME`. The certificate identity
+  must be `https://github.com/OWNER/REPO/WORKFLOW@REF`, and the runner
+  must be GitHub-hosted. With `repository_id`, the stable numeric ID of
+  the repository must match too, so a repository that was deleted and
+  made again under the same name is refused.
+- `keyless`: a keyless signature of another CI. The policy names the
+  issuer (an https URL) and the exact certificate identity, and nothing
+  else.
+
+**Core never trusts an "ok" alone.** After each answer, root checks the
+claims against the policy, the file name and the SHA-256 that root
+computed itself (`verify.Check`). A claim that is missing or different
+is a refusal, even when the plugin said ok. So a verifier that is wrong
+or lies can refuse a good file, but it cannot make root accept a file
+whose claims do not match. Every error, timeout and bad answer is a
+refusal: nothing is used. The reason of a refusal is cleaned like any
+plugin text (one line, at most 200 characters).
+
+**verify-gh** (`code6x.pullgate/verify-gh`, profile `github-actions`).
+It runs `gh attestation verify FILE --bundle EVIDENCE --repo OWNER/REPO
+--cert-identity IDENTITY --cert-oidc-issuer ISSUER
+--deny-self-hosted-runners --format json`, with no token, an empty home
+and an empty config. It reads the claims of the result whose statement
+names the file with its SHA-256. Settings: `gh`, the absolute path of gh
+(default `/usr/bin/gh`). gh must be a file that only the plugin's user
+or root can change, in safe folders, version 2.93.0 or newer. Its output
+is read up to 4 MiB. The catalog entry is built in: the pullgate binary
+with `plugin verify-gh`, pinned to itself, user `root` (as gh ran
+before), time limit 5 minutes.
+
+**Conformance.** Every verifier that pullgate ships passes the suite in
+`internal/verify/verifytest`, for each profile it lists: a good fake
+bundle is accepted, and a bundle with a wrong digest, a wrong file name,
+the subject of another file, another workflow, another ref, a
+self-hosted runner, an unknown issuer, another repository or repository
+ID, a bad signature, or no bundle at all is refused. A profile that it
+does not list is refused.
+
+**Where it is used.** This step adds the contract, the policy, verify-gh
+and the suite. `pullgate recipe fetch`, `install.sh` and `install.ps1`
+still run gh themselves (sections 16 and 19) until they call the
+verifier.
 
 ## Windows
 

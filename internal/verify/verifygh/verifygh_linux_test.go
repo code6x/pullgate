@@ -1,0 +1,186 @@
+package verifygh
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/code6x/pullgate/internal/testgit"
+	"github.com/code6x/pullgate/internal/verify"
+	"github.com/code6x/pullgate/internal/verify/verifytest"
+)
+
+// fakeGH writes a fake gh into a private folder. It prints version, and
+// for attestation verify it writes its arguments to dir/args and prints
+// the bundle: the fake bundle is the JSON output of gh. A bundle that
+// starts with BROKEN is a bad signature (exit 1).
+func fakeGH(t *testing.T, version string) (gh, dir string) {
+	t.Helper()
+	dir = testgit.PrivateDir(t)
+	gh = filepath.Join(dir, "gh")
+	script := `#!/bin/sh
+if [ "$1" = --version ]; then echo "gh version ` + version + ` (2026-01-01)"; exit 0; fi
+printf '%s\n' "$@" > ` + dir + `/args
+b=
+while [ $# -gt 0 ]; do
+  if [ "$1" = --bundle ]; then b=$2; fi
+  shift
+done
+[ -f "$b" ] || { echo "no bundle" >&2; exit 1; }
+case "$(head -c 6 "$b")" in BROKEN) echo "signature does not verify" >&2; exit 1;; esac
+cat "$b"
+`
+	if err := os.WriteFile(gh, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return gh, dir
+}
+
+// bundle is the fake bundle of c: one result of gh's JSON output.
+func bundle(t *testing.T, dir string, c verify.Claims) string {
+	t.Helper()
+	var r result
+	v := &r.VerificationResult
+	v.Statement.PredicateType = c.PredicateType
+	v.Statement.Subject = append(v.Statement.Subject, struct {
+		Name   string            `json:"name"`
+		Digest map[string]string `json:"digest"`
+	}{c.SubjectName, map[string]string{"sha256": c.SubjectSHA256}})
+	ct := &v.Signature.Certificate
+	ct.Issuer, ct.SubjectAlternativeName = c.Issuer, c.Identity
+	if c.Repository != "" {
+		ct.SourceRepositoryURI = "https://github.com/" + c.Repository
+	}
+	ct.SourceRepositoryIdentifier, ct.BuildSignerURI = c.RepositoryID, c.Workflow
+	ct.SourceRepositoryRef, ct.RunnerEnvironment = c.Ref, c.Runner
+	b, _ := json.Marshal([]result{r})
+	p := filepath.Join(dir, "bundle.json")
+	if err := os.WriteFile(p, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func settingsOf(gh string) json.RawMessage {
+	b, _ := json.Marshal(Settings{GH: gh})
+	return b
+}
+
+func TestConformance(t *testing.T) {
+	gh, _ := fakeGH(t, MinGH)
+	verifytest.Run(t, verifytest.Plugin{
+		ID: verify.GH, Impl: &Impl{}, Settings: settingsOf(gh), Evidence: bundle,
+		Broken: func(t *testing.T, dir string) string {
+			p := filepath.Join(dir, "bundle.json")
+			if err := os.WriteFile(p, []byte("BROKEN"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		},
+	})
+}
+
+// call runs verify for the good claims of a file, with settings s.
+func call(t *testing.T, s json.RawMessage) error {
+	t.Helper()
+	dir := t.TempDir()
+	f := filepath.Join(dir, "recipe.tar.gz")
+	if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sum := "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"
+	ev := bundle(t, dir, verifytest.GitHubClaims(verifytest.GitHubPolicy, "recipe.tar.gz", sum))
+	in := verify.In{File: f, Name: "recipe.tar.gz", SHA256: sum, Evidence: ev, Policy: verifytest.GitHubPolicy, Settings: s}
+	_, err := verify.Verify(context.Background(), verifytest.Serve{Impl: &Impl{}}, verify.GH, in)
+	return err
+}
+
+func TestFlags(t *testing.T) {
+	gh, dir := fakeGH(t, "2.94.1")
+	if err := call(t, settingsOf(gh)); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "args"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	args := string(b)
+	p := verifytest.GitHubPolicy
+	for _, want := range []string{
+		"attestation\nverify\n", "--repo\n" + p.Repository + "\n",
+		"--cert-identity\n" + p.GitHubIdentity() + "\n", "--cert-oidc-issuer\n" + verify.GitHubIssuer + "\n",
+		"--deny-self-hosted-runners\n", "--format\njson\n",
+	} {
+		if !strings.Contains(args, want) {
+			t.Errorf("the arguments of gh have no %q:\n%s", want, args)
+		}
+	}
+}
+
+func TestRefusesAnOldGH(t *testing.T) {
+	gh, _ := fakeGH(t, "2.92.9")
+	if err := call(t, settingsOf(gh)); err == nil || !strings.Contains(err.Error(), "not gh "+MinGH) {
+		t.Fatalf("err = %v, want a refusal of an old gh", err)
+	}
+}
+
+func TestRefusesAGHOthersCanChange(t *testing.T) {
+	gh, _ := fakeGH(t, MinGH)
+	if err := os.Chmod(gh, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := call(t, settingsOf(gh)); err == nil {
+		t.Fatal("a gh that others can write was used")
+	}
+}
+
+func TestRefusesBadSettings(t *testing.T) {
+	gh, _ := fakeGH(t, MinGH)
+	for name, s := range map[string]json.RawMessage{
+		"relative path": settingsOf("gh"),
+		"unclean path":  settingsOf(filepath.Dir(gh) + "/./gh"),
+		"unknown key":   json.RawMessage(`{"gh":"` + gh + `","insecure":true}`),
+		"missing gh":    settingsOf(filepath.Join(filepath.Dir(gh), "nothing")),
+	} {
+		if err := call(t, s); err == nil {
+			t.Errorf("%s: settings were accepted", name)
+		}
+	}
+}
+
+func TestClaimsPicksTheSubjectOfTheFile(t *testing.T) {
+	sum := strings.Repeat("a", 64)
+	out := `[{"verificationResult":{"statement":{"subject":[{"name":"other","digest":{"sha256":"` + strings.Repeat("b", 64) + `"}},{"name":"f","digest":{"sha256":"` + strings.ToUpper(sum) + `"}}]},
+	"signature":{"certificate":{"issuer":"i","sourceRepositoryURI":"https://github.com/o/r","runnerEnvironment":"github-hosted"}}}}]`
+	c, err := Claims([]byte(out), "f", sum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.SubjectName != "f" || c.SubjectSHA256 != sum || c.Repository != "o/r" || c.Runner != verify.GitHubHosted {
+		t.Fatalf("claims = %+v", c)
+	}
+	if _, err := Claims([]byte(out), "f", strings.Repeat("c", 64)); err == nil {
+		t.Fatal("a file with another SHA-256 got claims")
+	}
+	if _, err := Claims([]byte("not json"), "f", sum); err == nil {
+		t.Fatal("output that is not JSON got claims")
+	}
+	// A repository of another host keeps its full URL, so Check refuses it.
+	c, err = Claims([]byte(strings.Replace(out, "https://github.com/o/r", "https://git.example.com/o/r", 1)), "f", sum)
+	if err != nil || c.Repository != "https://git.example.com/o/r" {
+		t.Fatalf("claims = %+v, %v", c, err)
+	}
+}
+
+func TestLimitedOutput(t *testing.T) {
+	var l limited
+	l.max = 4
+	_, _ = l.Write([]byte("abc"))
+	_, _ = l.Write([]byte("def"))
+	if !l.over || l.String() != "abcd" {
+		t.Fatalf("limited = %q over=%v", l.String(), l.over)
+	}
+}
