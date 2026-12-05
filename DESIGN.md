@@ -3298,9 +3298,10 @@ can refuse a good file, but it cannot make root accept a file whose
 claims do not match. A verifier that lies about the claims too (it
 reports what the policy wants) can make root accept any file: **the
 verifier in the catalog is inside the trust boundary**, like root
-itself (THREAT-MODEL.md T35). Before `verify`, root calls `describe`:
-the plugin must report the `verifier` contract, version 1, and list the
-profile of the policy in `can`; the catalog itself refuses `verify` for
+itself (THREAT-MODEL.md T35). Before `verify`, root calls `describe`
+and checks it against the catalog entry (section 27: the ID, the
+contract and its version, the version, the op `verify`), and the plugin
+must list the profile of the policy in `can`; the catalog itself refuses `verify` for
 a plugin of another type. Every error, timeout and bad answer is a
 refusal: nothing is used. The reason of a refusal is cleaned like any
 plugin text (one line, at most 200 characters).
@@ -3330,7 +3331,8 @@ a profile that it does not list.
 and the suite. `pullgate recipe fetch`, `install.sh` and `install.ps1`
 still run gh themselves (sections 16 and 19) until they call the
 verifier. A caller must give the verifier the same bytes that it
-hashed: a file in a folder that only root can write.
+hashed and then uses: a regular file that only root can write, in a
+folder that only root can write, from the download until its use.
 
 ## Windows
 

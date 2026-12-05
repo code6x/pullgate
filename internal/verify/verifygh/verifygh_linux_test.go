@@ -194,6 +194,19 @@ func TestClaimsPicksAResultThatMeetsThePolicy(t *testing.T) {
 	}
 }
 
+func TestRunRefusesTooMuchOutput(t *testing.T) {
+	dir := testgit.PrivateDir(t)
+	big := filepath.Join(dir, "big")
+	// Good JSON of more than 4 MiB.
+	script := "#!/bin/sh\nprintf '['; i=0; while [ $i -lt 70000 ]; do printf '{\"x\":\"%060d\"},' 0; i=$((i+1)); done; printf '{}]'\n"
+	if err := os.WriteFile(big, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(context.Background(), big); err == nil || !strings.Contains(err.Error(), "over") {
+		t.Fatalf("err = %v, want a refusal of too much output", err)
+	}
+}
+
 func TestLimitedOutput(t *testing.T) {
 	var l limited
 	l.max = 4

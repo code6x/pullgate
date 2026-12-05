@@ -53,6 +53,19 @@ func (s Serve) Call(ctx context.Context, id, op string, in, out any) error {
 	return json.Unmarshal(stdout.Bytes(), out)
 }
 
+// DescribeCheck calls describe and checks the ID, the contract and its
+// version, and the op verify, as the catalog's check does.
+func (s Serve) DescribeCheck(ctx context.Context, id string) (*plugin.Description, error) {
+	var d plugin.Description
+	if err := s.Call(ctx, id, plugin.Describe, nil, &d); err != nil {
+		return nil, err
+	}
+	if d.ID != id || d.Contract != verify.Type || d.ContractVersion != verify.ContractVersion || !d.Has(verify.OpVerify) {
+		return nil, fmt.Errorf("plugin %s: describe does not match the catalog: %+v", id, d)
+	}
+	return &d, nil
+}
+
 // GitHubPolicy is the policy of the github-actions cases.
 var GitHubPolicy = verify.Policy{
 	Profile: verify.ProfileGitHub, Repository: "example-owner/example-recipes", RepositoryID: "4242",

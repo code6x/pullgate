@@ -1319,8 +1319,10 @@ release may be used. The risks:
 - **A path that a tool reads as an option.** The file and the bundle
   must be clean absolute paths, checked by core and by the plugin, and
   verify-gh puts the file after `--`.
-- **The file changes after its hash.** The caller hashes the file and
-  gives the verifier the same file, in a folder that only root can write.
+- **The file changes after its hash.** The caller hashes the file, gives
+  the verifier the same file, and uses the same bytes: a regular file
+  that only root can write, in a folder that only root can write, from
+  the download until its use.
 - **The policy comes from the attacker.** It cannot: the policy is built
   by root from the host config and the release it asked for, never from
   the file, the bundle or a commit.

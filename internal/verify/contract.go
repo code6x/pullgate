@@ -204,8 +204,8 @@ func (p Policy) Normal() (Policy, error) {
 // fragment.
 func httpsURL(s string) bool {
 	u, err := url.Parse(s)
-	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil &&
-		u.RawQuery == "" && u.Fragment == "" && !strings.ContainsAny(s, " \t\n")
+	return err == nil && u.Scheme == "https" && u.Hostname() != "" && u.User == nil &&
+		u.RawQuery == "" && !u.ForceQuery && !strings.ContainsAny(s, "# \t\n")
 }
 
 // GitHubIdentity is the certificate identity of a GitHub Actions
@@ -274,11 +274,15 @@ func CheckIn(in In) error {
 	return err
 }
 
-// Caller calls a plugin; *plugin.Caller is one, and it refuses the op
-// verify for a catalog entry of another type.
+// Caller calls a plugin; *plugin.Caller is one. It refuses the op verify
+// for a catalog entry of another type, and DescribeCheck checks the
+// answer of describe against the catalog entry (DESIGN.md section 27).
 type Caller interface {
 	Call(ctx context.Context, id, op string, in, out any) error
+	DescribeCheck(ctx context.Context, id string) (*plugin.Description, error)
 }
+
+var _ Caller = (*plugin.Caller)(nil)
 
 // Verify asks the verifier id to check the file, then checks its claims
 // with Check. It fails closed: an error of the call, an answer that is not
@@ -293,12 +297,12 @@ func Verify(ctx context.Context, c Caller, id string, in In) (Claims, error) {
 	// The plugin must be a verifier of this contract that can check the
 	// profile. (The catalog refuses the op verify for a plugin of
 	// another type.)
-	var d plugin.Description
-	if err := c.Call(ctx, id, plugin.Describe, nil, &d); err != nil {
-		return Claims{}, fmt.Errorf("verifier %s: describe failed: %w. Nothing was checked. Fix: see the journal", id, err)
+	d, err := c.DescribeCheck(ctx, id)
+	if err != nil {
+		return Claims{}, fmt.Errorf("verifier %s: %w. Nothing was checked", id, err)
 	}
-	if d.Contract != Type || d.ContractVersion != ContractVersion || !slices.Contains(d.Can, p.Profile) {
-		return Claims{}, fmt.Errorf("verifier %s is not a %s of version %d that can check the profile %s. Nothing was checked. Fix: name a verifier that lists the profile", id, Type, ContractVersion, p.Profile)
+	if d.ID != id || d.Contract != Type || d.ContractVersion != ContractVersion || !d.Has(OpVerify) || !slices.Contains(d.Can, p.Profile) {
+		return Claims{}, fmt.Errorf("verifier %s is not a %s of version %d with the op verify that can check the profile %s. Nothing was checked. Fix: name a verifier that lists the profile", id, Type, ContractVersion, p.Profile)
 	}
 	var out Out
 	if err := c.Call(ctx, id, OpVerify, in, &out); err != nil {

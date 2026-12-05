@@ -170,26 +170,29 @@ func run(ctx context.Context, gh string, args ...string) ([]byte, error) {
 	if out.over {
 		return nil, fmt.Errorf("the output of gh is over %d bytes", maxOutput)
 	}
-	return out.Bytes(), nil
+	return out.buf.Bytes(), nil
 }
 
-// limited keeps at most max bytes and notes when there was more.
+// limited keeps at most max bytes and notes when there was more. Its
+// buffer is a named field, so os/exec can only write through Write.
 type limited struct {
-	bytes.Buffer
+	buf  bytes.Buffer
 	max  int
 	over bool
 }
 
 func (l *limited) Write(b []byte) (int, error) {
-	if room := l.max - l.Len(); len(b) > room {
+	if room := l.max - l.buf.Len(); len(b) > room {
 		l.over = true
 		if room > 0 {
-			l.Buffer.Write(b[:room])
+			l.buf.Write(b[:room])
 		}
 		return len(b), nil
 	}
-	return l.Buffer.Write(b)
+	return l.buf.Write(b)
 }
+
+func (l *limited) String() string { return l.buf.String() }
 
 // result is the part of one result of gh attestation verify --format
 // json that verify-gh reads.

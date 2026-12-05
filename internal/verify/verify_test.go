@@ -39,6 +39,9 @@ func TestPolicyNormal(t *testing.T) {
 		"http issuer":        func(p *verify.Policy) { p.Issuer = "http://token.example.com" },
 		"issuer no host":     func(p *verify.Policy) { p.Issuer = "https://" },
 		"issuer with user":   func(p *verify.Policy) { p.Issuer = "https://u@token.example.com" },
+		"issuer port only":   func(p *verify.Policy) { p.Issuer = "https://:443" },
+		"issuer empty query": func(p *verify.Policy) { p.Issuer = "https://token.example.com?" },
+		"issuer fragment":    func(p *verify.Policy) { p.Issuer = "https://token.example.com#" },
 	}
 	for name, f := range bad {
 		p := good
@@ -166,6 +169,8 @@ func TestVerifyChecksDescribe(t *testing.T) {
 		"no can":        func(d *plugin.Description) { d.Can = nil },
 		"other version": func(d *plugin.Description) { d.ContractVersion = 2 },
 		"other type":    func(d *plugin.Description) { d.Contract = "sink" },
+		"other id":      func(d *plugin.Description) { d.ID = "example.tools/verify-other" },
+		"no verify op":  func(d *plugin.Description) { d.Operations = []string{plugin.Describe} },
 	} {
 		d := base
 		f(&d)
@@ -243,5 +248,32 @@ func TestBuiltin(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("verify-gh is not a builtin")
+	}
+}
+
+func (failCaller) DescribeCheck(context.Context, string) (*plugin.Description, error) {
+	return nil, errors.New("timed out")
+}
+
+// failVerify passes describe, and answers verify with ok and good claims
+// but an error too (for example a timeout after the output).
+type failVerify struct{ verifytest.Serve }
+
+func (f failVerify) Call(ctx context.Context, id, op string, in, out any) error {
+	if op == verify.OpVerify {
+		*(out.(*verify.Out)) = verify.Out{OK: true, Claims: verifytest.GitHubClaims(verifytest.GitHubPolicy, "f.tar.gz", sum)}
+		return errors.New("timed out")
+	}
+	return f.Serve.Call(ctx, id, op, in, out)
+}
+
+func (f failVerify) DescribeCheck(ctx context.Context, id string) (*plugin.Description, error) {
+	return f.Serve.DescribeCheck(ctx, id)
+}
+
+func TestVerifyRefusesAnErrorWithOK(t *testing.T) {
+	c := failVerify{verifytest.Serve{Impl: &lying{}}}
+	if _, err := verify.Verify(context.Background(), c, "example.tools/verify-lie", in()); err == nil {
+		t.Fatal("an ok with an error of the call was accepted")
 	}
 }
