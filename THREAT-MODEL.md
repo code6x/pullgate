@@ -1379,7 +1379,10 @@ These are the threats that the build must close, and how.
   from the evidence. A decision with a bad signature is refused, never
   taken as `chat`. A host set to `signed` refuses a `chat` decision, also
   from the same person. `/update` needs the highest level of any instance
-  on the host.
+  on the host, and an approver that the host lists for updates
+  (`update = true`), not one of an instance subset. A config that cannot
+  approve (no channel that can, no approver, `signed` with no passkey) is
+  an error, never a fallback to `chat`.
 - **A planted passkey.** A key enrolled through a channel or a page could
   be the attacker's (like a planted owner ID, T21). Enrollment is only
   `pullgate approver add` as root on the host: root checks the
@@ -1388,7 +1391,8 @@ These are the threats that the build must close, and how.
 - **A weak signature.** Root checks the type, the exact challenge, the
   exact origin, no cross-origin, the relying party hash, user presence
   and user verification, the credential ID, and ES256 or Ed25519 only. A
-  sign count that does not go up is refused (a cloned key). A synced
+  sign count that is not higher than the stored one (when either is not
+  zero) is refused (a cloned key). A synced
   passkey reports no count; the host can refuse synced passkeys.
 - **One channel as another.** The channel is the inbox folder, and the
   file's owner must be that channel's user; a decision names no channel.
@@ -1419,7 +1423,11 @@ These are the threats that the build must close, and how.
   webhook relay is outside the host; at `chat` it is trusted like the
   channel, at `signed` it can only drop a decision.
 - **Notices.** A notice is not a decision. A notice with a button gets
-  its own question record (one use, expiry). A sink never approves (T33).
+  its own question record (one use, expiry), and its decision passes
+  every check of a decision, the level too. A sink never approves (T33).
+- **Commands.** A command names its approver, and root checks it (the
+  channel's approvers, the instance subset, `update = true` for an
+  update). Commands never need `signed`.
 
 - **The channel's own process.** systemd starts it, so `pullgate
   channel-exec` checks the file and its pin as root before it drops to
@@ -1428,7 +1436,9 @@ These are the threats that the build must close, and how.
 **What is left.** At the level `chat`, a hostile or broken channel, or a
 stolen chat account, can approve an open question, as a stolen bot token
 can today (T1). Use `signed` where that matters. With a synced passkey,
-the approver's cloud account can sign too.
+the approver's cloud account can sign too. Commands stay at `chat` on
+every host: a stolen chat account can still pause, resume or ask again,
+as in T18b, but not approve on a `signed` host.
 
 ## 6. Out of scope
 

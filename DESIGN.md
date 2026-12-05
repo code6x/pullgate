@@ -3400,10 +3400,21 @@ question today. A channel never chooses or changes any of it:
 
 The **approvers** are host config, never repo or channel data: in
 `/etc/pullgate/listener.toml`, one `[[approver]]` for each person and
-channel, with the channel name, the person's ID inside that channel, and
+channel, with `name` (the person; one person may have one entry for each
+channel, with the same name), `channel`, `id` (the person's ID inside that
+channel; the pair of channel and ID is unique), and
 for the level `signed` the person's passkey (credential ID, algorithm and
 public key), enrolled on the host only (below).
-An instance config may name a subset with `approvers = ["NAME", …]`.
+An instance config may name a subset with `approvers = ["NAME", …]`; it
+matches on `name`.
+
+**A config that cannot approve is an error**, never a silent fallback:
+an instance whose channels cannot show a question and bring back a
+decision, an `approvers` subset that is empty or names no `[[approver]]`,
+or `approval_level = "signed"` with no approver in the subset that has a
+passkey. Root refuses to load the instance and says how to fix it, and
+doctor shows it as a problem. Root never asks nobody, and never falls
+back to `chat`.
 
 `/resume` and `/update` keep their rules: `/resume NAME` holds only a
 checked instance name (THREAT-MODEL.md T18b); an update is only the exact
@@ -3436,9 +3447,13 @@ channel reads, and an inbox that the channel writes and root reads.
   record. An inbox file is at most 4 KiB of strict JSON.
 - **A command** in the inbox is one of a fixed list: `check`, `status`,
   `pause`, `resume`, `ask_again`, `update`, `doctor`, with at most one
-  instance name, checked with the rules of instance names. Root keeps its
-  checks for each, as today (sections 9 and 15). No other text reaches
-  root.
+  instance name, checked with the rules of instance names, and the
+  `approver` who sent it. Root checks that the approver is an
+  `[[approver]]` of that channel, in the instance's subset for a command
+  of one instance, and with `update = true` for `update`. Commands never
+  need `signed`: they only start, show or stop work, and an update still
+  needs its own question. Root keeps its checks for each, as today
+  (sections 9 and 15). No other text reaches root.
 - **A notice** in the outbox is a short text from root (below).
 
 **Root checks every decision**, in its run, under the instance lock: the
@@ -3493,10 +3508,18 @@ every instance.
 - **`signed`**: the approver signed the question record and the chosen
   action with a passkey (WebAuthn). The challenge is
   `SHA-256("pullgate-approval-v1\n" + RECORD + "\n" + ACTION)`. RECORD
-  is the canonical record: the fields of "What the core keeps" except
-  `decision`, in that order, as JSON with no spaces, the field names as
-  written there, times as RFC 3339 in UTC with seconds, and strings as
-  Go's `encoding/json` writes them. So one signature is good for one
+  is the canonical record, as JSON with no spaces, these fields in this
+  order, times as RFC 3339 in UTC with seconds, and strings as Go's
+  `encoding/json` writes them:
+  - a commit (and a drift re-apply): `kind` (`"commit"`), `question_id`,
+    `host`, `instance`, `repo_sha256`, `sha`, `old_sha`, `actions`,
+    `text_sha256`, `asked`, `expires`;
+  - an update: `kind` (`"update"`), `question_id`, `host`, `version`,
+    `file_sha256` (the release file), `installed` (the version that runs),
+    `actions`, `text_sha256`, `asked`, `expires`.
+
+  The build adds a test vector for each: a fixed record, its JSON bytes
+  and its challenge. So one signature is good for one
   action only: a signed Skip can never be sent as an Apply. A host set to
   `signed` refuses a `chat` decision, also from the same person.
 
@@ -3510,8 +3533,10 @@ flags UP (user present) and UV (user verified, a PIN or a biometric) are
 set; the credential ID is one of the approver's; the signature over
 `authData || SHA-256(clientDataJSON)` is good with the approver's public
 key (ES256 or Ed25519 only). Root keeps the `signCount` of each
-credential in its own state: a count that is not zero and does not go up
-is refused and logged. A synced passkey (the flag BE) always reports 0,
+credential in its own state: when the stored count or the new count is
+not zero, the new count must be higher than the stored one, else the
+signature is refused and logged (a cloned key). Root writes the new count
+under the lock before it acts. A synced passkey (the flag BE) always reports 0,
 so the count proves nothing for it, and "the approver's device" is then
 also the approver's cloud account; `refuse_synced_passkeys = true` in
 `listener.toml` refuses such credentials. Both algorithms can be checked
@@ -3535,11 +3560,17 @@ revoke a key, remove it from `listener.toml`.
 **The signing page** is a static file on an https origin that the owner
 controls (the relying party ID); pullgate serves no page (rule 4). The
 channel's message links to it with the record and the actions. The page
-shows host, instance, action, the full SHA and the text of the question,
-checks the text against `text_sha256`, and computes the challenge itself
-from exactly the fields that it shows; it never takes a ready challenge.
-So a channel that puts a false record into the link only gets a
-signature that root refuses. The assertion goes back to the channel
+shows host, instance (or version), the action, the full SHA and the old
+SHA, the expiry and the text of the question, checks the text against
+`text_sha256`, and computes the challenge itself from the record; it
+never takes a ready challenge. The other fields (`question_id`,
+`repo_sha256`, `asked`) it takes from the link as they are. Root
+rebuilds the challenge from its own record, so a channel that puts a
+false record into the link only gets a signature that root refuses. Core
+cleans the text (section 12) before the question goes out; `text_sha256`
+is the SHA-256 of exactly those UTF-8 bytes, and the channel and the page
+show them as they are. The record and the text go in the fragment of the
+link (after `#`), which the browser does not send to the server. The assertion goes back to the channel
 without a port on the host: the page sends it to a relay of the channel
 outside the host, which the channel polls (the build chooses it). The
 relay is not trusted: it can drop a signature but not make one. A page or
@@ -3547,9 +3578,7 @@ origin that an attacker changes can show one thing and sign another
 (THREAT-MODEL.md T36).
 
 **Update and level.** `/update` changes root's binary for every instance
-on the host. Its question record has `host`, `action` (`update`), the
-exact `version`, the SHA-256 of the release file and the installed
-version, in that order, instead of the commit fields. It needs the
+on the host. Its question record is the update record above. It needs the
 highest level of any instance on the host, and an approver that
 `listener.toml` lists for the host (`update = true`), not one of an
 instance subset.
@@ -3573,8 +3602,9 @@ capability (`notice`), and are not moved to the sinks of section 28:
 
 - the owner decides in the channel, and some notices carry a button (a
   drift re-apply, an update), which is a question in disguise: such a
-  button gets a question record of its own (one use, an expiry), like a
-  question;
+  button gets a question record of its own (one use, an expiry), and its
+  decision passes every check of "Root checks every decision", the level
+  too, and closes the button on the other channels;
 - a sink is for machines (a dashboard, GitHub), cannot carry a decision,
   and is not trusted to show anything to the owner.
 
@@ -3607,10 +3637,17 @@ The build changes these rules and sections, in the same pull request as
 the code: rule 2 (the code becomes the `question_id`, seen by every
 channel but never trusted alone), rule 4 (the listener, the bot token and
 `owner_id` become a channel, its secret and its approvers), section 3
-(users), section 8 (one outbox and inbox for each channel), section 9 (a
-channel's checks of a tap), section 15 (the update record), section 25
-(the drift button gets a question record instead of a check request with
-no data), and section 27 (the users of a channel, `channel-exec`).
+(users), section 4 (the files: `listener.toml` is no longer readable by
+one listener group; each channel gets its secret file and its spool
+folders), section 8 (one outbox and inbox for each channel; the inbox
+format changes from `{"code","action"}` to `question_id`, `action`,
+`approver` and `evidence`, at most 4 KiB, one owner for each folder),
+section 9 (a channel's checks of a tap), section 12 (core cleans the
+text, the channel shows it as it is), section 15 (the update record),
+sections 17 and 18 (bootstrap and doctor: channels instead of the bot
+token and the listener), section 25 (the drift button gets a question
+record instead of a check request with no data), section 27 (the users
+of a channel, `channel-exec`), and THREAT-MODEL.md T1, T18b and T21.
 
 ### No port
 
