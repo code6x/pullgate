@@ -1352,6 +1352,57 @@ release may be used. The risks:
 Add only verifiers that you trust as much as root. The trust root of
 Sigstore that gh uses is gh's own; pullgate does not check it.
 
+### T36. Approval channels (spec; not built yet)
+
+DESIGN.md section 30 makes Telegram the first approval channel, a plugin.
+These are the threats that the build must close, and how.
+
+- **A channel says "approved" for a question that the owner did not
+  approve.** At the level `chat` root believes the channel, as it believes
+  the listener today (T1): the channel is pinned in the catalog, runs as
+  its own user, and can only write decisions for open questions. At the
+  level `signed` root checks a passkey signature over its own question
+  record, with the approver's public key from the host config: a channel,
+  a relay or a stolen chat account cannot make it.
+- **A decision for something else.** A decision holds only the question
+  ID, the action, the approver and the evidence. Root takes the SHA, the
+  version and the instance from its own record (rule 5), and the signed
+  challenge is made from that record, so a signature of another host,
+  instance, SHA or action never matches. An action that is not in the
+  record is refused.
+- **Replay.** Each question has a fresh random ID; a decision is one use;
+  root checks the expiry by its own clock. A decision for a closed,
+  decided or expired question is refused and logged.
+- **A downgrade.** The level is host config. A channel, a commit or a
+  recipe cannot set it. A host set to `signed` refuses a `chat` decision,
+  also from the same person.
+- **An approver that the host does not know.** Approvers are host config
+  (`[[approver]]`), per channel. A channel cannot add one: the ID it
+  reports must be in the list for that channel and that instance.
+- **A channel reads or changes the gate.** It runs as its own user, not
+  root, not a check user, and not the user of another channel. It reads
+  its outbox and writes its inbox; root checks the owner, the type and
+  the exact content of each inbox file, as it checks the listener's files
+  today (section 8 of DESIGN.md). Its commands are a fixed list with one
+  checked instance name (T18b).
+- **Two channels race.** Root takes the decisions under the instance
+  lock; the first valid one wins, and the others get "closed". Two
+  decisions can never both apply.
+- **The signing page lies.** The page shows host, instance, action and
+  the full SHA from the record before the passkey prompt. A page that
+  shows one thing and signs another can trick the owner, and root cannot
+  see it. The page is a static file on an origin that the owner controls
+  (the relying party ID); keep that origin as safe as the host config.
+- **A port on the host.** None: every channel connects out (rule 4). A
+  webhook relay is outside the host; at `chat` it is trusted like the
+  channel, at `signed` it can only drop a decision.
+- **Notices.** A notice is not a decision. A notice with a button gets
+  its own question record (one use, expiry). A sink never approves (T33).
+
+**What is left.** At the level `chat`, a hostile or broken channel, or a
+stolen chat account, can approve an open question, as a stolen bot token
+can today (T1). Use `signed` where that matters.
+
 ## 6. Out of scope
 
 - An attacker who is root on the host.

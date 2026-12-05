@@ -3364,6 +3364,190 @@ verifier. A caller must give the verifier the same bytes that it
 hashed and then uses: a regular file that only root can write, in a
 folder that only root can write, from the download until its use.
 
+## 30. Approval channels (spec; not built yet)
+
+This section is a spec (code6x/pullgate#115). Today Telegram is the only
+way to approve, and its code is part of the core (sections 8 and 9). The
+spec below makes Telegram the first **approval channel**, a plugin
+(section 27), so that an owner can use another channel later. Until it is
+built, sections 8 and 9 are what runs.
+
+A channel is the most sensitive plugin: it is where "who may approve"
+reaches the host. So the core keeps every decision that matters, and a
+channel only carries a question out and a decision back.
+
+### What the core keeps
+
+Root keeps the **question record** in its own state, as it keeps the
+question today. A channel never chooses or changes any of it:
+
+- `question_id`: a fresh random ID of 128 bits for each question (today's
+  `code`). It is never used again, also not after a restart.
+- `host` (the host label), `instance`, `repo` (the url of the config).
+- `sha` (the full SHA) and `old_sha` (the applied SHA).
+- `actions`: what may be decided: `apply` and `skip` for a commit; for
+  `/update`, `update` with the exact version and the SHA-256 of the
+  release file (section 15); for a drift notice, `reapply`.
+- `text_sha256`: the SHA-256 of the text that the core made for the
+  question (section 12). A channel shows this text, cleaned, and may not
+  change it.
+- `asked` and `expires`.
+- `decision`: empty until the first valid decision. One use: after it,
+  every other decision for the question is refused.
+
+The **approvers** are host config, never repo or channel data: in
+`/etc/pullgate/listener.toml`, one `[[approver]]` for each person and
+channel, with the channel name, the person's ID inside that channel, and
+for the level `signed` the person's public key (a passkey credential).
+An instance config may name a subset with `approvers = ["NAME", …]`.
+
+`/resume` and `/update` keep their rules: `/resume NAME` holds only a
+checked instance name (THREAT-MODEL.md T18b); an update is only the exact
+version and SHA-256 that root wrote into the question record, never a
+version that a channel names.
+
+### What a channel does
+
+A channel has the plugin type `channel` (contract version 1). Unlike a
+sink, it is a long-running process: Telegram needs a long poll. The
+catalog pins it like every plugin, and a unit
+`pullgate-channel@NAME.service` runs `PATH serve` as the channel's user.
+Root and the channel talk only through files of the spool (section 8),
+as root and the listener do today: an outbox that root writes and the
+channel reads, and an inbox that the channel writes and root reads.
+
+- `describe` (one call, as in section 27) says what the channel can do,
+  in `can`: `question` (show a question with its actions), `decision`
+  (bring back a decision), `command` (bring back commands) and `notice`
+  (show a notice). A channel without one of these does not offer it; a
+  channel without `question` and `decision` cannot approve.
+- **A question** in the outbox holds the question record and the text.
+  The channel shows the text with one button or choice for each action.
+- **A decision** in the inbox holds only: the `question_id`, the
+  `action`, the `approver` (the person's ID inside the channel), the
+  `level` (`chat` or `signed`) and, for `signed`, the `evidence` (the
+  signature, below). It never holds a SHA, a version or a path. Root
+  looks them up in its own record.
+- **A command** in the inbox is one of a fixed list: `check`, `status`,
+  `pause`, `resume`, `ask_again`, `update`, `doctor`, with at most one
+  instance name, checked with the rules of instance names. Root keeps its
+  checks for each, as today (sections 9 and 15). No other text reaches
+  root.
+- **A notice** in the outbox is a short text from root (below).
+
+**Root checks every decision**, in its run, under the instance lock: the
+question is open and not expired by root's clock; the action is one of
+its `actions`; the channel is one that root sent the question to; the
+approver is an `[[approver]]` of that channel (and of the instance's
+subset); the level is the level of the host or higher; and for `signed`,
+root checks the signature itself. A decision that fails any check is
+refused, logged, and writes nothing. Then root records the decision
+(one use) and acts as today (section 10).
+
+### Trust
+
+A channel can say "approved", so it is trusted like a recipe, and more
+narrowly than root:
+
+- root installs it; the catalog pins it by version and SHA-256 (section
+  27), and doctor checks it;
+- it runs as its own user (today the listener user), never as root and
+  never as a check user, and the user of one channel is not the user of
+  another channel;
+- it can write only into its own inbox: decisions for open questions, and
+  commands of the fixed list. It cannot read root's state, the trees, the
+  config of an instance, or another channel's files;
+- its secret (a bot token, for example) is a file that only its user can
+  read; root never reads it.
+
+At the level `chat`, root must believe the channel's word that the
+approver tapped, as it believes the listener today (rule 4). The level
+`signed` removes that trust: the channel only carries a signature that it
+cannot make.
+
+### Assurance levels
+
+The level is a host setting: `approval_level = "chat"` (the default) or
+`"signed"` in the instance config; `listener.toml` may set a floor for
+every instance.
+
+- **`chat`**: the channel saw a known approver choose the action in the
+  configured chat or room, on the original question message, and the
+  message was not edited. For Telegram these are the checks of section 9
+  and THREAT-MODEL.md T1, as today.
+- **`signed`**: the approver's own device signed the question record with
+  a passkey (WebAuthn). The challenge is the SHA-256 of the canonical
+  record: the fields of "What the core keeps" except `decision`, in a
+  fixed order, as JSON with no spaces. Root checks the signature with
+  the public key of the `[[approver]]`, the relying party ID of the host
+  config, and the challenge that it computes from its own record; so a
+  signature of another question, host, instance, SHA or action never
+  matches. A host set to `signed` refuses a `chat` decision, also from
+  the same person. The build adds a WebAuthn library (for example
+  go-webauthn); the pull request gives the reason (AGENTS.md,
+  "Dependencies").
+- **The signing page** must itself show host, instance, action and the
+  full SHA from the record, before the passkey prompt: a passkey prompt
+  alone shows none of them. The page is a static file on an https origin
+  that the owner controls (the relying party ID), opened from a link in
+  the channel that holds the record. pullgate serves no page (rule 4). A
+  page that shows something else than the record it signs is a phishing
+  risk that root cannot see (THREAT-MODEL.md T36).
+
+### More than one channel
+
+The instance config may name several channels. Root writes the question
+to the outbox of each channel that can show it. The first valid decision
+wins (root takes the inbox files under the lock, in the order of their
+write time, and records one decision). Root then writes a `closed` entry
+to the outbox of every other channel, and each channel closes or edits
+its message ("Decided on another channel."). A decision that comes later
+is refused as a decision for a closed question.
+
+### Notices
+
+Notices (applied, failed, paused, drift, a new release …) stay a channel
+capability (`notice`), and are not moved to the sinks of section 28:
+
+- the owner decides in the channel, and some notices carry a button (a
+  drift re-apply, an update), which is a question in disguise: such a
+  button gets a question record of its own (one use, an expiry), like a
+  question;
+- a sink is for machines (a dashboard, GitHub), cannot carry a decision,
+  and is not trusted to show anything to the owner.
+
+A notice may also go to sinks as an event, as today; a sink never
+approves.
+
+### The move from today's Telegram code
+
+- Today's listener becomes the first channel plugin,
+  `code6x.pullgate/channel-telegram`, built into the pullgate binary
+  (`args = ["plugin", "channel-telegram"]`, pinned with sha256 =
+  "pullgate"), so `pullgate update` updates it with the binary.
+- Its config becomes a `[[channel]]` in `listener.toml` (name, plugin,
+  `secret_file`, settings `chat_id` and `api_url`) and one `[[approver]]`
+  for the owner. The old keys `owner_id`, `chat_id`, `api_url` and
+  `token_file` keep working for at least six releases and until a date
+  that the build pull request writes down; until then they mean that
+  channel and that approver. `pullgate doctor` prints the exact new
+  config, as it does for an old `[github]` block (section 22), and a note
+  with the date.
+- The checks of a tap, the edit-hash check, `/check`, `/status`,
+  `/pause`, `/resume`, `/ask_again`, `/update` and `/doctor` move with
+  it, unchanged.
+- `pullgate bootstrap` writes the new config. The Windows agent moves in
+  a later step; until then it keeps its own Telegram code.
+
+### No port
+
+pullgate still opens no port. Every channel on the host connects out
+only, as Telegram's long poll does today (rule 4). A channel that can
+only receive webhooks needs a relay outside the host that the channel
+polls; the relay is outside the gate, and at the level `chat` it is
+trusted like the channel. At the level `signed` it can drop a decision,
+but not make one.
+
 ## Windows
 
 The Windows file checks use a handle opened without following the final reparse point. Managed files
