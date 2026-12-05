@@ -272,7 +272,11 @@ func (c *Catalog) validateEntry(i int, p *Entry) error {
 	}
 	for _, kv := range p.Env {
 		k, v, ok := strings.Cut(kv, "=")
-		if !ok || !envRE.MatchString(k) || strings.HasPrefix(k, "PULLGATE_") || strings.HasPrefix(k, "LD_") || k == "PATH" {
+		if !ok {
+			// No value is printed: the entry may hold a secret.
+			return c.errf(i, "env", "an entry has no '='. Fix: write NAME=value")
+		}
+		if !envRE.MatchString(k) || strings.HasPrefix(k, "PULLGATE_") || strings.HasPrefix(k, "LD_") || k == "PATH" {
 			return c.errf(i, "env", "%q cannot be set. Fix: write NAME=value, with a NAME of A-Z, 0-9 and _, and not PATH, LD_* or PULLGATE_*", k)
 		}
 		if len(v) > 1024 || strings.ContainsAny(v, "\x00\n") {

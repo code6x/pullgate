@@ -944,6 +944,10 @@ func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, 
 		if desc, err := c.DescribeCheck(ctx, s.Plugin); err != nil {
 			d.problem(what, err.Error())
 			return
+		} else if ccred, cerr := p.UserFor(sink.OpCheck, rules); desc.Has(sink.OpCheck) && (cerr != nil || ccred.UID != cred.UID) {
+			// check reads what publish reads: as another user its answer
+			// says nothing about the delivery.
+			d.note(what, "the plugin's check is not run: the catalog sets another user for check than for publish. Fix: set the same user for both")
 		} else if desc.Has(sink.OpCheck) {
 			settings, err := sink.SettingsJSON(s)
 			if err != nil {

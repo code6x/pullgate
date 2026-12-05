@@ -17,6 +17,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/plugin"
+	"github.com/code6x/pullgate/internal/testgit"
 )
 
 func testCfg(sinks ...string) *config.Instance {
@@ -32,7 +33,7 @@ func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)
 
 func newEmitter(t *testing.T, cfg *config.Instance) *Emitter {
 	t.Helper()
-	return &Emitter{Cfg: cfg, Dir: Dir(t.TempDir()), UID: uint32(os.Geteuid()), Log: quiet()}
+	return &Emitter{Cfg: cfg, Dir: Dir(testgit.PrivateDir(t)), UID: uint32(os.Geteuid()), Log: quiet()}
 }
 
 const sha1 = "1111111111111111111111111111111111111111"
@@ -536,5 +537,23 @@ func TestEventCheck(t *testing.T) {
 		if e.Check() == nil {
 			t.Errorf("%s: the event passed", name)
 		}
+	}
+}
+
+// A state folder that another user can write is refused: no delivery
+// runs and no plugin is called.
+func TestDeliverRefusesAnUnsafeStateDir(t *testing.T) {
+	q := newEmitter(t, testCfg("one"))
+	q.Emit(Applied, Data{SHA: sha2})
+	inst := filepath.Dir(q.Dir)
+	if err := os.Chmod(inst, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chmod(inst, 0o700) }()
+	p := &fakePub{}
+	c := &clock{t: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)}
+	err := deliverer(q, p, c).Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "not safe") || len(p.seen) != 0 {
+		t.Fatalf("err %v, %d calls", err, len(p.seen))
 	}
 }

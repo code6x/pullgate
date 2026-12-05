@@ -245,6 +245,7 @@ func TestCatalogChecks(t *testing.T) {
 		{"unknown op user", ok("[plugin.users]\nfly = \"x\""), "not an operation"},
 		{"env PATH", ok(`env = ["PATH=/tmp"]`), "cannot be set"},
 		{"env LD", ok(`env = ["LD_PRELOAD=/tmp/x.so"]`), "cannot be set"},
+		{"env no =", ok(`env = ["TOKENVALUE-do-not-print"]`), "an entry has no '='"},
 		{"timeout", ok(`timeout = "1h"`), "out of range"},
 		{"output", ok(`output_limit = 10`), "out of range"},
 		{"twice", ok("") + ok(""), "listed twice"},
@@ -256,6 +257,9 @@ func TestCatalogChecks(t *testing.T) {
 			_, err := f.catalog(t, tc.text)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err %v, want %q", err, tc.want)
+			}
+			if strings.Contains(err.Error(), "do-not-print") {
+				t.Fatal("the error prints the value of an env entry")
 			}
 		})
 	}

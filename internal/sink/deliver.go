@@ -17,6 +17,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/plugin"
+	"github.com/code6x/pullgate/internal/safedir"
 )
 
 // The limits of the delivery.
@@ -135,6 +136,11 @@ func (d *Deliverer) Run(ctx context.Context) error {
 	}
 	if _, err := os.Lstat(d.Dir); errors.Is(err, os.ErrNotExist) {
 		return nil // no event yet
+	}
+	// The folders above the queue must pass the check of rule 6: no
+	// other user may swap a folder under root's queue.
+	if err := safedir.CheckParents(filepath.Dir(d.Dir), d.UID); err != nil {
+		return fmt.Errorf("the state directory is not safe: %w", err)
 	}
 	if err := ensureDir(d.Dir, d.UID); err != nil {
 		return err

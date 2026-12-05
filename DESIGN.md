@@ -3101,8 +3101,11 @@ state save of its step, while it holds the instance lock: one file for
 each sink in `/var/lib/pullgate/NAME/events/SINK/` (folders 0700, files
 0600, owned by root, written and synced under a temporary name, then
 renamed). This is fast and local: no plugin runs, no network. A crash
-before the event is written loses it; the next start then sends
-`cut_off` for the step. At most 1000 events wait for one sink. When the
+before the event is written loses it. When the step was still in
+progress in the state file (`apply_started`, `rollback_started`), the
+next start sends `cut_off` for it; the event of a step that ended
+(`applied`, `rolled_back`, `failed`, `broken`, …) is lost with no
+`cut_off`, because the saved state no longer names the step. At most 1000 events wait for one sink. When the
 queue is full, the new event is lost, the count in
 `events/SINK/lost` goes up, the log says so, and the apply goes on. A
 problem with the queue is logged and never fails, holds or slows a step.
