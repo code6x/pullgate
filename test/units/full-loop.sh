@@ -826,7 +826,18 @@ if [ -n "$sinklog" ]; then
 	done
 	journalctl --sync || true
 	journalctl --no-pager -o cat -u "pullgate-deliver@$name.service" | grep -q 'msg="deliver: accepted"' || err "pullgate-deliver@$name.service logged no accepted event"
-	pullgate status "$name" | grep -E '^sink: +sink hooks: 0 waiting' || err "pullgate status does not show the sink with nothing waiting"
+	# The receiver logs before it answers: wait until the deliverer has
+	# removed the last event too.
+	i=0
+	until pullgate status "$name" | grep -E '^sink: +sink hooks: 0 waiting'; do
+		i=$((i + 1))
+		if [ "$i" -ge 30 ]; then
+			err "pullgate status does not show the sink with nothing waiting"
+			break
+		fi
+		systemctl start "pullgate-deliver@$name.service" || true
+		sleep 1
+	done
 fi
 
 # The boot unit of an apply that ends with a reboot (DESIGN.md section

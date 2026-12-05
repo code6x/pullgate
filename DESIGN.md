@@ -3126,7 +3126,8 @@ queue or state: it gets its event on stdin.
 | `retry` (also a failed call: a check of the plugin, a timeout, bad JSON, a non-zero exit) | the event waits: 30 seconds, then twice as long each time, at most 1 hour. Later events of the sink wait behind it, so the order holds |
 | `rejected` | the event is dropped, with a log line |
 
-An event is dropped after 24 hours of tries. One run spends at most 5
+An event is dropped after 24 hours of tries, or when a try of it fails
+and it is older than 24 hours (it waited behind others that long). One run spends at most 5
 minutes, shared out among the sinks, so a slow sink does not starve the
 others; a sink whose time is up counts it as a retry. Delivery is **at least once**: a stop after the remote took an
 event, and before root removed it, sends it again with the same `id`. A

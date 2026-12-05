@@ -322,3 +322,19 @@ func TestEventsOfAReapply(t *testing.T) {
 		}
 	}
 }
+
+// A Skip on a re-apply question queues skipped, with sha = old_sha.
+func TestEventsSkipOfAReapply(t *testing.T) {
+	f, sha := reapplyFixture(t, ``, sinkBlock)
+	f.requestReapply()
+	f.run()
+	f.tap(f.ask().Code, "skip")
+	if r := f.apply(); r != Skipped {
+		t.Fatalf("apply: %s", r)
+	}
+	evs := queuedEvents(t, f)
+	last := evs[len(evs)-1]
+	if last.Data.Event != sink.Skipped || last.Data.SHA != sha || last.Data.OldSHA != sha {
+		t.Fatalf("%s: %+v", eventNames(evs), last.Data)
+	}
+}

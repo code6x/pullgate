@@ -167,6 +167,7 @@ func (e *Env) handle(ctx context.Context, st *state.State, a spool.Approval) (Re
 	if a.Action == "skip" && q.Reapply {
 		e.Log.Info("skipped: the applied commit is not applied again", "sha", q.SHA)
 		e.reply(q.ID, "Skipped. "+code(q.SHA)+" is not applied again. A new drift notice comes when the drift changes.")
+		e.emit(sink.Skipped, sink.Data{SHA: q.SHA, OldSHA: q.SHA})
 		return Skipped, false, nil
 	}
 	if a.Action == "skip" {

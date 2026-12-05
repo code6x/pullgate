@@ -228,8 +228,8 @@ func (s *suite) timeout(t *testing.T) {
 	if err == nil && out.Result != sink.Retry {
 		t.Fatalf("a hanging remote: %+v", out)
 	}
-	if err != nil && !errors.As(err, &pe) {
-		t.Fatalf("%v", err)
+	if err != nil && (!errors.As(err, &pe) || !strings.Contains(pe.Reason, "timed out")) {
+		t.Fatalf("a hanging remote must end in the timeout of the catalog or a retry answer, not: %v", err)
 	}
 	if time.Since(start) > 10*time.Second {
 		t.Fatal("the timeout did not stop the plugin")
