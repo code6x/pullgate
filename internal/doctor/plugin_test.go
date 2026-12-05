@@ -241,3 +241,31 @@ func TestSinkPluginCheckOtherUser(t *testing.T) {
 		t.Fatal("check ran as another user than publish")
 	}
 }
+
+// TestBuiltinVerifierSigstore: doctor shows verify-sigstore with its
+// version, and its trusted root: a missing or bad one is a note, not a
+// problem; a good one is named.
+func TestBuiltinVerifierSigstore(t *testing.T) {
+	f := newFix(t)
+	old := verifierSigstoreRoot
+	t.Cleanup(func() { verifierSigstoreRoot = old })
+	verifierSigstoreRoot = filepath.Join(f.base, "no-root.json")
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "verifier code6x.pullgate/verify-sigstore: builtin, version ") ||
+		!strings.Contains(f.out.String(), "but it has no trusted root it can use") {
+		t.Fatalf("a missing trusted root: %d problems:\n%s", n, f.out.String())
+	}
+	dir := testgit.PrivateDir(t)
+	verifierSigstoreRoot = filepath.Join(dir, "trusted-root.json")
+	if err := os.WriteFile(verifierSigstoreRoot, []byte(`{"mediaType":"application/vnd.dev.sigstore.trustedroot+json;version=0.1"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "with the trusted root "+verifierSigstoreRoot+" (1)") {
+		t.Fatalf("a good trusted root: %d problems:\n%s", n, f.out.String())
+	}
+	if err := os.Chmod(verifierSigstoreRoot, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "but it has no trusted root it can use") {
+		t.Fatalf("a trusted root that others can change: %d problems:\n%s", n, f.out.String())
+	}
+}

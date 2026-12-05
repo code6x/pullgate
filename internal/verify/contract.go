@@ -36,7 +36,7 @@ func init() {
 	// verify reads a downloaded file and its evidence, never the commit
 	// of an instance before the tap.
 	plugin.Register(Type, plugin.Contract{Version: ContractVersion, Ops: map[string]plugin.Op{OpVerify: {}}})
-	plugin.Builtins = append(plugin.Builtins, Builtin("verify-gh"))
+	plugin.Builtins = append(plugin.Builtins, Builtin("verify-gh"), Builtin("verify-sigstore"))
 }
 
 // Owner is the owner part of the IDs of the verifiers that pullgate

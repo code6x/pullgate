@@ -1340,6 +1340,18 @@ release may be used. The risks:
   folders), and does not run a gh that fails those checks; only then
   does the version show. (The line of a manager's gh is the older check
   of a fetch, section 23.)
+- **verify-sigstore and its trusted root.** verify-sigstore trusts the
+  logs and certificate authorities of the trusted root file, so that file
+  is inside the trust boundary, like the catalog: a file of root (or the
+  plugin's user), in safe folders, checked before each read, and
+  written only by the owner. A stale root refuses good bundles after
+  Sigstore changes its keys (fail closed); it never accepts more. It
+  checks the log entry (its signed time, its proof and checkpoint, and
+  that it is of this signature and certificate) and the chain at the
+  logged time, so a certificate is only good while it was valid. It does
+  not check the certificate transparency timestamps of the certificate.
+  A bundle with a message signature is refused, because it does not sign
+  the file name.
 - **The first verifier.** A verifier must not be checked only by
   itself. A first install has no pullgate on the host yet, so
   `install.sh` runs gh itself: a gh that the owner gives (`--gh`), or gh
