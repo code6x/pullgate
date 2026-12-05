@@ -1333,6 +1333,15 @@ release may be used. The risks:
 - **A verifier that hangs or fails.** The catalog's time limit kills it.
   An error, a timeout or a bad answer is a refusal: nothing is used.
 
+- **Where it is used.** `pullgate recipe fetch` checks each recipe
+  through a verifier: verify-gh in its own process by default, or
+  `--verifier ID` of the catalog, which must have the user root (it
+  must read the private copy of root; another user is refused before any
+  download). The private copy is in a new 0700 folder of root under the
+  temporary folder of the process; the unpack uses the bytes in memory
+  that were hashed, not the copy. Only the owner on the command line names it;
+  a commit, a recipe or `instances.toml` cannot.
+
 **What is left.** A hostile verifier in the catalog can accept any file.
 Add only verifiers that you trust as much as root. The trust root of
 Sigstore that gh uses is gh's own; pullgate does not check it.

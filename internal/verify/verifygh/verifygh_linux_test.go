@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/code6x/pullgate/internal/testgit"
 	"github.com/code6x/pullgate/internal/verify"
@@ -82,7 +85,7 @@ func settingsOf(gh string) json.RawMessage {
 func TestConformance(t *testing.T) {
 	gh, _ := fakeGH(t, MinGH)
 	verifytest.Run(t, verifytest.Plugin{
-		ID: verify.GH, Impl: &Impl{}, Settings: settingsOf(gh), Evidence: bundle,
+		ID: verify.GH, Impl: &Impl{OwnGroup: true}, Settings: settingsOf(gh), Evidence: bundle,
 		// gh prints good claims but exits 1: a refusal.
 		Broken: func(t *testing.T, dir string, c verify.Claims) string {
 			return write(t, dir, "BROKEN\n", resultOf(c))
@@ -202,8 +205,46 @@ func TestRunRefusesTooMuchOutput(t *testing.T) {
 	if err := os.WriteFile(big, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := run(context.Background(), big); err == nil || !strings.Contains(err.Error(), "over") {
+	if _, err := run(context.Background(), true, big); err == nil || !strings.Contains(err.Error(), "over") {
 		t.Fatalf("err = %v, want a refusal of too much output", err)
+	}
+}
+
+// A gh that leaves a child with its stdout open does not hold the call
+// past the time limit: the process group is killed.
+func TestRunKillsTheProcessGroup(t *testing.T) {
+	dir := testgit.PrivateDir(t)
+	hang := filepath.Join(dir, "hang")
+	if err := os.WriteFile(hang, []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := run(ctx, true, hang); err == nil {
+		t.Fatal("a gh that hangs gave no error")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("run waited %s", d)
+	}
+}
+
+// Without OwnGroup (through the catalog) gh stays in the process group
+// of the plugin, so the catalog's kill of that group ends gh too.
+func TestRunGroup(t *testing.T) {
+	dir := testgit.PrivateDir(t)
+	pg := filepath.Join(dir, "pg")
+	if err := os.WriteFile(pg, []byte("#!/bin/sh\ncut -d' ' -f5 /proc/$$/stat\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mine := strconv.Itoa(syscall.Getpgrp())
+	out, err := run(context.Background(), false, pg)
+	if err != nil || strings.TrimSpace(string(out)) != mine {
+		t.Fatalf("without own group: pgid %q, want %s (%v)", out, mine, err)
+	}
+	out, err = run(context.Background(), true, pg)
+	if err != nil || strings.TrimSpace(string(out)) == mine {
+		t.Fatalf("with own group: pgid %q, the same as this process (%v)", out, err)
 	}
 }
 

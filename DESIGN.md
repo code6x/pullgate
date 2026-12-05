@@ -1917,7 +1917,7 @@ a GitHub release of the project that ships it (code6x/pullgate#55). This
 section has the first step: fetch, check and unpack. README "Recipes" has
 the format and the test options.
 
-`pullgate recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH] [--dir DIR]`,
+`pullgate recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH] [--dir DIR] [--verifier ID]`,
 as root:
 
 1. **The URL** must match
@@ -1926,7 +1926,7 @@ as root:
    `.`). For tests the same path on `http://127.0.0.1:PORT`, with a
    warning. A redirect must stay on HTTPS (GitHub sends release files to
    its storage), at most 5. TLS 1.2 or newer, no proxy.
-2. **gh** is checked before any download: an absolute path, a regular
+2. **gh** is checked before any download (not with `--verifier`): an absolute path, a regular
    file owned by root and not writable by group or others, in safe
    directories (rule 6), version 2.93.0 or newer (the minimum of
    install.sh). It runs with only `PATH`, `LC_ALL`, an empty `HOME` and
@@ -1937,14 +1937,24 @@ as root:
    must match. An add by a manager also pins the SHA-256 of its entry
    (section 23): another one is refused here, before anything is
    written.
-5. **Attestation**: `gh attestation verify` on a private copy, with the
-   bundle, `--repo OWNER/REPO`, `--cert-identity
-   https://github.com/OWNER/REPO/WORKFLOW@refs/heads/main` (WORKFLOW is
-   `.github/workflows/release.yml`, or `--signer-workflow`),
-   `--deny-self-hosted-runners` and `--format json`, at most 5 minutes.
-   A subject of the signed statement must have the name FILE and the
-   SHA-256 of step 4. Then it prints the repo, the tag, the file, the
-   SHA-256 and the identity.
+5. **Attestation**, through a verifier (section 29), on a private copy
+   (a folder of root, 0700), with the policy `github-actions`:
+   OWNER/REPO, the workflow `.github/workflows/release.yml` (or
+   `--signer-workflow`) and the ref `refs/heads/main`. Without
+   `--verifier` it is verify-gh in this process, as root, with the gh of
+   step 2 (`gh attestation verify` with the bundle, `--repo`,
+   `--cert-identity https://github.com/OWNER/REPO/WORKFLOW@refs/heads/main`,
+   `--cert-oidc-issuer`, `--deny-self-hosted-runners` and
+   `--format json`), at most 5 minutes. `--verifier ID` names a verifier
+   of the catalog instead: it runs as its catalog user, within its
+   catalog time limit, and needs `listener.toml` (no plugin runs as the
+   listener user or a check user). It must have the user root in the
+   catalog, so that it can read the private copy: another user, an ID
+   that is not in the catalog or not a verifier is refused before any
+   download. `--gh` together with `--verifier` is refused. Core checks the claims of the answer
+   against the policy, FILE and the SHA-256 of step 4. Then it prints
+   the repo, the tag, the file, the SHA-256, the identity and the
+   verifier.
 6. **Unpack** into `DIR/.tmp-*` (DIR is
    `/usr/local/lib/pullgate/recipes`; the folders are made 0755 and must
    pass the check of rule 6; `OWNER/REPO` is made only after every check).
@@ -3316,7 +3326,10 @@ and an empty config. It reads the claims of the first result whose
 statement names the file with its SHA-256 and that meets the policy. Settings: `gh`, the absolute path of gh
 (default `/usr/bin/gh`). gh must be a file that only the plugin's user
 or root can change, in safe folders, version 2.93.0 or newer. Its output
-is read up to 4 MiB. The catalog entry is built in: the pullgate binary
+is read up to 4 MiB. In root's own process (the default of `recipe
+fetch`) gh runs in its own process group, which is killed at the time
+limit; through the catalog it stays in the plugin's process group, which
+the catalog kills. The catalog entry is built in: the pullgate binary
 with `plugin verify-gh`, pinned to itself, user `root` (as gh ran
 before), time limit 5 minutes.
 
@@ -3329,9 +3342,12 @@ self-hosted runner, an unknown issuer, another repository or repository
 ID, a bad signature, or no bundle at all is refused. The plugin itself refuses
 a profile that it does not list.
 
-**Where it is used.** This step adds the contract, the policy, verify-gh
-and the suite. `pullgate recipe fetch`, `install.sh` and `install.ps1`
-still run gh themselves (sections 16 and 19) until they call the
+**Where it is used.** `pullgate recipe fetch`, bootstrap, the update of
+a recipe and the adds of a manager check each recipe through a verifier
+(section 19, step 5): verify-gh in this process. Only `pullgate recipe
+fetch` can name a verifier of the catalog instead, with `--verifier ID`. `pullgate doctor` names the verifier and
+its version on the line of a manager's gh. `install.sh` and
+`install.ps1` still run gh themselves (section 16) until they call the
 verifier. A caller must give the verifier the same bytes that it
 hashed and then uses: a regular file that only root can write, in a
 folder that only root can write, from the download until its use.

@@ -33,6 +33,7 @@ import (
 	"github.com/code6x/pullgate/internal/sink/firstparty"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/telegram"
+	"github.com/code6x/pullgate/internal/verify"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -60,7 +61,7 @@ commands:
                  one after a tap (pullgate-update.service runs it, as root)
   units          print the units this binary carries, as JSON
   recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH]
-                 [--dir DIR]   download a recipe from a GitHub release,
+                 [--dir DIR] [--verifier ID]   download a recipe from a GitHub release,
                  check its SHA-256 and build attestation, and unpack it,
                  as root; the last line is its folder
   recipe update NAME (--version X.Y.Z | --url URL) [--reinstall] [--gh PATH]
@@ -125,6 +126,22 @@ func deliverCmd(ctx context.Context, log *slog.Logger, name, configDir, stateDir
 		return 1
 	}
 	return 0
+}
+
+// catalogVerifier is the caller of the verifiers of the catalog
+// (DESIGN.md section 29). No verifier runs as the listener user or a
+// check user of an instance of the host; fail closed without the list.
+func catalogVerifier(configDir string, euid uint32) (*plugin.Caller, error) {
+	cat, err := plugin.Load(filepath.Join(configDir, plugin.File), euid, plugin.Builtins)
+	if err != nil {
+		return nil, err
+	}
+	others, err := plugin.HostUsers(configDir, euid)
+	if err != nil {
+		return nil, fmt.Errorf("no verifier runs: %w", err)
+	}
+	return &plugin.Caller{Catalog: cat, UID: euid, Version: version,
+		Rules: plugin.Rules{Others: others, SameUserOK: euid != 0}}, nil
 }
 
 func main() {
@@ -231,6 +248,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	euid := uint32(os.Geteuid()) //nolint:gosec // a uid fits in uint32
 
+	// The shipped plugins report this version, also in this process.
+	firstparty.SetVersion(version)
 	switch cmd := rest[0]; cmd {
 	case "version":
 		_, _ = fmt.Fprintln(stdout, "pullgate", version)
@@ -238,7 +257,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "plugin":
 		// A plugin that pullgate ships, started by root through the
 		// catalog as the plugin's own user (DESIGN.md section 27).
-		firstparty.SetVersion(version)
 		return firstparty.Main(ctx, rest[1:], os.Stdin, stdout, stderr)
 	case "deliver":
 		if len(rest) != 2 {
@@ -391,12 +409,32 @@ func run(args []string, stdout, stderr io.Writer) int {
 		rf.StringVar(&f.Bundle, "bundle", "", "")
 		rf.StringVar(&f.Workflow, "signer-workflow", "", "")
 		rf.StringVar(&f.Dir, "dir", f.Dir, "")
+		rf.StringVar(&f.VerifierID, "verifier", "", "")
 		if err := rf.Parse(rest[3:]); err != nil || rf.NArg() > 0 {
 			return usageErr(stderr, "unknown arguments after pullgate recipe fetch URL")
+		}
+		set := map[string]bool{}
+		rf.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
+		if set["verifier"] && !plugin.ValidID(f.VerifierID) {
+			return usageErr(stderr, fmt.Sprintf("--verifier %q is not a plugin ID. Fix: give OWNER.PROJECT/NAME of a verifier in the catalog", f.VerifierID))
+		}
+		if set["verifier"] && set["gh"] {
+			return usageErr(stderr, "--gh and --verifier together: a verifier of the catalog gets no --gh, it uses its own defaults (verify-gh: /usr/bin/gh). Give one of them")
 		}
 		if euid != 0 {
 			log.Error("recipe", "err", "it must run as root: it writes to "+f.Dir+". Fix: run it with sudo, or as root")
 			return 1
+		}
+		if set["verifier"] {
+			c, err := catalogVerifier(*configDir, euid)
+			if err == nil {
+				err = verify.CheckCatalog(c.Catalog, c.Rules, f.VerifierID)
+			}
+			if err != nil {
+				log.Error("recipe", "err", err)
+				return 78
+			}
+			f.Verifier = c
 		}
 		res, err := f.Fetch(ctx, rest[2])
 		if err != nil {

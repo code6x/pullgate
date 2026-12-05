@@ -284,19 +284,28 @@ cat >"$rgh" <<'EOF'
 set -eu
 if [ "$1" = --version ]; then echo "gh version 2.100.0 (2026-01-01)"; exit 0; fi
 [ "$1 $2" = "attestation verify" ] || exit 9
-f=$3
-shift 3
+# An older pullgate gives the file first; a newer one after "--".
+f=
+case $3 in
+-*) shift 2 ;;
+*) f=$3; shift 3 ;;
+esac
 self=0
+id=https://github.com/example-org/example-recipe/.github/workflows/release.yml@refs/heads/main
 while [ $# -gt 0 ]; do
 	case $1 in
+	--) f=$2; shift 2 ;;
 	--repo) [ "$2" = example-org/example-recipe ] || exit 1; shift 2 ;;
-	--cert-identity) [ "$2" = https://github.com/example-org/example-recipe/.github/workflows/release.yml@refs/heads/main ] || exit 1; shift 2 ;;
+	--cert-identity) [ "$2" = "$id" ] || exit 1; shift 2 ;;
+	--cert-oidc-issuer) [ "$2" = https://token.actions.githubusercontent.com ] || exit 1; shift 2 ;;
 	--deny-self-hosted-runners) self=1; shift ;;
 	*) shift 2 ;;
 	esac
 done
 [ "$self" = 1 ] || exit 1
-printf '[{"verificationResult":{"statement":{"subject":[{"name":"%s","digest":{"sha256":"%s"}}]}}}]' "$(basename "$f")" "$(sha256sum "$f" | cut -d ' ' -f 1)"
+[ -n "$f" ] || exit 1
+printf '[{"verificationResult":{"statement":{"predicateType":"https://slsa.dev/provenance/v1","subject":[{"name":"%s","digest":{"sha256":"%s"}}]},' "$(basename "$f")" "$(sha256sum "$f" | cut -d ' ' -f 1)"
+printf '"signature":{"certificate":{"issuer":"https://token.actions.githubusercontent.com","subjectAlternativeName":"%s","sourceRepositoryURI":"https://github.com/example-org/example-recipe","buildSignerURI":"%s","sourceRepositoryRef":"refs/heads/main","runnerEnvironment":"github-hosted"}}}}]' "$id" "$id"
 EOF
 chown root:root "$rgh"
 chmod 0755 "$rgh"

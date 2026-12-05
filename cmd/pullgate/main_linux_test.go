@@ -96,7 +96,10 @@ func TestDoctorArgs(t *testing.T) {
 }
 
 func TestRecipeArgs(t *testing.T) {
-	for _, args := range [][]string{{"recipe"}, {"recipe", "use", "x"}, {"recipe", "fetch", "https://github.com/o/r/releases/download/v1.2.3/f.tar.gz", "--nope"}} {
+	u := "https://github.com/o/r/releases/download/v1.2.3/f.tar.gz"
+	for _, args := range [][]string{{"recipe"}, {"recipe", "use", "x"}, {"recipe", "fetch", u, "--nope"},
+		{"recipe", "fetch", u, "--verifier="}, {"recipe", "fetch", u, "--verifier", "not an id"},
+		{"recipe", "fetch", u, "--verifier", "code6x.pullgate/verify-gh", "--gh", "/usr/bin/gh"}} {
 		if code, _, _ := runArgs(t, args...); code != 64 {
 			t.Errorf("pullgate %v: exit %d, want 64", args, code)
 		}

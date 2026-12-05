@@ -93,19 +93,24 @@ func New(t testing.TB) *Release {
 	script := `#!/bin/sh
 if [ "$1" = --version ]; then echo "gh version 2.100.0 (2026-01-01)"; exit 0; fi
 [ "$1 $2" = "attestation verify" ] || exit 9
-f=$3; shift 3
+shift 2
+f=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--repo) [ "$2" = "` + Owner + "/" + Repo + `" ] || { echo "repo mismatch" >&2; exit 1; }; shift 2 ;;
-	--cert-identity) [ "$2" = "https://github.com/` + Owner + "/" + Repo + `/.github/workflows/release.yml@refs/heads/main" ] || { echo "identity mismatch" >&2; exit 1; }; shift 2 ;;
+	--cert-identity) id=$2; [ "$2" = "https://github.com/` + Owner + "/" + Repo + `/.github/workflows/release.yml@refs/heads/main" ] || { echo "identity mismatch" >&2; exit 1; }; shift 2 ;;
+	--cert-oidc-issuer) [ "$2" = "https://token.actions.githubusercontent.com" ] || { echo "issuer mismatch" >&2; exit 1; }; shift 2 ;;
 	--deny-self-hosted-runners) self=1; shift ;;
 	--bundle|--format) shift 2 ;;
-	*) shift ;;
+	--) f=$2; shift 2 ;;
+	*) echo "unknown argument $1" >&2; exit 1 ;;
 	esac
 done
+[ -n "$f" ] || { echo "no file after --" >&2; exit 1; }
 [ "$self" = 1 ] || { echo "no --deny-self-hosted-runners" >&2; exit 1; }
 s=$(sha256sum "$f" | cut -d' ' -f1)
-printf '[{"verificationResult":{"statement":{"subject":[{"name":"%s","digest":{"sha256":"%s"}}]}}}]' "$(basename "$f")" "$s"
+printf '[{"verificationResult":{"statement":{"predicateType":"https://slsa.dev/provenance/v1","subject":[{"name":"%s","digest":{"sha256":"%s"}}]},' "$(basename "$f")" "$s"
+printf '"signature":{"certificate":{"issuer":"https://token.actions.githubusercontent.com","subjectAlternativeName":"%s","sourceRepositoryURI":"https://github.com/` + Owner + "/" + Repo + `","buildSignerURI":"%s","sourceRepositoryRef":"refs/heads/main","runnerEnvironment":"github-hosted"}}}}]' "$id" "$id"
 `
 	if err := os.WriteFile(r.GH, []byte(script), 0o755); err != nil { //nolint:gosec // a test program
 		t.Fatal(err)

@@ -284,3 +284,95 @@ func TestVerifyRefusesAnErrorWithOK(t *testing.T) {
 		t.Fatal("an ok with an error of the call was accepted")
 	}
 }
+
+func TestCheckCatalog(t *testing.T) {
+	lookup := func(name string) (int, int, error) {
+		switch name {
+		case "root":
+			return 0, 0, nil
+		case "pullgate-verify":
+			return 990, 990, nil
+		case "pullgate-listen":
+			return 991, 991, nil
+		}
+		return 0, 0, errors.New("no such user")
+	}
+	rules := plugin.Rules{ListenerUser: "pullgate-listen", Lookup: lookup}
+	root := verify.Builtin("verify-gh")
+	other := verify.Builtin("verify-other")
+	other.User = "pullgate-verify"
+	listen := verify.Builtin("verify-listen")
+	listen.User = "pullgate-listen"
+	missing := verify.Builtin("verify-missing")
+	missing.User = "nobody-here"
+	cat := &plugin.Catalog{Path: "/etc/pullgate/plugins.toml", Plugins: []plugin.Entry{root, other, listen, missing,
+		{ID: "example.tools/sink-x", Type: "sink", User: "root"}}}
+	if err := verify.CheckCatalog(cat, rules, verify.GH); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{
+		verify.Owner + "verify-other":   "not root",
+		verify.Owner + "verify-listen":  "listener user",
+		verify.Owner + "verify-missing": "nobody-here",
+		"example.tools/sink-x":          "not a verifier",
+		"example.tools/verify-none":     "not in the catalog",
+	} {
+		if err := verify.CheckCatalog(cat, rules, id); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: err = %v, want %q", id, err, want)
+		}
+	}
+}
+
+func TestLocalDescribeCheck(t *testing.T) {
+	good := &lying{}
+	l := verify.Local{ID: "example.tools/verify-lie", Impl: good}
+	if _, err := l.DescribeCheck(context.Background(), "example.tools/verify-lie"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := l.DescribeCheck(context.Background(), "example.tools/verify-other"); err == nil {
+		t.Error("another ID passed")
+	}
+	base := good.Describe()
+	for name, f := range map[string]func(d *plugin.Description){
+		"other contract": func(d *plugin.Description) { d.Contract = "sink" },
+		"other version":  func(d *plugin.Description) { d.ContractVersion = 9 },
+		"no verify op":   func(d *plugin.Description) { d.Operations = []string{plugin.Describe} },
+		"other id":       func(d *plugin.Description) { d.ID = "example.tools/x" },
+	} {
+		d := base
+		f(&d)
+		l := verify.Local{ID: "example.tools/verify-lie", Impl: &another{lying{}, d}}
+		if _, err := l.DescribeCheck(context.Background(), "example.tools/verify-lie"); err == nil {
+			t.Errorf("%s: passed", name)
+		}
+	}
+}
+
+// cancelCaller cancels the context during verify, and still answers ok
+// with good claims: a late answer.
+type cancelCaller struct {
+	verifytest.Serve
+	cancel context.CancelFunc
+}
+
+func (c cancelCaller) Call(ctx context.Context, id, op string, in, out any) error {
+	if op == verify.OpVerify {
+		c.cancel()
+		*(out.(*verify.Out)) = verify.Out{OK: true, Claims: verifytest.GitHubClaims(verifytest.GitHubPolicy, "f.tar.gz", sum)}
+		return nil
+	}
+	return c.Serve.Call(ctx, id, op, in, out)
+}
+
+func (c cancelCaller) DescribeCheck(ctx context.Context, id string) (*plugin.Description, error) {
+	return c.Serve.DescribeCheck(ctx, id)
+}
+
+func TestVerifyRefusesALateAnswer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := cancelCaller{verifytest.Serve{Impl: &lying{}}, cancel}
+	if _, err := verify.Verify(ctx, c, "example.tools/verify-lie", in()); err == nil {
+		t.Fatal("an ok after the cancel was accepted")
+	}
+}

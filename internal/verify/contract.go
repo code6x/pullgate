@@ -6,6 +6,7 @@
 package verify
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -306,7 +307,12 @@ func Verify(ctx context.Context, c Caller, id string, in In) (Claims, error) {
 		return Claims{}, fmt.Errorf("verifier %s is not a %s of version %d with the op verify that can check the profile %s. Nothing was checked. Fix: name a verifier that lists the profile", id, Type, ContractVersion, p.Profile)
 	}
 	var out Out
-	if err := c.Call(ctx, id, OpVerify, in, &out); err != nil {
+	err = c.Call(ctx, id, OpVerify, in, &out)
+	if err == nil && ctx.Err() != nil {
+		// An answer after the time limit or a cancel does not count.
+		err = ctx.Err()
+	}
+	if err != nil {
 		return Claims{}, fmt.Errorf("verifier %s could not check %s: %w. Nothing was used. Fix: after a network error, try again; else see the journal", id, in.Name, err)
 	}
 	if !out.OK {
@@ -316,6 +322,71 @@ func Verify(ctx context.Context, c Caller, id string, in In) (Claims, error) {
 		return Claims{}, fmt.Errorf("verifier %s said ok for %s, but %w. Nothing was used. Fix: do not use this file; if the verifier is wrong, fix or replace it", id, in.Name, err)
 	}
 	return out.Claims, nil
+}
+
+// CheckCatalog checks the catalog verifier id before a fetch: it is in
+// the catalog, of the type verifier, and runs as root, so that it can
+// read the private copy of root (DESIGN.md section 19, step 5).
+func CheckCatalog(cat *plugin.Catalog, rules plugin.Rules, id string) error {
+	e := cat.Find(id)
+	if e == nil {
+		return fmt.Errorf("the verifier %s is not in the catalog %s. Fix: add it there, or name another with --verifier", id, cat.Path)
+	}
+	if e.Type != Type {
+		return fmt.Errorf("plugin %s is a %s, not a %s. Fix: name a verifier with --verifier", id, e.Type, Type)
+	}
+	cred, err := e.UserFor(OpVerify, rules)
+	if err != nil {
+		return err
+	}
+	if cred.UID != 0 {
+		return fmt.Errorf("the verifier %s runs as %s, not root, so it cannot read the private copy of the download. Fix: set user = \"root\" for it in %s", id, cred.Name, cat.Path)
+	}
+	return nil
+}
+
+// Local runs a verifier in this process, through Serve, as "pullgate
+// plugin NAME OP" would: the same request, the same checks of the
+// request, and the same answer. Root uses it for verify-gh when no
+// catalog verifier is named, so gh runs as root, as before.
+type Local struct {
+	ID   string
+	Impl Impl
+}
+
+var _ Caller = Local{}
+
+// Call encodes the request, serves it, and decodes the answer.
+func (l Local) Call(ctx context.Context, id, op string, in, out any) error {
+	if id != l.ID {
+		return fmt.Errorf("plugin %s: this in-process verifier is %s", id, l.ID)
+	}
+	data, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := json.Marshal(plugin.Request{Contract: Type, ContractVersion: ContractVersion, Op: op, PluginID: id, Data: data})
+	if err != nil {
+		return err
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Serve(ctx, l.Impl, op, bytes.NewReader(req), &stdout, &stderr); code != 0 {
+		return &plugin.Error{ID: id, Op: op, Reason: plugin.CleanReason(stderr.String())}
+	}
+	return json.Unmarshal(stdout.Bytes(), out)
+}
+
+// DescribeCheck calls describe and checks the ID, the contract and its
+// version, and the op verify.
+func (l Local) DescribeCheck(ctx context.Context, id string) (*plugin.Description, error) {
+	var d plugin.Description
+	if err := l.Call(ctx, id, plugin.Describe, nil, &d); err != nil {
+		return nil, err
+	}
+	if d.ID != id || d.Contract != Type || d.ContractVersion != ContractVersion || !d.Has(OpVerify) {
+		return nil, fmt.Errorf("plugin %s: describe says id %q, contract %q version %d", id, plugin.CleanReason(d.ID), plugin.CleanReason(d.Contract), d.ContractVersion)
+	}
+	return &d, nil
 }
 
 // Impl is the code of one verifier plugin. Describe lists the profiles
