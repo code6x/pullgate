@@ -66,6 +66,8 @@ binary only in the last step, and restarts nothing: it prints what to
 restart. `/update` runs the same script with `--verify-with-installed`:
 then the installed pullgate checks the attestation of the new release
 (`pullgate verify-release`), so the old version checks the new one.
+Add `--verify-with-installed` when you run it by hand to update, too;
+without it, the script checks with gh itself.
 Run it again to update, or update from Telegram with `/update`
 (below). `--reinstall` installs the same version
 again, or replaces a build of unknown version. Exit codes: 0 done or nothing

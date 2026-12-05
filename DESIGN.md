@@ -1555,7 +1555,8 @@ own; never an older one from Telegram):
 1. Write `in_progress` (synced). Give the old binary a second name,
    `DIR/.pullgate.prev` (a hard link), and sync the directory.
 2. Run the built-in `install.sh --version X.Y.Z --sha256 SHA256
-   --forward-only --bin-dir DIR` (and `--gh` from `[updates] gh`). It
+   --forward-only --bin-dir DIR --verify-with-installed` (and `--gh` from
+   `[updates] gh`). It
    downloads the files again and does every check again; the tarball must
    also have the SHA-256 of the question. It renames the new file over
    `DIR/pullgate` as its last step. A failure here installs nothing: root
@@ -1670,12 +1671,13 @@ download that stops in the middle runs nothing. The steps:
       with its SHA-256. It hashes the file itself and refuses it unless
       the SHA-256 is the one of step 9. Without an installed binary the
       flag fails before any download.
-    - Else (a first install: there is no pullgate on the host to trust
-      yet), run `gh attestation verify` itself, `--repo code6x/pullgate`,
+    - Else (whenever the flag is left out: a first install, where there
+      is no pullgate on the host to trust yet, and also a manual run of
+      the script to update), run `gh attestation verify` itself, `--repo code6x/pullgate`,
       `--cert-identity
       https://github.com/code6x/pullgate/.github/workflows/release.yml@refs/heads/main`
       and `--deny-self-hosted-runners`. This gh is the trust anchor of
-      the first install: the owner gives it, or the script pins its
+      a run without the flag: the owner gives it, or the script pins its
       SHA-256 (step 10), and the owner read the script (THREAT-MODEL.md
       T17 and T35).
 12. Take only `pullgate` out of the tarball. Run `pullgate version` from the

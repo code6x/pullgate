@@ -393,17 +393,23 @@ func TestUpdateAsksAndInstalls(t *testing.T) {
 func TestTheInstalledPullgateChecksTheNewOne(t *testing.T) {
 	r := newRig(t)
 	sum := r.publish(release{version: "0.3.0"})
+	calls := func() []string {
+		b, err := os.ReadFile(filepath.Join(r.web, "verify-calls"))
+		if err != nil {
+			t.Fatal("verify-release of the installed pullgate was not called")
+		}
+		return strings.Split(strings.TrimSpace(string(b)), "\n")
+	}
 	q := r.ask(release{version: "0.3.0"})
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("want one check before the question, got %q", got)
+	}
 	if res, ms := r.tap(q.Code, "apply"); res != ResInstalled {
 		t.Fatalf("got %q: %+v", res, ms)
 	}
-	b, err := os.ReadFile(filepath.Join(r.web, "verify-calls"))
-	if err != nil {
-		t.Fatal("verify-release of the installed pullgate was not called")
-	}
-	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	lines := calls()
 	if len(lines) != 2 {
-		t.Fatalf("want one check before the question and one before the install, got %q", lines)
+		t.Fatalf("want one more check before the install, got %q", lines)
 	}
 	for _, l := range lines {
 		if len(strings.Fields(l)) != 11 || !strings.HasPrefix(l, "pullgate "+installed+": verify-release ") {
