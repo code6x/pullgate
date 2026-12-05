@@ -938,9 +938,9 @@ func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, 
 		}
 	}
 	if !d.o.Public {
-		// The plugin checks its settings and its secret, as its own user,
-		// with no network: a sink that cannot deliver shows here, not
-		// only at the first event.
+		// The plugin checks its settings and its secret, as its own user;
+		// check sends nothing (the contract). A sink that cannot deliver
+		// shows here, not only at the first event.
 		if desc, err := c.DescribeCheck(ctx, s.Plugin); err != nil {
 			d.problem(what, err.Error())
 			return

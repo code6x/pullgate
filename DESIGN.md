@@ -3143,7 +3143,11 @@ the last error (the plugin's cleaned reason), and the counts.
 events that wait, the last OK, the last error, the dropped and the lost
 ones. `pullgate doctor` checks each sink: its plugin (section 27), its
 user, its `secret_file` (owned by the sink's user, mode 0600), and shows
-the same line.
+the same line. When the plugin has the operation `check`, and the
+catalog sets the same user for it as for `publish`, doctor calls it: the
+plugin checks its settings and its secret, as its own user, and sends
+nothing (the contract). A "not OK" is a problem with the plugin's
+cleaned reason. `/doctor` does not call it.
 
 **The sink contract** (version 1). `describe` lists in `can` what the
 sink records: `deployment` (a deployment record, like the APIs of

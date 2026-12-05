@@ -1220,7 +1220,7 @@ A plugin (DESIGN.md section 27) is a program that root starts. The risks:
   commit before the tap never runs as root (rule 3). The units set
   `NoNewPrivileges=yes`, so a setuid program gives a plugin nothing
   there. `pullgate doctor` run by hand from a root shell also calls
-  `describe`, outside a unit: the user switch is the same, but without
+  `describe` and a sink's `check`, outside a unit: the user switch is the same, but without
   that unit setting. A plugin also gets the sandbox of
   `pullgate-deliver@.service` (for example `MemoryDenyWriteExecute=yes`);
   a plugin that needs more must say so, and the owner changes the unit

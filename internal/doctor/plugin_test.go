@@ -109,3 +109,33 @@ func TestSinkPluginCheck(t *testing.T) {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
 	}
 }
+
+// When the catalog sets another user for check than for publish, doctor
+// does not run check (its answer would say nothing about the delivery):
+// a note, and the plugin's check never runs.
+func TestSinkPluginCheckOtherUser(t *testing.T) {
+	f := newFix(t)
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := filepath.Join(f.base, "check-ran")
+	body := "#!/bin/sh\ncase \"$1\" in\ndescribe) echo '{\"id\":\"example.tools/sink-three\",\"version\":\"1.0.0\",\"contract\":\"sink\",\"contract_version\":1,\"operations\":[\"describe\",\"publish\",\"check\"],\"can\":[\"event\"]}' ;;\n" +
+		"check) touch " + ran + "; echo '{\"ok\":true}' ;;\nesac\n"
+	f.write("etc/sink-three", body, 0o755)
+	sum := sha256.Sum256([]byte(body))
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.tools/sink-three\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "sink-three")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n[plugin.users]\ncheck = \"nobody\"\n", 0o644)
+	cfgPath := filepath.Join(f.base, "etc", name+".toml")
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/"+name+".toml", string(b)+"\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-three\"\n", 0o600)
+	f.run()
+	if !strings.Contains(f.out.String(), "the plugin's check is not run: the catalog sets another user for check than for publish") {
+		t.Fatal(f.out.String())
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("check ran as another user than publish")
+	}
+}
