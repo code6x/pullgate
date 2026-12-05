@@ -81,9 +81,13 @@ esac
 `
 
 // fakeBin is a fake pullgate: "version" prints the line; "units" prints
-// the file units.
+// the file units; "verify-release" writes its arguments to
+// verify-calls, next to the file units, and runs the gh of its --gh as
+// the real one does.
 func fakeBin(versionLine, units string) []byte {
-	return fmt.Appendf(nil, "#!/bin/sh\ncase $1 in\nversion) echo '%s' ;;\nunits) cat '%s' ;;\n*) exit 1 ;;\nesac\n", versionLine, units)
+	return fmt.Appendf(nil, "#!/bin/sh\ncase $1 in\nversion) echo '%s' ;;\nunits) cat '%s' ;;\n"+
+		"verify-release) echo \"%s: $*\" >>'%s'; gh=; while [ $# -gt 0 ]; do [ \"$1\" = --gh ] && gh=$2; shift; done; exec \"$gh\" attestation verify ;;\n"+
+		"*) exit 1 ;;\nesac\n", versionLine, units, versionLine, filepath.Join(filepath.Dir(units), "verify-calls"))
 }
 
 type rig struct {
@@ -379,6 +383,37 @@ func TestUpdateAsksAndInstalls(t *testing.T) {
 	// The code works once.
 	if res, ms := r.tap(q.Code, "apply"); res != ResNothing || len(ms) != 1 || strings.Contains(ms[0].Text, "updated") {
 		t.Fatalf("a second tap must install nothing: %q %+v", res, ms)
+	}
+}
+
+// TestTheInstalledPullgateChecksTheNewOne: the check before the question
+// and the install after the tap both go through "verify-release" of the
+// installed (old) pullgate, with the SHA-256 of the tarball and the gh of
+// the config; never through the new binary.
+func TestTheInstalledPullgateChecksTheNewOne(t *testing.T) {
+	r := newRig(t)
+	sum := r.publish(release{version: "0.3.0"})
+	q := r.ask(release{version: "0.3.0"})
+	if res, ms := r.tap(q.Code, "apply"); res != ResInstalled {
+		t.Fatalf("got %q: %+v", res, ms)
+	}
+	b, err := os.ReadFile(filepath.Join(r.web, "verify-calls"))
+	if err != nil {
+		t.Fatal("verify-release of the installed pullgate was not called")
+	}
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want one check before the question and one before the install, got %q", lines)
+	}
+	for _, l := range lines {
+		if len(strings.Fields(l)) != 11 || !strings.HasPrefix(l, "pullgate "+installed+": verify-release ") {
+			t.Fatalf("the check must run in the installed pullgate %s: %q", installed, l)
+		}
+		for _, want := range []string{"verify-release --file /", "/pullgate_0.3.0_linux_amd64.tar.gz --bundle /", "/pullgate_0.3.0.sigstore.json --sha256 " + sum + " --gh " + r.u.Cfg.Updates.GH} {
+			if !strings.Contains(l, want) {
+				t.Errorf("the call %q has no %q", l, want)
+			}
+		}
 	}
 }
 

@@ -110,7 +110,9 @@ func (u *Updater) install(ctx context.Context, st *State, q *Question) (Result, 
 	if u.crash("kept") {
 		return "", errCrash
 	}
-	args := []string{"--version", q.Version, "--sha256", q.SHA256, "--forward-only", "--bin-dir", dir}
+	// The installed pullgate checks the attestation of the new release
+	// (DESIGN.md sections 15 and 29): the old version checks the new one.
+	args := []string{"--version", q.Version, "--sha256", q.SHA256, "--forward-only", "--bin-dir", dir, "--verify-with-installed"}
 	if u.Cfg.Updates.GH != "" {
 		args = append(args, "--gh", u.Cfg.Updates.GH)
 	}

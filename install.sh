@@ -20,7 +20,10 @@
 #   - the SHA-256 of the tarball is the one in SHA256SUMS of the release;
 #   - gh attestation verify, with the bundle file of the release, says that
 #     the release workflow of code6x/pullgate on main built the tarball, on
-#     a runner that GitHub hosts;
+#     a runner that GitHub hosts. With --verify-with-installed, the
+#     installed pullgate checks it (pullgate verify-release, the verifier
+#     verify-gh of DESIGN.md section 29), so the old version checks the
+#     new one; without it (a first install), this script runs gh itself;
 #   - the new pullgate says that it is the version asked for. The
 #     attestation proves which workflow built a file, not its version, so
 #     this check stops an older build that was published under a newer
@@ -85,6 +88,10 @@ the host itself.
                    $gh_version and check its SHA-256)
   --reinstall      install also when this version is installed already,
                    or when the installed pullgate has an unknown version
+  --verify-with-installed
+                   check the attestation with the installed pullgate
+                   (pullgate verify-release, which runs the gh above),
+                   not with gh directly; for pullgate update
   --check-only     check the SHA-256 and the attestation of the newest
                    release (or of --version), but run and install nothing;
                    for pullgate update
@@ -349,6 +356,10 @@ parse_args() {
 			check_only=1
 			shift
 			;;
+		--verify-with-installed)
+			verify_installed=1
+			shift
+			;;
 		--forward-only)
 			forward_only=1
 			shift
@@ -456,6 +467,8 @@ check_paths() {
 			die "$target is not a file; remove it, or give another --bin-dir"
 		fi
 		check_entry "$target" own
+	elif [ -n "$verify_installed" ]; then
+		die "--verify-with-installed needs an installed pullgate, and $target is not there; leave out --verify-with-installed for a first install"
 	fi
 	if [ -n "$gh" ]; then
 		if [ -L "$gh" ] || [ ! -f "$gh" ] || [ ! -x "$gh" ]; then
@@ -705,11 +718,32 @@ get_gh() {
 # hosts. With --bundle, gh needs no login. It gets the trusted root of
 # Sigstore online.
 verify_attestation() {
+	if [ -n "$verify_installed" ]; then
+		verify_with_installed
+		return 0
+	fi
 	say "Checking the build attestation of $tarball with gh $gh_have."
 	gh_max=$max_verify
 	if ! run_gh attestation verify "$tmp/$tarball" --bundle "$tmp/$bundle" \
 		--repo "$repo" --cert-identity "$cert_identity" --deny-self-hosted-runners; then
 		die "gh attestation verify failed or ran longer than $max_verify seconds, so it is not proven that the release workflow built $tarball; read the output of gh above: after a network error, try again; else do not use this release, and report it at https://github.com/$repo/issues"
+	fi
+	say "The attestation is valid: the release workflow of $repo on main built this file."
+}
+
+# verify_with_installed checks the build attestation of the tarball with
+# the installed pullgate: pullgate verify-release runs the verifier
+# verify-gh with the policy that is built into it (the release workflow
+# of code6x/pullgate on main, the stable ID of the repository, a runner
+# that GitHub hosts), and also checks that the signed name of the file is
+# $tarball. It hashes the file itself, and refuses it unless the SHA-256
+# is the one that check_sha256 found. So an older pullgate checks the
+# newer one, and a release never checks itself.
+verify_with_installed() {
+	say "Checking the build attestation of $tarball with the installed $target (verify-release, gh $gh_have)."
+	if ! limited "$max_verify" "$target" verify-release --file "$tmp/$tarball" --bundle "$tmp/$bundle" \
+		--sha256 "$tarball_sha256" --gh "$gh" </dev/null; then
+		die "$target verify-release refused $tarball or ran longer than $max_verify seconds, so it is not proven that the release workflow built it; read its error above: after a network error, try again; else do not use this release, and report it at https://github.com/$repo/issues"
 	fi
 	say "The attestation is valid: the release workflow of $repo on main built this file."
 }
@@ -816,6 +850,7 @@ main() {
 	gh=
 	reinstall=
 	check_only=
+	verify_installed=
 	forward_only=
 	notes_out=
 	pin_sha256=

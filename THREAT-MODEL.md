@@ -691,8 +691,12 @@ workflow did not build, or an older build under a newer name.
 *Defense.* Root runs the copy of `install.sh` that is built into the
 running binary, so the code that checks is the code that was checked and
 installed before. **Before the question is sent** it checks the SHA-256
-from `SHA256SUMS` and runs `gh attestation verify` with the release bundle
-and the release workflow identity. No code of the release runs before the
+from `SHA256SUMS`, and the installed pullgate checks the attestation
+(`install.sh --verify-with-installed`, which runs `pullgate
+verify-release`: verify-gh with the release bundle, the release workflow
+identity, the stable ID of the repository, and the signed name and
+SHA-256 of the file). So the old version checks the new one; the new
+binary never checks itself. No code of the release runs before the
 tap: `--check-only` does not run the new binary. On Apply it downloads the
 files again and does every check of T17 again, and also runs the new
 binary's `pullgate version`. On Apply, the tarball must also have the SHA-256 that the
@@ -1336,6 +1340,16 @@ release may be used. The risks:
   folders), and does not run a gh that fails those checks; only then
   does the version show. (The line of a manager's gh is the older check
   of a fetch, section 23.)
+- **The first verifier.** A verifier must not be checked only by
+  itself. A first install has no pullgate on the host yet, so
+  `install.sh` runs gh itself: a gh that the owner gives (`--gh`), or gh
+  2.102.0 with the SHA-256 that is written in the script, which the owner
+  reads before running it (T17). That gh is the trust anchor. From then
+  on, `pullgate update` passes `--verify-with-installed`: the installed
+  pullgate (`pullgate verify-release`, verify-gh with a policy built into
+  the binary) checks each new release before it is installed, so each
+  new verifier is checked by the old one. `install.ps1` on Windows still
+  runs gh itself.
 - **A verifier that hangs or fails.** The catalog's time limit kills it.
   An error, a timeout or a bad answer is a refusal: nothing is used.
 
