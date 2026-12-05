@@ -377,8 +377,8 @@ func (f *Fetcher) checkGH(ctx context.Context) error { return f.CheckGH(ctx) }
 // that only root can change, in safe folders, version GHMinVersion or
 // newer. doctor and bootstrap --manager use it too.
 func (f *Fetcher) CheckGH(ctx context.Context) error {
-	if !filepath.IsAbs(f.GH) {
-		return fmt.Errorf("--gh %q is not an absolute path", f.GH)
+	if !filepath.IsAbs(f.GH) || filepath.Clean(f.GH) != f.GH {
+		return fmt.Errorf("--gh %q is not a clean absolute path", f.GH)
 	}
 	if err := safedir.CheckFile(f.GH, f.UID, false); err != nil {
 		return fmt.Errorf("--gh: %w", err)

@@ -319,6 +319,27 @@ func Verify(ctx context.Context, c Caller, id string, in In) (Claims, error) {
 	return out.Claims, nil
 }
 
+// CheckCatalog checks the catalog verifier id before a fetch: it is in
+// the catalog, of the type verifier, and runs as root, so that it can
+// read the private copy of root (DESIGN.md section 19, step 5).
+func CheckCatalog(cat *plugin.Catalog, rules plugin.Rules, id string) error {
+	e := cat.Find(id)
+	if e == nil {
+		return fmt.Errorf("the verifier %s is not in the catalog %s. Fix: add it there, or name another with --verifier", id, cat.Path)
+	}
+	if e.Type != Type {
+		return fmt.Errorf("plugin %s is a %s, not a %s. Fix: name a verifier with --verifier", id, e.Type, Type)
+	}
+	cred, err := e.UserFor(OpVerify, rules)
+	if err != nil {
+		return err
+	}
+	if cred.UID != 0 {
+		return fmt.Errorf("the verifier %s runs as %s, not root, so it cannot read the private copy of the download. Fix: set user = \"root\" for it in %s", id, cred.Name, cat.Path)
+	}
+	return nil
+}
+
 // Local runs a verifier in this process, through Serve, as "pullgate
 // plugin NAME OP" would: the same request, the same checks of the
 // request, and the same answer. Root uses it for verify-gh when no

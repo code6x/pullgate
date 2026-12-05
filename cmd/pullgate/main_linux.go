@@ -33,6 +33,7 @@ import (
 	"github.com/code6x/pullgate/internal/sink/firstparty"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/telegram"
+	"github.com/code6x/pullgate/internal/verify"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -417,7 +418,15 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		if f.VerifierID != "" {
+			ghSet := false
+			rf.Visit(func(fl *flag.Flag) { ghSet = ghSet || fl.Name == "gh" })
+			if ghSet {
+				return usageErr(stderr, "--gh and --verifier together: a verifier of the catalog has its own settings. Give one of them")
+			}
 			c, err := catalogVerifier(*configDir, euid)
+			if err == nil {
+				err = verify.CheckCatalog(c.Catalog, c.Rules, f.VerifierID)
+			}
 			if err != nil {
 				log.Error("recipe", "err", err)
 				return 78

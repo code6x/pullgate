@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/verify"
@@ -107,4 +108,41 @@ func TestFetchRefusesWhatTheVerifierCannotProve(t *testing.T) {
 		t.Fatal("fetch with an unknown verifier passed")
 	}
 	r.nothing()
+}
+
+// A verifier that hangs is stopped at the time limit; nothing is written.
+func TestFetchStopsAVerifierThatHangs(t *testing.T) {
+	r := newRel(t, tarball(t, good()))
+	withVerifier(r, &fakeVerifier{out: func(verify.In) verify.Out {
+		time.Sleep(3 * time.Second)
+		return verify.Out{Reason: "too late"}
+	}})
+	r.f.Verifier = slowCaller{verify.Local{ID: testVerifier, Impl: r.f.Verifier.(verify.Local).Impl}}
+	r.f.GHTimeout = 100 * time.Millisecond
+	start := time.Now()
+	if _, err := r.fetch(); err == nil || !strings.Contains(err.Error(), "Nothing was written") {
+		t.Fatalf("fetch: %v", err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("the fetch waited %s for a verifier that hangs", d)
+	}
+	r.nothing()
+}
+
+// slowCaller stops at the end of ctx, as the plugin call does.
+type slowCaller struct{ verify.Local }
+
+func (s slowCaller) Call(ctx context.Context, id, op string, in, out any) error {
+	done := make(chan error, 1)
+	go func() { done <- s.Local.Call(context.WithoutCancel(ctx), id, op, in, out) }()
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s slowCaller) DescribeCheck(ctx context.Context, id string) (*plugin.Description, error) {
+	return s.Local.DescribeCheck(ctx, id)
 }

@@ -1948,8 +1948,10 @@ as root:
    `--format json`), at most 5 minutes. `--verifier ID` names a verifier
    of the catalog instead: it runs as its catalog user, within its
    catalog time limit, and needs `listener.toml` (no plugin runs as the
-   listener user or a check user). It must be able to read the private
-   copy, so it runs as root. Core checks the claims of the answer
+   listener user or a check user). It must have the user root in the
+   catalog, so that it can read the private copy: another user, an ID
+   that is not in the catalog or not a verifier is refused before any
+   download. `--gh` together with `--verifier` is refused. Core checks the claims of the answer
    against the policy, FILE and the SHA-256 of step 4. Then it prints
    the repo, the tag, the file, the SHA-256, the identity and the
    verifier.

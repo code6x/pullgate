@@ -1335,8 +1335,11 @@ release may be used. The risks:
 
 - **Where it is used.** `pullgate recipe fetch` checks each recipe
   through a verifier: verify-gh in its own process by default, or
-  `--verifier ID` of the catalog, which runs as root (it must read the
-  private copy of root). Only the owner on the command line names it;
+  `--verifier ID` of the catalog, which must have the user root (it
+  must read the private copy of root; another user is refused before any
+  download). The private copy is in a new 0700 folder of root under the
+  temporary folder of the process; the unpack uses the bytes in memory
+  that were hashed, not the copy. Only the owner on the command line names it;
   a commit, a recipe or `instances.toml` cannot.
 
 **What is left.** A hostile verifier in the catalog can accept any file.
