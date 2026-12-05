@@ -37,6 +37,7 @@ import (
 	"github.com/code6x/pullgate/internal/telegram"
 	"github.com/code6x/pullgate/internal/verify"
 	"github.com/code6x/pullgate/internal/verify/verifygh"
+	"github.com/code6x/pullgate/internal/verify/verifysigstore"
 )
 
 // Options are the inputs of a doctor run.
@@ -985,6 +986,15 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 // is the version of pullgate (verifygh.Version is set from it).
 func (d *doc) builtinVerifier(ctx context.Context, p plugin.Entry) {
 	what := "verifier " + p.ID
+	if p.ID == verifysigstore.ID {
+		text := fmt.Sprintf("builtin, version %s, %s contract %d: recipe fetch --verifier %s checks with it", verifysigstore.Version, verify.Type, verify.ContractVersion, p.ID)
+		if d.o.Public {
+			d.ok(what, text)
+			return
+		}
+		d.verifierSigstore(what, text)
+		return
+	}
 	text := fmt.Sprintf("builtin, version %s, %s contract %d: recipe fetch checks each recipe with it", verifygh.Version, verify.Type, verify.ContractVersion)
 	if d.o.Public || p.ID != verify.GH {
 		d.ok(what, text)
@@ -992,6 +1002,27 @@ func (d *doc) builtinVerifier(ctx context.Context, p plugin.Entry) {
 	}
 	d.verifierGH(ctx, what, text)
 }
+
+// verifierSigstore checks the trusted root of verify-sigstore, as a
+// check reads it. No root is fine: verify-sigstore is not the default,
+// and only a recipe fetch that names it needs one. A root that is there
+// but bad is a note, not a problem.
+func (d *doc) verifierSigstore(what, text string) {
+	if _, err := os.Lstat(verifierSigstoreRoot); errors.Is(err, fs.ErrNotExist) {
+		d.ok(what, text+"; it has no trusted root yet ("+verifierSigstoreRoot+"), so it is not in use")
+		return
+	}
+	roots, err := verifysigstore.LoadTrustedRoot(verifierSigstoreRoot)
+	if err != nil {
+		d.note(what, text+", but it has no trusted root it can use: "+err.Error())
+		return
+	}
+	d.ok(what, fmt.Sprintf("%s, with the trusted root %s (%d)", text, verifierSigstoreRoot, len(roots)))
+}
+
+// verifierSigstoreRoot is the trusted root of verify-sigstore; tests
+// give another.
+var verifierSigstoreRoot = verifysigstore.DefaultTrustedRoot
 
 // verifierGH checks the gh of verify-gh, as a fetch checks it, within
 // 30 seconds (25 for gh, and at most 5 for its pipes to close). A gh that

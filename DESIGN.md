@@ -1918,7 +1918,11 @@ The checks:
   cannot be read (recipe fetch uses verify-gh in its own process): its
   version and contract, and for verify-gh also its gh (`/usr/bin/gh`),
   checked as a fetch checks it (owner, mode, folders, and a first line
-  `gh version X.Y.Z`), within 30 seconds, and never from `/doctor`. A gh
+  `gh version X.Y.Z`), within 30 seconds, and never from `/doctor`; for
+  verify-sigstore also its trusted root
+  (`/etc/pullgate/sigstore-trusted-root.json`, read with the checks of a
+  call; no root is fine, as verify-sigstore is not the default, but a
+  root that is bad or that others can change is a note). A gh
   that is missing, too old, or that others can change is a note, not a
   problem: only a recipe fetch needs it. A verifier of the catalog file
   gets the checks of every plugin (section 27); its line shows its
@@ -3065,8 +3069,8 @@ pullgate adds an entry for each of them (a **builtin** entry) unless the
 catalog has a `[[plugin]]` with the same `id`. So `pullgate update`
 changes them in the same step as the binary, and they go through the same
 catalog, checks and tests as any other plugin. Today they are
-`sink-http`, `sink-github` (sections 28 and 22) and `verify-gh` (section
-29).
+`sink-http`, `sink-github` (sections 28 and 22), and `verify-gh` and
+`verify-sigstore` (section 29).
 
 **Before each call** root checks again:
 
@@ -3364,6 +3368,49 @@ the catalog kills. The catalog entry is built in: the pullgate binary
 with `plugin verify-gh`, pinned to itself, user `root` (as gh ran
 before), time limit 5 minutes.
 
+**verify-sigstore** (`code6x.pullgate/verify-sigstore`, profiles
+`github-actions` and `keyless`). It checks a Sigstore bundle itself, with
+the Go standard library only: no gh, no network, no new dependency, and
+nothing that is tied to GitHub. It reads a Sigstore trusted root from
+`/etc/pullgate/sigstore-trusted-root.json`: one JSON object, or several,
+one a line. (Its setting `trusted_root` can name another path, but no
+caller passes settings to a verifier of the catalog yet, so today it is
+always this path.) The owner writes it as root, for example with `gh
+attestation trusted-root > /etc/pullgate/sigstore-trusted-root.json`, and
+renews it when Sigstore changes its keys. It must be a file that only the
+plugin's user or root can change, in safe folders; it is read up to
+4 MiB. verify-sigstore checks, and refuses on the first failure:
+
+1. the bundle (version 0.1 to 0.3, up to 4 MiB) has one signing
+   certificate and a DSSE envelope with one signature of an in-toto
+   statement. A bundle with only a public key, or with a message
+   signature (it signs the bytes, not the file name), is refused;
+2. a transparency log entry of a log of the trusted root, whose key was
+   valid at the entry's time: the entry is of the kind `dsse` 0.0.1, of
+   this payload, this signature and this certificate; its signed entry
+   timestamp is good with the log's key; and when the bundle has an
+   inclusion proof, the proof leads to its root hash, and the checkpoint
+   has that size and root and is signed by the log's key. An entry with
+   no signed entry timestamp (a log that only gives a proof and a
+   timestamp authority) is refused for now;
+3. the certificate chains to a certificate authority of the trusted root
+   that was valid then, at the time of the log entry (a Fulcio
+   certificate lives for minutes), and may sign code;
+4. the DSSE signature is good with the key of the certificate;
+5. the statement names the file with its SHA-256. It also hashes the file
+   itself, and refuses it when the SHA-256 is not the one of the request.
+
+The claims are read from the certificate (the identity, and the Fulcio
+extensions: the issuer, the signer workflow, the runner, the source
+repository, its ref and its ID) and from the statement (the subject and
+the predicate type). It does not check the signed certificate
+timestamps of the certificate transparency logs; the transparency log
+entry and its time are the proof that the certificate was used while it
+was valid. Its catalog entry is built in like verify-gh's (user `root`,
+5 minutes). verify-gh stays the default of `recipe fetch` and of
+`pullgate update`: a host has no trusted root until its owner writes
+one. `recipe fetch --verifier code6x.pullgate/verify-sigstore` uses it.
+
 **Conformance.** Every verifier that pullgate ships passes the suite in
 `internal/verify/verifytest`, for each profile it lists: a good fake
 bundle is accepted, and a bundle with a wrong digest, a wrong file name,
@@ -3371,7 +3418,13 @@ the subject of another file, another workflow, another ref, another
 signer identity, a statement that is not a build provenance, a
 self-hosted runner, an unknown issuer, another repository or repository
 ID, a bad signature, or no bundle at all is refused. The plugin itself refuses
-a profile that it does not list.
+a profile that it does not list. verify-sigstore passes it with bundles of
+a made-up Sigstore (its own certificate authority and log), for both
+profiles, the keyless one with a GitLab-style identity; it also passes on
+the real bundle of the release v0.8.0 of pullgate with the public
+Sigstore trusted root, and refuses every change of that bundle (the
+payload, the signature, the time, the log index, the signed entry
+timestamp, the proof, the checkpoint, the log, the kind of the entry).
 
 **Where it is used.** `pullgate recipe fetch`, bootstrap, the update of
 a recipe and the adds of a manager check each recipe through a verifier

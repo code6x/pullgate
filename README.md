@@ -1229,10 +1229,25 @@ note when `/usr/bin/gh` is missing or too old).
 The rules: [DESIGN.md section 27](DESIGN.md#27-plugins-etcpullgatepluginstoml).
 
 The shipped plugins are the sinks `sink-http` and `sink-github`, and the
-verifier `verify-gh`. A verifier checks the evidence of a download (a
+verifiers `verify-gh` and `verify-sigstore`. A verifier checks the evidence of a download (a
 recipe or a release), for example a Sigstore bundle, against a policy of
 the host; pullgate then checks the claims of the answer again. verify-gh
 runs `gh attestation verify`; its one setting is `gh`, the path of gh.
+verify-sigstore checks a Sigstore bundle itself, with no gh and no
+network, for a GitHub build or a keyless signature of another CI (for
+example GitLab): an in-toto statement in a DSSE envelope, logged in the
+transparency log as an entry of the kind `dsse` (other kinds, such as
+`intoto`, are refused for now). It reads the Sigstore trusted root at
+`/etc/pullgate/sigstore-trusted-root.json` (a verifier of the catalog gets
+no settings yet), which you write as root:
+
+```sh
+gh attestation trusted-root > /etc/pullgate/sigstore-trusted-root.json
+pullgate recipe fetch URL --verifier code6x.pullgate/verify-sigstore
+```
+
+Renew the file when Sigstore changes its keys; `pullgate doctor` shows
+it. verify-gh stays the default.
 The rules: [DESIGN.md section 29](DESIGN.md#29-artifact-verifiers-verifier-plugins).
 
 ## The systemd units
