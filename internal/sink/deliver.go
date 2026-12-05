@@ -445,7 +445,11 @@ func Lines(cfg *config.Instance, stateDir string) []string {
 		if !st.LastOK.IsZero() {
 			line += ", last OK " + st.LastOK.UTC().Format("2006-01-02 15:04 MST")
 		}
-		if st.LastError != "" && !st.LastErrorAt.Before(st.LastOK) {
+		// A retry that later passed is not shown after the OK. A dropped
+		// event stays, with its time: an event that the plugin accepted
+		// without a post must not hide why a post was rejected.
+		dropped := strings.HasPrefix(st.LastError, "rejected ") || strings.HasPrefix(st.LastError, "dropped ")
+		if st.LastError != "" && (dropped || !st.LastErrorAt.Before(st.LastOK)) {
 			e := st.LastError
 			if r := []rune(e); len(r) > 100 {
 				e = string(r[:99]) + "…"

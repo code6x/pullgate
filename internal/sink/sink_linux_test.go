@@ -745,3 +745,19 @@ func TestAlertsAfterTheClockWentBack(t *testing.T) {
 		t.Fatalf("muted by a time in the future: %q", a)
 	}
 }
+
+// The reason of a rejected event stays in the status line after a later
+// accepted event; a retry that later passed does not.
+func TestStatusKeepsTheReasonOfADrop(t *testing.T) {
+	q := newEmitter(t, testCfg("one"))
+	q.Emit(ApplyStarted, Data{SHA: sha2, Deployment: "d1"})
+	q.Emit(Resumed, Data{})
+	p := &fakePub{answers: []PublishOut{{Result: Rejected, Reason: "HTTP 422"}, {Result: Accepted}}}
+	c := &clock{t: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)}
+	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if l := Lines(q.Cfg, filepath.Dir(q.Dir)); !strings.Contains(l[0], "last error") || !strings.Contains(l[0], "HTTP 422") {
+		t.Fatal(l)
+	}
+}

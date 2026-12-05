@@ -641,6 +641,15 @@ func (d *doc) github(env *gate.Env) {
 	// block works until the edit.
 	nf := migrationTokenFile(env.Cfg.Name, g.TokenFile)
 	d.note(what, "[github] is the old form of the GitHub deployments. It still works until "+LegacyGitHubUntil+", as the sink github of plugin "+config.LegacyGitHubPlugin+", run as root. Fix: first run: useradd --system --no-create-home --shell /usr/sbin/nologin "+sink.DefaultUser+"; test ! -e "+shellQuote(nf)+" && install -o "+sink.DefaultUser+" -g "+sink.DefaultUser+" -m 0600 -- "+shellQuote(g.TokenFile)+" "+shellQuote(nf)+" (if the file is there already, it is not overwritten: check whose it is)")
+	explicit := 0
+	for _, s := range env.Cfg.Sinks {
+		if !s.Legacy {
+			explicit++
+		}
+	}
+	if explicit >= config.MaxSinks {
+		d.note(what, fmt.Sprintf("%s has %d [[sink]] blocks, the most there may be: remove one in the same edit, or the new one is one too many", env.Cfg.Path, explicit))
+	}
 	d.note(what, "then, in one edit of "+env.Cfg.Path+", remove the [github] block and add these lines:")
 	for _, l := range LegacyGitHubSink(g, nf) {
 		d.note(what, "  "+l)
@@ -1103,6 +1112,10 @@ func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, 
 	}
 	if !d.o.GitHub {
 		d.note(what, "the token is not checked with GitHub; run pullgate doctor --github to check it (GET only)")
+		return
+	}
+	if desc, err := sc.DescribeCheck(ctx, s.Plugin); err != nil || !desc.Has(sink.OpCheck) {
+		d.note(what, "the token is not checked with GitHub: the plugin has no check (describe). Fix: install a sink-github that has it")
 		return
 	}
 	if ccred, cerr := p.UserFor(sink.OpCheck, rules); cerr != nil || ccred.UID != cred.UID {
