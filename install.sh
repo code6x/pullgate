@@ -490,7 +490,7 @@ make_tmp() {
 	real_dir "${TMPDIR:-/tmp}"
 	tmp_parent=$real
 	check_tree "$tmp_parent" shared
-	tmp=$(mktemp -d "$tmp_parent/pullgate-install.XXXXXXXX") ||
+	tmp=$(mktemp -d "${tmp_parent%/}/pullgate-install.XXXXXXXX") ||
 		die "cannot make a temporary directory in $tmp_parent; set TMPDIR to a directory that only root can write, such as /root"
 	check_entry "$tmp" own
 	tmp_fix="set TMPDIR to a directory that only root can write and where programs can run, such as /root"

@@ -169,7 +169,7 @@ func run(ctx context.Context, own bool, gh string, args ...string) ([]byte, erro
 	}
 	defer func() { _ = os.RemoveAll(home) }()
 	cmd := exec.CommandContext(ctx, gh, args...) //nolint:gosec // gh, checked in CheckGH
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + home, "GH_CONFIG_DIR=" + home, "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "NO_COLOR=1"}
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + home, "GH_CONFIG_DIR=" + home, "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "GH_TELEMETRY=false", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "NO_COLOR=1"}
 	cmd.Dir = home
 	// With own, the whole process group of gh is killed at the time
 	// limit; else gh stays in the group of the plugin, which the catalog
