@@ -1352,6 +1352,94 @@ release may be used. The risks:
 Add only verifiers that you trust as much as root. The trust root of
 Sigstore that gh uses is gh's own; pullgate does not check it.
 
+### T36. Approval channels (spec; not built yet)
+
+DESIGN.md section 30 makes Telegram the first approval channel, a plugin.
+These are the threats that the build must close, and how.
+
+- **A channel says "approved" for a question that the owner did not
+  approve.** At the level `chat` root believes the channel, as it believes
+  the listener today (T1): the channel is pinned in the catalog, runs as
+  its own user, and can only write decisions for open questions. At the
+  level `signed` root checks a passkey signature over its own question
+  record, with the approver's public key from the host config: a channel,
+  a relay or a stolen chat account cannot make it.
+- **A decision for something else.** A decision holds only the question
+  ID, the action, the approver and the evidence. Root takes the SHA, the
+  version and the instance from its own record (rule 5), and the signed
+  challenge is made from that record and the chosen action, so a
+  signature of another host, instance, SHA or action never matches: a
+  signed Skip cannot be sent as an Apply. An action that is not in the
+  record is refused.
+- **Replay.** Each question has a fresh random ID; a decision is one use;
+  root checks the expiry by its own clock. A decision for a closed,
+  decided or expired question is refused and logged.
+- **A downgrade.** The level is host config. A channel, a commit or a
+  recipe cannot set it, and a decision carries no level: root takes it
+  from the evidence. A decision with a bad signature is refused, never
+  taken as `chat`. A host set to `signed` refuses a `chat` decision, also
+  from the same person. `/update` needs the highest level of any instance
+  on the host, and an approver that the host lists for updates
+  (`update = true`), not one of an instance subset. A config that cannot
+  approve (no channel that can, no approver, `signed` with no passkey) is
+  an error, never a fallback to `chat`.
+- **A planted passkey.** A key enrolled through a channel or a page could
+  be the attacker's (like a planted owner ID, T21). Enrollment is only
+  `pullgate approver add` as root on the host: root checks the
+  registration and writes the key into root's `listener.toml`. A channel
+  never takes part. Revocation is removing the entry.
+- **A weak signature.** Root checks the type, the exact challenge, the
+  exact origin, no cross-origin, the relying party hash, user presence
+  and user verification, the credential ID, and ES256 or Ed25519 only. A
+  sign count that is not higher than the stored one (when either is not
+  zero) is refused (a cloned key). A synced
+  passkey reports no count; the host can refuse synced passkeys.
+- **One channel as another.** The channel is the inbox folder, and the
+  file's owner must be that channel's user; a decision names no channel.
+  Approver IDs count only within their own channel.
+- **An approver that the host does not know.** Approvers are host config
+  (`[[approver]]`), per channel. A channel cannot add one: the ID it
+  reports must be in the list for that channel and that instance.
+- **A channel reads or changes the gate.** It runs as its own user, not
+  root, not a check user, and not the user of another channel. It reads
+  its outbox and writes its inbox; root checks the owner, the type and
+  the exact content of each inbox file, as it checks the listener's files
+  today (section 8 of DESIGN.md). Its commands are a fixed list with one
+  checked instance name (T18b).
+- **Two channels race.** Root takes the decisions under the instance
+  lock, in the order it reads them (not a time that a channel set); the
+  first valid one wins, and the others get "closed". When one batch holds
+  Apply and Skip for one question, Skip wins. Two decisions can never
+  both apply.
+- **The signing page lies.** The page shows host, instance, action, the
+  full SHA and the text, and computes the challenge itself from what it
+  shows; it never takes a ready challenge. So a channel that puts a false
+  record into the link gets only a signature that root refuses. A page or
+  origin that an attacker changes can show one thing and sign another,
+  and root cannot see it: the page is a static file on an origin that the
+  owner controls (the relying party ID); keep it as safe as the host
+  config.
+- **A port on the host.** None: every channel connects out (rule 4). A
+  webhook relay is outside the host; at `chat` it is trusted like the
+  channel, at `signed` it can only drop a decision.
+- **Notices.** A notice is not a decision. A notice with a button gets
+  its own question record (one use, expiry), and its decision passes
+  every check of a decision, the level too. A sink never approves (T33).
+- **Commands.** A command names its approver, and root checks it (the
+  channel's approvers, the instance subset, `update = true` for an
+  update). Commands never need `signed`.
+
+- **The channel's own process.** systemd starts it, so `pullgate
+  channel-exec` checks the file and its pin as root before it drops to
+  the channel's user and runs it.
+
+**What is left.** At the level `chat`, a hostile or broken channel, or a
+stolen chat account, can approve an open question, as a stolen bot token
+can today (T1). Use `signed` where that matters. With a synced passkey,
+the approver's cloud account can sign too. Commands stay at `chat` on
+every host: a stolen chat account can still pause, resume or ask again,
+as in T18b, but not approve on a `signed` host.
+
 ## 6. Out of scope
 
 - An attacker who is root on the host.

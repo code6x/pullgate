@@ -21,7 +21,8 @@ Core does only this (on Linux; Windows has its own notes in
 2. Show one exact commit in a question
    ([section 9](../DESIGN.md#9-questions-and-approvals),
    [section 12](../DESIGN.md#12-the-message)).
-3. Ask the owner on Telegram.
+3. Ask the owner on Telegram (an approval channel; the spec of other
+   channels is [section 30](../DESIGN.md#30-approval-channels-spec-not-built-yet)).
 4. Apply that commit as root, only after the tap
    ([section 10](../DESIGN.md#10-the-apply)), or with no tap in `auto`
    mode, when the host config says so
