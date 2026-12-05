@@ -178,8 +178,8 @@ func HostView(h Host, cfg *config.Instance, uid uint32) (*View, error) {
 	}
 	for _, e := range ents {
 		n := e.Name()
-		// listener.toml is the listener's config, no instance.
-		if base, ok := strings.CutSuffix(n, ".toml"); ok && config.ValidName(base) && base != "listener" {
+		// listener.toml and plugins.toml are host config, no instances.
+		if base, ok := strings.CutSuffix(n, ".toml"); ok && config.ValidName(base) && !config.ReservedName(base) {
 			add(base)
 			var c struct {
 				Repo struct {

@@ -1212,7 +1212,14 @@ A plugin (DESIGN.md section 27) is a program that root starts. The risks:
   (rule 4: the bot token), and none as a check user (a check runs code
   of a commit before the tap, and could read a plugin's secret). A user
   that cannot be looked up is a refusal. An operation that reads the
-  commit before the tap never runs as root (rule 3). The units set `NoNewPrivileges=yes`.
+  commit before the tap never runs as root (rule 3). The units set
+  `NoNewPrivileges=yes`, so a setuid program gives a plugin nothing
+  there. `pullgate doctor` run by hand from a root shell also calls
+  `describe`, outside a unit: the user switch is the same, but without
+  that unit setting. A plugin also gets the sandbox of
+  `pullgate-deliver@.service` (for example `MemoryDenyWriteExecute=yes`);
+  a plugin that needs more must say so, and the owner changes the unit
+  with a drop-in.
 - **A plugin reads root's secrets.** It gets only its input on stdin and
   a fixed environment: none of root's environment, no file of root's
   state. As its own user, it cannot read root's files.

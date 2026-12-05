@@ -3057,8 +3057,9 @@ url = "https://hooks.example.com/pullgate"
 ```
 
 At most 8 sinks. Root never reads `secret_file`: the plugin does, as its
-own user. The question to the owner is not an event, and no sink sends
-it. Without `[[sink]]` nothing of this runs and no folder is made.
+own user. The question itself (its text, its code, its buttons) is never
+in an event, and no sink sends it: `question_sent` only says that one
+went out. Without `[[sink]]` nothing of this runs and no folder is made.
 
 **The events.** Each is a CloudEvents 1.0 event in structured mode
 (JSON): `specversion`, `id` (random, 128 bits, the same across retries),
@@ -3083,7 +3084,7 @@ the output of a command, a secret, or a path of the host.
 | `rolled_back` | the rollback passed: the old commit is live again | old, new | D2; `service.rolledback` |
 | `broken` | the rollback failed, or a fix forward failed | as its deployment | D2 `rollback_failed`, or D1 `fix_forward` |
 | `cut_off` | an apply in progress was cut off (section 10), or `status --resume` cleared it | as its deployment | its deployment; `stopped` |
-| `paused`, `resumed` | `/pause`, `/resume`, `status --resume` | | |
+| `paused`, `resumed` | `/pause`, `/resume`, `status --resume` (`status --pause` takes no lock, so it queues no event) | | |
 
 The `deployment` links the events of one apply, or of one rollback. It
 is kept in `state.json` (`in_progress.deployment`), so a cut-off names the
@@ -3091,6 +3092,9 @@ deployment of the step that was cut off. An apply that ends with a reboot
 (section 10) keeps it across the boot: `applied`, `failed`,
 `rolled_back` or `broken` come from health after the boot, with the
 deployment of the step that was staged. The staging itself is no event.
+A re-apply of the applied commit (section 25) queues the events of an
+apply (`approved`, `apply_started`, then `applied` or `failed` `held`),
+with `sha` = `old_sha` and a new deployment.
 
 **Root queues, under the lock.** Root writes each event **after** the
 state save of its step, while it holds the instance lock: one file for

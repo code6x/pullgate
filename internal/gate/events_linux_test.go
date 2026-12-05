@@ -288,3 +288,37 @@ func TestEventsBrokenAfterABoot(t *testing.T) {
 		t.Fatalf("cut_off of boot-rollback: %+v", d)
 	}
 }
+
+// A re-apply of the applied commit (DESIGN.md section 25) queues the
+// events of an apply, with sha = old_sha and its own deployment.
+func TestEventsOfAReapply(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		f, sha := reapplyFixture(t, `on_failure = "rollback"`, sinkBlock)
+		f.requestReapply()
+		f.run()
+		if fail {
+			f.touch("fail-apply")
+		}
+		f.tap(f.ask().Code, "apply")
+		want, last := Applied, "applied"
+		if fail {
+			want, last = Held, "failed(held)"
+		}
+		if r := f.apply(); r != want {
+			t.Fatalf("apply: %s", r)
+		}
+		evs := queuedEvents(t, f)
+		evs = evs[len(evs)-4:]
+		if got := eventNames(evs); got != "question_sent approved apply_started "+last {
+			t.Fatalf("events: %s", eventNames(queuedEvents(t, f)))
+		}
+		for _, e := range evs {
+			if e.Data.SHA != sha || e.Data.OldSHA != sha {
+				t.Fatalf("sha and old_sha must be the applied commit: %+v", e.Data)
+			}
+		}
+		if evs[2].Data.Deployment == "" || evs[2].Data.Deployment != evs[3].Data.Deployment {
+			t.Fatalf("the deployment does not link the events: %+v %+v", evs[2].Data, evs[3].Data)
+		}
+	}
+}
