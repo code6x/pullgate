@@ -1235,8 +1235,9 @@ the host; pullgate then checks the claims of the answer again. verify-gh
 runs `gh attestation verify`; its one setting is `gh`, the path of gh.
 verify-sigstore checks a Sigstore bundle itself, with no gh and no
 network, for a GitHub build or a keyless signature of another CI (for
-example GitLab); its one setting is `trusted_root`, a Sigstore trusted
-root that you write as root:
+example GitLab). It reads the Sigstore trusted root at
+`/etc/pullgate/sigstore-trusted-root.json` (a verifier of the catalog gets
+no settings yet), which you write as root:
 
 ```sh
 gh attestation trusted-root > /etc/pullgate/sigstore-trusted-root.json

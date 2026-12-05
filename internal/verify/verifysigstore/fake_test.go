@@ -117,6 +117,7 @@ type parts struct {
 	set           []byte
 	ca            *signer // the CA that signs the certificate; default s
 	setPayload    []byte  // what the log signs
+	usage         []x509.ExtKeyUsage
 	logIndex      int64
 }
 
@@ -129,7 +130,7 @@ func (s *signer) bundle(t *testing.T, c verify.Claims, change func(p *parts, sta
 	if change == nil {
 		change = func(*parts, string) {}
 	}
-	p := &parts{certNotBefore: s.when.Add(-time.Minute), ca: s, logIndex: 4242}
+	p := &parts{certNotBefore: s.when.Add(-time.Minute), ca: s, logIndex: 4242, usage: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning}}
 	change(p, "cert")
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -137,7 +138,7 @@ func (s *signer) bundle(t *testing.T, c verify.Claims, change func(p *parts, sta
 	}
 	tmpl := &x509.Certificate{
 		SerialNumber: big.NewInt(2), NotBefore: p.certNotBefore, NotAfter: p.certNotBefore.Add(10 * time.Minute),
-		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageCodeSigning},
+		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: p.usage,
 	}
 	if c.Identity != "" {
 		u, err := url.Parse(c.Identity)

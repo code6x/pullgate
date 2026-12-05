@@ -150,12 +150,17 @@ func settings(raw json.RawMessage) (Settings, error) {
 	return s, nil
 }
 
+// readLimited reads the regular file p, opened without following a
+// link, up to max bytes.
 func readLimited(p string, max int64) ([]byte, error) {
-	f, err := os.Open(p) //nolint:gosec // a path of root: the evidence, or the trusted root that was checked
+	f, err := os.OpenFile(p, os.O_RDONLY|oNoFollow, 0) //nolint:gosec // a path of root: the evidence, or the trusted root that was checked
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file", p)
+	}
 	b, err := io.ReadAll(io.LimitReader(f, max+1))
 	if err != nil {
 		return nil, err

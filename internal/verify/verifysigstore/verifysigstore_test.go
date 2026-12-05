@@ -6,8 +6,11 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"os"
 	"path/filepath"
 	"strings"
@@ -136,6 +139,28 @@ func TestDenies(t *testing.T) {
 				p.body = []byte(strings.Replace(string(p.body), `"value":"`, `"value":"0`, 1))
 			}
 		}, want: "another payload"},
+		{name: "a certificate that may not sign code", change: func(p *parts, stage string) {
+			if stage == "cert" {
+				p.usage = []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}
+			}
+		}, want: "does not chain"},
+		{name: "a log entry of another certificate", change: func(p *parts, stage string) {
+			if stage != "body" {
+				return
+			}
+			var b map[string]any
+			_ = json.Unmarshal(p.body, &b)
+			sig := b["spec"].(map[string]any)["signatures"].([]any)[0].(map[string]any)
+			sig["verifier"] = base64.StdEncoding.EncodeToString(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.ca.Raw}))
+			p.body, _ = json.Marshal(b)
+		}, want: "another certificate"},
+		{name: "a trusted root behind a symlink", settings: func() json.RawMessage {
+			link := filepath.Join(privateDir(t), "link.json")
+			if err := os.Symlink(root, link); err != nil {
+				t.Fatal(err)
+			}
+			return settingsOf(link)
+		}(), want: "the trusted root"},
 		{name: "a trusted root that others can change", setup: func(t *testing.T, _ string) {
 			if err := os.Chmod(root, 0o666); err != nil {
 				t.Fatal(err)

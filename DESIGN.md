@@ -3371,10 +3371,11 @@ before), time limit 5 minutes.
 **verify-sigstore** (`code6x.pullgate/verify-sigstore`, profiles
 `github-actions` and `keyless`). It checks a Sigstore bundle itself, with
 the Go standard library only: no gh, no network, no new dependency, and
-nothing that is tied to GitHub. Its one setting is `trusted_root`, the
-absolute path of a Sigstore trusted root (default
-`/etc/pullgate/sigstore-trusted-root.json`): one JSON object, or several,
-one a line. The owner writes it as root, for example with `gh
+nothing that is tied to GitHub. It reads a Sigstore trusted root from
+`/etc/pullgate/sigstore-trusted-root.json`: one JSON object, or several,
+one a line. (Its setting `trusted_root` can name another path, but no
+caller passes settings to a verifier of the catalog yet, so today it is
+always this path.) The owner writes it as root, for example with `gh
 attestation trusted-root > /etc/pullgate/sigstore-trusted-root.json`, and
 renews it when Sigstore changes its keys. It must be a file that only the
 plugin's user or root can change, in safe folders; it is read up to

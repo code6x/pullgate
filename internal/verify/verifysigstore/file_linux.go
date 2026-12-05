@@ -5,9 +5,13 @@ package verifysigstore
 import (
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/code6x/pullgate/internal/safedir"
 )
+
+// oNoFollow opens a file without following a link at its last part.
+const oNoFollow = syscall.O_NOFOLLOW
 
 // checkRootFile checks that only the plugin's user or root can change
 // the file p and its folders.

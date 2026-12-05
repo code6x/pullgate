@@ -2,6 +2,10 @@ package verifysigstore
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"os"
@@ -137,6 +141,24 @@ func TestRealReleaseDenies(t *testing.T) {
 		{name: "no certificate authority", roots: func() []TrustedRoot {
 			r := realRoots(t)
 			r[0].CertificateAuthorities = nil
+			return r
+		}(), want: "no certificate authority"},
+		{name: "a checkpoint signed by another key", bundle: func(m map[string]any) {
+			c := entry(m)["inclusionProof"].(map[string]any)["checkpoint"].(map[string]any)
+			text, sigs, _ := strings.Cut(c["envelope"].(string), "\n\n")
+			f := strings.Fields(strings.Split(sigs, "\n")[0])
+			raw, _ := base64.StdEncoding.DecodeString(f[2])
+			k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			h := sha256.Sum256([]byte(text + "\n"))
+			sig, _ := ecdsa.SignASN1(rand.Reader, k, h[:])
+			f[2] = base64.StdEncoding.EncodeToString(append(raw[:4:4], sig...))
+			c["envelope"] = text + "\n\n" + strings.Join(f, " ") + "\n"
+		}, want: "no signature of the log's key"},
+		{name: "a certificate authority that was not valid then", roots: func() []TrustedRoot {
+			r := realRoots(t)
+			for i := range r[0].CertificateAuthorities {
+				r[0].CertificateAuthorities[i].ValidFor.End = r[0].CertificateAuthorities[i].ValidFor.Start
+			}
 			return r
 		}(), want: "no certificate authority"},
 		{name: "a log key that was not valid then", roots: func() []TrustedRoot {
