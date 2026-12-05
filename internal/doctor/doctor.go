@@ -28,8 +28,10 @@ import (
 	"github.com/code6x/pullgate/internal/ghdeploy"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/instances"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/safedir"
+	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram"
@@ -171,6 +173,7 @@ func Run(ctx context.Context, o *Options) int {
 			d.token(ctx, lc, ow)
 		}
 	}
+	d.plugins(ctx, lc, names)
 	for _, n := range names {
 		d.instance(ctx, n, owners)
 	}
@@ -798,5 +801,171 @@ func (d *doc) drift(ctx context.Context, what string, cfg *config.Instance, env 
 		d.note(what, "drift: the last drift run was "+o.now().Sub(rec.RunAt).Round(time.Minute).String()+" ago, more than three timer periods: "+line+". Fix: see journalctl -u pullgate-drift@"+cfg.Name+".service")
 	default:
 		d.note(what, "drift: "+line+", "+o.now().Sub(rec.RunAt).Round(time.Minute).String()+" ago")
+	}
+}
+
+// plugins checks the plugin catalog (DESIGN.md section 27): the file,
+// each plugin file and its SHA-256, the user of each operation, and,
+// but for /doctor from Telegram, the answer of describe. A builtin
+// plugin is checked only when an instance uses it. Then it checks the
+// sinks of each instance (DESIGN.md section 28).
+func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) {
+	used := map[string]bool{}
+	var cfgs []*config.Instance
+	for _, n := range names {
+		if cfg, err := config.Load(d.o.ConfigDir, n, d.o.UID); err == nil {
+			cfgs = append(cfgs, cfg)
+			for _, s := range cfg.Sinks {
+				used[s.Plugin] = true
+			}
+		}
+	}
+	// The users that no plugin runs as come from every instance of the
+	// host, as in pullgate deliver. Without them, no plugin runs here.
+	all := slices.Clone(names)
+	if lc != nil {
+		all = append(all, lc.Instances...)
+	}
+	host, err := config.InstanceNames(d.o.ConfigDir)
+	all = append(all, host...)
+	var others []string
+	known := lc != nil && err == nil
+	for _, n := range all {
+		cfg, err := config.Load(d.o.ConfigDir, n, d.o.UID)
+		if err != nil {
+			known = false
+			continue
+		}
+		others = append(others, cfg.Listener.User, cfg.Commands.CheckUser)
+	}
+	path := filepath.Join(d.o.ConfigDir, plugin.File)
+	cat, err := plugin.Load(path, d.o.UID, plugin.Builtins)
+	if err != nil {
+		d.problem("plugins", err.Error())
+		return
+	}
+	// Not as root (tests), every user is the test user.
+	rules := plugin.Rules{SameUserOK: d.o.UID != 0}
+	if lc != nil {
+		rules.ListenerUser = lc.Updates.ListenerUser
+	}
+	rules.Others = others
+	c := &plugin.Caller{Catalog: cat, UID: d.o.UID, Rules: rules, Version: d.o.Version}
+	bad := map[string]bool{}
+	for _, p := range cat.Plugins {
+		if p.Builtin && !used[p.ID] {
+			continue
+		}
+		if !known {
+			d.problem("plugin "+p.ID, "not run: the listener config or the config of an instance cannot be read, so the users that no plugin may run as are not known. Fix: the problems above, then run pullgate doctor again")
+			bad[p.ID] = true
+			continue
+		}
+		if err := d.plugin(ctx, c, p, rules); err != nil {
+			d.problem("plugin "+p.ID, err.Error())
+			bad[p.ID] = true
+		}
+	}
+	for _, cfg := range cfgs {
+		for _, s := range cfg.Sinks {
+			d.sink(ctx, c, cfg, s, cat, rules, bad[s.Plugin] || !known)
+		}
+	}
+}
+
+func (d *doc) plugin(ctx context.Context, c *plugin.Caller, p plugin.Entry, rules plugin.Rules) error {
+	if _, err := c.Check(p.ID); err != nil {
+		return err
+	}
+	if ct, ok := plugin.ContractOf(p.Type); ok {
+		for _, op := range slices.Sorted(maps.Keys(ct.Ops)) {
+			if _, err := p.UserFor(op, rules); err != nil {
+				return err
+			}
+		}
+	}
+	where := p.Path
+	if p.Builtin {
+		where += " (builtin)"
+	}
+	if d.o.Public {
+		d.ok("plugin "+p.ID, "the file passes its checks")
+		return nil
+	}
+	desc, err := c.DescribeCheck(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	d.ok("plugin "+p.ID, fmt.Sprintf("%s, version %s, %s contract %d", where, desc.Version, desc.Contract, desc.ContractVersion))
+	return nil
+}
+
+// sink checks one [[sink]]: its plugin is a sink of the catalog, its
+// secret file is owned by the sink's user with mode 0600, the plugin's
+// own check of its settings and secret (the operation check, when the
+// plugin has it), and the last delivery.
+func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, s config.Sink, cat *plugin.Catalog, rules plugin.Rules, badPlugin bool) {
+	what := "instance " + cfg.Name + ": sink " + s.Name
+	p := cat.Find(s.Plugin)
+	switch {
+	case p == nil:
+		d.problem(what, "the plugin "+s.Plugin+" is not in "+cat.Path+". Fix: add a [[plugin]] for it, or fix plugin in the [[sink]] block of "+cfg.Path)
+		return
+	case p.Type != sink.Type:
+		d.problem(what, "the plugin "+s.Plugin+" is a "+p.Type+" plugin, not a sink. Fix: name a sink in the [[sink]] block of "+cfg.Path)
+		return
+	case badPlugin:
+		return // its problem is above
+	}
+	cred, err := p.UserFor(sink.OpPublish, rules)
+	if err != nil {
+		d.problem(what, err.Error())
+		return
+	}
+	if s.SecretFile != "" {
+		fi, err := os.Lstat(s.SecretFile)
+		var st *syscall.Stat_t
+		if err == nil {
+			st, _ = fi.Sys().(*syscall.Stat_t)
+		}
+		switch {
+		case err != nil:
+			d.problem(what, "the secret_file "+s.SecretFile+": "+err.Error()+". Fix: write the secret there, owned by "+cred.Name+", mode 0600")
+			return
+		case !fi.Mode().IsRegular() || st == nil || int(st.Uid) != cred.UID || fi.Mode().Perm()&0o077 != 0:
+			d.problem(what, fmt.Sprintf("the secret_file %s must be a regular file owned by %s (the user of the sink), mode 0600. Fix: chown %s %s; chmod 0600 %s", s.SecretFile, cred.Name, cred.Name, s.SecretFile, s.SecretFile))
+			return
+		}
+	}
+	if !d.o.Public {
+		// The plugin checks its settings and its secret, as its own user;
+		// check sends nothing (the contract). A sink that cannot deliver
+		// shows here, not only at the first event.
+		if desc, err := c.DescribeCheck(ctx, s.Plugin); err != nil {
+			d.problem(what, err.Error())
+			return
+		} else if ccred, cerr := p.UserFor(sink.OpCheck, rules); desc.Has(sink.OpCheck) && (cerr != nil || ccred.UID != cred.UID) {
+			// check reads what publish reads: as another user its answer
+			// says nothing about the delivery.
+			d.note(what, "the plugin's check is not run: the catalog sets another user for check than for publish. Fix: set the same user for both")
+		} else if desc.Has(sink.OpCheck) {
+			settings, err := sink.SettingsJSON(s)
+			if err != nil {
+				d.problem(what, err.Error())
+				return
+			}
+			var out sink.CheckOut
+			if err := c.Call(ctx, s.Plugin, sink.OpCheck, sink.CheckIn{Settings: settings, SecretFile: s.SecretFile}, &out); err != nil {
+				d.problem(what, err.Error())
+				return
+			}
+			if !out.OK {
+				d.problem(what, "the plugin "+s.Plugin+" says: "+plugin.CleanReason(out.Reason)+". Fix: correct [sink.settings] or the secret_file of the sink "+s.Name+" in "+cfg.Path)
+				return
+			}
+		}
+	}
+	for _, l := range sink.Lines(&config.Instance{Name: cfg.Name, Sinks: []config.Sink{s}}, filepath.Join(d.o.StateDir, cfg.Name)) {
+		d.ok(what, fmt.Sprintf("plugin %s as user %s; %s", s.Plugin, cred.Name, l))
 	}
 }

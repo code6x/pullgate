@@ -246,8 +246,8 @@ func (o *Options) check() error {
 		if !config.ValidName(in.Name) || seen[in.Name] {
 			return fmt.Errorf("--instance %q: not a valid name, or given twice. Fix: use [a-z0-9][a-z0-9-]{0,31}, once", in.Name)
 		}
-		if in.Name == "listener" {
-			return errors.New("--instance listener: listener.toml is the config of the listener, so no instance may be named listener. Fix: give another name")
+		if config.ReservedName(in.Name) {
+			return fmt.Errorf("--instance %s: %s.toml is the config of the listener or the plugin catalog, so no instance may be named %s. Fix: give another name", in.Name, in.Name, in.Name)
 		}
 		seen[in.Name] = true
 		local, err := gitx.LocalPath(in.URL)

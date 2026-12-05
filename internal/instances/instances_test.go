@@ -187,6 +187,7 @@ func TestHostViewAndItsFile(t *testing.T) {
 	}
 	w("listener.toml", "owner_id = 1\nchat_id = 1\ninstances = [\"manager\", \"only-listed\"]\n")
 	w("manager.toml", "")
+	w("plugins.toml", "") // the plugin catalog: host config, no instance
 	w("by-hand.toml", "")
 	w("by-hand.toml.bak-20261130-070000", "")
 	w("managed-app.toml", "")

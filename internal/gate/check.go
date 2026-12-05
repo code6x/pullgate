@@ -7,6 +7,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
 
 	"github.com/code6x/pullgate/internal/state"
@@ -59,6 +60,7 @@ func (e *Env) pauseRequest(st *state.State) {
 		text = "⏸ " + e.Cfg.Name + " was paused already: " + message.Code(e.Dir.PauseReason())
 	default:
 		e.Log.Info("paused from Telegram")
+		e.emit(sink.Paused, sink.Data{})
 		text = "⏸ " + e.Cfg.Name + " is paused. Nothing is fetched, asked or applied. To go on, send <code>/resume " + e.Cfg.Name + "</code>."
 	}
 	if d := now.Sub(st.PauseNote); d >= CheckInterval || d <= -CheckInterval {
@@ -92,6 +94,7 @@ func (e *Env) resumeRequest(st *state.State) {
 			break
 		}
 		e.Log.Info("resumed from Telegram")
+		e.emit(sink.Resumed, sink.Data{})
 		text = "▶ " + e.Cfg.Name + " goes on."
 		if st.Broken != nil {
 			text += " It is still broken: only a fix forward is asked."

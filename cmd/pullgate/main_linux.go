@@ -26,8 +26,11 @@ import (
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/manager"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/selfupdate"
+	"github.com/code6x/pullgate/internal/sink"
+	"github.com/code6x/pullgate/internal/sink/firstparty"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/telegram"
 )
@@ -44,6 +47,8 @@ commands:
   apply NAME --after-boot
                  health after the boot, when an apply ended with a reboot
                  (pullgate-boot@NAME.service runs it at each boot)
+  deliver NAME   hand the queued events of NAME to its sinks, outside the
+                 instance lock (pullgate-deliver@NAME.service runs it)
   drift NAME     run the drift command on the applied commit and report a
                  new drift once; it changes nothing (the drift timer runs
                  it, as root)
@@ -85,6 +90,40 @@ commands:
                  the commands of a manager instance; pullgate run and
                  pullgate apply start them
   version`
+
+// deliverCmd is pullgate deliver NAME: it hands the queued events to the
+// sinks, outside the instance lock (DESIGN.md section 28).
+func deliverCmd(ctx context.Context, log *slog.Logger, name, configDir, stateDir string, euid uint32) int {
+	cfg, err := config.Load(configDir, name, euid)
+	if err != nil {
+		log.Error("config", "err", err)
+		return 78
+	}
+	if len(cfg.Sinks) == 0 {
+		return 0
+	}
+	cat, err := plugin.Load(filepath.Join(configDir, plugin.File), euid, plugin.Builtins)
+	if err != nil {
+		log.Error("plugins", "err", err)
+		return 78
+	}
+	// No plugin runs as the listener user or a check user of any
+	// instance of the host. Fail closed: without the list, no delivery.
+	others, err := plugin.HostUsers(configDir, euid)
+	if err != nil {
+		log.Error("no delivery", "err", err)
+		return 78
+	}
+	others = append(others, cfg.Commands.CheckUser)
+	c := &plugin.Caller{Catalog: cat, UID: euid, Version: version,
+		Rules: plugin.Rules{ListenerUser: cfg.Listener.User, Others: others, SameUserOK: euid != 0}}
+	d := &sink.Deliverer{Cfg: cfg, Dir: sink.Dir(filepath.Join(stateDir, name)), UID: euid, Plugin: c, Log: log}
+	if err := d.Run(ctx); err != nil {
+		log.Error("deliver", "err", err)
+		return 1
+	}
+	return 0
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -194,6 +233,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version":
 		_, _ = fmt.Fprintln(stdout, "pullgate", version)
 		return 0
+	case "plugin":
+		// A plugin that pullgate ships, started by root through the
+		// catalog as the plugin's own user (DESIGN.md section 27).
+		firstparty.SetVersion(version)
+		return firstparty.Main(ctx, rest[1:], os.Stdin, stdout, stderr)
+	case "deliver":
+		if len(rest) != 2 {
+			return usageErr(stderr, "give the instance name: pullgate deliver NAME")
+		}
+		return deliverCmd(ctx, log.With("instance", rest[1], "step", "deliver"), rest[1], *configDir, *stateDir, euid)
 	case "run", "apply", "status", "drift":
 		sf := flag.NewFlagSet(cmd, flag.ContinueOnError)
 		sf.SetOutput(io.Discard)

@@ -207,7 +207,7 @@ func (o *Options) otherManager(name string) string {
 	}
 	for _, e := range ents {
 		n, ok := strings.CutSuffix(e.Name(), ".toml")
-		if !ok || n == name || n == "listener" || !config.ValidName(n) {
+		if !ok || n == name || config.ReservedName(n) || !config.ValidName(n) {
 			continue
 		}
 		c, err := config.Load(o.EtcDir, n, uint32(os.Geteuid())) //nolint:gosec // a uid fits in uint32

@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -42,12 +43,14 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 	}
 	changed := false
 	var closed *state.Question
+	var cut *state.InProgress
 	if f.Resume {
 		if err := e.Dir.Resume(); err != nil {
 			return err
 		}
 		if st.InProgress != nil {
 			e.ghCutOff(st.InProgress) // queued before the state save
+			cut = st.InProgress
 			st.InProgress = nil
 			changed = true
 		}
@@ -70,6 +73,12 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 		if err := e.Dir.Save(st); err != nil {
 			return err
 		}
+	}
+	if cut != nil {
+		e.emitCutOff(cut)
+	}
+	if f.Resume {
+		e.emit(sink.Resumed, sink.Data{})
 	}
 	if f.Resume {
 		e.ghSend() // so the status below shows the cut-off as sent
@@ -141,6 +150,9 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 	}
 	if l := e.promoLine(st); l != "" {
 		show("promotion", l)
+	}
+	for _, l := range e.sinkLines() {
+		show("sink", l)
 	}
 	if l := e.DriftLine(); l != "" {
 		show("drift", l)

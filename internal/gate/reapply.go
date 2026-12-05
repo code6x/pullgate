@@ -8,6 +8,7 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/ghdeploy"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -112,11 +113,16 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 		return Refused, nil
 	}
 	gk := e.ghStart("apply", sha)
-	st.InProgress = &state.InProgress{Phase: "apply", SHA: sha, OldSHA: sha, Started: e.now()}
+	dep := sink.NewID()
+	st.InProgress = &state.InProgress{Phase: "apply", SHA: sha, OldSHA: sha, Started: e.now(), Deployment: dep}
 	if err := e.Dir.Save(st); err != nil {
 		st.InProgress = nil
 		return "", err
 	}
+	// The same events as an apply, with sha = old_sha (DESIGN.md section
+	// 28).
+	e.emit(sink.Approved, sink.Data{SHA: sha, OldSHA: sha})
+	e.emit(sink.ApplyStarted, sink.Data{SHA: sha, OldSHA: sha, Deployment: dep})
 	e.ghSend()
 	t, err := e.newTrees()
 	if err != nil {
@@ -133,6 +139,7 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 		if err := e.Dir.Save(st); err != nil {
 			return "", err
 		}
+		e.emit(sink.Applied, sink.Data{SHA: sha, OldSHA: sha, Deployment: dep})
 		e.clearDrift()
 		e.Log.Info("applied again", "sha", sha)
 		e.reply(q.ID, withReport("✅ Applied "+code(sha)+" again. The next drift run checks the host.", report))
@@ -143,6 +150,7 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 	if err := e.Dir.Save(st); err != nil {
 		return "", err
 	}
+	e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: sha, Deployment: dep, Outcome: sink.OutcomeHeld})
 	e.Log.Error("the apply of the same commit again failed; it is held", "sha", sha)
 	e.reply(q.ID, withReport("❌ The apply of "+code(sha)+" again failed ("+message.Reason(err.Error())+"). No rollback: there is no older commit to go to. It is held, and the applied commit stays "+code(sha)+". A newer commit will be asked, so you can fix it forward.", report))
 	return Held, nil

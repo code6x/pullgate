@@ -1,0 +1,16 @@
+# /etc/pullgate/plugins.toml: the plugin catalog (DESIGN.md section 27).
+# Owned by root, mode 0644 or 0600. The plugins that pullgate ships need
+# no entry here; list a plugin from elsewhere, or change the user or the
+# limits of a shipped one.
+
+[[plugin]]
+id = "example.tools/sink-example"     # full, stable ID: OWNER.PROJECT/NAME
+type = "sink"                         # the contract
+path = "/usr/local/lib/pullgate/plugins/sink-example"
+version = "1.4.0"                     # what its describe reports
+# sha256sum /usr/local/lib/pullgate/plugins/sink-example
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+timeout = "30s"                       # 1s to 10m
+output_limit = 65536                  # 1024 to 1048576 bytes
+user = "pullgate-sink"                # its own system user: useradd --system pullgate-sink
+env = ["EXAMPLE_LEVEL=2"]

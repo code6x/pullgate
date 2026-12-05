@@ -135,7 +135,9 @@ pullgate bootstrap --instance config-repo --repo git@github.com:example/config-r
    doctor finds no problem, it enables `pullgate-listen.service` and
    restarts it (one start, so it reads the new `listener.toml`), and runs
    `systemctl enable --now` for `pullgate-apply@NAME.path`,
-   `pullgate-run@NAME.timer`, `pullgate-check@NAME.path` (for `/check`)
+   `pullgate-run@NAME.timer`, `pullgate-check@NAME.path` (for `/check`),
+   `pullgate-deliver@NAME.path` and `pullgate-deliver@NAME.timer` (the
+   events for the sinks; they end at once without `[[sink]]`)
    and `pullgate-update.timer` and `pullgate-update.path` (release notices
    and `/update`). A problem enables nothing: fix it, and run bootstrap
    again. Then it runs doctor again, with the units running; a problem
@@ -1144,6 +1146,56 @@ The `ansible` recipe that pullgate ships
 of this for you, with a `check` and a `summary` that read the files only
 as data, and a dry run as root after Apply. Its README says what the
 question can show before the tap, and why.
+
+## Events and sinks (optional)
+
+Root can report what happens to an instance (a question sent, an approval,
+an apply, a failure, a rollback, a cut-off, a pause) as
+[CloudEvents](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md)
+to one or more **sinks**. A sink never holds or fails an apply: root only
+writes the event to a local queue, and `pullgate-deliver@NAME.service`
+hands it to the sink later, with retries, as the sink's own user.
+
+The shipped sink `code6x.pullgate/sink-http` POSTs each event to a url,
+signed with HMAC-SHA256. As root, make its own system user
+`pullgate-sink` (no home, no shell), and a random secret of at least 16
+characters in `/etc/pullgate/config-repo.hooks-secret` (for example the
+output of `openssl rand -hex 32`), owned by `pullgate-sink`, mode 0600.
+
+Then add to `/etc/pullgate/config-repo.toml`:
+
+```toml
+[[sink]]
+name = "hooks"
+plugin = "code6x.pullgate/sink-http"
+secret_file = "/etc/pullgate/config-repo.hooks-secret"
+[sink.settings]
+url = "https://hooks.example.com/pullgate"
+```
+
+The receiver checks the header `X-Pullgate-Signature-256: sha256=HEX`
+(the HMAC-SHA256 of the body with the secret) and drops an event whose
+`id` it has seen. `pullgate status NAME` shows a line for each sink with
+its last error, and `pullgate doctor` checks the sink, its user and its
+secret file. An event is a report: it never approves anything. The
+events, the queue and the contract:
+[DESIGN.md section 28](DESIGN.md#28-lifecycle-events-and-sinks-sink).
+
+## Plugins
+
+A plugin does one kind of work for pullgate behind a fixed contract. The
+plugins of a host are listed in `/etc/pullgate/plugins.toml`, owned by
+root (an example: [contrib/examples/plugins.toml](contrib/examples/plugins.toml)).
+Each entry has a full ID, the type, the path, the version, the SHA-256 of
+the file, a timeout, an output limit and the user of each operation.
+Before each call, root checks the file (owner, mode, folders) and its
+SHA-256; a changed file does not run. A commit never chooses a plugin.
+
+The plugins that pullgate ships need no entry: they are the pullgate
+binary itself, and `pullgate update` updates them with it. Add an entry
+only for another plugin, or to change the user or the limits of a shipped
+one. `pullgate doctor` checks each plugin and prints one line for it.
+The rules: [DESIGN.md section 27](DESIGN.md#27-plugins-etcpullgatepluginstoml).
 
 ## The systemd units
 

@@ -177,6 +177,7 @@ func TestRecipeDeny(t *testing.T) {
 		{"dir", tpl(strings.Replace(recipeTemplate, "[repo]\n", "[repo]\ndir = \"app\"\n", 1)), nil, "", "it sets [repo] dir"},
 		{"listener", tpl(recipeTemplate + "[listener]\nuser = \"root\"\n"), nil, "", "[listener]"},
 		{"instances", tpl(recipeTemplate + "[instances]\nallow = [{ repo = \"other-org/other-recipe\" }]\n"), []string{"--repo-dir", "app"}, "", "it sets [instances]"},
+		{"sink", tpl(recipeTemplate + "[[sink]]\nname = \"hooks\"\nplugin = \"code6x.pullgate/sink-http\"\n"), nil, "", "it sets [[sink]]"},
 		{"github", tpl(recipeTemplate + "[github]\nrepository = \"owner/config-repo\"\nenvironment = \"example-host\"\ntoken_file = \"/etc/pullgate/x\"\n"), nil, "", "it sets [github]"},
 		{"promotion", tpl(recipeTemplate + "[promotion]\nfrom = \"test-host\"\n"), nil, "", "it sets [promotion]"},
 		{"GitHub", tpl(recipeTemplate + "[GitHub]\nrepository = \"owner/config-repo\"\n"), nil, "", "lower case"},
@@ -572,6 +573,27 @@ func wantKeptPromotion(t *testing.T, path string) {
 	p, _ := m["promotion"].(map[string]any)
 	if len(p) != 2 || p["from"] != "test-host" || p["min_age"] != "90m" {
 		t.Fatalf("the [promotion] block must be kept as it is: %v", p)
+	}
+}
+
+const sinkKept = "\n[[sink]]\nname = \"hooks\"\nplugin = \"code6x.pullgate/sink-http\"\nsecret_file = \"/etc/pullgate/config-repo.hooks-secret\"\n[sink.settings]\nurl = \"https://hooks.example.com/pullgate\"\n"
+
+// recipe update keeps the [[sink]] blocks as they are.
+func TestUpdateKeepsSinks(t *testing.T) {
+	f := newUpdateFx(t)
+	if err := os.WriteFile(f.o.instanceConfig("config-repo"), []byte(f.text()+sinkKept), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.update("1.2.4", false, false); err != nil {
+		t.Fatalf("update: %v\n%s", err, f.out.String())
+	}
+	var m map[string]any
+	if _, err := toml.DecodeFile(f.o.instanceConfig("config-repo"), &m); err != nil {
+		t.Fatal(err)
+	}
+	s, _ := m["sink"].([]map[string]any)
+	if len(s) != 1 || s[0]["name"] != "hooks" || s[0]["secret_file"] != "/etc/pullgate/config-repo.hooks-secret" || s[0]["settings"].(map[string]any)["url"] != "https://hooks.example.com/pullgate" {
+		t.Fatalf("the [[sink]] blocks must be kept: %#v", m["sink"])
 	}
 }
 

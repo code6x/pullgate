@@ -1192,6 +1192,89 @@ sockets without making the drift command blind. A drift command must only
 read; the README says so. The owner writes it, or takes it from a recipe
 that they trust, as with `apply`.
 
+### T32. A hostile, swapped or careless plugin
+
+A plugin (DESIGN.md section 27) is a program that root starts. The risks:
+
+- **A commit chooses or changes a plugin.** It cannot. The catalog is
+  `/etc/pullgate/plugins.toml`, a gate file of the host (rule 1). An
+  instance config names a plugin only by its ID. pullgate never reads a
+  plugin, its ID or its settings from the repo.
+- **The plugin file is swapped.** Before each call, root checks the file
+  like a program of a command (owner root, not writable by group or
+  others, safe folders, no symlink but safe ones on the way) and its
+  SHA-256 against the catalog. A changed file does not run; the error
+  names the file and the two hashes. A plugin of pullgate itself is
+  pinned to the bytes of the running binary.
+  Root checks the file and then starts it by its path. Between the two,
+  only root can change it: the file and each folder above it must be
+  root's and not writable by others. So the pin finds a plugin that
+  changed between calls (an update, a mistake), not a change by root in
+  the same moment, and root can do anything anyway.
+- **A plugin gives itself more power.** The catalog chooses the user of
+  each operation. The plugin cannot write its own file or the catalog,
+  so it cannot change them. No operation runs as the listener user
+  (rule 4: the bot token), and none as a check user (a check runs code
+  of a commit before the tap, and could read a plugin's secret). A user
+  that cannot be looked up is a refusal. An operation that reads the
+  commit before the tap never runs as root (rule 3). The units set
+  `NoNewPrivileges=yes`, so a setuid program gives a plugin nothing
+  there. `pullgate doctor` run by hand from a root shell also calls
+  `describe` and a sink's `check`, outside a unit: the user switch is the same, but without
+  that unit setting. A plugin also gets the sandbox of
+  `pullgate-deliver@.service` (for example `MemoryDenyWriteExecute=yes`);
+  a plugin that needs more must say so, and the owner changes the unit
+  with a drop-in.
+- **A plugin reads root's secrets.** It gets only its input on stdin and
+  a fixed environment: none of root's environment, no file of root's
+  state. As its own user, it cannot read root's files.
+- **A plugin hangs or floods.** A timeout kills its process group, and
+  its output is cut at `output_limit`. Both are failures, never a hang.
+- **A plugin's text.** Its reason may reach a log, `pullgate status` and
+  Telegram: one line, printable characters only, at most 200 characters.
+  A plugin must never write a secret to stderr.
+
+**What is left.** A plugin that runs as root (the catalog allows it for an
+operation that does not read the commit) has all of root's power, like an
+`apply` command. Give each plugin its own user. A plugin whose author is
+hostile can do what its user can do; trust a plugin as you trust a recipe.
+
+### T33. A sink that is slow, down, hostile, or reads too much
+
+A sink (DESIGN.md section 28) gets the lifecycle events of an instance.
+
+- **A sink holds or fails an apply.** It cannot. Under the instance lock
+  root only writes a small file for each sink, in its own folder. No
+  plugin runs there and no network is used. `pullgate deliver` runs the
+  plugins in its own unit, without the instance lock. A test runs a sink
+  that hangs and fails: two applies finish, the state does not change,
+  and the failure shows only in the sink's status line. A full queue
+  (1000 events) loses the new event and counts it; the apply goes on.
+- **A sink reads root's queue or state.** The events folder is root's,
+  0700, and each file is 0600. The plugin runs as its own user and gets
+  one event on stdin; its environment holds nothing of root's. A test
+  checks the owners and the modes.
+- **A sink's secret.** `secret_file` is owned by the sink's user, mode
+  0600. Root never reads it. With the secret, the sink's user can do
+  what the secret allows at the remote (for `sink-http`: sign events, so
+  a receiver would trust a forged event from that user). Give each sink
+  its own user, and a secret for this one use.
+- **A forged event.** A receiver of `sink-http` checks the HMAC-SHA256
+  header with the shared secret. Without that check, anyone who can reach
+  the receiver can send it an event. An event is a report: **no event,
+  webhook or sink ever approves anything.** Only a tap of the owner on the
+  question does (rule 5).
+- **A sink that lies.** A sink can answer `accepted` and drop the event,
+  or send it elsewhere. The event holds the instance, the host label, the
+  repo url, SHAs and outcomes: no secret, no command output, no path of
+  the host. Add only sinks that you trust with that.
+- **A sink's text.** Its reason shows in `pullgate status`, `/status` and
+  doctor: one line, printable characters only, at most 200 characters.
+- **A lost event.** Delivery is at least once while the event waits, but
+  an event is lost when the queue is full, after 24 hours of tries, when
+  the sink rejects it, or when root crashes between the state save and
+  the queue write. The state on the host, not the sink, is the record.
+
 ## 6. Out of scope
 
 - An attacker who is root on the host.

@@ -100,6 +100,9 @@ type InProgress struct {
 	SHA     string    `json:"sha"`
 	OldSHA  string    `json:"old_sha"`
 	Started time.Time `json:"started"` // the start of the step (apply or rollback) whose GitHub deployment is open
+	// Deployment links the events of this apply or rollback (DESIGN.md
+	// section 28). Empty in a state of an older pullgate.
+	Deployment string `json:"deployment,omitempty"`
 	// BootID is the kernel's boot ID when the change was staged. Health
 	// after the boot runs only when the boot ID differs.
 	BootID string `json:"boot_id,omitempty"`
