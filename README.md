@@ -1218,7 +1218,9 @@ SHA-256; a changed file does not run. A commit never chooses a plugin.
 The plugins that pullgate ships need no entry: they are the pullgate
 binary itself, and `pullgate update` updates them with it. Add an entry
 only for another plugin, or to change the user or the limits of a shipped
-one. `pullgate doctor` checks each plugin and prints one line for it.
+one. `pullgate doctor` checks each plugin and prints one line for it,
+also for each shipped verifier, with its version (and for verify-gh, a
+note when `/usr/bin/gh` is missing or too old).
 The rules: [DESIGN.md section 27](DESIGN.md#27-plugins-etcpullgatepluginstoml).
 
 The shipped plugins are the sinks `sink-http` and `sink-github`, and the

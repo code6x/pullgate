@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/code6x/pullgate/internal/plugin"
+	"github.com/code6x/pullgate/internal/testgit"
 )
 
 func init() {
@@ -33,6 +34,11 @@ func TestPluginCatalog(t *testing.T) {
 	if out := f.out.String(); !strings.Contains(out, "ok       plugin example.tools/doctor-one: ") || !strings.Contains(out, "version 1.0.0, doctortest contract 1") {
 		t.Fatal(out)
 	}
+	// The builtin verifier is shown with its version; its gh is only a
+	// note when it is missing.
+	if out := f.out.String(); !strings.Contains(out, "verifier code6x.pullgate/verify-gh: builtin, version ") || !strings.Contains(out, "verifier contract 1: recipe fetch checks each recipe with it") {
+		t.Fatal(out)
+	}
 	// A wrong SHA-256 is a problem, and the plugin does not run.
 	f.write("etc/"+plugin.File, entry+strings.Repeat("0", 64)+"\"\n", 0o644)
 	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  plugin example.tools/doctor-one: plugin example.tools/doctor-one: the SHA-256 of") {
@@ -42,6 +48,24 @@ func TestPluginCatalog(t *testing.T) {
 	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"short\"\n", 0o644)
 	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  plugins: ") {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+}
+
+func TestBuiltinVerifierGH(t *testing.T) {
+	f := newFix(t)
+	old := verifierGH
+	t.Cleanup(func() { verifierGH = old })
+	verifierGH = filepath.Join(f.base, "no-gh")
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "Fix: before a recipe fetch, install gh") {
+		t.Fatalf("a missing gh: %d problems:\n%s", n, f.out.String())
+	}
+	dir := testgit.PrivateDir(t)
+	verifierGH = filepath.Join(dir, "gh")
+	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\necho 'gh version 2.100.0 (2026-01-01)'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "recipe fetch checks each recipe with it, with gh "+verifierGH) {
+		t.Fatalf("a good gh: %d problems:\n%s", n, f.out.String())
 	}
 }
 

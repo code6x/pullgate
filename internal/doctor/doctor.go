@@ -947,6 +947,10 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	c := &plugin.Caller{Catalog: cat, UID: d.o.UID, Rules: rules, Version: d.o.Version}
 	bad := map[string]bool{}
 	for _, p := range cat.Plugins {
+		if p.Builtin && p.Type == verify.Type {
+			d.builtinVerifier(ctx, p)
+			continue
+		}
 		// A builtin that only old [github] blocks use is checked with
 		// each of them, as the user that pullgate deliver gives it.
 		if p.Builtin && (!used[p.ID] || !usedNew[p.ID]) {
@@ -968,6 +972,27 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 		}
 	}
 }
+
+// builtinVerifier shows a verifier that pullgate ships (DESIGN.md
+// section 29), and its version: recipe fetch uses verify-gh in its own
+// process. A gh that is missing or too old is a note, not a problem: only
+// a recipe fetch needs it.
+func (d *doc) builtinVerifier(ctx context.Context, p plugin.Entry) {
+	what := "verifier " + p.ID
+	text := fmt.Sprintf("builtin, version %s, %s contract %d: recipe fetch checks each recipe with it", verifygh.Version, verify.Type, verify.ContractVersion)
+	if d.o.Public || p.ID != verify.GH {
+		d.ok(what, text)
+		return
+	}
+	if err := verifygh.CheckGH(ctx, verifierGH); err != nil {
+		d.note(what, text+", but "+err.Error()+". Fix: before a recipe fetch, install gh "+verifygh.MinGH+" or newer as a file of root at "+verifierGH+", or give --gh PATH")
+		return
+	}
+	d.ok(what, text+", with gh "+verifierGH)
+}
+
+// verifierGH is the gh of verify-gh; tests give a fake.
+var verifierGH = verifygh.DefaultGH
 
 func (d *doc) plugin(ctx context.Context, c *plugin.Caller, p plugin.Entry, rules plugin.Rules) error {
 	if _, err := c.Check(p.ID); err != nil {

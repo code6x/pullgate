@@ -1893,6 +1893,12 @@ The checks:
   repo it shows that the token has the permission. Doctor writes nothing
   to GitHub, and says: "Write access is checked only by the first post".
   The token is never printed.
+- **Verifiers** (section 29): one line for each verifier that pullgate
+  ships, with its version and contract: for verify-gh also its gh
+  (`/usr/bin/gh`), checked as a fetch checks it. A gh that is missing or
+  too old is a note, not a problem: only a recipe fetch needs it. A
+  verifier of the catalog file gets the checks of every plugin (section
+  27), and its line shows its version from `describe`.
 
 - **Drift** (section 25): a note when `[commands] drift` is set and
   `pullgate-drift@NAME.timer` is not enabled, or the other way round; a
@@ -3345,8 +3351,9 @@ a profile that it does not list.
 **Where it is used.** `pullgate recipe fetch`, bootstrap, the update of
 a recipe and the adds of a manager check each recipe through a verifier
 (section 19, step 5): verify-gh in this process. Only `pullgate recipe
-fetch` can name a verifier of the catalog instead, with `--verifier ID`. `pullgate doctor` names the verifier and
-its version on the line of a manager's gh. `install.sh` and
+fetch` can name a verifier of the catalog instead, with `--verifier ID`. `pullgate doctor` shows each verifier
+and its version (section 18), and names it on the line of a manager's
+gh. `install.sh` and
 `install.ps1` still run gh themselves (section 16) until they call the
 verifier. A caller must give the verifier the same bytes that it
 hashed and then uses: a regular file that only root can write, in a
