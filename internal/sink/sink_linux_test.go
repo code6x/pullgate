@@ -472,20 +472,22 @@ func (blockFirst) Call(ctx context.Context, id, op string, in, out any) error {
 	return nil
 }
 
-// A rejected or unknown answer keeps no remote id: later events of the
-// deployment never use the record of an answer that was not good.
-func TestRemoteIDOnlyFromAGoodAnswer(t *testing.T) {
+// A rejected answer with a remote id keeps it (a create that the remote
+// took, and then a refused status), so the next event of the deployment
+// does not create it twice. An empty id keeps the one before.
+func TestRejectedAnswerMayKeepARemoteID(t *testing.T) {
 	q := newEmitter(t, testCfg("one"))
 	q.Emit(ApplyStarted, Data{SHA: sha2, Deployment: "d1"})
 	q.Emit(Applied, Data{SHA: sha2, Deployment: "d1"})
 	q.Emit(Applied, Data{SHA: sha2, Deployment: "d1"})
-	p := &fakePub{answers: []PublishOut{{Result: Accepted, RemoteID: "gh-1"}, {Result: Rejected, RemoteID: "gh-bad"}, {Result: Accepted}}}
+	q.Emit(Applied, Data{SHA: sha2, Deployment: "d1"})
+	p := &fakePub{answers: []PublishOut{{Result: Rejected, RemoteID: "gh-1"}, {Result: Rejected}, {Result: Accepted}, {Result: Accepted}}}
 	c := &clock{t: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)}
 	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.seen) != 3 || p.seen[2].RemoteID != "gh-1" {
-		t.Fatalf("the remote id of a rejected answer was kept: %+v", p.seen)
+	if len(p.seen) != 4 || p.seen[1].RemoteID != "gh-1" || p.seen[2].RemoteID != "gh-1" {
+		t.Fatalf("the remote id of a rejected answer was not kept: %+v", p.seen)
 	}
 }
 
@@ -618,14 +620,16 @@ func TestAlerts(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := filepath.Join(q.Dir, "one")
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	if a := Alerts(q.Cfg, state, c.t.Add(25*time.Hour)); len(a) != 0 && os.Geteuid() != 0 {
-		t.Fatalf("not written, yet due: %q", a)
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		t.Fatal(err)
+	if os.Geteuid() != 0 { // root writes through 0500
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		if a := Alerts(q.Cfg, state, c.t.Add(25*time.Hour)); len(a) != 0 {
+			t.Fatalf("not written, yet due: %q", a)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if a := Alerts(q.Cfg, state, c.t.Add(25*time.Hour)); len(a) != 1 {
 		t.Fatalf("after a day: %q", a)

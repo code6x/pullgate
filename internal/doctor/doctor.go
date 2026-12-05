@@ -639,13 +639,25 @@ func (d *doc) github(env *gate.Env) {
 	}
 	// A copy for pullgate-sink: the old file stays root's, so the old
 	// block works until the edit.
-	nf := NewGitHubTokenFile(env.Cfg.Name)
+	nf := migrationTokenFile(env.Cfg.Name, g.TokenFile)
 	d.note(what, "[github] is the old form of the GitHub deployments. It still works until "+LegacyGitHubUntil+", as the sink github of plugin "+config.LegacyGitHubPlugin+", run as root. Fix: first run: useradd --system --no-create-home --shell /usr/sbin/nologin "+sink.DefaultUser+"; install -o "+sink.DefaultUser+" -g "+sink.DefaultUser+" -m 0600 -- "+shellQuote(g.TokenFile)+" "+shellQuote(nf))
 	d.note(what, "then, in one edit of "+env.Cfg.Path+", remove the [github] block and add these lines:")
 	for _, l := range LegacyGitHubSink(g, nf) {
 		d.note(what, "  "+l)
 	}
 	d.note(what, "after that, the old token file "+g.TokenFile+" is not used: remove it")
+}
+
+// migrationTokenFile is the token file that the migration of the old
+// block writes: NewGitHubTokenFile, or, when the old token file is there
+// already, another name, so the steps never copy a file onto itself or
+// remove the live token.
+func migrationTokenFile(name, old string) string {
+	nf := NewGitHubTokenFile(name)
+	if filepath.Clean(old) == nf {
+		nf += "-new"
+	}
+	return nf
 }
 
 // NewGitHubTokenFile is the token file of the [[sink]] that replaces the
@@ -1091,6 +1103,10 @@ func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, 
 	}
 	if !d.o.GitHub {
 		d.note(what, "the token is not checked with GitHub; run pullgate doctor --github to check it (GET only)")
+		return
+	}
+	if ccred, cerr := p.UserFor(sink.OpCheck, rules); cerr != nil || ccred.UID != cred.UID {
+		d.note(what, "the token is not checked with GitHub: the catalog sets another user for check than for publish, so the check would not read the token that the delivery reads. Fix: set the same user for both")
 		return
 	}
 	settings, err := json.Marshal(s.Settings)

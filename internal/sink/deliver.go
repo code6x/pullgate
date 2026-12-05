@@ -273,9 +273,10 @@ func (d *Deliverer) sink(ctx context.Context, s config.Sink) error {
 		// Only a good answer changes the record: a bad one keeps the
 		// remote id and the alert as they were.
 		if good {
-			if result != Rejected {
-				st.setRemote(ev.Data.Deployment, out.RemoteID)
-			}
+			// A rejected answer may carry a remote id too: sink-github
+			// answers the id of a create that GitHub took when it then
+			// refuses the status. An empty id changes nothing.
+			st.setRemote(ev.Data.Deployment, out.RemoteID)
 			switch {
 			case out.Alert != "":
 				st.Alert, st.AlertAt = plugin.CleanReason(out.Alert), now

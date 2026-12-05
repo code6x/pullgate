@@ -181,10 +181,9 @@ func (e *Env) promoHead(st *state.State, tip string) string {
 const promoRefusedFile = "promotion-refused"
 
 // promoRefused logs that GitHub refused the token of [github], and sends
-// it as a notice at most once a day. The time is written before the
-// notice, so a crash never repeats it the same day.
+// it as a notice, both at most once a day. The time is written before
+// the notice, so a crash never repeats it the same day.
 func (e *Env) promoRefused(text string) {
-	e.Log.Error(text)
 	now := e.now()
 	if last, err := e.Dir.ReadTime(promoRefusedFile); err == nil && !last.After(now) && now.Sub(last) < 24*time.Hour {
 		return
@@ -193,5 +192,6 @@ func (e *Env) promoRefused(text string) {
 		e.Log.Error("save the time of the token-refused notice; the notice waits", "err", err)
 		return
 	}
+	e.Log.Error(text)
 	e.notice("⚠ " + text + ".")
 }

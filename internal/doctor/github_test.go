@@ -246,3 +246,37 @@ func TestGitHubOldBlockStaysWithPromotion(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+// An old token file at the path of the new one: the migration never
+// copies a file onto itself, and never says to remove the live token.
+func TestGitHubMigrationPathDiffers(t *testing.T) {
+	if got := migrationTokenFile(name, "/etc/pullgate/x.github-token"); got != NewGitHubTokenFile(name) {
+		t.Fatal(got)
+	}
+	for _, old := range []string{NewGitHubTokenFile(name), "/etc/pullgate/./" + name + ".sink-github-token"} {
+		if got := migrationTokenFile(name, old); got == NewGitHubTokenFile(name) || got != NewGitHubTokenFile(name)+"-new" {
+			t.Fatalf("%s: %s", old, got)
+		}
+	}
+}
+
+// doctor --github runs sink-github's check only as the user of publish:
+// as another user it would not read the token that the delivery reads.
+func TestGitHubCheckOnlyAsThePublishUser(t *testing.T) {
+	f := newFix(t)
+	calls := withGitHub(f, "http://127.0.0.1:9")
+	p := filepath.Join(f.base, "etc", plugin.File)
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/"+plugin.File, string(b)+"[plugin.users]\ncheck = \"nobody\"\n", 0o644)
+	f.o.GitHub = true
+	f.run()
+	if !strings.Contains(f.out.String(), "the catalog sets another user for check than for publish") {
+		t.Fatal(f.out.String())
+	}
+	if b, _ := os.ReadFile(calls); strings.Contains(string(b), "check") {
+		t.Fatal("check ran as another user than publish")
+	}
+}

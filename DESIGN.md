@@ -3198,7 +3198,8 @@ the commit) or `event` (the event itself). `publish` gets one event and
 answers `{"result": "accepted" | "retry" | "rejected", "remote_id": "…",
 "reason": "…", "alert": "…"}`; `remote_id` is opaque, at most 256
 printable characters (a longer one is a retry), and may come with `retry`
-too. `alert` (optional) is a short text for the owner, such as "the token
+or `rejected` too (for example the id of a create that the remote took
+before it refused the status); an empty one keeps the id before. `alert` (optional) is a short text for the owner, such as "the token
 is refused". The delivery keeps the last one in the sink's record, with
 the time it last came. `pullgate run` sends it as a Telegram notice, "⚠
 sink NAME: TEXT.", cleaned and in `<code>`, when it came again after the
