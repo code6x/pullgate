@@ -1,6 +1,7 @@
 package doctor
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/testgit"
@@ -56,7 +58,7 @@ func TestBuiltinVerifierGH(t *testing.T) {
 	old := verifierGH
 	t.Cleanup(func() { verifierGH = old })
 	verifierGH = filepath.Join(f.base, "no-gh")
-	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "Fix: before a recipe fetch, install gh") {
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "a recipe fetch cannot use its gh") {
 		t.Fatalf("a missing gh: %d problems:\n%s", n, f.out.String())
 	}
 	dir := testgit.PrivateDir(t)
@@ -66,6 +68,59 @@ func TestBuiltinVerifierGH(t *testing.T) {
 	}
 	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "recipe fetch checks each recipe with it, with gh "+verifierGH) {
 		t.Fatalf("a good gh: %d problems:\n%s", n, f.out.String())
+	}
+	// Too old, or writable by others: a note, and no problem.
+	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\necho 'gh version 2.0.0 (2020-01-01)'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "is not gh 2.93.0 or newer") {
+		t.Fatalf("an old gh: %d problems:\n%s", n, f.out.String())
+	}
+	marker := filepath.Join(dir, "ran")
+	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\ntouch "+marker+"\necho 'gh version 2.100.0 (2026-01-01)'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(verifierGH, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "Fix: install it as a file of root") {
+		t.Fatalf("a gh others can write: %d problems:\n%s", n, f.out.String())
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a gh that others can write was run")
+	}
+	// The public doctor (/doctor) never runs gh.
+	if err := os.Chmod(verifierGH, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if out := RunPublic(context.Background(), f.o); strings.Contains(out, "with gh") {
+		t.Fatalf("public doctor: %s", out)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the public doctor ran gh")
+	}
+}
+
+// A gh that hangs does not hold doctor longer than its time limit; the
+// test gives a short one through the context.
+func TestBuiltinVerifierGHHangs(t *testing.T) {
+	f := newFix(t)
+	old := verifierGH
+	t.Cleanup(func() { verifierGH = old })
+	verifierGH = filepath.Join(testgit.PrivateDir(t), "gh")
+	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\nsleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	f.out.Reset()
+	start := time.Now()
+	Run(ctx, f.o)
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("doctor waited %s for a gh that hangs", d)
+	}
+	if !strings.Contains(f.out.String(), "a recipe fetch cannot use its gh") {
+		t.Fatal(f.out.String())
 	}
 }
 

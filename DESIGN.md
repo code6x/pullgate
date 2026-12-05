@@ -1895,10 +1895,13 @@ The checks:
   The token is never printed.
 - **Verifiers** (section 29): one line for each verifier that pullgate
   ships, with its version and contract: for verify-gh also its gh
-  (`/usr/bin/gh`), checked as a fetch checks it. A gh that is missing or
-  too old is a note, not a problem: only a recipe fetch needs it. A
+  (`/usr/bin/gh`), checked as a fetch checks it, for at most 30 seconds,
+  and never from `/doctor`. A gh that is missing, too old, or that others
+  can change is a note, not a problem: only a recipe fetch needs it. A
   verifier of the catalog file gets the checks of every plugin (section
-  27), and its line shows its version from `describe`.
+  27), and its line shows its version from `describe`; an entry that
+  replaces verify-gh also gets the gh line, as recipe fetch still runs
+  verify-gh in its own process.
 
 - **Drift** (section 25): a note when `[commands] drift` is set and
   `pullgate-drift@NAME.timer` is not enabled, or the other way round; a

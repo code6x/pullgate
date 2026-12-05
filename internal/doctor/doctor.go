@@ -965,6 +965,11 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 			d.problem("plugin "+p.ID, err.Error())
 			bad[p.ID] = true
 		}
+		if p.ID == verify.GH && !d.o.Public {
+			// An entry that replaces verify-gh: recipe fetch still runs
+			// verify-gh in its own process, with its gh.
+			d.verifierGH(ctx, "verifier "+p.ID, "recipe fetch runs it in its own process")
+		}
 	}
 	for _, cfg := range cfgs {
 		for _, s := range cfg.Sinks {
@@ -975,8 +980,7 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 
 // builtinVerifier shows a verifier that pullgate ships (DESIGN.md
 // section 29), and its version: recipe fetch uses verify-gh in its own
-// process. A gh that is missing or too old is a note, not a problem: only
-// a recipe fetch needs it.
+// process.
 func (d *doc) builtinVerifier(ctx context.Context, p plugin.Entry) {
 	what := "verifier " + p.ID
 	text := fmt.Sprintf("builtin, version %s, %s contract %d: recipe fetch checks each recipe with it", verifygh.Version, verify.Type, verify.ContractVersion)
@@ -984,8 +988,17 @@ func (d *doc) builtinVerifier(ctx context.Context, p plugin.Entry) {
 		d.ok(what, text)
 		return
 	}
+	d.verifierGH(ctx, what, text)
+}
+
+// verifierGH checks the gh of verify-gh, as a fetch checks it, for at
+// most 30 seconds. A gh that is missing or too old is a note, not a
+// problem: only a recipe fetch needs it.
+func (d *doc) verifierGH(ctx context.Context, what, text string) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
 	if err := verifygh.CheckGH(ctx, verifierGH); err != nil {
-		d.note(what, text+", but "+err.Error()+". Fix: before a recipe fetch, install gh "+verifygh.MinGH+" or newer as a file of root at "+verifierGH+", or give --gh PATH")
+		d.note(what, text+", but a recipe fetch cannot use its gh: "+err.Error()+". Fix: install it as a file of root at "+verifierGH+", or give recipe fetch --gh PATH")
 		return
 	}
 	d.ok(what, text+", with gh "+verifierGH)
