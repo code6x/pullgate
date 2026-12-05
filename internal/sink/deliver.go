@@ -179,12 +179,9 @@ func (d *Deliverer) sink(ctx context.Context, s config.Sink) error {
 		d.Log.Warn("deliver: the status of the sink is bad; it starts again", "sink", s.Name, "err", err)
 		st = &Status{}
 	}
-	settings, err := json.Marshal(s.Settings)
+	settings, err := SettingsJSON(s)
 	if err != nil {
 		return err
-	}
-	if s.Settings == nil {
-		settings = []byte("{}")
 	}
 	files, err := events(dir)
 	if err != nil {
@@ -242,6 +239,9 @@ func (d *Deliverer) sink(ctx context.Context, s config.Sink) error {
 		if cerr != nil && ctx.Err() != nil && !errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return save() // stopped: the event stays, and is sent again
 		}
+		// The times of the record, and the next try, count from the end
+		// of the call: a slow call does not use up its wait.
+		now = d.now()
 		// The sink's time is up: a retry like any other, so its tries
 		// and its age count.
 		result, reason := out.Result, plugin.CleanReason(out.Reason)
@@ -256,7 +256,7 @@ func (d *Deliverer) sink(ctx context.Context, s config.Sink) error {
 			result, reason = Retry, fmt.Sprintf("the plugin answered a remote_id that is longer than %d characters or not printable", MaxRemoteID)
 			out.RemoteID = ""
 		}
-		if cerr == nil {
+		if cerr == nil && (result == Accepted || result == Retry) {
 			st.setRemote(ev.Data.Deployment, out.RemoteID)
 		}
 		switch result {
@@ -314,6 +314,19 @@ func (d *Deliverer) sink(ctx context.Context, s config.Sink) error {
 		}
 	}
 	return save()
+}
+
+// SettingsJSON is the [sink.settings] of s as the plugin gets them: a
+// JSON object, {} when there are none.
+func SettingsJSON(s config.Sink) (json.RawMessage, error) {
+	if s.Settings == nil {
+		return json.RawMessage("{}"), nil
+	}
+	b, err := json.Marshal(s.Settings)
+	if err != nil {
+		return nil, fmt.Errorf("the [sink.settings] of the sink %s cannot be written as JSON: %w. Fix: use only strings, numbers, booleans, lists and tables there", s.Name, err)
+	}
+	return b, nil
 }
 
 // MaxRemoteID is the longest remote_id kept.

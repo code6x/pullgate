@@ -57,6 +57,9 @@ func Serve(ctx context.Context, impl Impl, op string, stdin io.Reader, stdout, s
 		if err := json.Unmarshal(req.Data, &in); err != nil {
 			return fail("bad request: the data of publish: %s", plugin.CleanReason(err.Error()))
 		}
+		if err := in.Event.Check(); err != nil {
+			return fail("bad request: the event of publish: %s", err.Error())
+		}
 		out = impl.Publish(ctx, in)
 	case OpCheck:
 		var in CheckIn

@@ -3063,7 +3063,7 @@ went out. Without `[[sink]]` nothing of this runs and no folder is made.
 
 **The events.** Each is a CloudEvents 1.0 event in structured mode
 (JSON): `specversion`, `id` (random, 128 bits, the same across retries),
-`source` (`pullgate://HOST/INSTANCE`, `host` of the instance config),
+`source` (`pullgate://HOST/INSTANCE`, `host` of the instance config, each character that a URI host may not hold made `-`),
 `type` (`dev.pullgate.NAME`), `time`, `datacontenttype`, and `data`:
 `event`, `instance`, `host`, `repo` (`[repo] url`, but empty for a local
 path or `file:`), `sha`, `old_sha`,

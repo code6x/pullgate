@@ -868,7 +868,7 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	}
 	for _, cfg := range cfgs {
 		for _, s := range cfg.Sinks {
-			d.sink(cfg, s, cat, rules, bad[s.Plugin])
+			d.sink(ctx, c, cfg, s, cat, rules, bad[s.Plugin] || !known)
 		}
 	}
 }
@@ -901,9 +901,10 @@ func (d *doc) plugin(ctx context.Context, c *plugin.Caller, p plugin.Entry, rule
 }
 
 // sink checks one [[sink]]: its plugin is a sink of the catalog, its
-// secret file is owned by the sink's user with mode 0600, and the last
-// delivery.
-func (d *doc) sink(cfg *config.Instance, s config.Sink, cat *plugin.Catalog, rules plugin.Rules, badPlugin bool) {
+// secret file is owned by the sink's user with mode 0600, the plugin's
+// own check of its settings and secret (the operation check, when the
+// plugin has it), and the last delivery.
+func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, s config.Sink, cat *plugin.Catalog, rules plugin.Rules, badPlugin bool) {
 	what := "instance " + cfg.Name + ": sink " + s.Name
 	p := cat.Find(s.Plugin)
 	switch {
@@ -934,6 +935,30 @@ func (d *doc) sink(cfg *config.Instance, s config.Sink, cat *plugin.Catalog, rul
 		case !fi.Mode().IsRegular() || st == nil || int(st.Uid) != cred.UID || fi.Mode().Perm()&0o077 != 0:
 			d.problem(what, fmt.Sprintf("the secret_file %s must be a regular file owned by %s (the user of the sink), mode 0600. Fix: chown %s %s; chmod 0600 %s", s.SecretFile, cred.Name, cred.Name, s.SecretFile, s.SecretFile))
 			return
+		}
+	}
+	if !d.o.Public {
+		// The plugin checks its settings and its secret, as its own user,
+		// with no network: a sink that cannot deliver shows here, not
+		// only at the first event.
+		if desc, err := c.DescribeCheck(ctx, s.Plugin); err != nil {
+			d.problem(what, err.Error())
+			return
+		} else if desc.Has(sink.OpCheck) {
+			settings, err := sink.SettingsJSON(s)
+			if err != nil {
+				d.problem(what, err.Error())
+				return
+			}
+			var out sink.CheckOut
+			if err := c.Call(ctx, s.Plugin, sink.OpCheck, sink.CheckIn{Settings: settings, SecretFile: s.SecretFile}, &out); err != nil {
+				d.problem(what, err.Error())
+				return
+			}
+			if !out.OK {
+				d.problem(what, "the plugin "+s.Plugin+" says: "+plugin.CleanReason(out.Reason)+". Fix: correct [sink.settings] or the secret_file of the sink "+s.Name+" in "+cfg.Path)
+				return
+			}
 		}
 	}
 	for _, l := range sink.Lines(&config.Instance{Name: cfg.Name, Sinks: []config.Sink{s}}, filepath.Join(d.o.StateDir, cfg.Name)) {

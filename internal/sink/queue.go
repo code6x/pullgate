@@ -89,7 +89,7 @@ func (q *Emitter) emit(name string, d Data) error {
 		d.CDEvent = CDServiceRolledBack
 	}
 	ev := Event{
-		SpecVersion: "1.0", ID: NewID(), Source: "pullgate://" + q.Cfg.Host + "/" + q.Cfg.Name,
+		SpecVersion: "1.0", ID: NewID(), Source: Source(q.Cfg.Host, q.Cfg.Name),
 		Type: TypeOf(name), Time: q.now().UTC(), DataContentType: "application/json", Data: d,
 	}
 	b, err := json.Marshal(ev)

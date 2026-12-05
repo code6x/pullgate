@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -129,6 +130,7 @@ type fakePub struct {
 	errs    []error
 	seen    []PublishIn
 	block   chan struct{}
+	onCall  func() // runs during each call, for example to move a clock
 }
 
 func (f *fakePub) Call(ctx context.Context, id, op string, in, out any) error {
@@ -148,6 +150,9 @@ func (f *fakePub) Call(ctx context.Context, id, op string, in, out any) error {
 		err = f.errs[n]
 	}
 	f.mu.Unlock()
+	if f.onCall != nil {
+		f.onCall()
+	}
 	if f.block != nil {
 		select {
 		case <-f.block:
@@ -463,4 +468,73 @@ func (blockFirst) Call(ctx context.Context, id, op string, in, out any) error {
 	}
 	*(out.(*PublishOut)) = PublishOut{Result: Accepted}
 	return nil
+}
+
+// A rejected or unknown answer keeps no remote id: later events of the
+// deployment never use the record of an answer that was not good.
+func TestRemoteIDOnlyFromAGoodAnswer(t *testing.T) {
+	q := newEmitter(t, testCfg("one"))
+	q.Emit(ApplyStarted, Data{SHA: sha2, Deployment: "d1"})
+	q.Emit(Applied, Data{SHA: sha2, Deployment: "d1"})
+	q.Emit(Applied, Data{SHA: sha2, Deployment: "d1"})
+	p := &fakePub{answers: []PublishOut{{Result: Accepted, RemoteID: "gh-1"}, {Result: Rejected, RemoteID: "gh-bad"}, {Result: Accepted}}}
+	c := &clock{t: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)}
+	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if len(p.seen) != 3 || p.seen[2].RemoteID != "gh-1" {
+		t.Fatalf("the remote id of a rejected answer was kept: %+v", p.seen)
+	}
+}
+
+// The wait before a retry counts from the end of the call: a call that
+// takes longer than the first wait does not use it up.
+func TestRetryWaitCountsFromTheEndOfTheCall(t *testing.T) {
+	q := newEmitter(t, testCfg("one"))
+	q.Emit(Applied, Data{SHA: sha2})
+	c := &clock{t: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)}
+	p := &fakePub{answers: []PublishOut{{Result: Retry}}, onCall: func() { c.t = c.t.Add(45 * time.Second) }}
+	_ = deliverer(q, p, c).Run(context.Background())
+	st, _ := ReadStatus(q.Dir, "one")
+	if st.Head == nil || !st.Head.Next.Equal(c.t.Add(backoff(1))) {
+		t.Fatalf("next try %v, want %v", st.Head, c.t.Add(backoff(1)))
+	}
+}
+
+func TestSourceIsEscaped(t *testing.T) {
+	for host, want := range map[string]string{
+		"example-host":       "pullgate://example-host/one",
+		"example host/a:b@c": "pullgate://example-host-a-b-c/one",
+	} {
+		got := Source(host, "one")
+		if got != want {
+			t.Fatalf("Source(%q) = %q, want %q", host, got, want)
+		}
+		u, err := url.Parse(got)
+		if err != nil || u.Scheme != "pullgate" || u.Path != "/one" {
+			t.Fatalf("%q is not a pullgate URI with the path /one: %+v %v", got, u, err)
+		}
+	}
+}
+
+func TestEventCheck(t *testing.T) {
+	good := Event{SpecVersion: "1.0", ID: "a1", Source: "pullgate://example-host/one", Type: TypeOf(Applied), Time: time.Now(), Data: Data{Event: Applied, Instance: "one"}}
+	if err := good.Check(); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*Event){
+		"empty":          func(e *Event) { *e = Event{} },
+		"no id":          func(e *Event) { e.ID = "" },
+		"other spec":     func(e *Event) { e.SpecVersion = "0.3" },
+		"type and event": func(e *Event) { e.Type = TypeOf(Failed) },
+		"no instance":    func(e *Event) { e.Data.Instance = "" },
+		"no time":        func(e *Event) { e.Time = time.Time{} },
+		"no data.event":  func(e *Event) { e.Data.Event = ""; e.Type = TypeOf("") },
+	} {
+		e := good
+		change(&e)
+		if e.Check() == nil {
+			t.Errorf("%s: the event passed", name)
+		}
+	}
 }

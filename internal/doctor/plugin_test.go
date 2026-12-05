@@ -80,3 +80,32 @@ func TestSinkChecks(t *testing.T) {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
 	}
 }
+
+// A sink plugin that has the operation check: doctor calls it, and a
+// "not OK" is a problem with the plugin's reason.
+func TestSinkPluginCheck(t *testing.T) {
+	f := newFix(t)
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flag := filepath.Join(f.base, "check-fails")
+	body := "#!/bin/sh\ncase \"$1\" in\ndescribe) echo '{\"id\":\"example.tools/sink-two\",\"version\":\"1.0.0\",\"contract\":\"sink\",\"contract_version\":1,\"operations\":[\"describe\",\"publish\",\"check\"],\"can\":[\"event\"]}' ;;\n" +
+		"check) if [ -e " + flag + " ]; then echo '{\"ok\":false,\"reason\":\"settings: url is not https\"}'; else echo '{\"ok\":true}'; fi ;;\nesac\n"
+	f.write("etc/sink-two", body, 0o755)
+	sum := sha256.Sum256([]byte(body))
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.tools/sink-two\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "sink-two")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n", 0o644)
+	cfgPath := filepath.Join(f.base, "etc", name+".toml")
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/"+name+".toml", string(b)+"\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-two\"\n[sink.settings]\nurl = \"http://hooks.example.com/\"\n", 0o600)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	f.write("check-fails", "", 0o600)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  instance config-repo: sink hooks: the plugin example.tools/sink-two says: settings: url is not https. Fix: correct [sink.settings]") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+}

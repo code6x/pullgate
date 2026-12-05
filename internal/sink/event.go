@@ -3,6 +3,7 @@ package sink
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"time"
 )
 
@@ -76,6 +77,40 @@ type Data struct {
 
 // TypeOf is the CloudEvents type of an event name.
 func TypeOf(name string) string { return "dev.pullgate." + name }
+
+// Source is the CloudEvents source of an instance: pullgate://HOST/NAME.
+// The host label is free text, but the host part of a URI is not: each
+// byte that is not a letter, a digit, '.', '_', '~' or '-' becomes '-',
+// so a space, a slash, a colon or an '@' cannot change the parts of the
+// URI, and every URI parser reads it. The exact label is in data.host.
+// NAME is a valid instance name already.
+func Source(host, name string) string {
+	b := []byte(host)
+	for i, c := range b {
+		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '.' || c == '_' || c == '~'
+		if !ok {
+			b[i] = '-'
+		}
+	}
+	return "pullgate://" + string(b) + "/" + name
+}
+
+// Check reports whether e has the fields that every event has. A sink
+// plugin checks it before it sends anything: an empty or partial event
+// is a bad request, never a post.
+func (e *Event) Check() error {
+	switch {
+	case e.SpecVersion != "1.0":
+		return errors.New("specversion is not 1.0")
+	case e.ID == "" || e.Source == "" || e.Time.IsZero():
+		return errors.New("id, source or time is empty")
+	case e.Data.Event == "" || e.Type != TypeOf(e.Data.Event):
+		return errors.New("type and data.event do not match")
+	case e.Data.Instance == "":
+		return errors.New("data.instance is empty")
+	}
+	return nil
+}
 
 // NewID is a random id: 128 bits, hex.
 func NewID() string {

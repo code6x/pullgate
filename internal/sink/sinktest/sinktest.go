@@ -171,7 +171,10 @@ func (s *suite) describe(t *testing.T) {
 // the remote.
 func (s *suite) badJSON(t *testing.T) {
 	before := len(s.h.Remote.Accepted())
-	for _, in := range []string{"not json", `{"contract":"sink","contract_version":1,"op":"publish","plugin_id":"x","data":{"event":5}}`, `{"op":"publish"}`, ""} {
+	for _, in := range []string{"not json", `{"contract":"sink","contract_version":1,"op":"publish","plugin_id":"x","data":{"event":5}}`, `{"op":"publish"}`, "",
+		// Good JSON, but no event: an empty event and data null.
+		`{"contract":"sink","contract_version":1,"op":"publish","plugin_id":"x","data":{"event":{}}}`,
+		`{"contract":"sink","contract_version":1,"op":"publish","plugin_id":"x","data":null}`} {
 		cmd := exec.CommandContext(context.Background(), s.path, append(slices.Clone(s.h.Args), sink.OpPublish)...) //nolint:gosec // the plugin under test
 		cmd.Stdin = strings.NewReader(in)
 		var stderr bytes.Buffer

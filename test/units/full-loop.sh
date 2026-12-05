@@ -819,6 +819,7 @@ if [ -n "$sinklog" ]; then
 	want "/var/lib/pullgate/$name/events/hooks" "root root 700"
 	# The sink's user cannot read root's queue or state.
 	for f in "/var/lib/pullgate/$name/events/hooks/status.json" "/var/lib/pullgate/$name/events/seq" "/var/lib/pullgate/$name/state.json"; do
+		[ -f "$f" ] || err "$f is not there, so the read test of the sink's user means nothing"
 		if runuser -u pullgate-sink -- cat "$f" >/dev/null 2>&1; then
 			err "the sink's user can read $f"
 		fi

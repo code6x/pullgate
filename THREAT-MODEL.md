@@ -1206,6 +1206,11 @@ A plugin (DESIGN.md section 27) is a program that root starts. The risks:
   SHA-256 against the catalog. A changed file does not run; the error
   names the file and the two hashes. A plugin of pullgate itself is
   pinned to the bytes of the running binary.
+  Root checks the file and then starts it by its path. Between the two,
+  only root can change it: the file and each folder above it must be
+  root's and not writable by others. So the pin finds a plugin that
+  changed between calls (an update, a mistake), not a change by root in
+  the same moment, and root can do anything anyway.
 - **A plugin gives itself more power.** The catalog chooses the user of
   each operation. The plugin cannot write its own file or the catalog,
   so it cannot change them. No operation runs as the listener user
