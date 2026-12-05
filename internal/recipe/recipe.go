@@ -215,11 +215,10 @@ type Fetcher struct {
 	// verify-gh in this process, the catalog's for another.
 	GHTimeout time.Duration
 	// Verifier, when set, is the caller of the catalog verifier
-	// VerifierID, with its settings (DESIGN.md section 29). nil is
+	// VerifierID (DESIGN.md section 29). nil is
 	// verify-gh in this process, run as root with the gh of GH.
-	Verifier         verify.Caller
-	VerifierID       string
-	VerifierSettings json.RawMessage
+	Verifier   verify.Caller
+	VerifierID string
 }
 
 // Result is a fetched recipe.
@@ -469,16 +468,17 @@ func (f *Fetcher) verify(ctx context.Context, src Source, tarball, bundle []byte
 		defer cancel()
 	}
 	if _, err := verify.Verify(ctx, c, id, in); err != nil {
-		return fmt.Errorf("it is not proven that %s built %s: %w. Nothing was written", in.Policy.GitHubIdentity(), src.File, err)
+		return fmt.Errorf("nothing was written: it is not proven that %s built %s: %w", in.Policy.GitHubIdentity(), src.File, err)
 	}
 	return nil
 }
 
 // verifier is the verifier of the fetch: the one of the catalog that
-// Verifier names, or verify-gh in this process with the gh of GH.
+// Verifier names (with no settings: it uses its own defaults), or
+// verify-gh in this process with the gh of GH.
 func (f *Fetcher) verifier() (verify.Caller, string, json.RawMessage) {
 	if f.Verifier != nil {
-		return f.Verifier, f.VerifierID, f.VerifierSettings
+		return f.Verifier, f.VerifierID, nil
 	}
 	b, _ := json.Marshal(verifygh.Settings{GH: f.GH})
 	return verify.Local{ID: verify.GH, Impl: &verifygh.Impl{OwnGroup: true}}, verify.GH, b

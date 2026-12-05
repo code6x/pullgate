@@ -94,7 +94,7 @@ func TestFetchRefusesWhatTheVerifierCannotProve(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			r := newRel(t, tarball(t, good()))
 			withVerifier(r, &fakeVerifier{out: out})
-			if _, err := r.fetch(); err == nil || !strings.Contains(err.Error(), "Nothing was written") {
+			if _, err := r.fetch(); err == nil || !strings.Contains(err.Error(), "othing was written") {
 				t.Fatalf("fetch: %v", err)
 			}
 			r.nothing()
@@ -120,7 +120,7 @@ func TestFetchStopsAVerifierThatHangs(t *testing.T) {
 	r.f.Verifier = slowCaller{verify.Local{ID: testVerifier, Impl: r.f.Verifier.(verify.Local).Impl}}
 	r.f.GHTimeout = 100 * time.Millisecond
 	start := time.Now()
-	if _, err := r.fetch(); err == nil || !strings.Contains(err.Error(), "Nothing was written") {
+	if _, err := r.fetch(); err == nil || !strings.Contains(err.Error(), "othing was written") {
 		t.Fatalf("fetch: %v", err)
 	}
 	if d := time.Since(start); d > 2*time.Second {

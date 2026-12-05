@@ -419,7 +419,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return usageErr(stderr, fmt.Sprintf("--verifier %q is not a plugin ID. Fix: give OWNER.PROJECT/NAME of a verifier in the catalog", f.VerifierID))
 		}
 		if set["verifier"] && set["gh"] {
-			return usageErr(stderr, "--gh and --verifier together: a verifier of the catalog has its own settings. Give one of them")
+			return usageErr(stderr, "--gh and --verifier together: a verifier of the catalog gets no --gh, it uses its own defaults (verify-gh: /usr/bin/gh). Give one of them")
 		}
 		if euid != 0 {
 			log.Error("recipe", "err", "it must run as root: it writes to "+f.Dir+". Fix: run it with sudo, or as root")
