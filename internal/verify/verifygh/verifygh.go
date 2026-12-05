@@ -47,7 +47,13 @@ type Settings struct {
 }
 
 // Impl is verify-gh.
-type Impl struct{}
+type Impl struct {
+	// OwnGroup runs gh in its own process group, killed at the time
+	// limit: for verify-gh in root's own process (verify.Local). Through
+	// the catalog it is false: gh stays in the plugin's process group,
+	// which the catalog kills at its time limit.
+	OwnGroup bool
+}
 
 var _ verify.Impl = (*Impl)(nil)
 
@@ -65,7 +71,7 @@ func refuse(f string, a ...any) verify.Out {
 
 // Verify runs gh attestation verify and reads the claims of the result
 // that names the file with its SHA-256.
-func (*Impl) Verify(ctx context.Context, in verify.In) verify.Out {
+func (i *Impl) Verify(ctx context.Context, in verify.In) verify.Out {
 	if in.Policy.Profile != verify.ProfileGitHub {
 		return refuse("verify-gh checks only the profile %s, not %q; use another verifier", verify.ProfileGitHub, in.Policy.Profile)
 	}
@@ -77,14 +83,14 @@ func (*Impl) Verify(ctx context.Context, in verify.In) verify.Out {
 	if err != nil {
 		return refuse("%v", err)
 	}
-	if err := CheckGH(ctx, s.GH); err != nil {
+	if err := checkGH(ctx, s.GH, i.OwnGroup); err != nil {
 		return refuse("%v", err)
 	}
 	if err := verify.CheckIn(in); err != nil {
 		return refuse("%v", err)
 	}
 	// The file comes after "--", so gh never reads it as an option.
-	out, err := run(ctx, s.GH, "attestation", "verify", "--bundle", in.Evidence,
+	out, err := run(ctx, i.OwnGroup, s.GH, "attestation", "verify", "--bundle", in.Evidence,
 		"--repo", p.Repository, "--cert-identity", p.GitHubIdentity(), "--cert-oidc-issuer", p.Issuer,
 		"--deny-self-hosted-runners", "--format", "json", "--", in.File)
 	if err != nil {
@@ -116,7 +122,9 @@ var ghVersionRE = regexp.MustCompile(`gh version (\d+)\.(\d+)\.(\d+)[ (]`)
 
 // CheckGH checks gh: an absolute path, a file that only the plugin's
 // user (or root) can change, in safe folders, version MinGH or newer.
-func CheckGH(ctx context.Context, gh string) error {
+func CheckGH(ctx context.Context, gh string) error { return checkGH(ctx, gh, true) }
+
+func checkGH(ctx context.Context, gh string, own bool) error {
 	if !filepath.IsAbs(gh) || filepath.Clean(gh) != gh {
 		return fmt.Errorf("gh %q is not a clean absolute path; fix the setting gh", gh)
 	}
@@ -130,7 +138,7 @@ func CheckGH(ctx context.Context, gh string) error {
 	if err := safedir.CheckParents(filepath.Dir(gh), uid); err != nil {
 		return fmt.Errorf("gh: %w", err)
 	}
-	out, err := run(ctx, gh, "--version")
+	out, err := run(ctx, own, gh, "--version")
 	if err != nil {
 		return fmt.Errorf("%s --version: %w; install gh %s or newer", gh, err, MinGH)
 	}
@@ -154,7 +162,7 @@ func atLeast(have, want []string) bool {
 
 // run runs gh with no token, an empty home and an empty config. The
 // plugin's time limit (the catalog) bounds it through ctx.
-func run(ctx context.Context, gh string, args ...string) ([]byte, error) {
+func run(ctx context.Context, own bool, gh string, args ...string) ([]byte, error) {
 	home, err := os.MkdirTemp("", "pullgate-gh-")
 	if err != nil {
 		return nil, err
@@ -163,10 +171,13 @@ func run(ctx context.Context, gh string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, gh, args...) //nolint:gosec // gh, checked in CheckGH
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + home, "GH_CONFIG_DIR=" + home, "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "NO_COLOR=1"}
 	cmd.Dir = home
-	// At the time limit the whole process group is killed, and a child
-	// that keeps a pipe open does not hold the call.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	// With own, the whole process group of gh is killed at the time
+	// limit; else gh stays in the group of the plugin, which the catalog
+	// kills. A child that keeps a pipe open does not hold the call.
+	if own {
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	}
 	cmd.WaitDelay = 5 * time.Second
 	var out, errOut limited
 	out.max, errOut.max = maxOutput, 4096

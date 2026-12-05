@@ -421,6 +421,11 @@ func (f *Fetcher) gh(ctx context.Context, max time.Duration, dir string, args ..
 	cmd := exec.CommandContext(ctx, f.GH, args...) //nolint:gosec // gh, checked in checkGH
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + home, "GH_CONFIG_DIR=" + home, "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "NO_COLOR=1"}
 	cmd.Dir = home
+	// At the time limit the process group of gh is killed, and a child
+	// that keeps a pipe open does not hold the fetch.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -476,7 +481,7 @@ func (f *Fetcher) verifier() (verify.Caller, string, json.RawMessage) {
 		return f.Verifier, f.VerifierID, f.VerifierSettings
 	}
 	b, _ := json.Marshal(verifygh.Settings{GH: f.GH})
-	return verify.Local{ID: verify.GH, Impl: &verifygh.Impl{}}, verify.GH, b
+	return verify.Local{ID: verify.GH, Impl: &verifygh.Impl{OwnGroup: true}}, verify.GH, b
 }
 
 // record is the record of an unpack: the tarball and each file.

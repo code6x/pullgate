@@ -3326,7 +3326,10 @@ and an empty config. It reads the claims of the first result whose
 statement names the file with its SHA-256 and that meets the policy. Settings: `gh`, the absolute path of gh
 (default `/usr/bin/gh`). gh must be a file that only the plugin's user
 or root can change, in safe folders, version 2.93.0 or newer. Its output
-is read up to 4 MiB. The catalog entry is built in: the pullgate binary
+is read up to 4 MiB. In root's own process (the default of `recipe
+fetch`) gh runs in its own process group, which is killed at the time
+limit; through the catalog it stays in the plugin's process group, which
+the catalog kills. The catalog entry is built in: the pullgate binary
 with `plugin verify-gh`, pinned to itself, user `root` (as gh ran
 before), time limit 5 minutes.
 
