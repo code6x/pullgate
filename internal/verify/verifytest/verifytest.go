@@ -30,9 +30,9 @@ type Plugin struct {
 	// its path. A fake signer is only trusted by the fake tool of the
 	// test, never by a real one.
 	Evidence func(t *testing.T, dir string, c verify.Claims) string
-	// Broken writes evidence that the tool itself refuses (a bad
-	// signature), and returns its path.
-	Broken func(t *testing.T, dir string) string
+	// Broken writes evidence of c with a bad signature, which the tool
+	// itself refuses, and returns its path.
+	Broken func(t *testing.T, dir string, c verify.Claims) string
 }
 
 // Serve is an in-process caller: it runs verify.Serve on each call, as
@@ -217,7 +217,7 @@ func run(t *testing.T, p Plugin, pol verify.Policy, good func(verify.Policy, str
 		})
 	}
 	t.Run("refuse a bad signature", func(t *testing.T) {
-		if _, err := call(p.Broken(t, t.TempDir())); err == nil {
+		if _, err := call(p.Broken(t, t.TempDir(), good(pol, "recipe.tar.gz", sum))); err == nil {
 			t.Fatal("a bundle that the tool refuses was accepted")
 		}
 	})

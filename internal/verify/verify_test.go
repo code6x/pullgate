@@ -37,6 +37,8 @@ func TestPolicyNormal(t *testing.T) {
 		"repository id text": func(p *verify.Policy) { p.RepositoryID = "abc" },
 		"identity set":       func(p *verify.Policy) { p.Identity = "https://x" },
 		"http issuer":        func(p *verify.Policy) { p.Issuer = "http://token.example.com" },
+		"issuer no host":     func(p *verify.Policy) { p.Issuer = "https://" },
+		"issuer with user":   func(p *verify.Policy) { p.Issuer = "https://u@token.example.com" },
 	}
 	for name, f := range bad {
 		p := good
@@ -145,6 +147,32 @@ func TestVerifyNeverTrustsAnOKAlone(t *testing.T) {
 	}
 	if _, err := verify.Verify(context.Background(), failCaller{}, "example.tools/verify-lie", in()); err == nil {
 		t.Fatal("a failed call was accepted")
+	}
+}
+
+// another answers describe as another plugin.
+type another struct {
+	lying
+	d plugin.Description
+}
+
+func (a *another) Describe() plugin.Description { return a.d }
+
+func TestVerifyChecksDescribe(t *testing.T) {
+	good := verifytest.GitHubClaims(verifytest.GitHubPolicy, "f.tar.gz", sum)
+	base := (&lying{}).Describe()
+	for name, f := range map[string]func(d *plugin.Description){
+		"no profile":    func(d *plugin.Description) { d.Can = []string{verify.ProfileKeyless} },
+		"no can":        func(d *plugin.Description) { d.Can = nil },
+		"other version": func(d *plugin.Description) { d.ContractVersion = 2 },
+		"other type":    func(d *plugin.Description) { d.Contract = "sink" },
+	} {
+		d := base
+		f(&d)
+		a := &another{lying{verify.Out{OK: true, Claims: good}}, d}
+		if _, err := verify.Verify(context.Background(), verifytest.Serve{Impl: a}, "example.tools/verify-lie", in()); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
 	}
 }
 

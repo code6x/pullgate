@@ -11,8 +11,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -170,7 +172,7 @@ func (p Policy) Normal() (Policy, error) {
 			p.Issuer = GitHubIssuer
 		}
 		switch {
-		case !strings.HasPrefix(p.Issuer, "https://"):
+		case !httpsURL(p.Issuer):
 			return p, fmt.Errorf("the policy issuer %q is not an https URL", p.Issuer)
 		case !slugRE.MatchString(p.Repository):
 			return p, fmt.Errorf("the policy has no repository OWNER/REPO (%q)", p.Repository)
@@ -185,7 +187,7 @@ func (p Policy) Normal() (Policy, error) {
 		}
 	case ProfileKeyless:
 		switch {
-		case !strings.HasPrefix(p.Issuer, "https://"):
+		case !httpsURL(p.Issuer):
 			return p, fmt.Errorf("the policy issuer %q is not an https URL", p.Issuer)
 		case p.Identity == "":
 			return p, errors.New("the policy of profile keyless has no identity")
@@ -196,6 +198,14 @@ func (p Policy) Normal() (Policy, error) {
 		return p, fmt.Errorf("the policy profile %q is not %s or %s", p.Profile, ProfileGitHub, ProfileKeyless)
 	}
 	return p, nil
+}
+
+// httpsURL is true for an https URL with a host, and no user, query or
+// fragment.
+func httpsURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil &&
+		u.RawQuery == "" && u.Fragment == "" && !strings.ContainsAny(s, " \t\n")
 }
 
 // GitHubIdentity is the certificate identity of a GitHub Actions
@@ -264,8 +274,8 @@ func CheckIn(in In) error {
 	return err
 }
 
-// Caller calls a plugin; *plugin.Caller is one. The caller must check
-// that the plugin id has the type verifier in the catalog.
+// Caller calls a plugin; *plugin.Caller is one, and it refuses the op
+// verify for a catalog entry of another type.
 type Caller interface {
 	Call(ctx context.Context, id, op string, in, out any) error
 }
@@ -280,6 +290,16 @@ func Verify(ctx context.Context, c Caller, id string, in In) (Claims, error) {
 	}
 	p, _ := in.Policy.Normal()
 	in.Policy = p
+	// The plugin must be a verifier of this contract that can check the
+	// profile. (The catalog refuses the op verify for a plugin of
+	// another type.)
+	var d plugin.Description
+	if err := c.Call(ctx, id, plugin.Describe, nil, &d); err != nil {
+		return Claims{}, fmt.Errorf("verifier %s: describe failed: %w. Nothing was checked. Fix: see the journal", id, err)
+	}
+	if d.Contract != Type || d.ContractVersion != ContractVersion || !slices.Contains(d.Can, p.Profile) {
+		return Claims{}, fmt.Errorf("verifier %s is not a %s of version %d that can check the profile %s. Nothing was checked. Fix: name a verifier that lists the profile", id, Type, ContractVersion, p.Profile)
+	}
 	var out Out
 	if err := c.Call(ctx, id, OpVerify, in, &out); err != nil {
 		return Claims{}, fmt.Errorf("verifier %s could not check %s: %w. Nothing was used. Fix: after a network error, try again; else see the journal", id, in.Name, err)

@@ -3282,7 +3282,8 @@ profiles:
   and the signer workflow must both be
   `https://github.com/OWNER/REPO/WORKFLOW@REF`, the statement must be a
   build provenance (`https://slsa.dev/provenance/v1`), and the runner
-  must be GitHub-hosted. A policy issuer must be an https URL. With `repository_id`, the stable numeric ID of
+  must be GitHub-hosted. A policy issuer must be an https URL with a host,
+and no user, query or fragment (both profiles). With `repository_id`, the stable numeric ID of
   the repository must match too, so a repository that was deleted and
   made again under the same name is refused. Set it when you can.
 - `keyless`: a keyless signature of another CI. The policy names the
@@ -3293,8 +3294,14 @@ profiles:
 claims against the policy, the file name and the SHA-256 that root
 computed itself (`verify.Check`). A claim that is missing or different
 is a refusal, even when the plugin said ok. So a verifier that is wrong
-or lies can refuse a good file, but it cannot make root accept a file
-whose claims do not match. Every error, timeout and bad answer is a
+can refuse a good file, but it cannot make root accept a file whose
+claims do not match. A verifier that lies about the claims too (it
+reports what the policy wants) can make root accept any file: **the
+verifier in the catalog is inside the trust boundary**, like root
+itself (THREAT-MODEL.md T35). Before `verify`, root calls `describe`:
+the plugin must report the `verifier` contract, version 1, and list the
+profile of the policy in `can`; the catalog itself refuses `verify` for
+a plugin of another type. Every error, timeout and bad answer is a
 refusal: nothing is used. The reason of a refusal is cleaned like any
 plugin text (one line, at most 200 characters).
 
@@ -3302,8 +3309,8 @@ plugin text (one line, at most 200 characters).
 It runs `gh attestation verify --bundle EVIDENCE --repo OWNER/REPO
 --cert-identity IDENTITY --cert-oidc-issuer ISSUER
 --deny-self-hosted-runners --format json -- FILE`, with no token, an empty home
-and an empty config. It reads the claims of the result whose statement
-names the file with its SHA-256. Settings: `gh`, the absolute path of gh
+and an empty config. It reads the claims of the first result whose
+statement names the file with its SHA-256 and that meets the policy. Settings: `gh`, the absolute path of gh
 (default `/usr/bin/gh`). gh must be a file that only the plugin's user
 or root can change, in safe folders, version 2.93.0 or newer. Its output
 is read up to 4 MiB. The catalog entry is built in: the pullgate binary
@@ -3322,9 +3329,8 @@ a profile that it does not list.
 **Where it is used.** This step adds the contract, the policy, verify-gh
 and the suite. `pullgate recipe fetch`, `install.sh` and `install.ps1`
 still run gh themselves (sections 16 and 19) until they call the
-verifier. A caller must check that the catalog entry has the type
-`verifier`, and must give the verifier the same bytes that it hashed: a
-file in a folder that only root can write.
+verifier. A caller must give the verifier the same bytes that it
+hashed: a file in a folder that only root can write.
 
 ## Windows
 

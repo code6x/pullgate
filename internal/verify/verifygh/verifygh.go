@@ -88,7 +88,7 @@ func (*Impl) Verify(ctx context.Context, in verify.In) verify.Out {
 	if err != nil {
 		return refuse("gh attestation verify failed: %v", err)
 	}
-	c, err := Claims(out, in.Name, in.SHA256)
+	c, err := Claims(out, p, in.Name, in.SHA256)
 	if err != nil {
 		return refuse("%v", err)
 	}
@@ -218,27 +218,40 @@ type result struct {
 
 // Claims reads the output of gh attestation verify --format json, and
 // answers the claims of the first result whose statement names the file
-// name with the SHA-256 sum.
-func Claims(out []byte, name, sum string) (verify.Claims, error) {
+// name with the SHA-256 sum and that meets the policy p.
+func Claims(out []byte, p verify.Policy, name, sum string) (verify.Claims, error) {
 	var res []result
 	if err := json.Unmarshal(out, &res); err != nil {
 		return verify.Claims{}, fmt.Errorf("cannot read the JSON output of gh attestation verify: %w", err)
 	}
+	var first error
 	for _, r := range res {
 		v := r.VerificationResult
 		for _, s := range v.Statement.Subject {
 			if s.Name != name || !strings.EqualFold(s.Digest["sha256"], sum) {
 				continue
 			}
-			c := v.Signature.Certificate
-			return verify.Claims{
+			ct := v.Signature.Certificate
+			c := verify.Claims{
 				SubjectName: s.Name, SubjectSHA256: strings.ToLower(s.Digest["sha256"]),
-				Issuer: c.Issuer, Identity: c.SubjectAlternativeName,
-				Repository:   strings.TrimPrefix(c.SourceRepositoryURI, "https://github.com/"),
-				RepositoryID: c.SourceRepositoryIdentifier, Workflow: c.BuildSignerURI,
-				Ref: c.SourceRepositoryRef, Runner: c.RunnerEnvironment, PredicateType: v.Statement.PredicateType,
-			}, nil
+				Issuer: ct.Issuer, Identity: ct.SubjectAlternativeName,
+				Repository:   strings.TrimPrefix(ct.SourceRepositoryURI, "https://github.com/"),
+				RepositoryID: ct.SourceRepositoryIdentifier, Workflow: ct.BuildSignerURI,
+				Ref: ct.SourceRepositoryRef, Runner: ct.RunnerEnvironment, PredicateType: v.Statement.PredicateType,
+			}
+			// The first result that meets the policy wins; an earlier
+			// one that does not is skipped, not a refusal.
+			err := verify.Check(p, name, sum, c)
+			if err == nil {
+				return c, nil
+			}
+			if first == nil {
+				first = err
+			}
 		}
+	}
+	if first != nil {
+		return verify.Claims{}, first
 	}
 	return verify.Claims{}, errors.New("no verified statement names the file with its SHA-256")
 }

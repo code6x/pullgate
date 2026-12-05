@@ -16,7 +16,7 @@ import (
 // fakeGH writes a fake gh into a private folder. It prints version, and
 // for attestation verify it writes its arguments to dir/args and prints
 // the bundle: the fake bundle is the JSON output of gh. A bundle that
-// starts with BROKEN is a bad signature (exit 1).
+// starts with BROKEN is a bad signature: gh prints the rest, and exits 1.
 func fakeGH(t *testing.T, version string) (gh, dir string) {
 	t.Helper()
 	dir = testgit.PrivateDir(t)
@@ -30,7 +30,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 [ -f "$b" ] || { echo "no bundle" >&2; exit 1; }
-case "$(head -c 6 "$b")" in BROKEN) echo "signature does not verify" >&2; exit 1;; esac
+case "$(head -c 6 "$b")" in BROKEN) tail -n +2 "$b"; echo "signature does not verify" >&2; exit 1;; esac
 cat "$b"
 `
 	if err := os.WriteFile(gh, []byte(script), 0o700); err != nil {
@@ -39,9 +39,8 @@ cat "$b"
 	return gh, dir
 }
 
-// bundle is the fake bundle of c: one result of gh's JSON output.
-func bundle(t *testing.T, dir string, c verify.Claims) string {
-	t.Helper()
+// resultOf is one result of gh's JSON output that signs c.
+func resultOf(c verify.Claims) result {
 	var r result
 	v := &r.VerificationResult
 	v.Statement.PredicateType = c.PredicateType
@@ -56,12 +55,23 @@ func bundle(t *testing.T, dir string, c verify.Claims) string {
 	}
 	ct.SourceRepositoryIdentifier, ct.BuildSignerURI = c.RepositoryID, c.Workflow
 	ct.SourceRepositoryRef, ct.RunnerEnvironment = c.Ref, c.Runner
-	b, _ := json.Marshal([]result{r})
+	return r
+}
+
+func write(t *testing.T, dir, prefix string, rs ...result) string {
+	t.Helper()
+	b, _ := json.Marshal(rs)
 	p := filepath.Join(dir, "bundle.json")
-	if err := os.WriteFile(p, b, 0o600); err != nil {
+	if err := os.WriteFile(p, append([]byte(prefix), b...), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return p
+}
+
+// bundle is the fake bundle of c.
+func bundle(t *testing.T, dir string, c verify.Claims) string {
+	t.Helper()
+	return write(t, dir, "", resultOf(c))
 }
 
 func settingsOf(gh string) json.RawMessage {
@@ -73,12 +83,9 @@ func TestConformance(t *testing.T) {
 	gh, _ := fakeGH(t, MinGH)
 	verifytest.Run(t, verifytest.Plugin{
 		ID: verify.GH, Impl: &Impl{}, Settings: settingsOf(gh), Evidence: bundle,
-		Broken: func(t *testing.T, dir string) string {
-			p := filepath.Join(dir, "bundle.json")
-			if err := os.WriteFile(p, []byte("BROKEN"), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			return p
+		// gh prints good claims but exits 1: a refusal.
+		Broken: func(t *testing.T, dir string, c verify.Claims) string {
+			return write(t, dir, "BROKEN\n", resultOf(c))
 		},
 	})
 }
@@ -151,27 +158,39 @@ func TestRefusesBadSettings(t *testing.T) {
 	}
 }
 
-func TestClaimsPicksTheSubjectOfTheFile(t *testing.T) {
-	sum := strings.Repeat("a", 64)
-	out := `[{"verificationResult":{"statement":{"subject":[{"name":"other","digest":{"sha256":"` + strings.Repeat("b", 64) + `"}},{"name":"f","digest":{"sha256":"` + strings.ToUpper(sum) + `"}}]},
-	"signature":{"certificate":{"issuer":"i","sourceRepositoryURI":"https://github.com/o/r","runnerEnvironment":"github-hosted"}}}}]`
-	c, err := Claims([]byte(out), "f", sum)
+func TestClaimsPicksAResultThatMeetsThePolicy(t *testing.T) {
+	p, sum := verifytest.GitHubPolicy, strings.Repeat("a", 64)
+	good := verifytest.GitHubClaims(p, "f", sum)
+	selfHosted := good
+	selfHosted.Runner = "self-hosted"
+	other := verifytest.GitHubClaims(p, "other", strings.Repeat("b", 64))
+	upper := resultOf(good)
+	upper.VerificationResult.Statement.Subject[0].Digest["sha256"] = strings.ToUpper(sum)
+	out, _ := json.Marshal([]result{resultOf(other), resultOf(selfHosted), upper})
+	c, err := Claims(out, p, "f", sum)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.SubjectName != "f" || c.SubjectSHA256 != sum || c.Repository != "o/r" || c.Runner != verify.GitHubHosted {
+	if c.SubjectSHA256 != sum || c.Runner != verify.GitHubHosted || c.Repository != p.Repository {
 		t.Fatalf("claims = %+v", c)
 	}
-	if _, err := Claims([]byte(out), "f", strings.Repeat("c", 64)); err == nil {
+	// Only results that do not meet the policy: the reason of the first.
+	out, _ = json.Marshal([]result{resultOf(selfHosted)})
+	if _, err := Claims(out, p, "f", sum); err == nil || !strings.Contains(err.Error(), "runner") {
+		t.Fatalf("err = %v", err)
+	}
+	if _, err := Claims(out, p, "f", strings.Repeat("c", 64)); err == nil {
 		t.Fatal("a file with another SHA-256 got claims")
 	}
-	if _, err := Claims([]byte("not json"), "f", sum); err == nil {
+	if _, err := Claims([]byte("not json"), p, "f", sum); err == nil {
 		t.Fatal("output that is not JSON got claims")
 	}
-	// A repository of another host keeps its full URL, so Check refuses it.
-	c, err = Claims([]byte(strings.Replace(out, "https://github.com/o/r", "https://git.example.com/o/r", 1)), "f", sum)
-	if err != nil || c.Repository != "https://git.example.com/o/r" {
-		t.Fatalf("claims = %+v, %v", c, err)
+	// A repository of another host keeps its full URL, so it is refused.
+	r := resultOf(good)
+	r.VerificationResult.Signature.Certificate.SourceRepositoryURI = "https://git.example.com/" + p.Repository
+	out, _ = json.Marshal([]result{r})
+	if _, err := Claims(out, p, "f", sum); err == nil {
+		t.Fatal("a repository of another host was accepted")
 	}
 }
 
