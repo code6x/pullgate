@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0](https://github.com/code6x/pullgate/compare/v0.8.0...v0.9.0) (2026-12-05)
+
+
+### Features
+
+* doctor shows each shipped verifier, its version and its gh ([#134](https://github.com/code6x/pullgate/issues/134)) ([b349e72](https://github.com/code6x/pullgate/commit/b349e72012ddc37cf02222af78824db240865ddc))
+
 ## [0.8.0](https://github.com/code6x/pullgate/compare/v0.7.0...v0.8.0) (2026-12-05)
 
 
