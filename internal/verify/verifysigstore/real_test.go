@@ -6,9 +6,11 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -195,4 +197,71 @@ func TestRealReleaseDenies(t *testing.T) {
 func realRoots(t *testing.T) []TrustedRoot {
 	_, r := realData(t)
 	return r
+}
+
+// TestProofDenies: each bad inclusion proof is refused, and so is a
+// checkpoint of another size or root.
+func TestProofDenies(t *testing.T) {
+	h := func(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
+	leaf := h(1)
+	// A tree of 2 leaves: the root of leaf at index 0 is node(leaf, h(2)).
+	root, err := rootFromProof(0, 2, leaf, [][]byte{h(2)})
+	if err != nil || !bytes.Equal(root, nodeHash(leaf, h(2))) {
+		t.Fatalf("a good proof: %x %v", root, err)
+	}
+	for _, tc := range []struct {
+		name        string
+		index, size uint64
+		proof       [][]byte
+	}{
+		{"an index not in the tree", 2, 2, [][]byte{h(2)}},
+		{"a proof too short", 0, 4, [][]byte{h(2)}},
+		{"a proof too long", 0, 2, [][]byte{h(2), h(3)}},
+		{"a hash of the wrong size", 0, 2, [][]byte{h(2)[:31]}},
+	} {
+		if _, err := rootFromProof(tc.index, tc.size, leaf, tc.proof); err == nil {
+			t.Errorf("%s: accepted", tc.name)
+		}
+	}
+	// The real checkpoint, with another size or root.
+	b, roots := realData(t)
+	var m map[string]any
+	_ = json.Unmarshal(b, &m)
+	p := entry(m)["inclusionProof"].(map[string]any)
+	env := p["checkpoint"].(map[string]any)["envelope"].(string)
+	rh, _ := base64.StdEncoding.DecodeString(p["rootHash"].(string))
+	size, _ := strconv.ParseUint(p["treeSize"].(string), 10, 64)
+	id, _ := base64.StdEncoding.DecodeString(entry(m)["logId"].(map[string]any)["keyId"].(string))
+	var key any
+	for _, l := range roots[0].Tlogs {
+		if bytes.Equal(l.LogID.KeyID, id) {
+			key, _ = x509.ParsePKIXPublicKey(l.PublicKey.RawBytes)
+		}
+	}
+	if err := checkCheckpoint(env, key, id, size, rh); err != nil {
+		t.Fatalf("the real checkpoint: %v", err)
+	}
+	if err := checkCheckpoint(env, key, id, size+1, rh); err == nil || !strings.Contains(err.Error(), "size") {
+		t.Errorf("another size: %v", err)
+	}
+	if err := checkCheckpoint(env, key, id, size, h(9)); err == nil || !strings.Contains(err.Error(), "root hash") {
+		t.Errorf("another root: %v", err)
+	}
+}
+
+// TestNumbers: protobuf JSON numbers, as strings or numbers; anything
+// else is refused.
+func TestNumbers(t *testing.T) {
+	for in, want := range map[string]int64{`"123"`: 123, `123`: 123} {
+		var v i64
+		if err := json.Unmarshal([]byte(in), &v); err != nil || int64(v) != want {
+			t.Errorf("%s: %d %v", in, v, err)
+		}
+	}
+	for _, in := range []string{`"123`, `"-1"`, `"x"`, `1.5`} {
+		var v i64
+		if err := json.Unmarshal([]byte(in), &v); err == nil {
+			t.Errorf("%s: accepted", in)
+		}
+	}
 }
