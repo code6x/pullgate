@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.9.0](https://github.com/code6x/pullgate/compare/v0.8.0...v0.9.0) (2026-12-05)
+
+
+### Features
+
+* /update checks a new release through the verifier of the installed pullgate ([#138](https://github.com/code6x/pullgate/issues/138)) ([6a51772](https://github.com/code6x/pullgate/commit/6a51772c1371c25a0647e156ea7735007c124a14))
+* doctor shows each shipped verifier, its version and its gh ([#134](https://github.com/code6x/pullgate/issues/134)) ([b349e72](https://github.com/code6x/pullgate/commit/b349e72012ddc37cf02222af78824db240865ddc))
+* verify-sigstore checks a Sigstore bundle itself, for GitHub builds and keyless signatures of other CIs ([#139](https://github.com/code6x/pullgate/issues/139)) ([5896aef](https://github.com/code6x/pullgate/commit/5896aef8f0dd917cbbe701f06f33ed9e9d84fab6))
+
+
+### Documentation
+
+* the spec of approval channels; Telegram becomes the first channel ([#136](https://github.com/code6x/pullgate/issues/136)) ([7ce43af](https://github.com/code6x/pullgate/commit/7ce43af3e5bea70c4f7898c4b147f7f15c9bd618))
+
 ## [0.8.0](https://github.com/code6x/pullgate/compare/v0.7.0...v0.8.0) (2026-12-05)
 
 
