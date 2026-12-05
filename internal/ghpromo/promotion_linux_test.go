@@ -1,4 +1,4 @@
-package ghdeploy
+package ghpromo
 
 import (
 	"context"
@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/code6x/pullgate/internal/ghdeploy/fakegh"
+	"github.com/code6x/pullgate/internal/sink/sinkgithub/fakegh"
 )
 
 const (

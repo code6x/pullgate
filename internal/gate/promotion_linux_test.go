@@ -8,8 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/code6x/pullgate/internal/ghdeploy"
-	"github.com/code6x/pullgate/internal/ghdeploy/fakegh"
+	"github.com/code6x/pullgate/internal/ghpromo"
+	"github.com/code6x/pullgate/internal/sink/sinkgithub"
+	"github.com/code6x/pullgate/internal/sink/sinkgithub/fakegh"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -92,7 +93,7 @@ func TestPromotionAsksAfterTheSuccess(t *testing.T) {
 	if g := f.srv.Gets(); len(g) != 0 {
 		t.Fatalf("apply must make no GET: %+v", g)
 	}
-	f.want(create(a), started(a), post("success", a, ghdeploy.DescApplied))
+	f.want(create(a), started(a), post("success", a, sinkgithub.DescApplied))
 	for _, c := range f.srv.All() {
 		if c.Auth != "Bearer "+f.token {
 			t.Fatalf("%+v", c)
@@ -125,7 +126,7 @@ func TestPromotionMinAge(t *testing.T) {
 }
 
 // A success that GitHub dates more than 5 minutes in the future does not
-// count; the rule tests of internal/ghdeploy have the other cases.
+// count; the rule tests of internal/ghpromo have the other cases.
 func TestPromotionFutureSuccess(t *testing.T) {
 	f := newPromo(t, "", "")
 	a := f.commit("one", "one", nil)
@@ -178,7 +179,7 @@ func TestPromotionRefusedTokenNoticeOnceADay(t *testing.T) {
 		t.Fatalf("run: %s", r)
 	}
 	out := f.outbox()
-	if len(out) != 1 || !strings.Contains(out[0].Text, ghdeploy.RefusedText(f.name, "owner/config-repo")) || strings.Contains(out[0].Text, f.token) {
+	if len(out) != 1 || !strings.Contains(out[0].Text, ghpromo.RefusedText(f.name, "owner/config-repo")) || strings.Contains(out[0].Text, f.token) {
 		t.Fatalf("one token-refused notice: %+v", out)
 	}
 	f.now = f.now.Add(time.Hour)
@@ -473,5 +474,31 @@ func TestPromotionFailureBetweenTwoSuccesses(t *testing.T) {
 	}
 	if st.Promotion == nil || st.Promotion.SHA != b || st.Promotion.Status == state.PromoWaitFailure {
 		t.Fatalf("the record of the tip stays: %+v", st.Promotion)
+	}
+}
+
+// A token file that cannot be read (a bad mode) is a wait, with a line in
+// the journal: the instance still runs, and nothing is asked.
+func TestPromotionBadTokenFileWaits(t *testing.T) {
+	f := newPromo(t, "", "")
+	a := f.commit("one", "one", nil)
+	f.promote(a, time.Hour)
+	if err := os.Chmod(f.env.Cfg.GitHub.TokenFile, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.run(); r != Promoting {
+		t.Fatalf("run: %s", r)
+	}
+	if !strings.Contains(f.log.String(), "promotion: the GitHub token cannot be read") || strings.Contains(f.log.String(), f.token) {
+		t.Fatal(f.log.String())
+	}
+	if s := f.status(); !strings.Contains(s, "the token file of [github] cannot be read") {
+		t.Fatalf("status:\n%s", s)
+	}
+	if err := os.Chmod(f.env.Cfg.GitHub.TokenFile, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.run(); r != Sent {
+		t.Fatalf("run with a good token file: %s", r)
 	}
 }

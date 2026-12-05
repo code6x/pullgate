@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 	"unicode"
@@ -45,6 +46,12 @@ type Status struct {
 	LastErrorAt time.Time `json:"last_error_at,omitzero"`
 	Delivered   uint64    `json:"delivered"`
 	Dropped     uint64    `json:"dropped"`
+	// Alert is the last alert of the plugin (cleaned), and AlertAt the
+	// time it last came. pullgate run sends it as a notice when it came
+	// again after the last notice (Alerts). An accepted answer with a
+	// new remote id and no alert ends it.
+	Alert   string    `json:"alert,omitempty"`
+	AlertAt time.Time `json:"alert_at,omitzero"`
 }
 
 // RemoteID is one remote ID of a deployment.
@@ -258,12 +265,27 @@ func (d *Deliverer) sink(ctx context.Context, s config.Sink) error {
 				reason = pe.Reason
 			}
 		}
+		good := cerr == nil && (result == Accepted || result == Retry || result == Rejected)
 		if !validRemoteID(out.RemoteID) {
 			result, reason = Retry, fmt.Sprintf("the plugin answered a remote_id that is longer than %d characters or not printable", MaxRemoteID)
-			out.RemoteID = ""
+			good = false
 		}
-		if cerr == nil && (result == Accepted || result == Retry) {
+		// Only a good answer changes the record: a bad one keeps the
+		// remote id and the alert as they were.
+		if good {
+			// A rejected answer may carry a remote id too: sink-github
+			// answers the id of a create that GitHub took when it then
+			// refuses the status. An empty id changes nothing.
 			st.setRemote(ev.Data.Deployment, out.RemoteID)
+			switch {
+			case out.Alert != "":
+				st.Alert, st.AlertAt = plugin.CleanReason(out.Alert), now
+			case result == Accepted && out.RemoteID != "" && out.RemoteID != in.RemoteID:
+				// The remote took it (it answered a new id): the cause of
+				// the alert is gone. An accepted event that the sink did
+				// not send anywhere (no id, or the same id) leaves it.
+				st.Alert, st.AlertAt = "", time.Time{}
+			}
 		}
 		switch result {
 		case Accepted:
@@ -335,6 +357,40 @@ func SettingsJSON(s config.Sink) (json.RawMessage, error) {
 	return b, nil
 }
 
+// AlertEvery is the shortest time between two notices of one sink's
+// alert.
+const AlertEvery = 24 * time.Hour
+
+// Alerts are the alerts of the sinks of cfg that are due as a notice:
+// new since the last notice, and at most one a day for each sink. It
+// writes the time of the notice (alertedFile) first, so a crash never
+// sends one twice. pullgate run calls it under the instance lock.
+func Alerts(cfg *config.Instance, stateDir string, now time.Time) []string {
+	dir := Dir(stateDir)
+	var l []string
+	for _, s := range cfg.Sinks {
+		st, err := ReadStatus(dir, s.Name)
+		if err != nil || st.Alert == "" {
+			continue
+		}
+		var last time.Time
+		if b, err := readSmall(filepath.Join(dir, s.Name, alertedFile), 64); err == nil {
+			last, _ = time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b)))
+		}
+		if last.After(now) {
+			last = time.Time{} // a clock that went back: no last notice
+		}
+		if !st.AlertAt.After(last) || now.Sub(last) < AlertEvery {
+			continue
+		}
+		if err := writeFile(filepath.Join(dir, s.Name), alertedFile, []byte(now.UTC().Format(time.RFC3339Nano)+"\n")); err != nil {
+			continue
+		}
+		l = append(l, "sink "+s.Name+": "+st.Alert)
+	}
+	return l
+}
+
 // MaxRemoteID is the longest remote_id kept.
 const MaxRemoteID = 256
 
@@ -389,8 +445,14 @@ func Lines(cfg *config.Instance, stateDir string) []string {
 		if !st.LastOK.IsZero() {
 			line += ", last OK " + st.LastOK.UTC().Format("2006-01-02 15:04 MST")
 		}
-		if st.LastError != "" && st.LastErrorAt.After(st.LastOK) {
-			e := st.LastError
+		// A retry that later passed is not shown after the OK. A dropped
+		// event stays, with its time: an event that the plugin accepted
+		// without a post must not hide why a post was rejected.
+		dropped := strings.HasPrefix(st.LastError, "rejected ") || strings.HasPrefix(st.LastError, "dropped ")
+		if st.LastError != "" && (dropped || !st.LastErrorAt.Before(st.LastOK)) {
+			// The sink's user writes nothing here, but clean it anyway: it
+			// goes to a terminal.
+			e := plugin.CleanReason(st.LastError)
 			if r := []rune(e); len(r) > 100 {
 				e = string(r[:99]) + "…"
 			}

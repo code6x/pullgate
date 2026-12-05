@@ -18,12 +18,19 @@ import (
 	"testing"
 	"time"
 
-	"github.com/code6x/pullgate/internal/ghdeploy"
-	"github.com/code6x/pullgate/internal/ghdeploy/fakegh"
+	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/sink"
+	"github.com/code6x/pullgate/internal/sink/sinkgithub"
+	"github.com/code6x/pullgate/internal/sink/sinkgithub/fakegh"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/testgit"
 )
+
+// The tests of the old [github] block (DESIGN.md section 22): root
+// queues the events, pullgate deliver hands them to sink-github, and
+// sink-github posts to a fake GitHub. Here sink-github runs in the test
+// process (inproc); the plugin protocol has its own tests.
 
 type ghFix struct {
 	*fixture
@@ -49,6 +56,33 @@ func (s *syncBuf) String() string {
 	return s.b.String()
 }
 
+// inproc runs sink-github in the test process, through JSON, as the
+// plugin would.
+type inproc struct{ impl *sinkgithub.Impl }
+
+func (p inproc) Call(ctx context.Context, _, op string, in, out any) error {
+	b, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	var res any
+	switch op {
+	case sink.OpPublish:
+		var pin sink.PublishIn
+		if err := json.Unmarshal(b, &pin); err != nil {
+			return err
+		}
+		res = p.impl.Publish(ctx, pin)
+	default:
+		return fmt.Errorf("op %s", op)
+	}
+	b, err = json.Marshal(res)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(b, out)
+}
+
 // newGH is a fixture with a [github] block, a fake GitHub server and a
 // token made by the test.
 func newGH(t *testing.T, top, sections string) *ghFix {
@@ -64,33 +98,49 @@ func newGH(t *testing.T, top, sections string) *ghFix {
 	block := fmt.Sprintf("\n[github]\nrepository = \"owner/config-repo\"\nenvironment = \"example-host\"\ntoken_file = %q\napi_url = %q\n", tf, srv.URL)
 	f := &ghFix{fixture: newFixture(t, top, sections+block), srv: srv, token: tok, log: &syncBuf{}}
 	f.setup = func(e *Env) {
-		e.GitHubHTTP = ghdeploy.NewHTTPClient(nil)
 		e.Log = slog.New(slog.NewTextHandler(f.log, nil))
 	}
 	f.load()
 	return f
 }
 
+// deliver is one pullgate deliver.
+func (f *ghFix) deliver() {
+	f.t.Helper()
+	d := &sink.Deliverer{Cfg: f.env.Cfg, Dir: sink.Dir(f.env.Dir.Path), UID: uint32(os.Geteuid()), Log: f.env.Log,
+		Plugin: inproc{impl: &sinkgithub.Impl{HTTP: sinkgithub.NewHTTPClient(nil)}}, Now: func() time.Time { return f.now }, Budget: 20 * time.Second}
+	if err := d.Run(context.Background()); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
 func create(sha string) string { return "create " + sha }
 
 func post(st, sha, desc string) string { return st + " " + sha + " " + desc }
 
-func started(sha string) string { return post(ghdeploy.InProgress, sha, ghdeploy.DescApplyStarted) }
+func started(sha string) string {
+	return post(sinkgithub.InProgress, sha, sinkgithub.DescApplyStarted)
+}
 
+// want delivers what waits, then compares the posts.
 func (f *ghFix) want(want ...string) {
 	f.t.Helper()
+	f.deliver()
 	if got := f.srv.Steps(); strings.Join(got, "\n") != strings.Join(want, "\n") {
 		f.t.Fatalf("GitHub got:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
-func (f *ghFix) queue() *ghdeploy.Queue {
-	f.t.Helper()
-	q, err := ghdeploy.Open(ghdeploy.Dir(f.env.Dir.Path), uint32(os.Geteuid()))
-	if err != nil {
-		f.t.Fatal(err)
+// waiting is the number of events that wait for the sink github.
+func (f *ghFix) waiting() int {
+	ents, _ := os.ReadDir(filepath.Join(sink.Dir(f.env.Dir.Path), config.LegacyGitHubSink))
+	n := 0
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), ".json") && e.Name() != "status.json" {
+			n++
+		}
 	}
-	return q
+	return n
 }
 
 // down makes the fake GitHub answer 503 until up.
@@ -102,11 +152,11 @@ func (f *fixture) stateDir() string { return f.env.Dir.Path }
 func TestGitHubOffRunsNoGitHubCode(t *testing.T) {
 	f := newFixture(t, `on_failure = "rollback"`, "")
 	f.applyNew("one")
-	if _, err := os.Lstat(ghdeploy.Dir(f.stateDir())); err == nil {
-		t.Fatal("without [github] no queue folder is made")
+	if len(f.env.Cfg.Sinks) != 0 {
+		t.Fatal("without [github] there is no sink")
 	}
-	if f.env.gh != nil || f.env.ghToken != "" {
-		t.Fatal("without [github] no GitHub code runs")
+	if _, err := os.Lstat(sink.Dir(f.stateDir())); err == nil {
+		t.Fatal("without [github] no events folder is made")
 	}
 	var out bytes.Buffer
 	if err := f.env.Status(&out, StatusFlags{}); err != nil || strings.Contains(out.String(), "github") {
@@ -114,19 +164,20 @@ func TestGitHubOffRunsNoGitHubCode(t *testing.T) {
 	}
 }
 
-func TestGitHubApplyPostsBeforeTheCommand(t *testing.T) {
+// The old block is the sink github of sink-github, marked legacy.
+func TestGitHubBlockIsALegacySink(t *testing.T) {
 	f := newGH(t, "", "")
-	var live []bool
-	f.srv.Answer = func(fakegh.Call) (int, string) {
-		_, err := os.Stat(filepath.Join(f.ctrl, "live"))
-		live = append(live, err == nil)
-		return 0, ""
+	s := f.env.Cfg.Sinks
+	if len(s) != 1 || !s[0].Legacy || s[0].Name != "github" || s[0].Plugin != config.LegacyGitHubPlugin || sink.GitHub != config.LegacyGitHubPlugin ||
+		s[0].Settings["repository"] != "owner/config-repo" || s[0].Settings["environment"] != "example-host" || s[0].Settings["api_url"] != f.srv.URL {
+		t.Fatalf("%+v", s)
 	}
+}
+
+func TestGitHubApplyPosts(t *testing.T) {
+	f := newGH(t, "", "")
 	a := f.applyNew("one")
-	f.want(create(a), started(a), post("success", a, ghdeploy.DescApplied))
-	if fmt.Sprint(live) != "[false false true]" {
-		t.Fatalf("the create and in_progress must come before the apply command: %v", live)
-	}
+	f.want(create(a), started(a), post("success", a, sinkgithub.DescApplied))
 	for _, c := range f.srv.Calls() {
 		if c.Auth != "Bearer "+f.token || c.Method != "POST" || !strings.HasPrefix(c.Path, "/repos/owner/config-repo/deployments") {
 			t.Fatalf("%+v", c)
@@ -139,7 +190,7 @@ func TestGitHubApplyPostsBeforeTheCommand(t *testing.T) {
 	// Nothing more on the next runs: no false cut-off.
 	f.run()
 	f.apply()
-	f.want(create(a), started(a), post("success", a, ghdeploy.DescApplied))
+	f.want(create(a), started(a), post("success", a, sinkgithub.DescApplied))
 }
 
 func TestGitHubAutoModePostsTheSame(t *testing.T) {
@@ -152,31 +203,22 @@ func TestGitHubAutoModePostsTheSame(t *testing.T) {
 	if r := f.apply(); r != Applied {
 		t.Fatal(r)
 	}
-	f.want(create(a), started(a), post("success", a, ghdeploy.DescApplied))
+	f.want(create(a), started(a), post("success", a, sinkgithub.DescApplied))
 }
 
 func TestGitHubRollbackPosts(t *testing.T) {
 	f := newGH(t, `on_failure = "rollback"`, "")
 	a := f.applyNew("one")
+	f.deliver()
 	f.srv.Reset()
-	var rolled []bool
-	f.srv.Answer = func(fakegh.Call) (int, string) {
-		rolled = append(rolled, strings.Contains(f.read("log"), "rb=1"))
-		return 0, ""
-	}
 	b := f.commit("bad", "two", map[string]string{"fail-health": "1"})
 	f.run()
 	f.tap(f.ask().Code, "apply")
 	if r := f.apply(); r != RolledBack {
 		t.Fatal(r)
 	}
-	// The failure and the rollback's create and in_progress go out before
-	// the rollback runs.
-	if fmt.Sprint(rolled) != "[false false false false false true]" {
-		t.Fatalf("%v", rolled)
-	}
-	all := []string{create(b), started(b), post("failure", b, ghdeploy.DescRollbackStarts),
-		create(a), post("in_progress", a, ghdeploy.DescRollbackStarted), post("success", a, ghdeploy.DescRolledBack)}
+	all := []string{create(b), started(b), post("failure", b, sinkgithub.DescRollbackStarts),
+		create(a), post("in_progress", a, sinkgithub.DescRollbackStarted), post("success", a, sinkgithub.DescRolledBack)}
 	f.want(all...)
 	f.run()
 	f.apply()
@@ -186,9 +228,9 @@ func TestGitHubRollbackPosts(t *testing.T) {
 func TestGitHubBrokenAndFixForwardPosts(t *testing.T) {
 	f := newGH(t, `on_failure = "rollback"`, "")
 	a, b := breakIt(t, f.fixture)
-	broken := []string{create(a), started(a), post("success", a, ghdeploy.DescApplied),
-		create(b), started(b), post("failure", b, ghdeploy.DescRollbackStarts),
-		create(a), post("in_progress", a, ghdeploy.DescRollbackStarted), post("error", a, ghdeploy.DescBroken)}
+	broken := []string{create(a), started(a), post("success", a, sinkgithub.DescApplied),
+		create(b), started(b), post("failure", b, sinkgithub.DescRollbackStarts),
+		create(a), post("in_progress", a, sinkgithub.DescRollbackStarted), post("error", a, sinkgithub.DescBroken)}
 	f.want(broken...)
 	f.outbox()
 	// A failed fix forward: error, no rollback.
@@ -198,7 +240,7 @@ func TestGitHubBrokenAndFixForwardPosts(t *testing.T) {
 	if r := f.apply(); r != StillBroken {
 		t.Fatal(r)
 	}
-	broken = append(broken, create(c), started(c), post("error", c, ghdeploy.DescFixForwardFailed))
+	broken = append(broken, create(c), started(c), post("error", c, sinkgithub.DescFixForwardFailed))
 	f.want(broken...)
 	d := f.commit("fix 2", "four", map[string]string{"fail-health": ""})
 	f.run()
@@ -206,7 +248,7 @@ func TestGitHubBrokenAndFixForwardPosts(t *testing.T) {
 	if r := f.apply(); r != Applied {
 		t.Fatal(r)
 	}
-	broken = append(broken, create(d), started(d), post("success", d, ghdeploy.DescFixedForward))
+	broken = append(broken, create(d), started(d), post("success", d, sinkgithub.DescFixedForward))
 	f.want(broken...)
 	f.run()
 	f.want(broken...)
@@ -215,18 +257,18 @@ func TestGitHubBrokenAndFixForwardPosts(t *testing.T) {
 func TestGitHubHeldPosts(t *testing.T) {
 	for _, top := range []string{``, `on_failure = "rollback"`} {
 		f := newGH(t, top, "")
-		var a string
 		if top == "" {
-			a = f.applyNew("one")
+			f.applyNew("one")
+			f.deliver()
 		}
 		f.srv.Reset()
 		b := f.commit("bad", "two", map[string]string{"fail-health": "1"})
 		f.run()
 		f.tap(f.ask().Code, "apply")
 		if r := f.apply(); r != Held {
-			t.Fatalf("%s: %s (applied %s)", top, r, a)
+			t.Fatalf("%s: %s", top, r)
 		}
-		f.want(create(b), started(b), post("failure", b, ghdeploy.DescHeld))
+		f.want(create(b), started(b), post("failure", b, sinkgithub.DescHeld))
 	}
 }
 
@@ -237,6 +279,7 @@ func TestGitHubStepsThatPostNothing(t *testing.T) {
 	f := newGH(t, "", "")
 	a := f.applyNew("one")
 	b := f.applyNew("two")
+	f.deliver()
 	f.srv.Reset()
 	f.commit("two", "two again", nil)
 	f.run()
@@ -260,8 +303,6 @@ func TestGitHubStepsThatPostNothing(t *testing.T) {
 	if r := f.run(); r != CheckFailed {
 		t.Fatal(r)
 	}
-	// A tap of the applied commit, and a tap of a commit that does not
-	// descend from it.
 	st := f.state()
 	st.Questions = append(st.Questions,
 		state.Question{ID: 90, Code: "appliedcodexxxxxxxxxxx", SHA: b, Base: b, Asked: f.now, Expires: f.now.Add(time.Hour)},
@@ -277,65 +318,27 @@ func TestGitHubStepsThatPostNothing(t *testing.T) {
 	if r := f.apply(); r != Refused {
 		t.Fatal(r)
 	}
+	f.deliver()
 	if len(f.srv.All()) != 0 {
 		t.Fatalf("nothing must be posted: %v", f.srv.Steps())
 	}
 	g := newGH(t, "", "\n[limits]\nsettle = \"1h\"\n")
 	g.commit("first", "one", nil)
-	if r := g.run(); r != Settling || len(g.srv.All()) != 0 {
-		t.Fatalf("%s %v", r, g.srv.Steps())
-	}
-}
-
-// A crash between the queue write and the state save: the step never
-// started, and its deployment gets its own error. Nothing pauses.
-func TestGitHubCrashBeforeTheStateSave(t *testing.T) {
-	f := newGH(t, "", "")
-	a := f.applyNew("one")
-	b := f.commit("second", "two", nil)
-	q := f.queue()
-	q.Start(ghdeploy.RoleApply, b, ghdeploy.Target{API: f.srv.URL, Repository: "owner/config-repo", Environment: "example-host"}, ghdeploy.DescApplyStarted, f.now)
-	if err := q.Save(); err != nil {
-		t.Fatal(err)
-	}
-	f.srv.Reset()
-	if r := f.run(); r != Sent || f.env.Dir.Paused() {
-		t.Fatalf("run: %s", r)
-	}
-	f.want(create(b), started(b), post("error", b, ghdeploy.DescStopped))
-	_ = a
-}
-
-// A crash after the rollback was queued, before its state save: the
-// rollback never ran (stopped before), the apply was cut off.
-func TestGitHubCrashBeforeTheRollbackSave(t *testing.T) {
-	f := newGH(t, `on_failure = "rollback"`, "")
-	a := f.applyNew("one")
-	b := f.commit("second", "two", nil)
-	q := f.queue()
-	k := q.Start(ghdeploy.RoleApply, b, ghdeploy.Target{API: f.srv.URL, Repository: "owner/config-repo", Environment: "example-host"}, ghdeploy.DescApplyStarted, f.now)
-	q.Status(k, ghdeploy.Failure, ghdeploy.DescRollbackStarts, f.now)
-	q.Start(ghdeploy.RoleRollback, a, ghdeploy.Target{API: f.srv.URL, Repository: "owner/config-repo", Environment: "example-host"}, ghdeploy.DescRollbackStarted, f.now)
-	if err := q.Save(); err != nil {
-		t.Fatal(err)
-	}
-	st := f.state()
-	st.InProgress = &state.InProgress{Phase: "apply", SHA: b, OldSHA: a, Started: f.now}
-	if err := f.env.Dir.Save(st); err != nil {
-		t.Fatal(err)
-	}
-	f.srv.Reset()
-	if r := f.run(); r != CutOff {
+	if r := g.run(); r != Settling {
 		t.Fatal(r)
 	}
-	f.want(create(b), started(b), post("failure", b, ghdeploy.DescRollbackStarts),
-		create(a), post("in_progress", a, ghdeploy.DescRollbackStarted),
-		post("error", a, ghdeploy.DescStopped), post("error", b, ghdeploy.DescCutOff))
+	g.deliver()
+	if len(g.srv.All()) != 0 {
+		t.Fatal(g.srv.Steps())
+	}
 }
 
+// A stop during the apply command: the next run's cut-off is an error on
+// the same deployment.
 func TestGitHubStopDuringTheApplyIsCutOff(t *testing.T) {
 	f := newGH(t, `on_failure = "rollback"`, "")
 	f.applyNew("one")
+	f.deliver()
 	f.srv.Reset()
 	b := f.commit("second", "two", nil)
 	f.run()
@@ -350,10 +353,10 @@ func TestGitHubStopDuringTheApplyIsCutOff(t *testing.T) {
 	if r := f.run(); r != CutOff {
 		t.Fatal(r)
 	}
-	f.want(create(b), started(b), post("error", b, ghdeploy.DescCutOff))
+	f.want(create(b), started(b), post("error", b, sinkgithub.DescCutOff))
 	_ = f.env.Dir.Resume()
 	f.run()
-	f.want(create(b), started(b), post("error", b, ghdeploy.DescCutOff))
+	f.want(create(b), started(b), post("error", b, sinkgithub.DescCutOff))
 }
 
 // status --resume clears an in_progress that no run found: the same error.
@@ -367,12 +370,29 @@ func TestGitHubResumePostsCutOff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	time.AfterFunc(500*time.Millisecond, cancel)
 	_, _ = f.env.Apply(ctx)
+	f.deliver()
 	f.srv.Reset()
 	var out bytes.Buffer
 	if err := f.env.Status(&out, StatusFlags{Resume: true}); err != nil {
 		t.Fatal(err)
 	}
-	f.want(post("error", b, ghdeploy.DescCutOff))
+	f.want(post("error", b, sinkgithub.DescCutOff))
+}
+
+// A create that GitHub did not take (it was down) is made with the next
+// status of the same deployment, after the retry.
+func TestGitHubDownThenUpPostsInOrder(t *testing.T) {
+	f := newGH(t, "", "")
+	f.down()
+	a := f.applyNew("one")
+	f.deliver()
+	// question_sent and approved post nothing; apply_started waits.
+	if f.waiting() != 2 {
+		t.Fatalf("waiting %d", f.waiting())
+	}
+	f.up()
+	f.now = f.now.Add(time.Minute)
+	f.want(create(a), started(a), post("success", a, sinkgithub.DescApplied))
 }
 
 // prepend puts a line at the top of a test script.
@@ -386,253 +406,11 @@ func (f *fixture) prepend(n, line string) {
 	f.script(n, line+"\n"+strings.TrimPrefix(string(b), "#!/bin/sh\n"))
 }
 
-// A success queued before a failed state save: the next run's cut-off is
-// the last status.
-func TestGitHubFailedSaveAfterSuccessIsCutOff(t *testing.T) {
-	f := newGH(t, "", "")
-	f.applyNew("one")
-	f.srv.Reset()
-	b := f.commit("second", "two", nil)
-	f.run()
-	f.tap(f.ask().Code, "apply")
-	f.prepend("health.sh", "chmod 511 "+f.stateDir())
-	if _, err := f.env.Apply(context.Background()); err == nil {
-		t.Fatal("the state save must fail")
-	}
-	f.prepend("health.sh", "chmod 711 "+f.stateDir())
-	if r := f.run(); r != CutOff {
-		t.Fatal(r)
-	}
-	f.want(create(b), started(b), post("success", b, ghdeploy.DescApplied), post("error", b, ghdeploy.DescCutOff))
-}
-
-// A failed save of the broken state: exactly one error on the rollback.
-func TestGitHubFailedBrokenSaveGivesOneError(t *testing.T) {
-	f := newGH(t, `on_failure = "rollback"`, "")
-	a := f.applyNew("one")
-	f.srv.Reset()
-	b := f.commit("bad", "two", map[string]string{"fail-health": "1"})
-	f.run()
-	f.tap(f.ask().Code, "apply")
-	f.prepend("apply.sh", `if [ "$PULLGATE_ROLLBACK" = 1 ]; then chmod 511 `+f.stateDir()+`; exit 3; fi`)
-	if r, err := f.env.Apply(context.Background()); r != RollbackError || err == nil {
-		t.Fatalf("%s %v", r, err)
-	}
-	if r := f.run(); r != CutOff {
-		t.Fatal(r)
-	}
-	f.want(create(b), started(b), post("failure", b, ghdeploy.DescRollbackStarts),
-		create(a), post("in_progress", a, ghdeploy.DescRollbackStarted), post("error", a, ghdeploy.DescBroken))
-}
-
-// A run with a check request waits for the lock of an apply; it must not
-// see that apply as cut off.
-func TestGitHubCheckRunWaitingForTheLockIsNoCutOff(t *testing.T) {
-	f := newGH(t, "", "")
-	a := f.applyNew("one")
-	b := f.commit("second", "two", nil)
-	lock, err := f.env.Dir.Lock(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// What an apply does before its command runs.
-	q := f.queue()
-	k := q.Start(ghdeploy.RoleApply, b, ghdeploy.Target{API: f.srv.URL, Repository: "owner/config-repo", Environment: "example-host"}, ghdeploy.DescApplyStarted, f.now)
-	if err := q.Save(); err != nil {
-		t.Fatal(err)
-	}
-	st := f.state()
-	st.InProgress = &state.InProgress{Phase: "apply", SHA: b, OldSHA: a, Started: f.now}
-	if err := f.env.Dir.Save(st); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.env.Spool.WriteCheck(); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan Result)
-	go func() { r, _ := f.env.Run(context.Background()); done <- r }()
-	time.Sleep(500 * time.Millisecond)
-	// The apply ends.
-	q.Status(k, ghdeploy.Success, ghdeploy.DescApplied, f.now)
-	if err := q.Save(); err != nil {
-		t.Fatal(err)
-	}
-	st.InProgress, st.Applied = nil, b
-	if err := f.env.Dir.Save(st); err != nil {
-		t.Fatal(err)
-	}
-	_ = lock.Close()
-	if r := <-done; r == CutOff {
-		t.Fatal("a false cut-off")
-	}
-	for _, s := range f.srv.Steps() {
-		if strings.Contains(s, "error") {
-			t.Fatalf("a false error: %v", f.srv.Steps())
-		}
-	}
-}
-
-func TestGitHubBusyTimerRunChecksNothing(t *testing.T) {
-	f := newGH(t, "", "")
-	f.applyNew("one")
-	b := f.commit("second", "two", nil)
-	lock, err := f.env.Dir.Lock(false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	q := f.queue()
-	q.Start(ghdeploy.RoleApply, b, ghdeploy.Target{API: f.srv.URL, Repository: "owner/config-repo", Environment: "example-host"}, ghdeploy.DescApplyStarted, f.now)
-	if err := q.Save(); err != nil {
-		t.Fatal(err)
-	}
-	f.srv.Reset()
-	if r := f.run(); r != Busy {
-		t.Fatal(r)
-	}
-	if len(f.srv.All()) != 0 || len(f.queue().Posts) != 2 {
-		t.Fatalf("a busy run sends and checks nothing: %v", f.srv.Steps())
-	}
-	_ = lock.Close()
-}
-
-// The queue goes out on every exit: paused, off, held, broken, cut off.
-func TestGitHubSendsWhenPausedOffHeldBrokenOrCutOff(t *testing.T) {
-	t.Run("paused", func(t *testing.T) {
-		f := newGH(t, "", "")
-		f.down()
-		a := f.applyNew("one")
-		if err := f.env.Dir.Pause("test"); err != nil {
-			t.Fatal(err)
-		}
-		f.up()
-		f.srv.Reset()
-		if r := f.run(); r != Paused {
-			t.Fatal(r)
-		}
-		f.want(create(a), started(a), post("success", a, ghdeploy.DescApplied))
-		f.srv.Reset()
-		f.queue() // nothing waits
-		f.apply()
-		f.want()
-	})
-	t.Run("off", func(t *testing.T) {
-		f := newGH(t, `mode = "off"`, "")
-		b := f.commit("first", "one", nil)
-		if err := f.env.Dir.Ensure(); err != nil {
-			t.Fatal(err)
-		}
-		q := f.queue()
-		q.Start(ghdeploy.RoleApply, b, ghdeploy.Target{API: f.srv.URL, Repository: "owner/config-repo", Environment: "example-host"}, ghdeploy.DescApplyStarted, f.now)
-		if err := q.Save(); err != nil {
-			t.Fatal(err)
-		}
-		f.down()
-		if r := f.apply(); r != Off {
-			t.Fatal(r)
-		}
-		f.up()
-		if r := f.run(); r != Off {
-			t.Fatal(r)
-		}
-		f.want(create(b), started(b), post("error", b, ghdeploy.DescStopped))
-	})
-	t.Run("held", func(t *testing.T) {
-		f := newGH(t, "", "")
-		f.applyNew("one")
-		f.down()
-		b := f.commit("bad", "two", map[string]string{"fail-health": "1"})
-		f.run()
-		f.tap(f.ask().Code, "apply")
-		if r := f.apply(); r != Held {
-			t.Fatal(r)
-		}
-		f.up()
-		f.srv.Reset()
-		f.run()
-		f.want(create(b), started(b), post("failure", b, ghdeploy.DescHeld))
-	})
-	t.Run("broken", func(t *testing.T) {
-		f := newGH(t, `on_failure = "rollback"`, "")
-		f.down()
-		a, b := breakIt(t, f.fixture)
-		f.up()
-		f.run()
-		f.want(create(a), started(a), post("success", a, ghdeploy.DescApplied),
-			create(b), started(b), post("failure", b, ghdeploy.DescRollbackStarts),
-			create(a), post("in_progress", a, ghdeploy.DescRollbackStarted), post("error", a, ghdeploy.DescBroken))
-	})
-	t.Run("cut off", func(t *testing.T) {
-		f := newGH(t, "", "")
-		f.applyNew("one")
-		b := f.commit("second", "two", nil)
-		f.run()
-		f.tap(f.ask().Code, "apply")
-		f.script("apply.sh", "sleep 30\n")
-		f.down()
-		ctx, cancel := context.WithCancel(context.Background())
-		time.AfterFunc(500*time.Millisecond, cancel)
-		_, _ = f.env.Apply(ctx)
-		f.up()
-		f.srv.Reset()
-		if r := f.run(); r != CutOff {
-			t.Fatal(r)
-		}
-		f.want(create(b), started(b), post("error", b, ghdeploy.DescCutOff))
-	})
-}
-
-func TestGitHubThatNeverAnswersAddsAtMostTheSendLimit(t *testing.T) {
-	if ghdeploy.SendLimit != 10*time.Second {
-		t.Fatal("the send limit is 10 seconds")
-	}
-	f := newGH(t, "", "")
-	setup := f.setup
-	f.setup = func(e *Env) { setup(e); e.GitHubSendLimit = 700 * time.Millisecond }
-	f.load()
-	f.srv.Hang(t)
-	a := f.commit("first", "one", nil)
-	f.run()
-	f.tap(f.ask().Code, "apply")
-	start := time.Now()
-	if r := f.apply(); r != Applied || f.state().Applied != a {
-		t.Fatal(r)
-	}
-	if d := time.Since(start); d > 700*time.Millisecond+3*time.Second {
-		t.Fatalf("apply took %s", d)
-	}
-	start = time.Now()
-	f.run()
-	if d := time.Since(start); d > 700*time.Millisecond+3*time.Second {
-		t.Fatalf("run took %s", d)
-	}
-	if len(f.queue().Posts) != 3 {
-		t.Fatal("the posts wait")
-	}
-}
-
-// The send limit counts the time spent sending: an apply command that
-// runs longer than it still gets its final status sent by the same
-// process.
-func TestGitHubLongApplyStillSendsItsResult(t *testing.T) {
-	f := newGH(t, "", "")
-	setup := f.setup
-	f.setup = func(e *Env) { setup(e); e.GitHubSendLimit = 300 * time.Millisecond }
-	f.load()
-	a := f.commit("first", "one", nil)
-	f.run()
-	f.tap(f.ask().Code, "apply")
-	f.prepend("apply.sh", "sleep 1")
-	if r := f.apply(); r != Applied {
-		t.Fatal(r)
-	}
-	f.want(create(a), started(a), post("success", a, ghdeploy.DescApplied))
-}
-
 var shaRE = regexp.MustCompile(`[0-9a-f]{7,40}`)
 
-// scenario applies one, fails two with a rollback, then applies three.
-// It returns the results, the state and the messages, without SHAs.
-func scenario(t *testing.T, f *fixture) (string, string, []string) {
+// scenario is an apply, a failed apply and a fix, with a delivery after
+// each step when deliver is set.
+func scenario(t *testing.T, f *fixture, deliver func()) (string, string, []string) {
 	t.Helper()
 	var res []string
 	var msgs []spool.Message
@@ -656,6 +434,9 @@ func scenario(t *testing.T, f *fixture) (string, string, []string) {
 		r, err := f.env.Apply(context.Background())
 		res = append(res, string(r), fmt.Sprint(err))
 		msgs = append(msgs, f.outbox()...)
+		if deliver != nil {
+			deliver()
+		}
 	}
 	var texts []string
 	for _, m := range msgs {
@@ -665,9 +446,12 @@ func scenario(t *testing.T, f *fixture) (string, string, []string) {
 	return strings.Join(res, " "), shaRE.ReplaceAllString(string(b), "SHA"), texts
 }
 
+// No answer of GitHub changes a result, the state or a message; a
+// refused token gives one notice, on the next run, and not again that
+// day.
 func TestGitHubProblemsNeverChangeTheDeploy(t *testing.T) {
 	base := newFixture(t, `on_failure = "rollback"`, "")
-	wantRes, wantState, wantMsgs := scenario(t, base.fixtureRef())
+	wantRes, wantState, wantMsgs := scenario(t, base, nil)
 	if len(wantMsgs) < 4 || !strings.Contains(wantRes, "applied") {
 		t.Fatalf("the scenario did too little: %s %q", wantRes, wantMsgs)
 	}
@@ -678,16 +462,15 @@ func TestGitHubProblemsNeverChangeTheDeploy(t *testing.T) {
 			case "down":
 				f.srv.Close()
 			case "timeout":
-				setup := f.setup
-				f.setup = func(e *Env) { setup(e); e.GitHubSendLimit = 300 * time.Millisecond }
-				f.load()
 				f.srv.Hang(t)
 			default:
 				var code int
 				_, _ = fmt.Sscan(c, &code)
 				f.srv.Answer = func(fakegh.Call) (int, string) { return code, `{"message": "GITHUB-SAYS"}` }
 			}
-			res, st, msgs := scenario(t, f.fixture)
+			// The first message is the question of the first run, made
+			// before any delivery: the scenario starts after it.
+			res, st, msgs := scenario(t, f.fixture, f.deliver)
 			var notices []string
 			kept := msgs[:0]
 			for _, m := range msgs {
@@ -704,16 +487,56 @@ func TestGitHubProblemsNeverChangeTheDeploy(t *testing.T) {
 			if refused != (len(notices) == 1) || len(notices) > 1 {
 				t.Fatalf("token-refused notices: %q", notices)
 			}
-			if refused && !strings.Contains(notices[0], ghdeploy.RefusedText(name, "owner/config-repo")) {
+			if refused && !strings.Contains(notices[0], sinkgithub.RefusedText(name, "owner/config-repo")) {
 				t.Fatal(notices[0])
+			}
+			if strings.Contains(strings.Join(msgs, "\n"), "GITHUB-SAYS") {
+				t.Fatal("a message shows GitHub's text")
 			}
 		})
 	}
 }
 
-func (f *fixture) fixtureRef() *fixture { return f }
+// The refused-token notice comes again after a day, while the token is
+// still refused, and not after an accepted post.
+func TestGitHubRefusedNoticeOnceADay(t *testing.T) {
+	f := newGH(t, "", "")
+	f.srv.Answer = func(fakegh.Call) (int, string) { return 401, "" }
+	f.applyNew("one")
+	f.outbox()
+	f.deliver()
+	notices := func() int {
+		f.run()
+		n := 0
+		for _, m := range f.outbox() {
+			if m.Kind == spool.KindNotice && strings.Contains(m.Text, sinkgithub.RefusedText(name, "owner/config-repo")) {
+				n++
+			}
+		}
+		return n
+	}
+	if n := notices(); n != 1 {
+		t.Fatalf("first: %d", n)
+	}
+	f.now = f.now.Add(time.Hour)
+	f.deliver()
+	if n := notices(); n != 0 {
+		t.Fatalf("again within a day: %d", n)
+	}
+	f.now = f.now.Add(25 * time.Hour)
+	if n := notices(); n != 1 {
+		t.Fatalf("after a day: %d", n)
+	}
+	f.up()
+	f.now = f.now.Add(2 * time.Hour)
+	f.deliver()
+	f.now = f.now.Add(25 * time.Hour)
+	if n := notices(); n != 0 {
+		t.Fatal("an accepted post clears the alert")
+	}
+}
 
-// The fake token never shows in the spool, the state, the queue, the
+// The fake token never shows in the spool, the state, the events, the
 // log, pullgate status, or the environment of the commands. With
 // [promotion], the GETs of the promotion rule run too (DESIGN.md
 // section 26): first refused, then with a success of every commit.
@@ -754,7 +577,7 @@ func tokenNeverShows(t *testing.T, sections string) {
 		}
 		return 401, ""
 	}
-	scenario(t, f.fixture)
+	scenario(t, f.fixture, f.deliver)
 	if promo && f.state().Applied == "" {
 		t.Fatal("the scenario must apply its promoted commits")
 	}
@@ -764,6 +587,7 @@ func tokenNeverShows(t *testing.T, sections string) {
 	}
 	f.srv.Answer = nil
 	f.run()
+	f.deliver()
 	if err := f.env.Status(&out, StatusFlags{}); err != nil {
 		t.Fatal(err)
 	}
@@ -790,51 +614,59 @@ func TestGitHubStatusLine(t *testing.T) {
 	f := newGH(t, "", "")
 	f.srv.Answer = func(fakegh.Call) (int, string) { return 422, `{"message": "GITHUB-SAYS"}` }
 	f.applyNew("one")
+	f.deliver()
 	var out bytes.Buffer
 	if err := f.env.Status(&out, StatusFlags{}); err != nil {
 		t.Fatal(err)
 	}
 	s := out.String()
-	if !strings.Contains(s, "github:") || !strings.Contains(s, "HTTP 422: GitHub did not take the post") || !strings.Contains(s, "0 posts wait") || strings.Contains(s, "GITHUB-SAYS") {
+	if !strings.Contains(s, "sink github: 0 waiting") || !strings.Contains(s, "2 dropped") || strings.Contains(s, "GITHUB-SAYS") {
 		t.Fatal(s)
 	}
 	f.down()
 	f.applyNew("two")
+	f.deliver()
 	out.Reset()
 	_ = f.env.Status(&out, StatusFlags{})
-	if !strings.Contains(out.String(), "create, HTTP 503") || !strings.Contains(out.String(), "3 posts wait") {
+	if !strings.Contains(out.String(), "HTTP 503") || !strings.Contains(out.String(), "2 waiting") {
 		t.Fatal(out.String())
 	}
 	f.up()
-	f.run()
+	f.now = f.now.Add(time.Minute)
+	f.deliver()
 	out.Reset()
 	_ = f.env.Status(&out, StatusFlags{})
-	if !strings.Contains(out.String(), "success, OK; 0 posts wait (environment example-host)") {
+	if !strings.Contains(out.String(), "sink github: 0 waiting") || strings.Contains(out.String(), "last error") {
 		t.Fatal(out.String())
 	}
 }
 
-// A cut-off never goes to an older deployment of the same commit (a step
-// that was not queued, for example while the queue could not be used).
-func TestGitHubCutOffSkipsAnOlderDeployment(t *testing.T) {
-	f := newGH(t, "", "")
-	a := f.applyNew("one")
-	b := f.commit("second", "two", nil)
-	q := f.queue()
-	k := q.Start(ghdeploy.RoleApply, b, ghdeploy.Target{API: f.srv.URL, Repository: "owner/config-repo", Environment: "example-host"}, ghdeploy.DescApplyStarted, f.now)
-	q.Status(k, ghdeploy.Failure, ghdeploy.DescHeld, f.now)
-	if err := q.Save(); err != nil {
+type alerter struct{ text string }
+
+func (a alerter) Call(_ context.Context, _, _ string, _, out any) error {
+	*(out.(*sink.PublishOut)) = sink.PublishOut{Result: sink.Retry, Reason: "x", Alert: a.text}
+	return nil
+}
+
+// The alert of any sink reaches Telegram only cleaned, escaped and in
+// <code>: never as markup, never as a second line.
+func TestSinkAlertIsEscaped(t *testing.T) {
+	f := newFixture(t, "", sinkBlock)
+	f.applyNew("one")
+	f.outbox()
+	d := &sink.Deliverer{Cfg: f.env.Cfg, Dir: sink.Dir(f.env.Dir.Path), UID: uint32(os.Geteuid()), Log: f.env.Log,
+		Plugin: alerter{text: `<a href="https://evil.example.com">tap</a>` + "\nApply?"}, Now: func() time.Time { return f.now }}
+	if err := d.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	f.now = f.now.Add(time.Hour)
-	st := f.state()
-	st.InProgress = &state.InProgress{Phase: "apply", SHA: b, OldSHA: a, Started: f.now}
-	if err := f.env.Dir.Save(st); err != nil {
-		t.Fatal(err)
+	f.run()
+	var got []string
+	for _, m := range f.outbox() {
+		if m.Kind == spool.KindNotice {
+			got = append(got, m.Text)
+		}
 	}
-	f.srv.Reset()
-	if r := f.run(); r != CutOff {
-		t.Fatal(r)
+	if len(got) != 1 || strings.Contains(got[0], "<a ") || !strings.Contains(got[0], "&lt;a href=") || strings.Contains(got[0], "Apply?") || !strings.Contains(got[0], "⚠ <code>sink hooks: ") {
+		t.Fatalf("%q", got)
 	}
-	f.want(create(b), started(b), post("failure", b, ghdeploy.DescHeld))
 }

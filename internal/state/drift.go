@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -91,4 +93,20 @@ func (d Dir) SaveDrift(r *Drift) error {
 		return err
 	}
 	return WriteFileAtomic(d.DriftFile(), append(b, '\n'), 0o600)
+}
+
+// ReadTime reads a time that WriteTime wrote to the file name of the
+// state directory (root, 0600, not a link, at most 64 bytes).
+func (d Dir) ReadTime(name string) (time.Time, error) {
+	b, err := readPrivateFile(filepath.Join(d.Path, name), 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b)))
+}
+
+// WriteTime writes t to the file name of the state directory, atomically
+// (root, 0600).
+func (d Dir) WriteTime(name string, t time.Time) error {
+	return WriteFileAtomic(filepath.Join(d.Path, name), []byte(t.UTC().Format(time.RFC3339Nano)+"\n"), 0o600)
 }

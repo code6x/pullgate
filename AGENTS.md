@@ -43,6 +43,15 @@ goes into core and what goes into a recipe.
     section 23). No side effects.
   - `internal/manager/` - `pullgate instances check|summary|apply|health`,
     the commands of a manager instance (DESIGN.md section 23).
+  - `internal/plugin/` - the plugin catalog (`plugins.toml`), the checks
+    before each call, the users, and the call itself (DESIGN.md section
+    27).
+  - `internal/sink/` - the sink contract: the events, the queue that root
+    writes under the lock, and `pullgate deliver` (DESIGN.md section 28).
+    `sinkhttp/` and `sinkgithub/` are the shipped sinks (`sinkgithub/` is
+    the GitHub deployments of section 22, with a fake GitHub in
+    `fakegh/`), `sinktest/` is the conformance suite every sink passes,
+    and `firstparty/` runs the shipped plugins (`pullgate plugin NAME`).
   - `internal/selfupdate/` - `pullgate update`: the notice of a new release,
     `/update`, and the install with its units (DESIGN.md section 15).
 - `embed.go` - the files that the binary carries: `install.sh` and the

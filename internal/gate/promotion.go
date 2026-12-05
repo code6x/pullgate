@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/code6x/pullgate/internal/ghdeploy"
+	"github.com/code6x/pullgate/internal/ghpromo"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -14,26 +14,32 @@ const Promoting Result = "waiting-for-promotion"
 
 // promoVerdict runs the promotion rule for sha once per process: a run
 // that checks the open question and the tip asks GitHub only once.
-func (e *Env) promoVerdict(ctx context.Context, sha string) ghdeploy.Verdict {
+func (e *Env) promoVerdict(ctx context.Context, sha string) ghpromo.Verdict {
 	if v, ok := e.promoSeen[sha]; ok {
 		return v
 	}
 	h := e.GitHubHTTP
 	if h == nil {
-		h = ghdeploy.NewHTTPClient(nil)
+		h = ghpromo.NewHTTPClient(nil)
 	}
 	g := e.Cfg.GitHub
-	c := &ghdeploy.Client{API: g.API(), Repository: g.Repository, Environment: g.Environment, Token: e.ghToken, HTTP: h}
-	v := c.Promotion(ctx, e.Cfg.Promotion.From, sha, e.now())
+	// The token is read for each check, as root, and only here: the posts
+	// of section 22 are sink-github's. A bad token file is a wait (fail
+	// closed), not a stop of the instance.
+	tok, err := e.Cfg.ReadGitHubToken(e.UID)
+	var v ghpromo.Verdict
+	if err != nil {
+		e.Log.Error("promotion: the GitHub token cannot be read", "err", err)
+		v = ghpromo.Verdict{Kind: ghpromo.PromoWait, Reason: "the token file of [github] cannot be read; see the journal"}
+	} else {
+		c := &ghpromo.Client{API: g.API(), Repository: g.Repository, Environment: g.Environment, Token: tok, HTTP: h}
+		v = c.Promotion(ctx, e.Cfg.Promotion.From, sha, e.now())
+	}
 	if v.Refused {
-		if e.ghOn() {
-			ghdeploy.NoteRefused(e.gh.q, e.now(), e.Log, e.Cfg.Name, g.Repository, func(text string) { e.notice("⚠ " + text + ".") })
-		} else {
-			e.Log.Error(ghdeploy.RefusedText(e.Cfg.Name, g.Repository))
-		}
+		e.promoRefused(ghpromo.RefusedText(e.Cfg.Name, g.Repository))
 	}
 	if e.promoSeen == nil {
-		e.promoSeen = map[string]ghdeploy.Verdict{}
+		e.promoSeen = map[string]ghpromo.Verdict{}
 	}
 	e.promoSeen[sha] = v
 	return v
@@ -52,7 +58,7 @@ func (e *Env) promoted(ctx context.Context, st *state.State, tip string) bool {
 	now := e.now()
 	rec := &state.Promotion{SHA: tip, Since: v.Since}
 	switch v.Kind {
-	case ghdeploy.PromoOK:
+	case ghpromo.PromoOK:
 		if p.MinAge > 0 && now.Before(v.Since.Add(p.MinAge)) {
 			rec.Status = state.PromoWaitAge
 			break
@@ -61,9 +67,9 @@ func (e *Env) promoted(ctx context.Context, st *state.State, tip string) bool {
 		if old := st.Promotion; old != nil && old.SHA == tip && old.Status == state.PromoPromoted && !old.At.IsZero() && !old.At.After(now) {
 			rec.At = old.At // the first run that found it promoted
 		}
-	case ghdeploy.PromoFailure:
+	case ghpromo.PromoFailure:
 		rec.Status, rec.At = state.PromoWaitFailure, v.Failure
-	case ghdeploy.PromoNoSuccess:
+	case ghpromo.PromoNoSuccess:
 		rec.Status, rec.Since = state.PromoWaitSuccess, time.Time{}
 	default:
 		rec.Status, rec.Reason, rec.Since = state.PromoWaitGitHub, v.Reason, time.Time{}
@@ -97,7 +103,7 @@ func (e *Env) promoRecheck(ctx context.Context, st *state.State) error {
 			continue
 		}
 		v := e.promoVerdict(ctx, q.SHA)
-		if v.Kind != ghdeploy.PromoFailure {
+		if v.Kind != ghpromo.PromoFailure {
 			i++
 			continue
 		}
@@ -168,4 +174,24 @@ func (e *Env) promoHead(st *state.State, tip string) string {
 		return ""
 	}
 	return "Promoted from " + e.Cfg.Promotion.From + ": success since " + promoTime(st.Promotion.Since) + "."
+}
+
+// promoRefusedFile keeps the time of the last "token refused" notice of
+// the promotion rule, so the owner gets at most one a day.
+const promoRefusedFile = "promotion-refused"
+
+// promoRefused logs that GitHub refused the token of [github], and sends
+// it as a notice, both at most once a day. The time is written before
+// the notice, so a crash never repeats it the same day.
+func (e *Env) promoRefused(text string) {
+	now := e.now()
+	if last, err := e.Dir.ReadTime(promoRefusedFile); err == nil && !last.After(now) && now.Sub(last) < 24*time.Hour {
+		return
+	}
+	if err := e.Dir.WriteTime(promoRefusedFile, now); err != nil {
+		e.Log.Error("save the time of the token-refused notice; the notice waits", "err", err, "reason", text)
+		return
+	}
+	e.Log.Error(text)
+	e.notice("⚠ " + text + ".")
 }

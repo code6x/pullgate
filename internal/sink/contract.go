@@ -6,7 +6,10 @@ package sink
 
 import (
 	"encoding/json"
+	"os/user"
+	"strconv"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/plugin"
 )
 
@@ -47,12 +50,15 @@ const Owner = "code6x.pullgate/"
 // HTTP is the ID of sink-http.
 const HTTP = Owner + "sink-http"
 
+// GitHub is the ID of sink-github. It must be config.LegacyGitHubPlugin.
+const GitHub = Owner + "sink-github"
+
 func init() {
 	plugin.Register(Type, plugin.Contract{Version: ContractVersion, Ops: map[string]plugin.Op{
 		OpPublish: {},
 		OpCheck:   {Optional: true},
 	}})
-	plugin.Builtins = append(plugin.Builtins, Builtin("sink-http"))
+	plugin.Builtins = append(plugin.Builtins, Builtin("sink-http"), Builtin("sink-github"))
 }
 
 // Builtin is the catalog entry of a sink that pullgate ships: the
@@ -61,6 +67,30 @@ func Builtin(name string) plugin.Entry {
 	return plugin.Entry{
 		ID: Owner + name, Type: Type, Path: "/usr/local/bin/pullgate", Args: []string{"plugin", name},
 		Version: plugin.SelfSHA, SHA256: plugin.SelfSHA, User: DefaultUser,
+	}
+}
+
+// Legacy changes the catalog for an instance with an old [github] block
+// (DESIGN.md section 22): its sink-github runs as the owner of the gate
+// files (uid: root), as the old code did, because the token file of
+// [github] is owned by root. Only the builtin entry changes; an entry of
+// plugins.toml stays as written.
+func Legacy(cat *plugin.Catalog, cfg *config.Instance, uid uint32) {
+	name := "root"
+	if uid != 0 {
+		u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
+		if err != nil {
+			return // the builtin user stays; its checks then fail closed
+		}
+		name = u.Username
+	}
+	for _, s := range cfg.Sinks {
+		if !s.Legacy {
+			continue
+		}
+		if p := cat.Find(s.Plugin); p != nil && p.Builtin {
+			p.User, p.Users = name, nil
+		}
 	}
 }
 
@@ -81,6 +111,9 @@ type PublishOut struct {
 	// deployment (a GitHub deployment id). It is kept also with retry.
 	RemoteID string `json:"remote_id,omitempty"`
 	Reason   string `json:"reason,omitempty"`
+	// Alert is a fixed text for the owner, such as "the token is
+	// refused". pullgate run sends it as a notice, at most once a day.
+	Alert string `json:"alert,omitempty"`
 }
 
 // CheckIn is the data of check.

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 
 	"github.com/code6x/pullgate/internal/config"
-	"github.com/code6x/pullgate/internal/ghdeploy"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
@@ -27,13 +26,10 @@ func (e *Env) Apply(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
-	e.ghOpen()
-	defer e.ghDone()
 	st, err := e.Dir.Load()
 	if err != nil {
 		return "", err
 	}
-	e.ghCheck(st)
 	if ip := st.InProgress; ip.Booting() {
 		// Not a cut-off: the change waits for the reboot (DESIGN.md
 		// section 10). No apply until health after the boot ends it.
@@ -226,9 +222,6 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 		}
 	}
 	old := st.Applied
-	// Each GitHub post is queued before the state save of its step
-	// (DESIGN.md section 22).
-	gk := e.ghStart("apply", sha)
 	dep := sink.NewID()
 	st.InProgress = &state.InProgress{Phase: "apply", SHA: sha, OldSHA: old, Started: now, Deployment: dep}
 	if err := e.Dir.Save(st); err != nil {
@@ -241,7 +234,6 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 	// before it loses the event, and the next start sends cut_off.
 	e.emit(sink.Approved, sink.Data{SHA: sha, OldSHA: old})
 	e.emit(sink.ApplyStarted, sink.Data{SHA: sha, OldSHA: old, Deployment: dep})
-	e.ghSend() // the create and in_progress go out before the apply command
 	t, err := e.newTrees()
 	if err != nil {
 		return "", err
@@ -256,15 +248,14 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 	if errors.Is(err, errStaged) {
 		return e.stage(ctx, st, state.PhaseBoot, q.ID, report, "")
 	}
-	return e.finishApply(ctx, st, t, q.ID, sha, old, report, err, gk, wasBroken, false)
+	return e.finishApply(ctx, st, t, q.ID, sha, old, report, err, wasBroken, false)
 }
 
 // finishApply ends an apply whose apply and health ran: right after
 // them, or after the boot (phase boot). err is their error, nil when
-// both passed. wasBroken is the broken state before the apply. gk is
-// the key of the GitHub deployment of sha. afterBoot: health ran after
-// the boot.
-func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid int64, sha, old, report string, err error, gk int64, wasBroken *state.Broken, afterBoot bool) (Result, error) {
+// both passed. wasBroken is the broken state before the apply.
+// afterBoot: health ran after the boot.
+func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid int64, sha, old, report string, err error, wasBroken *state.Broken, afterBoot bool) (Result, error) {
 	booted := ""
 	if afterBoot {
 		booted = " Health after the boot passed."
@@ -278,11 +269,6 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 			e.Log.Warn("keep the applied ref", "err", gerr)
 		}
 		e.afterApply(st)
-		if wasBroken != nil {
-			e.ghStatus(gk, ghdeploy.Success, ghdeploy.DescFixedForward)
-		} else {
-			e.ghStatus(gk, ghdeploy.Success, ghdeploy.DescApplied)
-		}
 		if err := e.Dir.Save(st); err != nil {
 			return "", err
 		}
@@ -310,7 +296,6 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		// A failed fix forward: no rollback against a half state.
 		b.SHA, b.Reason = sha, "the fix forward "+message.Short(sha)+" failed: "+message.CutLine(err.Error())
 		st.InProgress = nil
-		e.ghStatus(gk, ghdeploy.Error, ghdeploy.DescFixForwardFailed)
 		if err := e.Dir.Save(st); err != nil {
 			return "", err
 		}
@@ -321,8 +306,6 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		return StillBroken, nil
 	}
 	if e.Cfg.OnFailure == config.OnFailureRollback && old != "" {
-		e.ghStatus(gk, ghdeploy.Failure, ghdeploy.DescRollbackStarts)
-		rk := e.ghStart("rollback", old)
 		applying := st.InProgress
 		rdep := sink.NewID()
 		st.InProgress = &state.InProgress{Phase: state.PhaseRollback, SHA: sha, OldSHA: old, Started: e.now(), Deployment: rdep}
@@ -335,7 +318,6 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		}
 		e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeRollingBack})
 		e.emit(sink.RollbackStarted, sink.Data{SHA: old, OldSHA: sha, Deployment: rdep})
-		e.ghSend() // the failure and the rollback's create go out before the rollback
 		_, rerr := e.tryApply(ctx, t, "rb", old, sha, sha, true, false)
 		if stopped(ctx, rerr) {
 			return "", rerr
@@ -343,12 +325,11 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		if errors.Is(rerr, errStaged) {
 			return e.stage(ctx, st, state.PhaseBootRollback, qid, report, message.CutLine(err.Error()))
 		}
-		return e.finishRollback(st, qid, sha, old, message.CutLine(err.Error()), report, rerr, rk, false)
+		return e.finishRollback(st, qid, sha, old, message.CutLine(err.Error()), report, rerr, false)
 	}
 	// on_failure = "pause", or nothing to roll back to: hold the SHA.
 	st.Held = sha
 	st.InProgress = nil
-	e.ghStatus(gk, ghdeploy.Failure, ghdeploy.DescHeld)
 	if err := e.Dir.Save(st); err != nil {
 		return "", err
 	}
@@ -360,9 +341,9 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 // finishRollback ends a rollback whose apply and health ran: right after
 // them, or after the boot (phase boot-rollback). failure is the reason of
 // the failed apply of sha, as one line; rerr the error of the rollback,
-// nil when it passed. rk is the key of the GitHub deployment of old.
+// nil when it passed.
 // afterBoot: health ran after the boot.
-func (e *Env) finishRollback(st *state.State, qid int64, sha, old, failure, report string, rerr error, rk int64, afterBoot bool) (Result, error) {
+func (e *Env) finishRollback(st *state.State, qid int64, sha, old, failure, report string, rerr error, afterBoot bool) (Result, error) {
 	booted := ""
 	if afterBoot {
 		booted = " Health after the boot passed."
@@ -370,7 +351,6 @@ func (e *Env) finishRollback(st *state.State, qid int64, sha, old, failure, repo
 	rdep := deployment(st.InProgress)
 	if rerr == nil {
 		st.InProgress = nil
-		e.ghStatus(rk, ghdeploy.Success, ghdeploy.DescRolledBack)
 		if err := e.Dir.Save(st); err != nil {
 			return "", err
 		}
@@ -390,7 +370,6 @@ func (e *Env) finishRollback(st *state.State, qid int64, sha, old, failure, repo
 	// Questions asked before have no warning (or are auto ones): drop
 	// them all, so no old tap applies. The next run asks again.
 	e.dropQuestions(st, "the instance is broken. A fix forward is asked again, with a warning.")
-	e.ghStatus(rk, ghdeploy.Error, ghdeploy.DescBroken)
 	if err := e.Dir.Save(st); err != nil {
 		// Keep in_progress, so the next start pauses (a crash), or, in
 		// phase boot-rollback, health runs again after the next boot.

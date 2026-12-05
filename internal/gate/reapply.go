@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
-	"github.com/code6x/pullgate/internal/ghdeploy"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/state"
@@ -112,7 +111,6 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 		e.reply(q.ID, "Refused: "+code(sha)+" is not the applied commit any more, or the instance is broken or holds a failed commit.")
 		return Refused, nil
 	}
-	gk := e.ghStart("apply", sha)
 	dep := sink.NewID()
 	st.InProgress = &state.InProgress{Phase: "apply", SHA: sha, OldSHA: sha, Started: e.now(), Deployment: dep}
 	if err := e.Dir.Save(st); err != nil {
@@ -123,7 +121,6 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 	// 28).
 	e.emit(sink.Approved, sink.Data{SHA: sha, OldSHA: sha})
 	e.emit(sink.ApplyStarted, sink.Data{SHA: sha, OldSHA: sha, Deployment: dep})
-	e.ghSend()
 	t, err := e.newTrees()
 	if err != nil {
 		return "", err
@@ -135,7 +132,6 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 	}
 	if err == nil {
 		st.InProgress = nil
-		e.ghStatus(gk, ghdeploy.Success, ghdeploy.DescApplied)
 		if err := e.Dir.Save(st); err != nil {
 			return "", err
 		}
@@ -146,7 +142,6 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 		return Applied, nil
 	}
 	st.Held, st.InProgress = sha, nil
-	e.ghStatus(gk, ghdeploy.Failure, ghdeploy.DescHeld)
 	if err := e.Dir.Save(st); err != nil {
 		return "", err
 	}

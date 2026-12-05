@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/code6x/pullgate/internal/ghdeploy"
+	"github.com/code6x/pullgate/internal/sink/sinkgithub"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -504,6 +504,7 @@ func TestBootGitHub(t *testing.T) {
 	f := newGH(t, `on_failure = "rollback"`, "")
 	withReboot(f.fixture, "")
 	a := f.applyNew("one")
+	f.deliver()
 	f.srv.Reset()
 	b := f.stageNew("two")
 	f.want(create(b), started(b))
@@ -518,7 +519,7 @@ func TestBootGitHub(t *testing.T) {
 	if r := f.afterBoot(); r != Applied {
 		t.Fatal(r)
 	}
-	f.want(create(b), started(b), post(ghdeploy.Success, b, ghdeploy.DescApplied))
+	f.want(create(b), started(b), post(sinkgithub.Success, b, sinkgithub.DescApplied))
 	// A failed health after the boot, and a rollback that stages.
 	f.srv.Reset()
 	c := f.stageNew("three")
@@ -537,8 +538,8 @@ func TestBootGitHub(t *testing.T) {
 	if r := f.afterBoot(); r != RolledBack {
 		t.Fatal(r)
 	}
-	f.want(create(c), started(c), post(ghdeploy.Failure, c, ghdeploy.DescRollbackStarts),
-		create(b), post(ghdeploy.InProgress, b, ghdeploy.DescRollbackStarted), post(ghdeploy.Success, b, ghdeploy.DescRolledBack))
+	f.want(create(c), started(c), post(sinkgithub.Failure, c, sinkgithub.DescRollbackStarts),
+		create(b), post(sinkgithub.InProgress, b, sinkgithub.DescRollbackStarted), post(sinkgithub.Success, b, sinkgithub.DescRolledBack))
 	_ = a
 }
 
@@ -552,7 +553,7 @@ func TestBootResumeIsACutOffOnGitHub(t *testing.T) {
 	if err := f.env.Status(&w, StatusFlags{Resume: true}); err != nil {
 		t.Fatal(err)
 	}
-	f.want(create(b), started(b), post(ghdeploy.Error, b, ghdeploy.DescCutOff))
+	f.want(create(b), started(b), post(sinkgithub.Error, b, sinkgithub.DescCutOff))
 	if f.state().InProgress != nil {
 		t.Fatal("in_progress stays")
 	}

@@ -32,10 +32,6 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 			return err
 		}
 		defer func() { _ = lock.Close() }()
-		if f.Resume {
-			e.ghOpen()
-			defer e.ghDone()
-		}
 	}
 	st, err := e.Dir.Load()
 	if err != nil {
@@ -49,7 +45,6 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 			return err
 		}
 		if st.InProgress != nil {
-			e.ghCutOff(st.InProgress) // queued before the state save
 			cut = st.InProgress
 			st.InProgress = nil
 			changed = true
@@ -79,9 +74,6 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 	}
 	if f.Resume {
 		e.emit(sink.Resumed, sink.Data{})
-	}
-	if f.Resume {
-		e.ghSend() // so the status below shows the cut-off as sent
 	}
 	if closed != nil && !closed.Auto {
 		// After the save: the listener forgets the code only when root
@@ -144,9 +136,6 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 		show("paused", "yes: "+e.Dir.PauseReason()+" ("+e.Dir.PauseFile()+")")
 	} else {
 		show("paused", "no")
-	}
-	if l := e.ghStatusLine(); l != "" {
-		show("github", l)
 	}
 	if l := e.promoLine(st); l != "" {
 		show("promotion", l)

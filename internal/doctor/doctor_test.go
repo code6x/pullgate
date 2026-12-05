@@ -45,6 +45,9 @@ func TestMain(m *testing.M) {
 func newFix(t *testing.T) *fix {
 	t.Helper()
 	testgit.NeedGit(t)
+	// The files of the tests are in /tmp, which the delivery unit hides.
+	deliverHidden = []string{"/root", "/home", "/run/user"}
+	t.Cleanup(func() { deliverHidden = DeliverHidden })
 	u, err := user.Current()
 	if err != nil {
 		t.Fatal(err)

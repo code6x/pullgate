@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
-	"github.com/code6x/pullgate/internal/ghdeploy"
+	"github.com/code6x/pullgate/internal/ghpromo"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
@@ -48,20 +48,16 @@ type Env struct {
 	// this instance, and returns the redacted text (doctor.RunPublic,
 	// code6x/pullgate#50). nil: /doctor answers that it is not available.
 	Doctor func(ctx context.Context) string
-	// GitHubHTTP is the HTTP client of the GitHub posts; nil is
-	// ghdeploy.NewHTTPClient (tests give one for their fake server).
+	// GitHubHTTP is the HTTP client of the reads of the promotion rule
+	// (section 26); nil is ghpromo.NewHTTPClient (tests give one for
+	// their fake server).
 	GitHubHTTP *http.Client
-	// GitHubSendLimit is the most time one process sends to GitHub; 0 is
-	// ghdeploy.SendLimit.
-	GitHubSendLimit time.Duration
 	// BootIDFile is where the kernel's boot ID is read; "" is
 	// DefaultBootIDFile. Only tests set it.
 	BootIDFile string
 
-	ghToken string // the token of [github]; read by New, never printed
-	gh      *ghRun
 	// promoSeen is what the promotion rule found in this process, by SHA.
-	promoSeen map[string]ghdeploy.Verdict
+	promoSeen map[string]ghpromo.Verdict
 
 	// events writes the lifecycle events to the queue of each sink
 	// (DESIGN.md section 28); nil without [[sink]].

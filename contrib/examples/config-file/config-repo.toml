@@ -39,15 +39,23 @@ max_failed_tries = 1
 user = "pullgate"
 
 # Optional: post each apply to the repo on GitHub as a deployment (README,
-# "GitHub deployments"). One environment for each host.
+# "GitHub deployments"). One environment for each host. The token file is
+# owned by pullgate-sink, mode 0600.
+# [[sink]]
+# name = "github"
+# plugin = "code6x.pullgate/sink-github"
+# secret_file = "/etc/pullgate/config-repo.github-token"
+# settings = { repository = "owner/config-repo", environment = "example-host" }
+
+# Optional (README "Promotion"): ask only for a commit that has had
+# success in the GitHub deployments environment of another host first,
+# for example a test host. For now it reads GitHub with the token of the
+# old [github] block, so it needs that block in place of the [[sink]]
+# above (the token file is root's, mode 0600):
 # [github]
 # repository = "owner/config-repo"
 # environment = "example-host"
 # token_file = "/etc/pullgate/config-repo.github-token"
-
-# Optional, needs [github] (README "Promotion"): ask only for a commit
-# that has had success in the GitHub deployments environment of another
-# host first, for example a test host.
 # [promotion]
 # from = "test-host"
 # min_age = "0s"

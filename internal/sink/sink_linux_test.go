@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -471,20 +472,22 @@ func (blockFirst) Call(ctx context.Context, id, op string, in, out any) error {
 	return nil
 }
 
-// A rejected or unknown answer keeps no remote id: later events of the
-// deployment never use the record of an answer that was not good.
-func TestRemoteIDOnlyFromAGoodAnswer(t *testing.T) {
+// A rejected answer with a remote id keeps it (a create that the remote
+// took, and then a refused status), so the next event of the deployment
+// does not create it twice. An empty id keeps the one before.
+func TestRejectedAnswerMayKeepARemoteID(t *testing.T) {
 	q := newEmitter(t, testCfg("one"))
 	q.Emit(ApplyStarted, Data{SHA: sha2, Deployment: "d1"})
 	q.Emit(Applied, Data{SHA: sha2, Deployment: "d1"})
 	q.Emit(Applied, Data{SHA: sha2, Deployment: "d1"})
-	p := &fakePub{answers: []PublishOut{{Result: Accepted, RemoteID: "gh-1"}, {Result: Rejected, RemoteID: "gh-bad"}, {Result: Accepted}}}
+	q.Emit(Applied, Data{SHA: sha2, Deployment: "d1"})
+	p := &fakePub{answers: []PublishOut{{Result: Rejected, RemoteID: "gh-1"}, {Result: Rejected}, {Result: Accepted}, {Result: Accepted}}}
 	c := &clock{t: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)}
 	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(p.seen) != 3 || p.seen[2].RemoteID != "gh-1" {
-		t.Fatalf("the remote id of a rejected answer was kept: %+v", p.seen)
+	if len(p.seen) != 4 || p.seen[1].RemoteID != "gh-1" || p.seen[2].RemoteID != "gh-1" {
+		t.Fatalf("the remote id of a rejected answer was not kept: %+v", p.seen)
 	}
 }
 
@@ -555,5 +558,206 @@ func TestDeliverRefusesAnUnsafeStateDir(t *testing.T) {
 	err := deliverer(q, p, c).Run(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "not safe") || len(p.seen) != 0 {
 		t.Fatalf("err %v, %d calls", err, len(p.seen))
+	}
+}
+
+// The old [github] block runs its builtin sink-github as the owner of the
+// gate files; an entry of plugins.toml, and a new [[sink]], keep their
+// user.
+func TestLegacyUser(t *testing.T) {
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := &plugin.Catalog{Plugins: []plugin.Entry{Builtin("sink-github"), Builtin("sink-http")}}
+	cat.Plugins[0].Builtin, cat.Plugins[1].Builtin = true, true
+	cfg := &config.Instance{Sinks: []config.Sink{{Name: "github", Plugin: GitHub, Legacy: true}, {Name: "hooks", Plugin: HTTP}}}
+	Legacy(cat, cfg, uint32(os.Geteuid()))
+	if cat.Find(GitHub).User != me.Username || cat.Find(HTTP).User != DefaultUser {
+		t.Fatalf("%+v", cat.Plugins)
+	}
+	cat = &plugin.Catalog{Plugins: []plugin.Entry{Builtin("sink-github")}} // from plugins.toml
+	Legacy(cat, cfg, 0)
+	if cat.Find(GitHub).User != DefaultUser {
+		t.Fatal("an entry of plugins.toml must keep its user")
+	}
+	cat = &plugin.Catalog{Plugins: []plugin.Entry{Builtin("sink-github")}}
+	cat.Plugins[0].Builtin = true
+	Legacy(cat, &config.Instance{Sinks: []config.Sink{{Name: "github", Plugin: GitHub}}}, 0)
+	if cat.Find(GitHub).User != DefaultUser {
+		t.Fatal("a new [[sink]] must keep the sink's user")
+	}
+	Legacy(cat, cfg, 0)
+	if cat.Find(GitHub).User != "root" {
+		t.Fatal("as root, the old block runs as root")
+	}
+}
+
+// A plugin's alert is kept cleaned (one line, printable, cut), is due
+// once a day, is cleared by an accepted post, and is not due when its
+// time cannot be written.
+func TestAlerts(t *testing.T) {
+	q := newEmitter(t, testCfg("one"))
+	q.Emit(ApplyStarted, Data{SHA: sha2, Deployment: "d1"})
+	q.Emit(Applied, Data{SHA: sha2, Deployment: "d1"})
+	hostile := "<b>tap</b> here\nsecond line " + strings.Repeat("x", 500)
+	p := &fakePub{answers: []PublishOut{{Result: Retry, Reason: "refused", Alert: hostile}}}
+	c := &clock{t: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)}
+	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Dir(q.Dir)
+	a := Alerts(q.Cfg, state, c.t)
+	if len(a) != 1 || !strings.HasPrefix(a[0], "sink one: <b>tap</b> here") || strings.Contains(a[0], "second line") || len([]rune(a[0])) > plugin.MaxReason+20 {
+		t.Fatalf("%q", a)
+	}
+	if a := Alerts(q.Cfg, state, c.t.Add(time.Hour)); len(a) != 0 {
+		t.Fatalf("again within a day: %q", a)
+	}
+	// An alert whose time cannot be written is not due: never twice.
+	c.t = c.t.Add(2 * time.Hour)
+	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(q.Dir, "one")
+	if os.Geteuid() != 0 { // root writes through 0500
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		if a := Alerts(q.Cfg, state, c.t.Add(25*time.Hour)); len(a) != 0 {
+			t.Fatalf("not written, yet due: %q", a)
+		}
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if a := Alerts(q.Cfg, state, c.t.Add(25*time.Hour)); len(a) != 1 {
+		t.Fatalf("after a day: %q", a)
+	}
+	// An accepted post with no alert clears it.
+	p.answers = []PublishOut{{Result: Accepted}}
+	c.t = c.t.Add(26 * time.Hour)
+	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if a := Alerts(q.Cfg, state, c.t.Add(48*time.Hour)); len(a) != 0 {
+		t.Fatalf("cleared: %q", a)
+	}
+}
+
+// A bad answer (an unknown result, a remote_id that is too long) changes
+// neither the remote id nor the alert.
+func TestBadAnswerKeepsTheRecord(t *testing.T) {
+	q := newEmitter(t, testCfg("one"))
+	q.Emit(ApplyStarted, Data{SHA: sha2, Deployment: "d1"})
+	c := &clock{t: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)}
+	p := &fakePub{answers: []PublishOut{{Result: Retry, RemoteID: "gh-1"}}}
+	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []PublishOut{
+		{Result: "maybe", RemoteID: "gh-2", Alert: "from an unknown result"},
+		{Result: Retry, RemoteID: strings.Repeat("r", MaxRemoteID+1), Alert: "from a long remote id"},
+	} {
+		c.t = c.t.Add(2 * time.Hour)
+		p.answers = []PublishOut{bad}
+		if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		st, err := ReadStatus(q.Dir, "one")
+		if err != nil || st.Alert != "" || st.remote("d1") != "gh-1" {
+			t.Fatalf("%+v: %+v %v", bad, st, err)
+		}
+	}
+}
+
+// The time of the last notice keeps its fraction of a second, so the next
+// one is never less than a day later.
+func TestAlertsSubSecond(t *testing.T) {
+	q := newEmitter(t, testCfg("one"))
+	q.Emit(ApplyStarted, Data{SHA: sha2, Deployment: "d1"})
+	c := &clock{t: time.Date(2026, 12, 4, 8, 0, 0, 900_000_000, time.UTC)}
+	p := &fakePub{answers: []PublishOut{{Result: Retry, Alert: "refused"}}}
+	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Dir(q.Dir)
+	if a := Alerts(q.Cfg, state, c.t); len(a) != 1 {
+		t.Fatal(a)
+	}
+	c.t = c.t.Add(AlertEvery - 800*time.Millisecond)
+	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if a := Alerts(q.Cfg, state, c.t); len(a) != 0 {
+		t.Fatalf("less than a day: %q", a)
+	}
+}
+
+// An accepted answer with a remote id and no alert ends the alert; an
+// accepted answer with no id (the sink sent nothing) leaves it.
+func TestAlertEndsWhenTheRemoteTakesAnEvent(t *testing.T) {
+	q := newEmitter(t, testCfg("one"))
+	q.Emit(Approved, Data{SHA: sha2})
+	q.Emit(ApplyStarted, Data{SHA: sha2, Deployment: "d1"})
+	q.Emit(Applied, Data{SHA: sha2, Deployment: "d1"})
+	c := &clock{t: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)}
+	p := &fakePub{answers: []PublishOut{{Result: Retry, Alert: "refused"}}}
+	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	p.answers = []PublishOut{{Result: Accepted}}
+	c.t = c.t.Add(time.Hour)
+	q.Emit(Paused, Data{})
+	// Approved, then the retried events: all accepted, none with an id.
+	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := ReadStatus(q.Dir, "one"); st.Alert == "" {
+		t.Fatal("an accepted event with no id must leave the alert")
+	}
+	q.Emit(RollbackStarted, Data{SHA: sha1, Deployment: "d2"})
+	p.answers = []PublishOut{{Result: Accepted, RemoteID: "gh-9@x/in_progress"}}
+	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := ReadStatus(q.Dir, "one"); st.Alert != "" {
+		t.Fatal("the remote took an event: the alert ends")
+	}
+}
+
+// A time of the last notice in the future (a clock that went back) does
+// not mute the alert.
+func TestAlertsAfterTheClockWentBack(t *testing.T) {
+	q := newEmitter(t, testCfg("one"))
+	q.Emit(ApplyStarted, Data{SHA: sha2, Deployment: "d1"})
+	c := &clock{t: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)}
+	p := &fakePub{answers: []PublishOut{{Result: Retry, Alert: "refused"}}}
+	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Dir(q.Dir)
+	if a := Alerts(q.Cfg, state, c.t.Add(30*24*time.Hour)); len(a) != 1 {
+		t.Fatal(a)
+	}
+	// The clock goes back a month: the alert is due again.
+	if a := Alerts(q.Cfg, state, c.t); len(a) != 1 {
+		t.Fatalf("muted by a time in the future: %q", a)
+	}
+}
+
+// The reason of a rejected event stays in the status line after a later
+// accepted event; a retry that later passed does not.
+func TestStatusKeepsTheReasonOfADrop(t *testing.T) {
+	q := newEmitter(t, testCfg("one"))
+	q.Emit(ApplyStarted, Data{SHA: sha2, Deployment: "d1"})
+	q.Emit(Resumed, Data{})
+	p := &fakePub{answers: []PublishOut{{Result: Rejected, Reason: "HTTP 422"}, {Result: Accepted}}}
+	c := &clock{t: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)}
+	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if l := Lines(q.Cfg, filepath.Dir(q.Dir)); !strings.Contains(l[0], "last error") || !strings.Contains(l[0], "HTTP 422") {
+		t.Fatal(l)
 	}
 }

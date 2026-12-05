@@ -143,8 +143,9 @@ func (c *Listener) ReadToken(uid uint32) (string, error) {
 	return tok, nil
 }
 
-// ReadGitHubToken reads the token file of [github] (DESIGN.md section 22):
-// owned by uid (root), mode 0600, in safe folders, not a link, at most
+// ReadGitHubToken reads the token file of [github] for the reads of the
+// promotion rule (DESIGN.md section 26); the posts of section 22 are
+// sink-github's and never read it here. The file: owned by uid (root), mode 0600, in safe folders, not a link, at most
 // MaxGitHubToken bytes. One newline at the end is removed; any other
 // space or control character is an error. The token is never printed.
 func (c *Instance) ReadGitHubToken(uid uint32) (string, error) {

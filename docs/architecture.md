@@ -29,8 +29,9 @@ Core does only this (on Linux; Windows has its own notes in
 5. Run the health check, when the host config has one.
 6. When the apply or the health check fails: roll back, or hold the
    commit.
-7. Report to Telegram, and to GitHub when `[github]` is set
-   ([section 22](../DESIGN.md#22-github-deployments-github)).
+7. Report to Telegram. Other reports, such as GitHub deployments, are
+   sinks: plugins that get the events outside the lock
+   ([section 28](../DESIGN.md#28-lifecycle-events-and-sinks-sink), [section 22](../DESIGN.md#22-github-deployments-sink-github)).
 
 The rules of the gate are in [DESIGN.md section 2](../DESIGN.md#2-the-rules).
 What they promise is in
