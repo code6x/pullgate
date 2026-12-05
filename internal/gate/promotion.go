@@ -2,9 +2,6 @@ package gate
 
 import (
 	"context"
-	"os"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/code6x/pullgate/internal/ghpromo"
@@ -188,14 +185,11 @@ const promoRefusedFile = "promotion-refused"
 // notice, so a crash never repeats it the same day.
 func (e *Env) promoRefused(text string) {
 	e.Log.Error(text)
-	p := filepath.Join(e.Dir.Path, promoRefusedFile)
 	now := e.now()
-	if b, err := os.ReadFile(p); err == nil { //nolint:gosec // root's own file in the state directory, which only root can write
-		if last, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b))); err == nil && !last.After(now) && now.Sub(last) < 24*time.Hour {
-			return
-		}
+	if last, err := e.Dir.ReadTime(promoRefusedFile); err == nil && !last.After(now) && now.Sub(last) < 24*time.Hour {
+		return
 	}
-	if err := os.WriteFile(p, []byte(now.UTC().Format(time.RFC3339Nano)+"\n"), 0o600); err != nil {
+	if err := e.Dir.WriteTime(promoRefusedFile, now); err != nil {
 		e.Log.Error("save the time of the token-refused notice; the notice waits", "err", err)
 		return
 	}

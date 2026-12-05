@@ -376,6 +376,9 @@ func Alerts(cfg *config.Instance, stateDir string, now time.Time) []string {
 		if b, err := readSmall(filepath.Join(dir, s.Name, alertedFile), 64); err == nil {
 			last, _ = time.Parse(time.RFC3339Nano, strings.TrimSpace(string(b)))
 		}
+		if last.After(now) {
+			last = time.Time{} // a clock that went back: no last notice
+		}
 		if !st.AlertAt.After(last) || now.Sub(last) < AlertEvery {
 			continue
 		}

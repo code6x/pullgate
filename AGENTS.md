@@ -45,7 +45,7 @@ goes into core and what goes into a recipe.
     the commands of a manager instance (DESIGN.md section 23).
   - `internal/plugin/` - the plugin catalog (`plugins.toml`), the checks
     before each call, the users, and the call itself (DESIGN.md section
-    26).
+    27).
   - `internal/sink/` - the sink contract: the events, the queue that root
     writes under the lock, and `pullgate deliver` (DESIGN.md section 28).
     `sinkhttp/` and `sinkgithub/` are the shipped sinks (`sinkgithub/` is

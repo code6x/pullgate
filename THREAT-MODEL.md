@@ -895,8 +895,11 @@ install script.
 ### T24. The GitHub token and the deployment reports (`sink-github`)
 
 With the sink `code6x.pullgate/sink-github` (DESIGN.md section 22), a
-plugin holds a GitHub token and calls the GitHub API. Root holds no
-GitHub code and no token: it only queues the events (T33).
+plugin holds a GitHub token and calls the GitHub API. For the posts, root
+holds no GitHub code and no token: it only queues the events (T33). The
+one exception is the read-only client of the promotion rule (T34): with
+`[promotion]`, `pullgate run` reads the token of the old `[github]` block
+and makes GETs.
 
 *What the token can do.* It should be a fine-grained token for one repo
 with only Deployments: read and write (GitHub adds Metadata: read). It
@@ -1479,7 +1482,9 @@ waits (fail closed). The rule uses the exact full SHA, `task = deploy`
 and the environment `from`, and checks these again on each item of the
 answer. pullgate counts the pages itself and never follows a url from
 GitHub (no `Link` header, no redirect), so the token goes only to
-`api_url`. Only root reads the token; GitHub's answer text is never logged
+`api_url`. Only root reads the token (`pullgate run` for the promotion
+reads, and the old block's sink-github, which `pullgate deliver` runs as
+root, T24); GitHub's answer text is never logged
 or shown (fixed text with the HTTP code only), and the tests look for the
 fake token everywhere, also after the promotion calls. A `failure` or an
 `error` in `from` after the success removes the question from root's
@@ -1502,6 +1507,13 @@ the block.
   Actions or the environment `from` is restricted. So in `auto` mode
   `[promotion]` is no defense against a pusher; `auto` without the block
   applies every push anyway (DESIGN.md section 13).
+- **A `failure` that the `from` host loses never reaches GitHub.** The
+  `from` host's events go through its sink (T33), and some can be lost: a
+  full queue, a crash between the state save and the queue write, an
+  event that GitHub rejects, or 24 hours of failed tries. Rule 3 then
+  cannot see the failure, and the real host may promote the commit; in
+  `auto` mode it may apply it. The `from` host's `pullgate status` shows
+  lost and dropped events.
 - **GitHub, or anyone with a token, can hold promotion back** by posting
   a `failure` in `from`, or by being down. That is a denial: the owner
   sees it in `pullgate status` (`promotion: waiting: …`). In an emergency,

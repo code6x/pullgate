@@ -2966,6 +2966,13 @@ as any other commit. In an emergency, root removes the block from
   deployments only for commits that change its own folder (it acts on an
   older commit with the same folder). The real host then waits when its
   tip is not that commit.
+- **A lost `failure` of `from`.** The `from` host posts through its sink
+  (section 28). An event that it loses (a full queue, a crash between the
+  state save and the queue write, a rejected post, 24 hours of failed
+  tries) never reaches GitHub, so rule 3 cannot see that failure.
+- **Two notices for one refused token.** With the old `[github]` block,
+  a refused token gives the notice of the promotion rule and the alert of
+  the sink github, each at most once a day.
 - **A busy `from` costs calls.** Rule 3 reads the statuses of each
   deployment of `from` back to 24 hours before S, in every run, also
   while a question is open. With many deployments there (more than 500,

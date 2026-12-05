@@ -721,3 +721,23 @@ func TestAlertEndsWhenTheRemoteTakesAnEvent(t *testing.T) {
 		t.Fatal("the remote took an event: the alert ends")
 	}
 }
+
+// A time of the last notice in the future (a clock that went back) does
+// not mute the alert.
+func TestAlertsAfterTheClockWentBack(t *testing.T) {
+	q := newEmitter(t, testCfg("one"))
+	q.Emit(ApplyStarted, Data{SHA: sha2, Deployment: "d1"})
+	c := &clock{t: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)}
+	p := &fakePub{answers: []PublishOut{{Result: Retry, Alert: "refused"}}}
+	if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Dir(q.Dir)
+	if a := Alerts(q.Cfg, state, c.t.Add(30*24*time.Hour)); len(a) != 1 {
+		t.Fatal(a)
+	}
+	// The clock goes back a month: the alert is due again.
+	if a := Alerts(q.Cfg, state, c.t); len(a) != 1 {
+		t.Fatalf("muted by a time in the future: %q", a)
+	}
+}
