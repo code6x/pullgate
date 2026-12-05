@@ -2256,7 +2256,9 @@ the instance: like any sink problem, it is a retry and a line in
 token to `/etc/pullgate/NAME.sink-github-token`, owned by it, mode 0600
 (the old file stays root's, so the old block works until the edit); then,
 in one edit, remove the `[github]` block and add the `[[sink]]`; then
-remove the old token file. The events and the delivery are the same before and
+remove the old token file when no other instance names it. The copy
+never overwrites a file that is there already (and when the old file has
+the new name, the copy gets another one). The events and the delivery are the same before and
 after.
 
 The old queue, `/var/lib/pullgate/NAME/github/queue.json`, is no longer

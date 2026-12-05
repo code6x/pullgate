@@ -55,7 +55,7 @@ func TestGitHubOldBlockPrintsTheNewConfig(t *testing.T) {
 	for _, w := range []string{
 		"[github] is the old form", "until " + LegacyGitHubUntil, "  [[sink]]", `  name = "github"`, `  plugin = "code6x.pullgate/sink-github"`,
 		`  secret_file = "` + NewGitHubTokenFile(name) + `"`, `  settings = { repository = "owner/config-repo", environment = "example-host", api_url = "http://127.0.0.1:9" }`,
-		"useradd --system", "install -o pullgate-sink -g pullgate-sink -m 0600 -- '" + tf + "' '" + NewGitHubTokenFile(name) + "'", "the old token file " + tf + " is not used", "sink github: 0 waiting", "run pullgate doctor --github",
+		"useradd --system", "test ! -e '" + NewGitHubTokenFile(name) + "' && install -o pullgate-sink -g pullgate-sink -m 0600 -- '" + tf + "' '" + NewGitHubTokenFile(name) + "'", "this instance does not use the old token file " + tf + ": remove it when no other instance names it", "sink github: 0 waiting", "run pullgate doctor --github",
 	} {
 		if !strings.Contains(out, w) {
 			t.Fatalf("no %q:\n%s", w, out)

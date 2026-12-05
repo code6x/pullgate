@@ -33,4 +33,14 @@ func TestSinkBlocks(t *testing.T) {
 	if _, err := Load(write(t, good+many, 0o600), "x", uid()); err == nil || !strings.Contains(err.Error(), "at most 8") {
 		t.Fatal(err)
 	}
+	// Eight [[sink]] blocks and an old [github] block: the sink of the old
+	// block does not count.
+	eight := ""
+	for i := range MaxSinks {
+		eight += strings.Replace(ok, `"hooks"`, `"hooks-`+string(rune('a'+i))+`"`, 1)
+	}
+	gh := "\n[github]\nrepository = \"owner/config-repo\"\nenvironment = \"example-host\"\ntoken_file = \"/etc/pullgate/x.github-token\"\n"
+	if c, err := Load(write(t, good+eight+gh, 0o600), "x", uid()); err != nil || len(c.Sinks) != MaxSinks+1 {
+		t.Fatalf("eight sinks and the old block: %v", err)
+	}
 }

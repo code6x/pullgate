@@ -640,12 +640,12 @@ func (d *doc) github(env *gate.Env) {
 	// A copy for pullgate-sink: the old file stays root's, so the old
 	// block works until the edit.
 	nf := migrationTokenFile(env.Cfg.Name, g.TokenFile)
-	d.note(what, "[github] is the old form of the GitHub deployments. It still works until "+LegacyGitHubUntil+", as the sink github of plugin "+config.LegacyGitHubPlugin+", run as root. Fix: first run: useradd --system --no-create-home --shell /usr/sbin/nologin "+sink.DefaultUser+"; install -o "+sink.DefaultUser+" -g "+sink.DefaultUser+" -m 0600 -- "+shellQuote(g.TokenFile)+" "+shellQuote(nf))
+	d.note(what, "[github] is the old form of the GitHub deployments. It still works until "+LegacyGitHubUntil+", as the sink github of plugin "+config.LegacyGitHubPlugin+", run as root. Fix: first run: useradd --system --no-create-home --shell /usr/sbin/nologin "+sink.DefaultUser+"; test ! -e "+shellQuote(nf)+" && install -o "+sink.DefaultUser+" -g "+sink.DefaultUser+" -m 0600 -- "+shellQuote(g.TokenFile)+" "+shellQuote(nf)+" (if the file is there already, it is not overwritten: check whose it is)")
 	d.note(what, "then, in one edit of "+env.Cfg.Path+", remove the [github] block and add these lines:")
 	for _, l := range LegacyGitHubSink(g, nf) {
 		d.note(what, "  "+l)
 	}
-	d.note(what, "after that, the old token file "+g.TokenFile+" is not used: remove it")
+	d.note(what, "after that, this instance does not use the old token file "+g.TokenFile+": remove it when no other instance names it")
 }
 
 // migrationTokenFile is the token file that the migration of the old

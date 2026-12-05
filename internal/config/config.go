@@ -874,8 +874,14 @@ func CheckConfigFile(path string, uid uint32) error { return checkFile(path, uid
 var sinkPluginRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$`)
 
 func (c *Instance) validateSinks() error {
-	if len(c.Sinks) > MaxSinks {
-		return c.errf("sink", "%d sinks, at most %d", len(c.Sinks), MaxSinks)
+	n := 0
+	for _, s := range c.Sinks {
+		if !s.Legacy { // the sink of an old [github] block does not count
+			n++
+		}
+	}
+	if n > MaxSinks {
+		return c.errf("sink", "%d sinks, at most %d. Fix: remove [[sink]] blocks", n, MaxSinks)
 	}
 	seen := map[string]bool{}
 	for i, s := range c.Sinks {
