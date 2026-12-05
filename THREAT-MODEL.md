@@ -1330,6 +1330,12 @@ release may be used. The risks:
   an absolute path, a file that only its user or root can change, in safe
   folders, and version 2.93.0 or newer. gh runs without a token, with an empty
   home and config, and its output is read up to 4 MiB.
+- **doctor runs gh.** For the line of verify-gh, `pullgate doctor`
+  (never `/doctor`) runs `gh --version` as root, within 30 seconds, with
+  no token and an empty home. It checks the file first (owner, mode,
+  folders), and does not run a gh that fails those checks; only then
+  does the version show. (The line of a manager's gh is the older check
+  of a fetch, section 23.)
 - **A verifier that hangs or fails.** The catalog's time limit kills it.
   An error, a timeout or a bad answer is a refusal: nothing is used.
 
