@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
+	"os/exec"
 	"os/user"
 	"path/filepath"
 	"strings"
@@ -55,7 +56,7 @@ func TestGitHubOldBlockPrintsTheNewConfig(t *testing.T) {
 	for _, w := range []string{
 		"[github] is the old form", "until " + LegacyGitHubUntil, "  [[sink]]", `  name = "github"`, `  plugin = "code6x.pullgate/sink-github"`,
 		`  secret_file = "` + NewGitHubTokenFile(name) + `"`, `  settings = { repository = "owner/config-repo", environment = "example-host", api_url = "http://127.0.0.1:9" }`,
-		"useradd --system", "test ! -e '" + NewGitHubTokenFile(name) + "' && install -o pullgate-sink -g pullgate-sink -m 0600 -- '" + tf + "' '" + NewGitHubTokenFile(name) + "'", "this instance does not use the old token file " + tf + ": remove it when no other instance names it", "sink github: 0 waiting", "run pullgate doctor --github",
+		"useradd --system", "{ test ! -e '" + NewGitHubTokenFile(name) + "' && install -o pullgate-sink -g pullgate-sink -m 0600 -- '" + tf + "' '" + NewGitHubTokenFile(name) + "'", "this instance does not use the old token file " + tf + ": remove it when no other instance names it", "sink github: 0 waiting", "run pullgate doctor --github",
 	} {
 		if !strings.Contains(out, w) {
 			t.Fatalf("no %q:\n%s", w, out)
@@ -278,5 +279,25 @@ func TestGitHubCheckOnlyAsThePublishUser(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(calls); strings.Contains(string(b), "check") {
 		t.Fatal("check ran as another user than publish")
+	}
+}
+
+// The printed first step is one shell line that sh can parse.
+func TestGitHubMigrationStepParses(t *testing.T) {
+	f := newFix(t)
+	withGitHub(f, "http://127.0.0.1:9")
+	f.run()
+	var line string
+	for _, l := range strings.Split(f.out.String(), "\n") {
+		if _, after, ok := strings.Cut(l, "Fix: first run: "); ok {
+			line = after
+		}
+	}
+	if line == "" {
+		t.Fatal(f.out.String())
+	}
+	cmd := exec.Command("sh", "-n", "-c", line)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%q does not parse: %v %s", line, err, out)
 	}
 }

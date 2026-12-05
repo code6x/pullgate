@@ -640,7 +640,7 @@ func (d *doc) github(env *gate.Env) {
 	// A copy for pullgate-sink: the old file stays root's, so the old
 	// block works until the edit.
 	nf := migrationTokenFile(env.Cfg.Name, g.TokenFile)
-	d.note(what, "[github] is the old form of the GitHub deployments. It still works until "+LegacyGitHubUntil+", as the sink github of plugin "+config.LegacyGitHubPlugin+", run as root. Fix: first run: useradd --system --no-create-home --shell /usr/sbin/nologin "+sink.DefaultUser+"; test ! -e "+shellQuote(nf)+" && install -o "+sink.DefaultUser+" -g "+sink.DefaultUser+" -m 0600 -- "+shellQuote(g.TokenFile)+" "+shellQuote(nf)+" (if the file is there already, it is not overwritten: check whose it is)")
+	d.note(what, "[github] is the old form of the GitHub deployments. It still works until "+LegacyGitHubUntil+", as the sink github of plugin "+config.LegacyGitHubPlugin+", run as root. Fix: first run: useradd --system --no-create-home --shell /usr/sbin/nologin "+sink.DefaultUser+"; { test ! -e "+shellQuote(nf)+" && install -o "+sink.DefaultUser+" -g "+sink.DefaultUser+" -m 0600 -- "+shellQuote(g.TokenFile)+" "+shellQuote(nf)+"; } || echo "+shellQuote(nf+" is there already: check whose it is; it was not overwritten"))
 	explicit := 0
 	for _, s := range env.Cfg.Sinks {
 		if !s.Legacy {

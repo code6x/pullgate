@@ -1296,7 +1296,9 @@ notice from a run.
 With `[[sink]]` (or an old `[github]` block) it also shows one `sink:`
 line for each sink: the events that wait, the last OK, the last error
 (for sink-github, the HTTP code and a fixed reason), the dropped and the
-lost ones (section 28). With `[promotion]` it has one line `promotion:`
+lost ones (section 28). The last error of a retry that later passed is
+not shown after the OK; the reason of a dropped or rejected event stays,
+with its time. With `[promotion]` it has one line `promotion:`
 with what the last run found (section 26). Flags:
 
 - `--ask-again`: clear the marks of the last fetched tip (expired, skipped,

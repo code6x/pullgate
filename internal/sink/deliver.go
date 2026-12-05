@@ -450,7 +450,9 @@ func Lines(cfg *config.Instance, stateDir string) []string {
 		// without a post must not hide why a post was rejected.
 		dropped := strings.HasPrefix(st.LastError, "rejected ") || strings.HasPrefix(st.LastError, "dropped ")
 		if st.LastError != "" && (dropped || !st.LastErrorAt.Before(st.LastOK)) {
-			e := st.LastError
+			// The sink's user writes nothing here, but clean it anyway: it
+			// goes to a terminal.
+			e := plugin.CleanReason(st.LastError)
 			if r := []rune(e); len(r) > 100 {
 				e = string(r[:99]) + "…"
 			}

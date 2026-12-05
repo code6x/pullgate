@@ -189,7 +189,7 @@ func (e *Env) promoRefused(text string) {
 		return
 	}
 	if err := e.Dir.WriteTime(promoRefusedFile, now); err != nil {
-		e.Log.Error("save the time of the token-refused notice; the notice waits", "err", err)
+		e.Log.Error("save the time of the token-refused notice; the notice waits", "err", err, "reason", text)
 		return
 	}
 	e.Log.Error(text)
