@@ -92,10 +92,11 @@ const SLSAProvenance = "https://slsa.dev/provenance/v1"
 // the evidence.
 type Policy struct {
 	Profile string `json:"profile"`
-	// Issuer is the OIDC issuer of the signer. Empty with ProfileGitHub
-	// is GitHubIssuer.
+	// Issuer is the OIDC issuer of the signer. With ProfileGitHub it is
+	// GitHubIssuer (empty is GitHubIssuer).
 	Issuer string `json:"issuer,omitempty"`
-	// Repository is OWNER/REPO (ProfileGitHub).
+	// Repository is OWNER/REPO, in the exact case of GitHub
+	// (ProfileGitHub).
 	Repository string `json:"repository,omitempty"`
 	// RepositoryID is the stable numeric ID of the repository; empty is
 	// not checked (ProfileGitHub).
@@ -172,8 +173,8 @@ func (p Policy) Normal() (Policy, error) {
 			p.Issuer = GitHubIssuer
 		}
 		switch {
-		case !httpsURL(p.Issuer):
-			return p, fmt.Errorf("the policy issuer %q is not an https URL", p.Issuer)
+		case p.Issuer != GitHubIssuer:
+			return p, fmt.Errorf("the policy issuer %q is not %s, the only issuer of profile github-actions", p.Issuer, GitHubIssuer)
 		case !slugRE.MatchString(p.Repository):
 			return p, fmt.Errorf("the policy has no repository OWNER/REPO (%q)", p.Repository)
 		case !workflowRE.MatchString(p.Workflow):
@@ -237,7 +238,7 @@ func Check(p Policy, name, sum string, c Claims) error {
 		return nil
 	}
 	switch {
-	case !strings.EqualFold(c.Repository, p.Repository):
+	case c.Repository != p.Repository:
 		return fmt.Errorf("the repository is %q, not %q", plugin.CleanReason(c.Repository), p.Repository)
 	case p.RepositoryID != "" && c.RepositoryID != p.RepositoryID:
 		return fmt.Errorf("the repository ID is %q, not %q (the repository was made again, or renamed)", plugin.CleanReason(c.RepositoryID), p.RepositoryID)

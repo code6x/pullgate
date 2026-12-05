@@ -38,6 +38,7 @@ func TestPolicyNormal(t *testing.T) {
 		"identity set":       func(p *verify.Policy) { p.Identity = "https://x" },
 		"http issuer":        func(p *verify.Policy) { p.Issuer = "http://token.example.com" },
 		"issuer no host":     func(p *verify.Policy) { p.Issuer = "https://" },
+		"other issuer":       func(p *verify.Policy) { p.Issuer = "https://token.example.com" },
 		"issuer with user":   func(p *verify.Policy) { p.Issuer = "https://u@token.example.com" },
 		"issuer port only":   func(p *verify.Policy) { p.Issuer = "https://:443" },
 		"issuer empty query": func(p *verify.Policy) { p.Issuer = "https://token.example.com?" },
@@ -87,6 +88,12 @@ func TestCheck(t *testing.T) {
 	c3.RepositoryID = "999"
 	if err := verify.Check(p2, "f.tar.gz", sum, c3); err != nil {
 		t.Fatal(err)
+	}
+	// The repository is compared in its exact case.
+	c5 := c
+	c5.Repository = strings.ToUpper(c.Repository)
+	if err := verify.Check(p, "f.tar.gz", sum, c5); err == nil {
+		t.Fatal("a repository in another case passed")
 	}
 	// Empty claims are never enough.
 	if err := verify.Check(p, "f.tar.gz", sum, verify.Claims{}); err == nil {

@@ -3276,19 +3276,21 @@ that root asked for, never from the file, the bundle or a commit. Two
 profiles:
 
 - `github-actions`: the issuer is `https://token.actions.githubusercontent.com`
-  (when the policy names none), the repository is `OWNER/REPO`, the
+  (the only one; GitHub Enterprise Server is not supported yet), the
+  repository is `OWNER/REPO` in the exact case of GitHub, the
   workflow is one exact file in `.github/workflows/`, and the ref is one
   exact `refs/heads/NAME` or `refs/tags/NAME`. The certificate identity
   and the signer workflow must both be
   `https://github.com/OWNER/REPO/WORKFLOW@REF`, the statement must be a
   build provenance (`https://slsa.dev/provenance/v1`), and the runner
-  must be GitHub-hosted. A policy issuer must be an https URL with a host,
-and no user, query or fragment (both profiles). With `repository_id`, the stable numeric ID of
+  must be GitHub-hosted. With `repository_id`, the stable numeric ID of
   the repository must match too, so a repository that was deleted and
   made again under the same name is refused. Set it when you can.
 - `keyless`: a keyless signature of another CI. The policy names the
-  issuer (an https URL) and the exact certificate identity, and nothing
-  else.
+  issuer (an https URL with a host, and no user, query or fragment) and
+  the exact certificate identity, and nothing else. It does not check
+  the type of the statement: anything that identity signed for the file
+  is accepted.
 
 **Core never trusts an "ok" alone.** After each answer, root checks the
 claims against the policy, the file name and the SHA-256 that root

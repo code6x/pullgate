@@ -1328,7 +1328,7 @@ release may be used. The risks:
   the file, the bundle or a commit.
 - **A tool on the way is swapped.** verify-gh checks gh before each use:
   an absolute path, a file that only its user or root can change, in safe
-  folders, and a known version. gh runs without a token, with an empty
+  folders, and version 2.93.0 or newer. gh runs without a token, with an empty
   home and config, and its output is read up to 4 MiB.
 - **A verifier that hangs or fails.** The catalog's time limit kills it.
   An error, a timeout or a bad answer is a refusal: nothing is used.
