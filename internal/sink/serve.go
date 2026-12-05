@@ -103,7 +103,7 @@ func ReadSecret(path string) (string, error) {
 	switch {
 	case !fi.Mode().IsRegular():
 		return "", fmt.Errorf("the secret_file %s is not a regular file", path)
-	case !ok || int(st.Uid) != os.Geteuid() || fi.Mode().Perm()&0o077 != 0:
+	case !ok || int(st.Uid) != os.Geteuid() || fi.Mode().Perm()&0o177 != 0:
 		return "", fmt.Errorf("the secret_file %s must be owned by the sink's user with mode 0600. Fix: chown SINK-USER %s; chmod 0600 %s", path, path, path)
 	case fi.Size() > MaxSecret:
 		return "", fmt.Errorf("the secret_file %s is larger than %d bytes", path, MaxSecret)
@@ -114,8 +114,8 @@ func ReadSecret(path string) (string, error) {
 	}
 	s := strings.TrimSuffix(string(b), "\n")
 	for _, r := range s {
-		if r <= ' ' || r == 0x7f {
-			return "", fmt.Errorf("the secret_file %s holds a space or a control character. Fix: write only the secret, with at most one newline at the end", path)
+		if r <= ' ' || r >= 0x7f {
+			return "", fmt.Errorf("the secret_file %s holds a space, a control character or a character that is not ASCII. Fix: write only the secret, with at most one newline at the end", path)
 		}
 	}
 	if s == "" {

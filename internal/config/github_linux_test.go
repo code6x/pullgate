@@ -94,6 +94,56 @@ func TestGitHubBlockRefused(t *testing.T) {
 	}
 }
 
+// The old block is a [[sink]] of sink-github, once, marked legacy; a
+// [[sink]] of the same name is an error.
+func TestGitHubBlockIsALegacySink(t *testing.T) {
+	c, err := Load(write(t, good+ghBlock, 0o600), "x", uid())
+	if err != nil || len(c.Sinks) != 1 {
+		t.Fatalf("%+v %v", c.Sinks, err)
+	}
+	s := c.Sinks[0]
+	if !s.Legacy || s.Name != LegacyGitHubSink || s.Plugin != LegacyGitHubPlugin || s.SecretFile != "/etc/pullgate/x.github-token" ||
+		s.Settings["repository"] != "owner/config-repo" || s.Settings["environment"] != "example-host" || s.Settings["api_url"] != nil {
+		t.Fatalf("%+v", s)
+	}
+	if err := c.validate(); err != nil || len(c.Sinks) != 1 {
+		t.Fatalf("a second validate must not add it again: %+v %v", c.Sinks, err)
+	}
+	c, err = Load(write(t, good+ghBlock+"api_url = \"https://ghe.example.com/api/v3\"\n", 0o600), "x", uid())
+	if err != nil || c.Sinks[0].Settings["api_url"] != "https://ghe.example.com/api/v3" {
+		t.Fatalf("%+v %v", c.Sinks, err)
+	}
+	other := "\n[[sink]]\nname = \"hooks\"\nplugin = \"code6x.pullgate/sink-http\"\n"
+	c, err = Load(write(t, good+other+ghBlock, 0o600), "x", uid())
+	if err != nil || len(c.Sinks) != 2 || c.Sinks[0].Legacy || !c.Sinks[1].Legacy {
+		t.Fatalf("%+v %v", c.Sinks, err)
+	}
+	for _, both := range []string{
+		"\n[[sink]]\nname = \"github\"\nplugin = \"example.tools/sink-other\"\n",
+		"\n[[sink]]\nname = \"gh-prod\"\nplugin = \"code6x.pullgate/sink-github\"\n",
+	} {
+		_, err = Load(write(t, good+both+ghBlock, 0o600), "x", uid())
+		if err == nil || !strings.Contains(err.Error(), "[github]") || !strings.Contains(err.Error(), "Fix:") {
+			t.Fatalf("a [[sink]] of sink-github, or named github, next to [github]: %v", err)
+		}
+	}
+	// A [[sink]] of sink-github names the repo that pullgate fetches.
+	gh := "\n[[sink]]\nname = \"github\"\nplugin = \"code6x.pullgate/sink-github\"\nsettings = { repository = \"owner/other-repo\", environment = \"example-host\" }\n"
+	_, err = Load(write(t, ghConfig("git@github.com:owner/config-repo.git", gh), 0o600), "x", uid())
+	if err == nil || !strings.Contains(err.Error(), "is not the repo of [repo] url") {
+		t.Fatalf("%v", err)
+	}
+	if _, err = Load(write(t, ghConfig("git@github.com:owner/other-repo.git", gh), 0o600), "x", uid()); err != nil {
+		t.Fatal(err)
+	}
+}
+
+const promoBlock = `
+[promotion]
+from = "test-host"
+`
+
+// The token file of [github] is read only for the promotion rule now.
 func tokenConfig(t *testing.T, dir string) *Instance {
 	t.Helper()
 	return &Instance{Name: "x", Path: "x.toml", GitHub: &GitHub{Repository: "owner/config-repo", Environment: "example-host", TokenFile: filepath.Join(dir, "x.github-token")}}
@@ -168,11 +218,6 @@ func TestGitHubToken(t *testing.T) {
 		t.Error("a token file in a folder that others can write must be refused")
 	}
 }
-
-const promoBlock = `
-[promotion]
-from = "test-host"
-`
 
 func TestPromotionBlock(t *testing.T) {
 	c, err := Load(write(t, good+ghBlock, 0o600), "x", uid())

@@ -135,7 +135,7 @@ func TestSettingsAndSecret(t *testing.T) {
 		{"unknown key", `{"url":"https://hooks.example.com/x","token":"x"}`, good, "set only url"},
 		{"short secret", `{"url":"https://hooks.example.com/x"}`, secretFile(t, "short"), "shorter than"},
 		{"no secret", `{"url":"https://hooks.example.com/x"}`, "", "no secret_file"},
-		{"space in secret", `{"url":"https://hooks.example.com/x"}`, secretFile(t, "0123456789 abcdef0123456789"), "space or a control"},
+		{"space in secret", `{"url":"https://hooks.example.com/x"}`, secretFile(t, "0123456789 abcdef0123456789"), "a space, a control"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

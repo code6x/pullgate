@@ -72,7 +72,7 @@ commands:
                  check the setup of the host, as root: one line per check,
                  and exit 1 on any problem. --telegram also checks the bot
                  token and the chat with Telegram; --github checks the
-                 [github] token with GitHub (GET only)
+                 token of each GitHub sink with GitHub (GET only)
   bootstrap [--token-stdin] [--add] [--recipe URL [--gh PATH] [--bundle NAME]
                  [--signer-workflow PATH] [--replace-config]]
                  --instance NAME --repo URL [--branch B] [--apply PROGRAM]
@@ -107,6 +107,8 @@ func deliverCmd(ctx context.Context, log *slog.Logger, name, configDir, stateDir
 		log.Error("plugins", "err", err)
 		return 78
 	}
+	// The old [github] block runs as root, as before (DESIGN.md section 22).
+	sink.Legacy(cat, cfg, euid)
 	// No plugin runs as the listener user or a check user of any
 	// instance of the host. Fail closed: without the list, no delivery.
 	others, err := plugin.HostUsers(configDir, euid)

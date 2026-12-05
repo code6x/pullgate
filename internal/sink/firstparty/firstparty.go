@@ -12,14 +12,15 @@ import (
 	"slices"
 
 	"github.com/code6x/pullgate/internal/sink"
+	"github.com/code6x/pullgate/internal/sink/sinkgithub"
 	"github.com/code6x/pullgate/internal/sink/sinkhttp"
 )
 
 // Names are the plugins that pullgate ships.
-var Names = []string{"sink-http"}
+var Names = []string{"sink-http", "sink-github"}
 
 // SetVersion sets the version that describe reports.
-func SetVersion(v string) { sinkhttp.Version = v }
+func SetVersion(v string) { sinkhttp.Version, sinkgithub.Version = v, v }
 
 // Main runs "pullgate plugin NAME OP" and returns the exit code.
 func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -30,6 +31,8 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 	switch args[0] {
 	case "sink-http":
 		return sink.Serve(ctx, &sinkhttp.Impl{}, args[1], stdin, stdout, stderr)
+	case "sink-github":
+		return sink.Serve(ctx, &sinkgithub.Impl{}, args[1], stdin, stdout, stderr)
 	}
 	return 64
 }

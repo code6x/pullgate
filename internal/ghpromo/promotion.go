@@ -1,4 +1,4 @@
-package ghdeploy
+package ghpromo
 
 import (
 	"context"

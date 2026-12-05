@@ -123,9 +123,9 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/lib/pullgate/NAME/drift/` | root, 0700 | the drift folder; `pullgate run` makes it (section 25) |
 | `/var/lib/pullgate/NAME/drift/last.json` | root, 0600 | the drift record: the last drift run and the last drift notice (section 25) |
 | `/var/lib/pullgate/NAME/events/` and `events/SINK/` | root, 0700 | the events that wait for each sink, the sequence, the lost count, the delivery record; only with `[[sink]]` (section 28) |
-| `/var/lib/pullgate/NAME/github/` | root, 0700 | the queue of the GitHub reports, only with `[github]` (section 22) |
-| `/var/lib/pullgate/NAME/github/queue.json` | root, 0600 | the posts that wait, the deployments, the last post (section 22) |
-| the GitHub token file (`[github] token_file`) | root, 0600 | the token of the GitHub reports (section 22) |
+| `/var/lib/pullgate/NAME/events/SINK/alerted` | root, 0600 | the time of the last notice of the sink's alert (section 28) |
+| the GitHub token file (`secret_file` of sink-github) | `pullgate-sink`, 0600 (root, 0600 for an old `[github]` block) | the token of the GitHub deployments (section 22); root reads the old block's file for the promotion rule (section 26) |
+| `/var/lib/pullgate/NAME/promotion-refused` | root, 0600 | the time of the last "token refused" notice of the promotion rule (section 26) |
 | `/var/spool/pullgate/` and `/var/spool/pullgate/NAME/` | root, 0755 | the spool |
 | `/var/spool/pullgate/NAME/outbox` | root, group listener, 0770 (no setgid) | messages from root to the listener |
 | `/var/spool/pullgate/NAME/outbox/*.json` | root, group listener, 0640 | one message |
@@ -1275,8 +1275,8 @@ the summary" line, so that the message still fits.
   does not want this keeps the instance in `ask` mode.
   **With `[commands] reboot`** (section 10), an `auto` instance reboots
   the host for a push with no tap. `pullgate doctor` prints a note for it.
-- `off`: `pullgate run` and `pullgate apply` do nothing. With `[github]`
-  they still send the GitHub reports that wait in the queue (section 22),
+- `off`: `pullgate run` and `pullgate apply` do nothing. `pullgate
+  deliver` still hands the events that wait to the sinks (section 28),
   also when the instance is paused.
 
 `pullgate status NAME` prints the mode, the applied SHA, the last tip (with
@@ -1293,10 +1293,11 @@ yet". `/status` comes from `pullgate-run@NAME.service`, which cannot read
 the boot ID (`ProcSubset=pid`), so it says "waiting for the reboot, or for
 health after the boot, since TIME (staged SHA)", and so does the daily
 notice from a run.
-With `[github]` it also shows the
-last GitHub post (when, which status, `OK` or the HTTP code and a fixed
-reason) and how many posts wait (section 22). With `[promotion]` it has
-one line `promotion:` with what the last run found (section 26). Flags:
+With `[[sink]]` (or an old `[github]` block) it also shows one `sink:`
+line for each sink: the events that wait, the last OK, the last error
+(for sink-github, the HTTP code and a fixed reason), the dropped and the
+lost ones (section 28). With `[promotion]` it has one line `promotion:`
+with what the last run found (section 26). Flags:
 
 - `--ask-again`: clear the marks of the last fetched tip (expired, skipped,
   check failed, nothing, refused, failed, held), so the next run asks again. If a
@@ -1308,8 +1309,8 @@ one line `promotion:` with what the last run found (section 26). Flags:
 - `--pause`: write the pause file;
 - `--resume`: remove the pause file, clear an apply in progress, and end
   the broken state (section 10). Run it only after you checked the host.
-  An apply in progress that it clears gets the GitHub status "cut off"
-  (section 22).
+  An apply in progress that it clears sends the event `cut_off`; on
+  GitHub it is the status "cut off" (section 22).
 
 The listener (`pullgate listen --config /etc/pullgate/listener.toml`):
 
@@ -1881,15 +1882,15 @@ The checks:
 - **Telegram**, only with `--telegram`: `getMe` (the token works) and
   `getChat` with `chat_id` (the bot can reach the chat). No message is
   sent. The token is never printed.
-- **GitHub**, for an instance with `[github]` (section 22): the block is
-  valid and the token file passes its checks (as every start reads it);
-  the queue folder and the queue file have the owner and the mode of
-  section 4, as read back (a missing folder is a note). Only with
-  `--github`, and never from `/doctor`: `GET /repos/OWNER/REPO` and
-  `GET /repos/OWNER/REPO/deployments?per_page=1` with the token. The second
-  one needs Deployments: read, so on a private repo it shows that the token
-  has the permission. Doctor writes nothing to GitHub, and says: "Write
-  access is checked only by the first post". The token is never printed.
+- **GitHub**, for each sink of sink-github (section 22): the checks of a
+  sink (section 28). For an old `[github]` block, a note that names it and
+  prints the exact `[[sink]]` that replaces it, with the steps. Only with
+  `--github`, and never from `/doctor`: the plugin's `check`, `GET
+  /repos/OWNER/REPO` and `GET /repos/OWNER/REPO/deployments?per_page=1`
+  with the token. The second one needs Deployments: read, so on a private
+  repo it shows that the token has the permission. Doctor writes nothing
+  to GitHub, and says: "Write access is checked only by the first post".
+  The token is never printed.
 
 - **Drift** (section 25): a note when `[commands] drift` is set and
   `pullgate-drift@NAME.timer` is not enabled, or the other way round; a
@@ -2104,156 +2105,184 @@ Both run as root, on an instance that has a record `NAME.recipe`
   version, and forward only keeps it there. A recipe's `apply` must be
   able to roll back with the new version's scripts.
 
-## 22. GitHub deployments (`[github]`)
+## 22. GitHub deployments (`sink-github`)
 
-An optional block of the instance config. With it, root posts each apply,
-rollback, hold, broken state and cut-off to the config repo on GitHub as a
-**deployment** with **deployment statuses**. The repo's Deployments page
-then shows which commit is live on which host, and since when. Without the
-block nothing of this runs: no token is read, no folder is made, and the
-state file is the same.
+The plugin `code6x.pullgate/sink-github` is a sink (section 28). It
+records each apply, rollback, hold, broken state and cut-off of an
+instance in the config repo on GitHub as a **deployment** with
+**deployment statuses**. The repo's Deployments page then shows which
+commit is live on which host, and since when. It is part of the pullgate
+binary (`pullgate plugin sink-github`), and none of its code is in root's
+part: root only queues the events.
+
+```toml
+[[sink]]
+name = "github"
+plugin = "code6x.pullgate/sink-github"
+secret_file = "/etc/pullgate/NAME.github-token"
+settings = { repository = "owner/config-repo", environment = "example-host" }
+# for GitHub Enterprise or a test: api_url = "https://ghe.example.com/api/v3"
+```
+
+**The settings.** `repository` is `OWNER/REPO`. `environment` has the
+rules of an instance name. It is required because hosts that follow one
+repo often use the same instance name: with one environment, a `success`
+on host B would make the live deployment of host A `inactive`. `api_url`
+has the rules of the Bot API url: `https` only, or `http://127.0.0.1:PORT`
+for tests. Any other key is an error. A bad setting rejects each event,
+and `pullgate doctor` names it. When `[repo] url` is on GitHub, the config
+checks that `repository` names the same repo, without case.
+
+**The token.** A fine-grained token for the one repo, with only
+Deployments: read and write, in `secret_file`. The file holds only the
+token; one newline at the end is removed, any other space, control
+character or character that is not ASCII is an error. It is owned by the sink's user (`pullgate-sink`),
+mode 0600, not a link. Only the plugin reads it. It never goes to root's
+state, the events, the listener, the spool, Telegram, a log line, an
+error, `pullgate status`, or the environment of the commands.
+
+**What is posted.** One event posts one status, and creates the deployment
+first when the sink knows no deployment for it yet.
+
+| event | posts |
+|---|---|
+| `apply_started` | create a deployment for the SHA, then `in_progress` |
+| `applied` | `success` (a fix forward: "applied: the fix forward passed …") |
+| `failed`, outcome `rolling_back` | `failure`, "failed: the rollback to the commit before starts" |
+| `rollback_started` | create a deployment for the old SHA, then `in_progress` |
+| `rolled_back` | `success` on the old-SHA deployment: the old SHA is live again |
+| `broken`, outcome `rollback_failed` | `error` on the old-SHA deployment, "broken: the rollback failed; the host may be in a half state" |
+| `failed`, outcome `held` | `failure`, "held: the host may be in a half state" |
+| `failed`, outcome `broken` | nothing (the `broken` event that follows posts) |
+| `broken`, outcome `fix_forward` | `error`, "broken: the fix forward failed" |
+| `cut_off` | `error` on the deployment of the phase, "cut off: check the host" |
+
+In the phases `boot` and `boot-rollback` (section 10) the deployment of
+the step stays `in_progress` while the host waits for the reboot: the
+step keeps its deployment, and health after the boot sends its `applied`,
+`failed`, `rolled_back` or `broken`.
+
+`pullgate status NAME --resume` that clears an apply in progress sends the
+same `cut_off`. `auto` mode posts the same. All other events post nothing
+and are accepted. So a skip, an expired or refused tap, "applied
+already", a failed check, a check that found nothing, and a settling tip
+post nothing. A create has `ref` = the full SHA, the environment,
+`task: "deploy"`, `auto_merge: false` (GitHub never merges anything),
+`required_contexts: []` (this records what the host did; it does not wait
+for CI), `production_environment: false`, `transient_environment: false`,
+and no payload. Statuses keep `auto_inactive` (true). Each description is
+fixed text of at most 140 characters: never output of a command, never a
+host name.
+
+**The remote id.** The plugin answers a remote id for the deployment of
+the event (section 28): `ID@TAG/STATE`. `ID` is GitHub's deployment id.
+`TAG` is a hash of the API url, the repository and the environment: an id
+of other settings is rejected, so a status never goes to another repo or
+server after the settings change. `STATE` is the last status that GitHub
+took. Within one deployment each state comes once, so an event that is
+sent again after its answer was saved posts nothing a second time. A stop
+after GitHub took a post but before the delivery saved the answer sends
+it again: GitHub then shows one more deployment or one more status of the
+same state.
+
+**Order and crash safety.** The events are queued after the state save
+of their step (section 28), so there is no event of a step that never
+started, and a crash before the save leaves no open deployment behind: the
+next start cuts off the apply in progress, and its `cut_off` closes the
+deployment. Delivery runs outside the lock, after the step: so the
+`in_progress` status may come on GitHub after the apply command has
+started, and, in a long outage, long after it ended. The order of the
+statuses is kept.
+
+**The answers.**
+
+| answer | result |
+|---|---|
+| `201` | accepted |
+| `201` on a create whose answer is cut off | retry (GitHub may then show one more deployment, with no status) |
+| no answer, a timeout, `5xx`, `429`, `401`, `403`, `404` on a create | retry, for up to 24 hours (section 28) |
+| `404` on a status, `409`, `422`, `3xx`, any other code | rejected: the event is dropped, with a line in `pullgate status` |
+
+A `401`, a `403` that is not a rate limit, or a `404` on a create means
+the token is refused. The plugin then answers an `alert`, "the GitHub
+token of instance NAME is refused: make a new one for REPO with
+Deployments: read and write". `pullgate run` sends a new alert as a
+Telegram notice, at most once a day for each sink (section 28). The answer
+is read up to 64 KiB, and only the deployment id is taken from it. A
+redirect is never followed: a renamed repo answers with one, and the
+reason says "the repo moved". TLS 1.2 or newer, no proxy (as in section
+19), and no idle connections. GitHub's answer text is never logged or
+shown: the reason has the HTTP code and fixed text, because `/status`
+sends it to Telegram. A GitHub problem never changes the apply, the health
+check, the rollback, the state or the messages.
+
+**`pullgate doctor --github`** runs the plugin's `check`: a GET of the
+repo and of one deployment, with the token. It writes nothing to GitHub.
+Without `--github`, and from Telegram (`/doctor`), it is not run.
+
+### The old `[github]` block
+
+Before the plugin, the deployments were part of root's code, set with a
+`[github]` block. That block still works until 2027-06-30:
 
 ```toml
 [github]
 repository = "owner/config-repo"                # required
 environment = "example-host"                    # required: one per host
 token_file = "/etc/pullgate/NAME.github-token"  # required
-api_url = "https://api.github.com"              # optional; tests, GitHub Enterprise
+api_url = "https://api.github.com"              # optional
 ```
 
-**The checks of the config.** `repository` is `OWNER/REPO`. When `[repo]
-url` is on GitHub (`git@github.com:owner/repo`,
-`ssh://git@github.com/owner/repo` or
-`ssh://git@ssh.github.com:443/owner/repo`, with or without `.git`), it must
-name the same repo, without case. `environment` has the rules of an
-instance name. It is required because hosts that follow one repo often use
-the same instance name: with one environment, a `success` on host B would
-make the live deployment of host A `inactive`. `api_url` has the rules of
-the Bot API url: `https` only, or `http://127.0.0.1:PORT` for tests (a loud
-warning in the log). `token_file` is an absolute path.
+The config reads it as a `[[sink]]` named `github` of sink-github, with
+`token_file` as `secret_file` and the other keys as settings. A
+`[[sink]]` of sink-github, or one named `github`, next to a `[github]`
+block is an error: one instance never has both, so the old sink is the
+only one of sink-github that runs as root.
+`pullgate deliver` runs this sink as root, not as `pullgate-sink`,
+because the old token file is owned by root; this is the trust of the old
+code, and it reads the token file only after the checks of a root secret
+(owned by root, mode 0600, not a link, and in folders that only root can
+write; `pullgate doctor` checks the same). It is the
+pullgate binary itself, pinned to its own SHA-256 (section 27). The
+checks of the old block stay: when `[repo] url` is on GitHub
+(`git@github.com:owner/repo`, `ssh://git@github.com/owner/repo` or
+`ssh://git@ssh.github.com:443/owner/repo`, with or without `.git`), it
+must name the same repo, without case. A bad token file no longer stops
+the instance: like any sink problem, it is a retry and a line in
+`pullgate status`.
 
-**The token.** A fine-grained token for the one repo, with only
-Deployments: read and write. The file holds only the token; one newline at
-the end is removed, any other space or control character is an error. The
-file is checked like the deploy key (section 4): not a symlink, owned by
-root, mode 0600, at most 1024 bytes, in safe folders. It is read with
-`O_NOFOLLOW` and checked again on the open file. A bad token file is a
-config error: the instance does not start, like with a bad deploy key.
-This is the one GitHub problem that stops a deploy. Only root reads the
-token. It never goes to the listener, the spool, Telegram, a log line, an
-error, `pullgate status`, `state.json`, the queue, or the environment of
-the commands.
+`pullgate doctor` names the old block and prints the steps and the exact
+`[[sink]]` that replaces it: make the user `pullgate-sink` and copy the
+token to `/etc/pullgate/NAME.sink-github-token`, owned by it, mode 0600
+(the old file stays root's, so the old block works until the edit); then,
+in one edit, remove the `[github]` block and add the `[[sink]]`; then
+remove the old token file. The events and the delivery are the same before and
+after.
 
-**What is posted.** A post is one API call: a create, or one status.
+The old queue, `/var/lib/pullgate/NAME/github/queue.json`, is no longer
+read. Posts that waited in it when pullgate was updated are not sent.
+`pullgate-deliver@.service` has `ProtectHome=yes` and `PrivateTmp=yes`:
+a token file under `/root`, `/home`, `/run/user`, `/tmp` or `/var/tmp` is
+hidden from it, and `pullgate doctor` says so, and prints no migration for it. Keep it in `/etc/pullgate`.
+When the old token file fails its checks, doctor prints no `chown` or
+`chmod` advice for it (on a link it would change the target): it says to
+write the token to a new file.
 
-| step | posts |
-|---|---|
-| the apply starts (phase `apply`) | create a deployment for the SHA, then `in_progress` |
-| applied: apply and health passed | `success` |
-| failed, the rollback starts (phase `rollback`) | `failure` on the new deployment; create one for the old SHA, then `in_progress` |
-| the rollback passed | `success` on the old-SHA deployment: the old SHA is live again |
-| the rollback failed: broken | `error` on the old-SHA deployment, "broken: the rollback failed; the host may be in a half state" |
-| failed, held | `failure`, "held: the host may be in a half state" |
-| a fix forward passed | `success` |
-| a fix forward failed | `error`, "broken: the fix forward failed" |
-| cut off (section 10) | `error` on the deployment of the phase, "cut off: check the host" |
-| `pullgate status NAME --resume` clears an apply in progress | the same `error` as a cut-off |
+**Recipes.** The `[github]` block and every `[[sink]]` are host config.
+Every command that writes `NAME.toml` from a recipe template keeps them
+as they are. A template with a `[github]` block or a `[[sink]]` is
+refused, like one that sets `mode`.
 
-`auto` mode posts the same. A skip, an expired or refused tap, "applied
-already", a failed check, a check that found nothing, and a settling tip
-post nothing. A create has `ref` = the full SHA, the environment,
-`task: "deploy"`, `auto_merge: false` (GitHub never merges anything),
-`required_contexts: []` (this records what the host did; it does not wait
-for CI), `production_environment: false`, `transient_environment: false`,
-and no payload. Statuses keep `auto_inactive` (true): a new `success` makes
-the older `success` deployments of the environment `inactive`. Each
-description is fixed text of at most 140 characters: never output of a
-command, never a host name.
+**Promotion** (section 26) reads the deployments of another environment
+before a question. It is not a sink: root does it in `pullgate run`, with
+the token of the old `[github]` block, as before. So an instance with
+`[promotion]` keeps the old block for now, and `pullgate doctor` prints no
+migration for it; a later change moves the promotion rule out of root's
+code too. A GitHub that cannot be read makes the tip wait; a refused
+token is a notice at most once a day.
 
-**The queue.** A post is only a report. Root writes each post to
-`/var/lib/pullgate/NAME/github/queue.json` (folder 0700, file 0600; root
-sets the modes itself and reads them back, as the apply unit has
-`UMask=0022`). Each deployment has a local key; its statuses name the key.
-The sender keeps the GitHub id of each key in the queue, and each
-deployment keeps the repo, the API url and the environment it was queued
-with: when `[github]` changes, its posts that wait are dropped, so an id is
-never sent to another repo or server. `state.json` does not
-change. At most 1000 posts wait: in a very long outage the oldest
-deployment is dropped first, so the file always stays small enough to be
-read.
-
-**Crash safety.** The queue entry of a step is written and synced before
-the state save of that step. An open deployment is one that was created
-and has no final status (`success`, `failure`, `error`) queued or sent.
-`run` and `apply` check the queue right after they take the instance lock,
-before the paused or off exit (a run that finds the lock busy checks
-nothing):
-
-- the open deployment of the state's apply in progress (phases `apply`
-  and `boot`: of `in_progress.sha`; phases `rollback` and `boot-rollback`:
-  of `in_progress.old_sha`) is left open; the cut-off of section 10 posts
-  its `error`. In the phases `boot` and `boot-rollback` it stays
-  `in_progress` until health after the boot ends the step;
-- every other open deployment belongs to a step whose state save never
-  happened, so its command never ran: it gets `error`, "stopped before the
-  step started", and nothing pauses.
-
-In mode `off` and while paused, `run` ends before the cut-off of section
-10, so the deployment of an apply in progress stays open until the next
-`apply` (which cuts it off in every mode) or `pullgate status NAME
---resume`.
-
-A cut-off posts its `error` after anything that is queued for the
-deployment already (a `success` queued before a failed state save), so it
-is the last status. A deployment whose last status is `error` already (a
-failed save of the broken state) gets no second one, and a deployment that
-was queued more than 10 minutes before or after the start of the apply in
-progress is not its deployment (a step that was never queued). The
-phases `boot` and `boot-rollback` keep the start of their apply step, so
-this holds while they wait for a reboot, for hours if need be.
-
-**Sending.** Under the instance lock, in order. `apply` sends the create
-and `in_progress` right after the `in_progress` save, before the apply
-command; the `failure` and the rollback's create and `in_progress` before
-the rollback runs; and the rest at the end. Every exit of `run`, `apply` and
-`status --resume` sends what waits, also when the instance is paused, off,
-held, broken or cut off. One process spends at most 10 seconds in total
-on sending (each call at most 5 seconds; the time of the apply command
-between two sends does not count); it stops at the first post that must be
-tried again, and goes on after a post that is dropped.
-
-| answer | what happens |
-|---|---|
-| `201` | sent |
-| `201` on a create whose answer is cut off | tried again (GitHub may then show one more deployment, with no status) |
-| no answer, a timeout, `5xx`, `429`, `401`, `403`, `404` on a create | tried again by the next process, for up to 24 hours after the post was queued |
-| `404` on a status, `409`, `422`, `3xx`, `202`, any other code | dropped at once with a log line, with the statuses that depend on it |
-
-After 24 hours a post is dropped with a log line, with the statuses that
-depend on it. A `401`, a `403` that is not a rate limit, or a `404` on a
-create means the token is refused: once per day the log says, and the owner
-gets a Telegram notice, "the GitHub token of instance NAME is refused: make
-a new one for REPO with Deployments: read and write". The answer is read up
-to 64 KiB, and only the deployment id is taken from it. A redirect is never
-followed: a renamed repo answers with one, and the log says "the repo
-moved". TLS 1.2 or newer, no proxy (as in section 19), and no idle connections
-(Go's client logs bytes that come on an idle one). GitHub's answer
-text is never logged or shown: `pullgate status` shows the HTTP code and a
-fixed reason, because `/status` sends it to Telegram. Apart from the
-token-refused notice, a GitHub problem never changes the apply, the health
-check, the rollback, the state or the messages. With `[promotion]`
-(section 26), GitHub's answers also decide **when** a commit is asked:
-a GitHub that cannot be read makes the tip wait. They never make a run
-ask or apply a commit that it would not ask without the block, and they
-never change `apply`, which makes no promotion call.
-
-**Recipes.** The `[github]` block is host config. Every command that writes
-`NAME.toml` from a recipe template (`bootstrap --recipe`, with or without
-`--replace-config`, `recipe update`, `recipe use`) keeps the block of the
-old `NAME.toml` as it is, so the diff of a kept config counts it. A
-template with a `[github]` block is refused, like one that sets `mode`.
-
-**Windows.** Not supported yet: a `[github]` block is a config error there.
+**Windows.** Not supported yet: a `[github]` block or a `[[sink]]` is a
+config error there.
 
 ## 23. Add instances from git (a manager instance)
 
@@ -2625,8 +2654,8 @@ apply (section 6): with `refuse_symlinks`, a symlink out of the tree is a
 failed drift command. Of the output, the last 64 KiB are kept.
 
 `pullgate drift` never writes `state.json`, never asks a question, never
-applies, never touches `refs/pullgate/*`, and sends no GitHub post (it
-leaves the queue of section 22 alone). A test compares the bytes of every
+applies, never touches `refs/pullgate/*`, and queues no event (it
+leaves the events of section 28 alone). A test compares the bytes of every
 file in the state directory before and after drift runs.
 
 ### As which user, and why
@@ -2809,8 +2838,11 @@ from = "test-host"  # required: a GitHub deployments environment of the same rep
 min_age = "0s"      # optional, default 0s: no wait after the success there
 ```
 
-**The config.** The block needs `[github]`: it uses its `repository`,
-`api_url` and `token_file`. Deployments: read, which the token of section
+**The config.** The block needs the old `[github]` block (section 22):
+it uses its `repository`, `api_url` and `token_file`, and root reads the
+token file for each check (owned by root, mode 0600, as the old block
+needs). This is why an instance with `[promotion]` keeps the old block for
+now, in place of a `[[sink]]` of sink-github. Deployments: read, which the token of section
 22 has already, is enough. `from` has the rules of `[github]
 environment`, and must not be this instance's own `environment`.
 `min_age` is a time from `0s` to `720h` (the limit keeps a typo from
@@ -2871,8 +2903,10 @@ reply that says why. The next run looks again.
 GitHub not reachable, a timeout, a `5xx`, a `429`, a redirect, or any
 answer that pullgate cannot read: the tip **waits** (fail closed). A
 refused token (`401`, a `403` that is not a rate limit, `404`) gives the
-same once-a-day log line and notice as section 22; the posts and the
-promotion reads share that limit. A run makes at most one check for each
+once-a-day log line and notice (the time of the last one is in
+`/var/lib/pullgate/NAME/promotion-refused`); sink-github's own alert for
+the posts is separate. A token file that cannot be read is a wait too, with
+a line in the journal. A run makes at most one check for each
 commit: the tip, and each question that can still be applied (open or
 replaced), each with the calls above; GitHub's rate limit of the token counts them all.
 
@@ -2978,7 +3012,8 @@ the pullgate binary that runs, and describe must report its version.
 pullgate adds an entry for each of them (a **builtin** entry) unless the
 catalog has a `[[plugin]]` with the same `id`. So `pullgate update`
 changes them in the same step as the binary, and they go through the same
-catalog, checks and tests as any other plugin.
+catalog, checks and tests as any other plugin. Today they are
+`sink-http` and `sink-github` (sections 27 and 22).
 
 **Before each call** root checks again:
 
@@ -3154,8 +3189,18 @@ sink records: `deployment` (a deployment record, like the APIs of
 GitHub, GitLab and Bitbucket Data Center), `commit_status` (a status on
 the commit) or `event` (the event itself). `publish` gets one event and
 answers `{"result": "accepted" | "retry" | "rejected", "remote_id": "…",
-"reason": "…"}`; `remote_id` is opaque, at most 256 printable characters
-(a longer one is a retry), and may come with `retry` too.
+"reason": "…", "alert": "…"}`; `remote_id` is opaque, at most 256
+printable characters (a longer one is a retry), and may come with `retry`
+too. `alert` (optional) is a short text for the owner, such as "the token
+is refused". The delivery keeps the last one in the sink's record, with
+the time it last came. `pullgate run` sends it as a Telegram notice, "⚠
+sink NAME: TEXT.", cleaned and in `<code>`, when it came again after the
+last notice, and at most once a day for each sink; it writes
+`events/SINK/alerted` first. An alert that stops coming gives no more
+notices, and an accepted answer with a new `remote_id` and no alert (the
+remote took the event, so the token works again) ends it. A bad answer (an unknown result, a
+`remote_id` that is too long) changes neither the remote id nor the
+alert.
 `check` (optional) checks the settings and the secret, and changes
 nothing. Every sink passes the conformance suite in
 `internal/sink/sinktest`: bad JSON, a timeout, retry, rejected, a
@@ -3171,6 +3216,8 @@ fragment). TLS 1.2 or newer, no proxy, no redirect followed, 20 seconds
 for one POST. `2xx` is accepted; no answer, `408`, `425`, `429` and `5xx`
 are retry; any other answer is rejected. A missing or bad secret file is
 retry, so the owner can fix it before the events are dropped.
+
+**sink-github** (`code6x.pullgate/sink-github`): section 22.
 
 **Recipes.** `[[sink]]` is host config, like `[github]` (section 22): a
 recipe template that sets it is refused, and every rewrite of `NAME.toml`

@@ -420,6 +420,10 @@ func (c *Instance) validatePromotion() error {
 	return nil
 }
 
+// MaxGitHubToken is the largest GitHub token file that root reads (for
+// the promotion rule).
+const MaxGitHubToken = 1024
+
 // DefaultGitHubAPI is the GitHub API that [github] api_url defaults to.
 const DefaultGitHubAPI = "https://api.github.com"
 
@@ -430,9 +434,6 @@ func (g *GitHub) API() string {
 	}
 	return strings.TrimSuffix(g.APIURL, "/")
 }
-
-// MaxGitHubToken is the largest GitHub token file that root reads.
-const MaxGitHubToken = 1024
 
 var ghRepoRE = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$`)
 
@@ -635,6 +636,9 @@ func (c *Instance) validate() error {
 		return err
 	}
 	if err := c.validatePromotion(); err != nil {
+		return err
+	}
+	if err := c.legacyGitHub(); err != nil {
 		return err
 	}
 	if err := c.validateInstances(); err != nil {
@@ -896,8 +900,49 @@ func (c *Instance) validateSinks() error {
 		if len(b) > MaxSinkSettings {
 			return c.errf(key+", settings", "%d bytes as JSON, at most %d", len(b), MaxSinkSettings)
 		}
+		if repo, _ := s.Settings["repository"].(string); s.Plugin == LegacyGitHubPlugin && repo != "" {
+			if r := GitHubRepoOf(c.Repo.URL); r != "" && !strings.EqualFold(r, repo) {
+				return c.errf(key+", settings", "repository %q is not the repo of [repo] url (%s). Fix: set repository to the repo that pullgate fetches", repo, r)
+			}
+		}
 	}
 	return nil
+}
+
+// LegacyGitHubPlugin is the plugin that an old [github] block maps to.
+const LegacyGitHubPlugin = "code6x.pullgate/sink-github"
+
+// LegacyGitHubSink is the name of the sink that [github] maps to.
+const LegacyGitHubSink = "github"
+
+// legacyGitHub maps the old [github] block to a [[sink]] of sink-github
+// (DESIGN.md section 22), once. The block keeps working; pullgate doctor
+// prints the [[sink]] that replaces it.
+func (c *Instance) legacyGitHub() error {
+	g := c.GitHub
+	if g == nil {
+		return nil
+	}
+	for _, s := range c.Sinks {
+		if s.Legacy {
+			return nil
+		}
+		if s.Name == LegacyGitHubSink || s.Plugin == LegacyGitHubPlugin {
+			return c.errf("[github]", "a [[sink]] of %s (%s) is set too. Fix: remove the [github] block when you add the [[sink]] that replaces it; pullgate doctor prints it", LegacyGitHubPlugin, s.Name)
+		}
+	}
+	c.Sinks = append(c.Sinks, Sink{Name: LegacyGitHubSink, Plugin: LegacyGitHubPlugin, SecretFile: g.TokenFile, Settings: g.Settings(), Legacy: true})
+	return nil
+}
+
+// Settings are the settings of the sink-github [[sink]] that replaces
+// the block.
+func (g *GitHub) Settings() map[string]any {
+	m := map[string]any{"repository": g.Repository, "environment": g.Environment}
+	if g.APIURL != "" {
+		m["api_url"] = g.APIURL
+	}
+	return m
 }
 
 // ReservedName reports whether n names a file of the config folder that is

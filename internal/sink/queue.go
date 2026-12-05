@@ -30,11 +30,12 @@ func Dir(stateDir string) string { return filepath.Join(stateDir, "events") }
 
 // The files of the events folder.
 const (
-	seqFile    = "seq"         // the last sequence number
-	kickFile   = "kick"        // written after each event; pullgate-deliver@NAME.path watches it
-	lostFile   = "lost"        // in a sink's folder: the number of events lost to a full queue
-	statusFile = "status.json" // in a sink's folder: written by pullgate deliver
-	lockFile   = "deliver.lock"
+	seqFile     = "seq"         // the last sequence number
+	kickFile    = "kick"        // written after each event; pullgate-deliver@NAME.path watches it
+	lostFile    = "lost"        // in a sink's folder: the number of events lost to a full queue
+	statusFile  = "status.json" // in a sink's folder: written by pullgate deliver
+	lockFile    = "deliver.lock"
+	alertedFile = "alerted" // in a sink's folder: the time of the last notice of its alert
 )
 
 // Emitter writes events to the queue of each sink. Root uses it while it

@@ -207,7 +207,7 @@ kernel kept them; that the listener user can read the outbox (it tries it
 with a test file); and that git can read the branch with the deploy key.
 `--telegram` also asks Telegram whether the token works and the bot can
 reach your chat (it sends no message). `--github` reads the repo and its
-deployments with the `[github]` token (GET only). Run it after the install, after an
+deployments with the token of each GitHub sink (GET only). Run it after the install, after an
 update, and whenever a question does not come. Before the first run, it
 notes the directories that the first run makes.
 
@@ -835,10 +835,12 @@ each host, which commit is live and since when, with the history:
 | a fix forward passed or failed | `success` or `error` |
 | an apply that was cut off | `error`: "cut off: check the host" |
 
-It is off by default. A GitHub problem (GitHub down, a timeout, a refused
-token) never stops or changes a deploy: the posts wait in a root-only
-queue and go out with a later run, for up to 24 hours. Only a bad token
-file on the host stops the instance, like a bad deploy key.
+It is off by default. It is the shipped sink `code6x.pullgate/sink-github`
+(see [Events and sinks](#events-and-sinks-optional)). A GitHub problem
+(GitHub down, a timeout, a refused token, a bad token file) never stops or
+changes a deploy: the events wait in a root-only queue and go out later,
+for up to 24 hours. The status of an apply may show on GitHub a little
+after the apply started.
 
 **1. Make a token.** On GitHub: Settings, Developer settings, Personal
 access tokens, **Fine-grained tokens**, Generate new token. Pick:
@@ -850,22 +852,21 @@ access tokens, **Fine-grained tokens**, Generate new token. Pick:
 - **Repository permissions: Deployments: Read and write**, and nothing
   else (GitHub adds Metadata: Read itself).
 
-**2. Put it on the host**, as root, with only the token in the file:
+**2. Put it on the host.** As root, make the system user `pullgate-sink`
+(no home, no shell), if no other sink made it yet. Write only the token to
+`/etc/pullgate/NAME.github-token`, then make the file owned by
+`pullgate-sink` with mode 0600. The token is read only by the sink, as
+that user, never by root.
 
-```sh
-(umask 077 && cat > /etc/pullgate/NAME.github-token)   # paste the token, then Enter and Ctrl-D
-```
-
-The file must be owned by root with mode 0600: `umask 077` makes it so.
-
-**3. Add the block** to `/etc/pullgate/NAME.toml`:
+**3. Add the sink** to `/etc/pullgate/NAME.toml`:
 
 ```toml
-[github]
-repository = "owner/config-repo"                # the repo of [repo] url
-environment = "example-host"                    # one name for each host
-token_file = "/etc/pullgate/NAME.github-token"  # root, mode 0600
-# api_url = "https://api.github.com"            # the default; for GitHub Enterprise give its API url
+[[sink]]
+name = "github"
+plugin = "code6x.pullgate/sink-github"
+secret_file = "/etc/pullgate/NAME.github-token"   # pullgate-sink, mode 0600
+settings = { repository = "owner/config-repo", environment = "example-host" }
+# for GitHub Enterprise, add to settings: api_url = "https://ghe.example.com/api/v3"
 ```
 
 - **One environment for each host.** Hosts that follow one repo often use
@@ -886,10 +887,22 @@ token_file = "/etc/pullgate/NAME.github-token"  # root, mode 0600
 
 **4. Check it**, as root: `pullgate doctor NAME --github` reads the repo
 and its deployments with the token (it writes nothing; write access is
-checked only by the first post). `pullgate status NAME` shows the last
-post and how many posts wait. A recipe never sets `[github]`, and
-`bootstrap --recipe`, `recipe update` and `recipe use` keep the block of
-the old `NAME.toml`. Linux only.
+checked only by the first post). `pullgate status NAME` shows the line
+`sink github`: what waits, the last OK and the last error. A recipe never
+sets a `[[sink]]`, and `bootstrap --recipe`, `recipe update` and `recipe
+use` keep the sinks of the old `NAME.toml`. Linux only.
+
+**The old `[github]` block.** Before pullgate had sinks, this was a
+`[github]` block with `repository`, `environment`, `token_file` and
+`api_url`, and a token file owned by root. It still works until
+2027-06-30: pullgate reads it as the sink `github`, and runs that sink as
+root. `pullgate doctor` names it and prints the exact `[[sink]]` that
+replaces it, with the steps (make `pullgate-sink`, copy the token to a
+file of its own, then in one edit remove the `[github]` block and add the
+`[[sink]]`). The GitHub posts are the same before and
+after. Posts that waited in the old queue when you updated pullgate are
+not sent. With `[promotion]`, keep the old block for now: the promotion
+rule reads GitHub with its token, and doctor prints no `[[sink]]` for it.
 
 ## Promotion (optional)
 
@@ -897,8 +910,11 @@ Many owners have a test host and a real host that follow the same config
 repo. With `[promotion]`, the real host asks about a commit only when the
 test host has applied it with `success`, as GitHub deployments show
 (section "GitHub deployments" above). It makes pullgate ask **less**,
-never apply more. Both hosts need the `[github]` block, each with its own
-`environment`.
+never apply more. The test host posts with sink-github (a `[[sink]]` or
+the old `[github]` block). The real host needs the **old `[github]` block**
+for now, with its own `environment` and a token file owned by root, mode
+0600: root reads GitHub with that token for the promotion rule. A later
+pullgate moves the rule to a plugin.
 
 On the real host, in `/etc/pullgate/NAME.toml`, after `[github]`:
 
@@ -914,8 +930,8 @@ min_age = "0s"      # optional, default 0s: ask at once after the success there
   the run logs "waiting for promotion" and does nothing else: no check, no
   summary, no question. The next run looks again.
 - **GitHub not reachable**, a rate limit or an answer that pullgate
-  cannot read: the commit waits. A refused token gives the notice of
-  "GitHub deployments" once a day.
+  cannot read: the commit waits. A refused token gives a notice once a
+  day.
 - A failure in `from` while the question is open **closes the
   question** at the next run: a tap on it applies nothing, and the same
   commit is not asked again. The way forward is a newer commit that
@@ -1156,7 +1172,10 @@ to one or more **sinks**. A sink never holds or fails an apply: root only
 writes the event to a local queue, and `pullgate-deliver@NAME.service`
 hands it to the sink later, with retries, as the sink's own user.
 
-The shipped sink `code6x.pullgate/sink-http` POSTs each event to a url,
+pullgate ships two sinks: `code6x.pullgate/sink-github` records the
+applies as GitHub deployments (see
+[GitHub deployments](#github-deployments-optional)), and
+`code6x.pullgate/sink-http` POSTs each event to a url,
 signed with HMAC-SHA256. As root, make its own system user
 `pullgate-sink` (no home, no shell), and a random secret of at least 16
 characters in `/etc/pullgate/config-repo.hooks-secret` (for example the

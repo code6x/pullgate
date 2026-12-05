@@ -6,13 +6,13 @@ package doctor
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
@@ -25,13 +25,13 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
-	"github.com/code6x/pullgate/internal/ghdeploy"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/instances"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/sink"
+	"github.com/code6x/pullgate/internal/sink/sinkgithub"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram"
@@ -50,12 +50,9 @@ type Options struct {
 	// checks only the instances it adds (and the listener), so a problem
 	// of another instance does not stop the add.
 	Names    []string
-	Telegram bool // also check the bot token and the chat (it calls Telegram)
-	GitHub   bool // also check the [github] token with GitHub (GET only)
-	// GitHubHTTP is the HTTP client of --github; nil is the real one
-	// (tests give one for their fake server).
-	GitHubHTTP *http.Client
-	UID        uint32 // the owner of the gate files: root (the test user in tests)
+	Telegram bool   // also check the bot token and the chat (it calls Telegram)
+	GitHub   bool   // also run the check of each sink of sink-github: GET only
+	UID      uint32 // the owner of the gate files: root (the test user in tests)
 
 	Units  map[string]string // the units this binary carries
 	Enable []string          // the units the README enables; NAME is the instance
@@ -442,7 +439,7 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 		d.ok(what, "the owners and the modes of the state and the spool, as read back, are right")
 	}
 	d.outbox(ctx, name, sp, l)
-	d.github(ctx, env, sd)
+	d.github(env)
 	d.drift(ctx, what, cfg, env, sd)
 	d.boot(ctx, what, cfg)
 	if o.Public {
@@ -611,44 +608,117 @@ func ReadOne(path string) error {
 	return err
 }
 
-// github checks the [github] block, the token file and the queue folder.
-// With --github it also calls GitHub, with GET only.
-func (d *doc) github(ctx context.Context, env *gate.Env, sd state.Dir) {
+// LegacyGitHubUntil is the last day that the old [github] block works.
+const LegacyGitHubUntil = "2027-06-30"
+
+// github names the old [github] block and prints the [[sink]] that
+// replaces it (DESIGN.md section 22). Until it is replaced, the block
+// runs as the sink github of sink-github, as root.
+func (d *doc) github(env *gate.Env) {
 	g := env.Cfg.GitHub
 	if g == nil {
 		return
 	}
 	what := "github " + env.Cfg.Name
-	// gate.New read the token file already: it passed its checks.
-	d.ok(what, "[github] is valid, and the token file "+g.TokenFile+" is owned by root and only root can read it; reports go to the environment "+g.Environment+" of "+g.Repository)
-	dir := ghdeploy.Dir(sd.Path)
-	err := readBack(want{path: dir, uid: int(d.o.UID), gid: -1, mode: 0o700})
-	if err == nil {
-		err = readBack(want{path: ghdeploy.File(dir), uid: int(d.o.UID), gid: -1, mode: 0o600, file: true})
-		if errors.Is(err, fs.ErrNotExist) {
-			err = nil
+	if hiddenByDeliver(g.TokenFile) {
+		d.problem(what, "[github] is the old form of the GitHub deployments, and its token file "+g.TokenFile+" is in a folder that pullgate-deliver@"+env.Cfg.Name+".service cannot see (ProtectHome=yes, PrivateTmp=yes). Fix: move it to /etc/pullgate/"+env.Cfg.Name+".github-token (root, mode 0600), set token_file to that path, then run pullgate doctor again")
+		return
+	}
+	if err := sinkgithub.CheckRootSecret(g.TokenFile, d.o.UID); err != nil {
+		// No chown or chmod advice for a file that fails its checks: on
+		// a link it would change the target.
+		why, _, _ := strings.Cut(err.Error(), ". Fix:")
+		d.problem(what, "[github] is the old form of the GitHub deployments, and its token file fails its checks: "+why+". Fix: write the token to a new regular file in /etc/pullgate, owned by root, mode 0600, set token_file to it, then run pullgate doctor again")
+		return
+	}
+	if env.Cfg.Promotion != nil {
+		// The promotion rule reads GitHub with this token, as root: a
+		// [[sink]] in its place would break it. No migration yet.
+		d.note(what, "[github] is the old form of the GitHub deployments. It still works, as the sink github of plugin "+config.LegacyGitHubPlugin+", run as root. Keep it: [promotion] reads GitHub with its token. A later pullgate moves the promotion rule out of root's code; then doctor prints the [[sink]] that replaces the block")
+		return
+	}
+	// A copy for pullgate-sink: the old file stays root's, so the old
+	// block works until the edit.
+	nf := NewGitHubTokenFile(env.Cfg.Name)
+	d.note(what, "[github] is the old form of the GitHub deployments. It still works until "+LegacyGitHubUntil+", as the sink github of plugin "+config.LegacyGitHubPlugin+", run as root. Fix: first run: useradd --system --no-create-home --shell /usr/sbin/nologin "+sink.DefaultUser+"; install -o "+sink.DefaultUser+" -g "+sink.DefaultUser+" -m 0600 -- "+shellQuote(g.TokenFile)+" "+shellQuote(nf))
+	d.note(what, "then, in one edit of "+env.Cfg.Path+", remove the [github] block and add these lines:")
+	for _, l := range LegacyGitHubSink(g, nf) {
+		d.note(what, "  "+l)
+	}
+	d.note(what, "after that, the old token file "+g.TokenFile+" is not used: remove it")
+}
+
+// NewGitHubTokenFile is the token file of the [[sink]] that replaces the
+// [github] block of instance name.
+func NewGitHubTokenFile(name string) string { return "/etc/pullgate/" + name + ".sink-github-token" }
+
+// LegacyGitHubSink are the lines of the [[sink]] that replaces g, with
+// the token in secretFile.
+func LegacyGitHubSink(g *config.GitHub, secretFile string) []string {
+	set := "settings = { repository = " + tomlQuote(g.Repository) + ", environment = " + tomlQuote(g.Environment)
+	if g.APIURL != "" {
+		set += ", api_url = " + tomlQuote(g.APIURL)
+	}
+	return []string{
+		"[[sink]]",
+		"name = " + tomlQuote(config.LegacyGitHubSink),
+		"plugin = " + tomlQuote(config.LegacyGitHubPlugin),
+		"secret_file = " + tomlQuote(secretFile),
+		set + " }",
+	}
+}
+
+// hiddenByDeliver reports a path that ProtectHome=yes or PrivateTmp=yes
+// of pullgate-deliver@.service hides.
+func hiddenByDeliver(p string) bool { return hiddenIn(deliverHidden, p) }
+
+// deliverHidden are the folders that pullgate-deliver@.service hides
+// (tests leave out /tmp, where their files are).
+var deliverHidden = DeliverHidden
+
+// DeliverHidden are the folders that pullgate-deliver@.service hides.
+var DeliverHidden = []string{"/root", "/home", "/run/user", "/tmp", "/var/tmp"}
+
+func hiddenIn(dirs []string, p string) bool {
+	for _, d := range dirs {
+		if p == d || strings.HasPrefix(p, d+"/") {
+			return true
 		}
 	}
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		d.note(what, "the queue folder "+dir+" is not made yet. The first run makes it")
-	case err != nil:
-		d.problem(what, err.Error())
-	default:
-		d.ok(what, "the queue folder "+dir+" is owned by root with mode 0700, as read back")
+	return false
+}
+
+// tomlQuote is s as a TOML basic string.
+func tomlQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, "\\u%04X", r)
+		default:
+			b.WriteRune(r)
+		}
 	}
-	if d.o.Public {
-		return
+	b.WriteByte('"')
+	return b.String()
+}
+
+// shellQuote is s as one word of sh: in single quotes.
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func mustJSON(m map[string]any) json.RawMessage {
+	if m == nil {
+		return json.RawMessage("{}")
 	}
-	if !d.o.GitHub {
-		d.note(what, "the token is not checked with GitHub; run pullgate doctor --github to check it (GET only)")
-		return
+	b, err := json.Marshal(m)
+	if err != nil {
+		return json.RawMessage("null")
 	}
-	if err := env.GitHubProbe(ctx, d.o.GitHubHTTP); err != nil {
-		d.problem(what, err.Error())
-		return
-	}
-	d.ok(what, "the token can read the repo and its deployments. Write access is checked only by the first post")
+	return b
 }
 
 // manager checks a manager instance (DESIGN.md section 23): ask mode,
@@ -810,13 +880,14 @@ func (d *doc) drift(ctx context.Context, what string, cfg *config.Instance, env 
 // plugin is checked only when an instance uses it. Then it checks the
 // sinks of each instance (DESIGN.md section 28).
 func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) {
-	used := map[string]bool{}
+	used, usedNew := map[string]bool{}, map[string]bool{}
 	var cfgs []*config.Instance
 	for _, n := range names {
 		if cfg, err := config.Load(d.o.ConfigDir, n, d.o.UID); err == nil {
 			cfgs = append(cfgs, cfg)
 			for _, s := range cfg.Sinks {
 				used[s.Plugin] = true
+				usedNew[s.Plugin] = usedNew[s.Plugin] || !s.Legacy
 			}
 		}
 	}
@@ -853,7 +924,9 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	c := &plugin.Caller{Catalog: cat, UID: d.o.UID, Rules: rules, Version: d.o.Version}
 	bad := map[string]bool{}
 	for _, p := range cat.Plugins {
-		if p.Builtin && !used[p.ID] {
+		// A builtin that only old [github] blocks use is checked with
+		// each of them, as the user that pullgate deliver gives it.
+		if p.Builtin && (!used[p.ID] || !usedNew[p.ID]) {
 			continue
 		}
 		if !known {
@@ -868,7 +941,7 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	}
 	for _, cfg := range cfgs {
 		for _, s := range cfg.Sinks {
-			d.sink(ctx, c, cfg, s, cat, rules, bad[s.Plugin] || !known)
+			d.sink(ctx, c, cfg, s, rules, bad[s.Plugin], known)
 		}
 	}
 }
@@ -903,9 +976,24 @@ func (d *doc) plugin(ctx context.Context, c *plugin.Caller, p plugin.Entry, rule
 // sink checks one [[sink]]: its plugin is a sink of the catalog, its
 // secret file is owned by the sink's user with mode 0600, the plugin's
 // own check of its settings and secret (the operation check, when the
-// plugin has it), and the last delivery.
-func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, s config.Sink, cat *plugin.Catalog, rules plugin.Rules, badPlugin bool) {
+// plugin has it; for sink-github only with --github, as it calls
+// GitHub), and the last delivery.
+func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, s config.Sink, rules plugin.Rules, badPlugin, known bool) {
 	what := "instance " + cfg.Name + ": sink " + s.Name
+	if !known {
+		// Fail closed: no plugin runs while the users that no plugin
+		// may run as are not known.
+		d.problem(what, "not checked: the listener config or the config of an instance cannot be read, so the users that no plugin may run as are not known. Fix: the problems above, then run pullgate doctor again")
+		return
+	}
+	if hiddenByDeliver(s.SecretFile) {
+		d.problem(what, "the secret_file "+s.SecretFile+" is in a folder that pullgate-deliver@"+cfg.Name+".service cannot see (ProtectHome=yes hides /root, /home and /run/user; PrivateTmp=yes hides /tmp and /var/tmp). Fix: move it to /etc/pullgate and set the new path in "+cfg.Path)
+		return
+	}
+	// The catalog of this sink: the old [github] block runs as root,
+	// as pullgate deliver runs it.
+	cat := &plugin.Catalog{Path: c.Catalog.Path, Plugins: slices.Clone(c.Catalog.Plugins)}
+	sink.Legacy(cat, &config.Instance{Sinks: []config.Sink{s}}, d.o.UID)
 	p := cat.Find(s.Plugin)
 	switch {
 	case p == nil:
@@ -914,13 +1002,38 @@ func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, 
 	case p.Type != sink.Type:
 		d.problem(what, "the plugin "+s.Plugin+" is a "+p.Type+" plugin, not a sink. Fix: name a sink in the [[sink]] block of "+cfg.Path)
 		return
-	case badPlugin:
-		return // its problem is above
+	case badPlugin && (!s.Legacy || !p.Builtin):
+		return // its problem is above (the old block's entry is checked below, as root)
+	}
+	sc := &plugin.Caller{Catalog: cat, UID: c.UID, Rules: c.Rules, Version: c.Version, Self: c.Self}
+	if s.Legacy && p.Builtin {
+		// The entry as pullgate deliver runs it for the old block.
+		if err := d.plugin(ctx, sc, *p, rules); err != nil {
+			d.problem(what, err.Error())
+			return
+		}
+	}
+	if s.Plugin == sink.GitHub {
+		// Without a call: the settings and the path of the token.
+		if _, err := sinkgithub.ParseSettings(mustJSON(s.Settings)); err != nil {
+			d.problem(what, err.Error()+" (in the [[sink]] block of "+cfg.Path+")")
+			return
+		}
+		if s.SecretFile == "" {
+			d.problem(what, "no secret_file: sink-github needs the token file. Fix: set secret_file in the [[sink]] block of "+cfg.Path)
+			return
+		}
 	}
 	cred, err := p.UserFor(sink.OpPublish, rules)
 	if err != nil {
 		d.problem(what, err.Error())
 		return
+	}
+	if s.Legacy && cred.UID == 0 {
+		if err := sinkgithub.CheckRootSecret(s.SecretFile, 0); err != nil {
+			d.problem(what, err.Error())
+			return
+		}
 	}
 	if s.SecretFile != "" {
 		fi, err := os.Lstat(s.SecretFile)
@@ -932,16 +1045,21 @@ func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, 
 		case err != nil:
 			d.problem(what, "the secret_file "+s.SecretFile+": "+err.Error()+". Fix: write the secret there, owned by "+cred.Name+", mode 0600")
 			return
-		case !fi.Mode().IsRegular() || st == nil || int(st.Uid) != cred.UID || fi.Mode().Perm()&0o077 != 0:
+		case !fi.Mode().IsRegular():
+			// No chown or chmod advice: on a link it would change the target.
+			d.problem(what, "the secret_file "+s.SecretFile+" is a link or not a regular file. Fix: replace it with a regular file that holds only the secret")
+			return
+		case st == nil || int(st.Uid) != cred.UID || fi.Mode().Perm()&0o177 != 0:
 			d.problem(what, fmt.Sprintf("the secret_file %s must be a regular file owned by %s (the user of the sink), mode 0600. Fix: chown %s %s; chmod 0600 %s", s.SecretFile, cred.Name, cred.Name, s.SecretFile, s.SecretFile))
 			return
 		}
 	}
-	if !d.o.Public {
+	if !d.o.Public && s.Plugin != sink.GitHub {
 		// The plugin checks its settings and its secret, as its own user;
 		// check sends nothing (the contract). A sink that cannot deliver
-		// shows here, not only at the first event.
-		if desc, err := c.DescribeCheck(ctx, s.Plugin); err != nil {
+		// shows here, not only at the first event. sink-github's check
+		// calls GitHub: it runs below, only with --github.
+		if desc, err := sc.DescribeCheck(ctx, s.Plugin); err != nil {
 			d.problem(what, err.Error())
 			return
 		} else if ccred, cerr := p.UserFor(sink.OpCheck, rules); desc.Has(sink.OpCheck) && (cerr != nil || ccred.UID != cred.UID) {
@@ -955,7 +1073,7 @@ func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, 
 				return
 			}
 			var out sink.CheckOut
-			if err := c.Call(ctx, s.Plugin, sink.OpCheck, sink.CheckIn{Settings: settings, SecretFile: s.SecretFile}, &out); err != nil {
+			if err := sc.Call(ctx, s.Plugin, sink.OpCheck, sink.CheckIn{Settings: settings, SecretFile: s.SecretFile}, &out); err != nil {
 				d.problem(what, err.Error())
 				return
 			}
@@ -968,4 +1086,26 @@ func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, 
 	for _, l := range sink.Lines(&config.Instance{Name: cfg.Name, Sinks: []config.Sink{s}}, filepath.Join(d.o.StateDir, cfg.Name)) {
 		d.ok(what, fmt.Sprintf("plugin %s as user %s; %s", s.Plugin, cred.Name, l))
 	}
+	if s.Plugin != sink.GitHub || d.o.Public {
+		return
+	}
+	if !d.o.GitHub {
+		d.note(what, "the token is not checked with GitHub; run pullgate doctor --github to check it (GET only)")
+		return
+	}
+	settings, err := json.Marshal(s.Settings)
+	if err != nil {
+		d.problem(what, err.Error())
+		return
+	}
+	var out sink.CheckOut
+	if err := sc.Call(ctx, s.Plugin, sink.OpCheck, sink.CheckIn{Settings: settings, SecretFile: s.SecretFile}, &out); err != nil {
+		d.problem(what, "the check of the sink: "+err.Error())
+		return
+	}
+	if !out.OK {
+		d.problem(what, plugin.CleanReason(out.Reason))
+		return
+	}
+	d.ok(what, plugin.CleanReason(out.Reason))
 }

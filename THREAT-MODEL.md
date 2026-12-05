@@ -23,7 +23,7 @@ on the host, out of reach of the repo.
 | the state: applied SHA, open questions, failed marks | `/var/lib/pullgate/NAME/state.json` |
 | the deploy key (read-only) | `/etc/pullgate` |
 | the bot token | the listener's token file or systemd credential |
-| the GitHub token (only with `[github]`, T24) | the root-only token file of `[github] token_file` |
+| the GitHub token (only with sink-github, T24) | the `secret_file` of the sink, owned by `pullgate-sink` (by root for an old `[github]` block) |
 | the approval decision | Telegram, the listener, the state |
 
 ## 3. Who we trust, and how much
@@ -41,7 +41,7 @@ on the host, out of reach of the repo.
 | other local users | Not trusted. |
 | the `apply` and `health` commands | Trusted: the owner wrote them. They run as root on the approved tree. |
 | GitHub, the release workflow on `main`, and the gh that `install.sh` pins | Trusted to build and serve the release that `install.sh` installs (T16, T17). |
-| the GitHub API of the `[github]` reports | Not trusted with any decision that applies more. It gets reports; its answers never change an apply (T24). With `[promotion]` its answers decide **when** a commit is asked, but they can only make pullgate ask less (T34). |
+| the GitHub API of sink-github and of the promotion rule | Not trusted with any decision that applies more. It gets reports; its answers never change a deploy (T24). With `[promotion]` its answers decide **when** a commit is asked, but they can only make pullgate ask less (T34). |
 
 ## 4. What pullgate promises
 
@@ -892,10 +892,11 @@ pick the programs, the limits (for example `allow_older`) and the watch
 list. Read the template, or the config it writes, as you would read an
 install script.
 
-### T24. The GitHub token and the deployment reports (`[github]`)
+### T24. The GitHub token and the deployment reports (`sink-github`)
 
-With the optional `[github]` block (DESIGN.md section 22), root holds a
-GitHub token and calls the GitHub API.
+With the sink `code6x.pullgate/sink-github` (DESIGN.md section 22), a
+plugin holds a GitHub token and calls the GitHub API. Root holds no
+GitHub code and no token: it only queues the events (T33).
 
 *What the token can do.* It should be a fine-grained token for one repo
 with only Deployments: read and write (GitHub adds Metadata: read). It
@@ -911,29 +912,47 @@ config repo. On a public repo, everyone can also see when each apply
 happened, failed, became broken or was cut off, and the environment name
 (so it must not name a host there).
 
-*What stops misuse.* Only root reads the token: the token file is checked
-like the deploy key (root, 0600, not a link, size limit, safe folders),
-and the token never goes to the listener, the spool, Telegram, a log line,
-an error, `pullgate status`, `state.json`, the queue or the environment of
-`check`, `summary`, `apply` and `health` (tests use a known fake token and
-look for it everywhere). A recipe template cannot set `[github]`. Every
-description is fixed text. The client takes no proxy, no redirect and no
-TLS older than 1.2, reads at most 64 KiB of an answer and only the
-deployment id from it, and never logs or shows GitHub's answer text. The
-queue holds no secret: the posts, the GitHub ids, and the repo, API url
-and environment that each deployment was queued with. When `[github]`
-changes, the posts that wait for the old values are dropped, so an id is
-never sent to another server. At most 1000 posts wait.
+*What stops misuse.* The token file belongs to the sink's user
+(`pullgate-sink`, mode 0600); that user is not the listener user and not a
+check user of any instance of the host (T32), so a check that is taken
+over cannot read it. The token never goes to root's state, the events,
+the listener, the spool, Telegram, a log line, an error, `pullgate
+status`, or the environment of `check`, `summary`, `apply` and `health`
+(tests use a known fake token and look for it everywhere). A recipe
+template cannot set `[github]` or `[[sink]]`. Every description is fixed
+text. The client takes no proxy, no redirect and no TLS older than 1.2,
+reads at most 64 KiB of an answer and only the deployment id from it, and
+never logs or shows GitHub's answer text. The remote id that the delivery
+keeps holds no secret: the deployment id, a hash of the API url, the repo
+and the environment, and the last state. An id of other settings is
+rejected, so it is never sent to another server.
 
-*GitHub cannot change an apply.* A post is a report in a root-only queue.
-GitHub down, slow, or answering with any error never changes the apply,
-the health check, the rollback, the state or the messages; it adds at most
-10 seconds to a process. With `[promotion]` (T34) this is no longer all:
-GitHub's answers decide when a commit is asked, and a GitHub problem makes
-the tip wait. They can never make pullgate ask or apply a commit that it
-would not ask or apply without the block. The one exception is a bad token file on the
-host: it is a config error and the instance does not start (fail closed,
-like a bad deploy key). A refused token gives one notice a day.
+*The old `[github]` block.* Until 2027-06-30 it still works, as the sink
+`github` of sink-github, run by `pullgate deliver` **as root**, because
+its token file is owned by root. This is the trust of the old code, where
+root itself called GitHub, and not more: the plugin is the pullgate binary
+itself, pinned to the SHA-256 of the running binary (T32); it reads the
+token only after the checks of a root secret (root, 0600, not a link, in
+folders only root can write); and it reads nothing of the commit. A
+`plugins.toml` entry for sink-github keeps its own user. An instance with
+`[github]` may have no other `[[sink]]` of sink-github, so a new sink of
+it never runs as root. `pullgate doctor`
+names the old block and prints the `[[sink]]` that moves the token to
+`pullgate-sink`, except for an instance with `[promotion]`: the promotion
+rule (T34) reads GitHub in `pullgate run`, as root, with the token of the
+old block, so that instance keeps the block for now.
+
+*GitHub cannot change a deploy.* An event is a report in a root-only
+queue, delivered outside the instance lock (T33). GitHub down, slow, or
+answering with any error never changes the apply, the health check, the
+rollback, the state or the messages, and adds no time to an apply. A bad
+token file no longer stops the instance: it is a retry, and a line in
+`pullgate status`. A refused token gives one notice a day: the plugin
+answers an alert, which root cleans, puts in `<code>` and sends at most
+once a day. With `[promotion]` (T34) this is no longer all: GitHub's
+answers decide when a commit is asked, and a GitHub problem or a bad
+token file makes the tip wait. They can never make pullgate ask or apply
+a commit that it would not ask or apply without the block.
 
 *Left.* Someone who steals the token can start deployment workflows and
 write false deployment statuses, so the Deployments page can lie; it is a
@@ -942,7 +961,9 @@ report, never a source of truth for an apply. With `[promotion]`, a false
 promotion back (T34). A fine-grained token is for a repo, not for an
 environment: the token of **any** host that posts to the repo can post
 statuses in any environment of it. Give the token an expiry
-date, and make a new one when it is refused.
+date, and make a new one when it is refused. A hostile sink plugin can
+send a false alert, at most once a day; it is cleaned, marked with the
+sink's name, and never a button.
 
 ### T25. Instances that share one repo and one key (`[repo] dir`)
 
@@ -1171,7 +1192,7 @@ a tool without `--check`. pullgate limits what that mistake can do:
   `/` and write `/proc/sys` under the real unit; each try must fail.
 - The drift run takes the instance lock with no wait, so it never runs
   during an apply, and it never writes `state.json`, asks, applies or
-  posts to GitHub. A test compares every file of the state directory
+  queues an event. A test compares every file of the state directory
   before and after.
 - Its output goes to Telegram only as code, cut and cleaned like the
   output of `check` (DESIGN.md section 12). The notices are limited

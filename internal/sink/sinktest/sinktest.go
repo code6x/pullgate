@@ -42,9 +42,10 @@ const (
 type Remote interface {
 	// Mode sets what the remote does with the next requests.
 	Mode(m string)
-	// Accepted are the event ids the remote recorded, in order: each
-	// event once, also when the plugin sent it twice (the receiver drops
-	// a duplicate by its id, or the plugin uses its remote_id).
+	// Accepted are the keys (Harness.Key, by default the event ids) of
+	// what the remote recorded, in order: each event once, also when the
+	// plugin sent it twice (the receiver drops a duplicate by its id, or
+	// the plugin uses its remote_id).
 	Accepted() []string
 }
 
@@ -58,6 +59,16 @@ type Harness struct {
 	Remote     Remote
 	// Events are made with this data; a sink may need a SHA and so on.
 	Data sink.Data
+	// Key is what the remote records for an event (Remote.Accepted);
+	// nil is the event id.
+	Key func(ev sink.Event) string
+}
+
+func (s *suite) key(ev sink.Event) string {
+	if s.h.Key != nil {
+		return s.h.Key(ev)
+	}
+	return ev.ID
 }
 
 type suite struct {
@@ -197,8 +208,8 @@ func (s *suite) accepted(t *testing.T) {
 	if err != nil || out.Result != sink.Accepted {
 		t.Fatalf("%v %+v", err, out)
 	}
-	if a := s.h.Remote.Accepted(); len(a) == 0 || a[len(a)-1] != ev.ID {
-		t.Fatalf("the remote did not record %s: %v", ev.ID, a)
+	if a := s.h.Remote.Accepted(); len(a) == 0 || a[len(a)-1] != s.key(ev) {
+		t.Fatalf("the remote did not record %s: %v", s.key(ev), a)
 	}
 }
 
@@ -242,18 +253,22 @@ func (s *suite) timeout(t *testing.T) {
 func (s *suite) duplicate(t *testing.T) {
 	s.h.Remote.Mode(OK)
 	ev := s.event(sink.Applied)
+	count := func() int {
+		n := 0
+		for _, id := range s.h.Remote.Accepted() {
+			if id == s.key(ev) {
+				n++
+			}
+		}
+		return n
+	}
+	before := count()
 	o1, err1 := s.publish(t, ev, "")
 	o2, err2 := s.publish(t, ev, o1.RemoteID)
 	if err1 != nil || err2 != nil || o1.Result != sink.Accepted || o2.Result != sink.Accepted {
 		t.Fatalf("%v %v %+v %+v", err1, err2, o1, o2)
 	}
-	n := 0
-	for _, id := range s.h.Remote.Accepted() {
-		if id == ev.ID {
-			n++
-		}
-	}
-	if n != 1 {
+	if n := count() - before; n != 1 {
 		t.Fatalf("the remote recorded the event %d times, want once", n)
 	}
 }
@@ -268,7 +283,10 @@ func (s *suite) restart(t *testing.T) {
 	for _, n := range []string{sink.ApplyStarted, sink.Applied} {
 		q.Emit(n, d)
 	}
-	ids := queued(t, q.Dir)
+	var ids []string
+	for _, ev := range queued(t, q.Dir) {
+		ids = append(ids, s.key(ev))
+	}
 	s.h.Remote.Mode(Fail)
 	run := func(now time.Time) {
 		dl := &sink.Deliverer{Cfg: s.cfg, Dir: q.Dir, UID: q.UID, Plugin: s.caller, Log: quiet(), Now: func() time.Time { return now }}
@@ -288,13 +306,13 @@ func (s *suite) restart(t *testing.T) {
 	}
 }
 
-func queued(t *testing.T, dir string) []string {
+func queued(t *testing.T, dir string) []sink.Event {
 	t.Helper()
 	ents, err := os.ReadDir(filepath.Join(dir, "under-test"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var ids []string
+	var evs []sink.Event
 	for _, e := range ents {
 		if !strings.HasSuffix(e.Name(), ".json") || e.Name() == "status.json" {
 			continue
@@ -307,9 +325,9 @@ func queued(t *testing.T, dir string) []string {
 		if err := jsonUnmarshal(b, &ev); err != nil {
 			t.Fatal(err)
 		}
-		ids = append(ids, ev.ID)
+		evs = append(evs, ev)
 	}
-	return ids
+	return evs
 }
 
 func quiet() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }

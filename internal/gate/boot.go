@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
-	"github.com/code6x/pullgate/internal/ghdeploy"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -125,8 +124,8 @@ func bootSHA(ip *state.InProgress) string {
 
 // stage saves the phase boot (or boot-rollback) after apply exited 10,
 // reports, and runs the reboot command. st.InProgress is the phase apply
-// (or rollback) of the step; its start time stays, so the GitHub
-// deployment of the step is still found (DESIGN.md section 22). failure
+// (or rollback) of the step; its deployment stays, so the events after
+// the boot name the same one (DESIGN.md section 28). failure
 // is the reason of the failed apply, for boot-rollback.
 func (e *Env) stage(ctx context.Context, st *state.State, phase string, qid int64, report, failure string) (Result, error) {
 	ip := st.InProgress
@@ -158,7 +157,6 @@ func (e *Env) stage(ctx context.Context, st *state.State, phase string, qid int6
 		text = "❌ The apply of " + code(ip.SHA) + " failed (" + message.Reason(failure) + "). The rollback to " + code(sha) + " is staged. The host reboots now; pullgate reports after the boot."
 	}
 	e.reply(qid, withReport(text, report))
-	e.ghSend() // what waits goes out before the reboot
 	argv := e.Cfg.Commands.Reboot
 	// As for apply: in a rollback, PULLGATE_SHA is the commit that boots
 	// (the last good one), and PULLGATE_OLD_SHA the one that failed.
@@ -198,13 +196,10 @@ func (e *Env) AfterBoot(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
-	e.ghOpen()
-	defer e.ghDone()
 	st, err := e.Dir.Load()
 	if err != nil {
 		return "", err
 	}
-	e.ghCheck(st)
 	ip := st.InProgress
 	if !ip.Booting() {
 		e.Log.Info("after the boot: nothing waits for a reboot")
@@ -243,19 +238,17 @@ func (e *Env) AfterBoot(ctx context.Context) (Result, error) {
 	sha, old := ip.SHA, ip.OldSHA
 	e.Log.Info("after the boot: health runs", "phase", ip.Phase, "sha", bootSHA(ip))
 	if ip.Phase == state.PhaseBootRollback {
-		rk := e.ghStepKey(ip, ghdeploy.RoleRollback, old)
 		herr := e.bootHealth(ctx, t, "rb", old, sha, sha, true)
 		if stopped(ctx, herr) {
 			return "", herr // the phase stays: health runs again
 		}
-		return e.finishRollback(st, ip.Question, sha, old, ip.Failure, "", herr, rk, true)
+		return e.finishRollback(st, ip.Question, sha, old, ip.Failure, "", herr, true)
 	}
-	gk := e.ghStepKey(ip, ghdeploy.RoleApply, sha)
 	herr := e.bootHealth(ctx, t, "apply", sha, old, failedSHA(st), false)
 	if stopped(ctx, herr) {
 		return "", herr
 	}
-	return e.finishApply(ctx, st, t, ip.Question, sha, old, "", herr, gk, st.Broken, true)
+	return e.finishApply(ctx, st, t, ip.Question, sha, old, "", herr, st.Broken, true)
 }
 
 // bootHealth runs health after the boot, in a fresh tree of sha, for at
@@ -272,23 +265,6 @@ func (e *Env) bootHealth(ctx context.Context, t *trees, tag, sha, old, failed st
 	}
 	p.env.Failed, p.env.Rollback, p.env.AfterBoot = failed, rollback, true
 	return e.runRootFor(ctx, "health", argv, p.env, e.Cfg.Commands.BootTimeout.Duration)
-}
-
-// ghStepKey is the key of the GitHub deployment of the step of ip (role
-// and sha), or 0. It finds it also when a final status is queued for it
-// already: a crash after that queue and before the state save leaves the
-// phase, and health after the boot then runs again and may fail. Only a
-// deployment queued within the window of the step's start is its own, as
-// in ghCutOff.
-func (e *Env) ghStepKey(ip *state.InProgress, role, sha string) int64 {
-	if !e.ghOn() {
-		return 0
-	}
-	d := e.gh.q.Newest(role, sha, false)
-	if d == nil || d.Dropped || d.Queued.Sub(ip.Started).Abs() > ghStepWindow {
-		return 0
-	}
-	return d.Key
 }
 
 // waitRun is a run in the phase boot: no fetch, no question. A check
