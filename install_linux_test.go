@@ -1518,3 +1518,105 @@ func TestNotesOutUsage(t *testing.T) {
 		}
 	}
 }
+
+// verifierPullgate is an installed pullgate 0.1.0 that has the command
+// verify-release, as pullgate update installs it: it writes down its
+// arguments and the SHA-256 of the file it got, and says that the
+// attestation is valid unless $FAKE_VERIFY_EXIT says otherwise.
+const verifierPullgate = `#!/bin/sh
+echo installed >>"$FAKE_LOGS/pullgate-runs"
+case $1 in
+version) echo 'pullgate 0.1.0' ;;
+verify-release)
+	printf '%s\n' "$@" >"$FAKE_LOGS/verify-args"
+	sha256sum <"$3" >"$FAKE_LOGS/verify-sum"
+	exit "${FAKE_VERIFY_EXIT:-0}"
+	;;
+*) exit 1 ;;
+esac
+`
+
+// TestInstallVerifiesWithTheInstalledPullgate: with
+// --verify-with-installed, the installed (old) pullgate checks the
+// attestation of the new release (pullgate verify-release, DESIGN.md
+// sections 16 and 29), with the file that the script hashed, its
+// SHA-256 and the gh of --gh. The script never runs gh attestation
+// verify itself then.
+func TestInstallVerifiesWithTheInstalledPullgate(t *testing.T) {
+	for _, checkOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("check-only=%v", checkOnly), func(t *testing.T) {
+			in := newInstaller(t)
+			in.latest("v0.2.0")
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.installed([]byte(verifierPullgate))
+			args := []string{"--gh", in.gh, "--verify-with-installed"}
+			if checkOnly {
+				args = append(args, "--check-only")
+			}
+			r := in.run(args...)
+			if r.code != 0 {
+				t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+			}
+			name := "pullgate_0.2.0_linux_amd64.tar.gz"
+			data, err := os.ReadFile(filepath.Join(in.web, releasePath+"0.2.0", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := fmt.Sprintf("%x", sha256.Sum256(data))
+			got := in.log("verify-args")
+			if len(got) != 9 || got[0] != "verify-release" || got[1] != "--file" || !strings.HasPrefix(got[2], in.tmp+"/") ||
+				filepath.Base(got[2]) != name || got[3] != "--bundle" || filepath.Base(got[4]) != "pullgate_0.2.0.sigstore.json" ||
+				got[5] != "--sha256" || got[6] != sum || got[7] != "--gh" || got[8] != in.gh {
+				t.Fatalf("verify-release got %q", got)
+			}
+			if s := in.log("verify-sum"); len(s) != 1 || !strings.HasPrefix(s[0], sum+" ") {
+				t.Fatalf("verify-release read a file with the SHA-256 %q, want %s", s, sum)
+			}
+			for _, call := range in.log("gh") {
+				if call != "--version" {
+					t.Errorf("the script ran gh %s itself; only the installed pullgate may check", call)
+				}
+			}
+			if !strings.Contains(r.stdout, "with the installed "+in.bin+"/pullgate (verify-release, gh 2.102.0).") {
+				t.Errorf("stdout does not name the installed verifier:\n%s", r.stdout)
+			}
+			want := "pullgate 0.2.0"
+			if checkOnly {
+				want = "pullgate 0.1.0"
+			}
+			if out, _ := exec.CommandContext(t.Context(), filepath.Join(in.bin, "pullgate"), "version").Output(); strings.TrimSpace(string(out)) != want {
+				t.Errorf("the bin directory has %q, want %q", out, want)
+			}
+			in.checkTmpGone()
+		})
+	}
+}
+
+// TestInstallVerifyWithInstalledDenies: a refusal of the installed
+// pullgate installs nothing and runs no new file; without an installed
+// pullgate, --verify-with-installed stops before any download.
+func TestInstallVerifyWithInstalledDenies(t *testing.T) {
+	t.Run("refused", func(t *testing.T) {
+		in := newInstaller(t)
+		in.latest("v0.2.0")
+		in.release("0.2.0", says("pullgate 0.2.0"))
+		in.installed([]byte(verifierPullgate))
+		in.env = append(in.env, "FAKE_VERIFY_EXIT=1")
+		before := files(t, in.bin)
+		r := in.run("--gh", in.gh, "--verify-with-installed")
+		in.checkFailed(r, 1, "verify-release refused pullgate_0.2.0_linux_amd64.tar.gz", before)
+		if runs := in.log("pullgate-runs"); slices.ContainsFunc(runs, func(s string) bool { return s != "installed" }) {
+			t.Errorf("a new copy of pullgate ran: %q", runs)
+		}
+	})
+	t.Run("no installed pullgate", func(t *testing.T) {
+		in := newInstaller(t)
+		in.latest("v0.2.0")
+		in.release("0.2.0", says("pullgate 0.2.0"))
+		r := in.run("--gh", in.gh, "--verify-with-installed")
+		in.checkFailed(r, 1, "--verify-with-installed needs an installed pullgate", map[string]string{})
+		if urls := in.urls(); len(urls) != 0 {
+			t.Errorf("curl got %q before the check", urls)
+		}
+	})
+}

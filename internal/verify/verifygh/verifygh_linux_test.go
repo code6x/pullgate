@@ -27,6 +27,7 @@ func fakeGH(t *testing.T, version string) (gh, dir string) {
 	script := `#!/bin/sh
 if [ "$1" = --version ]; then echo "gh version ` + version + ` (2026-01-01)"; exit 0; fi
 printf '%s\n' "$@" > ` + dir + `/args
+env > ` + dir + `/env
 b=
 while [ $# -gt 0 ]; do
   if [ "$1" = --bundle ]; then b=$2; fi
@@ -265,5 +266,28 @@ func TestLimitedOutput(t *testing.T) {
 	_, _ = l.Write([]byte("def"))
 	if !l.over || l.String() != "abcd" {
 		t.Fatalf("limited = %q over=%v", l.String(), l.over)
+	}
+}
+
+// TestGHEnvironment: gh runs with no token, no telemetry and no notices,
+// whatever the environment of pullgate holds.
+func TestGHEnvironment(t *testing.T) {
+	t.Setenv("GH_TOKEN", "made-up-token")
+	gh, dir := fakeGH(t, MinGH)
+	if err := call(t, settingsOf(gh)); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, "env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	env := string(b)
+	for _, want := range []string{"GH_TELEMETRY=false\n", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1\n", "GH_NO_UPDATE_NOTIFIER=1\n", "GH_PROMPT_DISABLED=1\n"} {
+		if !strings.Contains(env, want) {
+			t.Errorf("gh got no %q", strings.TrimSpace(want))
+		}
+	}
+	if strings.Contains(env, "GH_TOKEN") {
+		t.Error("gh got GH_TOKEN")
 	}
 }

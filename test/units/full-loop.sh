@@ -525,14 +525,26 @@ cp "\$file" "\$out"
 FAKE
 	chmod 0755 /usr/bin/curl
 	# The fake gh: the build under test has no attestation. It writes down
-	# each call. [updates] gh names it, as install.sh --gh does.
+	# each call. [updates] gh names it, as install.sh --gh does. With
+	# --format json (verify-gh in pullgate verify-release, which a build
+	# with install.sh --verify-with-installed runs), it prints what gh
+	# prints for a good bundle of the release workflow: the claims of the
+	# file, its last argument, with the SHA-256 of that file.
 	cat >"$lib/gh" <<FAKE
 #!/bin/sh
 echo "\$*" >>"$out/gh-calls"
 if [ "\$1" = --version ]; then
 	echo "gh version 2.102.0 (2026-09-30)"
+	exit 0
 fi
-exit 0
+case " \$* " in
+*" --format json "*) ;;
+*) exit 0 ;;
+esac
+for f; do :; done
+sum=\$(sha256sum <"\$f") || exit 1
+id=https://github.com/code6x/pullgate/.github/workflows/release.yml@refs/heads/main
+printf '[{"verificationResult":{"statement":{"predicateType":"https://slsa.dev/provenance/v1","subject":[{"name":"%s","digest":{"sha256":"%s"}}]},"signature":{"certificate":{"issuer":"https://token.actions.githubusercontent.com","subjectAlternativeName":"%s","sourceRepositoryURI":"https://github.com/code6x/pullgate","sourceRepositoryIdentifier":"1453931786","buildSignerURI":"%s","sourceRepositoryRef":"refs/heads/main","runnerEnvironment":"github-hosted"}}}}]\n' "\${f##*/}" "\${sum%% *}" "\$id" "\$id"
 FAKE
 	chown root:root "$lib/gh"
 	chmod 0755 "$lib/gh"
@@ -700,6 +712,13 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % s
 	[ -f /etc/systemd/system/pullgate-listen.service.d/loop.conf ] || err "/update removed a drop-in"
 	[ "$(grep -c '^attestation verify' "$out/gh-calls" || true)" -ge 2 ] ||
 		err "gh attestation verify must run before the question and again on Apply"
+	# A build under test has pullgate verify-release, so its install.sh
+	# lets the installed pullgate check the new one (verify-gh asks gh
+	# for JSON). A published start may be older than that.
+	if [ -z "$installed" ]; then
+		[ "$(grep -c -e '--format json' "$out/gh-calls" || true)" -ge 2 ] ||
+			err "the installed pullgate (pullgate verify-release) must check the release before the question and again on Apply"
+	fi
 	[ ! -e /usr/local/bin/.pullgate.prev ] || err "the old binary is still kept after a good update"
 	i=0
 	while [ "$i" -lt 30 ] && [ -n "$(ls -A /var/spool/pullgate/_update/outbox)" ]; do

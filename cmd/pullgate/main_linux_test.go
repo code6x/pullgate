@@ -111,3 +111,20 @@ func TestRecipeArgs(t *testing.T) {
 		}
 	}
 }
+
+// TestVerifyReleaseArgs: wrong arguments are a usage error, and a file
+// that is not a release tarball is refused before gh runs.
+func TestVerifyReleaseArgs(t *testing.T) {
+	for _, args := range [][]string{{"verify-release"}, {"verify-release", "--file", "/x"},
+		{"verify-release", "--file", "/x", "--bundle", "/y"}, {"verify-release", "--file", "/x", "--bundle", "/y", "--sha256", "z", "extra"},
+		{"verify-release", "--nope"}} {
+		if code, _, _ := runArgs(t, args...); code != 64 {
+			t.Errorf("pullgate %v: exit %d, want 64", args, code)
+		}
+	}
+	code, out, errOut := runArgs(t, "verify-release", "--file", "/nonexistent/recipe.tar.gz", "--bundle", "/nonexistent/b.json",
+		"--sha256", strings.Repeat("0", 64), "--gh", "/nonexistent/gh")
+	if code != 1 || out != "" || !strings.Contains(errOut, "not the name of a Linux tarball") {
+		t.Errorf("verify-release of another file: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+}

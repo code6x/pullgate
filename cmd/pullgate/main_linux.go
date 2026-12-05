@@ -34,6 +34,7 @@ import (
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/telegram"
 	"github.com/code6x/pullgate/internal/verify"
+	"github.com/code6x/pullgate/internal/verify/verifygh"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -60,6 +61,10 @@ commands:
   update [--config FILE]   look for a new release of pullgate, and install
                  one after a tap (pullgate-update.service runs it, as root)
   units          print the units this binary carries, as JSON
+  verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]
+                 check a Linux tarball of a pullgate release with its
+                 bundle, through verify-gh, against the release workflow
+                 of pullgate (install.sh --verify-with-installed runs it)
   recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH]
                  [--dir DIR] [--verifier ID]   download a recipe from a GitHub release,
                  check its SHA-256 and build attestation, and unpack it,
@@ -125,6 +130,32 @@ func deliverCmd(ctx context.Context, log *slog.Logger, name, configDir, stateDir
 		log.Error("deliver", "err", err)
 		return 1
 	}
+	return 0
+}
+
+// verifyRelease is "pullgate verify-release": the check of a release of
+// pullgate by the installed pullgate, for install.sh (DESIGN.md sections
+// 16 and 29). It uses verify-gh in this process.
+func verifyRelease(ctx context.Context, log *slog.Logger, args []string, euid uint32, stdout, stderr io.Writer) int {
+	vf := flag.NewFlagSet("verify-release", flag.ContinueOnError)
+	vf.SetOutput(io.Discard)
+	file := vf.String("file", "", "")
+	bundle := vf.String("bundle", "", "")
+	sum := vf.String("sha256", "", "")
+	gh := vf.String("gh", "/usr/bin/gh", "")
+	if err := vf.Parse(args); err != nil || vf.NArg() > 0 || *file == "" || *bundle == "" || *sum == "" {
+		return usageErr(stderr, "give pullgate verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]")
+	}
+	settings, _ := json.Marshal(verifygh.Settings{GH: *gh})
+	ctx, cancel := context.WithTimeout(ctx, verify.BuiltinTimeout)
+	defer cancel()
+	c := verify.Local{ID: verify.GH, Impl: &verifygh.Impl{OwnGroup: true}}
+	claims, err := selfupdate.VerifyRelease(ctx, c, verify.GH, settings, *file, *bundle, *sum, euid)
+	if err != nil {
+		log.Error("verify-release", "err", err)
+		return 1
+	}
+	_, _ = fmt.Fprintf(stdout, "verified %s (SHA-256 %s): built by %s on a %s runner\n", claims.SubjectName, claims.SubjectSHA256, claims.Workflow, claims.Runner)
 	return 0
 }
 
@@ -258,6 +289,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// A plugin that pullgate ships, started by root through the
 		// catalog as the plugin's own user (DESIGN.md section 27).
 		return firstparty.Main(ctx, rest[1:], os.Stdin, stdout, stderr)
+	case "verify-release":
+		return verifyRelease(ctx, log, rest[1:], euid, stdout, stderr)
 	case "deliver":
 		if len(rest) != 2 {
 			return usageErr(stderr, "give the instance name: pullgate deliver NAME")

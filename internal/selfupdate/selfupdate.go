@@ -374,7 +374,9 @@ func (u *Updater) checkRelease(ctx context.Context) found {
 	notesFile := filepath.Join(u.tmpDir(), "notes.md")
 	_ = os.Remove(notesFile)
 	defer func() { _ = os.Remove(notesFile) }()
-	args := []string{"--check-only", "--bin-dir", filepath.Dir(u.Bin), "--notes-out", notesFile}
+	// The installed pullgate checks the attestation of the new release
+	// (DESIGN.md sections 15 and 29): the old version checks the new one.
+	args := []string{"--check-only", "--bin-dir", filepath.Dir(u.Bin), "--notes-out", notesFile, "--verify-with-installed"}
 	if u.Cfg.Updates.GH != "" {
 		args = append(args, "--gh", u.Cfg.Updates.GH)
 	}

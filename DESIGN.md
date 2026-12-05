@@ -1455,7 +1455,8 @@ of pullgate…". A tap on an update question writes an approval to
 in `_update/outbox`.
 
 **Looking for a release.** Root runs the built-in `install.sh
---check-only` with `TMPDIR=/var/lib/pullgate/_update/tmp`. The script does
+--check-only --verify-with-installed` with
+`TMPDIR=/var/lib/pullgate/_update/tmp`. The script does
 the checks of section 16 on the newest release (the SHA-256 and the
 attestation; it does not run the new binary before the tap), installs
 nothing, and
@@ -1554,7 +1555,8 @@ own; never an older one from Telegram):
 1. Write `in_progress` (synced). Give the old binary a second name,
    `DIR/.pullgate.prev` (a hard link), and sync the directory.
 2. Run the built-in `install.sh --version X.Y.Z --sha256 SHA256
-   --forward-only --bin-dir DIR` (and `--gh` from `[updates] gh`). It
+   --forward-only --bin-dir DIR --verify-with-installed` (and `--gh` from
+   `[updates] gh`). It
    downloads the files again and does every check again; the tarball must
    also have the SHA-256 of the question. It renames the new file over
    `DIR/pullgate` as its last step. A failure here installs nothing: root
@@ -1614,10 +1616,11 @@ sh install.sh [--version X.Y.Z] [--bin-dir DIR] [--gh PATH] [--reinstall]
 ```
 
 `pullgate update` runs the copy of this script that is built into the
-binary, with three more flags (section 15): `--check-only` (every check,
+binary, with four more flags (section 15): `--check-only` (every check,
 install nothing), `--sha256 HEX` (with `--version`: install only a tarball
-with this SHA-256) and `--forward-only` (never the same or an older
-version). It reads the lines that start with `@pullgate ` on the standard
+with this SHA-256), `--forward-only` (never the same or an older
+version) and `--verify-with-installed` (step 11: the installed pullgate
+checks the attestation, so the old version checks the new one). It reads the lines that start with `@pullgate ` on the standard
 output.
 
 All the work is in functions. Only the last line starts `main`, so a
@@ -1628,8 +1631,8 @@ download that stops in the middle runs nothing. The steps:
    `GLIBC_TUNABLES`, `GODEBUG`, `CDPATH`, `IFS` and more (the list and the
    reasons are in `clean_env` of the script). Set `LC_ALL=C`. As root, set
    `PATH=/usr/sbin:/usr/bin:/sbin:/bin`. pullgate and gh run with a time
-   limit (`timeout`): 60 seconds, and 300 seconds for
-   `gh attestation verify`. curl has its own limit.
+   limit (`timeout`): 60 seconds, and 300 seconds for the check of the
+   attestation (step 11). curl has its own limit.
 2. Read the arguments. `--version` must be `X.Y.Z`. A wrong argument
    exits with 64.
 3. Check the platform: Linux on amd64 or arm64 only.
@@ -1656,10 +1659,27 @@ download that stops in the middle runs nothing. The steps:
 10. Get gh: the `--gh` file (gh 2.93.0 or newer), or gh 2.102.0, downloaded
     and checked against the SHA-256 for this CPU that is written in the
     script. gh runs with no token and an empty config.
-11. Run `gh attestation verify` on the tarball with the bundle,
-    `--repo code6x/pullgate`, `--cert-identity
-    https://github.com/code6x/pullgate/.github/workflows/release.yml@refs/heads/main`
-    and `--deny-self-hosted-runners`.
+11. Check the attestation of the tarball with the bundle:
+    - With `--verify-with-installed` (`pullgate update` always gives it),
+      run the installed binary: `DIR/pullgate verify-release --file
+      TARBALL --bundle BUNDLE --sha256 HEX --gh GH`. It is the verifier
+      verify-gh of section 29, in the old pullgate, with a policy that is
+      built into it: the repository `code6x/pullgate` and its stable ID,
+      the workflow `.github/workflows/release.yml`, the ref
+      `refs/heads/main`, a runner that GitHub hosts, and a signed
+      statement that names this file (`pullgate_X.Y.Z_linux_ARCH.tar.gz`)
+      with its SHA-256. It hashes the file itself and refuses it unless
+      the SHA-256 is the one of step 9. Without an installed binary the
+      flag fails before any download.
+    - Else (whenever the flag is left out: a first install, where there
+      is no pullgate on the host to trust yet, and also a manual run of
+      the script to update), run `gh attestation verify` itself, `--repo code6x/pullgate`,
+      `--cert-identity
+      https://github.com/code6x/pullgate/.github/workflows/release.yml@refs/heads/main`
+      and `--deny-self-hosted-runners`. This gh is the trust anchor of
+      a run without the flag: the owner gives it, or the script pins its
+      SHA-256 (step 10), and the owner read the script (THREAT-MODEL.md
+      T17 and T35).
 12. Take only `pullgate` out of the tarball. Run `pullgate version` from the
     temporary directory. It must print `pullgate X.Y.Z` of the version
     asked for, and nothing else.
@@ -3358,9 +3378,12 @@ a recipe and the adds of a manager check each recipe through a verifier
 (section 19, step 5): verify-gh in this process. Only `pullgate recipe
 fetch` can name a verifier of the catalog instead, with `--verifier ID`. `pullgate doctor` shows each verifier
 and its version (section 18), and names it on the line of a manager's
-gh. `install.sh` and
-`install.ps1` still run gh themselves (section 16) until they call the
-verifier. A caller must give the verifier the same bytes that it
+gh. `pullgate update` checks each new release of pullgate through the
+verifier of the installed pullgate (`pullgate verify-release`, run by
+`install.sh --verify-with-installed`, section 16, step 11): the old
+version checks the new one, and a release never checks itself. A first
+install has no pullgate to trust yet: `install.sh` then runs the pinned
+gh itself (the trust anchor), and so does `install.ps1` on Windows. A caller must give the verifier the same bytes that it
 hashed and then uses: a regular file that only root can write, in a
 folder that only root can write, from the download until its use.
 

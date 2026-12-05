@@ -63,7 +63,12 @@ the release (with `gh attestation verify`), and the version that the new
 binary prints. It needs `curl`, `tar`, `gzip`, `sed` and GNU coreutils. Without
 `--gh`, it downloads a pinned gh and checks its SHA-256. It replaces the old
 binary only in the last step, and restarts nothing: it prints what to
-restart. Run it again to update, or update from Telegram with `/update`
+restart. `/update` runs the same script with `--verify-with-installed`:
+then the installed pullgate checks the attestation of the new release
+(`pullgate verify-release`), so the old version checks the new one.
+Add `--verify-with-installed` when you run it by hand to update, too;
+without it, the script checks with gh itself.
+Run it again to update, or update from Telegram with `/update`
 (below). `--reinstall` installs the same version
 again, or replaces a build of unknown version. Exit codes: 0 done or nothing
 to do, 1 failure (nothing was installed), 64 wrong usage. To get the
