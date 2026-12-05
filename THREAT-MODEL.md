@@ -1422,15 +1422,25 @@ These are the threats that the build must close, and how.
 - **A port on the host.** None: every channel connects out (rule 4). A
   webhook relay is outside the host; at `chat` it is trusted like the
   channel, at `signed` it can only drop a decision.
-- **Notices.** A notice is not a decision. A notice with a button gets
-  its own question record (one use, expiry), and its decision passes
-  every check of a decision, the level too. A sink never approves (T33).
+- **Notices.** A notice is not a decision. A button on a notice (a
+  drift re-apply, an update) is only a request: root then asks a normal
+  question with every rule of today, and only its decision acts (T2). A
+  sink never approves (T33).
+- **Another plugin writes a question.** Each channel's spool folders have
+  their own group with only that channel's user in it, and no other
+  plugin may run as that user or in that group. So a sink or a verifier
+  cannot put a false text next to a real `question_id`.
+- **A recipe lowers the level.** A recipe template may not set
+  `approval_level`, `approvers` or the channels of an instance
+  (section 20); bootstrap takes them from root's defaults and the floor.
 - **Commands.** A command names its approver, and root checks it (the
   channel's approvers, the instance subset, `update = true` for an
   update). Commands never need `signed`.
 
 - **The channel's own process.** systemd starts it, so `pullgate
-  channel-exec` checks the file and its pin as root before it drops to
+  channel-exec` (with full rights, outside the unit's hidden paths)
+  checks the file and its pin as root, hides root's config, state and the
+  other spool folders in its own mount namespace, and only then drops to
   the channel's user and runs it.
 
 **What is left.** At the level `chat`, a hostile or broken channel

@@ -3482,21 +3482,30 @@ narrowly than root:
 - root installs it; the catalog pins it by version and SHA-256 (section
   27), and doctor checks it;
 - it runs as its own user, which replaces today's listener user: never
-  root, never a check user, and not the user of another channel. For the
-  type `channel`, the rule of section 27 "no plugin runs as the listener
-  user" becomes "no other plugin runs as a channel's user";
+  uid 0 or gid 0, never a check user, and not the user of another
+  channel. For the type `channel`, the rule of section 27 "no plugin runs
+  as the listener user, or as a user that shares its group" becomes "no
+  other plugin runs as a channel's user, or as a user that shares its
+  group". Each channel's spool folders have their own group, with only
+  that channel's user in it, so no other plugin can write a question into
+  its outbox;
 - its long-running process is pinned too: the unit runs `pullgate
-  channel-exec NAME` as root, which makes the checks of section 27
-  ("Before each call": the catalog, the owner, the mode, the folders and
-  the SHA-256 of the file), then drops to the catalog user, with no other
-  groups, and runs `PATH ARGS… serve`;
+  channel-exec NAME` as root with full rights (`ExecStart=+…`, so no
+  hidden path of the unit applies to it). It reads the catalog and the
+  channel's settings, makes the checks of section 27 ("Before each
+  call": the catalog, the owner, the mode, the folders and the SHA-256 of
+  the file) on a file it holds open, then makes its own mount namespace,
+  drops to the catalog user, with no other groups, and runs `PATH ARGS…
+  serve` from that open file;
 - it can write only into its own inbox: decisions for open questions, and
   commands of the fixed list. It cannot read root's state, the trees, the
   config of an instance, or another channel's files. File modes alone do
-  not ensure this (an instance config may be 0644), so the unit hides
-  `/etc/pullgate`, `/var/lib/pullgate` and the spool folders of the
-  others with `InaccessiblePaths=`, whatever their modes, and
-  `channel-exec` gives the channel only its own settings, on stdin;
+  not ensure this (an instance config may be 0644), so in its mount
+  namespace `channel-exec` hides `/etc/pullgate`, `/var/lib/pullgate` and
+  all of the spool (a tmpfs over it, with only the channel's own folders
+  bound back), whatever their modes, before it drops its rights. It gives
+  the channel only its own settings, on stdin. A channel that is added
+  later is hidden from the others in the same way;
 - its secret (a bot token, for example) is a file that only its user can
   read; root never reads it.
 
@@ -3615,13 +3624,14 @@ Notices (applied, failed, paused, drift, a new release …) stay a channel
 capability (`notice`), and are not moved to the sinks of section 28:
 
 - the owner decides in the channel, and some notices carry a button (a
-  drift re-apply, an update), which is a question in disguise: such a
-  button gets a question record of its own (one use, an expiry), and its
-  decision passes every check of "Root checks every decision", the level
-  too, and closes the button on the other channels. A drift re-apply
-  also makes again, under the instance lock, every check of section 25
-  before it acts: re-apply is still allowed in the config, and the SHA
-  of the record is still the applied SHA. Else it is refused;
+  drift re-apply, an update). As today, such a button is only a request,
+  a command of the fixed list from a checked approver: it never applies
+  anything. Root then asks a normal question, with its own record and
+  every rule of sections 10, 15 and 25 (at most one open question, not
+  paused, broken or held, `questions_per_day`, re-apply still allowed,
+  the applied SHA). Only the decision on that question can act, so a
+  listener or channel that was taken over can at most make root ask
+  (THREAT-MODEL.md T2);
 - a sink is for machines (a dashboard, GitHub), cannot carry a decision,
   and is not trusted to show anything to the owner.
 
@@ -3662,9 +3672,12 @@ format changes from `{"code","action"}` to `question_id`, `action`,
 section 9 (a channel's checks of a tap), section 12 (core cleans the
 text, the channel shows it as it is), section 15 (the update record),
 sections 17 and 18 (bootstrap and doctor: channels instead of the bot
-token and the listener), section 25 (the drift button gets a question
-record instead of a check request with no data), section 27 (the users
-of a channel, `channel-exec`), and THREAT-MODEL.md T1, T18b and T21.
+token and the listener), section 25 (the drift button
+stays a request; it names its approver), section 20 (a recipe template
+may not set `approval_level`, `approvers` or the channels of an
+instance: bootstrap sets them from root's defaults and the floor of
+`listener.toml`), section 27 (the users and groups of a channel,
+`channel-exec`), and THREAT-MODEL.md T1, T2, T18b and T21.
 
 ### No port
 
