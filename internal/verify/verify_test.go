@@ -36,6 +36,7 @@ func TestPolicyNormal(t *testing.T) {
 		"ref with @":         func(p *verify.Policy) { p.Ref = "refs/heads/a@b" },
 		"repository id text": func(p *verify.Policy) { p.RepositoryID = "abc" },
 		"identity set":       func(p *verify.Policy) { p.Identity = "https://x" },
+		"http issuer":        func(p *verify.Policy) { p.Issuer = "http://token.example.com" },
 	}
 	for name, f := range bad {
 		p := good
@@ -144,6 +145,31 @@ func TestVerifyNeverTrustsAnOKAlone(t *testing.T) {
 	}
 	if _, err := verify.Verify(context.Background(), failCaller{}, "example.tools/verify-lie", in()); err == nil {
 		t.Fatal("a failed call was accepted")
+	}
+}
+
+func TestVerifyRefusesBadInput(t *testing.T) {
+	ok := verifytest.Serve{Impl: &lying{verify.Out{OK: true, Claims: verifytest.GitHubClaims(verifytest.GitHubPolicy, "f.tar.gz", sum)}}}
+	for name, f := range map[string]func(i *verify.In){
+		"relative file":     func(i *verify.In) { i.File = "f.tar.gz" },
+		"option file":       func(i *verify.In) { i.File = "--bundle-from-oci" },
+		"oci file":          func(i *verify.In) { i.File = "oci://registry.example.com/x" },
+		"unclean file":      func(i *verify.In) { i.File = "/x/../x/f.tar.gz" },
+		"relative evidence": func(i *verify.In) { i.Evidence = "-R=o/r" },
+		"empty name":        func(i *verify.In) { i.Name = "" },
+		"name with slash":   func(i *verify.In) { i.Name = "a/f.tar.gz" },
+		"name with newline": func(i *verify.In) { i.Name = "f\nx" },
+		"bad sha":           func(i *verify.In) { i.SHA256 = "abc" },
+	} {
+		i := in()
+		f(&i)
+		if _, err := verify.Verify(context.Background(), ok, "example.tools/verify-lie", i); err == nil {
+			t.Errorf("%s: Verify accepted", name)
+		}
+		var out verify.Out
+		if err := ok.Call(context.Background(), "example.tools/verify-lie", verify.OpVerify, i, &out); err == nil {
+			t.Errorf("%s: Serve accepted", name)
+		}
 	}
 }
 

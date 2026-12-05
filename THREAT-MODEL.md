@@ -1316,6 +1316,11 @@ release may be used. The risks:
   see. So the verifier is trusted like root: its file is checked and
   pinned by the catalog (T32), and only the owner of the host changes the
   catalog. A plugin of pullgate itself is pinned to the running binary.
+- **A path that a tool reads as an option.** The file and the bundle
+  must be clean absolute paths, checked by core and by the plugin, and
+  verify-gh puts the file after `--`.
+- **The file changes after its hash.** The caller hashes the file and
+  gives the verifier the same file, in a folder that only root can write.
 - **The policy comes from the attacker.** It cannot: the policy is built
   by root from the host config and the release it asked for, never from
   the file, the bundle or a commit.

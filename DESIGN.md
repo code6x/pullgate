@@ -3265,7 +3265,10 @@ and answers `{"ok": true|false, "claims": {…}, "reason": "…"}`. The
 claims are values of the signed evidence, never of the request:
 `subject_name`, `subject_sha256`, `issuer`, `identity`, `repository`,
 `repository_id`, `workflow` (the signer workflow URI), `ref`, `runner`
-and `predicate_type`. `verify` does not read a commit, so the catalog may
+and `predicate_type`. `file` and `evidence` must be clean absolute paths
+(so a tool never reads one as an option), `name` a file name without a
+slash, and `sha256` 64 hex digits; core and the plugin both refuse other
+input. `verify` does not read a commit, so the catalog may
 run it as root.
 
 **The policy** comes from root: from the host config and the release
@@ -3276,10 +3279,12 @@ profiles:
   (when the policy names none), the repository is `OWNER/REPO`, the
   workflow is one exact file in `.github/workflows/`, and the ref is one
   exact `refs/heads/NAME` or `refs/tags/NAME`. The certificate identity
-  must be `https://github.com/OWNER/REPO/WORKFLOW@REF`, and the runner
-  must be GitHub-hosted. With `repository_id`, the stable numeric ID of
+  and the signer workflow must both be
+  `https://github.com/OWNER/REPO/WORKFLOW@REF`, the statement must be a
+  build provenance (`https://slsa.dev/provenance/v1`), and the runner
+  must be GitHub-hosted. A policy issuer must be an https URL. With `repository_id`, the stable numeric ID of
   the repository must match too, so a repository that was deleted and
-  made again under the same name is refused.
+  made again under the same name is refused. Set it when you can.
 - `keyless`: a keyless signature of another CI. The policy names the
   issuer (an https URL) and the exact certificate identity, and nothing
   else.
@@ -3294,9 +3299,9 @@ refusal: nothing is used. The reason of a refusal is cleaned like any
 plugin text (one line, at most 200 characters).
 
 **verify-gh** (`code6x.pullgate/verify-gh`, profile `github-actions`).
-It runs `gh attestation verify FILE --bundle EVIDENCE --repo OWNER/REPO
+It runs `gh attestation verify --bundle EVIDENCE --repo OWNER/REPO
 --cert-identity IDENTITY --cert-oidc-issuer ISSUER
---deny-self-hosted-runners --format json`, with no token, an empty home
+--deny-self-hosted-runners --format json -- FILE`, with no token, an empty home
 and an empty config. It reads the claims of the result whose statement
 names the file with its SHA-256. Settings: `gh`, the absolute path of gh
 (default `/usr/bin/gh`). gh must be a file that only the plugin's user
@@ -3308,15 +3313,18 @@ before), time limit 5 minutes.
 **Conformance.** Every verifier that pullgate ships passes the suite in
 `internal/verify/verifytest`, for each profile it lists: a good fake
 bundle is accepted, and a bundle with a wrong digest, a wrong file name,
-the subject of another file, another workflow, another ref, a
+the subject of another file, another workflow, another ref, another
+signer identity, a statement that is not a build provenance, a
 self-hosted runner, an unknown issuer, another repository or repository
-ID, a bad signature, or no bundle at all is refused. A profile that it
-does not list is refused.
+ID, a bad signature, or no bundle at all is refused. The plugin itself refuses
+a profile that it does not list.
 
 **Where it is used.** This step adds the contract, the policy, verify-gh
 and the suite. `pullgate recipe fetch`, `install.sh` and `install.ps1`
 still run gh themselves (sections 16 and 19) until they call the
-verifier.
+verifier. A caller must check that the catalog entry has the type
+`verifier`, and must give the verifier the same bytes that it hashed: a
+file in a folder that only root can write.
 
 ## Windows
 

@@ -78,9 +78,13 @@ func (*Impl) Verify(ctx context.Context, in verify.In) verify.Out {
 	if err := CheckGH(ctx, s.GH); err != nil {
 		return refuse("%v", err)
 	}
-	out, err := run(ctx, s.GH, "attestation", "verify", in.File, "--bundle", in.Evidence,
+	if err := verify.CheckIn(in); err != nil {
+		return refuse("%v", err)
+	}
+	// The file comes after "--", so gh never reads it as an option.
+	out, err := run(ctx, s.GH, "attestation", "verify", "--bundle", in.Evidence,
 		"--repo", p.Repository, "--cert-identity", p.GitHubIdentity(), "--cert-oidc-issuer", p.Issuer,
-		"--deny-self-hosted-runners", "--format", "json")
+		"--deny-self-hosted-runners", "--format", "json", "--", in.File)
 	if err != nil {
 		return refuse("gh attestation verify failed: %v", err)
 	}
@@ -115,8 +119,11 @@ func CheckGH(ctx context.Context, gh string) error {
 		return fmt.Errorf("gh %q is not a clean absolute path; fix the setting gh", gh)
 	}
 	uid := uint32(os.Getuid()) //nolint:gosec // a uid fits
-	if err := safedir.CheckFile(gh, uid, false); err != nil {
-		return fmt.Errorf("gh: %w", err)
+	// gh may be root's or the plugin user's own file.
+	if err := safedir.CheckFile(gh, 0, false); err != nil {
+		if uid == 0 || safedir.CheckFile(gh, uid, false) != nil {
+			return fmt.Errorf("gh: %w", err)
+		}
 	}
 	if err := safedir.CheckParents(filepath.Dir(gh), uid); err != nil {
 		return fmt.Errorf("gh: %w", err)

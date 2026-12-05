@@ -112,7 +112,7 @@ func TestFlags(t *testing.T) {
 	for _, want := range []string{
 		"attestation\nverify\n", "--repo\n" + p.Repository + "\n",
 		"--cert-identity\n" + p.GitHubIdentity() + "\n", "--cert-oidc-issuer\n" + verify.GitHubIssuer + "\n",
-		"--deny-self-hosted-runners\n", "--format\njson\n",
+		"--deny-self-hosted-runners\n", "--format\njson\n--\n",
 	} {
 		if !strings.Contains(args, want) {
 			t.Errorf("the arguments of gh have no %q:\n%s", want, args)

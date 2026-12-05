@@ -65,7 +65,7 @@ func GitHubClaims(p verify.Policy, name, sum string) verify.Claims {
 		SubjectName: name, SubjectSHA256: sum, Issuer: verify.GitHubIssuer,
 		Identity: p.GitHubIdentity(), Repository: p.Repository, RepositoryID: p.RepositoryID,
 		Workflow: p.GitHubIdentity(), Ref: p.Ref, Runner: verify.GitHubHosted,
-		PredicateType: "https://slsa.dev/provenance/v1",
+		PredicateType: verify.SLSAProvenance,
 	}
 }
 
@@ -102,6 +102,10 @@ func githubCases() []tcase {
 			c.Identity = c.Workflow
 		}},
 		{"workflow of another ref only", func(c *verify.Claims, _ verify.Claims) { c.Ref = "refs/heads/evil" }},
+		{"another signer identity", func(c *verify.Claims, _ verify.Claims) {
+			c.Identity = strings.Replace(c.Identity, "release.yml", "evil.yml", 1)
+		}},
+		{"not a build provenance", func(c *verify.Claims, _ verify.Claims) { c.PredicateType = "https://spdx.dev/Document/v2.3" }},
 		{"self-hosted runner", func(c *verify.Claims, _ verify.Claims) { c.Runner = "self-hosted" }},
 		{"no runner", func(c *verify.Claims, _ verify.Claims) { c.Runner = "" }},
 		{"unknown issuer", func(c *verify.Claims, _ verify.Claims) { c.Issuer = "https://issuer.example.com" }},
@@ -168,9 +172,15 @@ func Run(t *testing.T, p Plugin) {
 		t.Run("not "+pol.Profile, func(t *testing.T) {
 			dir := t.TempDir()
 			f, sum := file(t, dir, "recipe.tar.gz", "the recipe")
-			ev := p.Evidence(t, dir, GitHubClaims(GitHubPolicy, "recipe.tar.gz", sum))
+			ev := p.Evidence(t, dir, KeylessClaims(KeylessPolicy, "recipe.tar.gz", sum))
+			if pol.Profile == verify.ProfileGitHub {
+				ev = p.Evidence(t, dir, GitHubClaims(GitHubPolicy, "recipe.tar.gz", sum))
+			}
+			// The plugin itself must refuse: its answer is read, not only
+			// the check of core.
 			in := verify.In{File: f, Name: "recipe.tar.gz", SHA256: sum, Evidence: ev, Policy: pol, Settings: p.Settings}
-			if _, err := verify.Verify(context.Background(), Serve{p.Impl}, p.ID, in); err == nil {
+			var out verify.Out
+			if err := (Serve{p.Impl}).Call(context.Background(), p.ID, verify.OpVerify, in, &out); err == nil && out.OK {
 				t.Fatalf("a policy of profile %s was accepted by a plugin that does not list it", pol.Profile)
 			}
 		})

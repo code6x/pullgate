@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -79,6 +80,10 @@ const GitHubIssuer = "https://token.actions.githubusercontent.com"
 
 // GitHubHosted is the runner environment of a GitHub-hosted runner.
 const GitHubHosted = "github-hosted"
+
+// SLSAProvenance is the predicate type of a build attestation of GitHub
+// Actions (SLSA provenance v1).
+const SLSAProvenance = "https://slsa.dev/provenance/v1"
 
 // Policy is what the evidence must prove. It comes from root's host
 // config and the release that root asked for, never from the file or
@@ -165,6 +170,8 @@ func (p Policy) Normal() (Policy, error) {
 			p.Issuer = GitHubIssuer
 		}
 		switch {
+		case !strings.HasPrefix(p.Issuer, "https://"):
+			return p, fmt.Errorf("the policy issuer %q is not an https URL", p.Issuer)
 		case !slugRE.MatchString(p.Repository):
 			return p, fmt.Errorf("the policy has no repository OWNER/REPO (%q)", p.Repository)
 		case !workflowRE.MatchString(p.Workflow):
@@ -226,6 +233,10 @@ func Check(p Policy, name, sum string, c Claims) error {
 		return fmt.Errorf("the repository ID is %q, not %q (the repository was made again, or renamed)", plugin.CleanReason(c.RepositoryID), p.RepositoryID)
 	case c.Workflow != p.GitHubIdentity():
 		return fmt.Errorf("the workflow is %q, not %q", plugin.CleanReason(c.Workflow), p.GitHubIdentity())
+	case c.Identity != p.GitHubIdentity():
+		return fmt.Errorf("the signer is %q, not %q", plugin.CleanReason(c.Identity), p.GitHubIdentity())
+	case c.PredicateType != SLSAProvenance:
+		return fmt.Errorf("the attestation is of type %q, not a build provenance (%s)", plugin.CleanReason(c.PredicateType), SLSAProvenance)
 	case c.Ref != p.Ref:
 		return fmt.Errorf("the ref is %q, not %q", plugin.CleanReason(c.Ref), p.Ref)
 	case c.Runner != GitHubHosted:
@@ -234,7 +245,27 @@ func Check(p Policy, name, sum string, c Claims) error {
 	return nil
 }
 
-// Caller calls a plugin; *plugin.Caller is one.
+// CheckIn checks the request of verify: clean absolute paths (so no path
+// can be read as an option of a tool), a file name, a SHA-256 of 64 hex
+// digits, and a good policy.
+func CheckIn(in In) error {
+	for _, f := range []struct{ key, path string }{{"file", in.File}, {"evidence", in.Evidence}} {
+		if !filepath.IsAbs(f.path) || filepath.Clean(f.path) != f.path {
+			return fmt.Errorf("the %s %q is not a clean absolute path", f.key, plugin.CleanReason(f.path))
+		}
+	}
+	switch {
+	case in.Name == "" || strings.ContainsAny(in.Name, "/\\\x00\n"):
+		return fmt.Errorf("the name %q is not a file name", plugin.CleanReason(in.Name))
+	case !sha256RE.MatchString(strings.ToLower(in.SHA256)):
+		return errors.New("the sha256 is not 64 hex digits")
+	}
+	_, err := in.Policy.Normal()
+	return err
+}
+
+// Caller calls a plugin; *plugin.Caller is one. The caller must check
+// that the plugin id has the type verifier in the catalog.
 type Caller interface {
 	Call(ctx context.Context, id, op string, in, out any) error
 }
@@ -244,10 +275,10 @@ type Caller interface {
 // "ok", and an "ok" whose claims do not match the policy are all errors.
 // The error says what failed and how to go on; it never holds a secret.
 func Verify(ctx context.Context, c Caller, id string, in In) (Claims, error) {
-	p, err := in.Policy.Normal()
-	if err != nil {
-		return Claims{}, fmt.Errorf("verifier %s: %w. Fix: correct the policy in the host config", id, err)
+	if err := CheckIn(in); err != nil {
+		return Claims{}, fmt.Errorf("verifier %s: %w. Nothing was checked. Fix: correct the policy in the host config", id, err)
 	}
+	p, _ := in.Policy.Normal()
 	in.Policy = p
 	var out Out
 	if err := c.Call(ctx, id, OpVerify, in, &out); err != nil {
@@ -300,10 +331,7 @@ func Serve(ctx context.Context, impl Impl, op string, stdin io.Reader, stdout, s
 		if err := json.Unmarshal(req.Data, &in); err != nil {
 			return fail("bad request: the data of verify: %s", plugin.CleanReason(err.Error()))
 		}
-		if in.File == "" || in.Evidence == "" || in.Name == "" || !sha256RE.MatchString(strings.ToLower(in.SHA256)) {
-			return fail("bad request: verify needs file, evidence, name and a SHA-256")
-		}
-		if _, err := in.Policy.Normal(); err != nil {
+		if err := CheckIn(in); err != nil {
 			return fail("bad request: %s", err.Error())
 		}
 		out = impl.Verify(ctx, in)
