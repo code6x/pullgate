@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.0](https://github.com/code6x/pullgate/compare/v0.7.0...v0.8.0) (2026-12-05)
+
+
+### Features
+
+* GitHub deployments become the sink-github plugin ([#124](https://github.com/code6x/pullgate/issues/124)) ([217629e](https://github.com/code6x/pullgate/commit/217629e63a98c85f217a73124832a880143823ab)), closes [#112](https://github.com/code6x/pullgate/issues/112)
+* plugin mechanism, lifecycle events and sinks, with sink-http ([#123](https://github.com/code6x/pullgate/issues/123)) ([12b3957](https://github.com/code6x/pullgate/commit/12b3957c69503d73d6a7e54c6005018ff6348848))
+* recipe fetch checks each recipe through a verifier ([#133](https://github.com/code6x/pullgate/issues/133)) ([e666351](https://github.com/code6x/pullgate/commit/e66635145b86cc40b1340bc5660e643e27ea22bd))
+* the artifact verifier contract, verify-gh and its conformance suite ([#132](https://github.com/code6x/pullgate/issues/132)) ([e69b619](https://github.com/code6x/pullgate/commit/e69b619e6fb7f22f8733a2af86f74719504c367f))
+
 ## [0.7.0](https://github.com/code6x/pullgate/compare/v0.6.0...v0.7.0) (2026-12-04)
 
 
