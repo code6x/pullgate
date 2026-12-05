@@ -981,7 +981,8 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 
 // builtinVerifier shows a verifier that pullgate ships (DESIGN.md
 // section 29), and its version: recipe fetch uses verify-gh in its own
-// process.
+// process. Every shipped verifier is the pullgate binary, so its version
+// is the version of pullgate (verifygh.Version is set from it).
 func (d *doc) builtinVerifier(ctx context.Context, p plugin.Entry) {
 	what := "verifier " + p.ID
 	text := fmt.Sprintf("builtin, version %s, %s contract %d: recipe fetch checks each recipe with it", verifygh.Version, verify.Type, verify.ContractVersion)

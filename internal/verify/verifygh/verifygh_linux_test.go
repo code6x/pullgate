@@ -138,11 +138,10 @@ func TestRefusesAnOldGH(t *testing.T) {
 }
 
 func TestRefusesABannerBeforeTheVersion(t *testing.T) {
-	gh, dir := fakeGH(t, MinGH)
+	gh, _ := fakeGH(t, MinGH)
 	if err := os.WriteFile(gh, []byte("#!/bin/sh\necho 'banner'; echo 'gh version 2.100.0 (2026-01-01)'\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	_ = dir
 	if err := call(t, settingsOf(gh)); err == nil || !strings.Contains(err.Error(), "not gh") {
 		t.Fatalf("err = %v, want a refusal", err)
 	}
