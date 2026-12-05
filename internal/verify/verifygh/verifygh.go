@@ -118,7 +118,7 @@ func settings(raw json.RawMessage) (Settings, error) {
 	return s, nil
 }
 
-var ghVersionRE = regexp.MustCompile(`gh version (\d+)\.(\d+)\.(\d+)[ (]`)
+var ghVersionRE = regexp.MustCompile(`^gh version ([0-9]+)\.([0-9]+)\.([0-9]+)[ \n]`)
 
 // CheckGH checks gh: an absolute path, a file that only the plugin's
 // user (or root) can change, in safe folders, version MinGH or newer.

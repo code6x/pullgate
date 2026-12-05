@@ -932,6 +932,13 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 		}
 		others = append(others, cfg.Listener.User, cfg.Commands.CheckUser)
 	}
+	// The verifiers of the binary: recipe fetch uses verify-gh in its own
+	// process, whatever the catalog says.
+	for _, p := range plugin.Builtins {
+		if p.Type == verify.Type {
+			d.builtinVerifier(ctx, p)
+		}
+	}
 	path := filepath.Join(d.o.ConfigDir, plugin.File)
 	cat, err := plugin.Load(path, d.o.UID, plugin.Builtins)
 	if err != nil {
@@ -948,8 +955,7 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	bad := map[string]bool{}
 	for _, p := range cat.Plugins {
 		if p.Builtin && p.Type == verify.Type {
-			d.builtinVerifier(ctx, p)
-			continue
+			continue // shown above, from the binary
 		}
 		// A builtin that only old [github] blocks use is checked with
 		// each of them, as the user that pullgate deliver gives it.
@@ -964,11 +970,6 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 		if err := d.plugin(ctx, c, p, rules); err != nil {
 			d.problem("plugin "+p.ID, err.Error())
 			bad[p.ID] = true
-		}
-		if p.ID == verify.GH && !d.o.Public {
-			// An entry that replaces verify-gh: recipe fetch still runs
-			// verify-gh in its own process, with its gh.
-			d.verifierGH(ctx, "verifier "+p.ID, "recipe fetch runs it in its own process")
 		}
 	}
 	for _, cfg := range cfgs {
@@ -991,11 +992,12 @@ func (d *doc) builtinVerifier(ctx context.Context, p plugin.Entry) {
 	d.verifierGH(ctx, what, text)
 }
 
-// verifierGH checks the gh of verify-gh, as a fetch checks it, for at
-// most 30 seconds. A gh that is missing or too old is a note, not a
-// problem: only a recipe fetch needs it.
+// verifierGH checks the gh of verify-gh, as a fetch checks it, within
+// 30 seconds (25 for gh, and at most 5 for its pipes to close). A gh that
+// is missing or too old is a note, not a problem: only a recipe fetch
+// needs it.
 func (d *doc) verifierGH(ctx context.Context, what, text string) {
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, verifierGHLimit)
 	defer cancel()
 	if err := verifygh.CheckGH(ctx, verifierGH); err != nil {
 		d.note(what, text+", but a recipe fetch cannot use its gh: "+err.Error()+". Fix: install it as a file of root at "+verifierGH+", or give recipe fetch --gh PATH")
@@ -1004,8 +1006,12 @@ func (d *doc) verifierGH(ctx context.Context, what, text string) {
 	d.ok(what, text+", with gh "+verifierGH)
 }
 
-// verifierGH is the gh of verify-gh; tests give a fake.
-var verifierGH = verifygh.DefaultGH
+// verifierGH is the gh of verify-gh, and verifierGHLimit the time limit
+// of its check; tests give a fake and a short limit.
+var (
+	verifierGH      = verifygh.DefaultGH
+	verifierGHLimit = 25 * time.Second
+)
 
 func (d *doc) plugin(ctx context.Context, c *plugin.Caller, p plugin.Entry, rules plugin.Rules) error {
 	if _, err := c.Check(p.ID); err != nil {
