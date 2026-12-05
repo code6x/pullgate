@@ -251,8 +251,9 @@ func TestBuiltinVerifierSigstore(t *testing.T) {
 	t.Cleanup(func() { verifierSigstoreRoot = old })
 	verifierSigstoreRoot = filepath.Join(f.base, "no-root.json")
 	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "verifier code6x.pullgate/verify-sigstore: builtin, version ") ||
-		!strings.Contains(f.out.String(), "but it has no trusted root it can use") {
-		t.Fatalf("a missing trusted root: %d problems:\n%s", n, f.out.String())
+		!strings.Contains(f.out.String(), "it has no trusted root yet ("+verifierSigstoreRoot+"), so it is not in use") ||
+		strings.Contains(f.out.String(), "note     verifier code6x.pullgate/verify-sigstore") {
+		t.Fatalf("no trusted root is fine: %d problems:\n%s", n, f.out.String())
 	}
 	dir := testgit.PrivateDir(t)
 	verifierSigstoreRoot = filepath.Join(dir, "trusted-root.json")

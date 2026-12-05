@@ -1921,8 +1921,8 @@ The checks:
   `gh version X.Y.Z`), within 30 seconds, and never from `/doctor`; for
   verify-sigstore also its trusted root
   (`/etc/pullgate/sigstore-trusted-root.json`, read with the checks of a
-  call; a root that is missing, bad, or that others can change is a
-  note). A gh
+  call; no root is fine, as verify-sigstore is not the default, but a
+  root that is bad or that others can change is a note). A gh
   that is missing, too old, or that others can change is a note, not a
   problem: only a recipe fetch needs it. A verifier of the catalog file
   gets the checks of every plugin (section 27); its line shows its

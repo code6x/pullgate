@@ -1004,9 +1004,14 @@ func (d *doc) builtinVerifier(ctx context.Context, p plugin.Entry) {
 }
 
 // verifierSigstore checks the trusted root of verify-sigstore, as a
-// check reads it. A root that is missing or bad is a note, not a
-// problem: only a recipe fetch that names verify-sigstore needs it.
+// check reads it. No root is fine: verify-sigstore is not the default,
+// and only a recipe fetch that names it needs one. A root that is there
+// but bad is a note, not a problem.
 func (d *doc) verifierSigstore(what, text string) {
+	if _, err := os.Lstat(verifierSigstoreRoot); errors.Is(err, fs.ErrNotExist) {
+		d.ok(what, text+"; it has no trusted root yet ("+verifierSigstoreRoot+"), so it is not in use")
+		return
+	}
 	roots, err := verifysigstore.LoadTrustedRoot(verifierSigstoreRoot)
 	if err != nil {
 		d.note(what, text+", but it has no trusted root it can use: "+err.Error())
