@@ -1216,6 +1216,13 @@ only for another plugin, or to change the user or the limits of a shipped
 one. `pullgate doctor` checks each plugin and prints one line for it.
 The rules: [DESIGN.md section 27](DESIGN.md#27-plugins-etcpullgatepluginstoml).
 
+The shipped plugins are the sinks `sink-http` and `sink-github`, and the
+verifier `verify-gh`. A verifier checks the evidence of a download (a
+recipe or a release), for example a Sigstore bundle, against a policy of
+the host; pullgate then checks the claims of the answer again. verify-gh
+runs `gh attestation verify`; its one setting is `gh`, the path of gh.
+The rules: [DESIGN.md section 29](DESIGN.md#29-artifact-verifiers-verifier-plugins).
+
 ## The systemd units
 
 [contrib/systemd/](contrib/systemd/) has the units. Their

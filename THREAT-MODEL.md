@@ -1299,6 +1299,44 @@ A sink (DESIGN.md section 28) gets the lifecycle events of an instance.
   the sink rejects it, or when root crashes between the state save and
   the queue write. The state on the host, not the sink, is the record.
 
+### T35. A verifier that is wrong, lies, or is swapped
+
+A verifier (DESIGN.md section 29) decides whether a downloaded recipe or
+release may be used. The risks:
+
+- **A forged or swapped bundle.** A bundle of another file, of another
+  repository, workflow or ref, from a self-hosted runner, or from an
+  unknown issuer. The verifier checks the signature; then root checks the
+  claims against its own policy, the file name and the SHA-256 it
+  computed itself. Any difference is a refusal. The conformance suite
+  tests each of these cases for every shipped verifier.
+- **A verifier that says ok for a bad file.** Root never trusts the "ok"
+  alone: the claims must match the policy. A verifier that lies about the
+  claims too (it says what the policy wants) is the one thing root cannot
+  see. So the verifier is trusted like root: its file is checked and
+  pinned by the catalog (T32), and only the owner of the host changes the
+  catalog. A plugin of pullgate itself is pinned to the running binary.
+- **A path that a tool reads as an option.** The file and the bundle
+  must be clean absolute paths, checked by core and by the plugin, and
+  verify-gh puts the file after `--`.
+- **The file changes after its hash.** The caller hashes the file, gives
+  the verifier the same file, and uses the same bytes: a regular file
+  that only root can write, in a folder that only root can write, from
+  the download until its use.
+- **The policy comes from the attacker.** It cannot: the policy is built
+  by root from the host config and the release it asked for, never from
+  the file, the bundle or a commit.
+- **A tool on the way is swapped.** verify-gh checks gh before each use:
+  an absolute path, a file that only its user or root can change, in safe
+  folders, and version 2.93.0 or newer. gh runs without a token, with an empty
+  home and config, and its output is read up to 4 MiB.
+- **A verifier that hangs or fails.** The catalog's time limit kills it.
+  An error, a timeout or a bad answer is a refusal: nothing is used.
+
+**What is left.** A hostile verifier in the catalog can accept any file.
+Add only verifiers that you trust as much as root. The trust root of
+Sigstore that gh uses is gh's own; pullgate does not check it.
+
 ## 6. Out of scope
 
 - An attacker who is root on the host.
