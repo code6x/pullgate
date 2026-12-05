@@ -41,7 +41,8 @@ These rules come from issue #1. Each one has tests (section 14).
 
 1. **The gate lives on the host, never in the repo.** What runs, who may
    approve and which paths get a warning come only from the host config:
-   `/etc/pullgate/NAME.toml` and `/etc/pullgate/listener.toml`. pullgate
+   `/etc/pullgate/NAME.toml`, `/etc/pullgate/listener.toml` and the plugin
+   catalog `/etc/pullgate/plugins.toml` (section 27). pullgate
    never reads any setting from the repo. A commit cannot change the gate.
 2. **One exact commit.** The question shows the full SHA once, on its last
    line. Apply applies only that SHA, even when a newer commit arrives in
@@ -87,6 +88,8 @@ These rules come from issue #1. Each one has tests (section 14).
 | `reboot` | root | `pullgate apply` (also `--after-boot`, for a rollback), after `apply` exited 10 | what the owner's command needs |
 | `pullgate drift NAME` | root, in a read-only unit | a timer (`pullgate-drift@NAME.timer`, optional) | nothing; it only reads the host (section 25) |
 | `drift` | root, in the same read-only unit | `pullgate drift` | nothing |
+| `pullgate deliver NAME` | root | a path unit (`pullgate-deliver@NAME.path`) when root queues an event, and a timer (`pullgate-deliver@NAME.timer`) | the events of the sinks; no instance lock (section 28) |
+| a sink plugin | the user of the catalog (default `pullgate-sink`) | `pullgate deliver` | its `secret_file` (section 28) |
 | `pullgate update` | root | a timer (`pullgate-update.timer`, daily), or a path unit (`pullgate-update.path`) for `/update` and a tap | the binary, the units, its own state (section 15) |
 
 Root and the listener never talk directly. They use a spool directory
@@ -104,6 +107,7 @@ can be less strict; each example sets what its `apply` needs.
 |---|---|---|
 | `/etc/pullgate/NAME.toml` | root, 0600 or 0644 | the instance config |
 | `/etc/pullgate/listener.toml` | root, 0640 group listener, or 0644 | the listener config |
+| `/etc/pullgate/plugins.toml` | root, 0600 or 0644 | the plugin catalog (section 27); optional |
 | the deploy key | root, 0600 | read-only SSH deploy key |
 | the known hosts file | root, 0644 | the pinned SSH host key of the git server |
 | the bot token file | the listener user, 0600 (or a systemd credential) | the bot token |
@@ -118,6 +122,7 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/lib/pullgate/NAME/trees/` | root, 0711 | the trees of one process (section 6) |
 | `/var/lib/pullgate/NAME/drift/` | root, 0700 | the drift folder; `pullgate run` makes it (section 25) |
 | `/var/lib/pullgate/NAME/drift/last.json` | root, 0600 | the drift record: the last drift run and the last drift notice (section 25) |
+| `/var/lib/pullgate/NAME/events/` and `events/SINK/` | root, 0700 | the events that wait for each sink, the sequence, the lost count, the delivery record; only with `[[sink]]` (section 28) |
 | `/var/lib/pullgate/NAME/github/` | root, 0700 | the queue of the GitHub reports, only with `[github]` (section 22) |
 | `/var/lib/pullgate/NAME/github/queue.json` | root, 0600 | the posts that wait, the deployments, the last post (section 22) |
 | the GitHub token file (`[github] token_file`) | root, 0600 | the token of the GitHub reports (section 22) |
@@ -2936,6 +2941,230 @@ as any other commit. In an emergency, root removes the block from
   for a repo, not for an environment. A workflow that someone pushes to
   the repo can post one too, unless GitHub Actions or the environment is
   restricted (THREAT-MODEL.md T34).
+## 27. Plugins (`/etc/pullgate/plugins.toml`)
+
+A plugin is a program that does one kind of work for pullgate behind a
+**contract**: a fixed set of operations with fixed JSON in and out. The
+core names no tool and no service; a plugin does. Each contract (for
+example the sinks of section 28) uses the mechanism of this section.
+
+**The catalog.** Root's host config lists each plugin in
+`/etc/pullgate/plugins.toml`, so no instance may be named `plugins`. The file is checked like the instance
+config (section 4): owned by root, not writable by group or others, not
+a symlink, in safe folders. A missing file is an empty catalog.
+
+```toml
+[[plugin]]
+id = "example.tools/sink-example"    # full, stable ID: OWNER.PROJECT/NAME
+type = "sink"                        # the contract
+path = "/usr/local/lib/pullgate/plugins/sink-example"
+args = []                            # optional, fixed arguments before the operation
+version = "1.4.0"                    # what its describe reports
+sha256 = "<64 hex digits>"           # sha256sum of the file
+timeout = "30s"                      # optional: 1s to 10m, default 30s
+output_limit = 65536                 # optional: 1024 to 1048576 bytes, default 65536
+user = "pullgate-sink"               # the user of every operation
+users = { publish = "pullgate-sink" } # optional: the user of one operation
+env = ["EXAMPLE_LEVEL=2"]            # optional: NAME=value; not PATH, LD_*, PULLGATE_*
+```
+
+An instance config names a plugin only by its `id`. A commit can never
+choose or change a plugin (rule 1): the repo is never read for this.
+
+**The plugins that pullgate ships** are the pullgate binary itself, with
+fixed arguments (`args = ["plugin", "NAME"]`), pinned with `sha256 =
+"pullgate"` and `version = "pullgate"`: the file must be the same bytes as
+the pullgate binary that runs, and describe must report its version.
+pullgate adds an entry for each of them (a **builtin** entry) unless the
+catalog has a `[[plugin]]` with the same `id`. So `pullgate update`
+changes them in the same step as the binary, and they go through the same
+catalog, checks and tests as any other plugin.
+
+**Before each call** root checks again:
+
+1. the plugin is in the catalog, and the operation is one of its
+   contract;
+2. the file: the checks of a program (section 4: not a symlink but for
+   safe links on the way, owned by root, not writable by group or
+   others, in folders only root can write);
+3. its SHA-256 is the one of the catalog;
+4. the user of the operation (below).
+
+A plugin that fails a check does not run. The checks hold against every
+user but root: only root can change the file between the check and the
+start (for example `pullgate update`, which replaces the binary; then the
+call fails, and the event waits for the next try).
+
+**The call.** One operation per call (as CNI plugins do). Root runs
+`PATH ARGS… OP` in `/`, in its own process group, with:
+
+- stdin: one JSON object: `contract`, `contract_version`, `op`,
+  `plugin_id`, and `data`, the input of the operation;
+- the environment: only `PATH` (a fixed list), `LC_ALL=C.UTF-8`,
+  `PULLGATE_PLUGIN_ID`, `PULLGATE_PLUGIN_OP`, and `env` of the catalog.
+  Nothing of root's environment;
+- stdout: one JSON object, at most `output_limit` bytes. More output,
+  no JSON, or a second JSON value is a failure;
+- a non-zero exit is a failure. Its reason is the first line of stderr
+  (at most 4 KiB is read), cleaned: printable characters only, at most
+  200 characters. A reason may show in a log line, `pullgate status` and
+  Telegram, so a plugin must never write a secret to stderr;
+- after `timeout` the whole process group is killed, and the call fails.
+
+**describe.** Every plugin has the operation `describe`. It answers
+`id`, `version`, `contract`, `contract_version`, `operations` and what
+it can do (`can`, in the words of the contract). Root uses a plugin only
+when describe gives the `id` and the `version` of the catalog and the
+contract version of this pullgate, and lists every required operation.
+`pullgate doctor` runs these checks and describe for each plugin, and
+prints one line for each.
+
+**Users.** The catalog chooses the user of each operation (`user`, or
+`users.OP`), never the plugin. Root switches to it with no extra groups.
+A plugin cannot give itself root: its file is owned by root and cannot
+be changed by its user, and the unit sets no new privileges.
+
+- No operation runs as the listener user, or as a user that shares its
+  group: that user holds the bot token (rule 4).
+- No operation runs as the `check_user` of any instance of the host (each
+  `NAME.toml` of the config folder), or a user that shares its group: a check runs code of a commit before the tap, and
+  could read the plugin's secret. A user that cannot be looked up is a
+  refusal too. When the listener config or the config of any instance
+  cannot be read, this list is not known, and no plugin runs on the host
+  (for example, no event is delivered) until `pullgate doctor` is clean.
+- An operation that **reads the commit before the tap** (its contract
+  says which) gets data only, and never runs as root (uid or gid 0), as
+  the check user rule of section 11 says (rule 3).
+- Give each plugin its own system user. Root may be chosen for an
+  operation that does not read the commit, but then the plugin runs with
+  all of root's power, like an `apply` command.
+
+**Not on Windows yet.** A call fails there with a clear error.
+
+## 28. Lifecycle events and sinks (`[[sink]]`)
+
+Root records what happens to an instance as **events**. A **sink** is a
+plugin (section 27, type `sink`) that takes each event to a forge or a
+service. An instance names its sinks in `/etc/pullgate/NAME.toml`:
+
+```toml
+[[sink]]
+name = "hooks"                                 # the local name: [a-z0-9][a-z0-9-]{0,31}, not seq or kick
+plugin = "code6x.pullgate/sink-http"           # an id of the catalog, type sink
+secret_file = "/etc/pullgate/NAME.hooks-secret" # optional: owned by the sink's user, 0600
+[sink.settings]                                # sent to the plugin as they are (JSON, at most 4 KiB)
+url = "https://hooks.example.com/pullgate"
+```
+
+At most 8 sinks. Root never reads `secret_file`: the plugin does, as its
+own user. The question to the owner is not an event, and no sink sends
+it. Without `[[sink]]` nothing of this runs and no folder is made.
+
+**The events.** Each is a CloudEvents 1.0 event in structured mode
+(JSON): `specversion`, `id` (random, 128 bits, the same across retries),
+`source` (`pullgate://HOST/INSTANCE`, `host` of the instance config),
+`type` (`dev.pullgate.NAME`), `time`, `datacontenttype`, and `data`:
+`event`, `instance`, `host`, `repo` (`[repo] url`, but empty for a local
+path or `file:`), `sha`, `old_sha`,
+`deployment`, `sequence` (per instance, it goes up by one; a lost
+`events/seq` goes on after the newest waiting event), `outcome`,
+and `cdevent`, the CDEvents type where one fits. The data never holds
+the output of a command, a secret, or a path of the host.
+
+| event | when | `sha`, `old_sha` | `deployment`, `outcome`, `cdevent` |
+|---|---|---|---|
+| `question_sent` | a question goes to the outbox (not in `auto` mode) | the tip, the applied SHA | |
+| `approved` | a tap on Apply (or `auto`) passed root's checks | new, applied | |
+| `skipped` | a tap on Skip | the commit, applied | |
+| `apply_started` | the apply command starts | new, applied | a new deployment D1 |
+| `applied` | apply and health passed | new, old | D1; `fix_forward` when it ended the broken state; `service.deployed` (first apply) or `service.upgraded` |
+| `failed` | apply or health failed | new, old | D1; `rolling_back`, `held`, or `broken` (a fix forward failed; `broken` follows) |
+| `rollback_started` | the rollback starts | old, new | a new deployment D2 |
+| `rolled_back` | the rollback passed: the old commit is live again | old, new | D2; `service.rolledback` |
+| `broken` | the rollback failed, or a fix forward failed | as its deployment | D2 `rollback_failed`, or D1 `fix_forward` |
+| `cut_off` | an apply in progress was cut off (section 10), or `status --resume` cleared it | as its deployment | its deployment; `stopped` |
+| `paused`, `resumed` | `/pause`, `/resume`, `status --resume` | | |
+
+The `deployment` links the events of one apply, or of one rollback. It
+is kept in `state.json` (`in_progress.deployment`), so a cut-off names the
+deployment of the step that was cut off. An apply that ends with a reboot
+(section 10) keeps it across the boot: `applied`, `failed`,
+`rolled_back` or `broken` come from health after the boot, with the
+deployment of the step that was staged. The staging itself is no event.
+
+**Root queues, under the lock.** Root writes each event **after** the
+state save of its step, while it holds the instance lock: one file for
+each sink in `/var/lib/pullgate/NAME/events/SINK/` (folders 0700, files
+0600, owned by root, written and synced under a temporary name, then
+renamed). This is fast and local: no plugin runs, no network. A crash
+before the event is written loses it; the next start then sends
+`cut_off` for the step. At most 1000 events wait for one sink. When the
+queue is full, the new event is lost, the count in
+`events/SINK/lost` goes up, the log says so, and the apply goes on. A
+problem with the queue is logged and never fails, holds or slows a step.
+After each event root writes `events/kick`.
+
+**Delivery, outside the lock.** `pullgate deliver NAME` (root, in
+`pullgate-deliver@NAME.service`) is started by `pullgate-deliver@NAME.path`
+when `events/kick` changes, and by `pullgate-deliver@NAME.timer` every 2
+minutes. It takes its own lock (`events/deliver.lock`, no wait) and never
+the instance lock. For each sink with events, it first checks the plugin with
+`describe` (the type, the id, the version, the contract version; a
+failure is a retry), then, oldest event first, it calls the operation
+`publish`, as the user of the catalog. The
+plugin gets the event, the settings, `secret_file`, and the remote ID it
+gave before for the same deployment. The sink's user never reads root's
+queue or state: it gets its event on stdin.
+
+| answer | what happens |
+|---|---|
+| `accepted` | the event is removed; a `remote_id` is kept for later events of the same deployment |
+| `retry` (also a failed call: a check of the plugin, a timeout, bad JSON, a non-zero exit) | the event waits: 30 seconds, then twice as long each time, at most 1 hour. Later events of the sink wait behind it, so the order holds |
+| `rejected` | the event is dropped, with a log line |
+
+An event is dropped after 24 hours of tries. One run spends at most 5
+minutes, shared out among the sinks, so a slow sink does not starve the
+others; a sink whose time is up counts it as a retry. Delivery is **at least once**: a stop after the remote took an
+event, and before root removed it, sends it again with the same `id`. A
+receiver drops a duplicate by its `id`; a sink with remote state uses
+the `remote_id`. `events/SINK/status.json` keeps the delivery record:
+the remote IDs (the last 200), the try of the oldest event, the last OK,
+the last error (the plugin's cleaned reason), and the counts.
+
+`pullgate status NAME` and `/status` show one line for each sink: the
+events that wait, the last OK, the last error, the dropped and the lost
+ones. `pullgate doctor` checks each sink: its plugin (section 27), its
+user, its `secret_file` (owned by the sink's user, mode 0600), and shows
+the same line.
+
+**The sink contract** (version 1). `describe` lists in `can` what the
+sink records: `deployment` (a deployment record, like the APIs of
+GitHub, GitLab and Bitbucket Data Center), `commit_status` (a status on
+the commit) or `event` (the event itself). `publish` gets one event and
+answers `{"result": "accepted" | "retry" | "rejected", "remote_id": "…",
+"reason": "…"}`; `remote_id` is opaque, at most 256 printable characters
+(a longer one is a retry), and may come with `retry` too.
+`check` (optional) checks the settings and the secret, and changes
+nothing. Every sink passes the conformance suite in
+`internal/sink/sinktest`: bad JSON, a timeout, retry, rejected, a
+duplicate delivery and a restart in the middle.
+
+**sink-http** (`code6x.pullgate/sink-http`). An HTTPS POST of the event,
+`Content-Type: application/cloudevents+json; charset=utf-8`, with the
+header `X-Pullgate-Signature-256: sha256=HEX`, the HMAC-SHA256 of the
+body made with the secret of `secret_file` (at least 16 characters, one
+line). The receiver checks it before it trusts the event. Settings: `url`
+only (https, or `http://127.0.0.1:PORT` for tests; no user info, query or
+fragment). TLS 1.2 or newer, no proxy, no redirect followed, 20 seconds
+for one POST. `2xx` is accepted; no answer, `408`, `425`, `429` and `5xx`
+are retry; any other answer is rejected. A missing or bad secret file is
+retry, so the owner can fix it before the events are dropped.
+
+**Recipes.** `[[sink]]` is host config, like `[github]` (section 22): a
+recipe template that sets it is refused, and every rewrite of `NAME.toml`
+from a recipe keeps the blocks of the old file as they are.
+
+**Windows.** Not supported yet: `[[sink]]` is a config error there.
 
 ## Windows
 

@@ -243,6 +243,8 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 		return nil, bad("it sets [github]; the GitHub reports are host config, written by the owner")
 	case t["promotion"] != nil:
 		return nil, bad("it sets [promotion]; the promotion rule is host config, written by the owner")
+	case t["sink"] != nil:
+		return nil, bad("it sets [[sink]]; the sinks are host config, written by the owner")
 	case t["listener"] != nil:
 		return nil, bad("it sets [listener]; the listener user is pullgate's")
 	case t["instances"] != nil:
@@ -292,6 +294,17 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 	if l.kept != nil && l.kept.Promotion != nil {
 		// Host config too, like [github], which it needs.
 		t["promotion"] = l.kept.Promotion
+	}
+	if l.kept != nil {
+		var sinks []config.Sink
+		for _, s := range l.kept.Sinks {
+			if !s.Legacy { // a sink that [github] maps to is not written
+				sinks = append(sinks, s)
+			}
+		}
+		if len(sinks) > 0 {
+			t["sink"] = sinks // host config, kept as it is
+		}
 	}
 	var b bytes.Buffer
 	// No date: the same recipe makes the same file, so a run again shows

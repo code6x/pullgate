@@ -1,0 +1,35 @@
+//go:build linux
+
+// Package firstparty runs the plugins that pullgate ships: "pullgate
+// plugin NAME OP" (DESIGN.md section 27). The catalog names them like any
+// other plugin; this is only their code.
+package firstparty
+
+import (
+	"context"
+	"fmt"
+	"io"
+	"slices"
+
+	"github.com/code6x/pullgate/internal/sink"
+	"github.com/code6x/pullgate/internal/sink/sinkhttp"
+)
+
+// Names are the plugins that pullgate ships.
+var Names = []string{"sink-http"}
+
+// SetVersion sets the version that describe reports.
+func SetVersion(v string) { sinkhttp.Version = v }
+
+// Main runs "pullgate plugin NAME OP" and returns the exit code.
+func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) != 2 || !slices.Contains(Names, args[0]) {
+		_, _ = fmt.Fprintf(stderr, "pullgate plugin: give NAME OP; NAME is one of %v. The catalog starts this; do not run it by hand\n", Names)
+		return 64
+	}
+	switch args[0] {
+	case "sink-http":
+		return sink.Serve(ctx, &sinkhttp.Impl{}, args[1], stdin, stdout, stderr)
+	}
+	return 64
+}

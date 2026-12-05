@@ -324,8 +324,8 @@ func Decide(old, cur *File, v *View) (*Plan, error) {
 	}
 	e := added[0]
 	switch {
-	case e.Name == "listener":
-		return nil, fmt.Errorf("the entry %s: listener is the name of the listener's config (listener.toml), not of an instance. Fix: give the new instance another name", e.Name)
+	case e.Name == "listener" || e.Name == "plugins":
+		return nil, fmt.Errorf("the entry %s: %s is the name of the listener's config or the plugin catalog (%s.toml), not of an instance. Fix: give the new instance another name", e.Name, e.Name, e.Name)
 	case e.Name == v.Manager:
 		return nil, fmt.Errorf("the entry %s has the name of the manager itself. Fix: give the new instance another name", e.Name)
 	case slices.Contains(v.Instances, e.Name) && !slices.Contains(v.Managed, e.Name):

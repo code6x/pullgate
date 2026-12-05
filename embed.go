@@ -27,6 +27,8 @@ var Enable = []string{
 	"pullgate-apply@NAME.path",
 	"pullgate-run@NAME.timer",
 	"pullgate-check@NAME.path",
+	"pullgate-deliver@NAME.path",
+	"pullgate-deliver@NAME.timer",
 	"pullgate-update.timer",
 	"pullgate-update.path",
 }

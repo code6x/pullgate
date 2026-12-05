@@ -1,0 +1,13 @@
+# Starts pullgate-deliver@NAME.service every 2 minutes, for the events
+# that wait for a retry (DESIGN.md section 28). Without [[sink]] in
+# /etc/pullgate/NAME.toml the service ends at once.
+[Unit]
+Description=pullgate event delivery for %i, every 2 minutes
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=2min
+RandomizedDelaySec=20s
+
+[Install]
+WantedBy=timers.target

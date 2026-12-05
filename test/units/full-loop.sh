@@ -30,7 +30,11 @@
 #    /proc/sys under the real pullgate-drift@.service: each try fails, and
 #    pullgate drift still records the drift and sends its notice. It runs
 #    on the binary under test: with --installed, only after /update.
-#    8c. pullgate-boot@.service passes systemd-analyze verify, can be
+#    8c. With the binary under test: the events of steps 5 to 7 reached a
+#    sink-http receiver on 127.0.0.1 with good signatures, delivered by
+#    pullgate-deliver@ as the user pullgate-sink, who cannot read root's
+#    queue or state.
+#    8d. pullgate-boot@.service passes systemd-analyze verify, can be
 #    enabled, does nothing without a staged apply or without a reboot,
 #    and runs health and ends the apply after a boot (a state with
 #    another boot ID).
@@ -379,8 +383,10 @@ python3 -I "$here/faketg.py" "$port" "$tglog" --tap "$texts" &
 tgpid=$!
 python3 -I -m http.server --bind 127.0.0.1 --directory "$rweb" "$rport" >/dev/null 2>&1 &
 relpid=$!
+sinkpid=""
 cleanup() {
 	kill "$tgpid" 2>/dev/null || true
+	[ -z "$sinkpid" ] || kill "$sinkpid" 2>/dev/null || true
 	kill "$relpid" 2>/dev/null || true
 	rm -rf "$work"
 	if [ -f /usr/bin/curl.full-loop ]; then
@@ -537,6 +543,40 @@ if [ -n "$start_units" ]; then
 	check_shipped_units "$start_units"
 elif [ -z "$installed" ] || [ -z "$update_to" ]; then
 	check_shipped_units "$top/contrib/systemd"
+fi
+
+# A sink for the events (DESIGN.md section 28): sink-http to a fake
+# receiver on 127.0.0.1, as its own user. Only with the binary under test:
+# a published release may not know [[sink]].
+sinklog=""
+if [ -z "$installed" ]; then
+	step "4b. A sink: sink-http to a fake receiver, as the user pullgate-sink"
+	id pullgate-sink >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin pullgate-sink
+	sport=18447
+	sinklog="$(mktemp)"
+	chmod 0644 "$sinklog"
+	secret_file="/etc/pullgate/$name.hooks-secret"
+	head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$secret_file"
+	chown pullgate-sink "$secret_file"
+	chmod 0600 "$secret_file"
+	python3 -I "$here/fakesink.py" "$sport" "$secret_file" "$sinklog" &
+	sinkpid=$!
+	i=0
+	until python3 -I -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 1)' "$sport" 2>/dev/null; do
+		i=$((i + 1))
+		[ "$i" -lt 20 ] || die "the fake receiver did not start on 127.0.0.1:$sport"
+		sleep 0.5
+	done
+	cat >>"/etc/pullgate/$name.toml" <<SINK
+
+[[sink]]
+name = "hooks"
+plugin = "code6x.pullgate/sink-http"
+secret_file = "$secret_file"
+[sink.settings]
+url = "http://127.0.0.1:$sport/pullgate"
+SINK
+	pullgate doctor "$name" | grep -F "sink hooks" || err "pullgate doctor shows no line for the sink"
 fi
 
 step "5. A good commit: ask, tap, apply"
@@ -755,14 +795,47 @@ EOF
 	listener_read_all "after the drift report"
 fi
 
+if [ -n "$sinklog" ]; then
+	step "8c. The events reached the sink, outside the lock, as its own user"
+	i=0
+	until grep -q 'ok dev.pullgate.rolled_back ' "$sinklog"; do
+		i=$((i + 1))
+		if [ "$i" -ge 90 ]; then
+			cat "$sinklog"
+			journalctl --no-pager -o cat -u "pullgate-deliver@$name.service" | tail -40 || true
+			die "the event rolled_back did not reach the fake receiver"
+		fi
+		systemctl start "pullgate-deliver@$name.service" || true
+		sleep 2
+	done
+	cat "$sinklog"
+	for ev in question_sent approved apply_started applied failed rollback_started rolled_back; do
+		grep -q "^ok dev.pullgate.$ev " "$sinklog" || err "the receiver got no $ev event"
+	done
+	if grep -q '^bad' "$sinklog"; then
+		err "the receiver got an event with a bad signature or content type"
+	fi
+	want "/var/lib/pullgate/$name/events" "root root 700"
+	want "/var/lib/pullgate/$name/events/hooks" "root root 700"
+	# The sink's user cannot read root's queue or state.
+	for f in "/var/lib/pullgate/$name/events/hooks/status.json" "/var/lib/pullgate/$name/events/seq" "/var/lib/pullgate/$name/state.json"; do
+		if runuser -u pullgate-sink -- cat "$f" >/dev/null 2>&1; then
+			err "the sink's user can read $f"
+		fi
+	done
+	journalctl --sync || true
+	journalctl --no-pager -o cat -u "pullgate-deliver@$name.service" | grep -q 'msg="deliver: accepted"' || err "pullgate-deliver@$name.service logged no accepted event"
+	pullgate status "$name" | grep -E '^sink: +sink hooks: 0 waiting' || err "pullgate status does not show the sink with nothing waiting"
+fi
+
 # The boot unit of an apply that ends with a reboot (DESIGN.md section
 # 10). It needs the binary under test, as 8b does. CI cannot reboot, so a
 # reboot is a state.json in phase boot with a boot ID that is not this
 # boot's: the same as a power loss after the staging.
 if [ -n "$installed" ] && [ -z "$update_to" ]; then
-	step "8c. pullgate-boot@.service: skipped, pullgate $installed may not have it. Use --update-to"
+	step "8d. pullgate-boot@.service: skipped, pullgate $installed may not have it. Use --update-to"
 else
-	step "8c. pullgate-boot@.service: verify, enable, and health after a boot"
+	step "8d. pullgate-boot@.service: verify, enable, and health after a boot"
 	unit=/etc/systemd/system/pullgate-boot@.service
 	[ -f "$unit" ] || err "$unit was not installed"
 	want "$unit" "root root 644"

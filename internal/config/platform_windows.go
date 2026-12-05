@@ -16,6 +16,9 @@ func validatePlatform(c *Instance) error {
 	if c.Promotion != nil {
 		return c.errf("[promotion]", "promotion works only on Linux, as [github] does. Fix: remove the [promotion] block")
 	}
+	if len(c.Sinks) > 0 {
+		return c.errf("[[sink]]", "sinks work only on Linux. Fix: remove the [[sink]] blocks")
+	}
 	if c.GitHub != nil {
 		return c.errf("[github]", "GitHub deployment reports work only on Linux. Fix: remove the [github] block")
 	}

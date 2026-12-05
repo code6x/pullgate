@@ -1,0 +1,82 @@
+package doctor
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/code6x/pullgate/internal/plugin"
+)
+
+func init() {
+	plugin.Register("doctortest", plugin.Contract{Version: 1, Ops: map[string]plugin.Op{"send": {}}})
+}
+
+func TestPluginCatalog(t *testing.T) {
+	f := newFix(t)
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "#!/bin/sh\necho '{\"id\":\"example.tools/doctor-one\",\"version\":\"1.0.0\",\"contract\":\"doctortest\",\"contract_version\":1,\"operations\":[\"describe\",\"send\"]}'\n"
+	f.write("etc/doctor-one", body, 0o755)
+	sum := sha256.Sum256([]byte(body))
+	entry := "[[plugin]]\nid = \"example.tools/doctor-one\"\ntype = \"doctortest\"\npath = \"" + filepath.Join(f.base, "etc", "doctor-one") + "\"\nversion = \"1.0.0\"\nuser = \"" + me.Username + "\"\nsha256 = \""
+	f.write("etc/"+plugin.File, entry+hex.EncodeToString(sum[:])+"\"\n", 0o644)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	if out := f.out.String(); !strings.Contains(out, "ok       plugin example.tools/doctor-one: ") || !strings.Contains(out, "version 1.0.0, doctortest contract 1") {
+		t.Fatal(out)
+	}
+	// A wrong SHA-256 is a problem, and the plugin does not run.
+	f.write("etc/"+plugin.File, entry+strings.Repeat("0", 64)+"\"\n", 0o644)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  plugin example.tools/doctor-one: plugin example.tools/doctor-one: the SHA-256 of") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	// A bad catalog is a problem.
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"short\"\n", 0o644)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  plugins: ") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+}
+
+func TestSinkChecks(t *testing.T) {
+	f := newFix(t)
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "#!/bin/sh\necho '{\"id\":\"example.tools/sink-one\",\"version\":\"1.0.0\",\"contract\":\"sink\",\"contract_version\":1,\"operations\":[\"describe\",\"publish\"],\"can\":[\"event\"]}'\n"
+	f.write("etc/sink-one", body, 0o755)
+	sum := sha256.Sum256([]byte(body))
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.tools/sink-one\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "sink-one")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n", 0o644)
+	secret := filepath.Join(f.base, "etc", "hooks-secret")
+	f.write("etc/hooks-secret", "0123456789abcdef0123\n", 0o600)
+	cfgPath := filepath.Join(f.base, "etc", name+".toml")
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/"+name+".toml", string(b)+"\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-one\"\nsecret_file = \""+secret+"\"\n", 0o600)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	if out := f.out.String(); !strings.Contains(out, "ok       instance config-repo: sink hooks: plugin example.tools/sink-one as user "+me.Username+"; sink hooks: 0 waiting, 0 delivered") {
+		t.Fatal(out)
+	}
+	// A secret that others can read is a problem.
+	f.write("etc/hooks-secret", "0123456789abcdef0123\n", 0o644)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "must be a regular file owned by "+me.Username) {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	// A sink that is not in the catalog is a problem.
+	f.write("etc/"+name+".toml", string(b)+"\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-none\"\n", 0o600)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "the plugin example.tools/sink-none is not in") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+}

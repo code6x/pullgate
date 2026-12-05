@@ -11,6 +11,7 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -82,6 +83,7 @@ func (e *Env) cutOff(st *state.State) error {
 	if err := e.Dir.Save(st); err != nil {
 		return err
 	}
+	e.emitCutOff(ip)
 	e.notice(fmt.Sprintf("⚠ The %s of %s was cut off. The host may be part way. The instance is paused.\nCheck the host, then run as root: <code>pullgate status %s --resume</code>", ip.Phase, code(ip.SHA), e.Cfg.Name))
 	return nil
 }
@@ -614,6 +616,7 @@ func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, 
 	if _, err := e.Spool.SendAs(e.Owners.ListenerGID, nq.Outbox, spool.Message{Kind: spool.KindAsk, Question: nq.ID, Code: c, Expires: nq.Expires, Text: text}); err != nil {
 		return undo(err)
 	}
+	e.emit(sink.QuestionSent, sink.Data{SHA: tip, OldSHA: st.Applied})
 	st.AskTimes = append(st.AskTimes, now)
 	// "asked" is logged only after the receipt of the listener (takeReceipts).
 	switch e.waitReceipt(st, c, nq.Outbox) {
