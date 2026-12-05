@@ -3409,10 +3409,12 @@ An instance config may name a subset with `approvers = ["NAME", …]`; it
 matches on `name`.
 
 **A config that cannot approve is an error**, never a silent fallback:
-an instance whose channels cannot show a question and bring back a
-decision, an `approvers` subset that is empty or names no `[[approver]]`,
-or `approval_level = "signed"` with no approver in the subset that has a
-passkey. Root refuses to load the instance and says how to fix it, and
+an instance with no channel that can show a question and bring back a
+decision *and* that has an approver of the instance's subset, an
+`approvers` subset that is empty or names no `[[approver]]`, or a level
+of `signed` (its own or the floor of `listener.toml`) with no approver
+of the subset, on such a channel, that has a passkey. Root checks the
+pairs of channel and approver, not each list alone. Root refuses to load the instance and says how to fix it, and
 doctor shows it as a problem. Root never asks nobody, and never falls
 back to `chat`.
 
@@ -3426,7 +3428,8 @@ version that a channel names.
 A channel has the plugin type `channel` (contract version 1). Unlike a
 sink, it is a long-running process: Telegram needs a long poll. The
 catalog pins it like every plugin, and a unit
-`pullgate-channel@NAME.service` runs `PATH serve` as the channel's user.
+`pullgate-channel@NAME.service` runs `PATH ARGS… serve` (the path and the
+args of the catalog entry, section 27) as the channel's user.
 Root and the channel talk only through files of the spool (section 8),
 as root and the listener do today: an outbox that root writes and the
 channel reads, and an inbox that the channel writes and root reads.
@@ -3450,7 +3453,10 @@ channel reads, and an inbox that the channel writes and root reads.
   instance name, checked with the rules of instance names, and the
   `approver` who sent it. Root checks that the approver is an
   `[[approver]]` of that channel, in the instance's subset for a command
-  of one instance, and with `update = true` for `update`. Commands never
+  of one instance, and with `update = true` for `update`. A command
+  without a name (`/check`, `/status`, `/doctor`) means each instance
+  whose subset holds that approver: root checks the subset for every
+  instance after it expands the command, and leaves out the others. Commands never
   need `signed`: they only start, show or stop work, and an update still
   needs its own question. Root keeps its checks for each, as today
   (sections 9 and 15). No other text reaches root.
@@ -3483,10 +3489,14 @@ narrowly than root:
   channel-exec NAME` as root, which makes the checks of section 27
   ("Before each call": the catalog, the owner, the mode, the folders and
   the SHA-256 of the file), then drops to the catalog user, with no other
-  groups, and runs `PATH serve`;
+  groups, and runs `PATH ARGS… serve`;
 - it can write only into its own inbox: decisions for open questions, and
   commands of the fixed list. It cannot read root's state, the trees, the
-  config of an instance, or another channel's files;
+  config of an instance, or another channel's files. File modes alone do
+  not ensure this (an instance config may be 0644), so the unit hides
+  `/etc/pullgate`, `/var/lib/pullgate` and the spool folders of the
+  others with `InaccessiblePaths=`, whatever their modes, and
+  `channel-exec` gives the channel only its own settings, on stdin;
 - its secret (a bot token, for example) is a file that only its user can
   read; root never reads it.
 
@@ -3535,8 +3545,11 @@ set; the credential ID is one of the approver's; the signature over
 key (ES256 or Ed25519 only). Root keeps the `signCount` of each
 credential in its own state: when the stored count or the new count is
 not zero, the new count must be higher than the stored one, else the
-signature is refused and logged (a cloned key). Root writes the new count
-under the lock before it acts. A synced passkey (the flag BE) always reports 0,
+signature is refused and logged (a cloned key). One credential may sign
+for several instances and for an update, so root reads, compares and
+writes the count under one host-wide lock of the credentials
+(`/var/lib/pullgate/approvers.lock`), held from the read until the new
+count is synced to the disk, before it acts. The count never moves back. A synced passkey (the flag BE) always reports 0,
 so the count proves nothing for it, and "the approver's device" is then
 also the approver's cloud account; `refuse_synced_passkeys = true` in
 `listener.toml` refuses such credentials. Both algorithms can be checked
@@ -3589,8 +3602,9 @@ The instance config may name several channels. Root writes the question
 to the outbox of each channel that can show it. The first valid decision
 wins: root takes the inbox files under the lock, in the order in which
 it reads them (never by a time that the channel set), and records one
-decision. When one batch holds different valid actions for one question,
-`skip` wins and nothing is applied. Root then writes a `closed` entry
+decision. Root reads and checks every file of the batch first, and
+records the decision only after that: when one batch holds different
+valid actions for one question, `skip` wins and nothing is applied. Root then writes a `closed` entry
 to the outbox of every other channel, and each channel closes or edits
 its message ("Decided on another channel."). A decision that comes later
 is refused as a decision for a closed question.
@@ -3604,7 +3618,10 @@ capability (`notice`), and are not moved to the sinks of section 28:
   drift re-apply, an update), which is a question in disguise: such a
   button gets a question record of its own (one use, an expiry), and its
   decision passes every check of "Root checks every decision", the level
-  too, and closes the button on the other channels;
+  too, and closes the button on the other channels. A drift re-apply
+  also makes again, under the instance lock, every check of section 25
+  before it acts: re-apply is still allowed in the config, and the SHA
+  of the record is still the applied SHA. Else it is refused;
 - a sink is for machines (a dashboard, GitHub), cannot carry a decision,
   and is not trusted to show anything to the owner.
 
@@ -3619,7 +3636,7 @@ approves.
   "pullgate"), so `pullgate update` updates it with the binary.
 - Its config becomes a `[[channel]]` in `listener.toml` (name, plugin,
   `secret_file`, settings `chat_id` and `api_url`) and one `[[approver]]`
-  for the owner. The old keys `owner_id`, `chat_id`, `api_url` and
+  for the owner, with `update = true`, so `/update` keeps working. The old keys `owner_id`, `chat_id`, `api_url` and
   `token_file` keep working for at least six releases and until a date
   that the build pull request writes down; until then they mean that
   channel and that approver. `pullgate doctor` prints the exact new

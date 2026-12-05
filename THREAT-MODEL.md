@@ -1433,9 +1433,10 @@ These are the threats that the build must close, and how.
   channel-exec` checks the file and its pin as root before it drops to
   the channel's user and runs it.
 
-**What is left.** At the level `chat`, a hostile or broken channel, or a
-stolen chat account, can approve an open question, as a stolen bot token
-can today (T1). Use `signed` where that matters. With a synced passkey,
+**What is left.** At the level `chat`, a hostile or broken channel
+process, or a stolen approver account, can approve an open question, as
+a listener that was taken over or a stolen owner account can today (T1;
+the bot token alone cannot). Use `signed` where that matters. With a synced passkey,
 the approver's cloud account can sign too. Commands stay at `chat` on
 every host: a stolen chat account can still pause, resume or ask again,
 as in T18b, but not approve on a `signed` host.
