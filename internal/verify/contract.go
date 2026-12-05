@@ -6,6 +6,7 @@
 package verify
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -316,6 +317,50 @@ func Verify(ctx context.Context, c Caller, id string, in In) (Claims, error) {
 		return Claims{}, fmt.Errorf("verifier %s said ok for %s, but %w. Nothing was used. Fix: do not use this file; if the verifier is wrong, fix or replace it", id, in.Name, err)
 	}
 	return out.Claims, nil
+}
+
+// Local runs a verifier in this process, through Serve, as "pullgate
+// plugin NAME OP" would: the same request, the same checks of the
+// request, and the same answer. Root uses it for verify-gh when no
+// catalog verifier is named, so gh runs as root, as before.
+type Local struct {
+	ID   string
+	Impl Impl
+}
+
+var _ Caller = Local{}
+
+// Call encodes the request, serves it, and decodes the answer.
+func (l Local) Call(ctx context.Context, id, op string, in, out any) error {
+	if id != l.ID {
+		return fmt.Errorf("plugin %s: this in-process verifier is %s", id, l.ID)
+	}
+	data, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := json.Marshal(plugin.Request{Contract: Type, ContractVersion: ContractVersion, Op: op, PluginID: id, Data: data})
+	if err != nil {
+		return err
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Serve(ctx, l.Impl, op, bytes.NewReader(req), &stdout, &stderr); code != 0 {
+		return &plugin.Error{ID: id, Op: op, Reason: plugin.CleanReason(stderr.String())}
+	}
+	return json.Unmarshal(stdout.Bytes(), out)
+}
+
+// DescribeCheck calls describe and checks the ID, the contract and its
+// version, and the op verify.
+func (l Local) DescribeCheck(ctx context.Context, id string) (*plugin.Description, error) {
+	var d plugin.Description
+	if err := l.Call(ctx, id, plugin.Describe, nil, &d); err != nil {
+		return nil, err
+	}
+	if d.ID != id || d.Contract != Type || d.ContractVersion != ContractVersion || !d.Has(OpVerify) {
+		return nil, fmt.Errorf("plugin %s: describe says id %q, contract %q version %d", id, plugin.CleanReason(d.ID), plugin.CleanReason(d.Contract), d.ContractVersion)
+	}
+	return &d, nil
 }
 
 // Impl is the code of one verifier plugin. Describe lists the profiles

@@ -35,6 +35,8 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/safedir"
+	"github.com/code6x/pullgate/internal/verify"
+	"github.com/code6x/pullgate/internal/verify/verifygh"
 )
 
 // Limits of the downloads and of the unpack, in bytes and files.
@@ -208,9 +210,16 @@ type Fetcher struct {
 	Check  func(dir string, m *Manifest) error
 	Out    io.Writer
 	Client *http.Client
-	// GHTimeout caps gh attestation verify (it gets the Sigstore trusted
-	// root online); 0 is 5 minutes.
+	// GHTimeout caps the verifier (it may get the Sigstore trusted root
+	// online); 0 is the time limit of the verifier: 5 minutes for
+	// verify-gh in this process, the catalog's for another.
 	GHTimeout time.Duration
+	// Verifier, when set, is the caller of the catalog verifier
+	// VerifierID, with its settings (DESIGN.md section 29). nil is
+	// verify-gh in this process, run as root with the gh of GH.
+	Verifier         verify.Caller
+	VerifierID       string
+	VerifierSettings json.RawMessage
 }
 
 // Result is a fetched recipe.
@@ -312,8 +321,11 @@ func (f *Fetcher) Fetch(ctx context.Context, u string) (*Result, error) {
 	if !workflowRE.MatchString(wf) {
 		return nil, fmt.Errorf("--signer-workflow %q is not a workflow file. Fix: give .github/workflows/NAME.yml", wf)
 	}
-	if err := f.checkGH(ctx); err != nil {
-		return nil, err
+	if f.Verifier == nil {
+		// verify-gh of this process: check gh before any download.
+		if err := f.checkGH(ctx); err != nil {
+			return nil, err
+		}
 	}
 	tarball, err := f.get(ctx, src.Test, src.URL, MaxTarball)
 	if err != nil {
@@ -339,13 +351,14 @@ func (f *Fetcher) Fetch(ctx context.Context, u string) (*Result, error) {
 	if f.WantSHA256 != "" && got != f.WantSHA256 {
 		return nil, fmt.Errorf("the SHA-256 of %s is %s, not the pinned %s. Nothing was written. Fix: check the release; if it is right, pin its SHA-256 (sha256 in instances.toml)", src.File, got, f.WantSHA256)
 	}
-	identity := "https://github.com/" + src.Slug() + "/" + wf + "@refs/heads/main"
-	if err := f.verify(ctx, src, tarball, b, got, identity); err != nil {
+	if err := f.verify(ctx, src, tarball, b, got, wf); err != nil {
 		return nil, err
 	}
 	f.say("Recipe: %s %s, file %s", src.Slug(), src.Tag(), src.File)
 	f.say("SHA-256: %s", got)
-	f.say("Signed by: %s (a GitHub-hosted runner)", identity)
+	f.say("Signed by: https://github.com/%s/%s@refs/heads/main (a GitHub-hosted runner)", src.Slug(), wf)
+	_, vid, _ := f.verifier()
+	f.say("Verifier: %s", vid)
 	dir, m, err := f.unpack(src, tarball, got)
 	if err != nil {
 		return nil, err
@@ -422,7 +435,9 @@ func (f *Fetcher) gh(ctx context.Context, max time.Duration, dir string, args ..
 
 // verify runs gh attestation verify on the tarball, with the bundle, and
 // checks that the signed statement names the file with its SHA-256.
-func (f *Fetcher) verify(ctx context.Context, src Source, tarball, bundle []byte, sum, identity string) error {
+func (f *Fetcher) verify(ctx context.Context, src Source, tarball, bundle []byte, sum, wf string) error {
+	// A folder of root, 0700: the verifier reads the same bytes that
+	// were hashed, and no other user can change them.
 	tmp, err := os.MkdirTemp("", "pullgate-recipe-")
 	if err != nil {
 		return err
@@ -435,36 +450,33 @@ func (f *Fetcher) verify(ctx context.Context, src Source, tarball, bundle []byte
 	if err := os.WriteFile(bf, bundle, 0o600); err != nil {
 		return err
 	}
-	max := f.GHTimeout
-	if max == 0 {
-		max = 5 * time.Minute
+	c, id, settings := f.verifier()
+	in := verify.In{File: tf, Name: src.File, SHA256: sum, Evidence: bf, Settings: settings, Policy: verify.Policy{
+		Profile: verify.ProfileGitHub, Repository: src.Slug(), Workflow: wf, Ref: "refs/heads/main",
+	}}
+	limit := f.GHTimeout
+	if limit == 0 && f.Verifier == nil {
+		limit = verify.BuiltinTimeout
 	}
-	out, err := f.gh(ctx, max, tmp, "attestation", "verify", tf, "--bundle", bf, "--repo", src.Slug(),
-		"--cert-identity", identity, "--deny-self-hosted-runners", "--format", "json")
-	if err != nil {
-		return fmt.Errorf("gh attestation verify failed, so it is not proven that %s built %s: %w. Nothing was written. Fix: after a network error, try again; else do not use this release", identity, src.File, err)
+	if limit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
 	}
-	var res []struct {
-		VerificationResult struct {
-			Statement struct {
-				Subject []struct {
-					Name   string            `json:"name"`
-					Digest map[string]string `json:"digest"`
-				} `json:"subject"`
-			} `json:"statement"`
-		} `json:"verificationResult"`
+	if _, err := verify.Verify(ctx, c, id, in); err != nil {
+		return fmt.Errorf("it is not proven that %s built %s: %w. Nothing was written", in.Policy.GitHubIdentity(), src.File, err)
 	}
-	if err := json.Unmarshal(out, &res); err != nil {
-		return fmt.Errorf("gh attestation verify: cannot read its JSON output: %w", err)
+	return nil
+}
+
+// verifier is the verifier of the fetch: the one of the catalog that
+// Verifier names, or verify-gh in this process with the gh of GH.
+func (f *Fetcher) verifier() (verify.Caller, string, json.RawMessage) {
+	if f.Verifier != nil {
+		return f.Verifier, f.VerifierID, f.VerifierSettings
 	}
-	for _, r := range res {
-		for _, s := range r.VerificationResult.Statement.Subject {
-			if s.Name == src.File && strings.EqualFold(s.Digest["sha256"], sum) {
-				return nil
-			}
-		}
-	}
-	return fmt.Errorf("the attestation does not name %s with its SHA-256 %s. Nothing was written. Fix: do not use this release; report it to its project", src.File, sum)
+	b, _ := json.Marshal(verifygh.Settings{GH: f.GH})
+	return verify.Local{ID: verify.GH, Impl: &verifygh.Impl{}}, verify.GH, b
 }
 
 // record is the record of an unpack: the tarball and each file.

@@ -35,6 +35,8 @@ import (
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram"
+	"github.com/code6x/pullgate/internal/verify"
+	"github.com/code6x/pullgate/internal/verify/verifygh"
 )
 
 // Options are the inputs of a doctor run.
@@ -755,7 +757,7 @@ func (d *doc) manager(ctx context.Context, what string, cfg *config.Instance) {
 	if err := f.CheckGH(ctx); err != nil {
 		d.problem(what, "the manager checks each recipe with gh: "+err.Error()+". Fix: install gh "+recipe.GHMinVersion+" or newer as a file of root, and set [instances] gh to its path")
 	} else {
-		d.ok(what, "gh "+m.GH+" can check the recipes")
+		d.ok(what, "gh "+m.GH+" can check the recipes, through the verifier "+verify.GH+" "+verifygh.Version)
 	}
 	var allowed []string
 	for _, a := range m.Allow {

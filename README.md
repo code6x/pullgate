@@ -388,7 +388,7 @@ scripts and a config template, as a `.tar.gz` in a GitHub release, with
 `pullgate recipe fetch URL` only checks and unpacks it.
 
 ```
-pullgate recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH] [--dir DIR]
+pullgate recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH] [--dir DIR] [--verifier ID]
 ```
 
 As root, it downloads `URL`, checks it, and unpacks it. The last line it
@@ -407,6 +407,10 @@ prints is the folder of the recipe.
   names another workflow of the same repo. No flag skips a check.
   gh must be 2.93.0 or newer, a file of root that only root can change:
   `/usr/bin/gh`, or `--gh PATH`. gh runs with no token and an empty config.
+  This check is the verifier `code6x.pullgate/verify-gh`, run as root.
+  `--verifier ID` uses another verifier of `/etc/pullgate/plugins.toml`
+  instead (it needs `listener.toml`, and runs as root to read the file).
+  pullgate checks the claims of its answer again.
 - Before it writes anything it prints the repo, the tag, the file, its
   SHA-256 and the signer identity.
 - It unpacks into `/usr/local/lib/pullgate/recipes/OWNER/REPO/X.Y.Z/` (or

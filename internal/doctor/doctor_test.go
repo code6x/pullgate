@@ -364,7 +364,7 @@ func TestManager(t *testing.T) {
 			n := f.run()
 			out := f.out.String()
 			if tc.want == "" {
-				if n != 0 || !strings.Contains(out, "a manager: it adds instances from manager/instances.toml") || !strings.Contains(out, "it may add recipes of example-org/example-recipe") {
+				if n != 0 || !strings.Contains(out, "a manager: it adds instances from manager/instances.toml") || !strings.Contains(out, "it may add recipes of example-org/example-recipe") || !strings.Contains(out, "through the verifier code6x.pullgate/verify-gh") {
 					t.Fatalf("%d problems:\n%s", n, out)
 				}
 				return

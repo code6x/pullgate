@@ -115,9 +115,11 @@ if [ "$1" = --version ]; then echo "gh version 2.100.0 (2026-01-01)"; exit 0; fi
 [ "$1 $2" = "attestation verify" ] || exit 9
 want_repo=example-org/example-recipe
 want_id=https://github.com/example-org/example-recipe/.github/workflows/release.yml@refs/heads/main
-f=$3; shift 3
+shift 2
+f=
 while [ $# -gt 0 ]; do
 	case $1 in
+	--) f=$2; shift 2 ;;
 	--repo) [ "$2" = "$want_repo" ] || { echo "repo mismatch" >&2; exit 1; }; shift 2 ;;
 	--cert-identity) [ "$2" = "$want_id" ] || { echo "identity mismatch" >&2; exit 1; }; shift 2 ;;
 	--bundle|--format) shift 2 ;;
@@ -129,7 +131,8 @@ done
 [ -f ` + base + `/selfhosted ] && { echo "self-hosted runner" >&2; exit 1; }
 if [ -f ` + base + `/body ]; then cat ` + base + `/body; exit 0; fi
 s=$(sha256sum "$f" | cut -d' ' -f1)
-printf '[{"verificationResult":{"statement":{"subject":[{"name":"%s","digest":{"sha256":"%s"}}]}}}]' "$(basename "$f")" "$s"
+printf '[{"verificationResult":{"statement":{"predicateType":"https://slsa.dev/provenance/v1","subject":[{"name":"%s","digest":{"sha256":"%s"}}]},' "$(basename "$f")" "$s"
+printf '"signature":{"certificate":{"issuer":"https://token.actions.githubusercontent.com","subjectAlternativeName":"%s","sourceRepositoryURI":"https://github.com/example-org/example-recipe","buildSignerURI":"%s","sourceRepositoryRef":"refs/heads/main","runnerEnvironment":"github-hosted"}}}}]' "$want_id" "$want_id"
 `
 	if err := os.WriteFile(gh, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -253,7 +256,7 @@ func TestDeny(t *testing.T) {
 		{"self-hosted runner", nil, func(r *rel) { r.write("selfhosted", "") }, "gh attestation verify failed"},
 		{"statement does not name the file", nil, func(r *rel) {
 			r.write("body", `[{"verificationResult":{"statement":{"subject":[{"name":"other.tar.gz","digest":{"sha256":"00"}}]}}}]`)
-		}, "does not name"},
+		}, "no verified statement names the file"},
 		{"a symlink", append(good(), entry{name: "link", typ: tar.TypeSymlink, link: "/etc/shadow"}), nil, "not a plain file"},
 		{"a hard link", append(good(), entry{name: "hard", typ: tar.TypeLink, link: "bin/apply.sh"}), nil, "not a plain file"},
 		{"a device", append(good(), entry{name: "dev", typ: tar.TypeChar}), nil, "not a plain file"},
