@@ -307,7 +307,12 @@ func Verify(ctx context.Context, c Caller, id string, in In) (Claims, error) {
 		return Claims{}, fmt.Errorf("verifier %s is not a %s of version %d with the op verify that can check the profile %s. Nothing was checked. Fix: name a verifier that lists the profile", id, Type, ContractVersion, p.Profile)
 	}
 	var out Out
-	if err := c.Call(ctx, id, OpVerify, in, &out); err != nil {
+	err = c.Call(ctx, id, OpVerify, in, &out)
+	if err == nil && ctx.Err() != nil {
+		// An answer after the time limit or a cancel does not count.
+		err = ctx.Err()
+	}
+	if err != nil {
 		return Claims{}, fmt.Errorf("verifier %s could not check %s: %w. Nothing was used. Fix: after a network error, try again; else see the journal", id, in.Name, err)
 	}
 	if !out.OK {

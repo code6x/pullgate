@@ -3339,10 +3339,10 @@ self-hosted runner, an unknown issuer, another repository or repository
 ID, a bad signature, or no bundle at all is refused. The plugin itself refuses
 a profile that it does not list.
 
-**Where it is used.** `pullgate recipe fetch`, and so bootstrap, the
-update of a recipe and the adds of a manager, check each recipe through
-a verifier (section 19, step 5): verify-gh in this process, or
-`--verifier ID` of the catalog. `pullgate doctor` names the verifier and
+**Where it is used.** `pullgate recipe fetch`, bootstrap, the update of
+a recipe and the adds of a manager check each recipe through a verifier
+(section 19, step 5): verify-gh in this process. Only `pullgate recipe
+fetch` can name a verifier of the catalog instead, with `--verifier ID`. `pullgate doctor` names the verifier and
 its version on the line of a manager's gh. `install.sh` and
 `install.ps1` still run gh themselves (section 16) until they call the
 verifier. A caller must give the verifier the same bytes that it

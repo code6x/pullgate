@@ -413,16 +413,19 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err := rf.Parse(rest[3:]); err != nil || rf.NArg() > 0 {
 			return usageErr(stderr, "unknown arguments after pullgate recipe fetch URL")
 		}
+		set := map[string]bool{}
+		rf.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
+		if set["verifier"] && !plugin.ValidID(f.VerifierID) {
+			return usageErr(stderr, fmt.Sprintf("--verifier %q is not a plugin ID. Fix: give OWNER.PROJECT/NAME of a verifier in the catalog", f.VerifierID))
+		}
+		if set["verifier"] && set["gh"] {
+			return usageErr(stderr, "--gh and --verifier together: a verifier of the catalog has its own settings. Give one of them")
+		}
 		if euid != 0 {
 			log.Error("recipe", "err", "it must run as root: it writes to "+f.Dir+". Fix: run it with sudo, or as root")
 			return 1
 		}
-		if f.VerifierID != "" {
-			ghSet := false
-			rf.Visit(func(fl *flag.Flag) { ghSet = ghSet || fl.Name == "gh" })
-			if ghSet {
-				return usageErr(stderr, "--gh and --verifier together: a verifier of the catalog has its own settings. Give one of them")
-			}
+		if set["verifier"] {
 			c, err := catalogVerifier(*configDir, euid)
 			if err == nil {
 				err = verify.CheckCatalog(c.Catalog, c.Rules, f.VerifierID)

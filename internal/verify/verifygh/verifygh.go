@@ -19,6 +19,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/safedir"
@@ -161,6 +163,11 @@ func run(ctx context.Context, gh string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, gh, args...) //nolint:gosec // gh, checked in CheckGH
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + home, "GH_CONFIG_DIR=" + home, "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "NO_COLOR=1"}
 	cmd.Dir = home
+	// At the time limit the whole process group is killed, and a child
+	// that keeps a pipe open does not hold the call.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
 	var out, errOut limited
 	out.max, errOut.max = maxOutput, 4096
 	cmd.Stdout, cmd.Stderr = &out, &errOut

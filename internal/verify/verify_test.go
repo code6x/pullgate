@@ -347,3 +347,32 @@ func TestLocalDescribeCheck(t *testing.T) {
 		}
 	}
 }
+
+// cancelCaller cancels the context during verify, and still answers ok
+// with good claims: a late answer.
+type cancelCaller struct {
+	verifytest.Serve
+	cancel context.CancelFunc
+}
+
+func (c cancelCaller) Call(ctx context.Context, id, op string, in, out any) error {
+	if op == verify.OpVerify {
+		c.cancel()
+		*(out.(*verify.Out)) = verify.Out{OK: true, Claims: verifytest.GitHubClaims(verifytest.GitHubPolicy, "f.tar.gz", sum)}
+		return nil
+	}
+	return c.Serve.Call(ctx, id, op, in, out)
+}
+
+func (c cancelCaller) DescribeCheck(ctx context.Context, id string) (*plugin.Description, error) {
+	return c.Serve.DescribeCheck(ctx, id)
+}
+
+func TestVerifyRefusesALateAnswer(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := cancelCaller{verifytest.Serve{Impl: &lying{}}, cancel}
+	if _, err := verify.Verify(ctx, c, "example.tools/verify-lie", in()); err == nil {
+		t.Fatal("an ok after the cancel was accepted")
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/code6x/pullgate/internal/testgit"
 	"github.com/code6x/pullgate/internal/verify"
@@ -204,6 +205,25 @@ func TestRunRefusesTooMuchOutput(t *testing.T) {
 	}
 	if _, err := run(context.Background(), big); err == nil || !strings.Contains(err.Error(), "over") {
 		t.Fatalf("err = %v, want a refusal of too much output", err)
+	}
+}
+
+// A gh that leaves a child with its stdout open does not hold the call
+// past the time limit: the process group is killed.
+func TestRunKillsTheProcessGroup(t *testing.T) {
+	dir := testgit.PrivateDir(t)
+	hang := filepath.Join(dir, "hang")
+	if err := os.WriteFile(hang, []byte("#!/bin/sh\nsleep 30 &\nsleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := run(ctx, hang); err == nil {
+		t.Fatal("a gh that hangs gave no error")
+	}
+	if d := time.Since(start); d > 3*time.Second {
+		t.Fatalf("run waited %s", d)
 	}
 }
 
