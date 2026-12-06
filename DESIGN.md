@@ -1465,7 +1465,8 @@ evidence that the source names for the tarball, else
 `/var/lib/pullgate/_update/tmp/release` (0700), under the names that
 `install.sh` uses. An error here (the release or a file is missing, no
 answer) counts as "no answer from GitHub" below. Here source-github uses
-the proxy of `https_proxy` and `no_proxy`, as curl in `install.sh` did,
+the proxy of `https_proxy` (else `all_proxy`) and `no_proxy`, as curl in
+`install.sh` did (a host name in `no_proxy` also matches its subdomains),
 so a host that reaches GitHub only through a proxy can still update
 (TLS, the SHA-256 and the attestation protect what comes through it).
 These steps have 8 minutes and `install.sh` then 12: together the 20

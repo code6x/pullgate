@@ -116,7 +116,8 @@ func (i *Impl) client(test bool) *http.Client {
 }
 
 // envProxy is the proxy of an HTTPS request as curl picks it:
-// https_proxy before HTTPS_PROXY, no_proxy before NO_PROXY (a list of
+// https_proxy before HTTPS_PROXY, then all_proxy and ALL_PROXY;
+// no_proxy before NO_PROXY (a list of
 // host names, each also matching its subdomains, or "*"). The loopback
 // address (a test server) never goes through a proxy. A proxy URL that
 // does not parse is an error, as with curl, never a direct connection;
@@ -129,6 +130,22 @@ func envProxy(getenv func(string) string) func(*http.Request) (*url.URL, error) 
 		return getenv(upper)
 	}
 	raw, noProxy := pick("https_proxy", "HTTPS_PROXY"), pick("no_proxy", "NO_PROXY")
+	if raw == "" {
+		raw = pick("all_proxy", "ALL_PROXY")
+	}
+	// Parsed once: the function below only reads these.
+	var proxy *url.URL
+	var perr error
+	if raw != "" {
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			perr = errors.New("https_proxy is not a proxy URL. Fix: set it to http://HOST:PORT in the environment of the unit, or remove it")
+		}
+		proxy = u
+	}
 	return func(r *http.Request) (*url.URL, error) {
 		host := strings.ToLower(r.URL.Hostname())
 		if raw == "" || r.URL.Scheme != "https" || host == "localhost" || host == "127.0.0.1" || host == "::1" {
@@ -140,14 +157,10 @@ func envProxy(getenv func(string) string) func(*http.Request) (*url.URL, error) 
 				return nil, nil
 			}
 		}
-		if !strings.Contains(raw, "://") {
-			raw = "http://" + raw
+		if perr != nil {
+			return nil, perr
 		}
-		u, err := url.Parse(raw)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			return nil, errors.New("https_proxy is not a proxy URL. Fix: set it to http://HOST:PORT in the environment of the unit, or remove it")
-		}
-		return u, nil
+		return proxy, nil
 	}
 }
 

@@ -170,6 +170,8 @@ func TestEnvProxy(t *testing.T) {
 		{"lowercase first", map[string]string{"https_proxy": "http://good.example:3128", "HTTPS_PROXY": "http://stale.example:1"}, "https://github.com/x", "http://good.example:3128"},
 		{"uppercase alone", map[string]string{"HTTPS_PROXY": "proxy.example:3128"}, "https://github.com/x", "http://proxy.example:3128"},
 		{"no proxy", map[string]string{}, "https://github.com/x", ""},
+		{"all_proxy last", map[string]string{"ALL_PROXY": "http://all.example:3128"}, "https://github.com/x", "http://all.example:3128"},
+		{"https_proxy before all_proxy", map[string]string{"HTTPS_PROXY": "http://p.example:1", "all_proxy": "http://all.example:3128"}, "https://github.com/x", "http://p.example:1"},
 		{"no_proxy lowercase first", map[string]string{"https_proxy": "http://p.example:1", "no_proxy": "github.com", "NO_PROXY": "other.example"}, "https://api.github.com/x", ""},
 		{"no_proxy other host", map[string]string{"https_proxy": "http://p.example:1", "no_proxy": "example.org"}, "https://github.com/x", "http://p.example:1"},
 		{"no_proxy star", map[string]string{"https_proxy": "http://p.example:1", "NO_PROXY": "*"}, "https://github.com/x", ""},
