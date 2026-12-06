@@ -32,6 +32,8 @@ import (
 	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/sink/sinkgithub"
+	"github.com/code6x/pullgate/internal/source"
+	"github.com/code6x/pullgate/internal/source/sourcegithub"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram"
@@ -936,8 +938,14 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	// The verifiers of the binary: recipe fetch uses verify-gh in its own
 	// process, whatever the catalog says.
 	for _, p := range plugin.Builtins {
-		if p.Type == verify.Type {
+		switch p.Type {
+		case verify.Type:
 			d.builtinVerifier(ctx, p)
+		case source.Type:
+			// The release sources of the binary: recipe fetch uses
+			// source-github in its own process, unless --source names
+			// one of the catalog.
+			d.ok("source "+p.ID, fmt.Sprintf("builtin, version %s, %s contract %d: recipe fetch downloads each recipe from GitHub with it", sourcegithub.Version, source.Type, source.ContractVersion))
 		}
 	}
 	path := filepath.Join(d.o.ConfigDir, plugin.File)
@@ -955,7 +963,7 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	c := &plugin.Caller{Catalog: cat, UID: d.o.UID, Rules: rules, Version: d.o.Version}
 	bad := map[string]bool{}
 	for _, p := range cat.Plugins {
-		if p.Builtin && p.Type == verify.Type {
+		if p.Builtin && (p.Type == verify.Type || p.Type == source.Type) {
 			continue // shown above, from the binary
 		}
 		// A builtin that only old [github] blocks use is checked with

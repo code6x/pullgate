@@ -57,7 +57,7 @@ func (u *Update) Run(ctx context.Context) error {
 			return errors.New("recipe use takes a version, not --url")
 		}
 		// The same release file name, with the new version in it.
-		newURL = strings.Replace(cur.Base, "/v"+cur.Version, "/v"+u.Version, 1) + "/" + strings.ReplaceAll(cur.File, cur.Version, u.Version)
+		newURL = cur.WithVersion(u.Version).URL
 	}
 	src, err := recipe.ParseURL(newURL)
 	if err != nil {

@@ -14,17 +14,19 @@ import (
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/sink/sinkgithub"
 	"github.com/code6x/pullgate/internal/sink/sinkhttp"
+	"github.com/code6x/pullgate/internal/source"
+	"github.com/code6x/pullgate/internal/source/sourcegithub"
 	"github.com/code6x/pullgate/internal/verify"
 	"github.com/code6x/pullgate/internal/verify/verifygh"
 	"github.com/code6x/pullgate/internal/verify/verifysigstore"
 )
 
 // Names are the plugins that pullgate ships.
-var Names = []string{"sink-http", "sink-github", "verify-gh", "verify-sigstore"}
+var Names = []string{"sink-http", "sink-github", "verify-gh", "verify-sigstore", "source-github"}
 
 // SetVersion sets the version that describe reports.
 func SetVersion(v string) {
-	sinkhttp.Version, sinkgithub.Version, verifygh.Version, verifysigstore.Version = v, v, v, v
+	sinkhttp.Version, sinkgithub.Version, verifygh.Version, verifysigstore.Version, sourcegithub.Version = v, v, v, v, v
 }
 
 // Main runs "pullgate plugin NAME OP" and returns the exit code.
@@ -42,6 +44,8 @@ func Main(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io
 		return verify.Serve(ctx, &verifygh.Impl{}, args[1], stdin, stdout, stderr)
 	case "verify-sigstore":
 		return verify.Serve(ctx, &verifysigstore.Impl{}, args[1], stdin, stdout, stderr)
+	case "source-github":
+		return source.Serve(ctx, &sourcegithub.Impl{}, args[1], stdin, stdout, stderr)
 	}
 	return 64
 }

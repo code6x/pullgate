@@ -393,7 +393,8 @@ scripts and a config template, as a `.tar.gz` in a GitHub release, with
 `pullgate recipe fetch URL` only checks and unpacks it.
 
 ```
-pullgate recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH] [--dir DIR] [--verifier ID]
+pullgate recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH] [--dir DIR] [--verifier ID] [--source ID]
+pullgate recipe fetch FILE.tar.gz --source ID --base URL --project OWNER/REPO --version X.Y.Z [the same flags]
 ```
 
 As root, it downloads `URL`, checks it, and unpacks it. The last line it
@@ -401,10 +402,24 @@ prints is the folder of the recipe.
 
 - `URL` must be `https://github.com/OWNER/REPO/releases/download/vX.Y.Z/FILE.tar.gz`:
   no other host, no `latest`, no query.
+- The download goes through a **release source**, a plugin
+  ([DESIGN.md section 31](DESIGN.md#31-release-sources-source-plugins)).
+  The default is `code6x.pullgate/source-github`, in pullgate itself: it
+  asks the GitHub API for the files of the release `vX.Y.Z` (no token,
+  so 60 requests an hour for each IP address; the host must reach
+  `api.github.com`; a draft is refused, and a pre-release is never the newest release), then downloads
+  them.
+  `--source ID` names a source of `/etc/pullgate/plugins.toml` instead;
+  it must have `user = "root"` there. With the second form, a source
+  that is not GitHub names the recipe by its base URL, its project, its
+  version and its file name; for now such a recipe is only checked and
+  unpacked (bootstrap and `recipe update` take a URL). A source is never
+  trusted on its own: the checks below are the same for every source.
 - From the same release it gets `SHA256SUMS` (exactly one line for
   `FILE.tar.gz`, and the SHA-256 must match) and the attestation bundle:
-  `FILE.sigstore.json` (`FILE` without `.tar.gz`), or the name of
-  `--bundle NAME`.
+  the bundle that the source names for the file (for source-github
+  `FILE.sigstore.json`, with `FILE` without `.tar.gz`, or else the only
+  `*.sigstore.json` of the release), or the name of `--bundle NAME`.
 - It runs `gh attestation verify` with `--repo OWNER/REPO`,
   `--cert-identity https://github.com/OWNER/REPO/.github/workflows/release.yml@refs/heads/main`
   and `--deny-self-hosted-runners`, and the signed statement must name
@@ -417,8 +432,8 @@ prints is the folder of the recipe.
   instead. It needs `listener.toml`, and the verifier must have
   `user = "root"` in the catalog to read the file; not with `--gh`.
   pullgate checks the claims of its answer again.
-- Before it writes anything it prints the repo, the tag, the file, its
-  SHA-256 and the signer identity.
+- Before it writes anything it prints the repo, the tag, the file, the
+  source, its SHA-256 and the signer identity.
 - It unpacks into `/usr/local/lib/pullgate/recipes/OWNER/REPO/X.Y.Z/` (or
   `--dir DIR` instead of `/usr/local/lib/pullgate/recipes`), through a new
   temporary folder and a rename, with the record `.pullgate-recipe.json`

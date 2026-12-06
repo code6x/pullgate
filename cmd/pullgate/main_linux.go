@@ -31,6 +31,7 @@ import (
 	"github.com/code6x/pullgate/internal/selfupdate"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/sink/firstparty"
+	"github.com/code6x/pullgate/internal/source"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/telegram"
 	"github.com/code6x/pullgate/internal/verify"
@@ -66,9 +67,13 @@ commands:
                  bundle, through verify-gh, against the release workflow
                  of pullgate (install.sh --verify-with-installed runs it)
   recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH]
-                 [--dir DIR] [--verifier ID]   download a recipe from a GitHub release,
-                 check its SHA-256 and build attestation, and unpack it,
-                 as root; the last line is its folder
+                 [--dir DIR] [--verifier ID] [--source ID]   download a recipe
+                 from a GitHub release, check its SHA-256 and build
+                 attestation, and unpack it, as root; the last line is its
+                 folder
+  recipe fetch FILE.tar.gz --source ID --base URL --project OWNER/REPO
+                 --version X.Y.Z [the flags above]   the same, from another
+                 release source of the catalog
   recipe update NAME (--version X.Y.Z | --url URL) [--reinstall] [--gh PATH]
                  move an instance to a newer version of its recipe, with
                  the checks of the first install, as root (forward only)
@@ -159,9 +164,10 @@ func verifyRelease(ctx context.Context, log *slog.Logger, args []string, euid ui
 	return 0
 }
 
-// catalogVerifier is the caller of the verifiers of the catalog
-// (DESIGN.md section 29). No verifier runs as the listener user or a
-// check user of an instance of the host; fail closed without the list.
+// catalogVerifier is the caller of the verifiers and the release sources
+// of the catalog (DESIGN.md sections 29 and 31). No plugin runs as the
+// listener user or a check user of an instance of the host; fail closed
+// without the list.
 func catalogVerifier(configDir string, euid uint32) (*plugin.Caller, error) {
 	cat, err := plugin.Load(filepath.Join(configDir, plugin.File), euid, plugin.Builtins)
 	if err != nil {
@@ -169,7 +175,7 @@ func catalogVerifier(configDir string, euid uint32) (*plugin.Caller, error) {
 	}
 	others, err := plugin.HostUsers(configDir, euid)
 	if err != nil {
-		return nil, fmt.Errorf("no verifier runs: %w", err)
+		return nil, fmt.Errorf("no plugin of the catalog runs: %w", err)
 	}
 	return &plugin.Caller{Catalog: cat, UID: euid, Version: version,
 		Rules: plugin.Rules{Others: others, SameUserOK: euid != 0}}, nil
@@ -443,6 +449,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		rf.StringVar(&f.Workflow, "signer-workflow", "", "")
 		rf.StringVar(&f.Dir, "dir", f.Dir, "")
 		rf.StringVar(&f.VerifierID, "verifier", "", "")
+		rf.StringVar(&f.SourceID, "source", "", "")
+		base := rf.String("base", "", "")
+		project := rf.String("project", "", "")
+		ver := rf.String("version", "", "")
 		if err := rf.Parse(rest[3:]); err != nil || rf.NArg() > 0 {
 			return usageErr(stderr, "unknown arguments after pullgate recipe fetch URL")
 		}
@@ -454,22 +464,53 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if set["verifier"] && set["gh"] {
 			return usageErr(stderr, "--gh and --verifier together: a verifier of the catalog gets no --gh, it uses its own defaults (verify-gh: /usr/bin/gh). Give one of them")
 		}
+		if set["source"] && !plugin.ValidID(f.SourceID) {
+			return usageErr(stderr, fmt.Sprintf("--source %q is not a plugin ID. Fix: give OWNER.PROJECT/NAME of a release source in the catalog", f.SourceID))
+		}
+		named := set["base"] || set["project"] || set["version"]
+		if named && (!set["base"] || !set["project"] || !set["version"] || !set["source"]) {
+			return usageErr(stderr, "--base, --project and --version name a recipe of a release source: give all three, with --source ID, and FILE.tar.gz in place of the URL")
+		}
+		var src recipe.Source
+		if named {
+			var err error
+			if src, err = recipe.NewSource(f.SourceID, *base, *project, *ver, rest[2]); err != nil {
+				return usageErr(stderr, err.Error())
+			}
+		} else {
+			var err error
+			if src, err = recipe.ParseURL(rest[2]); err != nil {
+				return usageErr(stderr, err.Error())
+			}
+			src.Plugin = f.SourceID
+		}
 		if euid != 0 {
 			log.Error("recipe", "err", "it must run as root: it writes to "+f.Dir+". Fix: run it with sudo, or as root")
 			return 1
 		}
-		if set["verifier"] {
+		if set["verifier"] || set["source"] {
 			c, err := catalogVerifier(*configDir, euid)
-			if err == nil {
+			if err == nil && set["verifier"] {
 				err = verify.CheckCatalog(c.Catalog, c.Rules, f.VerifierID)
+			}
+			if err == nil && set["source"] {
+				err = source.CheckCatalog(c.Catalog, c.Rules, f.SourceID)
 			}
 			if err != nil {
 				log.Error("recipe", "err", err)
 				return 78
 			}
-			f.Verifier = c
+			if set["verifier"] {
+				f.Verifier = c
+			}
+			// source-github of the binary runs in this process, as
+			// without --source (doctor shows it so); a catalog entry
+			// with its ID replaces it.
+			if e := c.Catalog.Find(f.SourceID); set["source"] && (e == nil || !e.Builtin) {
+				f.Source = c
+			}
 		}
-		res, err := f.Fetch(ctx, rest[2])
+		res, err := f.FetchSource(ctx, src)
 		if err != nil {
 			log.Error("recipe", "err", err)
 			return 1

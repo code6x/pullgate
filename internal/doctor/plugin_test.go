@@ -270,3 +270,15 @@ func TestBuiltinVerifierSigstore(t *testing.T) {
 		t.Fatalf("a trusted root that others can change: %d problems:\n%s", n, f.out.String())
 	}
 }
+
+// doctor shows source-github, from the binary, with its version, and
+// makes no request for it.
+func TestBuiltinSourceGitHub(t *testing.T) {
+	f := newFix(t)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	if out := f.out.String(); !strings.Contains(out, "source code6x.pullgate/source-github: builtin, version ") || !strings.Contains(out, "source contract 1") {
+		t.Fatal(out)
+	}
+}

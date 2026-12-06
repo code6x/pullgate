@@ -41,6 +41,7 @@ on the host, out of reach of the repo.
 | other local users | Not trusted. |
 | the `apply` and `health` commands | Trusted: the owner wrote them. They run as root on the approved tree. |
 | GitHub, the release workflow on `main`, and the gh that `install.sh` pins | Trusted to build and serve the release that `install.sh` installs (T16, T17). |
+| a release source (the GitHub API and release files for source-github) | Not trusted with the files. Core hashes them, and a verifier checks them against root's policy. A source of the catalog runs as root, so its code is trusted like root (T37). |
 | the GitHub API of sink-github and of the promotion rule | Not trusted with any decision that applies more. It gets reports; its answers never change a deploy (T24). With `[promotion]` its answers decide **when** a commit is asked, but they can only make pullgate ask less (T34). |
 
 ## 4. What pullgate promises
@@ -1476,6 +1477,59 @@ the bot token alone cannot). Use `signed` where that matters. With a synced pass
 the approver's cloud account can sign too. Commands stay at `chat` on
 every host: a stolen chat account can still pause, resume or ask again,
 as in T18b, but not approve on a `signed` host.
+
+### T37. A release source that is wrong, hostile or swapped
+
+A release source (DESIGN.md section 31) finds a release and downloads
+its files. The risks:
+
+- **A bad file, or a file of another release.** The source is never
+  trusted on its own. Core hashes what it downloaded, `SHA256SUMS` must
+  match, and a verifier checks the evidence against root's policy, the
+  file name and the SHA-256 (T35). A source that gives a bad file, a
+  file of another project or version, or a swapped bundle is refused by
+  these checks, as a swapped file from GitHub was before.
+- **A source that refuses or hangs.** The catalog's time limit (10
+  minutes for source-github) kills it. A refusal, a timeout or a bad
+  answer is a failure: nothing is written. A source can stop an install
+  or a fetch, never make one happen.
+- **A file name that is a path, or an answer that is too large.** Core
+  checks every answer: names of `A-Za-z0-9_.+-` that do not start with
+  `.` or `-`, at most 1000, each once; evidence that is another file of
+  the release; the version that was asked for. The plugin checks the
+  request too.
+- **A link or an extra file in the download folder.** Core makes a new
+  0700 folder of root for each `fetch`, never the caller, and checks it
+  and the folders above it (rule 6: a folder that others can write only
+  with the sticky bit), so no other user can rename it or put a link in
+  its place. The private copy for the verifier gets the same check. It reads only `dir/name`: the
+  folder must hold only this entry, a regular file, opened without
+  following a link, at most the limit. A plugin writes a new file only
+  (`O_EXCL`, no link followed). Core removes the folder in every case.
+- **The ref comes from the attacker.** The base URL and the project come
+  from root's command line, or for a manager from a new entry of
+  `instances.toml`, a commit, that is refused unless its project is in
+  root's allow list and the owner taps Apply (section 23, T26). A commit
+  never chooses the source plugin: the manager always uses
+  source-github, and only `recipe fetch --source` on root's command line
+  names another. The release itself never chooses the ref.
+- **A network attacker or a redirect.** source-github uses TLS 1.2 or
+  newer with no proxy, and a redirect must stay on HTTPS, at most 5. A
+  test server on plain http is only `127.0.0.1`, with a warning.
+- **A source with root's power.** `fetch` writes into a folder of root,
+  so a source of the catalog runs `fetch` as root, like the downloads
+  before. A hostile source of the catalog therefore has root's power on
+  the host: it is inside the trust boundary, like a verifier (T35) and
+  the catalog itself (T32). Only the owner on the command line names one
+  (`recipe fetch --source`); a commit, a recipe or `instances.toml`
+  cannot. A plugin of pullgate itself is pinned to the running binary.
+- **The GitHub API.** source-github asks the API for the files of a
+  release. It sends no token, so nothing secret leaves the host; the API
+  allows 60 requests an hour for each IP address, so a host behind a
+  busy address may be refused for a while (a failure, nothing written).
+
+**What is left.** A hostile source of the catalog runs as root. Add only
+sources that you trust as much as root.
 
 ## 6. Out of scope
 
