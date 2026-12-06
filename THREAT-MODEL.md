@@ -540,8 +540,13 @@ environment of root changes what `tar`, `curl` or `gh` do.
   that installed it, and recipe fetch already uses it. A `/usr/bin/gh`
   that another user owns or can change stops the script: the script
   never falls back to another gh then. A gh that is missing, too old, or
-  prints no version gets the pinned gh, so the check is never weaker than
-  before. The output names the gh that checks.
+  prints no version gets the pinned gh. A host's gh may be older than the
+  pin, but never older than `gh_min_version` (2.93.0): so an advisory
+  about `gh attestation verify` must raise `gh_min_version`, not only move
+  the pin (docs/releasing.md, "Move the pinned gh"). A host that had a
+  bad `/usr/bin/gh` and updated with the pinned gh before now stops until
+  the owner fixes the file or sets `[updates] gh`; `pullgate doctor` shows
+  it. The output names the gh that checks.
   The pin is moved only by hand, in a reviewed pull request. A monthly
   workflow (`gh-pin.yml`) opens an issue when a newer gh is out, with its
   SHA-256s and the advisories of gh since the pinned version, so the pin

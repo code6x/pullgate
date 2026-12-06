@@ -1874,7 +1874,7 @@ func TestInstallHostGhDenies(t *testing.T) {
 			if err := os.Symlink(in.gh, in.hostGh); err != nil {
 				t.Fatal(err)
 			}
-		}, "HOST is a link or not a file; give the gh program file itself with --gh"},
+		}, "HOST is a link or not a file; put the gh program file itself there, or give its path with --gh (for /update: gh in [updates] of /etc/pullgate/listener.toml)"},
 		{"a directory", func(in *installer) { mkdir(t, in.hostGh, 0o700) }, "HOST is a link or not a file"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1890,6 +1890,9 @@ func TestInstallHostGhDenies(t *testing.T) {
 			in.checkFailed(r, 1, want, before)
 			if urls := in.urls(); len(urls) != 0 {
 				t.Errorf("curl ran before the check of the gh of the host: %q", urls)
+			}
+			if ran := in.log("gh-path"); ran != nil {
+				t.Errorf("a gh ran: %q", ran)
 			}
 		})
 	}

@@ -1761,7 +1761,8 @@ download that stops in the middle runs nothing. The steps:
     - The `--gh` file (gh 2.93.0 or newer; else the script stops).
     - Without `--gh`, the host's gh, `/usr/bin/gh` (`host_gh` in the
       script). It is checked in step 2's place, before any download, as
-      `--gh` is: a regular file, not a link, owned by root, not writable
+      `--gh` is: a regular file, not a link, owned by root (or by the user
+      that runs the script, when it is not root), not writable
       by group or others, in folders that only root can change. If it is
       there but fails this check, the script stops: a file in `/usr/bin`
       that others can change is a broken host, not a reason to use

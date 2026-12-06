@@ -513,8 +513,9 @@ check_paths() {
 		check_tree "$gh" own
 	elif [ -e "$host_gh" ] || [ -L "$host_gh" ]; then
 		if [ -L "$host_gh" ] || [ ! -f "$host_gh" ]; then
-			die "$host_gh is a link or not a file; give the gh program file itself with --gh"
+			die "$host_gh is a link or not a file; put the gh program file itself there, or give its path with --gh (for /update: gh in [updates] of /etc/pullgate/listener.toml)"
 		fi
+		say "Checking the owner and the mode of the host's gh $host_gh and its folders."
 		check_tree "$host_gh" own
 		host_gh_found=1
 	fi

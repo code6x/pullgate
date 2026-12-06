@@ -261,7 +261,10 @@ To move the pin:
 3. Change the three lines in `install.sh` together, in one pull request:
    `gh_version` and the SHA-256 for each CPU. Do not change
    `gh_min_version` unless an advisory says that older versions are not
-   safe; then change it in `TestPinnedGh` too.
+   safe; then change it in `TestPinnedGh` too. Raise it for every advisory
+   about `gh attestation verify` with `--bundle` or `--cert-identity`:
+   `install.sh` uses the host's gh when it is `gh_min_version` or newer,
+   so moving the pin alone does not keep an unsafe gh of the host out.
 4. Change the version in the docs that name it (`grep -rn` for the old
    version in `README.md`, `DESIGN.md` and `THREAT-MODEL.md`).
 5. Run `go test -race ./...`. `TestPinnedGh` checks the format and that

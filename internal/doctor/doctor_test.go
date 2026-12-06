@@ -527,6 +527,38 @@ func TestUpdatesGH(t *testing.T) {
 	if n := f.run(); n != 1 || !strings.Contains(line(), "PROBLEM  updates gh: /update stops, because install.sh refuses the host's gh") {
 		t.Fatalf("a gh others can change: %d problems, line %q", n, line())
 	}
+	// A parent folder that others can change, a link, and a folder: a
+	// problem too.
+	hostGH := updatesHostGH
+	if err := os.Mkdir(filepath.Join(f.base, "hg"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.write("hg/gh", "#!/bin/sh\necho 'gh version 2.106.1 (2026-12-04)'\n", 0o755)
+	if err := os.Chmod(filepath.Join(f.base, "hg"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	updatesHostGH = filepath.Join(f.base, "hg", "gh")
+	if n := f.run(); n != 1 || !strings.Contains(line(), "PROBLEM  updates gh: /update stops") {
+		t.Fatalf("a folder others can change: %d problems, line %q", n, line())
+	}
+	updatesHostGH = hostGH
+	for name, make := range map[string]func() error{
+		"a link":   func() error { return os.Symlink("/bin/sh", updatesHostGH) },
+		"a folder": func() error { return os.Mkdir(updatesHostGH, 0o755) },
+	} {
+		if err := os.RemoveAll(updatesHostGH); err != nil {
+			t.Fatal(err)
+		}
+		if err := make(); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.run(); n != 1 || !strings.Contains(line(), "PROBLEM  updates gh: /update stops, because install.sh refuses the host's gh") {
+			t.Fatalf("%s: %d problems, line %q", name, n, line())
+		}
+	}
+	if err := os.RemoveAll(updatesHostGH); err != nil {
+		t.Fatal(err)
+	}
 	// [updates] gh wins.
 	b, err := os.ReadFile(f.o.Listener)
 	if err != nil {
