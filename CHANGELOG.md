@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.11.0](https://github.com/code6x/pullgate/compare/v0.10.0...v0.11.0) (2026-12-06)
+
+
+### Features
+
+* install.ps1 checks an update through the installed pullgate, and checks its gh first ([#152](https://github.com/code6x/pullgate/issues/152)) ([8597acb](https://github.com/code6x/pullgate/commit/8597acb29e03f938c11d47746ba429553d827f81))
+* install.sh and /update use the host's gh first; the pinned gh only on a host without one ([#150](https://github.com/code6x/pullgate/issues/150)) ([b08cca7](https://github.com/code6x/pullgate/commit/b08cca79180eec94ce0d08f7e3dd8a683df2d062)), closes [#142](https://github.com/code6x/pullgate/issues/142)
+
 ## [0.10.0](https://github.com/code6x/pullgate/compare/v0.9.0...v0.10.0) (2026-12-06)
 
 
