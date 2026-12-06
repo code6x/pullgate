@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.10.0](https://github.com/code6x/pullgate/compare/v0.9.0...v0.10.0) (2026-12-06)
+
+
+### Features
+
+* /update gets pullgate's releases through the release source; install.sh --from-dir ([#145](https://github.com/code6x/pullgate/issues/145)) ([c21f62b](https://github.com/code6x/pullgate/commit/c21f62bac68e3b32d335e402007bde7ecbde12d9))
+* a manager gets recipes through the release source of root's allow list ([#148](https://github.com/code6x/pullgate/issues/148)) ([79af5ab](https://github.com/code6x/pullgate/commit/79af5aba2033108127fef2ec42d7abc939889860))
+* release rule sets for pullgate itself, and the bridge release to new rules ([#146](https://github.com/code6x/pullgate/issues/146)) ([c8bc6b6](https://github.com/code6x/pullgate/commit/c8bc6b68f886d0c18a9a81923f8470337232610d))
+* release sources: the source contract and source-github; recipe fetch downloads through it ([#143](https://github.com/code6x/pullgate/issues/143)) ([81fb2fa](https://github.com/code6x/pullgate/commit/81fb2fa3c5735ea6b9901604501ca94157cb69ab))
+
 ## [0.9.0](https://github.com/code6x/pullgate/compare/v0.8.0...v0.9.0) (2026-12-05)
 
 
