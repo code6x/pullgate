@@ -48,9 +48,10 @@ type ReleaseRules struct {
 // release of pullgate, built into the binary. A release passes when one
 // set accepts it. Normally there is one set. A bridge release, made
 // under the old rules when the rules change (another workflow or file
-// names; a new repository or source needs more, DESIGN.md), has two: the old and the new (DESIGN.md section 15, "New
-// release rules"). So each host takes the bridge with /update, and the
-// bridge takes the first release under the new rules.
+// names; a new repository or source needs more, DESIGN.md), has two: the
+// old and the new (DESIGN.md section 15, "New release rules"). So each
+// host takes the bridge with /update, and the bridge takes the first
+// release under the new rules.
 var releaseRuleSets = []ReleaseRules{{Policy: ReleasePolicy, Name: releaseNameRE}}
 
 var sumRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -81,6 +82,9 @@ func verifyWith(ctx context.Context, rules []ReleaseRules, c verify.Caller, id s
 	name := filepath.Base(file)
 	var sets []ReleaseRules
 	for _, r := range rules {
+		if r.Name == nil || r.Policy.Repository == "" || r.Policy.Workflow == "" {
+			return verify.Claims{}, errors.New("a rule set for a release of pullgate has no name pattern or no policy. This is a bug in pullgate; install a release by hand with install.sh")
+		}
 		if r.Name.MatchString(name) {
 			sets = append(sets, r)
 		}

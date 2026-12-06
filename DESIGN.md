@@ -1675,16 +1675,19 @@ new rules: it installs nothing and asks nothing. With a new workflow,
 the check of the installed pullgate refuses the release, and the owner
 gets a warning notice for it ("A release that failed a check", above):
 once from the daily look, and again for each `/update`. The notice
-cannot name the bridge, as the old binary does not know it. With new file names, the release has no file of the old name,
-so the daily look only logs it, and `/update` answers that it could not
-look for a new release. The warning says not to install that release by
-hand; that is right, as it is not the bridge. To move on, install the
-bridge by hand: download `install.sh` of the bridge's tag and run it as
-root with `--version BRIDGE` (section 16; it checks the bridge under
-the old rules). After that, `/update` takes the new release. A test
+cannot name the bridge, as the old binary does not know it. With new
+file names, the release has no file of the old name, so the daily look
+only logs it, and `/update` answers that it could not look for a new
+release. The warning says not to install that release by hand; that is
+right, as it is not the bridge. To move on, install the bridge by hand:
+download `install.sh` of the bridge's tag and run it as root with
+`--version BRIDGE` (section 16; it checks the bridge under the old
+rules). After that, `/update` takes the new release. A test
 (`internal/selfupdate/bridge_linux_test.go`) shows the path with the
-fake release server: the old host takes the bridge, refuses the release
-under the new rules, and the bridge takes it.
+fake release server, through `/update` with the real `install.sh`, the
+question and the tap: the old host takes the bridge, a host older than
+the bridge refuses the release under the new rules, and the bridge
+takes it.
 
 **Not yet**: signed commits (`git verify-commit`), a web UI.
 

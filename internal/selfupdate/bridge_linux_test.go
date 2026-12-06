@@ -133,6 +133,20 @@ func TestNoRuleSet(t *testing.T) {
 	}
 }
 
+// Every built-in rule set has a name pattern and a policy; a set
+// without them is an error, never a crash or a pass.
+func TestRuleSetsAreWhole(t *testing.T) {
+	for i, r := range releaseRuleSets {
+		if r.Name == nil || r.Policy.Repository == "" || r.Policy.RepositoryID == "" || r.Policy.Workflow == "" || r.Policy.Ref == "" {
+			t.Fatalf("rule set %d is not whole: %+v", i+1, r)
+		}
+	}
+	_, err := verifyWith(context.Background(), []ReleaseRules{{Policy: ReleasePolicy}}, noCall{t}, verify.GH, nil, "/x/pullgate_0.9.0_linux_amd64.tar.gz", "/x/b", strings.Repeat("0", 64), 0)
+	if err == nil || !strings.Contains(err.Error(), "no name pattern") {
+		t.Fatalf("a set without a name pattern: %v", err)
+	}
+}
+
 // With two rule sets: a name that no set has is refused before any
 // verifier call; a name that only one set has is checked only with that
 // set's policy.
