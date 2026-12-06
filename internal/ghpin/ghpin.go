@@ -476,8 +476,16 @@ func verifyTarball(ctx context.Context, cfg Config, version, arch, want string) 
 	vctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	cmd := exec.CommandContext(vctx, cfg.GhPath, "attestation", "verify", path, "--repo", "cli/cli") //nolint:gosec // G204: gh is the runner's, the path is ours
-	cmd.Stdout, cmd.Stderr = io.Discard, io.Discard
+	var stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = io.Discard, &stderr
 	if err := cmd.Run(); err != nil {
+		// The reason goes to the run log only, cleaned and cut; the issue
+		// gets only "failed".
+		msg := stderr.String()
+		if len(msg) > 400 {
+			msg = msg[len(msg)-400:]
+		}
+		logf(cfg.Out, "gh attestation verify, linux_%s: %v: %s\n", arch, err, clean(msg))
 		return "failed"
 	}
 	return "passed"
@@ -551,10 +559,19 @@ type issue struct {
 // upsertIssue opens the issue, or updates the open one that the check
 // opened before. An issue that is the same already is left alone.
 func upsertIssue(ctx context.Context, cfg Config, r Report) error {
-	q := url.Values{"state": {"open"}, "creator": {botLogin}, "per_page": {"100"}}
+	// All open issues, at most 10 pages of 100. The author is checked
+	// below, on each issue.
 	var list []issue
-	if err := apiGet(ctx, cfg, "/repos/"+cfg.Repo+"/issues?"+q.Encode(), &list); err != nil {
-		return fmt.Errorf("cannot list the open issues: %w", err)
+	for page := 1; page <= 10; page++ {
+		q := url.Values{"state": {"open"}, "per_page": {"100"}, "page": {strconv.Itoa(page)}}
+		var part []issue
+		if err := apiGet(ctx, cfg, "/repos/"+cfg.Repo+"/issues?"+q.Encode(), &part); err != nil {
+			return fmt.Errorf("cannot list the open issues: %w", err)
+		}
+		list = append(list, part...)
+		if len(part) < 100 {
+			break
+		}
 	}
 	var found *issue
 	for i := range list {
@@ -577,7 +594,7 @@ func upsertIssue(ctx context.Context, cfg Config, r Report) error {
 		logf(cfg.Out, "Opened issue #%d: %s\n", made.Number, r.Title())
 		return nil
 	}
-	if found.Title == body["title"] && found.Body == body["body"] {
+	if found.Title == body["title"] && sameText(found.Body, body["body"]) {
 		logf(cfg.Out, "Issue #%d says this already. Nothing to do.\n", found.Number)
 		return nil
 	}
@@ -586,4 +603,13 @@ func upsertIssue(ctx context.Context, cfg Config, r Report) error {
 	}
 	logf(cfg.Out, "Updated issue #%d: %s\n", found.Number, r.Title())
 	return nil
+}
+
+// sameText compares two issue bodies. An edit on github.com may store the
+// body with CRLF line ends and other spaces at the end.
+func sameText(a, b string) bool {
+	norm := func(s string) string {
+		return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+	}
+	return norm(a) == norm(b)
 }

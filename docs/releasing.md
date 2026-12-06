@@ -235,8 +235,9 @@ link, the two SHA-256 lines from `gh_X.Y.Z_checksums.txt`, the result of
 and the advisories of `cli/cli` published after the pinned version came
 out (those that name attestation first). An advisory published earlier is
 not listed, even when it affects the pinned version. When a check of a
-tarball does not pass, the issue says so at the top and the run fails. The workflow only writes the issue; it never changes
-`install.sh`. Its code is `cmd/gh-pin-check` and `internal/ghpin`, tested
+tarball does not pass, the issue says so at the top and the run fails.
+The run also fails when the advisories cannot be read. The workflow only
+writes the issue; it never changes `install.sh`. Its code is `cmd/gh-pin-check` and `internal/ghpin`, tested
 with a fake GitHub.
 
 To move the pin:

@@ -99,7 +99,10 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "want state=open", http.StatusBadRequest)
 			return
 		}
-		js(f.issues)
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		lo, hi := (page-1)*100, page*100
+		lo, hi = min(max(lo, 0), len(f.issues)), min(hi, len(f.issues))
+		js(f.issues[lo:hi])
 	case isAPI && path == "/repos/"+testRepo+"/issues" && r.Method == http.MethodPost:
 		if f.postStatus != 0 {
 			http.Error(w, "no", f.postStatus)
@@ -160,7 +163,7 @@ func fakeGh(t *testing.T, exit int) (path, log string) {
 	}
 	dir := t.TempDir()
 	path, log = filepath.Join(dir, "gh"), filepath.Join(dir, "log")
-	script := fmt.Sprintf("#!/bin/sh\necho \"$@\" >> %q\nexit %d\n", log, exit)
+	script := fmt.Sprintf("#!/bin/sh\necho \"$@\" >> %q\necho 'reason [x](https://evil.example)' >&2\nexit %d\n", log, exit)
 	if err := os.WriteFile(path, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +451,14 @@ func TestVerifyResults(t *testing.T) {
 	t.Run("gh fails", func(t *testing.T) {
 		f := newFake(t, v)
 		gh, _ := fakeGh(t, 1)
-		if _, err := run(t, f, gh); err == nil || !strings.Contains(err.Error(), "did not pass") {
+		out, err := run(t, f, gh)
+		if !strings.Contains(out, "reason [x](https://evil.example)") {
+			t.Errorf("the log has no reason from gh: %q", out)
+		}
+		if strings.Contains(f.issues[0]["body"].(string), "evil.example") {
+			t.Error("gh's output went into the issue")
+		}
+		if err == nil || !strings.Contains(err.Error(), "did not pass") {
 			t.Fatalf("error %v, want one", err)
 		}
 		if body := f.issues[0]["body"].(string); !strings.Contains(body, "- `linux_amd64`: failed\n") || !strings.Contains(body, "**A check below did not pass.") {
@@ -521,5 +531,31 @@ func TestBadRepo(t *testing.T) {
 	err := Run(context.Background(), Config{Repo: "a/b/c", Out: &bytes.Buffer{}})
 	if err == nil || !strings.Contains(err.Error(), "OWNER/NAME") {
 		t.Fatalf("error %v", err)
+	}
+}
+
+// TestEditedIssueAndPages: the open issue is found on the second page of
+// open issues, and an issue that an edit on github.com stored with CRLF
+// line ends is not sent again.
+func TestEditedIssueAndPages(t *testing.T) {
+	v := newer(t)
+	f := newFake(t, v)
+	gh, _ := fakeGh(t, 0)
+	for i := 0; i < 150; i++ {
+		f.issues = append(f.issues, map[string]any{"number": i + 1, "title": "other", "body": "x", "user": map[string]any{"login": "someone"}})
+	}
+	if _, err := run(t, f, gh); err != nil {
+		t.Fatal(err)
+	}
+	if f.posts != 1 {
+		t.Fatalf("posts %d, want 1", f.posts)
+	}
+	last := f.issues[len(f.issues)-1]
+	last["body"] = strings.ReplaceAll(last["body"].(string), "\n", "\r\n") + "\r\n"
+	if _, err := run(t, f, gh); err != nil {
+		t.Fatal(err)
+	}
+	if f.posts != 1 || f.patches != 0 {
+		t.Errorf("second run: posts %d, patches %d; want 1 and 0", f.posts, f.patches)
 	}
 }
