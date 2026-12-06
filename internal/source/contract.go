@@ -205,7 +205,7 @@ func CheckRef(r Ref) error {
 // server).
 func CheckBase(b string) error {
 	u, err := url.Parse(b)
-	bad := err != nil || u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+	bad := err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 		strings.ContainsAny(b, "# \t\r\n\\") || strings.HasSuffix(b, "/") || u.Opaque != ""
 	if !bad && u.Path != "" {
 		for _, s := range strings.Split(strings.TrimPrefix(u.Path, "/"), "/") {
@@ -350,10 +350,14 @@ func callErr(ctx context.Context, err error) error {
 }
 
 // Lookup asks the source id for the canonical path and stable ID of a
-// project, and checks the answer.
+// project, and checks the answer. Like Resolve and Fetch, it checks
+// describe first.
 func Lookup(ctx context.Context, c Caller, id string, in LookupIn) (LookupOut, error) {
 	if err := CheckLookupIn(in); err != nil {
 		return LookupOut{}, fmt.Errorf("source %s: %w. Fix: correct the base or the project", id, err)
+	}
+	if _, err := Describe(ctx, c, id); err != nil {
+		return LookupOut{}, err
 	}
 	var out LookupOut
 	if err := callErr(ctx, c.Call(ctx, id, OpLookup, in, &out)); err != nil {
@@ -371,11 +375,11 @@ func Resolve(ctx context.Context, c Caller, id string, in ResolveIn) (ResolveOut
 	if err := CheckResolveIn(in); err != nil {
 		return ResolveOut{}, fmt.Errorf("source %s: %w. Fix: correct the base, the project or the version", id, err)
 	}
+	d, err := Describe(ctx, c, id)
+	if err != nil {
+		return ResolveOut{}, err
+	}
 	if in.Version == Latest {
-		d, err := Describe(ctx, c, id)
-		if err != nil {
-			return ResolveOut{}, err
-		}
 		if !slices.Contains(d.Can, CanLatest) {
 			return ResolveOut{}, fmt.Errorf("source %s cannot find the newest release (describe does not list %q). Fix: give an exact version X.Y.Z", id, CanLatest)
 		}
@@ -410,13 +414,19 @@ func Fetch(ctx context.Context, c Caller, id string, uid uint32, in FetchIn) ([]
 	if err := CheckFetchIn(in); err != nil {
 		return nil, fmt.Errorf("source %s: %w. Fix: correct the request", id, err)
 	}
-	var out FetchOut
+	if _, err := Describe(ctx, c, id); err != nil {
+		return nil, err
+	}
+	// The size must be in the answer: a missing size is not 0.
+	var out struct {
+		Size *int64 `json:"size"`
+	}
 	if err := callErr(ctx, c.Call(ctx, id, OpFetch, in, &out)); err != nil {
 		return nil, fmt.Errorf("source %s could not download %s of %s %s: %w. Fix: check that the release has this file, and the network, then try again", id, in.Name, in.Project, in.Version, err)
 	}
 	b, err := readOne(in.Dir, in.Name, in.Max)
-	if err == nil && out.Size != int64(len(b)) {
-		err = fmt.Errorf("it says %d bytes, and the file has %d", out.Size, len(b))
+	if err == nil && (out.Size == nil || *out.Size != int64(len(b))) {
+		err = fmt.Errorf("its answer has no size, or another size than the %d bytes of the file", len(b))
 	}
 	if err != nil {
 		return nil, fmt.Errorf("source %s said it downloaded %s, but %w. Nothing was used. Fix: the source plugin is wrong; fix or replace it", id, in.Name, err)

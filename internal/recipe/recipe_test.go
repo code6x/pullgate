@@ -560,3 +560,21 @@ func TestFetchChecksDescribe(t *testing.T) {
 		t.Fatalf("a bad describe: %v", err)
 	}
 }
+
+func TestURLWithAPasswordIsNotShown(t *testing.T) {
+	_, err := ParseURL("https://user:hunter2@github.com/o/r/releases/download/v1.2.3/f.tar.gz")
+	if err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A long bundle name that the source may list is accepted by --bundle.
+func TestLongBundleName(t *testing.T) {
+	r := newRel(t, tarball(t, good()))
+	long := strings.Repeat("b", 100) + ".sigstore.json"
+	r.files[r.path(long)] = r.files[r.path("example_1.2.3_recipe.sigstore.json")]
+	r.f.Bundle = long
+	if _, err := r.fetch(); err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+}

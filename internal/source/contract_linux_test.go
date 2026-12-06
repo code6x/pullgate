@@ -2,6 +2,7 @@ package source
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -31,6 +32,7 @@ func (l *liar) Fetch(_ context.Context, in FetchIn) (FetchOut, error) {
 	if err == nil && serr == nil && fi.Size() == 4 {
 		return FetchOut{Size: 4}, nil
 	}
+
 	return FetchOut{}, err
 }
 
@@ -162,7 +164,7 @@ func TestCheckBase(t *testing.T) {
 	}
 	for _, b := range []string{"", "git.example.com", "http://git.example.com", "http://127.0.0.1", "http://127.0.0.2:80", "https://u@git.example.com",
 		"https://git.example.com/", "https://git.example.com?x", "https://git.example.com#x", "https://git.example.com/a/../b",
-		"https://git.example.com/a b", "ftp://git.example.com", "https://git.example.com/.x", "file:///etc"} {
+		"https://git.example.com/a b", "ftp://git.example.com", "https://:443", "https://git.example.com/.x", "file:///etc"} {
 		if err := CheckBase(b); err == nil {
 			t.Errorf("%q passed", b)
 		}
@@ -271,5 +273,41 @@ func TestIsTest(t *testing.T) {
 		if IsTest(b) != want {
 			t.Errorf("IsTest(%q) = %v", b, !want)
 		}
+	}
+}
+
+// rawCaller answers fetch with raw JSON after it writes an empty file.
+type rawCaller struct{ answer string }
+
+func (r rawCaller) Call(_ context.Context, _ string, op string, in, out any) error {
+	if op == OpFetch {
+		fi := in.(FetchIn)
+		if err := os.WriteFile(filepath.Join(fi.Dir, fi.Name), nil, 0o600); err != nil {
+			return err
+		}
+	}
+	return json.Unmarshal([]byte(r.answer), out)
+}
+
+func (r rawCaller) DescribeCheck(context.Context, string) (*plugin.Description, error) {
+	d := (&liar{}).Describe()
+	return &d, nil
+}
+
+// An answer of fetch with no size is refused, also for an empty file.
+func TestFetchNeedsTheSize(t *testing.T) {
+	tmp := t.TempDir()
+	if err := os.Chmod(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", tmp)
+	in := FetchIn{Ref: ref, Version: "1.2.3", Name: "a.tar.gz", Max: 10}
+	for _, a := range []string{`{}`, `null`, `{"size":null}`} {
+		if _, err := Fetch(context.Background(), rawCaller{a}, liarID, uint32(os.Geteuid()), in); err == nil {
+			t.Errorf("%s: accepted", a)
+		}
+	}
+	if b, err := Fetch(context.Background(), rawCaller{`{"size":0}`}, liarID, uint32(os.Geteuid()), in); err != nil || len(b) != 0 {
+		t.Fatalf("an empty file of size 0: %q %v", b, err)
 	}
 }

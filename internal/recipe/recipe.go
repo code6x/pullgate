@@ -114,7 +114,12 @@ func (s Source) SourceID() string {
 func ParseURL(u string) (Source, error) {
 	f, ok := sourcegithub.ParseURL(u)
 	if !ok || strings.Contains(u, "/../") {
-		return Source{}, fmt.Errorf("the recipe URL %q is not a file of a GitHub release. Fix: give %s (no \"latest\", no other host), or name another release source with --source, --base and --project", u, sourcegithub.URL(source.Ref{Base: sourcegithub.Base, Project: "OWNER/REPO"}, "X.Y.Z", "FILE.tar.gz"))
+		shown := fmt.Sprintf("%q", u)
+		if strings.Contains(u, "@") {
+			// It may hold a password: never show it.
+			shown = "(not shown: it has a user part)"
+		}
+		return Source{}, fmt.Errorf("the recipe URL %s is not a file of a GitHub release. Fix: give %s (no \"latest\", no other host), or name another release source with --source, --base and --project", shown, sourcegithub.URL(source.Ref{Base: sourcegithub.Base, Project: "OWNER/REPO"}, "X.Y.Z", "FILE.tar.gz"))
 	}
 	owner, repo, _ := strings.Cut(f.Ref.Project, "/")
 	return Source{URL: u, Base: f.Ref.Base, Owner: owner, Repo: repo, Version: f.Version, File: f.Name, Test: source.IsTest(f.Ref.Base)}, nil
@@ -326,7 +331,7 @@ func (f *Fetcher) FetchSource(ctx context.Context, src Source) (*Result, error) 
 	if src.Test {
 		f.say("WARNING: the release server %s is a test server (plain http on 127.0.0.1). Use it only for tests.", src.Base)
 	}
-	if f.Bundle != "" && (!progRE.MatchString(f.Bundle) || !strings.HasSuffix(f.Bundle, ".sigstore.json")) {
+	if f.Bundle != "" && (!source.ValidName(f.Bundle) || !strings.HasSuffix(f.Bundle, ".sigstore.json")) {
 		return nil, fmt.Errorf("--bundle %q is not a file name that ends in .sigstore.json", f.Bundle)
 	}
 	wf := f.Workflow
@@ -584,7 +589,7 @@ func (f *Fetcher) unpack(src Source, tarball []byte, sum string) (string, *Manif
 		}
 	}()
 	rec := record{URL: src.URL, Bundle: f.Bundle, Workflow: f.Workflow, SHA256: sum, Files: map[string]string{}}
-	if src.SourceID() != source.GitHub {
+	if src.URL == "" || src.SourceID() != source.GitHub {
 		rec.Source, rec.Base = src.SourceID(), src.Base
 	}
 	if err := extract(tarball, tmp, rec.Files); err != nil {
@@ -641,11 +646,11 @@ func (f *Fetcher) useExisting(src Source, repoDir, final, sum string) (string, *
 		if rerr == nil {
 			rerr = json.Unmarshal(b, &rec)
 		}
-		wantSource := ""
-		if src.SourceID() != source.GitHub {
-			wantSource = src.SourceID()
+		wantSource, wantBase := "", ""
+		if src.URL == "" || src.SourceID() != source.GitHub {
+			wantSource, wantBase = src.SourceID(), src.Base
 		}
-		if rerr != nil || (rec.URL == "") != (src.URL == "") || rec.Source != wantSource || (wantSource != "" && rec.Base != src.Base) {
+		if rerr != nil || (rec.URL == "") != (src.URL == "") || rec.Source != wantSource || rec.Base != wantBase {
 			err = fmt.Errorf("%s is there already, fetched in another way (source %q, url %q). Fix: move %s away, then run this again", final, rec.Source, rec.URL, final)
 		}
 	}
