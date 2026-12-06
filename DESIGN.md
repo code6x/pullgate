@@ -1638,6 +1638,57 @@ There is no key to skip a check. `test_server` must be
 `http://127.0.0.1:PORT`: source-github asks it instead of GitHub (its
 API under `/api/v3`). It is only for tests with a fake release server.
 
+**New release rules.** Each pullgate checks the next release of
+pullgate with rules built into its binary (`pullgate verify-release`,
+section 29): the repository and its stable ID, the release workflow on
+`main`, a runner that GitHub hosts, and the names of the files. They
+are a list of rule sets (`releaseRuleSets` in
+`internal/selfupdate/verify_linux.go`); a release passes when one set
+accepts it, and a set is never read from a release, a bundle or a
+commit. Normally the list has one set. When the rules must change
+(another release workflow or file names), every host that runs an
+older version would refuse the new release. So the
+move takes two releases:
+
+1. **The bridge.** A release that is built and signed under the old
+   rules, and whose binary has two rule sets: the old and the new. Hosts
+   take it with `/update` as any release. Its notes say that it is the
+   bridge.
+2. **The new rules.** A later release, built and signed only under the
+   new rules. The bridge takes it with `/update`. A release after it may
+   drop the old set.
+
+The project keeps the bridge as the newest release for at least 30 days,
+so the daily look of each host offers it. The file names are best kept.
+If they must change, the bridge also needs both names in
+`Updater.tarball` and `getRelease` (`internal/selfupdate/`) and in
+`install.sh` (`tarball=`): the old one for a hand install of the bridge,
+the new one for its `/update`. `cert_identity` in `install.sh` stays
+old in the bridge and changes in the first release under the new
+rules. A new repository or source needs more in the bridge: it must
+also look for releases there (`Repo` and `Updater.source()`, the
+release page, `repo=` in `install.sh`), so that it finds the first
+release under the new rules.
+
+**A host older than the bridge**, when the newest release is under the
+new rules: it installs nothing and asks nothing. With a new workflow,
+the check of the installed pullgate refuses the release, and the owner
+gets a warning notice for it ("A release that failed a check", above):
+once from the daily look, and again for each `/update`. The notice
+cannot name the bridge, as the old binary does not know it. With new
+file names, the release has no file of the old name, so the daily look
+only logs it, and `/update` answers that it could not look for a new
+release. The warning says not to install that release by hand; that is
+right, as it is not the bridge. To move on, install the bridge by hand:
+download `install.sh` of the bridge's tag and run it as root with
+`--version BRIDGE` (section 16; it checks the bridge under the old
+rules). After that, `/update` takes the new release. A test
+(`internal/selfupdate/bridge_linux_test.go`) shows the path with the
+fake release server, through `/update` with the real `install.sh`, the
+question and the tap: the old host takes the bridge, a host older than
+the bridge refuses the release under the new rules, and the bridge
+takes it.
+
 **Not yet**: signed commits (`git verify-commit`), a web UI.
 
 ## 16. The install script

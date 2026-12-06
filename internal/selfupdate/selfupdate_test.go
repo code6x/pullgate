@@ -36,7 +36,15 @@ import (
 // the network. They do not run as root: as root, install.sh runs only the
 // programs of the system.
 
+// fakeVerify, when set (bridge_linux_test.go), is the verify-release of
+// a fake pullgate with a rule set: the fake runs this test binary with
+// PULLGATE_FAKE_VERIFY.
+var fakeVerify func() int
+
 func TestMain(m *testing.M) {
+	if fakeVerify != nil && os.Getenv("PULLGATE_FAKE_VERIFY") != "" {
+		os.Exit(fakeVerify())
+	}
 	syscall.Umask(0o022)
 	os.Exit(m.Run())
 }
@@ -91,6 +99,18 @@ func fakeBin(versionLine, units string) []byte {
 	return fmt.Appendf(nil, "#!/bin/sh\ncase $1 in\nversion) echo '%s' ;;\nunits) cat '%s' ;;\n"+
 		"verify-release) echo \"%s: $*\" >>'%s'; gh=; while [ $# -gt 0 ]; do [ \"$1\" = --gh ] && gh=$2; shift; done; exec \"$gh\" attestation verify ;;\n"+
 		"*) exit 1 ;;\nesac\n", versionLine, units, versionLine, filepath.Join(filepath.Dir(units), "verify-calls"))
+}
+
+// fakeBinRules is fakeBin whose "verify-release" is the real check with
+// the rule sets rules ("old" or "bridge"), run by this test binary.
+func fakeBinRules(versionLine, units, rules string) []byte {
+	self, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Appendf(nil, "#!/bin/sh\ncase $1 in\nversion) echo '%s' ;;\nunits) cat '%s' ;;\n"+
+		"verify-release) PULLGATE_FAKE_VERIFY=%s PULLGATE_FAKE_VERIFY_LOG='%s' exec '%s' \"$@\" ;;\n"+
+		"*) exit 1 ;;\nesac\n", versionLine, units, rules, filepath.Join(filepath.Dir(units), "verify-errors"), self)
 }
 
 type rig struct {
@@ -220,6 +240,12 @@ type release struct {
 	license  string
 	// changelog is CHANGELOG.md in the tarball; "" is none.
 	changelog string
+	// rules: its pullgate checks the next release with these rule sets
+	// (fakeBinRules); "" is fakeBin.
+	rules string
+	// bundle makes the bundle from the tarball's name and SHA-256; nil
+	// is "{}".
+	bundle func(name, sum string) string
 }
 
 // publish puts a release on the fake GitHub, as the newest one, and
@@ -236,7 +262,7 @@ func (r *rig) publish(rel release) string {
 		name string
 		body []byte
 		mode int64
-	}{{"pullgate", fakeBin(rel.binLine, r.unitsV), 0o755}, {"LICENSE", []byte("license\n" + rel.license), 0o644}, {"CHANGELOG.md", []byte(rel.changelog), 0o644}} {
+	}{{"pullgate", binOf(rel, r.unitsV), 0o755}, {"LICENSE", []byte("license\n" + rel.license), 0o644}, {"CHANGELOG.md", []byte(rel.changelog), 0o644}} {
 		if f.name == "CHANGELOG.md" && rel.changelog == "" {
 			continue
 		}
@@ -263,7 +289,11 @@ func (r *rig) publish(rel release) string {
 	tarball := "pullgate_" + rel.version + "_linux_amd64.tar.gz"
 	write(r.t, filepath.Join(dl, tarball), buf.String(), 0o644)
 	write(r.t, filepath.Join(dl, "SHA256SUMS"), listed+"  "+tarball+"\n", 0o644)
-	write(r.t, filepath.Join(dl, "pullgate_"+rel.version+".sigstore.json"), "{}\n", 0o644)
+	bundle := "{}\n"
+	if rel.bundle != nil {
+		bundle = rel.bundle(tarball, hexSum)
+	}
+	write(r.t, filepath.Join(dl, "pullgate_"+rel.version+".sigstore.json"), bundle, 0o644)
 	body := `## [` + rel.version + `](https://example.com)\n\n### Bug Fixes\n\n* a fix\n`
 	if rel.security {
 		body = `## [` + rel.version + `](https://example.com)\n\n### Security\n\n* a fix\n`
@@ -272,6 +302,13 @@ func (r *rig) publish(rel release) string {
 	write(r.t, filepath.Join(api, "latest"), js, 0o644)
 	write(r.t, filepath.Join(api, "tags", "v"+rel.version), js, 0o644)
 	return hexSum
+}
+
+func binOf(rel release, units string) []byte {
+	if rel.rules != "" {
+		return fakeBinRules(rel.binLine, units, rel.rules)
+	}
+	return fakeBin(rel.binLine, units)
 }
 
 func (r *rig) run() Result {
