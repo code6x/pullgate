@@ -45,7 +45,13 @@ gh_version=2.102.0
 gh_sha256_amd64=bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386
 gh_sha256_arm64=7862c86c72f43df3a2d93ddde6f473285b4e2af61b494849846827e513ef6484
 
-# The oldest gh that --gh may name. Older versions have known bugs in
+# The gh of the host. Without --gh, the script uses it when only root can
+# change it and it is $gh_min_version or newer. When it is missing, too
+# old, or prints no version, the script downloads the pinned gh above. When
+# it is there but another user can change it, the script stops.
+host_gh=/usr/bin/gh
+
+# The oldest gh that --gh, or the gh of the host, may be. Older versions have known bugs in
 # gh attestation verify (GHSA-fgw4-v983-mgp8, GHSA-8xvp-7hj6-mcj9). Newer
 # advisories (GHSA-mm27-mwq9-fr5g, GHSA-wjmr-j3rp-mh2g, GHSA-4mq3-hpgx-9cx8)
 # are about --signer-repo, --signer-workflow and --source-ref only, which
@@ -84,8 +90,9 @@ the host itself.
                    installed one (default: the newest release)
   --bin-dir DIR    install pullgate as DIR/pullgate (default /usr/local/bin)
   --gh PATH        check the attestation with this gh, $gh_min_version or newer,
-                   which only root can change (default: download gh
-                   $gh_version and check its SHA-256)
+                   which only root can change (default: $host_gh when only
+                   root can change it and it is $gh_min_version or newer, else
+                   download gh $gh_version and check its SHA-256)
   --reinstall      install also when this version is installed already,
                    or when the installed pullgate has an unknown version
   --verify-with-installed
@@ -469,9 +476,11 @@ check_platform() {
 
 # check_paths checks, before anything is downloaded, the places that the
 # script runs programs from and writes to: the bin directory, the old
-# file, and the gh of --gh. The script runs the old file and the gh, and
-# as root it must not run a file that another user can change. A link as
-# the old file or as the gh is refused: name the file itself.
+# file, and the gh of --gh or of the host. The script runs the old file
+# and the gh, and as root it must not run a file that another user can
+# change. A link as the old file or as the gh is refused: name the file
+# itself. A gh of the host that another user can change stops the script:
+# that is a broken host, not a reason to use the pinned gh.
 check_paths() {
 	if [ ! -d "$bin_dir" ]; then
 		die "$bin_dir is not a directory; make it, or give another --bin-dir"
@@ -502,6 +511,16 @@ check_paths() {
 		real_dir "${gh_dir:-/}"
 		gh=${real%/}/${gh##*/}
 		check_tree "$gh" own
+	elif [ -e "$host_gh" ] || [ -L "$host_gh" ]; then
+		if [ -L "$host_gh" ] || [ ! -f "$host_gh" ]; then
+			die "$host_gh is a link or not a file; put the gh program file itself there, or give its path with --gh (for /update: gh in [updates] of /etc/pullgate/listener.toml)"
+		fi
+		say "Checking the owner and the mode of the host's gh $host_gh and its folders."
+		host_gh_dir=${host_gh%/*}
+		real_dir "${host_gh_dir:-/}"
+		host_gh=${real%/}/${host_gh##*/}
+		check_tree "$host_gh" own
+		host_gh_found=1
 	fi
 }
 
@@ -737,14 +756,55 @@ check_sha256() {
 	fi
 }
 
+# read_gh_version sets gh_have to the version of $gh, or to nothing when
+# it does not run or prints no version that this script can read. The
+# first line of gh --version must be "gh version X.Y.Z", then a space or
+# nothing, so a version such as 2.93.0-rc.1 does not count. gh_ran is 1
+# when gh ran and exited with 0.
+read_gh_version() {
+	gh_max=$max_run
+	gh_have=
+	gh_ran=
+	if gh_out=$(run_gh --version); then
+		gh_ran=1
+		case $gh_out in
+		"gh version "*) gh_have=${gh_out#gh version } ;;
+		esac
+		gh_have=${gh_have%%[[:space:]]*}
+		if ! is_version "$gh_have"; then
+			gh_have=
+		fi
+	fi
+}
+
 # get_gh sets gh to the gh that checks the attestation: the one of --gh,
-# which check_paths checked, or gh $gh_version, downloaded and checked
-# against the SHA-256 in this script. It must be $gh_min_version or newer:
-# the first line of gh --version must be "gh version X.Y.Z", then a space
-# or nothing, so a version such as 2.93.0-rc.1 does not count.
+# which check_paths checked; else the gh of the host, which check_paths
+# checked, when it is $gh_min_version or newer; else gh $gh_version,
+# downloaded and checked against the SHA-256 in this script. It must be
+# $gh_min_version or newer. It says which gh it uses, and why.
 get_gh() {
+	gh_kind="the gh of --gh"
+	if [ -z "$gh" ] && [ -n "$host_gh_found" ]; then
+		gh=$host_gh
+		read_gh_version
+		cmp=-1
+		if [ -n "$gh_have" ]; then
+			compare_versions "$gh_have" "$gh_min_version"
+		fi
+		if [ "$cmp" != -1 ]; then
+			say "Using the host's gh to check the attestation: $gh, gh $gh_have."
+			return 0
+		fi
+		if [ -n "$gh_have" ]; then
+			say "The host's gh $host_gh is gh $gh_have, older than $gh_min_version, so the script uses the pinned gh $gh_version."
+		else
+			say "The host's gh $host_gh prints no version that the script can read, so the script uses the pinned gh $gh_version."
+		fi
+		gh=
+	fi
 	gh_hint=" (check that $gh runs here and is gh $gh_min_version or newer)"
 	if [ -z "$gh" ]; then
+		gh_kind="the pinned gh"
 		gh_hint=" (if programs cannot run in $tmp_parent, use --gh, or $tmp_fix)"
 		gh_tarball=gh_${gh_version}_linux_${arch}.tar.gz
 		say "Downloading gh $gh_version to check the attestation."
@@ -761,22 +821,18 @@ get_gh() {
 			die "$gh_tarball holds no program gh; give a gh with --gh"
 		fi
 	fi
-	gh_max=$max_run
-	if ! gh_out=$(run_gh --version); then
+	read_gh_version
+	if [ -z "$gh_ran" ]; then
 		die "cannot run $gh --version$gh_hint"
 	fi
-	case $gh_out in
-	"gh version "*) gh_have=${gh_out#gh version } ;;
-	*) gh_have= ;;
-	esac
-	gh_have=${gh_have%%[[:space:]]*}
-	if ! is_version "$gh_have"; then
+	if [ -z "$gh_have" ]; then
 		die "cannot tell the version of $gh; it must be gh $gh_min_version or newer (give another gh with --gh, or leave out --gh)"
 	fi
 	compare_versions "$gh_have" "$gh_min_version"
 	if [ "$cmp" = -1 ]; then
 		die "$gh is gh $gh_have; it must be gh $gh_min_version or newer (update it, or leave out --gh)"
 	fi
+	say "Using $gh_kind to check the attestation: $gh, gh $gh_have."
 }
 
 # verify_attestation checks the build attestation of the tarball with the
@@ -915,6 +971,7 @@ main() {
 	bin_dir=/usr/local/bin
 	want_version=
 	gh=
+	host_gh_found=
 	reinstall=
 	check_only=
 	verify_installed=

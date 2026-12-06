@@ -213,6 +213,7 @@ type installer struct {
 	logs   string   // what the fake programs write down
 	fakes  string   // the fake curl and uname, first in PATH
 	gh     string   // the fake gh, for --gh
+	hostGh string   // the gh of the host in the copy of the script; missing at first
 	binArg string   // the value of --bin-dir, if it is not bin
 	env    []string // more environment for the script
 }
@@ -227,16 +228,19 @@ func newInstaller(t *testing.T) *installer {
 			skipOrFail(t, "%s is not installed", name)
 		}
 	}
-	script, err := filepath.Abs("install.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
 	// The script refuses a directory that group or others can write to.
 	// Under a umask such as 002, t.TempDir is one.
 	dir := privateDir(t)
+	// The tests run a copy of the script whose gh of the host is in the
+	// test directory, so the gh of the machine that runs the tests never
+	// counts. It is missing until a test makes it.
+	hostGh := filepath.Join(dir, "host", "gh")
+	script := filepath.Join(dir, "install.sh")
+	writeFile(t, script, hostGhScript(t, hostGh), 0o600)
 	in := &installer{
 		t:      t,
 		dir:    dir,
+		hostGh: hostGh,
 		script: script,
 		web:    filepath.Join(dir, "web"),
 		bin:    filepath.Join(dir, "bin"),
@@ -245,7 +249,7 @@ func newInstaller(t *testing.T) *installer {
 		fakes:  filepath.Join(dir, "fakes"),
 		gh:     filepath.Join(dir, "gh"),
 	}
-	for _, d := range []string{in.web, in.bin, in.tmp, in.logs, in.fakes} {
+	for _, d := range []string{in.web, in.bin, in.tmp, in.logs, in.fakes, filepath.Dir(hostGh)} {
 		mkdir(t, d, 0o700)
 	}
 	writeFile(t, filepath.Join(in.fakes, "curl"), []byte(fakeCurl), 0o700)
@@ -255,6 +259,17 @@ func newInstaller(t *testing.T) *installer {
 		skipOrFail(t, "a program in the temporary directory %s cannot run", dir)
 	}
 	return in
+}
+
+// hostGhScript returns install.sh with the gh of the host at path.
+func hostGhScript(t *testing.T, path string) []byte {
+	t.Helper()
+	script := readFile(t, "install.sh")
+	line := regexp.MustCompile(`(?m)^host_gh=/usr/bin/gh$`)
+	if n := len(line.FindAll(script, -1)); n != 1 {
+		t.Fatalf("install.sh has %d lines host_gh=/usr/bin/gh, want 1", n)
+	}
+	return line.ReplaceAll(script, []byte("host_gh="+path))
 }
 
 // privateDir returns a new temporary directory with mode 0700, by its path
@@ -1732,5 +1747,187 @@ func TestInstallFromDirDenies(t *testing.T) {
 				t.Errorf("curl got %q", urls)
 			}
 		})
+	}
+}
+
+// pinFakeGh serves the fake gh as the pinned gh release, and puts its
+// SHA-256 into the copy of the script.
+func (in *installer) pinFakeGh() {
+	in.t.Helper()
+	sum := in.ghRelease()
+	pin := regexp.MustCompile(`(?m)^gh_sha256_amd64=[0-9a-f]{64}$`)
+	script := string(readFile(in.t, in.script))
+	if n := len(pin.FindAllString(script, -1)); n != 1 {
+		in.t.Fatalf("install.sh has %d lines gh_sha256_amd64=, want 1", n)
+	}
+	writeFile(in.t, in.script, []byte(pin.ReplaceAllString(script, "gh_sha256_amd64="+sum)), 0o600)
+}
+
+// hostGhFake is the fake gh as the gh of the host. Its version comes from
+// $FAKE_HOST_GH_VERSION, so that it can differ from the pinned gh.
+var hostGhFake = strings.ReplaceAll(fakeGh, "FAKE_GH_VERSION", "FAKE_HOST_GH_VERSION")
+
+// TestInstallHostGh: without --gh, the script uses the gh of the host when
+// only root (here: the test user) can change it and it is 2.93.0 or newer.
+// A missing gh, a gh that is too old, and a gh with no version that the
+// script can read get the pinned gh. A gh of the host that another user
+// can change stops the script before any download.
+func TestInstallHostGh(t *testing.T) {
+	ghURL := "https://" + ghPath + "2.102.0/gh_2.102.0_linux_amd64.tar.gz"
+	for _, tt := range []struct {
+		name   string
+		host   bool     // make the gh of the host
+		env    []string // for the script
+		pinned bool     // the pinned gh is downloaded and checks
+		say    string   // a line of the output; HOST is the gh of the host
+	}{
+		{"good", true, []string{"FAKE_HOST_GH_VERSION=2.106.1"}, false, "Using the host's gh to check the attestation: HOST, gh 2.106.1."},
+		{"exactly the minimum", true, []string{"FAKE_HOST_GH_VERSION=2.93.0"}, false, "Using the host's gh to check the attestation: HOST, gh 2.93.0."},
+		{"missing", false, nil, true, "Using the pinned gh to check the attestation: "},
+		{"too old", true, []string{"FAKE_HOST_GH_VERSION=2.45.0"}, true, "The host's gh HOST is gh 2.45.0, older than 2.93.0, so the script uses the pinned gh 2.102.0."},
+		{"no readable version", true, []string{"FAKE_HOST_GH_VERSION=2.93.0-rc.1"}, true, "The host's gh HOST prints no version that the script can read, so the script uses the pinned gh 2.102.0."},
+		{"version fails", true, []string{"FAKE_HOST_GH_VERSION_EXIT=3"}, true, "The host's gh HOST prints no version that the script can read"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := newInstaller(t)
+			in.latest("v0.2.0")
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.pinFakeGh()
+			if tt.host {
+				writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+			}
+			in.env = append(in.env, tt.env...)
+			r := in.run()
+			if r.code != 0 {
+				t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+			}
+			if say := strings.ReplaceAll(tt.say, "HOST", in.hostGh); !strings.Contains(r.stdout, say) {
+				t.Errorf("the output has no %q:\n%s", say, r.stdout)
+			}
+			if got := slices.Contains(in.urls(), ghURL); got != tt.pinned {
+				t.Errorf("gh downloaded: %v, want %v (URLs %q)", got, tt.pinned, in.urls())
+			}
+			// gh-path holds the path of the last gh that ran: the one that
+			// checked the attestation.
+			args := in.log("gh-args")
+			if !in.ghChecked() || len(args) < 3 {
+				t.Fatalf("gh attestation verify did not run: %q", args)
+			}
+			want := in.hostGh
+			if tt.pinned {
+				want = filepath.Join(filepath.Dir(args[2]), "gh", "gh_2.102.0_linux_amd64", "bin", "gh")
+				if !strings.Contains(r.stdout, "Using the pinned gh to check the attestation: "+want+", gh 2.102.0.") {
+					t.Errorf("the output does not name the pinned gh %s:\n%s", want, r.stdout)
+				}
+			}
+			if got := in.log("gh-path"); len(got) != 1 || got[0] != want {
+				t.Errorf("the gh that checked is %q, want %s", got, want)
+			}
+			if got := files(t, in.bin); got["pullgate"] != "-rwxr-xr-x "+string(fakePullgate("amd64", "pullgate 0.2.0")) {
+				t.Errorf("the bin directory holds %q", got)
+			}
+		})
+	}
+}
+
+// fakeStat is a stat that says that the file $FAKE_STAT_OTHER is owned by
+// user 4242. A test cannot make a file of another user.
+const fakeStat = `#!/bin/sh
+if [ "$3" = "$FAKE_STAT_OTHER" ]; then
+	echo "4242 755"
+	exit 0
+fi
+exec REAL "$@"
+`
+
+// TestInstallHostGhDenies: a gh of the host that another user can change,
+// that another user owns, or that is a link or not a file, stops the
+// script before any download. --gh still wins over the gh of the host.
+func TestInstallHostGhDenies(t *testing.T) {
+	realStat, err := exec.LookPath("stat")
+	if err != nil {
+		skipOrFail(t, "stat is not installed")
+	}
+	for _, tt := range []struct {
+		name  string
+		setup func(in *installer)
+		want  string // HOST is the gh of the host
+	}{
+		{"others can write", func(in *installer) {
+			writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+			chmod(t, in.hostGh, 0o757)
+		}, "group or others can write to HOST; only root or user " + strconv.Itoa(os.Geteuid()) + " may (fix it with chmod go-w, or use another path)"},
+		{"group can write", func(in *installer) {
+			writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+			chmod(t, in.hostGh, 0o775)
+		}, "group or others can write to HOST"},
+		{"directory others can write", func(in *installer) {
+			writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+			chmod(t, filepath.Dir(in.hostGh), 0o777)
+		}, "group or others can write to " + "HOSTDIR"},
+		{"another user's", func(in *installer) {
+			writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+			writeFile(t, filepath.Join(in.fakes, "stat"), []byte(strings.ReplaceAll(fakeStat, "REAL", realStat)), 0o700)
+			in.env = append(in.env, "FAKE_STAT_OTHER="+in.hostGh)
+		}, "HOST is owned by user 4242; it must be owned by root or user " + strconv.Itoa(os.Geteuid())},
+		{"a link", func(in *installer) {
+			if err := os.Symlink(in.gh, in.hostGh); err != nil {
+				t.Fatal(err)
+			}
+		}, "HOST is a link or not a file; put the gh program file itself there, or give its path with --gh (for /update: gh in [updates] of /etc/pullgate/listener.toml)"},
+		{"a directory", func(in *installer) { mkdir(t, in.hostGh, 0o700) }, "HOST is a link or not a file"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := newInstaller(t)
+			in.latest("v0.2.0")
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.pinFakeGh()
+			in.installed(fakePullgate("installed", "pullgate 0.1.0"))
+			tt.setup(in)
+			before := files(t, in.bin)
+			r := in.run()
+			want := strings.ReplaceAll(strings.ReplaceAll(tt.want, "HOSTDIR", filepath.Dir(in.hostGh)), "HOST", in.hostGh)
+			in.checkFailed(r, 1, want, before)
+			if urls := in.urls(); len(urls) != 0 {
+				t.Errorf("curl ran before the check of the gh of the host: %q", urls)
+			}
+			if ran := in.log("gh-path"); ran != nil {
+				t.Errorf("a gh ran: %q", ran)
+			}
+		})
+	}
+	// --gh wins: the bad gh of the host is not looked at.
+	in := newInstaller(t)
+	in.latest("v0.2.0")
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+	chmod(t, in.hostGh, 0o757)
+	if r := in.run("--gh", in.gh); r.code != 0 {
+		t.Fatalf("with --gh: exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	} else if !strings.Contains(r.stdout, "Using the gh of --gh to check the attestation: "+in.gh+", gh 2.102.0.") {
+		t.Errorf("with --gh, the output does not name it:\n%s", r.stdout)
+	}
+}
+
+// TestInstallHostGhInALinkedFolder: the folder of the gh of the host is
+// resolved, as for --gh, so a link in the folder path is fine when the
+// real folders are safe, and the output names the real path.
+func TestInstallHostGhInALinkedFolder(t *testing.T) {
+	in := newInstaller(t)
+	in.latest("v0.2.0")
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+	link := filepath.Join(in.dir, "linked")
+	if err := os.Symlink(filepath.Dir(in.hostGh), link); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, in.script, hostGhScript(t, filepath.Join(link, "gh")), 0o600)
+	in.env = append(in.env, "FAKE_HOST_GH_VERSION=2.106.1")
+	r := in.run()
+	if r.code != 0 {
+		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	}
+	if want := "Using the host's gh to check the attestation: " + in.hostGh + ", gh 2.106.1."; !strings.Contains(r.stdout, want) {
+		t.Errorf("the output has no %q:\n%s", want, r.stdout)
 	}
 }

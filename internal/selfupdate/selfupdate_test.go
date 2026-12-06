@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1059,6 +1060,59 @@ func TestUpdateThroughTheSourceDenies(t *testing.T) {
 		one(t, ms, spool.KindReply, "cannot get the files of the release")
 		if _, err := os.Lstat(filepath.Join(filepath.Dir(r.bin), ".pullgate.prev")); err == nil {
 			t.Fatal("the old binary is kept after a failure before the install")
+		}
+	})
+}
+
+// TestUpdateWithoutUpdatesGH: with no [updates] gh, install.sh picks the
+// gh itself (DESIGN.md section 15). A good gh of the host checks the
+// release, and no gh is downloaded. With no gh on the host, install.sh
+// downloads the pinned gh; here the fake GitHub does not have it, so the
+// look fails and nothing is offered.
+func TestUpdateWithoutUpdatesGH(t *testing.T) {
+	hostGH := func(r *rig, path string) {
+		t.Helper()
+		line := regexp.MustCompile(`(?m)^host_gh=/usr/bin/gh$`)
+		if n := len(line.FindAllString(r.u.Script, -1)); n != 1 {
+			t.Fatalf("install.sh has %d lines host_gh=/usr/bin/gh, want 1", n)
+		}
+		r.u.Script = line.ReplaceAllString(r.u.Script, "host_gh="+path)
+		r.u.Cfg.Updates.GH = ""
+	}
+	t.Run("the host's gh", func(t *testing.T) {
+		r := newRig(t)
+		gh := r.u.Cfg.Updates.GH
+		hostGH(r, gh)
+		r.publish(release{version: "0.3.0"})
+		q := r.ask(release{version: "0.3.0"})
+		if res, ms := r.tap(q.Code, "apply"); res != ResInstalled {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		b, err := os.ReadFile(filepath.Join(r.web, "verify-calls"))
+		if err != nil {
+			t.Fatal("verify-release of the installed pullgate was not called")
+		}
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("want a check before the question and one on Apply, got %q", lines)
+		}
+		for _, l := range lines {
+			if !strings.HasSuffix(l, " --gh "+gh) {
+				t.Errorf("the check %q does not use the host's gh %s", l, gh)
+			}
+		}
+	})
+	t.Run("no gh on the host", func(t *testing.T) {
+		r := newRig(t)
+		hostGH(r, filepath.Join(t.TempDir(), "missing", "gh"))
+		r.publish(release{version: "0.3.0"})
+		res, ms := r.update()
+		if res != ResChecked {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		one(t, ms, spool.KindNotice, "Could not look for a new release", "cannot download gh_2.102.0_linux_amd64.tar.gz")
+		if _, err := os.Stat(filepath.Join(r.web, "verify-calls")); err == nil {
+			t.Error("verify-release ran without a gh")
 		}
 	})
 }

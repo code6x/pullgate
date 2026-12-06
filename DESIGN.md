@@ -1471,13 +1471,18 @@ so a host that reaches GitHub only through a proxy can still update
 (TLS, the SHA-256 and the attestation protect what comes through it).
 These steps have 8 minutes and `install.sh` then 12: together the 20
 minutes that `install.sh` had for its downloads before. Without
-`[updates] gh`, `install.sh` also downloads gh in these 12 minutes; on a
-slow link, set `[updates] gh`. Then root runs the
+`[updates] gh`, `install.sh` picks the gh as in section 16, step 10: the
+host's `/usr/bin/gh` when only root can change it and it is 2.93.0 or
+newer, else it downloads the pinned gh in these 12 minutes; on a slow
+link with no good `/usr/bin/gh`, set `[updates] gh`. `[updates] gh` is
+passed as `--gh`, as before. `pullgate doctor` shows which gh `/update`
+will use (section 18). Then root runs the
 built-in `install.sh --check-only --from-dir
 /var/lib/pullgate/_update/tmp/release --version X.Y.Z
 --verify-with-installed` with `TMPDIR=/var/lib/pullgate/_update/tmp`,
 and removes the folder after it. The script downloads no release file
-(only gh, pinned, when `[updates] gh` is not set); it does
+(only the pinned gh, when `[updates] gh` is not set and the host has no
+good `/usr/bin/gh`); it does
 the checks of section 16 on these files (the SHA-256 and the
 attestation; it does not run the new binary before the tap), installs
 nothing, and
@@ -1751,9 +1756,24 @@ download that stops in the middle runs nothing. The steps:
    API answer, `SHA256SUMS` and the bundle; 64 MiB for a tarball.
 9. `SHA256SUMS` must have exactly one line for the tarball, and the SHA-256
    must match.
-10. Get gh: the `--gh` file (gh 2.93.0 or newer), or gh 2.102.0, downloaded
-    and checked against the SHA-256 for this CPU that is written in the
-    script. gh runs with no token and an empty config.
+10. Get gh, and say which one it is (its path, its version, and "the gh
+    of --gh", "the host's gh" or "the pinned gh"):
+    - The `--gh` file (gh 2.93.0 or newer; else the script stops).
+    - Without `--gh`, the host's gh, `/usr/bin/gh` (`host_gh` in the
+      script). It is checked in step 2's place, before any download, as
+      `--gh` is: a regular file, not a link, owned by root (or by the user
+      that runs the script, when it is not root), not writable
+      by group or others, in folders that only root can change. If it is
+      there but fails this check, the script stops: a file in `/usr/bin`
+      that others can change is a broken host, not a reason to use
+      another gh. If it passes, and `gh --version` says 2.93.0 or newer,
+      the script uses it.
+    - Else (no `/usr/bin/gh`, or it is older than 2.93.0, or prints no
+      version that the script can read; the script says which), gh
+      2.102.0, downloaded and checked against the SHA-256 for this CPU
+      that is written in the script.
+
+    gh runs with no token and an empty config.
     The pin is moved by hand (docs/releasing.md, "Move the pinned gh"); a
     monthly workflow opens an issue when a newer gh is out.
 11. Check the attestation of the tarball with the bundle:
@@ -2026,6 +2046,15 @@ The checks:
   gets the checks of every plugin (section 27); its line shows its
   version from `describe`, except from `/doctor`, which does not call
   `describe`.
+- **The gh of `/update`** (sections 15 and 16, step 10), not from
+  `/doctor`: one line `updates gh` that says which gh `install.sh` will
+  use. With `[updates] gh`: that file, checked as verify-gh checks its
+  gh; a check that fails is a problem. Without it, by the rule of
+  `install.sh`: no `/usr/bin/gh` is ok (the pinned gh, downloaded on each
+  check); a `/usr/bin/gh` that is not a regular file, that another user
+  owns, or that others can change is a problem (`install.sh` stops); one
+  that is too old or prints no version is a note (the pinned gh); else
+  ok, the host's gh.
 - **Release sources** (section 31): one line for each source that
   pullgate ships, from the binary (recipe fetch uses source-github in
   its own process): its version and contract. It makes no request to
@@ -4060,11 +4089,12 @@ shipped source and its version (section 18). `pullgate update` finds
 each release of pullgate and gets its files through source-github in
 this process, and the built-in `install.sh --from-dir` checks them
 (sections 15 and 16): it downloads no release file then (only the
-pinned gh, when `[updates] gh` is not set). `install.sh` downloads a
-release by itself only for a first install (where no pullgate and no plugin is
-on the host yet) and for a run by hand: one fixed release URL on
-github.com, checked with the pinned gh (section 16, THREAT-MODEL.md
-T35).
+pinned gh, when `[updates] gh` is not set and the host has no good
+`/usr/bin/gh`). `install.sh` downloads a release by itself only for a
+first install (where no pullgate and no plugin is on the host yet) and
+for a run by hand: one fixed release URL on github.com, checked with the
+host's gh, or the pinned gh on a host without one (section 16,
+THREAT-MODEL.md T35).
 
 ## Windows
 

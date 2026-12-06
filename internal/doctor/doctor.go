@@ -178,6 +178,9 @@ func Run(ctx context.Context, o *Options) int {
 	if lc != nil && lc.Updates.TestServer != "" {
 		d.note("updates", "[updates] test_server is set: pullgate update asks "+lc.Updates.TestServer+" for releases, and whoever can listen on that port can hide new releases. Use it only for tests. Fix: remove test_server from "+o.Listener)
 	}
+	if lc != nil && !o.Public {
+		d.updatesGH(ctx, lc)
+	}
 	d.plugins(ctx, lc, names)
 	for _, n := range names {
 		d.instance(ctx, n, owners)
@@ -1048,6 +1051,64 @@ func (d *doc) verifierGH(ctx context.Context, what, text string) {
 	}
 	d.ok(what, text+", with gh "+verifierGH)
 }
+
+// updatesGH says which gh /update gives install.sh (DESIGN.md section
+// 15): [updates] gh; else the gh of the host; else the pinned gh that
+// install.sh downloads on each check. It follows the rule of install.sh:
+// a gh of the host that another user can change, or that is not a regular
+// file, is a problem, because install.sh stops; one that is too old or
+// prints no version gets the pinned gh.
+func (d *doc) updatesGH(ctx context.Context, lc *config.Listener) {
+	const what = "updates gh"
+	ctx, cancel := context.WithTimeout(ctx, verifierGHLimit)
+	defer cancel()
+	if g := lc.Updates.GH; g != "" {
+		// install.sh resolves the folders of --gh (real_dir); so does this.
+		if err := verifygh.CheckGH(ctx, realFolder(g)); err != nil {
+			d.problem(what, "/update checks each release with [updates] gh "+g+", but it cannot use it: "+err.Error()+". Fix: install gh "+verifygh.MinGH+" or newer there as a file of root, or remove gh from [updates] in "+d.o.Listener)
+			return
+		}
+		d.ok(what, "/update checks each release with [updates] gh "+g)
+		return
+	}
+	host := updatesHostGH
+	if _, err := os.Lstat(host); errors.Is(err, fs.ErrNotExist) {
+		d.ok(what, "/update checks each release with the pinned gh of install.sh, downloaded on each check (there is no "+host+")")
+		return
+	}
+	host = realFolder(host)
+	err := safedir.CheckFile(host, 0, false)
+	if err != nil && d.o.UID != 0 && safedir.CheckFile(host, d.o.UID, false) == nil {
+		err = nil
+	}
+	if err == nil {
+		err = safedir.CheckParents(filepath.Dir(host), d.o.UID)
+	}
+	if err != nil {
+		d.problem(what, "/update stops, because install.sh refuses the host's gh: "+err.Error())
+		return
+	}
+	if err := verifygh.CheckGH(ctx, host); err != nil {
+		d.note(what, "/update checks each release with the pinned gh of install.sh, downloaded on each check, because the host's gh cannot be used: "+err.Error()+". Fix: install gh "+verifygh.MinGH+" or newer from GitHub's package repository, or leave it as it is")
+		return
+	}
+	d.ok(what, "/update checks each release with the host's gh "+host)
+}
+
+// realFolder returns path with the links in its folder resolved, as
+// real_dir of install.sh does; the file itself stays as it is. When the
+// folder cannot be resolved, path comes back, and its check fails.
+func realFolder(path string) string {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return path
+	}
+	return filepath.Join(dir, filepath.Base(path))
+}
+
+// updatesHostGH is the gh of the host that install.sh uses when
+// [updates] gh is not set (host_gh in install.sh); tests give a fake.
+var updatesHostGH = verifygh.DefaultGH
 
 // verifierGH is the gh of verify-gh, and verifierGHLimit the time limit
 // of its check; tests give a fake and a short limit.
