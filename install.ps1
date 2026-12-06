@@ -32,6 +32,100 @@ function Register-PullgateTask {
         -Principal $principal -Settings $settings -Force | Out-Null
 }
 
+# Assert-PullgateTrustedFile stops unless only SYSTEM, Administrators and
+# TrustedInstaller can change the file at Path, as pullgate checks its own
+# files on Windows. They must own it and each folder above it. No other
+# account may write, delete or take the file, or change its ACL. A folder
+# above it may let others add new files (as C:\ and ProgramData do), but
+# not delete or replace what is in it. A reparse point is refused.
+function Assert-PullgateTrustedFile {
+    param([string]$Path, [string]$Fix)
+    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    # Write data, append, write attributes, delete, delete a child, change
+    # the ACL or the owner, generic all or write.
+    $fileWrite = 0x500D0156
+    # In a folder: delete, delete a child, change the ACL or the owner,
+    # generic all.
+    $folderWrite = 0x100D0040
+    $sid = [System.Security.Principal.SecurityIdentifier]
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item -or $item.PSIsContainer) {
+        throw "$Path is not a file. Fix: $Fix."
+    }
+    $current = $item.FullName
+    $mask = $fileWrite
+    while ($current) {
+        $entry = Get-Item -LiteralPath $current -Force
+        if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            throw "$current is a link or another reparse point. Fix: $Fix."
+        }
+        $acl = Get-Acl -LiteralPath $current
+        if ($trusted -notcontains $acl.GetOwner($sid).Value) {
+            throw "$current is not owned by SYSTEM or Administrators. Fix: $Fix."
+        }
+        foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
+            if ($rule.AccessControlType -ne 'Allow' -or $trusted -contains $rule.IdentityReference.Value) { continue }
+            if ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+            if ([long]$rule.FileSystemRights -band $mask) {
+                throw "Users other than SYSTEM and Administrators can change $current. Fix: $Fix."
+            }
+        }
+        $parent = Split-Path -LiteralPath $current -Parent
+        if (-not $parent -or $parent -eq $current) { break }
+        $current = $parent
+        $mask = $folderWrite
+    }
+}
+
+# Assert-PullgateGh stops unless the GitHub CLI at Gh is 2.93.0 or newer
+# (as install.sh needs) and only SYSTEM and Administrators can change it.
+function Assert-PullgateGh {
+    param([string]$Gh)
+    $fix = 'install GitHub CLI 2.93.0 or newer for all users in Program Files'
+    if (-not (Test-Path -LiteralPath $Gh -PathType Leaf)) {
+        throw "GitHub CLI is missing: $Gh. Fix: $fix."
+    }
+    Assert-PullgateTrustedFile -Path $Gh -Fix $fix
+    $first = @(& $Gh --version)[0]
+    if ($LASTEXITCODE -ne 0 -or "$first" -notmatch '\Agh version ([0-9]+\.[0-9]+\.[0-9]+)( |\z)') {
+        throw "$Gh prints no version that the installer can read. Fix: $fix."
+    }
+    $have = [version]$Matches[1]
+    if ($have -lt [version]'2.93.0') {
+        throw "$Gh is gh $have, older than 2.93.0. Fix: $fix."
+    }
+    Write-Output "GitHub CLI $have at $Gh checks the release."
+}
+
+# Confirm-PullgateRelease checks the build attestation of the archive. An
+# installed pullgate.exe with verify-release checks it, with the policy
+# built into it, so the old version checks the new one. A first install,
+# or an installed version without verify-release, checks it with the
+# GitHub CLI, after Assert-PullgateGh.
+function Confirm-PullgateRelease {
+    param([string]$Archive, [string]$Bundle, [string]$Sha256, [string]$Installed, [string]$Gh, [string]$Repo)
+    if (Test-Path -LiteralPath $Installed -PathType Leaf) {
+        Assert-PullgateTrustedFile -Path $Installed -Fix "restore the ACL of $Installed, or remove the pullgate task and install again"
+        $usage = (& $Installed help) -join "`n"
+        if ($usage -match 'verify-release') {
+            Write-Output "The installed $Installed checks the release (verify-release)."
+            & $Installed verify-release --file $Archive --bundle $Bundle --sha256 $Sha256.ToLowerInvariant() --gh $Gh
+            if ($LASTEXITCODE -ne 0) {
+                throw 'The installed pullgate refused the release: its build attestation is not valid. Read the error above. Fix: download the archive, SHA256SUMS and the bundle again from the same release; do not use this release if it fails again.'
+            }
+            return
+        }
+        Write-Output "The installed $Installed cannot check a release, so GitHub CLI checks it."
+    }
+    Assert-PullgateGh -Gh $Gh
+    & $Gh attestation verify $Archive --bundle $Bundle --repo $Repo `
+        --cert-identity "https://github.com/$Repo/.github/workflows/release.yml@refs/heads/main" `
+        --deny-self-hosted-runners
+    if ($LASTEXITCODE -ne 0) {
+        throw 'The release attestation failed. Download the archive and bundle from the same release.'
+    }
+}
+
 function Stop-PullgateTask {
     $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
     if ($task -and $task.State -eq 'Running') {
@@ -77,15 +171,7 @@ try {
     }
 
     $gh = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'GitHub CLI\gh.exe'
-    if (-not (Test-Path -LiteralPath $gh -PathType Leaf)) {
-        throw 'GitHub CLI is missing. Install it for all users in Program Files.'
-    }
-    & $gh attestation verify $archive --bundle $bundle --repo $repo `
-        --cert-identity "https://github.com/$repo/.github/workflows/release.yml@refs/heads/main" `
-        --deny-self-hosted-runners
-    if ($LASTEXITCODE -ne 0) {
-        throw 'The release attestation failed. Download the archive and bundle from the same release.'
-    }
+    Confirm-PullgateRelease -Archive $archive -Bundle $bundle -Sha256 $hashes[0] -Installed $installed -Gh $gh -Repo $repo
 
     $tar = Join-Path ([Environment]::SystemDirectory) 'tar.exe'
     & $tar -xf $archive -C $stage 'pullgate.exe'

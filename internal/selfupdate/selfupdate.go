@@ -1,3 +1,5 @@
+//go:build linux
+
 // Package selfupdate is "pullgate update" (DESIGN.md section 15). Root
 // looks for a new release of pullgate with the copy of install.sh that is
 // built into the binary, sends a notice or asks the owner, and installs
@@ -33,9 +35,6 @@ import (
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
-
-// Repo is where the releases come from. install.sh has the same name.
-const Repo = "code6x/pullgate"
 
 // RootPath is the PATH of every program root runs here, as in install.sh.
 const RootPath = "/usr/sbin:/usr/bin:/sbin:/bin"
