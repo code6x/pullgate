@@ -70,7 +70,7 @@ function Assert-PullgateTrustedFile {
                 throw "Users other than SYSTEM and Administrators can change $current. Fix: $Fix."
             }
         }
-        $parent = Split-Path -LiteralPath $current -Parent
+        $parent = [System.IO.Path]::GetDirectoryName($current)
         if (-not $parent -or $parent -eq $current) { break }
         $current = $parent
         $mask = $folderWrite
