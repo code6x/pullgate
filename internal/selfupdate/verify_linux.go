@@ -82,7 +82,7 @@ func verifyWith(ctx context.Context, rules []ReleaseRules, c verify.Caller, id s
 	name := filepath.Base(file)
 	var sets []ReleaseRules
 	for _, r := range rules {
-		if r.Name == nil || r.Policy.Repository == "" || r.Policy.Workflow == "" {
+		if r.Name == nil || r.Policy.Repository == "" || r.Policy.RepositoryID == "" || r.Policy.Workflow == "" || r.Policy.Ref == "" {
 			return verify.Claims{}, errors.New("a rule set for a release of pullgate has no name pattern or no policy. This is a bug in pullgate; install a release by hand with install.sh")
 		}
 		if r.Name.MatchString(name) {
@@ -90,7 +90,11 @@ func verifyWith(ctx context.Context, rules []ReleaseRules, c verify.Caller, id s
 		}
 	}
 	if len(sets) == 0 {
-		return verify.Claims{}, fmt.Errorf("%s is not the name of a Linux tarball of a pullgate release (pullgate_X.Y.Z_linux_ARCH.tar.gz). Fix: keep the name of the release file", name)
+		pats := make([]string, len(rules))
+		for i, r := range rules {
+			pats[i] = r.Name.String()
+		}
+		return verify.Claims{}, fmt.Errorf("%s is not the name of a Linux tarball of a pullgate release (pullgate_X.Y.Z_linux_ARCH.tar.gz; this pullgate accepts %s). Fix: keep the name of the release file", name, strings.Join(pats, " or "))
 	}
 	if !sumRE.MatchString(sum) {
 		return verify.Claims{}, fmt.Errorf("--sha256 must be 64 hex digits in lower case")
