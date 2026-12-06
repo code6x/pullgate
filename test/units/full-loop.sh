@@ -990,9 +990,10 @@ if printf '%s\n' "$doctor_out" | grep -q '^PROBLEM'; then
 fi
 # A note is no problem, but here every check must be ok: only the note
 # that Telegram was not checked (no --telegram), and the note that check
-# and summary use the default sandbox (check_sandbox, issue #86), are
-# expected.
-if printf '%s\n' "$doctor_out" | grep '^note' | grep -v -e '^note *telegram: not checked' -e '^note *check sandbox: default '; then
+# and summary use the default sandbox (check_sandbox, issue #86), and
+# the note of [updates] test_server (the fake release server of this
+# test), are expected.
+if printf '%s\n' "$doctor_out" | grep '^note' | grep -v -e '^note *telegram: not checked' -e '^note *check sandbox: default ' -e '^note *updates: \[updates\] test_server is set'; then
 	err "pullgate doctor printed a note (above); on this host every check must be ok"
 fi
 
