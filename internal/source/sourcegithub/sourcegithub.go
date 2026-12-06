@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -74,6 +75,11 @@ type Impl struct {
 	// no proxy, and redirects only to HTTPS (GitHub sends a release file
 	// to its storage), at most 5.
 	Client *http.Client
+	// Proxy uses the proxy of https_proxy and no_proxy for the default
+	// client, as curl in install.sh does: pullgate update sets it, so a
+	// host that reaches GitHub only through a proxy can still update. TLS,
+	// the SHA-256 and the attestation protect what comes through it.
+	Proxy bool
 }
 
 var _ source.Impl = (*Impl)(nil)
@@ -91,9 +97,13 @@ func (i *Impl) client(test bool) *http.Client {
 	if i.Client != nil {
 		return i.Client
 	}
+	var proxy func(*http.Request) (*url.URL, error)
+	if i.Proxy {
+		proxy = http.ProxyFromEnvironment
+	}
 	return &http.Client{
 		Timeout:   10 * time.Minute,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, Proxy: nil},
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, Proxy: proxy},
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			local := test && r.URL.Scheme == "http" && r.URL.Hostname() == "127.0.0.1"
 			if len(via) > 5 || (r.URL.Scheme != "https" && !local) {

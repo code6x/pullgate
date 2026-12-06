@@ -1464,7 +1464,12 @@ evidence that the source names for the tarball, else
 `pullgate_X.Y.Z.sigstore.json`), into a new folder of root,
 `/var/lib/pullgate/_update/tmp/release` (0700), under the names that
 `install.sh` uses. An error here (the release or a file is missing, no
-answer) counts as "no answer from GitHub" below. Then root runs the
+answer) counts as "no answer from GitHub" below. Here source-github uses
+the proxy of `https_proxy` and `no_proxy`, as curl in `install.sh` did,
+so a host that reaches GitHub only through a proxy can still update
+(TLS, the SHA-256 and the attestation protect what comes through it).
+These steps have 8 minutes and `install.sh` then 12: together the 20
+minutes that `install.sh` had for its downloads before. Then root runs the
 built-in `install.sh --check-only --from-dir
 /var/lib/pullgate/_update/tmp/release --version X.Y.Z
 --verify-with-installed` with `TMPDIR=/var/lib/pullgate/_update/tmp`,
@@ -3892,7 +3897,8 @@ project OWNER/REPO.
   bundle for all files).
 - `fetch`: `GET https://github.com/OWNER/REPO/releases/download/vX.Y.Z/NAME`.
 
-Every request has TLS 1.2 or newer and no proxy. A redirect must stay on
+Every request has TLS 1.2 or newer and no proxy (only `pullgate update`
+uses the proxy of `https_proxy`, section 15). A redirect must stay on
 HTTPS (GitHub sends release files to its storage), at most 5. An answer
 of the API is read up to 1 MiB (a release with some hundreds of assets
 is refused). It sends no token: the API allows 60 requests an hour for

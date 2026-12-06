@@ -53,8 +53,10 @@ const RepeatSecurity = 23 * time.Hour
 
 // Limits of the programs that root runs here.
 const (
-	scriptTimeout = 20 * time.Minute // install.sh: gh attestation verify (and gh, if not set)
+	// The source steps and install.sh share the 20 minutes that install.sh
+	// had for its downloads before, so the unit's 30 minutes still fit.
 	sourceTimeout = 8 * time.Minute  // getRelease: resolve and the three files
+	scriptTimeout = 12 * time.Minute // install.sh: gh attestation verify (and gh, if not set)
 	runTimeout    = time.Minute      // pullgate version, pullgate units
 	maxOutput     = 256 << 10        // the output of install.sh that is kept
 	maxUnitsJSON  = 1 << 20          // the output of pullgate units
@@ -181,7 +183,7 @@ func (u *Updater) source() (source.Caller, string, source.Ref) {
 	if u.Source != nil && u.SourceID != "" {
 		return u.Source, u.SourceID, ref
 	}
-	return source.Local{ID: source.GitHub, Impl: &sourcegithub.Impl{}}, source.GitHub, ref
+	return source.Local{ID: source.GitHub, Impl: &sourcegithub.Impl{Proxy: true}}, source.GitHub, ref
 }
 
 // The limits of the files of a release, as install.sh has them.
@@ -199,14 +201,14 @@ const (
 // install.sh checks the SHA-256 and the installed pullgate checks the
 // attestation.
 func (u *Updater) getRelease(ctx context.Context, version string) (string, string, error) {
-	// One limit for all the steps, so that they and install.sh stay
-	// within the time of the unit.
+	// One limit for all the steps; with scriptTimeout it is the 20
+	// minutes that install.sh had before.
 	ctx, cancel := context.WithTimeout(ctx, sourceTimeout)
 	defer cancel()
 	c, id, ref := u.source()
 	rel, err := source.Resolve(ctx, c, id, source.ResolveIn{Ref: ref, Version: version})
 	if err != nil {
-		return "", "", err
+		return "", "", fmt.Errorf("%w. Fix: check that this host reaches GitHub, then send /update", err)
 	}
 	if version == source.Latest && !newer(rel.Version, u.Version) {
 		return rel.Version, "", nil
@@ -219,23 +221,28 @@ func (u *Updater) getRelease(ctx context.Context, version string) (string, strin
 	}
 	for _, n := range []string{tarball, source.SumsFile, from} {
 		if !rel.Has(n) {
-			return rel.Version, "", fmt.Errorf("the release %s has no file %s", rel.Version, n)
+			return rel.Version, "", fmt.Errorf("the release %s has no file %s. Fix: wait until the release has all its files, then send /update", rel.Version, n)
 		}
 	}
 	dir := filepath.Join(u.tmpDir(), "release")
+	folderErr := func(err error) error {
+		return fmt.Errorf("%w. Fix: check that root can write %s and that the disk is not full, then send /update", err, u.tmpDir())
+	}
 	if err := os.RemoveAll(dir); err != nil {
-		return rel.Version, "", err
+		return rel.Version, "", folderErr(err)
 	}
 	if err := os.Mkdir(dir, 0o700); err != nil {
-		return rel.Version, "", err
+		return rel.Version, "", folderErr(err)
 	}
 	for _, f := range []struct {
 		name, as string
 		max      int64
 	}{{tarball, tarball, maxTarball}, {source.SumsFile, source.SumsFile, maxSmall}, {from, bundle, maxSmall}} {
 		b, err := source.Fetch(ctx, c, id, u.UID, source.FetchIn{Ref: ref, Version: rel.Version, Name: f.name, Max: f.max})
-		if err == nil {
-			err = os.WriteFile(filepath.Join(dir, f.as), b, 0o600)
+		if err != nil {
+			err = fmt.Errorf("%w. Fix: check that this host reaches GitHub, then send /update", err)
+		} else if werr := os.WriteFile(filepath.Join(dir, f.as), b, 0o600); werr != nil {
+			err = folderErr(werr)
 		}
 		if err != nil {
 			_ = os.RemoveAll(dir)

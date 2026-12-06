@@ -252,7 +252,7 @@ func TestListenerUpdates(t *testing.T) {
 	for _, bad := range []string{
 		"listener_user = \"root;x\"", "listener_user = \"-x\"", "gh = \"gh\"", "gh = \"/usr/bin/../bin/gh\"",
 		"skip_attestation = true", "check = \"no\"", "test_server = \"https://github.com\"",
-		"test_server = \"http://127.0.0.1\"", "test_server = \"http://127.0.0.1:80@example.com\"",
+		"test_server = \"http://127.0.0.1\"", "test_server = \"http://127.0.0.1:80@example.com\"", "test_server = \"http://127.0.0.1:99999\"",
 	} {
 		if err := os.WriteFile(p, []byte(body+"[updates]\n"+bad+"\n"), 0o600); err != nil {
 			t.Fatal(err)

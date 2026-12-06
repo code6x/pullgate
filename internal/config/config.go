@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -837,13 +838,19 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 	if g := c.Updates.GH; g != "" && (!filepath.IsAbs(g) || filepath.Clean(g) != g || strings.HasPrefix(g, "-")) {
 		return nil, fmt.Errorf("%s: updates.gh: %q is not a clean absolute path. Fix: give the path of the gh program, such as \"/usr/bin/gh\", or remove the key", path, g)
 	}
-	if t := c.Updates.TestServer; t != "" && !testServerRE.MatchString(t) {
+	if t := c.Updates.TestServer; t != "" && (!testServerRE.MatchString(t) || !validPort(strings.TrimPrefix(t, "http://127.0.0.1:"))) {
 		return nil, fmt.Errorf("%s: updates.test_server: %q is not http://127.0.0.1:PORT. Fix: remove the key; it is only for tests with a fake release server", path, t)
 	}
 	return c, nil
 }
 
 var testServerRE = regexp.MustCompile(`^http://127\.0\.0\.1:[1-9][0-9]{0,4}$`)
+
+// validPort is true for a port number 1-65535.
+func validPort(s string) bool {
+	n, err := strconv.Atoi(s)
+	return err == nil && n >= 1 && n <= 65535
+}
 
 // CheckAPIURL checks the URL of an API: https:// with a host, or
 // http://127.0.0.1:PORT for tests. No user info, which could hide another

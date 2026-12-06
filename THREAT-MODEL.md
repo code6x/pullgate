@@ -1530,7 +1530,9 @@ its files. The risks:
   source-github, and only `recipe fetch --source` on root's command line
   names another. The release itself never chooses the ref.
 - **A network attacker or a redirect.** source-github uses TLS 1.2 or
-  newer with no proxy, and a redirect must stay on HTTPS, at most 5. A
+  newer with no proxy (`pullgate update` uses the proxy of
+  `https_proxy`, as curl did before: TLS, the SHA-256 and the
+  attestation still hold), and a redirect must stay on HTTPS, at most 5. A
   test server on plain http is only `127.0.0.1`, with a warning.
 - **A source with root's power.** `fetch` writes into a folder of root,
   so a source of the catalog runs `fetch` as root, like the downloads

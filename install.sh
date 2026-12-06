@@ -683,7 +683,7 @@ download_release() {
 # the temporary directory are what the checks below read.
 copy_release() {
 	if [ ! -d "$from_dir" ] || [ -L "$from_dir" ]; then
-		die "--from-dir $from_dir is not a directory; this is a bug in pullgate update"
+		die "--from-dir $from_dir is not a directory. Fix: give the folder that holds the tarball, SHA256SUMS and the bundle of the release"
 	fi
 	real_dir "$from_dir"
 	check_tree "$real" own

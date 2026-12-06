@@ -380,7 +380,9 @@ gh = "/usr/bin/gh"          # the gh that checks the attestation, as install.sh 
 `pullgate update` finds the release and gets its files through the
 release source `code6x.pullgate/source-github`
 ([DESIGN.md section 31](DESIGN.md#31-release-sources-source-plugins)),
-so the host must reach `api.github.com` and `github.com`. Then the
+so the host must reach `api.github.com`, `github.com` and GitHub's
+release storage, where `github.com` redirects the downloads (directly,
+or through the proxy of `https_proxy`). Then the
 built-in `install.sh --from-dir` checks those files and downloads no
 release file (only the pinned gh, when `gh` is not set). `install.sh`
 downloads a release by itself only when you run it by hand, for example
