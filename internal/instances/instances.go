@@ -421,7 +421,7 @@ func Decide(old, cur *File, v *View) (*Plan, error) {
 			return nil, fmt.Errorf("the entry %s names its recipe by a URL of %s, but this manager gets the recipes of %s from the source %s at %s. Fix: give project, version and file instead of recipe", e.Name, src.Base, project, a.SourceID(), a.SourceBase())
 		}
 	} else {
-		if a.Source == "" && a.Base == "" {
+		if a.SourceID() == config.DefaultSource && a.Base == "" {
 			return nil, fmt.Errorf("the entry %s names its recipe by project, version and file, but %s is on source-github: its entries give the recipe URL, so that pullgate recipe update can find the next version. Fix: give recipe = %q instead", e.Name, project, "https://github.com/"+e.Project+"/releases/download/v"+e.Version+"/"+e.File)
 		}
 		plugin := a.Source

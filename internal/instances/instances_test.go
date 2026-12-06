@@ -330,6 +330,7 @@ func TestDecideAnotherSourceRefuses(t *testing.T) {
 			v.Allow[0].Source, v.Allow[0].Base = "", "https://git.example.com"
 		}, "give project, version and file"},
 		"by name on plain source-github": {"", good, func(v *View) { v.Allow[0].Source, v.Allow[0].Base = "", "" }, "give recipe = "},
+		"by name, source-github written": {"", good, func(v *View) { v.Allow[0].Source, v.Allow[0].Base = config.DefaultSource, "" }, "give recipe = "},
 		"a project not allowed":          {"", named("example-app", "other-org/other-recipe", "1.2.3", "x_1.2.3.tar.gz", sumA), nil, "may not add"},
 		"older than min_version":         {"", good, func(v *View) { v.Allow[0].MinVersion = "1.3.0" }, "1.3.0 or newer"},
 		"a test base without test_server": {"", good, func(v *View) {
