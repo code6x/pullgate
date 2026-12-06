@@ -150,6 +150,16 @@ type Report struct {
 	AdvisoriesError string // set when the advisories could not be read
 }
 
+// AllPassed says whether gh attestation verify passed for every tarball.
+func (r Report) AllPassed() bool {
+	for _, t := range r.Tarballs {
+		if t.Verify != "passed" {
+			return false
+		}
+	}
+	return true
+}
+
 // Title is the issue title.
 func (r Report) Title() string { return TitlePrefix + r.Latest }
 
@@ -163,6 +173,9 @@ func ReleaseURL(version string) string {
 func (r Report) Body() string {
 	var b strings.Builder
 	b.WriteString(Marker + "\n")
+	if !r.AllPassed() {
+		b.WriteString("**A check below did not pass. Do not use these SHA-256s before you find out why.**\n\n")
+	}
 	fmt.Fprintf(&b, "gh %s is out. `install.sh` pins gh %s.\n\n", r.Latest, r.Pinned)
 	fmt.Fprintf(&b, "Release: %s\n\n", ReleaseURL(r.Latest))
 	fmt.Fprintf(&b, "## SHA-256 from `gh_%s_checksums.txt`\n\n```\n", r.Latest)
@@ -175,7 +188,7 @@ func (r Report) Body() string {
 	for _, t := range r.Tarballs {
 		fmt.Fprintf(&b, "- `linux_%s`: %s\n", t.Arch, t.Verify)
 	}
-	fmt.Fprintf(&b, "\n## Advisories of cli/cli since gh %s\n\n", r.Pinned)
+	fmt.Fprintf(&b, "\n## Advisories of cli/cli published since gh %s came out\n\n", r.Pinned)
 	switch {
 	case r.AdvisoriesError != "":
 		fmt.Fprintf(&b, "Could not read them: %s. Look at https://github.com/cli/cli/security/advisories by hand.\n", codeSpan(r.AdvisoriesError))
@@ -193,7 +206,7 @@ func (r Report) Body() string {
 		}
 	}
 	b.WriteString("\n## Move the pin\n\n")
-	b.WriteString("Follow docs/releasing.md, \"Move the pinned gh\": change `gh_version`, `gh_sha256_amd64` and `gh_sha256_arm64` in `install.sh` together, check each tarball with `gh attestation verify --repo cli/cli`, and run the tests.\n")
+	b.WriteString("Follow docs/releasing.md, \"Move the pinned gh\": change `gh_version`, `gh_sha256_amd64` and `gh_sha256_arm64` in `install.sh` together, check each tarball with `gh attestation verify --repo cli/cli` yourself, and run the tests. Do not copy the SHA-256s above without your own check.\n")
 	return b.String()
 }
 
@@ -272,6 +285,9 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := upsertIssue(ctx, cfg, r); err != nil {
 		return err
 	}
+	if !r.AllPassed() {
+		return errors.New("the issue is written, but gh attestation verify did not pass for every tarball; see the log above")
+	}
 	if r.AdvisoriesError != "" {
 		return errors.New("the issue is written, but the advisories could not be read; see the log above")
 	}
@@ -323,7 +339,11 @@ func apiDo(ctx context.Context, cfg Config, method, path string, body any, v any
 		return fmt.Errorf("%s %s: the answer is larger than %d bytes", method, path, maxAPI)
 	}
 	if resp.StatusCode/100 != 2 {
-		return fmt.Errorf("%s %s: HTTP %d; check the token's permissions (contents: read, issues: write) and try again", method, path, resp.StatusCode)
+		hint := "look at it on github.com/cli/cli by hand"
+		if strings.HasPrefix(path, "/repos/"+cfg.Repo+"/") {
+			hint = "check the token's permissions (contents: read, issues: write) and try again"
+		}
+		return fmt.Errorf("%s %s: HTTP %d; %s", method, path, resp.StatusCode, hint)
 	}
 	if v == nil {
 		return nil
@@ -485,6 +505,11 @@ func advisories(ctx context.Context, cfg Config, pinned string) ([]Advisory, err
 	q := url.Values{"state": {"published"}, "sort": {"published"}, "direction": {"desc"}, "per_page": {"100"}}
 	if err := apiGet(ctx, cfg, "/repos/cli/cli/security-advisories?"+q.Encode(), &list); err != nil {
 		return nil, err
+	}
+	// One page of 100, newest first. If even the last one is newer than
+	// the pin, the list may be cut: say so rather than show part of it.
+	if len(list) >= 100 && list[len(list)-1].PublishedAt.After(rel.PublishedAt) {
+		return nil, errors.New("more than 100 advisories since the pinned release; the list would be cut")
 	}
 	var out []Advisory
 	for _, a := range list {

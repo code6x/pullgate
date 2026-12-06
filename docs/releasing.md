@@ -232,8 +232,10 @@ workflow"). When a newer gh is out, it opens one issue titled "Update the
 pinned gh to X.Y.Z", or updates the open one. The issue has the release
 link, the two SHA-256 lines from `gh_X.Y.Z_checksums.txt`, the result of
 `gh attestation verify --repo cli/cli` on the runner for each tarball,
-and the advisories of `cli/cli` since the pinned version (those that name
-attestation first). The workflow only writes the issue; it never changes
+and the advisories of `cli/cli` published after the pinned version came
+out (those that name attestation first). An advisory published earlier is
+not listed, even when it affects the pinned version. When a check of a
+tarball does not pass, the issue says so at the top and the run fails. The workflow only writes the issue; it never changes
 `install.sh`. Its code is `cmd/gh-pin-check` and `internal/ghpin`, tested
 with a fake GitHub.
 

@@ -30,6 +30,9 @@ type fakeGitHub struct {
 	mu         sync.Mutex
 	latestTag  string
 	prerelease bool
+	draft      bool
+	postStatus int
+	listStatus int
 	tarballs   map[string][]byte // by CPU
 	sums       string            // the checksums file; "" makes it from tarballs
 	advisories []map[string]any
@@ -78,7 +81,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case isAPI && path == "/repos/cli/cli/releases/latest":
-		js(map[string]any{"tag_name": f.latestTag, "prerelease": f.prerelease, "name": "[click](https://evil.example)"})
+		js(map[string]any{"tag_name": f.latestTag, "prerelease": f.prerelease, "draft": f.draft, "name": "[click](https://evil.example)"})
 	case isAPI && path == "/repos/cli/cli/releases/tags/v2.102.0":
 		js(map[string]any{"tag_name": "v2.102.0", "published_at": "2026-10-15T00:00:00Z"})
 	case isAPI && path == "/repos/cli/cli/security-advisories":
@@ -88,12 +91,20 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		js(f.advisories)
 	case isAPI && path == "/repos/"+testRepo+"/issues" && r.Method == http.MethodGet:
+		if f.listStatus != 0 {
+			http.Error(w, "no", f.listStatus)
+			return
+		}
 		if r.URL.Query().Get("state") != "open" {
 			http.Error(w, "want state=open", http.StatusBadRequest)
 			return
 		}
 		js(f.issues)
 	case isAPI && path == "/repos/"+testRepo+"/issues" && r.Method == http.MethodPost:
+		if f.postStatus != 0 {
+			http.Error(w, "no", f.postStatus)
+			return
+		}
 		var in map[string]string
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		f.posts++
@@ -116,6 +127,10 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		f.downloads = append(f.downloads, name)
 		if name == "gh_"+version+"_checksums.txt" {
 			s := f.sums
+			if s == "404" {
+				http.NotFound(w, r)
+				return
+			}
 			if s == "" {
 				s = fmt.Sprintf("%s  gh_%s_linux_amd64.tar.gz\n%s  gh_%s_linux_arm64.tar.gz\n%s  gh_%s_macOS_arm64.zip\n",
 					sum(f.tarballs["amd64"]), version, sum(f.tarballs["arm64"]), version, sum([]byte("mac")), version)
@@ -286,6 +301,9 @@ func TestOpensIssueThenNothing(t *testing.T) {
 			t.Errorf("the body has no %q:\n%s", want, body)
 		}
 	}
+	if strings.Contains(body, "did not pass") {
+		t.Error("the body has the warning, but every check passed")
+	}
 	if strings.Contains(body, "macOS") {
 		t.Error("the body has the macOS line")
 	}
@@ -392,6 +410,11 @@ func TestDenies(t *testing.T) {
 		{"prerelease", func(f *fakeGitHub) { f.prerelease = true }, "not vX.Y.Z of a final release"},
 		{"tag with text", func(f *fakeGitHub) { f.latestTag = "v" + v + " [x](y)" }, "not vX.Y.Z"},
 		{"tag without v", func(f *fakeGitHub) { f.latestTag = v }, "not vX.Y.Z"},
+		{"draft", func(f *fakeGitHub) { f.draft = true }, "not vX.Y.Z of a final release"},
+		{"checksums too large", func(f *fakeGitHub) { f.sums = strings.Repeat("x", maxChecksum+1) }, "larger than"},
+		{"no checksums file", func(f *fakeGitHub) { f.sums = "404" }, "HTTP 404"},
+		{"cannot open the issue", func(f *fakeGitHub) { f.postStatus = http.StatusForbidden }, "cannot open the issue"},
+		{"cannot list the issues", func(f *fakeGitHub) { f.listStatus = http.StatusForbidden }, "check the token's permissions"},
 		{"no arm64 line", func(f *fakeGitHub) {
 			f.sums = sum(f.tarballs["amd64"]) + "  gh_" + v + "_linux_amd64.tar.gz\n"
 		}, "no line for linux_arm64"},
@@ -411,7 +434,7 @@ func TestDenies(t *testing.T) {
 			if err == nil || !strings.Contains(err.Error(), tt.want) {
 				t.Fatalf("error %v, want %q", err, tt.want)
 			}
-			if f.posts+f.patches != 0 {
+			if f.posts+f.patches != 0 || len(f.issues) != 0 {
 				t.Error("an issue was written")
 			}
 		})
@@ -425,10 +448,10 @@ func TestVerifyResults(t *testing.T) {
 	t.Run("gh fails", func(t *testing.T) {
 		f := newFake(t, v)
 		gh, _ := fakeGh(t, 1)
-		if _, err := run(t, f, gh); err != nil {
-			t.Fatal(err)
+		if _, err := run(t, f, gh); err == nil || !strings.Contains(err.Error(), "did not pass") {
+			t.Fatalf("error %v, want one", err)
 		}
-		if body := f.issues[0]["body"].(string); !strings.Contains(body, "- `linux_amd64`: failed\n") {
+		if body := f.issues[0]["body"].(string); !strings.Contains(body, "- `linux_amd64`: failed\n") || !strings.Contains(body, "**A check below did not pass.") {
 			t.Errorf("body:\n%s", body)
 		}
 	})
@@ -436,8 +459,8 @@ func TestVerifyResults(t *testing.T) {
 		f := newFake(t, v)
 		f.sums = sum([]byte("other")) + "  gh_" + v + "_linux_amd64.tar.gz\n" + sum(f.tarballs["arm64"]) + "  gh_" + v + "_linux_arm64.tar.gz\n"
 		gh, log := fakeGh(t, 0)
-		if _, err := run(t, f, gh); err != nil {
-			t.Fatal(err)
+		if _, err := run(t, f, gh); err == nil {
+			t.Fatal("no error")
 		}
 		body := f.issues[0]["body"].(string)
 		if !strings.Contains(body, "- `linux_amd64`: failed: the SHA-256 of the tarball is not the one in the checksums file") ||
@@ -450,8 +473,8 @@ func TestVerifyResults(t *testing.T) {
 	})
 	t.Run("no gh", func(t *testing.T) {
 		f := newFake(t, v)
-		if _, err := run(t, f, ""); err != nil {
-			t.Fatal(err)
+		if _, err := run(t, f, ""); err == nil {
+			t.Fatal("no error")
 		}
 		if body := f.issues[0]["body"].(string); !strings.Contains(body, "- `linux_amd64`: not run: no gh on the runner") {
 			t.Errorf("body:\n%s", body)
@@ -465,6 +488,12 @@ func TestAdvisoryErrors(t *testing.T) {
 	v := newer(t)
 	for name, change := range map[string]func(f *fakeGitHub){
 		"HTTP 403": func(f *fakeGitHub) { f.advStatus = http.StatusForbidden },
+		"more than one page": func(f *fakeGitHub) {
+			f.advisories = nil
+			for i := 0; i < 100; i++ {
+				f.advisories = append(f.advisories, map[string]any{"ghsa_id": "GHSA-2222-3333-4444", "summary": "x", "published_at": "2026-11-30T00:00:00Z"})
+			}
+		},
 		"bad ID": func(f *fakeGitHub) {
 			f.advisories = []map[string]any{{"ghsa_id": "[x](https://evil.example)", "published_at": "2026-11-30T00:00:00Z"}}
 		},
