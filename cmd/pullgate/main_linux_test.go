@@ -99,7 +99,14 @@ func TestRecipeArgs(t *testing.T) {
 	u := "https://github.com/o/r/releases/download/v1.2.3/f.tar.gz"
 	for _, args := range [][]string{{"recipe"}, {"recipe", "use", "x"}, {"recipe", "fetch", u, "--nope"},
 		{"recipe", "fetch", u, "--verifier="}, {"recipe", "fetch", u, "--verifier", "not an id"},
-		{"recipe", "fetch", u, "--verifier", "code6x.pullgate/verify-gh", "--gh", "/usr/bin/gh"}} {
+		{"recipe", "fetch", u, "--verifier", "code6x.pullgate/verify-gh", "--gh", "/usr/bin/gh"},
+		{"recipe", "fetch", u, "--source", "not an id"},
+		{"recipe", "fetch", "https://git.example.com/o/r/releases/download/v1.2.3/f.tar.gz"},
+		{"recipe", "fetch", "f.tar.gz", "--base", "https://git.example.com", "--project", "o/r", "--version", "1.2.3"},
+		{"recipe", "fetch", "f.tar.gz", "--source", "example.tools/source-x", "--base", "https://git.example.com", "--project", "o/r"},
+		{"recipe", "fetch", "f.tar.gz", "--source", "example.tools/source-x", "--base", "http://git.example.com", "--project", "o/r", "--version", "1.2.3"},
+		{"recipe", "fetch", "f.tar.gz", "--source", "example.tools/source-x", "--base", "https://git.example.com", "--project", "o", "--version", "1.2.3"},
+		{"recipe", "fetch", "../f.tar.gz", "--source", "example.tools/source-x", "--base", "https://git.example.com", "--project", "o/r", "--version", "1.2.3"}} {
 		if code, _, _ := runArgs(t, args...); code != 64 {
 			t.Errorf("pullgate %v: exit %d, want 64", args, code)
 		}

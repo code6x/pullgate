@@ -7,7 +7,8 @@
 # 2. Nothing else: no user, no unit, no config, no folder (issues #49,
 #    #55).
 # 3. It publishes the instance as a recipe on a fake GitHub release
-#    server on 127.0.0.1, with a fake gh, and makes a local bare repo as
+#    server on 127.0.0.1 (its files and the release API), with a fake gh,
+#    and makes a local bare repo as
 #    the remote and a fake Telegram on 127.0.0.1 that taps Apply on every
 #    question. Then `pullgate bootstrap --recipe` checks and unpacks the
 #    recipe, makes the users, the directories, the units and the config
@@ -381,6 +382,11 @@ EOF
 	tar -C "$rdir" --owner=0 --group=0 --numeric-owner -czf "$rel/loop_$1_recipe.tar.gz" .
 	(cd "$rel" && sha256sum "loop_$1_recipe.tar.gz" >SHA256SUMS)
 	printf '{}\n' >"$rel/loop_$1_recipe.sigstore.json"
+	# The release API that source-github asks for the files of the
+	# release (DESIGN.md section 31).
+	api="$rweb/api/v3/repos/example-org/example-recipe/releases/tags"
+	install -d -m 0755 "$api"
+	printf '{"tag_name":"v%s","assets":[{"name":"loop_%s_recipe.tar.gz"},{"name":"SHA256SUMS"},{"name":"loop_%s_recipe.sigstore.json"}]}\n' "$1" "$1" "$1" >"$api/v$1"
 	rm -rf "$rdir"
 }
 make_recipe 1.0.0

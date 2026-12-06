@@ -1928,6 +1928,11 @@ The checks:
   gets the checks of every plugin (section 27); its line shows its
   version from `describe`, except from `/doctor`, which does not call
   `describe`.
+- **Release sources** (section 31): one line for each source that
+  pullgate ships, from the binary (recipe fetch uses source-github in
+  its own process): its version and contract. It makes no request to
+  GitHub. A source of the catalog file gets the checks of every plugin
+  (section 27).
 
 - **Drift** (section 25): a note when `[commands] drift` is set and
   `pullgate-drift@NAME.timer` is not enabled, or the other way round; a
@@ -1952,22 +1957,33 @@ a GitHub release of the project that ships it (code6x/pullgate#55). This
 section has the first step: fetch, check and unpack. README "Recipes" has
 the format and the test options.
 
-`pullgate recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH] [--dir DIR] [--verifier ID]`,
+`pullgate recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH] [--dir DIR] [--verifier ID] [--source ID]`,
+or `pullgate recipe fetch FILE.tar.gz --source ID --base URL --project OWNER/REPO --version X.Y.Z [the same flags]`,
 as root:
 
 1. **The URL** must match
    `https://github.com/OWNER/REPO/releases/download/vX.Y.Z/FILE.tar.gz`
    as a whole (OWNER, REPO and FILE of `A-Za-z0-9_.+-`, not starting with
    `.`). For tests the same path on `http://127.0.0.1:PORT`, with a
-   warning. A redirect must stay on HTTPS (GitHub sends release files to
-   its storage), at most 5. TLS 1.2 or newer, no proxy.
+   warning. source-github knows this form (section 31). With the second
+   form, `--base` is the base URL of a release source of the catalog
+   (`--source`, required), `--project` is OWNER/REPO (the repository that
+   its build attestation must name, and the folder of the unpack),
+   `--version` X.Y.Z, and FILE a name `FILE.tar.gz`.
 2. **gh** is checked before any download (not with `--verifier`): an absolute path, a regular
    file owned by root and not writable by group or others, in safe
    directories (rule 6), version 2.93.0 or newer (the minimum of
    install.sh). It runs with only `PATH`, `LC_ALL`, an empty `HOME` and
    `GH_CONFIG_DIR`, so it has no token.
-3. **Downloads**: the tarball (at most 64 MiB), `SHA256SUMS` and the
-   bundle (at most 1 MiB each), into memory. An HTTP error is a failure.
+3. **Downloads**, through a release source (section 31): source-github
+   in this process, or `--source ID` of the catalog (it must have the
+   user root for `fetch`; another user, an ID that is not in the catalog
+   or not a source is refused before any download). `resolve` lists the
+   files of the release vX.Y.Z; it must have FILE, `SHA256SUMS` and the
+   bundle: `--bundle`, else the evidence that the source names for FILE,
+   else `FILE.sigstore.json` (FILE without `.tar.gz`). Then `fetch` gets
+   the tarball (at most 64 MiB), `SHA256SUMS` and the bundle (at most
+   1 MiB each); core reads each into memory. An error is a failure.
 4. **SHA-256**: `SHA256SUMS` must have exactly one line for FILE, and it
    must match. An add by a manager also pins the SHA-256 of its entry
    (section 23): another one is refused here, before anything is
@@ -1988,11 +2004,13 @@ as root:
    that is not in the catalog or not a verifier is refused before any
    download. `--gh` together with `--verifier` is refused. Core checks the claims of the answer
    against the policy, FILE and the SHA-256 of step 4. Then it prints
-   the repo, the tag, the file, the SHA-256, the identity and the
-   verifier.
+   the repo, the tag, the file, the source, the SHA-256, the identity and
+   the verifier.
 6. **Unpack** into `DIR/.tmp-*` (DIR is
    `/usr/local/lib/pullgate/recipes`; the folders are made 0755 and must
    pass the check of rule 6; `OWNER/REPO` is made only after every check).
+   The record names the source and its base URL when it is not
+   source-github.
    A pax global header (as `git archive` writes) is skipped. Only regular files and folders, with
    clean relative names of `A-Za-z0-9_.+-` and `/`; no `..`, no absolute
    path, no setuid, setgid or sticky bit, no entry named like the record;
@@ -3069,8 +3087,8 @@ pullgate adds an entry for each of them (a **builtin** entry) unless the
 catalog has a `[[plugin]]` with the same `id`. So `pullgate update`
 changes them in the same step as the binary, and they go through the same
 catalog, checks and tests as any other plugin. Today they are
-`sink-http`, `sink-github` (sections 28 and 22), and `verify-gh` and
-`verify-sigstore` (section 29).
+`sink-http`, `sink-github` (sections 28 and 22), `verify-gh` and
+`verify-sigstore` (section 29), and `source-github` (section 31).
 
 **Before each call** root checks again:
 
@@ -3763,6 +3781,117 @@ only receive webhooks needs a relay outside the host that the channel
 polls; the relay is outside the gate, and at the level `chat` it is
 trusted like the channel. At the level `signed` it can drop a decision,
 but not make one.
+
+## 31. Release sources (`source` plugins)
+
+pullgate downloads files from releases: a recipe (section 19), and later
+a release of itself (sections 15 and 16). A **release source** is a
+plugin (section 27) of the type `source` that finds a release of a
+project and downloads its files. pullgate ships
+`code6x.pullgate/source-github`, the releases of a project on
+github.com; it is the only code of pullgate that knows the URLs of
+GitHub releases. Other sources (GitLab releases, Forgejo releases, a
+plain HTTPS folder with `SHA256SUMS`) need no change in core.
+
+**A source is never trusted on its own.** What it downloads is checked
+as before: core hashes each file itself, `SHA256SUMS` must match, and a
+verifier (section 29) checks the evidence against root's policy. A
+hostile source can refuse a release or give a bad file, which these
+checks refuse; it cannot make root accept a file.
+
+**The contract (version 1).** Every call gets a ref: `base`, the base URL
+of the forge or server (`https://HOST[:PORT][/PATH]`, no user, query,
+fragment or trailing `/`; `http` only for a test server on
+`127.0.0.1:PORT`), and `project`, its path (one to four parts of
+`A-Za-z0-9_.+-`, no `.` or `..`). Both come from root's command line or
+host config, never from a commit. Besides `describe`, three operations;
+none reads a commit:
+
+- **`lookup`** `{"base", "project"}` answers `{"project": "…", "id":
+  "…"}`: the canonical path of the project (for example the exact case
+  of the forge), and its stable ID where the forge has one (it stays
+  when the project is renamed, and changes when it is deleted and made
+  again). `describe` lists `stable_id` in `can` when it gives one.
+- **`resolve`** `{"base", "project", "version"}` (X.Y.Z, or `latest`
+  when `describe` lists `latest` in `can`) answers `{"version": "X.Y.Z",
+  "files": […], "evidence": {"FILE": "BUNDLE"}}`: the files of the
+  release, and the evidence file of a file when it has one.
+- **`fetch`** `{"base", "project", "version", "name", "dir", "max"}`
+  downloads the one file `name` of the release into `dir`, at most `max`
+  bytes, and answers `{"size": N}`. It writes only `dir/name`, as a new
+  file (a file or a link there already is refused).
+
+Core checks every request (also the plugin, in `pullgate plugin`), and
+every answer: the version that was asked for (for `latest` an X.Y.Z),
+at most 1000 file names of `A-Za-z0-9_.+-` that do not start with `.`
+or `-`, each once, and evidence that is another file of the release; a
+canonical path and an ID of at most 64 characters of `A-Za-z0-9_.:-`.
+For `fetch`, core makes `dir` itself (never the caller): a new folder
+of root, 0700, in the temporary folder of root; the new folder and each
+folder above it must pass the check of rule 6 (a folder that others can
+write only with the sticky bit, like `/tmp`), else nothing is called and
+the error says to unset `TMPDIR`. After the call it reads `dir/name` itself:
+the folder must hold only this entry, a regular file (opened without
+following a link), at most `max` bytes. Then it removes the folder, in
+every case. So the plugin's answer of the size is only for the log.
+Every error, timeout and bad answer is a failure: nothing is used.
+
+**The user.** `fetch` writes into a folder of root, so a source of the
+catalog must have the user root for `fetch`; `recipe fetch --source`
+refuses another user before any download. Like a verifier, a source of
+the catalog is inside the trust boundary of root (THREAT-MODEL.md T37):
+add only sources you trust as much as root.
+
+**source-github** (`code6x.pullgate/source-github`, `can`: `latest`,
+`stable_id`). It serves only the base `https://github.com` (and a test
+server on `http://127.0.0.1:PORT`, whose API is under `/api/v3`), and a
+project OWNER/REPO.
+
+- `lookup`: `GET https://api.github.com/repos/OWNER/REPO`: `full_name`
+  (it must be OWNER/REPO in another case at most) and `id`.
+- `resolve`: `GET https://api.github.com/repos/OWNER/REPO/releases/tags/vX.Y.Z`
+  (or `/releases/latest`). The tag must be `v` and the version asked
+  for; a draft or a pre-release is refused. The files are the names of
+  its assets; a name that pullgate cannot use is left out. The evidence
+  of `FILE.tar.gz` is `FILE.sigstore.json`, or else the only
+  `*.sigstore.json` of the release (pullgate's own releases have one
+  bundle for all files).
+- `fetch`: `GET https://github.com/OWNER/REPO/releases/download/vX.Y.Z/NAME`.
+
+Every request has TLS 1.2 or newer and no proxy. A redirect must stay on
+HTTPS (GitHub sends release files to its storage), at most 5. An answer
+of the API is read up to 1 MiB (a release with some hundreds of assets
+is refused). It sends no token: the API allows 60 requests an hour for
+each IP address, and a fetch makes one. So a host must reach
+`api.github.com` as well as `github.com` and its release storage, and a
+fetch fails (nothing written) when the API refuses. Its catalog
+entry is built in: the pullgate binary with `plugin source-github`,
+pinned to itself, user `root` (as the downloads ran before), time limit
+10 minutes.
+
+**Conformance.** Every source that pullgate ships passes the suite in
+`internal/source/sourcetest`, with a fake server: `describe`, `resolve`
+of a version and of `latest`, `lookup`, `fetch` of the same file twice,
+and the refusals: an unknown release, a release of another project, an
+unknown file, a file over the limit, a link in the folder (the plugin
+must not write through it), bad JSON and bad requests (an unknown key,
+a name with a slash, a relative folder, no limit, `latest` for `fetch`,
+a project with `..`, a base with a user or plain http), a ref that the
+source does not serve, and a server that does not answer (the time
+limit stops it). A second source of the tests, a plain folder on a web
+server (`BASE/PROJECT/X.Y.Z/NAME`, every file listed in its
+`SHA256SUMS`), passes the same suite, and installs a recipe end to end
+through `recipe fetch`, checked by verify-gh.
+
+**Where it is used.** `pullgate recipe fetch`, bootstrap, the update of
+a recipe and the adds of a manager download each recipe through
+source-github in this process. Only `pullgate recipe fetch` can name a
+source of the catalog, with `--source ID`. A recipe fetched with the
+second form (`--base`, `--project`) is only checked and unpacked for
+now: bootstrap, `recipe use` and `recipe update` take a recipe URL, and
+refuse its folder (its record has no URL). `pullgate doctor` shows each
+shipped source and its version (section 18). `install.sh` and `pullgate
+update` do not use a source yet.
 
 ## Windows
 

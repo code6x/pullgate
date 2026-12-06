@@ -1,0 +1,113 @@
+package sourcegithub
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"github.com/code6x/pullgate/internal/source"
+	"github.com/code6x/pullgate/internal/source/sourcetest"
+)
+
+func TestConformance(t *testing.T) {
+	srv := sourcetest.NewServer(t, sourcetest.GitHub, "example-org/example-recipe")
+	sourcetest.Run(t, sourcetest.Plugin{
+		ID: source.GitHub, Impl: &Impl{}, Server: srv,
+		Foreign: source.Ref{Base: "https://git.example.com", Project: "example-org/example-recipe"},
+	})
+}
+
+func TestLookupGivesTheStableID(t *testing.T) {
+	srv := sourcetest.NewServer(t, sourcetest.GitHub, "Example-Org/example-recipe")
+	c := source.Local{ID: source.GitHub, Impl: &Impl{}}
+	out, err := source.Lookup(context.Background(), c, source.GitHub, source.LookupIn{Ref: source.Ref{Base: srv.URL(), Project: "example-org/example-recipe"}})
+	if err != nil || out.Project != "Example-Org/example-recipe" || out.ID != "4242" {
+		t.Fatalf("lookup: %+v %v", out, err)
+	}
+}
+
+func TestParseURL(t *testing.T) {
+	for _, u := range []string{
+		"http://github.com/o/r/releases/download/v1.2.3/f.tar.gz",
+		"https://example.com/o/r/releases/download/v1.2.3/f.tar.gz",
+		"https://github.com/o/r/releases/latest/download/f.tar.gz",
+		"https://github.com/o/r/releases/download/1.2.3/f.tar.gz",
+		"https://github.com/o/r/releases/download/v1.2.3/f.zip",
+		"https://github.com/o/../releases/download/v1.2.3/f.tar.gz",
+		"https://github.com/.o/r/releases/download/v1.2.3/f.tar.gz",
+		"https://github.com/o/r/releases/download/v1.2.3/f.tar.gz?x=1",
+		"http://127.0.0.2:80/o/r/releases/download/v1.2.3/f.tar.gz",
+		"http://127.0.0.1:80@example.com/o/r/releases/download/v1.2.3/f.tar.gz",
+	} {
+		if _, ok := ParseURL(u); ok {
+			t.Errorf("ParseURL(%q) passed", u)
+		}
+	}
+	f, ok := ParseURL("https://github.com/example-org/example-recipe/releases/download/v1.2.3/x_1.2.3.tar.gz")
+	if !ok || f.Ref.Base != Base || f.Ref.Project != "example-org/example-recipe" || f.Version != "1.2.3" || f.Name != "x_1.2.3.tar.gz" {
+		t.Fatalf("%+v %v", f, ok)
+	}
+	if URL(f.Ref, f.Version, f.Name) != "https://github.com/example-org/example-recipe/releases/download/v1.2.3/x_1.2.3.tar.gz" {
+		t.Fatal(URL(f.Ref, f.Version, f.Name))
+	}
+}
+
+// A redirect away from HTTPS is refused, as GitHub only sends a release
+// file to its storage over HTTPS.
+func TestRedirectToHTTPIsRefused(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("evil")) }))
+	defer plain.Close()
+	redirect := strings.Replace(plain.URL, "127.0.0.1", "localhost", 1) + "/x"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		http.Redirect(w, q, redirect, http.StatusFound)
+	}))
+	defer srv.Close()
+	c := source.Local{ID: source.GitHub, Impl: &Impl{}}
+	_, err := source.Fetch(context.Background(), c, source.GitHub, uint32(os.Geteuid()), source.FetchIn{Ref: source.Ref{Base: srv.URL, Project: "o/r"}, Version: "1.2.3", Name: "f.tar.gz", Max: 100})
+	if err == nil || !strings.Contains(err.Error(), "not HTTPS") {
+		t.Fatalf("a redirect to http: %v", err)
+	}
+}
+
+// A release that is a draft or a pre-release, or whose tag is another
+// version, is refused; a file name pullgate cannot use is left out.
+func TestResolveDenies(t *testing.T) {
+	body := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
+	defer srv.Close()
+	c := source.Local{ID: source.GitHub, Impl: &Impl{}}
+	in := source.ResolveIn{Ref: source.Ref{Base: srv.URL, Project: "o/r"}, Version: "1.2.3"}
+	for name, b := range map[string]string{
+		"draft":       `{"tag_name":"v1.2.3","draft":true,"assets":[]}`,
+		"pre-release": `{"tag_name":"v1.2.3","prerelease":true,"assets":[]}`,
+		"other tag":   `{"tag_name":"v1.2.4","assets":[]}`,
+		"no v":        `{"tag_name":"1.2.3","assets":[]}`,
+		"not JSON":    `<html>`,
+	} {
+		body = b
+		if _, err := source.Resolve(context.Background(), c, source.GitHub, in); err == nil {
+			t.Errorf("%s: resolved", name)
+		}
+	}
+	body = `{"tag_name":"v1.2.3","assets":[{"name":"a.tar.gz"},{"name":"../evil"},{"name":".hidden"},{"name":"a.tar.gz"},{"name":"pullgate_1.2.3.sigstore.json"}]}`
+	out, err := source.Resolve(context.Background(), c, source.GitHub, in)
+	if err != nil || len(out.Files) != 2 || out.Evidence["a.tar.gz"] != "pullgate_1.2.3.sigstore.json" {
+		t.Fatalf("resolve: %+v %v", out, err)
+	}
+}
+
+// A direct call (not through Serve) checks the base too: plain http to
+// any host but 127.0.0.1 is refused.
+func TestDirectCallChecksTheBase(t *testing.T) {
+	i := &Impl{}
+	in := source.FetchIn{Ref: source.Ref{Base: "http://git.example.com", Project: "o/r"}, Version: "1.2.3", Name: "f.tar.gz", Dir: t.TempDir(), Max: 10}
+	if _, err := i.Fetch(context.Background(), in); err == nil {
+		t.Fatal("plain http to another host")
+	}
+	if _, err := i.Resolve(context.Background(), source.ResolveIn{Ref: in.Ref, Version: "1.2.3"}); err == nil {
+		t.Fatal("plain http to another host")
+	}
+}
