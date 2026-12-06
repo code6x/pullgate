@@ -126,7 +126,7 @@ func ParseURL(u string) (Source, error) {
 }
 
 var (
-	slugRE = regexp.MustCompile(`^([A-Za-z0-9_][A-Za-z0-9_.-]{0,99})/([A-Za-z0-9_][A-Za-z0-9_.-]{0,99})$`)
+	slugRE = regexp.MustCompile(`^([A-Za-z0-9_][A-Za-z0-9_.-]{0,99})/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,99})$`)
 	fileRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.+-]{0,200}\.tar\.gz$`)
 )
 

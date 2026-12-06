@@ -407,7 +407,7 @@ prints is the folder of the recipe.
   The default is `code6x.pullgate/source-github`, in pullgate itself: it
   asks the GitHub API for the files of the release `vX.Y.Z` (no token,
   so 60 requests an hour for each IP address; the host must reach
-  `api.github.com`; a draft or a pre-release is refused), then downloads
+  `api.github.com`; a draft is refused, and a pre-release is never the newest release), then downloads
   them.
   `--source ID` names a source of `/etc/pullgate/plugins.toml` instead;
   it must have `user = "root"` there. With the second form, a source

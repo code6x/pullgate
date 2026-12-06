@@ -209,8 +209,8 @@ func (i *Impl) Resolve(ctx context.Context, in source.ResolveIn) (source.Resolve
 	if !strings.HasPrefix(rel.TagName, "v") || !source.ValidVersion(v) || (in.Version != source.Latest && v != in.Version) {
 		return source.ResolveOut{}, fmt.Errorf("GitHub gave the tag %q, not v%s", plugin.CleanReason(rel.TagName), in.Version)
 	}
-	if rel.Draft || rel.Prerelease {
-		return source.ResolveOut{}, fmt.Errorf("the release %s of %s is a draft or a pre-release", rel.TagName, in.Project)
+	if rel.Draft || (rel.Prerelease && in.Version == source.Latest) {
+		return source.ResolveOut{}, fmt.Errorf("the release %s of %s is a draft, or a pre-release as the newest release", rel.TagName, in.Project)
 	}
 	out := source.ResolveOut{Version: v, Evidence: map[string]string{}}
 	var bundles []string

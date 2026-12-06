@@ -3855,7 +3855,7 @@ project OWNER/REPO.
   (it must be OWNER/REPO in another case at most) and `id`.
 - `resolve`: `GET https://api.github.com/repos/OWNER/REPO/releases/tags/vX.Y.Z`
   (or `/releases/latest`). The tag must be `v` and the version asked
-  for; a draft or a pre-release is refused. The files are the names of
+  for; a draft is refused, and a pre-release only for `latest`. The files are the names of
   its assets; a name that pullgate cannot use is left out. The evidence
   of `FILE.tar.gz` is `FILE.sigstore.json`, or else the only
   `*.sigstore.json` of the release (pullgate's own releases have one

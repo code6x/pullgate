@@ -81,16 +81,23 @@ func TestResolveDenies(t *testing.T) {
 	c := source.Local{ID: source.GitHub, Impl: &Impl{}}
 	in := source.ResolveIn{Ref: source.Ref{Base: srv.URL, Project: "o/r"}, Version: "1.2.3"}
 	for name, b := range map[string]string{
-		"draft":       `{"tag_name":"v1.2.3","draft":true,"assets":[]}`,
-		"pre-release": `{"tag_name":"v1.2.3","prerelease":true,"assets":[]}`,
-		"other tag":   `{"tag_name":"v1.2.4","assets":[]}`,
-		"no v":        `{"tag_name":"1.2.3","assets":[]}`,
-		"not JSON":    `<html>`,
+		"draft":     `{"tag_name":"v1.2.3","draft":true,"assets":[]}`,
+		"other tag": `{"tag_name":"v1.2.4","assets":[]}`,
+		"no v":      `{"tag_name":"1.2.3","assets":[]}`,
+		"not JSON":  `<html>`,
 	} {
 		body = b
 		if _, err := source.Resolve(context.Background(), c, source.GitHub, in); err == nil {
 			t.Errorf("%s: resolved", name)
 		}
+	}
+	// A pre-release is found by its exact version, never as the newest.
+	body = `{"tag_name":"v1.2.3","prerelease":true,"assets":[{"name":"a.tar.gz"}]}`
+	if _, err := source.Resolve(context.Background(), c, source.GitHub, in); err != nil {
+		t.Errorf("a pre-release by its version: %v", err)
+	}
+	if _, err := source.Resolve(context.Background(), c, source.GitHub, source.ResolveIn{Ref: in.Ref, Version: source.Latest}); err == nil {
+		t.Error("a pre-release as the newest release")
 	}
 	body = `{"tag_name":"v1.2.3","assets":[{"name":"a.tar.gz"},{"name":"../evil"},{"name":".hidden"},{"name":"a.tar.gz"},{"name":"pullgate_1.2.3.sigstore.json"}]}`
 	out, err := source.Resolve(context.Background(), c, source.GitHub, in)

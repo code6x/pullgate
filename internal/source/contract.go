@@ -162,7 +162,10 @@ const (
 )
 
 var (
-	partRE    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,99}$`)
+	partRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,99}$`)
+	// A later part of a project may start with "-" (a repository on
+	// GitHub may); the first part never does.
+	laterRE   = regexp.MustCompile(`^[A-Za-z0-9_-][A-Za-z0-9_.+-]{0,99}$`)
 	nameRE    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,254}$`)
 	versionRE = regexp.MustCompile(`^(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})$`)
 	idRE      = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
@@ -175,14 +178,20 @@ func ValidVersion(v string) bool { return versionRE.MatchString(v) }
 // starting with "." or "-", at most 255 characters.
 func ValidName(n string) bool { return nameRE.MatchString(n) }
 
-// ValidProject is true for a project path of one to four parts.
+// ValidProject is true for a project path of one to four parts of
+// A-Za-z0-9_.+-; no part starts with "." (so no "." or ".."), and only a
+// later part may start with "-".
 func ValidProject(p string) bool {
 	parts := strings.Split(p, "/")
 	if len(parts) > 4 {
 		return false
 	}
-	for _, s := range parts {
-		if !partRE.MatchString(s) || s == "." || s == ".." {
+	for i, s := range parts {
+		re := partRE
+		if i > 0 {
+			re = laterRE
+		}
+		if !re.MatchString(s) {
 			return false
 		}
 	}

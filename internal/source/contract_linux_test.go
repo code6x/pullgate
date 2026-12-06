@@ -153,6 +153,14 @@ func TestFetchResultsAreChecked(t *testing.T) {
 	}
 }
 
+func TestValidProject(t *testing.T) {
+	for p, want := range map[string]bool{"o/r": true, "o/-r": true, "-o/r": false, "o/.r": false, "o/..": false, "a/b/c/d": true, "a/b/c/d/e": false, "": false, "o//r": false} {
+		if ValidProject(p) != want {
+			t.Errorf("ValidProject(%q) = %v", p, !want)
+		}
+	}
+}
+
 func TestCheckBase(t *testing.T) {
 	for _, b := range []string{"https://git.example.com", "https://git.example.com:8443/releases", "http://127.0.0.1:8080", "https://git.example.com/a/b"} {
 		if err := CheckBase(b); err != nil {
