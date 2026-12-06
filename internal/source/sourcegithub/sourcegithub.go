@@ -63,6 +63,11 @@ func URL(r source.Ref, version, name string) string {
 	return r.Base + "/" + r.Project + "/releases/download/v" + version + "/" + name
 }
 
+// ReleasePage is the page of the notes of a release on GitHub.
+func ReleasePage(project, version string) string {
+	return Base + "/" + project + "/releases/tag/v" + version
+}
+
 // Impl is source-github.
 type Impl struct {
 	// Client is the HTTP client; nil is a client with TLS 1.2 or newer,

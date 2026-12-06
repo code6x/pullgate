@@ -276,6 +276,7 @@ sha1="$(commit 'a = 1' 'a good commit')"
 install -d -m 0755 -o root -g root "$lib"
 install -d -m 0755 -o root -g root "$out"
 rport=18445
+uport=18448 # the fake release server of /update (step 3b)
 rweb="$out/releases"
 rgh="$lib/recipe-gh"
 cat >"$rgh" <<'EOF'
@@ -399,10 +400,12 @@ tgpid=$!
 python3 -I -m http.server --bind 127.0.0.1 --directory "$rweb" "$rport" >/dev/null 2>&1 &
 relpid=$!
 sinkpid=""
+updpid=""
 cleanup() {
 	kill "$tgpid" 2>/dev/null || true
 	[ -z "$sinkpid" ] || kill "$sinkpid" 2>/dev/null || true
 	kill "$relpid" 2>/dev/null || true
+	[ -z "$updpid" ] || kill "$updpid" 2>/dev/null || true
 	rm -rf "$work"
 	if [ -f /usr/bin/curl.full-loop ]; then
 		mv -f /usr/bin/curl.full-loop /usr/bin/curl
@@ -491,6 +494,13 @@ if [ -n "$update_to" ]; then
 		install -d -m 0755 "$api/tags"
 		printf '{"tag_name": "v%s", "body": "## v%s\\n\\n### Bug Fixes\\n\\n* a fix\\n"}\n' "$1" "$1" >"$api/latest"
 		cp "$api/latest" "$api/tags/v$1"
+		# The same release for source-github (DESIGN.md section 31): the
+		# API under /api/v3 of the fake release server on 127.0.0.1:$uport,
+		# with the names of the files.
+		api3="$web/github.com/api/v3/repos/code6x/pullgate/releases"
+		install -d -m 0755 "$api3/tags"
+		printf '{"tag_name": "v%s", "assets": [{"name": "pullgate_%s_linux_%s.tar.gz"}, {"name": "SHA256SUMS"}, {"name": "pullgate_%s.sigstore.json"}]}\n' "$1" "$1" "$arch" "$1" >"$api3/latest"
+		cp "$api3/latest" "$api3/tags/v$1"
 		[ $# -eq 2 ] || return 0
 		dl="$web/github.com/code6x/pullgate/releases/download/v$1"
 		stage="$(mktemp -d)"
@@ -555,6 +565,15 @@ FAKE
 	chown root:root "$lib/gh"
 	chmod 0755 "$lib/gh"
 	printf '\n[updates]\ngh = "%s"\n' "$lib/gh" >>/etc/pullgate/listener.toml
+	# The build under test gets the files of /update through source-github
+	# from a fake release server; an installed release before it uses
+	# install.sh and the fake curl, and does not know the key.
+	install -d -m 0755 "$web/github.com"
+	python3 -I -m http.server --bind 127.0.0.1 --directory "$web/github.com" "$uport" >/dev/null 2>&1 &
+	updpid=$!
+	if [ -z "$installed" ]; then
+		printf 'test_server = "http://127.0.0.1:%s"\n' "$uport" >>/etc/pullgate/listener.toml
+	fi
 fi
 
 step "4. What bootstrap made: users, directories, units"

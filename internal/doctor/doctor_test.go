@@ -285,6 +285,22 @@ func TestNotesAreNotProblems(t *testing.T) {
 	}
 }
 
+// [updates] test_server is a note, not a problem: it is for tests only.
+func TestUpdatesTestServerIsANote(t *testing.T) {
+	f := newFix(t)
+	b, err := os.ReadFile(f.o.Listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/listener.toml", string(b)+"test_server = \"http://127.0.0.1:8080\"\n", 0o600)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	if out := f.out.String(); !strings.Contains(out, "[updates] test_server is set") {
+		t.Fatalf("no note:\n%s", out)
+	}
+}
+
 // token_file outside the config dir: doctor checks that file, not
 // ConfigDir/bot-token (no CREDENTIALS_DIRECTORY under sudo).
 func TestTokenFileOfTheConfig(t *testing.T) {

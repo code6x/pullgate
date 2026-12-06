@@ -1093,6 +1093,10 @@ func TestInstallUsage(t *testing.T) {
 		{[]string{"--sha256", strings.Repeat("a", 64)}, "--sha256 needs --version"},
 		{[]string{"--check-only", "--version", "0.2.0", "--sha256", strings.Repeat("a", 64)}, "--check-only and --sha256 do not go together"},
 		{[]string{"--forward-only", "--reinstall"}, "--forward-only and --reinstall do not go together"},
+		{[]string{"--from-dir"}, "--from-dir needs a directory"},
+		{[]string{"--from-dir", "rel", "--version", "0.2.0", "--verify-with-installed"}, "--from-dir must be an absolute path"},
+		{[]string{"--from-dir", "/rel", "--verify-with-installed"}, "--from-dir needs --version and --verify-with-installed"},
+		{[]string{"--from-dir", "/rel", "--version", "0.2.0"}, "--from-dir needs --version and --verify-with-installed"},
 	} {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
 			in := newInstaller(t)
@@ -1619,4 +1623,99 @@ func TestInstallVerifyWithInstalledDenies(t *testing.T) {
 			t.Errorf("curl got %q before the check", urls)
 		}
 	})
+}
+
+// fromDir copies the files of the release version on the fake GitHub
+// into a new private directory, as pullgate update does through its
+// release source, and returns it.
+func (in *installer) fromDir(version string) string {
+	in.t.Helper()
+	dir := filepath.Join(in.dir, "release")
+	mkdir(in.t, dir, 0o700)
+	for _, n := range []string{"pullgate_" + version + "_linux_amd64.tar.gz", "SHA256SUMS", "pullgate_" + version + ".sigstore.json"} {
+		writeFile(in.t, filepath.Join(dir, n), readFile(in.t, filepath.Join(in.web, releasePath+version, n)), 0o600)
+	}
+	return dir
+}
+
+// TestInstallFromDir: with --from-dir (pullgate update, which gets the
+// files through its release source, DESIGN.md section 31), the script
+// downloads nothing and does every check on the files of the directory:
+// the SHA-256, the attestation through the installed pullgate, the new
+// version.
+func TestInstallFromDir(t *testing.T) {
+	for _, checkOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("check-only=%v", checkOnly), func(t *testing.T) {
+			in := newInstaller(t)
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.installed([]byte(verifierPullgate))
+			dir := in.fromDir("0.2.0")
+			args := []string{"--gh", in.gh, "--verify-with-installed", "--from-dir", dir, "--version", "0.2.0"}
+			if checkOnly {
+				args = append(args, "--check-only")
+			}
+			r := in.run(args...)
+			if r.code != 0 {
+				t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+			}
+			if urls := in.urls(); len(urls) != 0 {
+				t.Errorf("curl got %q; --from-dir downloads nothing", urls)
+			}
+			if !strings.Contains(r.stdout, "@pullgate version 0.2.0 normal") || !strings.Contains(r.stdout, "@pullgate fetched 0.2.0") {
+				t.Errorf("stdout:\n%s", r.stdout)
+			}
+			if got := in.log("verify-args"); len(got) < 3 || !strings.HasPrefix(got[2], in.tmp+"/") {
+				t.Errorf("verify-release did not check the copy in the temporary directory: %q", got)
+			}
+			want := "pullgate 0.2.0"
+			if checkOnly {
+				want = "pullgate 0.1.0"
+			}
+			if out, _ := exec.CommandContext(t.Context(), filepath.Join(in.bin, "pullgate"), "version").Output(); strings.TrimSpace(string(out)) != want {
+				t.Errorf("the bin directory has %q, want %q", out, want)
+			}
+			in.checkTmpGone()
+		})
+	}
+}
+
+// TestInstallFromDirDenies: a file that is missing, a link, too large or
+// changed, or a directory that others can write, installs nothing.
+func TestInstallFromDirDenies(t *testing.T) {
+	tarball := "pullgate_0.2.0_linux_amd64.tar.gz"
+	for _, tt := range []struct {
+		name string
+		set  func(in *installer, dir string)
+		want string
+	}{
+		{"no bundle", func(_ *installer, dir string) { _ = os.Remove(filepath.Join(dir, "pullgate_0.2.0.sigstore.json")) }, "pullgate_0.2.0.sigstore.json is not a file"},
+		{"a link", func(in *installer, dir string) {
+			p := filepath.Join(dir, "SHA256SUMS")
+			_ = os.Remove(p)
+			if err := os.Symlink(filepath.Join(in.web, releasePath+"0.2.0", "SHA256SUMS"), p); err != nil {
+				in.t.Fatal(err)
+			}
+		}, "SHA256SUMS is not a file"},
+		{"too large", func(in *installer, dir string) {
+			writeFile(in.t, filepath.Join(dir, "SHA256SUMS"), bytes.Repeat([]byte("x"), 1048577), 0o600)
+		}, "is larger than 1048576 bytes"},
+		{"a changed tarball", func(in *installer, dir string) {
+			writeFile(in.t, filepath.Join(dir, tarball), []byte("changed"), 0o600)
+		}, "is not the one in SHA256SUMS"},
+		{"writable by others", func(in *installer, dir string) { chmod(in.t, dir, 0o777) }, "group or others can write to"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := newInstaller(t)
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.installed([]byte(verifierPullgate))
+			dir := in.fromDir("0.2.0")
+			tt.set(in, dir)
+			before := files(t, in.bin)
+			r := in.run("--gh", in.gh, "--verify-with-installed", "--from-dir", dir, "--version", "0.2.0")
+			in.checkFailed(r, 1, tt.want, before)
+			if urls := in.urls(); len(urls) != 0 {
+				t.Errorf("curl got %q", urls)
+			}
+		})
+	}
 }

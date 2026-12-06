@@ -1454,10 +1454,23 @@ of pullgate…". A tap on an update question writes an approval to
 `_update/inbox`, as for an instance (section 9). It sends what root puts
 in `_update/outbox`.
 
-**Looking for a release.** Root runs the built-in `install.sh
---check-only --verify-with-installed` with
-`TMPDIR=/var/lib/pullgate/_update/tmp`. The script does
-the checks of section 16 on the newest release (the SHA-256 and the
+**Looking for a release.** Root asks the release source
+`code6x.pullgate/source-github` (section 31, in this process) for the
+newest release of `code6x/pullgate` (`resolve` with `latest`). When it
+is not newer than this pullgate, it is up to date, and nothing is
+downloaded. Else root gets three files with `fetch`: the tarball
+`pullgate_X.Y.Z_linux_ARCH.tar.gz`, `SHA256SUMS`, and the bundle (the
+evidence that the source names for the tarball, else
+`pullgate_X.Y.Z.sigstore.json`), into a new folder of root,
+`/var/lib/pullgate/_update/tmp/release` (0700), under the names that
+`install.sh` uses. An error here (the release or a file is missing, no
+answer) counts as "no answer from GitHub" below. Then root runs the
+built-in `install.sh --check-only --from-dir
+/var/lib/pullgate/_update/tmp/release --version X.Y.Z
+--verify-with-installed` with `TMPDIR=/var/lib/pullgate/_update/tmp`,
+and removes the folder after it. The script downloads no release file
+(only gh, pinned, when `[updates] gh` is not set); it does
+the checks of section 16 on these files (the SHA-256 and the
 attestation; it does not run the new binary before the tap), installs
 nothing, and
 prints lines that start with `@pullgate ` for root: `version X.Y.Z
@@ -1489,9 +1502,10 @@ the release.
 **A security release.** When there are notes, a release is a security
 release when a version in that range has the section `### Security`
 (release-please makes it from `security:` pull requests,
-docs/releasing.md); the release body does not count then. Without notes
-(an older release, or no `CHANGELOG.md`), it is one when the release body
-has `### Security`, as before. Then:
+docs/releasing.md). The release body never counts: the release source
+does not give it, and it is not signed. Without notes (an older
+release, or no `CHANGELOG.md`), a release is not a security release.
+Then:
 
 - **Up to date**: nothing. For `/update`, a notice says so.
 - **A newer release that passed every check**: for `/update`, root asks.
@@ -1554,10 +1568,12 @@ own; never an older one from Telegram):
 
 1. Write `in_progress` (synced). Give the old binary a second name,
    `DIR/.pullgate.prev` (a hard link), and sync the directory.
-2. Run the built-in `install.sh --version X.Y.Z --sha256 SHA256
-   --forward-only --bin-dir DIR --verify-with-installed` (and `--gh` from
-   `[updates] gh`). It
-   downloads the files again and does every check again; the tarball must
+2. Get the three files of the release X.Y.Z again through the release
+   source, as above (an error installs nothing). Run the built-in
+   `install.sh --version X.Y.Z --sha256 SHA256 --forward-only --bin-dir
+   DIR --verify-with-installed --from-dir
+   /var/lib/pullgate/_update/tmp/release` (and `--gh` from `[updates]
+   gh`). It does every check again on these files; the tarball must
    also have the SHA-256 of the question. It renames the new file over
    `DIR/pullgate` as its last step. A failure here installs nothing: root
    removes `.pullgate.prev`, clears `in_progress` and reports why.
@@ -1600,9 +1616,12 @@ not guess, and leaves `.pullgate.prev` for the owner.
 check = true                # false: no daily look, no notices; /update works
 listener_user = "pullgate"  # the listener user: owns the inbox of the updates
 gh = "/usr/bin/gh"          # the gh that checks the attestation, as install.sh --gh
+test_server = "http://127.0.0.1:8080"  # only for tests: a fake release server
 ```
 
-There is no key to skip a check.
+There is no key to skip a check. `test_server` must be
+`http://127.0.0.1:PORT`: source-github asks it instead of GitHub (its
+API under `/api/v3`). It is only for tests with a fake release server.
 
 **Not yet**: signed commits (`git verify-commit`), a web UI.
 
@@ -1616,11 +1635,13 @@ sh install.sh [--version X.Y.Z] [--bin-dir DIR] [--gh PATH] [--reinstall]
 ```
 
 `pullgate update` runs the copy of this script that is built into the
-binary, with four more flags (section 15): `--check-only` (every check,
+binary, with five more flags (section 15): `--check-only` (every check,
 install nothing), `--sha256 HEX` (with `--version`: install only a tarball
 with this SHA-256), `--forward-only` (never the same or an older
-version) and `--verify-with-installed` (step 11: the installed pullgate
-checks the attestation, so the old version checks the new one). It reads the lines that start with `@pullgate ` on the standard
+version), `--verify-with-installed` (step 11: the installed pullgate
+checks the attestation, so the old version checks the new one), and
+`--from-dir DIR` (steps 6 and 8: take the files from DIR, download
+nothing). It reads the lines that start with `@pullgate ` on the standard
 output.
 
 All the work is in functions. Only the last line starts `main`, so a
@@ -1644,14 +1665,22 @@ download that stops in the middle runs nothing. The steps:
 5. Make a temporary directory with `mktemp -d` in `TMPDIR` (default
    `/tmp`). Check `TMPDIR`, each directory above it, and the new directory.
 6. Ask the GitHub API for the newest release, or for the release of
-   `--version`. Its tag must be `vX.Y.Z` of that version.
+   `--version`. Its tag must be `vX.Y.Z` of that version. With
+   `--from-dir` (it needs `--version` and `--verify-with-installed`),
+   ask nothing: the version is the one of `--version`, which `pullgate
+   update` found through its release source (section 31), and the
+   release is not a security release here (the notes decide, section
+   15). This built-in fetch is for a first install and a run by hand.
 7. Run the old binary with `version`. The same version: nothing to do,
    exit 0, unless `--reinstall`. A newer installed version: nothing to do,
    unless `--version` asks for the older one; then it says that this is a
    downgrade. An unknown version (`pullgate dev`, no output, or it does not
    run): fail, unless `--reinstall`.
 8. Download `pullgate_<version>_linux_<arch>.tar.gz`, `SHA256SUMS` and
-   `pullgate_<version>.sigstore.json`. Every download uses
+   `pullgate_<version>.sigstore.json`. With `--from-dir`, copy them from
+   DIR instead: DIR and each folder above it must pass the check of step
+   4, and each file must be a regular file, not a link, of a user that
+   may (root), not writable by others, within the size limits below. Every download uses
    `curl -q --proto '=https' --tlsv1.2` and has a size limit: 1 MiB for the
    API answer, `SHA256SUMS` and the bundle; 64 MiB for a tarball.
 9. `SHA256SUMS` must have exactly one line for the tarball, and the SHA-256
@@ -1862,7 +1891,8 @@ The checks:
   README enables are enabled: the listener, `pullgate-apply@NAME.path` and
   `pullgate-run@NAME.timer` must be (else a problem); the check path unit
   and the update units are optional (a note). `pullgate-listen.service`
-  must be active.
+  must be active. `[updates] test_server` in `listener.toml` is a note
+  (section 15: only for tests).
 - **Configs.** `listener.toml` is valid and safe (section 4), and lists
   NAME. The bot token file is owned by root (the systemd credential of the
   example unit) or by the listener user, with mode 0600. Each instance
@@ -3784,8 +3814,8 @@ but not make one.
 
 ## 31. Release sources (`source` plugins)
 
-pullgate downloads files from releases: a recipe (section 19), and later
-a release of itself (sections 15 and 16). A **release source** is a
+pullgate downloads files from releases: a recipe (section 19), and a
+release of itself (sections 15 and 16). A **release source** is a
 plugin (section 27) of the type `source` that finds a release of a
 project and downloads its files. pullgate ships
 `code6x.pullgate/source-github`, the releases of a project on
@@ -3898,8 +3928,15 @@ only for a fetch of the same kind (a URL, or the same source and
 second form (`--base`, `--project`) is only checked and unpacked for
 now: bootstrap, `recipe use` and `recipe update` take a recipe URL, and
 refuse its folder (its record has no URL). `pullgate doctor` shows each
-shipped source and its version (section 18). `install.sh` and `pullgate
-update` do not use a source yet.
+shipped source and its version (section 18). `pullgate update` finds
+each release of pullgate and gets its files through source-github in
+this process, and the built-in `install.sh --from-dir` checks them
+(sections 15 and 16): it downloads no release file then (only the
+pinned gh, when `[updates] gh` is not set). `install.sh` downloads a
+release by itself only for a first install (where no pullgate and no plugin is
+on the host yet) and for a run by hand: one fixed release URL on
+github.com, checked with the pinned gh (section 16, THREAT-MODEL.md
+T35).
 
 ## Windows
 

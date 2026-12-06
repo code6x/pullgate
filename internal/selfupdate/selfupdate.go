@@ -26,7 +26,10 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/safedir"
+	"github.com/code6x/pullgate/internal/source"
+	"github.com/code6x/pullgate/internal/source/sourcegithub"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -50,7 +53,8 @@ const RepeatSecurity = 23 * time.Hour
 
 // Limits of the programs that root runs here.
 const (
-	scriptTimeout = 20 * time.Minute // install.sh: two downloads and gh attestation verify
+	scriptTimeout = 20 * time.Minute // install.sh: gh attestation verify (and gh, if not set)
+	sourceTimeout = 8 * time.Minute  // getRelease: resolve and the three files
 	runTimeout    = time.Minute      // pullgate version, pullgate units
 	maxOutput     = 256 << 10        // the output of install.sh that is kept
 	maxUnitsJSON  = 1 << 20          // the output of pullgate units
@@ -115,6 +119,15 @@ type Updater struct {
 	ListenerWait time.Duration // how long the new listener must stay active
 	Now          func() time.Time
 
+	// Source is the release source of pullgate's own releases
+	// (DESIGN.md section 31); nil is source-github in this process.
+	// SourceID is its ID ("" is source-github).
+	Source   source.Caller
+	SourceID string
+	// Base is the base URL of the source: "" is https://github.com;
+	// [updates] test_server sets a test server on 127.0.0.1.
+	Base string
+
 	// Crash is for tests: when it returns true at a step, the update stops
 	// there at once, as if the host lost power.
 	Crash func(step string) bool
@@ -155,9 +168,82 @@ func (u *Updater) edit(q int64, text string) {
 
 // releaseURL is the page of the release notes. The version passed
 // ValidVersion.
-func releaseURL(v string) string { return "https://github.com/" + Repo + "/releases/tag/v" + v }
+func releaseURL(v string) string { return sourcegithub.ReleasePage(Repo, v) }
 
 func (u *Updater) tarball(v string) string { return "pullgate_" + v + "_linux_" + u.Arch + ".tar.gz" }
+
+// source is the release source of pullgate's own releases, and its ref.
+func (u *Updater) source() (source.Caller, string, source.Ref) {
+	ref := source.Ref{Base: sourcegithub.Base, Project: Repo}
+	if u.Base != "" {
+		ref.Base = u.Base
+	}
+	if u.Source != nil && u.SourceID != "" {
+		return u.Source, u.SourceID, ref
+	}
+	return source.Local{ID: source.GitHub, Impl: &sourcegithub.Impl{}}, source.GitHub, ref
+}
+
+// The limits of the files of a release, as install.sh has them.
+const (
+	maxTarball = 64 << 20
+	maxSmall   = 1 << 20
+)
+
+// getRelease finds the release version ("latest": the newest) through
+// the release source, and gets its tarball for this machine, SHA256SUMS
+// and the bundle into a new folder of root, under the names that
+// install.sh --from-dir reads. It returns the version, and the folder; ""
+// when the newest release is not newer than this pullgate (nothing was
+// downloaded). The caller removes the folder. Nothing here is trusted:
+// install.sh checks the SHA-256 and the installed pullgate checks the
+// attestation.
+func (u *Updater) getRelease(ctx context.Context, version string) (string, string, error) {
+	// One limit for all the steps, so that they and install.sh stay
+	// within the time of the unit.
+	ctx, cancel := context.WithTimeout(ctx, sourceTimeout)
+	defer cancel()
+	c, id, ref := u.source()
+	rel, err := source.Resolve(ctx, c, id, source.ResolveIn{Ref: ref, Version: version})
+	if err != nil {
+		return "", "", err
+	}
+	if version == source.Latest && !newer(rel.Version, u.Version) {
+		return rel.Version, "", nil
+	}
+	tarball := u.tarball(rel.Version)
+	bundle := "pullgate_" + rel.Version + ".sigstore.json"
+	from := rel.Evidence[tarball]
+	if from == "" {
+		from = bundle
+	}
+	for _, n := range []string{tarball, source.SumsFile, from} {
+		if !rel.Has(n) {
+			return rel.Version, "", fmt.Errorf("the release %s has no file %s", rel.Version, n)
+		}
+	}
+	dir := filepath.Join(u.tmpDir(), "release")
+	if err := os.RemoveAll(dir); err != nil {
+		return rel.Version, "", err
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return rel.Version, "", err
+	}
+	for _, f := range []struct {
+		name, as string
+		max      int64
+	}{{tarball, tarball, maxTarball}, {source.SumsFile, source.SumsFile, maxSmall}, {from, bundle, maxSmall}} {
+		b, err := source.Fetch(ctx, c, id, u.UID, source.FetchIn{Ref: ref, Version: rel.Version, Name: f.name, Max: f.max})
+		if err == nil {
+			err = os.WriteFile(filepath.Join(dir, f.as), b, 0o600)
+		}
+		if err != nil {
+			_ = os.RemoveAll(dir)
+			return rel.Version, "", err
+		}
+	}
+	return rel.Version, dir, nil
+}
 
 // ensure makes the state directory (root, 0700), its tmp directory, and
 // the spool (DESIGN.md section 4).
@@ -374,14 +460,30 @@ func (u *Updater) checkRelease(ctx context.Context) found {
 	notesFile := filepath.Join(u.tmpDir(), "notes.md")
 	_ = os.Remove(notesFile)
 	defer func() { _ = os.Remove(notesFile) }()
+	var f found
+	// The release source finds the newest release and gets its files
+	// (DESIGN.md section 31); install.sh checks them and downloads
+	// nothing.
+	ver, dir, err := u.getRelease(ctx, source.Latest)
+	if dir != "" {
+		defer func() { _ = os.RemoveAll(dir) }()
+	}
+	f.Version = ver
+	if err != nil {
+		f.Err, f.Reason = err, plugin.CleanReason(err.Error())
+		return f
+	}
+	if dir == "" {
+		f.Upto = true
+		return f
+	}
 	// The installed pullgate checks the attestation of the new release
 	// (DESIGN.md sections 15 and 29): the old version checks the new one.
-	args := []string{"--check-only", "--bin-dir", filepath.Dir(u.Bin), "--notes-out", notesFile, "--verify-with-installed"}
+	args := []string{"--check-only", "--from-dir", dir, "--version", ver, "--bin-dir", filepath.Dir(u.Bin), "--notes-out", notesFile, "--verify-with-installed"}
 	if u.Cfg.Updates.GH != "" {
 		args = append(args, "--gh", u.Cfg.Updates.GH)
 	}
 	tell, reason, err := u.script(ctx, args...)
-	var f found
 	if v := tell["version"]; len(v) == 2 && ValidVersion(v[0]) {
 		f.Version, f.Security = v[0], v[1] == "security"
 	}

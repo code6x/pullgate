@@ -377,6 +377,20 @@ listener_user = "pullgate"  # the user of the listener (default "pullgate")
 gh = "/usr/bin/gh"          # the gh that checks the attestation, as install.sh --gh
 ```
 
+`pullgate update` finds the release and gets its files through the
+release source `code6x.pullgate/source-github`
+([DESIGN.md section 31](DESIGN.md#31-release-sources-source-plugins)),
+so the host must reach `api.github.com` and `github.com`. Then the
+built-in `install.sh --from-dir` checks those files and downloads no
+release file (only the pinned gh, when `gh` is not set). `install.sh`
+downloads a release by itself only when you run it by hand, for example
+for the first install.
+
+For tests only, `test_server = "http://127.0.0.1:PORT"` in `[updates]`
+makes `pullgate update` ask a fake release server on this host instead.
+Do not leave it set: any user who can listen on that port can hide new
+releases. `pullgate doctor` shows a note while it is set.
+
 To use `/update` on a host that runs an older version: install this
 version with `install.sh`, copy the units of `contrib/systemd/` again, run
 `systemctl daemon-reload`, and enable the two new units:

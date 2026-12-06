@@ -779,6 +779,10 @@ type Updates struct {
 	// GH is the gh that checks the build attestation, as install.sh --gh.
 	// Default: install.sh downloads gh and checks its SHA-256.
 	GH string `toml:"gh"`
+	// TestServer is only for tests: a fake release server on
+	// http://127.0.0.1:PORT that source-github asks instead of GitHub
+	// (DESIGN.md section 31). Default: none.
+	TestServer string `toml:"test_server"`
 }
 
 // Notices reports whether the daily notice of new releases is on.
@@ -833,8 +837,13 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 	if g := c.Updates.GH; g != "" && (!filepath.IsAbs(g) || filepath.Clean(g) != g || strings.HasPrefix(g, "-")) {
 		return nil, fmt.Errorf("%s: updates.gh: %q is not a clean absolute path. Fix: give the path of the gh program, such as \"/usr/bin/gh\", or remove the key", path, g)
 	}
+	if t := c.Updates.TestServer; t != "" && !testServerRE.MatchString(t) {
+		return nil, fmt.Errorf("%s: updates.test_server: %q is not http://127.0.0.1:PORT. Fix: remove the key; it is only for tests with a fake release server", path, t)
+	}
 	return c, nil
 }
+
+var testServerRE = regexp.MustCompile(`^http://127\.0\.0\.1:[1-9][0-9]{0,4}$`)
 
 // CheckAPIURL checks the URL of an API: https:// with a host, or
 // http://127.0.0.1:PORT for tests. No user info, which could hide another

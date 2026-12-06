@@ -99,6 +99,11 @@ the host itself.
                    --version; for pullgate update
   --forward-only   never install the same or an older version; for
                    pullgate update
+  --from-dir DIR   take the tarball, SHA256SUMS and the bundle of the
+                   release --version from DIR, a directory that only root
+                   can write, and download no release file; needs --version and
+                   --verify-with-installed; for pullgate update, which
+                   gets the files through its release source
   --notes-out FILE with --check-only: after every check passed, write
                    CHANGELOG.md of the checked tarball to FILE (an
                    absolute path); none when it is missing or too big;
@@ -364,6 +369,13 @@ parse_args() {
 			forward_only=1
 			shift
 			;;
+		--from-dir)
+			if [ "$#" -lt 2 ]; then
+				usage_error "--from-dir needs a directory"
+			fi
+			from_dir=$2
+			shift 2
+			;;
 		--notes-out)
 			if [ "$#" -lt 2 ]; then
 				usage_error "--notes-out needs a file"
@@ -418,6 +430,15 @@ parse_args() {
 	fi
 	if [ -n "$forward_only" ] && [ -n "$reinstall" ]; then
 		usage_error "--forward-only and --reinstall do not go together"
+	fi
+	if [ -n "$from_dir" ]; then
+		case $from_dir in
+		/*) ;;
+		*) usage_error "--from-dir must be an absolute path" ;;
+		esac
+		if [ -z "$want_version" ] || [ -z "$verify_installed" ]; then
+			usage_error "--from-dir needs --version and --verify-with-installed: the installed pullgate checks the files of one version"
+		fi
 	fi
 }
 
@@ -548,6 +569,16 @@ run_gh() {
 # release. It asks the GitHub API for the release, and its tag must be
 # vX.Y.Z of that version: the files of the release are found by the tag.
 choose_version() {
+	if [ -n "$from_dir" ]; then
+		# pullgate update found the release through its release source
+		# (DESIGN.md section 31): the version is the one it asked for. The
+		# notes of the checked tarball say whether it is a security
+		# release.
+		version=$want_version
+		security=normal
+		tell version "$version" "$security"
+		return 0
+	fi
 	if [ -n "$want_version" ]; then
 		say "Asking GitHub for the release v$want_version of pullgate."
 		download "https://api.github.com/repos/$repo/releases/tags/v$want_version" "$tmp/release.json" "$max_small" ||
@@ -635,11 +666,41 @@ check_installed() {
 download_release() {
 	tarball=pullgate_${version}_linux_${arch}.tar.gz
 	bundle=pullgate_${version}.sigstore.json
+	if [ -n "$from_dir" ]; then
+		copy_release
+		return 0
+	fi
 	base=https://github.com/$repo/releases/download/v$version
 	say "Downloading $tarball, SHA256SUMS and $bundle."
 	download "$base/$tarball" "$tmp/$tarball" "$max_big" || die "cannot download $base/$tarball; check the network and try again"
 	download "$base/SHA256SUMS" "$tmp/SHA256SUMS" "$max_small" || die "cannot download $base/SHA256SUMS; check the network and try again"
 	download "$base/$bundle" "$tmp/$bundle" "$max_small" || die "cannot download $base/$bundle; check the network and try again"
+}
+
+# copy_release takes the three files of the release from --from-dir: a
+# directory that only root can write (check_tree), and in it regular
+# files, not links, within the size limits of a download. The copies in
+# the temporary directory are what the checks below read.
+copy_release() {
+	if [ ! -d "$from_dir" ] || [ -L "$from_dir" ]; then
+		die "--from-dir $from_dir is not a directory; this is a bug in pullgate update"
+	fi
+	real_dir "$from_dir"
+	check_tree "$real" own
+	say "Taking $tarball, SHA256SUMS and $bundle from $from_dir."
+	for f in "$tarball" SHA256SUMS "$bundle"; do
+		if [ -L "$real/$f" ] || [ ! -f "$real/$f" ]; then
+			die "$from_dir/$f is not a file; the release source did not get it, so try again later"
+		fi
+		check_entry "$real/$f" own
+		lim=$max_small
+		[ "$f" != "$tarball" ] || lim=$max_big
+		size=$(wc -c <"$real/$f") || die "cannot read $from_dir/$f"
+		if [ "$size" -gt "$lim" ]; then
+			die "$from_dir/$f is larger than $lim bytes; do not use this release, and report it at https://github.com/$repo/issues"
+		fi
+		cp "$real/$f" "$tmp/$f" || die "cannot copy $from_dir/$f to $tmp; check the free space"
+	done
 }
 
 # check_sha256 checks the SHA-256 of the tarball against its own line in
@@ -853,6 +914,7 @@ main() {
 	verify_installed=
 	forward_only=
 	notes_out=
+	from_dir=
 	pin_sha256=
 	security=normal
 	tarball_sha256=

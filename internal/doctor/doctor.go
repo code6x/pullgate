@@ -175,6 +175,9 @@ func Run(ctx context.Context, o *Options) int {
 			d.token(ctx, lc, ow)
 		}
 	}
+	if lc != nil && lc.Updates.TestServer != "" {
+		d.note("updates", "[updates] test_server is set: pullgate update asks "+lc.Updates.TestServer+" for releases, and whoever can listen on that port can hide new releases. Use it only for tests. Fix: remove test_server from "+o.Listener)
+	}
 	d.plugins(ctx, lc, names)
 	for _, n := range names {
 		d.instance(ctx, n, owners)

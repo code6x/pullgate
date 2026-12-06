@@ -12,6 +12,8 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -54,6 +56,7 @@ case $url in
 https://*) ;;
 *) echo "fake curl: not HTTPS: $url" >&2; exit 1 ;;
 esac
+echo "$url" >>WEB/curl-calls
 file=WEB/${url#https://}
 if [ ! -f "$file" ]; then
 	echo "curl: (22) The requested URL returned error: 404" >&2
@@ -151,6 +154,21 @@ func newRig(t *testing.T) *rig {
 		Path: r.fakes + ":" + os.Getenv("PATH"), Arch: "amd64", Systemctl: r.systemctl,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Out: io.Discard, Now: func() time.Time { return r.now },
 	}
+	// The fake GitHub of source-github (DESIGN.md section 31): the files
+	// of WEB/github.com, and the API of WEB/api.github.com under /api/v3.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		p := filepath.Join(r.web, "github.com", filepath.FromSlash(q.URL.Path))
+		if rest, ok := strings.CutPrefix(q.URL.Path, "/api/v3/"); ok {
+			p = filepath.Join(r.web, "api.github.com", filepath.FromSlash(rest))
+		}
+		if strings.Contains(q.URL.Path, "..") {
+			http.NotFound(w, q)
+			return
+		}
+		http.ServeFile(w, q, p)
+	}))
+	t.Cleanup(srv.Close)
+	r.u.Base = srv.URL
 	if err := r.u.ensure(); err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +268,7 @@ func (r *rig) publish(rel release) string {
 	if rel.security {
 		body = `## [` + rel.version + `](https://example.com)\n\n### Security\n\n* a fix\n`
 	}
-	js := `{"tag_name": "v` + rel.version + `", "body": "` + body + `"}` + "\n"
+	js := `{"tag_name": "v` + rel.version + `", "body": "` + body + `", "assets": [{"name": "` + tarball + `"}, {"name": "SHA256SUMS"}, {"name": "pullgate_` + rel.version + `.sigstore.json"}]}` + "\n"
 	write(r.t, filepath.Join(api, "latest"), js, 0o644)
 	write(r.t, filepath.Join(api, "tags", "v"+rel.version), js, 0o644)
 	return hexSum
@@ -685,7 +703,7 @@ func TestDailyNotice(t *testing.T) {
 		t.Fatal("a release gets one notice")
 	}
 	// A security release: it says so first, and comes again each day.
-	r.publish(release{version: "0.3.1", security: true})
+	r.publish(release{version: "0.3.1", security: true, changelog: "## [0.3.1](x) (2026-12-02)\n\n### Security\n\n* a security fix\n"})
 	r.run()
 	m = one(t, r.outbox(), spool.KindNotice, "Security release", "<code>0.3.1</code> is out")
 	if strings.Index(m.Text, "Security release") > strings.Index(m.Text, "is out") {
@@ -890,11 +908,12 @@ func TestSecurityFlagFromTheNotes(t *testing.T) {
 	if strings.Index(m.Text, "Security release") > strings.Index(m.Text, "is out") {
 		t.Fatal("a security release says so first")
 	}
-	// Without CHANGELOG.md the release body still counts, as before.
+	// Without CHANGELOG.md the release body does not count: the release
+	// source gives no body (DESIGN.md section 31), and it is not signed.
 	r.publish(release{version: "0.3.2", security: true})
 	r.run()
-	if m := one(t, r.outbox(), spool.KindNotice, "is out"); !strings.Contains(m.Text, "Security release") || strings.Contains(m.Text, "What changed") {
-		t.Fatalf("without notes, the flag comes from the release as before:\n%s", m.Text)
+	if m := one(t, r.outbox(), spool.KindNotice, "is out"); strings.Contains(m.Text, "Security release") || strings.Contains(m.Text, "What changed") {
+		t.Fatalf("without notes, a release is not a security release:\n%s", m.Text)
 	}
 }
 
@@ -912,4 +931,97 @@ func TestNoNotesFileLeft(t *testing.T) {
 	if _, err := os.Lstat(stale); err == nil {
 		t.Fatal("the notes file must be removed")
 	}
+}
+
+// TestCleanHostThenUpdateThroughTheSource: a host with no pullgate and
+// no plugins installs with the built-in first fetch of install.sh (the
+// fake curl), and the next /update gets its files through the release
+// source, source-github (the fake GitHub server): curl is not used for
+// it (DESIGN.md sections 16 and 31).
+func TestCleanHostThenUpdateThroughTheSource(t *testing.T) {
+	r := newRig(t)
+	if err := os.Remove(r.bin); err != nil {
+		t.Fatal(err)
+	}
+	r.publish(release{version: installed})
+	cmd := exec.Command("/bin/sh", "-c", pullgate.InstallScript, "install.sh", "--bin-dir", filepath.Dir(r.bin), "--gh", r.u.Cfg.Updates.GH)
+	tmp := filepath.Join(filepath.Dir(r.bin), "..", "first-tmp")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Env = []string{"PATH=" + r.u.Path, "TMPDIR=" + tmp, "HOME=" + tmp}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the first install: %v\n%s", err, out)
+	}
+	if r.binSays() != "pullgate "+installed {
+		t.Fatalf("after the first install: %q", r.binSays())
+	}
+	calls, err := os.ReadFile(filepath.Join(r.web, "curl-calls"))
+	if err != nil || !strings.Contains(string(calls), "https://github.com/code6x/pullgate/releases/download/v"+installed+"/") {
+		t.Fatalf("the first install did not use its built-in fetch: %q %v", calls, err)
+	}
+	if err := os.Remove(filepath.Join(r.web, "curl-calls")); err != nil {
+		t.Fatal(err)
+	}
+	q := r.ask(release{version: "0.3.0"})
+	if res, ms := r.tap(q.Code, "apply"); res != ResInstalled {
+		t.Fatalf("got %q: %+v", res, ms)
+	}
+	if r.binSays() != "pullgate 0.3.0" {
+		t.Fatalf("after /update: %q", r.binSays())
+	}
+	if calls, err := os.ReadFile(filepath.Join(r.web, "curl-calls")); err == nil {
+		t.Fatalf("/update used curl, not the release source: %q", calls)
+	}
+}
+
+// TestUpdateThroughTheSourceDenies: what the source gives is checked as
+// before; a release without one of its files, or a server that does not
+// answer, installs nothing and asks nothing.
+func TestUpdateThroughTheSourceDenies(t *testing.T) {
+	t.Run("no bundle", func(t *testing.T) {
+		r := newRig(t)
+		r.publish(release{version: "0.3.0"})
+		api := filepath.Join(r.web, "api.github.com/repos/code6x/pullgate/releases/latest")
+		write(t, api, `{"tag_name": "v0.3.0", "assets": [{"name": "pullgate_0.3.0_linux_amd64.tar.gz"}, {"name": "SHA256SUMS"}]}`, 0o644)
+		res, ms := r.update()
+		if res == ResAsked || r.binSays() != "pullgate "+installed {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		one(t, ms, spool.KindNotice, "Could not look for a new release", "no file pullgate_0.3.0.sigstore.json")
+	})
+	t.Run("a changed tarball", func(t *testing.T) {
+		r := newRig(t)
+		r.publish(release{version: "0.3.0", badSum: true})
+		res, ms := r.update()
+		if res == ResAsked || r.binSays() != "pullgate "+installed {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		one(t, ms, spool.KindNotice, "failed a check")
+	})
+	t.Run("no server", func(t *testing.T) {
+		r := newRig(t)
+		r.publish(release{version: "0.3.0"})
+		r.u.Base = "http://127.0.0.1:1"
+		res, ms := r.update()
+		if res == ResAsked || r.binSays() != "pullgate "+installed {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		one(t, ms, spool.KindNotice, "Could not look for a new release")
+	})
+	t.Run("the release is gone after the tap", func(t *testing.T) {
+		r := newRig(t)
+		q := r.ask(release{version: "0.3.0"})
+		if err := os.RemoveAll(filepath.Join(r.web, "api.github.com/repos/code6x/pullgate/releases/tags/v0.3.0")); err != nil {
+			t.Fatal(err)
+		}
+		res, ms := r.tap(q.Code, "apply")
+		if res == ResInstalled || r.binSays() != "pullgate "+installed {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		one(t, ms, spool.KindReply, "cannot get the files of the release")
+		if _, err := os.Lstat(filepath.Join(filepath.Dir(r.bin), ".pullgate.prev")); err == nil {
+			t.Fatal("the old binary is kept after a failure before the install")
+		}
+	})
 }
