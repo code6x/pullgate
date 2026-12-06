@@ -1655,8 +1655,8 @@ install nothing), `--sha256 HEX` (with `--version`: install only a tarball
 with this SHA-256), `--forward-only` (never the same or an older
 version), `--verify-with-installed` (step 11: the installed pullgate
 checks the attestation, so the old version checks the new one), and
-`--from-dir DIR` (steps 6 and 8: take the files from DIR, download
-nothing). It reads the lines that start with `@pullgate ` on the standard
+`--from-dir DIR` (steps 6 and 8: take the files from DIR, download no
+release file; only gh, pinned, when `--gh` is not given). It reads the lines that start with `@pullgate ` on the standard
 output.
 
 All the work is in functions. Only the last line starts `main`, so a

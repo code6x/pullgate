@@ -712,7 +712,7 @@ func (c *capBuf) Write(p []byte) (int, error) {
 func command(ctx context.Context, path string, extra []string, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // /bin/sh with the built-in install.sh, or the binary that install.sh checked
 	cmd.Env = append([]string{"PATH=" + path, "LC_ALL=C"}, extra...)
-	for _, k := range []string{"https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY"} {
+	for _, k := range []string{"https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"} {
 		if v, ok := os.LookupEnv(k); ok {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}

@@ -839,7 +839,7 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 		return nil, fmt.Errorf("%s: updates.gh: %q is not a clean absolute path. Fix: give the path of the gh program, such as \"/usr/bin/gh\", or remove the key", path, g)
 	}
 	if t := c.Updates.TestServer; t != "" && (!testServerRE.MatchString(t) || !validPort(strings.TrimPrefix(t, "http://127.0.0.1:"))) {
-		return nil, fmt.Errorf("%s: updates.test_server: %q is not http://127.0.0.1:PORT. Fix: remove the key; it is only for tests with a fake release server", path, t)
+		return nil, fmt.Errorf("%s: updates.test_server is not http://127.0.0.1:PORT (port 1-65535). Fix: remove the key; it is only for tests with a fake release server", path)
 	}
 	return c, nil
 }

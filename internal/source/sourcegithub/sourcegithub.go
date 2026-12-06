@@ -141,8 +141,8 @@ func envProxy(getenv func(string) string) func(*http.Request) (*url.URL, error) 
 			raw = "http://" + raw
 		}
 		u, err := url.Parse(raw)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
-			perr = errors.New("https_proxy is not a proxy URL. Fix: set it to http://HOST:PORT in the environment of the unit, or remove it")
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") {
+			perr = errors.New("https_proxy is not a proxy URL. Fix: set it to http://HOST:PORT (or socks5h://HOST:PORT) in the environment of the unit, or remove it")
 		}
 		proxy = u
 	}
