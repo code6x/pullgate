@@ -538,6 +538,13 @@ func TestFolderOfAnotherSourceIsNotUsedForAURL(t *testing.T) {
 	if _, err := r.f.FetchSource(context.Background(), src); err != nil {
 		t.Fatal(err)
 	}
+	// The same source with another base: not used either.
+	other := sourcetest.NewServer(t, sourcetest.Folder, "example-org/example-recipe")
+	other.Publish("1.2.3", map[string][]byte{file: r.files[r.path(file)]})
+	src2, _ := NewSource(sourcetest.FolderID, other.Ref().Base, "example-org/example-recipe", "1.2.3", file)
+	if _, err := r.f.FetchSource(context.Background(), src2); err == nil || !strings.Contains(err.Error(), "fetched in another way") {
+		t.Fatalf("a folder of another base: %v", err)
+	}
 	r.f.Source = nil
 	if _, err := r.fetch(); err == nil || !strings.Contains(err.Error(), "fetched in another way") {
 		t.Fatalf("a folder of another source: %v", err)

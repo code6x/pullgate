@@ -645,7 +645,7 @@ func (f *Fetcher) useExisting(src Source, repoDir, final, sum string) (string, *
 		if src.SourceID() != source.GitHub {
 			wantSource = src.SourceID()
 		}
-		if rerr != nil || (rec.URL == "") != (src.URL == "") || rec.Source != wantSource {
+		if rerr != nil || (rec.URL == "") != (src.URL == "") || rec.Source != wantSource || (wantSource != "" && rec.Base != src.Base) {
 			err = fmt.Errorf("%s is there already, fetched in another way (source %q, url %q). Fix: move %s away, then run this again", final, rec.Source, rec.URL, final)
 		}
 	}
