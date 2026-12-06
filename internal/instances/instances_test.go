@@ -274,3 +274,104 @@ func TestContribExample(t *testing.T) {
 		t.Fatalf("the example: %+v %v", f, err)
 	}
 }
+
+// named is an entry that names its recipe by project, version and file.
+func named(name, project, version, file, sum string) string {
+	return "[[instance]]\nname = \"" + name + "\"\nproject = \"" + project + "\"\nversion = \"" + version + "\"\nfile = \"" + file + "\"\nsha256 = \"" + sum + "\"\n\n"
+}
+
+const folder = "example.tools/source-folder"
+
+func folderView() *View {
+	v := view()
+	v.Allow = []config.Allow{{Repo: "example-org/example-recipe", SignerWorkflow: config.DefaultSignerWorkflow, Source: folder, Base: "https://files.example.com/releases"}}
+	v.Records = map[string]Added{"managed-app": {SHA256: sumA, Instance: "example", Repo: "example-org/example-recipe", Version: "1.2.3", File: "example_1.2.3_recipe.tar.gz", Source: folder, Base: "https://files.example.com/releases"}}
+	return v
+}
+
+// An entry with project, version and file gets the release source and
+// its base from root's allow entry: never from the entry.
+func TestDecideAnotherSource(t *testing.T) {
+	p, err := Decide(&File{}, parse(t, named("example-app", "example-org/example-recipe", "1.2.3", "example_1.2.3_recipe.tar.gz", sumA)), folderView())
+	if err != nil || p.Add == nil {
+		t.Fatalf("plan %+v, %v", p, err)
+	}
+	if p.Source.SourceID() != folder || p.Source.Base != "https://files.example.com/releases" || p.Source.URL != "" || p.Source.Slug() != "example-org/example-recipe" || p.Source.File != "example_1.2.3_recipe.tar.gz" {
+		t.Fatalf("source: %+v", p.Source)
+	}
+	// source-github named, with another base: the plugin of this process.
+	v := folderView()
+	v.Allow[0].Source = config.DefaultSource
+	p, err = Decide(&File{}, parse(t, named("example-app", "example-org/example-recipe", "1.2.3", "example_1.2.3_recipe.tar.gz", sumA)), v)
+	if err != nil || p.Source.SourceID() != config.DefaultSource || p.Source.Plugin != "" {
+		t.Fatalf("github by name: %+v %v", p, err)
+	}
+	// A retry of a named add: the same release and source.
+	if p, err := Decide(&File{}, parse(t, named("managed-app", "example-org/example-recipe", "1.2.3", "example_1.2.3_recipe.tar.gz", sumA)), folderView()); err != nil || p.Add == nil {
+		t.Fatalf("retry: %+v %v", p, err)
+	}
+	// The same entries again: nothing.
+	old := parse(t, named("managed-app", "example-org/example-recipe", "1.2.3", "example_1.2.3_recipe.tar.gz", sumA))
+	if p, err := Decide(old, old, folderView()); err != nil || !p.Empty() {
+		t.Fatalf("same: %+v %v", p, err)
+	}
+}
+
+func TestDecideAnotherSourceRefuses(t *testing.T) {
+	good := named("example-app", "example-org/example-recipe", "1.2.3", "example_1.2.3_recipe.tar.gz", sumA)
+	for name, tc := range map[string]struct {
+		old, cur string
+		edit     func(*View)
+		want     string
+	}{
+		"a URL for a project of another source": {"", entry("example-app", urlA, sumA), nil, "give project, version and file"},
+		"a URL of another base": {"", entry("example-app", urlA, sumA), func(v *View) {
+			v.Allow[0].Source, v.Allow[0].Base = "", "https://git.example.com"
+		}, "give project, version and file"},
+		"by name on plain source-github": {"", good, func(v *View) { v.Allow[0].Source, v.Allow[0].Base = "", "" }, "give recipe = "},
+		"a project not allowed":          {"", named("example-app", "other-org/other-recipe", "1.2.3", "x_1.2.3.tar.gz", sumA), nil, "may not add"},
+		"older than min_version":         {"", good, func(v *View) { v.Allow[0].MinVersion = "1.3.0" }, "1.3.0 or newer"},
+		"a test base without test_server": {"", good, func(v *View) {
+			v.Allow[0].Base = "http://127.0.0.1:8080/files"
+		}, "test server"},
+		"a changed project":          {named("managed-app", "example-org/example-recipe", "1.2.3", "example_1.2.3_recipe.tar.gz", sumA), named("managed-app", "other-org/other-recipe", "1.2.3", "example_1.2.3_recipe.tar.gz", sumA), nil, "changed its recipe project"},
+		"a changed version":          {named("managed-app", "example-org/example-recipe", "1.2.3", "example_1.2.3_recipe.tar.gz", sumA), named("managed-app", "example-org/example-recipe", "1.3.0", "example_1.2.3_recipe.tar.gz", sumA), nil, "changed"},
+		"a retry of another version": {"", named("managed-app", "example-org/example-recipe", "1.3.0", "example_1.2.3_recipe.tar.gz", sumA), nil, "same recipe"},
+		"a retry from another source": {"", named("managed-app", "example-org/example-recipe", "1.2.3", "example_1.2.3_recipe.tar.gz", sumA), func(v *View) {
+			v.Allow[0].Base = "https://other.example.com"
+		}, "added already from the source"},
+		"a retry of a URL add by name": {"", named("managed-app", "example-org/example-recipe", "1.2.3", "example_1.2.3_recipe.tar.gz", sumA), func(v *View) {
+			v.Records = map[string]Added{"managed-app": {URL: urlA, SHA256: sumA, Instance: "example"}}
+		}, "same recipe"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := folderView()
+			if tc.edit != nil {
+				tc.edit(v)
+			}
+			p, err := Decide(parse(t, tc.old), parse(t, tc.cur), v)
+			if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "Fix") {
+				t.Fatalf("plan %+v, err = %v, want %q", p, err, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseNamedRefuses(t *testing.T) {
+	for name, tc := range map[string]struct{ text, want string }{
+		"recipe and project": {entry("example-app", urlA, sumA) + "project = \"example-org/example-recipe\"\n", "either recipe"},
+		"no version":         {named("example-app", "example-org/example-recipe", "", "x.tar.gz", sumA), "version"},
+		"no file":            {named("example-app", "example-org/example-recipe", "1.2.3", "", sumA), "file"},
+		"bad project":        {named("example-app", "example-org", "1.2.3", "x.tar.gz", sumA), "OWNER/REPO"},
+		"a path file":        {named("example-app", "example-org/example-recipe", "1.2.3", "../x.tar.gz", sumA), "file"},
+		"a source key":       {named("example-app", "example-org/example-recipe", "1.2.3", "x.tar.gz", sumA) + "source = \"example.tools/source-folder\"\n", "unknown key"},
+		"a base key":         {named("example-app", "example-org/example-recipe", "1.2.3", "x.tar.gz", sumA) + "base = \"https://evil.example.com\"\n", "unknown key"},
+		"nothing":            {"[[instance]]\nname = \"example-app\"\nsha256 = \"" + sumA + "\"\n", "give recipe"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Parse([]byte(tc.text)); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

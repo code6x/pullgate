@@ -1037,8 +1037,9 @@ commits an `instances.toml` that adds a recipe of another project, an
 older release, a file with another SHA-256, an instance with the name of
 one made by hand or of the manager, two adds at once, a changed entry, or
 an `allow` key. *Defense.* What may be added is in root's own config
-(`[instances] allow`, with the signer workflow and `min_version`); the
-host repo cannot change it (`allow` in `instances.toml` is an unknown
+(`[instances] allow`, with the signer workflow, `min_version`, and the
+release source and its base); the host repo cannot change it (`allow`,
+`source` or `base` in `instances.toml` is an unknown
 key), and a recipe's template may not set `[instances]`, so a recipe
 cannot make the instance it adds a manager with its own list
 (`TestRecipeDeny/instances`). A host has one manager. A new try of an
@@ -1534,12 +1535,19 @@ its files. The risks:
   The release body is not used any more: a release is a security
   release only when the signed `CHANGELOG.md` says so.
 - **The ref comes from the attacker.** The base URL and the project come
-  from root's command line, or for a manager from a new entry of
-  `instances.toml`, a commit, that is refused unless its project is in
-  root's allow list and the owner taps Apply (section 23, T26). A commit
-  never chooses the source plugin: the manager always uses
-  source-github, and only `recipe fetch --source` on root's command line
-  names another. The release itself never chooses the ref.
+  from root's command line, or for a manager from root's allow list: a
+  new entry of `instances.toml`, a commit, names only a project, a
+  version and a file (or a GitHub URL), and is refused unless its
+  project is in root's allow list and the owner taps Apply (section 23,
+  T26). A commit never chooses the source plugin or its base: the
+  `source` and `base` of the project's allow entry do, which only root
+  writes, and `instances.toml` has no such key. A URL for a project
+  whose entry names another source or base is refused. Root can edit
+the allow entry between the question and the tap; Apply then uses the
+new source, but the recipe must still have the pinned SHA-256 and the
+signer of the entry. The source of
+  the catalog passes the checks of each call (section 27) before it
+  runs, as root. The release itself never chooses the ref.
 - **A network attacker or a redirect.** source-github uses TLS 1.2 or
   newer with no proxy (`pullgate update` uses the proxy of
   `https_proxy`, as curl did before: TLS, the SHA-256 and the

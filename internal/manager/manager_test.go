@@ -25,6 +25,8 @@ import (
 	"github.com/code6x/pullgate/internal/instances"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/recipe/recipetest"
+	"github.com/code6x/pullgate/internal/source"
+	"github.com/code6x/pullgate/internal/source/sourcetest"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -556,4 +558,91 @@ func TestApplyRefusesLeftoversAndTakenFolders(t *testing.T) {
 		t.Fatalf("apply of a taken folder: %d\n%s", n, f.out.String())
 	}
 	f.nothingAdded("app")
+}
+
+// folderSource puts version v of the recipe on a second release source
+// (a plain folder with SHA256SUMS, sourcetest), and lets the manager get
+// the recipes of example-org/example-recipe only from there. It returns
+// the entry of instances.toml and the SHA-256.
+func (f *fx) folderSource(v string) (string, string) {
+	f.t.Helper()
+	srv := sourcetest.NewServer(f.t, sourcetest.Folder, recipetest.Owner+"/"+recipetest.Repo)
+	tb := recipetest.Tarball(f.t, map[string]string{
+		recipe.ManifestName: fmt.Sprintf(manifest, v), "example.toml.in": template,
+		"apply.sh": "#!/bin/sh\necho applied\n", "setup.sh": "#!/bin/sh\nexit 0\n",
+	})
+	file := "example_" + v + "_recipe.tar.gz"
+	srv.Publish(v, map[string][]byte{file: tb})
+	b, err := os.ReadFile(filepath.Join(f.etc, "manager.toml"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	f.write("manager.toml", strings.Replace(string(b), `allow = [{ repo = "example-org/example-recipe" }]`,
+		fmt.Sprintf(`allow = [{ repo = "example-org/example-recipe", source = %q, base = %q }]`, sourcetest.FolderID, srv.Ref().Base), 1), 0o600)
+	sum := sha256.Sum256(tb)
+	e := fmt.Sprintf("[[instance]]\nname = \"example-app\"\nproject = \"example-org/example-recipe\"\nversion = %q\nfile = %q\nsha256 = %q\nrecipe_instance = \"example\"\n", v, file, hex.EncodeToString(sum[:]))
+	return e, hex.EncodeToString(sum[:])
+}
+
+// The add through another release source (DESIGN.md sections 23 and
+// 31): the entry names project, version and file; the source and its
+// base come from root's allow entry; the recipe is checked by the
+// verifier as before (gh, the signer workflow, the pinned SHA-256).
+func TestApplyThroughAnotherSource(t *testing.T) {
+	f := newFx(t)
+	e, sum := f.folderSource("1.2.3")
+	asked := ""
+	f.cmd.SourceFor = func(id string) (source.Caller, error) {
+		asked = id
+		return source.Local{ID: sourcetest.FolderID, Impl: &sourcetest.FolderImpl{}}, nil
+	}
+	f.trees("", e)
+	f.view(nil)
+	if n := f.cmd.Summary(); n != ExitOK || !strings.Contains(f.out.String(), "Release source: "+sourcetest.FolderID) {
+		t.Fatalf("summary: %d\n%s", n, f.out.String())
+	}
+	if n := f.cmd.Apply(context.Background()); n != ExitOK {
+		t.Fatalf("apply: %d\n%s", n, f.out.String())
+	}
+	if asked != sourcetest.FolderID {
+		t.Fatalf("the source of the catalog asked: %q", asked)
+	}
+	r, err := recipe.ReadInstanceRecord(recipe.RecordPath(f.etc, "example-app"))
+	if err != nil || r.ManagedBy != "manager" || r.SHA256 != sum || r.URL != "" || r.Source != sourcetest.FolderID || !strings.HasPrefix(r.Base, "http://127.0.0.1:") {
+		t.Fatalf("record: %+v %v", r, err)
+	}
+	if !slices.Contains(f.listenerInstances(), "example-app") {
+		t.Fatalf("listener.toml: %v", f.listenerInstances())
+	}
+	if n := f.cmd.Health(context.Background()); n != ExitOK {
+		t.Fatalf("health: %d\n%s", n, f.out.String())
+	}
+}
+
+// Without the source in the catalog (or when its checks fail), nothing
+// is added.
+func TestApplyThroughAnotherSourceDenies(t *testing.T) {
+	for name, sf := range map[string]func(string) (source.Caller, error){
+		"no catalog": nil,
+		"a failed check": func(string) (source.Caller, error) {
+			return nil, errors.New("the plugin file changed. Fix: run pullgate doctor")
+		},
+		"a changed release": func(string) (source.Caller, error) {
+			return source.Local{ID: sourcetest.FolderID, Impl: &sourcetest.FolderImpl{}}, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFx(t)
+			e, sum := f.folderSource("1.2.3")
+			if name == "a changed release" {
+				e = strings.Replace(e, sum, strings.Repeat("0", 64), 1)
+			}
+			f.cmd.SourceFor = sf
+			f.trees("", e)
+			if n := f.cmd.Apply(context.Background()); n == ExitOK {
+				t.Fatalf("apply passed:\n%s", f.out.String())
+			}
+			f.nothingAdded("example-app")
+		})
+	}
 }

@@ -310,10 +310,43 @@ type Instances struct {
 
 // Allow is one project whose recipes a manager may add.
 type Allow struct {
-	Repo           string `toml:"repo" json:"repo"`                       // OWNER/REPO on GitHub
+	Repo           string `toml:"repo" json:"repo"`                       // OWNER/REPO: the project, and the GitHub repository of its build
 	SignerWorkflow string `toml:"signer_workflow" json:"signer_workflow"` // the workflow that signs its releases
 	MinVersion     string `toml:"min_version,omitempty" json:"min_version,omitempty"`
+	// Source is the release source of its recipes (DESIGN.md section
+	// 31): a plugin ID of the catalog; "" is source-github. Base is the
+	// base URL of that source; "" is https://github.com.
+	Source string `toml:"source,omitempty" json:"source,omitempty"`
+	Base   string `toml:"base,omitempty" json:"base,omitempty"`
 }
+
+// The release source of a recipe when an allow entry names none.
+const (
+	DefaultSource     = "code6x.pullgate/source-github"
+	DefaultSourceBase = "https://github.com"
+)
+
+// SourceID is the release source of the entry.
+func (a Allow) SourceID() string {
+	if a.Source == "" {
+		return DefaultSource
+	}
+	return a.Source
+}
+
+// SourceBase is the base URL of the entry's release source.
+func (a Allow) SourceBase() string {
+	if a.Base == "" {
+		return DefaultSourceBase
+	}
+	return a.Base
+}
+
+var (
+	sourceIDRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$`)
+	sourceBaseRE = regexp.MustCompile(`^https://[A-Za-z0-9]([A-Za-z0-9.-]{0,252}[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)*$`)
+	testBaseRE   = regexp.MustCompile(`^http://127\.0\.0\.1:[1-9][0-9]{0,4}(/[A-Za-z0-9._~-]+)*$`)
+)
 
 // DefaultSignerWorkflow is the workflow that signs a recipe release when
 // an allow entry names none.
@@ -363,6 +396,10 @@ func (c *Instance) validateInstances() error {
 			return c.errf("[instances] allow", "signer_workflow %q of %s is not a workflow file. Fix: give .github/workflows/NAME.yml", a.SignerWorkflow, a.Repo)
 		case a.MinVersion != "" && !minVersRE.MatchString(a.MinVersion):
 			return c.errf("[instances] allow", "min_version %q of %s is not a version X.Y.Z. Fix: write it like \"1.2.0\", or leave it out", a.MinVersion, a.Repo)
+		case a.Source != "" && !sourceIDRE.MatchString(a.Source):
+			return c.errf("[instances] allow", "source %q of %s is not a plugin ID. Fix: give OWNER.PROJECT/NAME of a release source in /etc/pullgate/plugins.toml, or leave it out for source-github", a.Source, a.Repo)
+		case a.Base != "" && ((!sourceBaseRE.MatchString(a.Base) && (!m.TestServer || !testBaseRE.MatchString(a.Base))) || strings.Contains(a.Base+"/", "/./") || strings.Contains(a.Base+"/", "/../")):
+			return c.errf("[instances] allow", "base of %s is not https://HOST[/PATH] (no user, query or trailing /; http://127.0.0.1:PORT only with test_server = true); it is not shown, as it may hold a password. Fix: give the base URL of the release source, or leave it out for https://github.com", a.Repo)
 		}
 		seen[a.Repo] = true
 	}

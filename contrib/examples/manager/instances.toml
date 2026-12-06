@@ -9,3 +9,12 @@ name = "example-app"
 recipe = "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example_1.2.3_recipe.tar.gz"
 sha256 = "0000000000000000000000000000000000000000000000000000000000000000"   # sha256sum of the file
 recipe_instance = "example"   # optional: which instance of the recipe's manifest
+
+# A project whose allow entry names another release source: name the
+# release, never the source (root's allow entry gives it).
+# [[instance]]
+# name = "other-app"
+# project = "example-org/other-recipe"
+# version = "2.0.0"
+# file = "other_2.0.0_recipe.tar.gz"
+# sha256 = "0000000000000000000000000000000000000000000000000000000000000000"

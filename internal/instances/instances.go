@@ -32,10 +32,36 @@ const MaxFile = 64 << 10
 
 // Entry is one [[instance]] of instances.toml: data only.
 type Entry struct {
-	Name           string `toml:"name"`
+	Name string `toml:"name"`
+	// Recipe is the URL of a file of a GitHub release. Or else Project,
+	// Version and File name the recipe, and the release source and its
+	// base come from root's allow entry of Project (DESIGN.md section
+	// 23): the entry never chooses them.
 	Recipe         string `toml:"recipe"`
+	Project        string `toml:"project"`
+	Version        string `toml:"version"`
+	File           string `toml:"file"`
 	SHA256         string `toml:"sha256"`
 	RecipeInstance string `toml:"recipe_instance"`
+}
+
+// project is OWNER/REPO of the entry's recipe ("" if it does not parse).
+func (e Entry) project() string {
+	if e.Recipe == "" {
+		return e.Project
+	}
+	if s, err := recipe.ParseURL(e.Recipe); err == nil {
+		return s.Slug()
+	}
+	return ""
+}
+
+// what is the recipe of the entry, for messages.
+func (e Entry) what() string {
+	if e.Recipe != "" {
+		return e.Recipe
+	}
+	return e.Project + " v" + e.Version + " " + e.File
 }
 
 // File is instances.toml.
@@ -58,7 +84,7 @@ func Parse(b []byte) (*File, error) {
 		return nil, fmt.Errorf("%s: %w", FileName, err)
 	}
 	if u := md.Undecoded(); len(u) > 0 {
-		return nil, fmt.Errorf("%s: unknown key %q. It holds only [[instance]] entries with name, recipe, sha256 and recipe_instance; what may be added is in the manager's config on the host ([instances] allow). Fix: remove the key", FileName, u[0].String())
+		return nil, fmt.Errorf("%s: unknown key %q. It holds only [[instance]] entries with name, recipe (or project, version and file), sha256 and recipe_instance; what may be added is in the manager's config on the host ([instances] allow). Fix: remove the key", FileName, u[0].String())
 	}
 	seen := map[string]bool{}
 	for i, e := range f.Instance {
@@ -76,8 +102,19 @@ func Parse(b []byte) (*File, error) {
 		case e.RecipeInstance != "" && !config.ValidName(e.RecipeInstance):
 			return nil, fmt.Errorf("%s: recipe_instance %q is not an instance name of a recipe. Fix: give the name from the recipe's manifest, or leave it out", where, e.RecipeInstance)
 		}
-		if _, err := recipe.ParseURL(e.Recipe); err != nil {
-			return nil, fmt.Errorf("%s: recipe: %w", where, err)
+		named := e.Project != "" || e.Version != "" || e.File != ""
+		switch {
+		case e.Recipe != "" && named:
+			return nil, fmt.Errorf("%s: it has recipe and project, version or file. Fix: give either recipe (a URL of a GitHub release) or project, version and file", where)
+		case e.Recipe != "":
+			if _, err := recipe.ParseURL(e.Recipe); err != nil {
+				return nil, fmt.Errorf("%s: recipe: %w", where, err)
+			}
+		default:
+			// The base is root's; here only the form is checked.
+			if _, err := recipe.NewSource("", config.DefaultSourceBase, e.Project, e.Version, e.File); err != nil {
+				return nil, fmt.Errorf("%s: give recipe (a URL of a GitHub release), or project, version and file: %w", where, err)
+			}
 		}
 		seen[e.Name] = true
 	}
@@ -156,6 +193,12 @@ type Added struct {
 	URL      string `json:"url"`
 	SHA256   string `json:"sha256"`
 	Instance string `json:"instance"`
+	// For a recipe with no URL: its project, version, file and source.
+	Repo    string `json:"repo,omitempty"`
+	Version string `json:"version,omitempty"`
+	File    string `json:"file,omitempty"`
+	Source  string `json:"source,omitempty"`
+	Base    string `json:"base,omitempty"`
 }
 
 // HostView makes the view from root's own files in etcDir: the manager's
@@ -200,7 +243,11 @@ func HostView(h Host, cfg *config.Instance, uid uint32) (*View, error) {
 			}
 			if r.ManagedBy == cfg.Name {
 				v.Managed = append(v.Managed, base)
-				v.Records[base] = Added{URL: r.URL, SHA256: r.SHA256, Instance: r.Instance}
+				a := Added{URL: r.URL, SHA256: r.SHA256, Instance: r.Instance}
+				if r.URL == "" {
+					a.Repo, a.Version, a.File, a.Source, a.Base = r.Repo, r.Version, r.File, r.Source, r.Base
+				}
+				v.Records[base] = a
 			}
 		}
 	}
@@ -296,12 +343,8 @@ func Decide(old, cur *File, v *View) (*Plan, error) {
 			continue
 		}
 		if n != o {
-			if n.Recipe != o.Recipe {
-				if a, err1 := recipe.ParseURL(n.Recipe); err1 == nil {
-					if b, err2 := recipe.ParseURL(o.Recipe); err2 == nil && a.Slug() != b.Slug() {
-						return nil, fmt.Errorf("the entry %s changed its recipe project from %s to %s. An entry records an add; it is never changed. Fix: put the entry back as it was", n.Name, b.Slug(), a.Slug())
-					}
-				}
+			if a, b := n.project(), o.project(); a != "" && b != "" && a != b {
+				return nil, fmt.Errorf("the entry %s changed its recipe project from %s to %s. An entry records an add; it is never changed. Fix: put the entry back as it was", n.Name, b, a)
 			}
 			return nil, fmt.Errorf("the entry %s changed (its recipe, sha256 or recipe_instance). An entry records an add; updates are the job of the instance's own apply (pullgate recipe update). Fix: put the entry back as it was", n.Name)
 		}
@@ -336,8 +379,16 @@ func Decide(old, cur *File, v *View) (*Plan, error) {
 		// A retry of an add that failed late (its config and record are
 		// written): it must be the same add.
 		r, ok := v.Records[e.Name]
-		if !ok || r.URL != e.Recipe || r.SHA256 != e.SHA256 || (e.RecipeInstance != "" && r.Instance != e.RecipeInstance) {
-			return nil, fmt.Errorf("the entry %s names an instance that this manager added already from another recipe (%s). A new try of an add must name the same recipe, sha256 and recipe_instance. Fix: put back the values of the first add, or give the new instance another name", e.Name, r.URL)
+		same := r.URL == e.Recipe
+		if e.Recipe == "" {
+			same = r.URL == "" && r.Repo == e.Project && r.Version == e.Version && r.File == e.File
+		}
+		if !ok || !same || r.SHA256 != e.SHA256 || (e.RecipeInstance != "" && r.Instance != e.RecipeInstance) {
+			was := r.URL
+			if was == "" {
+				was = r.Repo + " v" + r.Version + " " + r.File
+			}
+			return nil, fmt.Errorf("the entry %s names an instance that this manager added already from another recipe (%s). A new try of an add must name the same recipe, sha256 and recipe_instance. Fix: put back the values of the first add, or give the new instance another name", e.Name, was)
 		}
 	}
 	for owner, dir := range v.Folders {
@@ -345,18 +396,41 @@ func Decide(old, cur *File, v *View) (*Plan, error) {
 			return nil, fmt.Errorf("the entry %s would act on the folder %s/ of the host repo, but the instance %s acts on %s/ already. Fix: give the new instance another name", e.Name, e.Name, owner, dir)
 		}
 	}
-	src, err := recipe.ParseURL(e.Recipe)
-	if err != nil {
-		return nil, fmt.Errorf("the entry %s: %w", e.Name, err)
-	}
-	if src.Test && !v.TestServer {
-		return nil, fmt.Errorf("the entry %s names a recipe on a test server (%s). Fix: use a release on https://github.com", e.Name, e.Recipe)
-	}
-	i := slices.IndexFunc(v.Allow, func(a config.Allow) bool { return a.Repo == src.Slug() })
+	project := e.project()
+	i := slices.IndexFunc(v.Allow, func(a config.Allow) bool { return a.Repo == project })
 	if i < 0 {
-		return nil, fmt.Errorf("the entry %s names a recipe of %s, which this manager may not add. Fix: use a recipe of an allowed project, or (as root on the host) add it to [instances] allow in the manager's config", e.Name, src.Slug())
+		return nil, fmt.Errorf("the entry %s names a recipe of %s, which this manager may not add. Fix: use a recipe of an allowed project, or (as root on the host) add it to [instances] allow in the manager's config", e.Name, project)
 	}
 	a := v.Allow[i]
+	// The release source and its base are root's (the allow entry); the
+	// entry only names the release.
+	var src recipe.Source
+	var err error
+	if e.Recipe != "" {
+		if src, err = recipe.ParseURL(e.Recipe); err != nil {
+			return nil, fmt.Errorf("the entry %s: %w", e.Name, err)
+		}
+		if a.SourceID() != config.DefaultSource || (a.Base != "" && a.Base != src.Base) {
+			return nil, fmt.Errorf("the entry %s names its recipe by a URL of %s, but this manager gets the recipes of %s from the source %s at %s. Fix: give project, version and file instead of recipe", e.Name, src.Base, project, a.SourceID(), a.SourceBase())
+		}
+	} else {
+		if a.Source == "" && a.Base == "" {
+			return nil, fmt.Errorf("the entry %s names its recipe by project, version and file, but %s is on source-github: its entries give the recipe URL, so that pullgate recipe update can find the next version. Fix: give recipe = %q instead", e.Name, project, "https://github.com/"+e.Project+"/releases/download/v"+e.Version+"/"+e.File)
+		}
+		plugin := a.Source
+		if plugin == config.DefaultSource {
+			plugin = ""
+		}
+		if src, err = recipe.NewSource(plugin, a.SourceBase(), e.Project, e.Version, e.File); err != nil {
+			return nil, fmt.Errorf("the entry %s: %w", e.Name, err)
+		}
+	}
+	if src.Test && !v.TestServer {
+		return nil, fmt.Errorf("the entry %s names a recipe on a test server (%s). Fix: use a release on https://github.com, or a base of the allow entry", e.Name, e.what())
+	}
+	if r, ok := v.Records[e.Name]; ok && slices.Contains(v.Managed, e.Name) && e.Recipe == "" && (r.Source != src.SourceID() || r.Base != src.Base) {
+		return nil, fmt.Errorf("the entry %s names an instance that this manager added already from the source %s at %s, not %s at %s. Fix: give the new instance another name", e.Name, r.Source, r.Base, src.SourceID(), src.Base)
+	}
 	if a.MinVersion != "" && recipe.Older(src.Version, a.MinVersion) {
 		return nil, fmt.Errorf("the entry %s names version %s of %s; this manager adds %s %s or newer. Fix: use a newer release", e.Name, src.Version, src.Slug(), src.Slug(), a.MinVersion)
 	}

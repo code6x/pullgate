@@ -684,6 +684,16 @@ allow = [
 Only root changes `allow`, in this file: add `min_version = "X.Y.Z"` to
 an entry to refuse older releases. The host repo cannot change it.
 
+A project that does not release on GitHub: add `source` (a release
+source of `/etc/pullgate/plugins.toml`) and `base` (its base URL) to its
+entry, for example `{ repo = "example-org/example-recipe", source =
+"example.tools/source-folder", base = "https://files.example.com/releases" }`.
+Its build must still be attested by the signer workflow of `repo` on
+GitHub. Its entries in `instances.toml` then name `project`, `version`
+and `file` instead of `recipe` (see below), and the manager gets the
+recipe from that source only. `pullgate recipe update` of such an
+instance is not supported yet (#147).
+
 **Then, from your phone:** add an entry to `manager/instances.toml`, and
 the data folder of the new instance, in one pull request:
 
@@ -693,6 +703,15 @@ name = "example-app"
 recipe = "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example_1.2.3_recipe.tar.gz"
 sha256 = "…the SHA-256 of the file (sha256sum FILE)…"
 recipe_instance = "example"   # optional: which instance of the recipe
+```
+
+For a project whose `allow` entry has a `source` or `base`, name the
+release instead of `recipe` (only then):
+
+```toml
+project = "example-org/example-recipe"
+version = "1.2.3"
+file = "example_1.2.3_recipe.tar.gz"
 ```
 
 Merge it. The manager asks, with the add at the top: `⚠ add
