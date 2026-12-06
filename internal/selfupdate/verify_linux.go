@@ -7,11 +7,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"syscall"
 
 	"github.com/code6x/pullgate/internal/safedir"
@@ -35,6 +37,22 @@ var ReleasePolicy = verify.Policy{
 // releaseNameRE is the name of a Linux tarball of a release.
 var releaseNameRE = regexp.MustCompile(`^pullgate_[0-9]+\.[0-9]+\.[0-9]+_linux_(amd64|arm64)\.tar\.gz$`)
 
+// ReleaseRules is one set of rules for a release of pullgate: the policy
+// of its build and the names of its Linux tarballs.
+type ReleaseRules struct {
+	Policy verify.Policy
+	Name   *regexp.Regexp
+}
+
+// releaseRuleSets are the rules that this binary accepts for the next
+// release of pullgate, built into the binary. A release passes when one
+// set accepts it. Normally there is one set. A bridge release, made
+// under the old rules when the rules change (another workflow, source or
+// file names), has two: the old and the new (DESIGN.md section 15, "New
+// release rules"). So each host takes the bridge with /update, and the
+// bridge takes the first release under the new rules.
+var releaseRuleSets = []ReleaseRules{{Policy: ReleasePolicy, Name: releaseNameRE}}
+
 var sumRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // VerifyRelease checks file, a tarball of a release of pullgate, and its
@@ -46,13 +64,28 @@ var sumRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 // that the caller hashed and then installs. It fails closed: any doubt
 // is an error that says what failed.
 func VerifyRelease(ctx context.Context, c verify.Caller, id string, settings json.RawMessage, file, bundle, sum string, uid uint32) (verify.Claims, error) {
+	return verifyWith(ctx, releaseRuleSets, c, id, settings, file, bundle, sum, uid)
+}
+
+// verifyWith is VerifyRelease with the rule sets rules: the first set
+// whose names and policy accept the release counts.
+func verifyWith(ctx context.Context, rules []ReleaseRules, c verify.Caller, id string, settings json.RawMessage, file, bundle, sum string, uid uint32) (verify.Claims, error) {
+	if len(rules) == 0 {
+		return verify.Claims{}, errors.New("this pullgate has no rules for a release of pullgate. This is a bug in pullgate; install a release by hand with install.sh")
+	}
 	for _, p := range []string{file, bundle} {
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p {
 			return verify.Claims{}, fmt.Errorf("%q is not a clean absolute path. Fix: give the full path of the file", p)
 		}
 	}
 	name := filepath.Base(file)
-	if !releaseNameRE.MatchString(name) {
+	var sets []ReleaseRules
+	for _, r := range rules {
+		if r.Name.MatchString(name) {
+			sets = append(sets, r)
+		}
+	}
+	if len(sets) == 0 {
 		return verify.Claims{}, fmt.Errorf("%s is not the name of a Linux tarball of a pullgate release (pullgate_X.Y.Z_linux_ARCH.tar.gz). Fix: keep the name of the release file", name)
 	}
 	if !sumRE.MatchString(sum) {
@@ -75,8 +108,26 @@ func VerifyRelease(ctx context.Context, c verify.Caller, id string, settings jso
 	if got != sum {
 		return verify.Claims{}, fmt.Errorf("the SHA-256 of %s is %s, not %s: the file changed after its check. Nothing was used. Fix: download the release again", name, got, sum)
 	}
-	in := verify.In{File: file, Name: name, SHA256: sum, Evidence: bundle, Policy: ReleasePolicy, Settings: settings}
-	return verify.Verify(ctx, c, id, in)
+	var errs []error
+	for _, r := range sets {
+		in := verify.In{File: file, Name: name, SHA256: sum, Evidence: bundle, Policy: r.Policy, Settings: settings}
+		claims, err := verify.Verify(ctx, c, id, in)
+		if err == nil {
+			return claims, nil
+		}
+		if len(sets) > 1 {
+			err = fmt.Errorf("the rules of %s: %w", r.Policy.Workflow, err)
+		}
+		errs = append(errs, err)
+	}
+	if len(errs) == 1 {
+		return verify.Claims{}, errs[0]
+	}
+	msgs := make([]string, len(errs))
+	for i, e := range errs {
+		msgs[i] = e.Error()
+	}
+	return verify.Claims{}, fmt.Errorf("no rule set of this pullgate accepts the release: %s", strings.Join(msgs, "; "))
 }
 
 // hashFile is the SHA-256 of the regular file p, opened without

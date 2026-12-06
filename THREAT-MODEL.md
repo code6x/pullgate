@@ -710,6 +710,17 @@ attestation check is required. There is no setting that skips it.
 be gh 2.93.0 or newer and only root may change it. A release that fails a
 check gets a warning notice, never a question and never the "/update" hint.
 
+*Attack: a change of the release rules.* The rules that check the next
+release are built into the running binary as a list of rule sets
+(DESIGN.md section 15, "New release rules"). A release, its bundle or a
+commit cannot add a set. A bridge release, built and checked under the
+old rules, carries the old and the new set; so the move to new rules
+always passes through one release that the old rules checked. Whoever
+can sign under the old rules can ship a bridge with any new set, but
+that is the same power they have over any release (T16). A host older
+than the bridge refuses a release under the new rules and installs
+nothing.
+
 CI checks the published starting release with its own installer and
 real attestation verification. The update to the unsigned build under
 test uses fake download and attestation tools on the throwaway runner

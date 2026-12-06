@@ -198,5 +198,22 @@ gh attestation verify "pullgate_${VERSION}_linux_${ARCH}.tar.gz" \
 
 Both checks must say OK before you install the binary.
 
+## New release rules
+
+When the release workflow, the repository, the source or the file names
+change, old hosts would refuse the new release. Make a bridge release
+first (DESIGN.md section 15, "New release rules"):
+
+1. Add the new rule set to `releaseRuleSets` in
+   `internal/selfupdate/verify_linux.go`, after the old one. Release it
+   under the old rules. Say in its notes that it is the bridge.
+2. Keep it as the newest release for at least 30 days.
+   Keep the file names if you can; if not, see DESIGN.md for the other
+   places that must know both names. Keep `cert_identity` in
+   `install.sh` as it is.
+3. Then change the release itself to the new rules (and `cert_identity`
+   in `install.sh`), and release.
+4. A later release may remove the old rule set.
+
 `install.sh` makes the same checks, and checks the version of the new
 binary too (README.md, section "Install").
