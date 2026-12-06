@@ -1908,3 +1908,26 @@ func TestInstallHostGhDenies(t *testing.T) {
 		t.Errorf("with --gh, the output does not name it:\n%s", r.stdout)
 	}
 }
+
+// TestInstallHostGhInALinkedFolder: the folder of the gh of the host is
+// resolved, as for --gh, so a link in the folder path is fine when the
+// real folders are safe, and the output names the real path.
+func TestInstallHostGhInALinkedFolder(t *testing.T) {
+	in := newInstaller(t)
+	in.latest("v0.2.0")
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+	link := filepath.Join(in.dir, "linked")
+	if err := os.Symlink(filepath.Dir(in.hostGh), link); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, in.script, hostGhScript(t, filepath.Join(link, "gh")), 0o600)
+	in.env = append(in.env, "FAKE_HOST_GH_VERSION=2.106.1")
+	r := in.run()
+	if r.code != 0 {
+		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	}
+	if want := "Using the host's gh to check the attestation: " + in.hostGh + ", gh 2.106.1."; !strings.Contains(r.stdout, want) {
+		t.Errorf("the output has no %q:\n%s", want, r.stdout)
+	}
+}

@@ -1063,7 +1063,8 @@ func (d *doc) updatesGH(ctx context.Context, lc *config.Listener) {
 	ctx, cancel := context.WithTimeout(ctx, verifierGHLimit)
 	defer cancel()
 	if g := lc.Updates.GH; g != "" {
-		if err := verifygh.CheckGH(ctx, g); err != nil {
+		// install.sh resolves the folders of --gh (real_dir); so does this.
+		if err := verifygh.CheckGH(ctx, realFolder(g)); err != nil {
 			d.problem(what, "/update checks each release with [updates] gh "+g+", but it cannot use it: "+err.Error()+". Fix: install gh "+verifygh.MinGH+" or newer there as a file of root, or remove gh from [updates] in "+d.o.Listener)
 			return
 		}
@@ -1075,6 +1076,7 @@ func (d *doc) updatesGH(ctx context.Context, lc *config.Listener) {
 		d.ok(what, "/update checks each release with the pinned gh of install.sh, downloaded on each check (there is no "+host+")")
 		return
 	}
+	host = realFolder(host)
 	err := safedir.CheckFile(host, 0, false)
 	if err != nil && d.o.UID != 0 && safedir.CheckFile(host, d.o.UID, false) == nil {
 		err = nil
@@ -1091,6 +1093,17 @@ func (d *doc) updatesGH(ctx context.Context, lc *config.Listener) {
 		return
 	}
 	d.ok(what, "/update checks each release with the host's gh "+host)
+}
+
+// realFolder returns path with the links in its folder resolved, as
+// real_dir of install.sh does; the file itself stays as it is. When the
+// folder cannot be resolved, path comes back, and its check fails.
+func realFolder(path string) string {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return path
+	}
+	return filepath.Join(dir, filepath.Base(path))
 }
 
 // updatesHostGH is the gh of the host that install.sh uses when
