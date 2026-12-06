@@ -218,3 +218,55 @@ first (DESIGN.md section 15, "New release rules"):
 
 `install.sh` makes the same checks, and checks the version of the new
 binary too (README.md, section "Install").
+
+## Move the pinned gh
+
+A first install with `install.sh`, without `--gh`, downloads gh and
+checks it against a SHA-256 in the script. Three lines of `install.sh`
+pin it: `gh_version`, `gh_sha256_amd64` and `gh_sha256_arm64`.
+Dependabot does not see them.
+
+The **gh pin** workflow (`.github/workflows/gh-pin.yml`) watches the pin.
+It runs on the 3rd of each month, and by hand (Actions, "gh pin", "Run
+workflow"). When a newer gh is out, it opens one issue titled "Update the
+pinned gh to X.Y.Z", or updates the open one. The issue has the release
+link, the two SHA-256 lines from `gh_X.Y.Z_checksums.txt`, the result of
+`gh attestation verify --repo cli/cli` on the runner for each tarball,
+and the advisories of `cli/cli` published after the pinned version came
+out (those that name attestation first). An advisory published earlier is
+not listed, even when it affects the pinned version. When a check of a
+tarball does not pass, the issue says so at the top and the run fails.
+The run also fails when the advisories cannot be read. The workflow only
+writes the issue; it never changes `install.sh`. Its code is `cmd/gh-pin-check` and `internal/ghpin`, tested
+with a fake GitHub.
+
+To move the pin:
+
+1. Download both tarballs and the checksums file yourself, and check
+   them. Do not copy the SHA-256s from the issue without this check:
+
+   ```sh
+   V=2.106.1
+   U="https://github.com/cli/cli/releases/download/v$V"
+   for a in amd64 arm64; do curl -fLO "$U/gh_${V}_linux_${a}.tar.gz"; done
+   curl -fLO "$U/gh_${V}_checksums.txt"
+   sha256sum --ignore-missing -c "gh_${V}_checksums.txt"
+   for a in amd64 arm64; do
+     gh attestation verify "gh_${V}_linux_${a}.tar.gz" --repo cli/cli
+   done
+   ```
+
+   Both checks must pass for both tarballs.
+2. Read the advisories in the issue, first those that name attestation.
+3. Change the three lines in `install.sh` together, in one pull request:
+   `gh_version` and the SHA-256 for each CPU. Do not change
+   `gh_min_version` unless an advisory says that older versions are not
+   safe; then change it in `TestPinnedGh` too.
+4. Change the version in the docs that name it (`grep -rn` for the old
+   version in `README.md`, `DESIGN.md` and `THREAT-MODEL.md`).
+5. Run `go test -race ./...`. `TestPinnedGh` checks the format and that
+   the two SHA-256s differ, and the `install.sh` tests run the script
+   against a fake release.
+6. The pull request gets the security review, like every change. Write
+   the version, the release link and the result of both checks in it.
+   The issue closes with the merge (`Fixes #N`).
