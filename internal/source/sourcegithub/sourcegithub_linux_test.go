@@ -151,3 +151,46 @@ func TestProxy(t *testing.T) {
 		t.Fatal("no proxy with Proxy")
 	}
 }
+
+// envProxy picks the proxy as curl does: the lowercase names first.
+func TestEnvProxy(t *testing.T) {
+	req := func(u string) *http.Request {
+		r, err := http.NewRequest(http.MethodGet, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, tt := range []struct {
+		name string
+		env  map[string]string
+		url  string
+		want string
+	}{
+		{"lowercase first", map[string]string{"https_proxy": "http://good.example:3128", "HTTPS_PROXY": "http://stale.example:1"}, "https://github.com/x", "http://good.example:3128"},
+		{"uppercase alone", map[string]string{"HTTPS_PROXY": "proxy.example:3128"}, "https://github.com/x", "http://proxy.example:3128"},
+		{"no proxy", map[string]string{}, "https://github.com/x", ""},
+		{"no_proxy lowercase first", map[string]string{"https_proxy": "http://p.example:1", "no_proxy": "github.com", "NO_PROXY": "other.example"}, "https://api.github.com/x", ""},
+		{"no_proxy other host", map[string]string{"https_proxy": "http://p.example:1", "no_proxy": "example.org"}, "https://github.com/x", "http://p.example:1"},
+		{"no_proxy star", map[string]string{"https_proxy": "http://p.example:1", "NO_PROXY": "*"}, "https://github.com/x", ""},
+		{"no_proxy is not a suffix of a word", map[string]string{"https_proxy": "http://p.example:1", "no_proxy": "hub.com"}, "https://github.com/x", "http://p.example:1"},
+		{"loopback", map[string]string{"https_proxy": "http://p.example:1"}, "https://127.0.0.1:8443/x", ""},
+		{"plain http", map[string]string{"https_proxy": "http://p.example:1"}, "http://127.0.0.1:8080/x", ""},
+	} {
+		got, err := envProxy(func(k string) string { return tt.env[k] })(req(tt.url))
+		if err != nil || (got == nil) != (tt.want == "") || (got != nil && got.String() != tt.want) {
+			t.Errorf("%s: %v %v, want %q", tt.name, got, err, tt.want)
+		}
+	}
+	// A proxy URL that does not parse is an error, never a direct
+	// connection, and the error does not show it.
+	_, err := envProxy(func(k string) string {
+		if k == "https_proxy" {
+			return "ftp://user:secret@p.example"
+		}
+		return ""
+	})(req("https://github.com/x"))
+	if err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("a bad proxy: %v", err)
+	}
+}

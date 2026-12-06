@@ -567,11 +567,13 @@ FAKE
 	printf '\n[updates]\ngh = "%s"\n' "$lib/gh" >>/etc/pullgate/listener.toml
 	# The build under test gets the files of /update through source-github
 	# from a fake release server; an installed release before it uses
-	# install.sh and the fake curl, and does not know the key.
+	# install.sh and the fake curl, and does not know the key. An
+	# installed release that knows the key (its binary has the text of
+	# the check) gets it too.
 	install -d -m 0755 "$web/github.com"
 	python3 -I -m http.server --bind 127.0.0.1 --directory "$web/github.com" "$uport" >/dev/null 2>&1 &
 	updpid=$!
-	if [ -z "$installed" ]; then
+	if [ -z "$installed" ] || grep -q -a -F 'updates.test_server' /usr/local/bin/pullgate; then
 		printf 'test_server = "http://127.0.0.1:%s"\n' "$uport" >>/etc/pullgate/listener.toml
 	fi
 fi

@@ -1483,7 +1483,12 @@ nothing, and
 prints lines that start with `@pullgate ` for root: `version X.Y.Z
 security|normal`, `up-to-date X.Y.Z`, `fetched X.Y.Z`, `checked X.Y.Z
 SHA256 security|normal`, and `notes X.Y.Z` (below). Root itself checks
-again that the version is newer than its own.
+again that the version is newer than its own. `install.sh` prints
+`fetched` after it took the files from the folder and has gh: a failure
+before that line (a folder or file that is not safe, no gh) counts as
+"no answer from GitHub" too, and one after it as a failed check. When
+the binary on disk is newer than the release found (installed by hand
+meanwhile), `install.sh --check-only --from-dir` says `up-to-date`.
 
 **The notes, from the signed tarball** (code6x/pullgate#70). Each tarball
 holds `CHANGELOG.md` of the tag, so it is covered by `SHA256SUMS` and the
@@ -1573,10 +1578,12 @@ and takes the version and the SHA-256 **from its own state**. Skip: a reply,
 nothing else. Apply, forward only (the version must be newer than its
 own; never an older one from Telegram):
 
-1. Write `in_progress` (synced). Give the old binary a second name,
-   `DIR/.pullgate.prev` (a hard link), and sync the directory.
-2. Get the three files of the release X.Y.Z again through the release
-   source, as above (an error installs nothing). Run the built-in
+1. Write `in_progress` (synced). Get the three files of the release
+   X.Y.Z again through the release source, as above. An error installs
+   nothing: root clears `in_progress` and reports why (no
+   `.pullgate.prev` is made yet). Then give the old binary a second
+   name, `DIR/.pullgate.prev` (a hard link), and sync the directory.
+2. Run the built-in
    `install.sh --version X.Y.Z --sha256 SHA256 --forward-only --bin-dir
    DIR --verify-with-installed --from-dir
    /var/lib/pullgate/_update/tmp/release` (and `--gh` from `[updates]
@@ -1614,7 +1621,7 @@ hand with `install.sh`.
 one: each change of the name `pullgate` is a rename in one directory, after
 a sync (THREAT-MODEL.md, T10). The next start reports "the update was cut
 off" with what `pullgate version` says, and how to check the host. It does
-not guess, and leaves `.pullgate.prev` for the owner.
+not guess, and leaves `.pullgate.prev` (if step 1 made it) for the owner.
 
 **The config** (in `listener.toml`, every key optional):
 

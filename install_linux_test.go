@@ -1094,6 +1094,7 @@ func TestInstallUsage(t *testing.T) {
 		{[]string{"--check-only", "--version", "0.2.0", "--sha256", strings.Repeat("a", 64)}, "--check-only and --sha256 do not go together"},
 		{[]string{"--forward-only", "--reinstall"}, "--forward-only and --reinstall do not go together"},
 		{[]string{"--from-dir"}, "--from-dir needs a directory"},
+		{[]string{"--from-dir", "", "--version", "0.2.0", "--verify-with-installed"}, "not an empty word"},
 		{[]string{"--from-dir", "rel", "--version", "0.2.0", "--verify-with-installed"}, "--from-dir must be an absolute path"},
 		{[]string{"--from-dir", "/rel", "--verify-with-installed"}, "--from-dir needs --version and --verify-with-installed"},
 		{[]string{"--from-dir", "/rel", "--version", "0.2.0"}, "--from-dir needs --version and --verify-with-installed"},
@@ -1676,6 +1677,20 @@ func TestInstallFromDir(t *testing.T) {
 			}
 			in.checkTmpGone()
 		})
+	}
+}
+
+// TestInstallFromDirNewerOnDisk: when the binary on disk became newer
+// than the release that pullgate update found (installed by hand
+// meanwhile), --check-only says up to date and offers no downgrade.
+func TestInstallFromDirNewerOnDisk(t *testing.T) {
+	in := newInstaller(t)
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	in.installed([]byte(strings.Replace(verifierPullgate, "pullgate 0.1.0", "pullgate 0.3.0", 1)))
+	dir := in.fromDir("0.2.0")
+	r := in.run("--gh", in.gh, "--verify-with-installed", "--from-dir", dir, "--version", "0.2.0", "--check-only")
+	if r.code != 0 || !strings.Contains(r.stdout, "@pullgate up-to-date 0.3.0") || strings.Contains(r.stdout, "@pullgate checked") {
+		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
 	}
 }
 

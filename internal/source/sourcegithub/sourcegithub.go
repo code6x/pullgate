@@ -12,6 +12,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -99,7 +100,7 @@ func (i *Impl) client(test bool) *http.Client {
 	}
 	var proxy func(*http.Request) (*url.URL, error)
 	if i.Proxy {
-		proxy = http.ProxyFromEnvironment
+		proxy = envProxy(os.Getenv)
 	}
 	return &http.Client{
 		Timeout:   10 * time.Minute,
@@ -111,6 +112,42 @@ func (i *Impl) client(test bool) *http.Client {
 			}
 			return nil
 		},
+	}
+}
+
+// envProxy is the proxy of an HTTPS request as curl picks it:
+// https_proxy before HTTPS_PROXY, no_proxy before NO_PROXY (a list of
+// host names, each also matching its subdomains, or "*"). The loopback
+// address (a test server) never goes through a proxy. A proxy URL that
+// does not parse is an error, as with curl, never a direct connection;
+// the error does not show the URL, which may hold a password.
+func envProxy(getenv func(string) string) func(*http.Request) (*url.URL, error) {
+	pick := func(lower, upper string) string {
+		if v := getenv(lower); v != "" {
+			return v
+		}
+		return getenv(upper)
+	}
+	raw, noProxy := pick("https_proxy", "HTTPS_PROXY"), pick("no_proxy", "NO_PROXY")
+	return func(r *http.Request) (*url.URL, error) {
+		host := strings.ToLower(r.URL.Hostname())
+		if raw == "" || r.URL.Scheme != "https" || host == "localhost" || host == "127.0.0.1" || host == "::1" {
+			return nil, nil
+		}
+		for _, n := range strings.Split(noProxy, ",") {
+			n = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(n), "."))
+			if n == "*" || (n != "" && (host == n || strings.HasSuffix(host, "."+n))) {
+				return nil, nil
+			}
+		}
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+			return nil, errors.New("https_proxy is not a proxy URL. Fix: set it to http://HOST:PORT in the environment of the unit, or remove it")
+		}
+		return u, nil
 	}
 }
 

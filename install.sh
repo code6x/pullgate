@@ -373,6 +373,9 @@ parse_args() {
 			if [ "$#" -lt 2 ]; then
 				usage_error "--from-dir needs a directory"
 			fi
+			if [ -z "$2" ]; then
+				usage_error "--from-dir needs a directory, not an empty word"
+			fi
 			from_dir=$2
 			shift 2
 			;;
@@ -650,7 +653,10 @@ check_installed() {
 		say "Updating $target from pullgate $installed to pullgate $version."
 		;;
 	*)
-		if [ -z "$want_version" ]; then
+		# pullgate update looks for a newer release: a binary that became
+		# newer meanwhile (installed by hand) is up to date, never offered
+		# a downgrade.
+		if [ -z "$want_version" ] || { [ -n "$check_only" ] && [ -n "$from_dir" ]; }; then
 			tell up-to-date "$installed"
 			say "$target says that it is pullgate $installed, which is newer than $version, the newest release. Nothing to do."
 			say "This did not check the installed file. To install $version anyway, run this again with --version $version."
@@ -695,7 +701,7 @@ copy_release() {
 		check_entry "$real/$f" own
 		lim=$max_small
 		[ "$f" != "$tarball" ] || lim=$max_big
-		size=$(wc -c <"$real/$f") || die "cannot read $from_dir/$f"
+		size=$(wc -c <"$real/$f") || die "cannot read $from_dir/$f. Fix: check that root can read it, then send /update again"
 		if [ "$size" -gt "$lim" ]; then
 			die "$from_dir/$f is larger than $lim bytes; do not use this release, and report it at https://github.com/$repo/issues"
 		fi
