@@ -75,8 +75,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - run: go vet ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./internal/verify ./internal/verify/verifygh ./internal/verify/verifytest ./internal/selfupdate ./cmd/pullgate
-      - run: go test ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./internal/verify ./internal/verify/verifygh ./internal/verify/verifytest ./internal/selfupdate ./cmd/pullgate
+      - run: go vet ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./internal/verify/verifygh ./internal/verify/verifytest ./internal/selfupdate ./cmd/pullgate
+      - run: go test ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./internal/verify/verifygh ./internal/verify/verifytest ./internal/selfupdate ./cmd/pullgate
       - run: ./test/windows/task.ps1
       - run: go test -tags e2e ./cmd/pullgate
 

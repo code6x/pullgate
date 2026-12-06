@@ -76,6 +76,14 @@ func (r *psRig) run(installed string) (string, error) {
 	r.t.Helper()
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", r.driver,
 		"-Installer", r.installScript, "-Archive", r.archive, "-Bundle", r.bundle, "-Sha256", r.sum, "-Installed", installed, "-Gh", r.gh)
+	// The CI shell is PowerShell 7: its PSModulePath would make Windows
+	// PowerShell load the wrong modules (Get-Acl), so leave it out, as in a
+	// Windows PowerShell console.
+	for _, e := range os.Environ() {
+		if !strings.HasPrefix(strings.ToUpper(e), "PSMODULEPATH=") {
+			cmd.Env = append(cmd.Env, e)
+		}
+	}
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
