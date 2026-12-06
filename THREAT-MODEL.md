@@ -1397,8 +1397,13 @@ release may be used. The risks:
   on, `pullgate update` passes `--verify-with-installed`: the installed
   pullgate (`pullgate verify-release`, verify-gh with a policy built into
   the binary) checks each new release before it is installed, so each
-  new verifier is checked by the old one. `install.ps1` on Windows still
-  runs gh itself.
+  new verifier is checked by the old one. On Windows, `install.ps1` does
+  the same: an installed `pullgate.exe` checks an update with its
+  `verify-release`, and a first install runs GitHub CLI for all users
+  after it checks that the gh is 2.93.0 or newer and that only SYSTEM and
+  Administrators can change it (DESIGN.md, "Windows", "Install and
+  update"). An installed `pullgate.exe` that has no `verify-release` yet
+  gets the check of a first install.
 - **A verifier that hangs or fails.** The catalog's time limit kills it.
   An error, a timeout or a bad answer is a refusal: nothing is used.
 
