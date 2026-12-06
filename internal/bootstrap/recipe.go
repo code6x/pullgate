@@ -107,7 +107,7 @@ func (o *Options) locals() error {
 		// Forward only: a recipe older than the one of the record is
 		// refused here too.
 		if r, err := recipe.ReadInstanceRecord(recipe.RecordPath(o.EtcDir, in.Name)); err == nil {
-			if src, err := recipe.ParseURL(o.Recipe); err == nil && src.Slug() == r.Repo && recipe.Older(src.Version, r.Version) {
+			if src, err := o.recipeSource(); err == nil && src.Slug() == r.Repo && recipe.Older(src.Version, r.Version) {
 				return fmt.Errorf("--instance %s runs version %s of %s; %s is older. Updates go forward only. Nothing was written. Fix: give a newer version", in.Name, r.Version, r.Repo, src.Version)
 			}
 		}
@@ -139,7 +139,7 @@ func pick(m *recipe.Manifest, in Instance) (*recipe.Instance, error) {
 // config of each instance from its template. A bad template fails inside
 // the fetch, so it writes nothing.
 func (o *Options) fetchRecipe(ctx context.Context) (*recipeRun, error) {
-	src, err := recipe.ParseURL(o.Recipe)
+	src, err := o.recipeSource()
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +150,7 @@ func (o *Options) fetchRecipe(ctx context.Context) (*recipeRun, error) {
 	f := *o.Fetcher
 	f.Out = o.Out
 	f.Check = o.checkTemplates(rr)
-	res, err := f.Fetch(ctx, o.Recipe)
+	res, err := f.FetchSource(ctx, src)
 	if err != nil {
 		return nil, err
 	}
@@ -390,6 +390,9 @@ func (o *Options) writeRecord(name string, rr *recipeRun) error {
 		URL: rr.src.URL, Repo: rr.src.Slug(), Version: rr.src.Version, File: rr.src.File, SHA256: rr.res.SHA256,
 		Dir: rr.dir, Instance: rr.picks[name].Name, Bundle: o.Fetcher.Bundle, SignerWorkflow: o.Fetcher.Workflow,
 		Host: o.host(), Installed: o.Now().UTC().Format(time.RFC3339), ManagedBy: o.ManagedBy,
+	}
+	if rr.src.URL == "" {
+		r.Source, r.Base = rr.src.SourceID(), rr.src.Base
 	}
 	return state.WriteFileAtomic(recipe.RecordPath(o.EtcDir, name), r.Encode(), 0o644)
 }

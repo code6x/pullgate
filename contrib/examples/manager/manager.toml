@@ -31,4 +31,8 @@ apply_timeout = "60m"               # a recipe's setup alone may take 30 minutes
 gh = "/usr/bin/gh"                  # gh 2.93.0 or newer, a file of root
 allow = [
   { repo = "example-org/example-recipe", signer_workflow = ".github/workflows/release.yml", min_version = "1.0.0" },
+  # A project on another release source (a plugin of plugins.toml) and
+  # its base URL; its entries in instances.toml name project, version
+  # and file.
+  # { repo = "example-org/other-recipe", source = "example.tools/source-folder", base = "https://files.example.com/releases" },
 ]

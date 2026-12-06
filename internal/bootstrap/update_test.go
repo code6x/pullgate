@@ -329,3 +329,22 @@ func TestUpdateAndUseKeepManagedBy(t *testing.T) {
 		t.Fatalf("after recipe use: %+v", got)
 	}
 }
+
+// An instance whose recipe came from another release source (its record
+// has source and base, no URL) is not updated yet: refused, nothing
+// changed (code6x/pullgate#147).
+func TestUpdateRefusesARecipeOfAnotherSource(t *testing.T) {
+	f := newUpdateFx(t)
+	r := f.record()
+	r.URL, r.Source, r.Base = "", "example.tools/source-folder", "https://files.example.com/releases"
+	if err := os.WriteFile(recipe.RecordPath(f.etc, "config-repo"), r.Encode(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := f.text()
+	if err := f.update("1.2.4", false, false); err == nil || !strings.Contains(err.Error(), "example.tools/source-folder") || !strings.Contains(err.Error(), "Fix") {
+		t.Fatalf("err = %v", err)
+	}
+	if f.text() != before || f.record().Version != "1.2.3" {
+		t.Fatal("the config or the record changed")
+	}
+}

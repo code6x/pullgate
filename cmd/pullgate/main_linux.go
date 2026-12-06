@@ -233,6 +233,16 @@ func instancesCmd(ctx context.Context, log *slog.Logger, args []string, configDi
 		}
 		hostBootstrap(o, configDir, stateDir, spoolDir, stdout, stderr)
 		c.Bootstrap = o
+		c.SourceFor = func(id string) (source.Caller, error) {
+			cv, err := catalogVerifier(configDir, euid)
+			if err == nil {
+				err = source.CheckCatalog(cv.Catalog, cv.Rules, id)
+			}
+			if err != nil {
+				return nil, err
+			}
+			return cv, nil
+		}
 		return c.Apply(ctx)
 	}
 	return usageErr(stderr, "pullgate instances "+args[0]+": give check, summary, apply or health")

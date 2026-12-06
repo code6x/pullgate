@@ -2491,12 +2491,26 @@ with a fake release server.
 gh = "/usr/bin/gh"        # default; gh 2.93.0 or newer, a file of root
 allow = [
   { repo = "OWNER/REPO", signer_workflow = ".github/workflows/release.yml", min_version = "X.Y.Z" },
+  { repo = "OWNER/OTHER", source = "example.tools/source-folder", base = "https://files.example.com/releases" },
 ]
 test_server = false       # only tests: recipes on http://127.0.0.1:PORT
 ```
 
 `signer_workflow` defaults to `.github/workflows/release.yml`;
-`min_version` is optional. A repo twice, a bad workflow or version, or
+`min_version` is optional. **The host config of the release sources**
+is the allow list: `source` is the release source of the project's
+recipes (a plugin ID of the catalog, section 31; default
+`code6x.pullgate/source-github`), and `base` its base URL (`https://`
+with a host and an optional path, no user, query or trailing `/`;
+default `https://github.com`; `http://127.0.0.1:PORT[/PATH]` only with
+`test_server = true`). The verifier policy of each entry is the signer
+workflow of `repo` on GitHub (section 29), and `min_version` the
+minimum version. A source needs no credential for now (contract 1 has
+none, and source-github sends no token); a credential file will be a
+key of the entry, a file of the source's user that root never reads,
+as `secret_file` of a sink (section 28). A bad `source` or `base` is a
+config error; the error does not show a bad base, which may hold a
+password. A repo twice, a bad workflow or version, or
 `[instances]` without `[repo] dir` is a config error. A recipe's
 template may not set `[instances]` (section 20), so only `bootstrap
 --manager` and root make a manager. A host has one manager:
@@ -2513,6 +2527,27 @@ sha256 = "…the SHA-256 of FILE, 64 hex digits in lower case…"
 recipe_instance = "example"   # optional: --recipe-instance
 ```
 
+Or, instead of `recipe`, the release names it:
+
+```toml
+[[instance]]
+name = "other-app"
+project = "OWNER/OTHER"
+version = "X.Y.Z"
+file = "FILE.tar.gz"
+sha256 = "…"
+```
+
+An entry never chooses the release source or its base: there is no
+such key (an unknown key is refused). Both come from root's `allow`
+entry of `project`, so a commit can only pick a release of a project
+that root allows, from the source that root names. A `recipe` URL is
+for a project on source-github at `https://github.com` (or the `base`
+of its entry, a test server); for a project whose entry names another
+source or base, the URL form is refused. With `test_server = true` and
+no `base`, a URL on any `http://127.0.0.1:PORT` is taken, as before
+(only for tests: the pinned SHA-256 and the signer still hold).
+
 **The rules** (`instances.Decide`). Only entries that are new since the
 applied commit are acted on (before the first apply, every entry is
 new): an entry records an add, not the running version. The commit is
@@ -2522,8 +2557,9 @@ refused, and no question is asked, when:
   `allow`: the allow list is root's) or a key not in lower case, or is
   larger than 64 KiB;
 - an entry has a bad name, a name twice, a recipe URL that is not of
-  section 19 step 1, a SHA-256 that is not 64 hex digits in lower case,
-  or a bad `recipe_instance`;
+  section 19 step 1 (or both `recipe` and `project`, or a bad `project`,
+  `version` or `file`), a SHA-256 that is not 64 hex digits in lower
+  case, or a bad `recipe_instance`;
 - an existing entry changed (its URL, SHA-256 or `recipe_instance`;
   the error names a changed project);
 - an entry was removed while its instance is on the host (the error
@@ -2537,10 +2573,27 @@ refused, and no question is asked, when:
 - a new entry has the manager's own name, the name `listener`, or the
   name of an instance on the host that this manager did not add (a name
   this manager added is a new try of an add that failed late, and is
-  allowed only with the URL, the SHA-256 and the `recipe_instance` of
-  its record);
+  allowed only with the URL (or the project, version, file, source and
+  base), the SHA-256 and the `recipe_instance` of its record);
 - its recipe is not of an `allow` entry, is older than its
-  `min_version`, or is on a test server without `test_server`.
+  `min_version`, is on a test server without `test_server`, or is a
+  URL for a project whose entry names another source or base.
+
+On Apply, root gets the recipe through the source of the entry: in this
+process for source-github, else through the catalog: `source.CheckCatalog`
+checks its entry first (a source, `fetch` as root), and the caller
+checks the plugin file (its owner, mode and SHA-256) before each call
+(section 27). A source that is not in the catalog adds nothing. The recipe is then checked as `recipe fetch` checks it, with
+the pinned SHA-256. The record `NAME.recipe` of an instance added
+through another source has no URL but `source` and `base`. `pullgate
+recipe update` of such an instance is refused for now (it takes a URL):
+set the instance up again (code6x/pullgate#147). So the name form is
+only for a project whose entry names a `source` other than
+source-github; with source-github (any `base`) an entry gives the URL. The question shows the source
+and base from root's allow list at the time of the question; on Apply,
+root reads its allow list again. Only root can change it in between,
+and the recipe must still have the pinned SHA-256 and the signer of
+the entry.
 
 A commit that changes no entry (for example a comment) is "nothing to
 apply" (section 7 step 7: exit 3): no question.
@@ -3900,9 +3953,11 @@ of the forge or server (`https://HOST[:PORT][/PATH]`, no user, query,
 fragment or trailing `/`; `http` only for a test server on
 `127.0.0.1:PORT`), and `project`, its path (one to four parts of
 `A-Za-z0-9_.+-`, no `.` or `..`). Both come from root's command line,
-or for a manager from a new entry of `instances.toml` that must match
-root's allow list, after a tap (section 23). A commit never chooses the
-source plugin. Before any other call, core calls `describe` and checks
+or for a manager from root's allow entry of the project that a new
+entry of `instances.toml` names, after a tap (section 23; a recipe URL
+of the entry gives the base only when it is the base of that allow
+entry, or, with `test_server`, a test server). A commit never chooses
+the source plugin. Before any other call, core calls `describe` and checks
 it (section 27: the ID, the contract and its version, the version, the
 three operations). Besides `describe`, three operations; none reads a
 commit:
@@ -3986,15 +4041,19 @@ through `recipe fetch`, checked by verify-gh.
 
 **Where it is used.** `pullgate recipe fetch`, bootstrap, the update of
 a recipe and the adds of a manager download each recipe through
-source-github in this process. Only `pullgate recipe fetch` can name a
-source of the catalog, with `--source ID` (`--source
+source-github in this process, unless root names a source of the
+catalog: `pullgate recipe fetch --source ID`, or the `source` of an
+`allow` entry of a manager (section 23; the manager calls that source
+on Apply, after `source.CheckCatalog`) (`--source
 code6x.pullgate/source-github` is the one in this process, unless the
 catalog has its own entry with that ID). A version folder is used again
 only for a fetch of the same kind (a URL, or the same source and
 `--base`); else the error says to move it away. A recipe fetched with the
 second form (`--base`, `--project`) is only checked and unpacked for
-now: bootstrap, `recipe use` and `recipe update` take a recipe URL, and
-refuse its folder (its record has no URL). `pullgate doctor` shows each
+now: bootstrap `--recipe`, `recipe use` and `recipe update` take a
+recipe URL, and refuse its folder (its record has no URL). The add of a
+manager is the exception: it sets up an instance from a recipe that the
+source of root's allow entry names (section 23). `pullgate doctor` shows each
 shipped source and its version (section 18). `pullgate update` finds
 each release of pullgate and gets its files through source-github in
 this process, and the built-in `install.sh --from-dir` checks them

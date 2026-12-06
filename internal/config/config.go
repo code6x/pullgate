@@ -310,9 +310,67 @@ type Instances struct {
 
 // Allow is one project whose recipes a manager may add.
 type Allow struct {
-	Repo           string `toml:"repo" json:"repo"`                       // OWNER/REPO on GitHub
+	Repo           string `toml:"repo" json:"repo"`                       // OWNER/REPO: the project, and the GitHub repository of its build
 	SignerWorkflow string `toml:"signer_workflow" json:"signer_workflow"` // the workflow that signs its releases
 	MinVersion     string `toml:"min_version,omitempty" json:"min_version,omitempty"`
+	// Source is the release source of its recipes (DESIGN.md section
+	// 31): a plugin ID of the catalog; "" is source-github. Base is the
+	// base URL of that source; "" is https://github.com.
+	Source string `toml:"source,omitempty" json:"source,omitempty"`
+	Base   string `toml:"base,omitempty" json:"base,omitempty"`
+}
+
+// The release source of a recipe when an allow entry names none.
+const (
+	DefaultSource     = "code6x.pullgate/source-github"
+	DefaultSourceBase = "https://github.com"
+)
+
+// SourceID is the release source of the entry.
+func (a Allow) SourceID() string {
+	if a.Source == "" {
+		return DefaultSource
+	}
+	return a.Source
+}
+
+// SourceBase is the base URL of the entry's release source.
+func (a Allow) SourceBase() string {
+	if a.Base == "" {
+		return DefaultSourceBase
+	}
+	return a.Base
+}
+
+var (
+	sourceIDRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$`)
+	basePartRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,99}$`)
+)
+
+// ValidSourceBase reports whether b is the base URL of a release source:
+// https with a host, an optional port and path, and no user, query,
+// fragment or trailing /; or http://127.0.0.1:PORT[/PATH] (a test
+// server). It is the check of source.CheckBase, without network.
+func ValidSourceBase(b string) bool {
+	u, err := url.Parse(b)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		strings.ContainsAny(b, "# \t\r\n\\@") || strings.HasSuffix(b, "/") || u.Opaque != "" {
+		return false
+	}
+	if u.Path != "" {
+		for _, s := range strings.Split(strings.TrimPrefix(u.Path, "/"), "/") {
+			if !basePartRE.MatchString(s) {
+				return false
+			}
+		}
+	}
+	return u.Scheme == "https" || (u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != "")
+}
+
+// testBase reports whether b is the base of a test server.
+func testBase(b string) bool {
+	u, err := url.Parse(b)
+	return err == nil && u.Scheme == "http"
 }
 
 // DefaultSignerWorkflow is the workflow that signs a recipe release when
@@ -363,6 +421,12 @@ func (c *Instance) validateInstances() error {
 			return c.errf("[instances] allow", "signer_workflow %q of %s is not a workflow file. Fix: give .github/workflows/NAME.yml", a.SignerWorkflow, a.Repo)
 		case a.MinVersion != "" && !minVersRE.MatchString(a.MinVersion):
 			return c.errf("[instances] allow", "min_version %q of %s is not a version X.Y.Z. Fix: write it like \"1.2.0\", or leave it out", a.MinVersion, a.Repo)
+		case a.Source != "" && !sourceIDRE.MatchString(a.Source):
+			return c.errf("[instances] allow", "source %q of %s is not a plugin ID. Fix: give OWNER.PROJECT/NAME of a release source in /etc/pullgate/plugins.toml, or leave it out for source-github", a.Source, a.Repo)
+		case a.Base != "" && (!ValidSourceBase(a.Base) || (testBase(a.Base) && !m.TestServer)):
+			return c.errf("[instances] allow", "base of %s is not https://HOST[/PATH] (no user, query or trailing /; http://127.0.0.1:PORT only with test_server = true); it is not shown, as it may hold a password. Fix: give the base URL of the release source, or leave it out for https://github.com", a.Repo)
+		case a.SourceID() == DefaultSource && a.Base != "" && a.Base != DefaultSourceBase && !testBase(a.Base):
+			return c.errf("[instances] allow", "%s uses source-github, which serves only https://github.com (and a test server), with another base. Fix: name the release source of that base in source, or leave base out", a.Repo)
 		}
 		seen[a.Repo] = true
 	}

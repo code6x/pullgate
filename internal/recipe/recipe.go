@@ -130,6 +130,10 @@ var (
 	fileRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.+-]{0,200}\.tar\.gz$`)
 )
 
+// ValidFile reports whether f is the name of a recipe file: FILE.tar.gz
+// of A-Za-z0-9_.+-, that starts with a letter or a digit.
+func ValidFile(f string) bool { return fileRE.MatchString(f) }
+
 // NewSource checks a recipe that a release source names: the base URL,
 // the project OWNER/REPO, the version X.Y.Z and FILE.tar.gz. plugin ""
 // is source-github.

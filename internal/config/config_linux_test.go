@@ -339,20 +339,41 @@ func TestInstancesBlock(t *testing.T) {
 		t.Fatalf("defaults: %+v", c.Instances)
 	}
 	for name, body := range map[string]string{
-		"no dir":         good + "[instances]\n",
-		"relative gh":    mgr + "[instances]\ngh = \"gh\"\n",
-		"bad repo":       mgr + "[instances]\nallow = [{ repo = \"example-org\" }]\n",
-		"repo twice":     mgr + "[instances]\nallow = [{ repo = \"a/b\" }, { repo = \"a/b\" }]\n",
-		"bad workflow":   mgr + "[instances]\nallow = [{ repo = \"a/b\", signer_workflow = \"release.yml\" }]\n",
-		"bad version":    mgr + "[instances]\nallow = [{ repo = \"a/b\", min_version = \"v1.2\" }]\n",
-		"unknown key":    mgr + "[instances]\nallow_all = true\n",
-		"unknown in one": mgr + "[instances]\nallow = [{ repo = \"a/b\", any = true }]\n",
+		"no dir":             good + "[instances]\n",
+		"relative gh":        mgr + "[instances]\ngh = \"gh\"\n",
+		"bad repo":           mgr + "[instances]\nallow = [{ repo = \"example-org\" }]\n",
+		"repo twice":         mgr + "[instances]\nallow = [{ repo = \"a/b\" }, { repo = \"a/b\" }]\n",
+		"bad workflow":       mgr + "[instances]\nallow = [{ repo = \"a/b\", signer_workflow = \"release.yml\" }]\n",
+		"bad version":        mgr + "[instances]\nallow = [{ repo = \"a/b\", min_version = \"v1.2\" }]\n",
+		"unknown key":        mgr + "[instances]\nallow_all = true\n",
+		"unknown in one":     mgr + "[instances]\nallow = [{ repo = \"a/b\", any = true }]\n",
+		"bad source":         mgr + "[instances]\nallow = [{ repo = \"a/b\", source = \"Source Folder\" }]\n",
+		"http base":          mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"http://git.example.com\" }]\n",
+		"base with user":     mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"https://u:secret-pw@git.example.com\" }]\n",
+		"base query":         mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"https://git.example.com/?x=1\" }]\n",
+		"base dot-dot":       mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"https://git.example.com/..\" }]\n",
+		"base dot":           mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"https://git.example.com/./x\" }]\n",
+		"base slash":         mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"https://git.example.com/\" }]\n",
+		"github, other base": mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"https://git.example.com\" }]\n",
+		"test base":          mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"http://127.0.0.1:8080\" }]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := Load(write(t, body, 0o600), "x", uid()); err == nil || !strings.Contains(err.Error(), "Fix") {
+			_, err := Load(write(t, body, 0o600), "x", uid())
+			if err == nil || !strings.Contains(err.Error(), "Fix") || strings.Contains(err.Error(), "secret-pw") {
 				t.Fatalf("err = %v", err)
 			}
 		})
+	}
+	// Another source and base; a test base only with test_server.
+	c, err = Load(write(t, mgr+"[instances]\ntest_server = true\nallow = [{ repo = \"a/b\", source = \"example.tools/source-folder\", base = \"https://files.example.com/releases\" }, { repo = \"a/c\", base = \"http://127.0.0.1:8080/files\" }]\n", 0o600), "x", uid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := c.Instances.Allow; a[0].SourceID() != "example.tools/source-folder" || a[0].SourceBase() != "https://files.example.com/releases" || a[1].SourceID() != DefaultSource || a[1].SourceBase() != "http://127.0.0.1:8080/files" {
+		t.Fatalf("sources: %+v", a)
+	}
+	if a := (Allow{}); a.SourceID() != DefaultSource || a.SourceBase() != DefaultSourceBase {
+		t.Fatalf("defaults: %+v", a)
 	}
 }
 

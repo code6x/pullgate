@@ -13,6 +13,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/recipe"
 )
 
 // ManagerApplyTimeout is the apply_timeout of a manager: a recipe's
@@ -176,6 +177,9 @@ func (o *Options) managerConfig(ctx context.Context, in Instance, key, kh string
 // that root checked again (DESIGN.md section 23).
 type Managed struct {
 	Name, Recipe, SHA256, RecipeInstance, SignerWorkflow string
+	// Source is the recipe, with the release source of root's allow
+	// list; Recipe is its URL, or "" when the source names it.
+	Source recipe.Source
 }
 
 // ForManager makes base (the options of the host, with Setup) the
@@ -188,6 +192,13 @@ func ForManager(base *Options, mgr *config.Instance, m Managed) *Options {
 	f := *base.Fetcher
 	o.Fetcher = &f
 	o.Add, o.Recipe, o.ManagedBy = true, m.Recipe, mgr.Name
+	if m.Source.Repo != "" {
+		src := m.Source
+		o.RecipeSource = &src
+		if o.Recipe == "" {
+			o.Recipe = src.SourceID() + " " + src.Base + " " + src.Slug() + " " + src.Tag() + " " + src.File
+		}
+	}
 	o.Manager, o.Allow, o.AllowTestServer, o.ReplaceConfig = false, nil, false, false
 	f.GH, f.Workflow, f.WantSHA256, f.Bundle = mgr.Instances.GH, m.SignerWorkflow, m.SHA256, ""
 	in := Instance{Name: m.Name, URL: mgr.Repo.URL, Branch: mgr.Repo.Branch, branchSet: true, From: m.RecipeInstance, Dir: m.Name}
