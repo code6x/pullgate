@@ -200,8 +200,9 @@ Both checks must say OK before you install the binary.
 
 ## New release rules
 
-When the release workflow, the repository, the source or the file names
-change, old hosts would refuse the new release. Make a bridge release
+When the release workflow or the file names change, old hosts would
+refuse the new release. (A new repository or source needs more; see
+DESIGN.md.) Make a bridge release
 first (DESIGN.md section 15, "New release rules"):
 
 1. Add the new rule set to `releaseRuleSets` in

@@ -47,8 +47,8 @@ type ReleaseRules struct {
 // releaseRuleSets are the rules that this binary accepts for the next
 // release of pullgate, built into the binary. A release passes when one
 // set accepts it. Normally there is one set. A bridge release, made
-// under the old rules when the rules change (another workflow, source or
-// file names), has two: the old and the new (DESIGN.md section 15, "New
+// under the old rules when the rules change (another workflow or file
+// names; a new repository or source needs more, DESIGN.md), has two: the old and the new (DESIGN.md section 15, "New
 // release rules"). So each host takes the bridge with /update, and the
 // bridge takes the first release under the new rules.
 var releaseRuleSets = []ReleaseRules{{Policy: ReleasePolicy, Name: releaseNameRE}}
@@ -109,14 +109,14 @@ func verifyWith(ctx context.Context, rules []ReleaseRules, c verify.Caller, id s
 		return verify.Claims{}, fmt.Errorf("the SHA-256 of %s is %s, not %s: the file changed after its check. Nothing was used. Fix: download the release again", name, got, sum)
 	}
 	var errs []error
-	for _, r := range sets {
+	for i, r := range sets {
 		in := verify.In{File: file, Name: name, SHA256: sum, Evidence: bundle, Policy: r.Policy, Settings: settings}
 		claims, err := verify.Verify(ctx, c, id, in)
 		if err == nil {
 			return claims, nil
 		}
 		if len(sets) > 1 {
-			err = fmt.Errorf("the rules of %s: %w", r.Policy.Workflow, err)
+			err = fmt.Errorf("rule set %d (%s, repository ID %s): %w", i+1, r.Policy.GitHubIdentity(), r.Policy.RepositoryID, err)
 		}
 		errs = append(errs, err)
 	}

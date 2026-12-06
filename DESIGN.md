@@ -1646,8 +1646,8 @@ are a list of rule sets (`releaseRuleSets` in
 `internal/selfupdate/verify_linux.go`); a release passes when one set
 accepts it, and a set is never read from a release, a bundle or a
 commit. Normally the list has one set. When the rules must change
-(another release workflow, repository, source or file names), every
-host that runs an older version would refuse the new release. So the
+(another release workflow or file names), every host that runs an
+older version would refuse the new release. So the
 move takes two releases:
 
 1. **The bridge.** A release that is built and signed under the old
@@ -1665,13 +1665,17 @@ If they must change, the bridge also needs both names in
 `install.sh` (`tarball=`): the old one for a hand install of the bridge,
 the new one for its `/update`. `cert_identity` in `install.sh` stays
 old in the bridge and changes in the first release under the new
-rules.
+rules. A new repository or source needs more in the bridge: it must
+also look for releases there (`Repo` and `Updater.source()`, the
+release page, `repo=` in `install.sh`), so that it finds the first
+release under the new rules.
 
 **A host older than the bridge**, when the newest release is under the
 new rules: it installs nothing and asks nothing. With a new workflow,
 the check of the installed pullgate refuses the release, and the owner
-gets one warning notice for it ("A release that failed a check",
-above). With new file names, the release has no file of the old name,
+gets a warning notice for it ("A release that failed a check", above):
+once from the daily look, and again for each `/update`. The notice
+cannot name the bridge, as the old binary does not know it. With new file names, the release has no file of the old name,
 so the daily look only logs it, and `/update` answers that it could not
 look for a new release. The warning says not to install that release by
 hand; that is right, as it is not the bridge. To move on, install the
