@@ -2588,8 +2588,8 @@ the pinned SHA-256. The record `NAME.recipe` of an instance added
 through another source has no URL but `source` and `base`. `pullgate
 recipe update` of such an instance is refused for now (it takes a URL):
 set the instance up again (code6x/pullgate#147). So the name form is
-only for a project whose entry has `source` or `base`; on plain
-source-github an entry gives the URL. The question shows the source
+only for a project whose entry names a `source` other than
+source-github; with source-github (any `base`) an entry gives the URL. The question shows the source
 and base from root's allow list at the time of the question; on Apply,
 root reads its allow list again. Only root can change it in between,
 and the recipe must still have the pinned SHA-256 and the signer of

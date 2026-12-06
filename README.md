@@ -705,8 +705,8 @@ sha256 = "…the SHA-256 of the file (sha256sum FILE)…"
 recipe_instance = "example"   # optional: which instance of the recipe
 ```
 
-For a project whose `allow` entry has a `source` or `base`, name the
-release instead of `recipe` (only then):
+For a project whose `allow` entry names a `source` other than
+source-github, name the release instead of `recipe` (only then):
 
 ```toml
 project = "example-org/example-recipe"
