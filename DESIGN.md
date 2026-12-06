@@ -3953,9 +3953,11 @@ of the forge or server (`https://HOST[:PORT][/PATH]`, no user, query,
 fragment or trailing `/`; `http` only for a test server on
 `127.0.0.1:PORT`), and `project`, its path (one to four parts of
 `A-Za-z0-9_.+-`, no `.` or `..`). Both come from root's command line,
-or for a manager from a new entry of `instances.toml` that must match
-root's allow list, after a tap (section 23). A commit never chooses the
-source plugin. Before any other call, core calls `describe` and checks
+or for a manager from root's allow entry of the project that a new
+entry of `instances.toml` names, after a tap (section 23; a recipe URL
+of the entry gives the base only when it is the base of that allow
+entry, or, with `test_server`, a test server). A commit never chooses
+the source plugin. Before any other call, core calls `describe` and checks
 it (section 27: the ID, the contract and its version, the version, the
 three operations). Besides `describe`, three operations; none reads a
 commit:
@@ -4039,9 +4041,10 @@ through `recipe fetch`, checked by verify-gh.
 
 **Where it is used.** `pullgate recipe fetch`, bootstrap, the update of
 a recipe and the adds of a manager download each recipe through
-source-github in this process. A source of the catalog is named only
-by root: `pullgate recipe fetch --source ID`, and the `source` of an
-`allow` entry of a manager (section 23) (`--source
+source-github in this process, unless root names a source of the
+catalog: `pullgate recipe fetch --source ID`, or the `source` of an
+`allow` entry of a manager (section 23; the manager calls that source
+on Apply, after `source.CheckCatalog`) (`--source
 code6x.pullgate/source-github` is the one in this process, unless the
 catalog has its own entry with that ID). A version folder is used again
 only for a fetch of the same kind (a URL, or the same source and

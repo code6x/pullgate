@@ -425,6 +425,8 @@ func (c *Instance) validateInstances() error {
 			return c.errf("[instances] allow", "source %q of %s is not a plugin ID. Fix: give OWNER.PROJECT/NAME of a release source in /etc/pullgate/plugins.toml, or leave it out for source-github", a.Source, a.Repo)
 		case a.Base != "" && (!ValidSourceBase(a.Base) || (testBase(a.Base) && !m.TestServer)):
 			return c.errf("[instances] allow", "base of %s is not https://HOST[/PATH] (no user, query or trailing /; http://127.0.0.1:PORT only with test_server = true); it is not shown, as it may hold a password. Fix: give the base URL of the release source, or leave it out for https://github.com", a.Repo)
+		case a.SourceID() == DefaultSource && a.Base != "" && a.Base != DefaultSourceBase && !testBase(a.Base):
+			return c.errf("[instances] allow", "%s uses source-github, which serves only https://github.com (and a test server), with another base. Fix: name the release source of that base in source, or leave base out", a.Repo)
 		}
 		seen[a.Repo] = true
 	}

@@ -115,8 +115,8 @@ func Parse(b []byte) (*File, error) {
 			return nil, fmt.Errorf("%s: it has no recipe and no project. Fix: give recipe (a URL of a GitHub release), or project = \"OWNER/REPO\", version and file", where)
 		case !source.ValidVersion(e.Version):
 			return nil, fmt.Errorf("%s: version %q is not X.Y.Z. Fix: write it like version = \"1.2.3\"", where, e.Version)
-		case !strings.HasSuffix(e.File, ".tar.gz") || !source.ValidName(e.File):
-			return nil, fmt.Errorf("%s: file %q is not a file name FILE.tar.gz. Fix: write the name of the release file, like file = \"example_1.2.3_recipe.tar.gz\"", where, e.File)
+		case !recipe.ValidFile(e.File):
+			return nil, fmt.Errorf("%s: file %q is not a recipe file name: FILE.tar.gz, that starts with a letter or digit, then A-Za-z0-9_.+-, at most 208 characters. Fix: write the name of the release file, like file = \"example_1.2.3_recipe.tar.gz\"", where, e.File)
 		default:
 			// The base is root's; here only the form is checked.
 			if _, err := recipe.NewSource("", config.DefaultSourceBase, e.Project, e.Version, e.File); err != nil {
@@ -421,8 +421,8 @@ func Decide(old, cur *File, v *View) (*Plan, error) {
 			return nil, fmt.Errorf("the entry %s names its recipe by a URL of %s, but this manager gets the recipes of %s from the source %s at %s. Fix: give project, version and file instead of recipe", e.Name, src.Base, project, a.SourceID(), a.SourceBase())
 		}
 	} else {
-		if a.SourceID() == config.DefaultSource && a.Base == "" {
-			return nil, fmt.Errorf("the entry %s names its recipe by project, version and file, but %s is on source-github: its entries give the recipe URL, so that pullgate recipe update can find the next version. Fix: give recipe = %q instead", e.Name, project, "https://github.com/"+e.Project+"/releases/download/v"+e.Version+"/"+e.File)
+		if a.SourceID() == config.DefaultSource {
+			return nil, fmt.Errorf("the entry %s names its recipe by project, version and file, but %s is on source-github: its entries give the recipe URL, so that pullgate recipe update can find the next version. Fix: give recipe = %q instead", e.Name, project, a.SourceBase()+"/"+e.Project+"/releases/download/v"+e.Version+"/"+e.File)
 		}
 		plugin := a.Source
 		if plugin == config.DefaultSource {

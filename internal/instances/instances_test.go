@@ -300,12 +300,13 @@ func TestDecideAnotherSource(t *testing.T) {
 	if p.Source.SourceID() != folder || p.Source.Base != "https://files.example.com/releases" || p.Source.URL != "" || p.Source.Slug() != "example-org/example-recipe" || p.Source.File != "example_1.2.3_recipe.tar.gz" {
 		t.Fatalf("source: %+v", p.Source)
 	}
-	// source-github named, with another base: the plugin of this process.
-	v := folderView()
-	v.Allow[0].Source = config.DefaultSource
-	p, err = Decide(&File{}, parse(t, named("example-app", "example-org/example-recipe", "1.2.3", "example_1.2.3_recipe.tar.gz", sumA)), v)
-	if err != nil || p.Source.SourceID() != config.DefaultSource || p.Source.Plugin != "" {
-		t.Fatalf("github by name: %+v %v", p, err)
+	// A URL on the test server that is the base of a source-github entry.
+	v := view()
+	v.TestServer = true
+	v.Allow[0].Base = "http://127.0.0.1:8080"
+	p, err = Decide(&File{}, parse(t, entry("example-app", "http://127.0.0.1:8080/example-org/example-recipe/releases/download/v1.2.3/example_1.2.3_recipe.tar.gz", sumA)), v)
+	if err != nil || p.Source.SourceID() != config.DefaultSource || p.Source.Base != "http://127.0.0.1:8080" {
+		t.Fatalf("github test base: %+v %v", p, err)
 	}
 	// A retry of a named add: the same release and source.
 	if p, err := Decide(&File{}, parse(t, named("managed-app", "example-org/example-recipe", "1.2.3", "example_1.2.3_recipe.tar.gz", sumA)), folderView()); err != nil || p.Add == nil {
@@ -330,6 +331,7 @@ func TestDecideAnotherSourceRefuses(t *testing.T) {
 			v.Allow[0].Source, v.Allow[0].Base = "", "https://git.example.com"
 		}, "give project, version and file"},
 		"by name on plain source-github": {"", good, func(v *View) { v.Allow[0].Source, v.Allow[0].Base = "", "" }, "give recipe = "},
+		"by name, github base written":   {"", good, func(v *View) { v.Allow[0].Source, v.Allow[0].Base = "", config.DefaultSourceBase }, "give recipe = "},
 		"by name, source-github written": {"", good, func(v *View) { v.Allow[0].Source, v.Allow[0].Base = config.DefaultSource, "" }, "give recipe = "},
 		"a project not allowed":          {"", named("example-app", "other-org/other-recipe", "1.2.3", "x_1.2.3.tar.gz", sumA), nil, "may not add"},
 		"older than min_version":         {"", good, func(v *View) { v.Allow[0].MinVersion = "1.3.0" }, "1.3.0 or newer"},

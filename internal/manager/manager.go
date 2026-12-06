@@ -185,7 +185,9 @@ func (c *Cmd) Apply(ctx context.Context) int {
 		var sc source.Caller
 		err := fmt.Errorf("the release source %s of %s is not available here. Fix: add it to /etc/pullgate/plugins.toml, or remove source from its allow entry", id, p.Source.Slug())
 		if c.SourceFor != nil {
-			sc, err = c.SourceFor(id)
+			if sc, err = c.SourceFor(id); err != nil {
+				err = fmt.Errorf("the release source %s of the allow entry of %s cannot be used: %w. Fix: correct source in [instances] allow of the manager's config, or its entry in /etc/pullgate/plugins.toml", id, p.Source.Slug(), err)
+			}
 		}
 		if err != nil {
 			c.report("Nothing was added: " + firstLine(err.Error()))
