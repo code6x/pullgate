@@ -622,7 +622,7 @@ func TestApplyThroughAnotherSource(t *testing.T) {
 // Without the source in the catalog (or when its checks fail), nothing
 // is added.
 func TestApplyThroughAnotherSourceDenies(t *testing.T) {
-	wants := map[string]string{"no catalog": "is not available here", "a failed check": "the plugin file changed", "a changed release": "SHA-256"}
+	wants := map[string]string{"no catalog": "is not available here", "a failed check": "the plugin file changed", "a changed release": "not the pinned"}
 	for name, sf := range map[string]func(string) (source.Caller, error){
 		"no catalog": nil,
 		"a failed check": func(string) (source.Caller, error) {

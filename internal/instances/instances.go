@@ -353,7 +353,11 @@ func Decide(old, cur *File, v *View) (*Plan, error) {
 			if a, b := n.project(), o.project(); a != "" && b != "" && a != b {
 				return nil, fmt.Errorf("the entry %s changed its recipe project from %s to %s. An entry records an add; it is never changed. Fix: put the entry back as it was", n.Name, b, a)
 			}
-			return nil, fmt.Errorf("the entry %s changed (its recipe, sha256 or recipe_instance). An entry records an add; updates are the job of the instance's own apply (pullgate recipe update). Fix: put the entry back as it was", n.Name)
+			how := "the instance's own apply (pullgate recipe update)"
+			if n.Recipe == "" {
+				how = "pullgate recipe update, which does not take a recipe of another source yet (code6x/pullgate#147)"
+			}
+			return nil, fmt.Errorf("the entry %s changed (its recipe, project, version, file, sha256 or recipe_instance). An entry records an add; updates are the job of %s. Fix: put the entry back as it was", n.Name, how)
 		}
 	}
 	var added []Entry
@@ -417,18 +421,17 @@ func Decide(old, cur *File, v *View) (*Plan, error) {
 		if src, err = recipe.ParseURL(e.Recipe); err != nil {
 			return nil, fmt.Errorf("the entry %s: %w", e.Name, err)
 		}
-		if a.SourceID() != config.DefaultSource || (a.Base != "" && a.Base != src.Base) {
+		if a.SourceID() == config.DefaultSource && a.Base != "" && a.Base != src.Base {
+			return nil, fmt.Errorf("the entry %s names its recipe by a URL of %s, but this manager gets the recipes of %s from %s. Fix: give a recipe URL on %s", e.Name, src.Base, project, a.SourceBase(), a.SourceBase())
+		}
+		if a.SourceID() != config.DefaultSource {
 			return nil, fmt.Errorf("the entry %s names its recipe by a URL of %s, but this manager gets the recipes of %s from the source %s at %s. Fix: give project, version and file instead of recipe", e.Name, src.Base, project, a.SourceID(), a.SourceBase())
 		}
 	} else {
 		if a.SourceID() == config.DefaultSource {
 			return nil, fmt.Errorf("the entry %s names its recipe by project, version and file, but %s is on source-github: its entries give the recipe URL, so that pullgate recipe update can find the next version. Fix: give recipe = %q instead", e.Name, project, a.SourceBase()+"/"+e.Project+"/releases/download/v"+e.Version+"/"+e.File)
 		}
-		plugin := a.Source
-		if plugin == config.DefaultSource {
-			plugin = ""
-		}
-		if src, err = recipe.NewSource(plugin, a.SourceBase(), e.Project, e.Version, e.File); err != nil {
+		if src, err = recipe.NewSource(a.Source, a.SourceBase(), e.Project, e.Version, e.File); err != nil {
 			return nil, fmt.Errorf("the entry %s: %w", e.Name, err)
 		}
 	}

@@ -328,8 +328,9 @@ func TestDecideAnotherSourceRefuses(t *testing.T) {
 	}{
 		"a URL for a project of another source": {"", entry("example-app", urlA, sumA), nil, "give project, version and file"},
 		"a URL of another base": {"", entry("example-app", urlA, sumA), func(v *View) {
-			v.Allow[0].Source, v.Allow[0].Base = "", "https://git.example.com"
-		}, "give project, version and file"},
+			v.TestServer = true
+			v.Allow[0].Source, v.Allow[0].Base = "", "http://127.0.0.1:8080"
+		}, "give a recipe URL on http://127.0.0.1:8080"},
 		"by name on plain source-github": {"", good, func(v *View) { v.Allow[0].Source, v.Allow[0].Base = "", "" }, "give recipe = "},
 		"by name, github base written":   {"", good, func(v *View) { v.Allow[0].Source, v.Allow[0].Base = "", config.DefaultSourceBase }, "give recipe = "},
 		"by name, source-github written": {"", good, func(v *View) { v.Allow[0].Source, v.Allow[0].Base = config.DefaultSource, "" }, "give recipe = "},
