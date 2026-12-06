@@ -61,7 +61,17 @@ It installs the newest release, or the one of `--version`, as
 every check passes: the SHA-256 in `SHA256SUMS`, the build attestation of
 the release (with `gh attestation verify`), and the version that the new
 binary prints. It needs `curl`, `tar`, `gzip`, `sed` and GNU coreutils. Without
-`--gh`, it downloads a pinned gh and checks its SHA-256. It replaces the old
+`--gh`, it uses the host's `/usr/bin/gh` when only root can change it and
+it is gh 2.93.0 or newer. When `/usr/bin/gh` is missing, older, or prints
+no version, it downloads a pinned gh and checks its SHA-256. When
+`/usr/bin/gh` is there but another user owns it or can change it, the
+script stops: fix its owner and mode (`chown root:root`, `chmod go-w`).
+The output names the gh it uses. Distribution packages of gh are often
+older than 2.93.0 (Ubuntu 24.04 ships 2.45.0). Install gh from GitHub's
+package repository
+(<https://github.com/cli/cli/blob/trunk/docs/install_linux.md>) to get its
+fixes with the system updates, or leave it out and the script uses its
+pinned gh. It replaces the old
 binary only in the last step, and restarts nothing: it prints what to
 restart. `/update` runs the same script with `--verify-with-installed`:
 then the installed pullgate checks the attestation of the new release
@@ -375,6 +385,7 @@ The settings, in `/etc/pullgate/listener.toml` (all optional):
 check = false               # no daily look and no notices; /update still works
 listener_user = "pullgate"  # the user of the listener (default "pullgate")
 gh = "/usr/bin/gh"          # the gh that checks the attestation, as install.sh --gh
+                            # (default: the host's /usr/bin/gh, or the pinned gh)
 ```
 
 `pullgate update` finds the release and gets its files through the
@@ -382,10 +393,13 @@ release source `code6x.pullgate/source-github`
 ([DESIGN.md section 31](DESIGN.md#31-release-sources-source-plugins)),
 so the host must reach `api.github.com`, `github.com` and GitHub's
 release storage, where `github.com` redirects the downloads (directly,
-or through the proxy of `https_proxy`). On a slow link, set `gh`, so
-that `install.sh` does not download gh too. Then the
-built-in `install.sh --from-dir` checks those files and downloads no
-release file (only the pinned gh, when `gh` is not set). `install.sh`
+or through the proxy of `https_proxy`). Without `gh`, `install.sh` uses
+the host's `/usr/bin/gh` by the rule of the install above, and
+downloads the pinned gh on each check only when the host has no good
+one; `pullgate doctor` shows which gh `/update` will use (the line
+`updates gh`). On a slow link with no good `/usr/bin/gh`, set `gh`. Then
+the built-in `install.sh --from-dir` checks those files and downloads no
+release file (only the pinned gh, when it needs it). `install.sh`
 downloads a release by itself only when you run it by hand, for example
 for the first install.
 

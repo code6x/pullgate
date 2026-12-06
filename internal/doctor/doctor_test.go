@@ -17,6 +17,7 @@ import (
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram/faketg"
 	"github.com/code6x/pullgate/internal/testgit"
+	"github.com/code6x/pullgate/internal/verify/verifygh"
 )
 
 const (
@@ -53,6 +54,10 @@ func newFix(t *testing.T) *fix {
 		t.Fatal(err)
 	}
 	f := &fix{t: t, base: testgit.PrivateDir(t), tg: faketg.New(t, token), active: "active"}
+	// The gh of the host of /update: missing unless a test makes it, so
+	// the gh of the machine that runs the tests never counts.
+	updatesHostGH = filepath.Join(f.base, "host-gh")
+	t.Cleanup(func() { updatesHostGH = verifygh.DefaultGH })
 	r := testgit.New(t)
 	r.Commit("first", map[string]string{"value": "1\n"})
 	b := f.base
@@ -485,5 +490,56 @@ func TestBoot(t *testing.T) {
 	f.write("etc/"+name+".toml", "mode = \"auto\"\n"+withReboot, 0o600)
 	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "a push can reboot the host") {
 		t.Fatalf("auto with reboot: %d problems:\n%s", n, f.out.String())
+	}
+}
+
+// TestUpdatesGH: doctor says which gh /update gives install.sh, by the
+// rule of install.sh (DESIGN.md sections 15 and 18).
+func TestUpdatesGH(t *testing.T) {
+	f := newFix(t)
+	line := func() string {
+		for _, l := range strings.Split(f.out.String(), "\n") {
+			if strings.Contains(l, " updates gh: ") {
+				return l
+			}
+		}
+		return ""
+	}
+	// No gh on the host: the pinned gh.
+	if n := f.run(); n != 0 || !strings.HasPrefix(line(), "ok       updates gh: /update checks each release with the pinned gh of install.sh") {
+		t.Fatalf("no gh: %d problems, line %q\n%s", n, line(), f.out.String())
+	}
+	// A good gh of the host.
+	f.write("host-gh", "#!/bin/sh\necho 'gh version 2.106.1 (2026-12-04)'\n", 0o755)
+	if n := f.run(); n != 0 || line() != "ok       updates gh: /update checks each release with the host's gh "+updatesHostGH {
+		t.Fatalf("a good gh: %d problems, line %q", n, line())
+	}
+	// Too old: a note, the pinned gh.
+	f.write("host-gh", "#!/bin/sh\necho 'gh version 2.45.0 (2024-01-01)'\n", 0o755)
+	if n := f.run(); n != 0 || !strings.Contains(line(), "the pinned gh of install.sh, downloaded on each check, because the host's gh cannot be used") {
+		t.Fatalf("an old gh: %d problems, line %q", n, line())
+	}
+	// Others can change it: a problem, as install.sh stops.
+	f.write("host-gh", "#!/bin/sh\necho 'gh version 2.106.1 (2026-12-04)'\n", 0o755)
+	if err := os.Chmod(updatesHostGH, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 1 || !strings.Contains(line(), "PROBLEM  updates gh: /update stops, because install.sh refuses the host's gh") {
+		t.Fatalf("a gh others can change: %d problems, line %q", n, line())
+	}
+	// [updates] gh wins.
+	b, err := os.ReadFile(f.o.Listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("gh", "#!/bin/sh\necho 'gh version 2.100.0 (2026-01-01)'\n", 0o755)
+	gh := filepath.Join(f.base, "gh")
+	f.write("etc/listener.toml", strings.Replace(string(b), "[updates]\n", "[updates]\ngh = \""+gh+"\"\n", 1), 0o600)
+	if n := f.run(); n != 0 || line() != "ok       updates gh: /update checks each release with [updates] gh "+gh {
+		t.Fatalf("[updates] gh: %d problems, line %q\n%s", n, line(), f.out.String())
+	}
+	f.write("gh", "#!/bin/sh\necho 'gh version 2.0.0 (2020-01-01)'\n", 0o755)
+	if n := f.run(); n != 1 || !strings.Contains(line(), "PROBLEM  updates gh: /update checks each release with [updates] gh "+gh+", but it cannot use it") {
+		t.Fatalf("an old [updates] gh: %d problems, line %q", n, line())
 	}
 }

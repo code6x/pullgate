@@ -842,7 +842,9 @@ type Updates struct {
 	// updates. Default "pullgate".
 	ListenerUser string `toml:"listener_user"`
 	// GH is the gh that checks the build attestation, as install.sh --gh.
-	// Default: install.sh downloads gh and checks its SHA-256.
+	// Default: install.sh uses the host's /usr/bin/gh when only root can
+	// change it and it is 2.93.0 or newer, else it downloads the pinned gh
+	// and checks its SHA-256 (DESIGN.md section 16, step 10).
 	GH string `toml:"gh"`
 	// TestServer is only for tests: a fake release server on
 	// http://127.0.0.1:PORT that source-github asks instead of GitHub

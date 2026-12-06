@@ -532,9 +532,16 @@ environment of root changes what `tar`, `curl` or `gh` do.
   `https://github.com/code6x/pullgate/.github/workflows/release.yml@refs/heads/main`,
   on a runner that GitHub hosts, may have built the tarball. Sigstore's
   public trusted root says whether the attestation is valid.
-- **The pinned gh**: gh 2.102.0, checked against a SHA-256 for each CPU that
-  is written in the script. Or a gh that the owner gives with `--gh`: it
-  must be 2.93.0 or newer, and only root may change it.
+- **The gh**: a gh that the owner gives with `--gh`; else the host's
+  `/usr/bin/gh`, when only root can change it (and the folders above it)
+  and it is 2.93.0 or newer; else the pinned gh, gh 2.102.0, checked
+  against a SHA-256 for each CPU that is written in the script. The
+  host's gh adds no new trust: root already trusts the package source
+  that installed it, and recipe fetch already uses it. A `/usr/bin/gh`
+  that another user owns or can change stops the script: the script
+  never falls back to another gh then. A gh that is missing, too old, or
+  prints no version gets the pinned gh, so the check is never weaker than
+  before. The output names the gh that checks.
   The pin is moved only by hand, in a reviewed pull request. A monthly
   workflow (`gh-pin.yml`) opens an issue when a newer gh is out, with its
   SHA-256s and the advisories of gh since the pinned version, so the pin
@@ -712,7 +719,9 @@ binary's `pullgate version`. On Apply, the tarball must also have the SHA-256 th
 question showed (`--sha256`), so Apply installs only that file (rule 2). The
 attestation check is required. There is no setting that skips it.
 `[updates] gh` names the gh that checks, as `install.sh --gh` does; it must
-be gh 2.93.0 or newer and only root may change it. A release that fails a
+be gh 2.93.0 or newer and only root may change it. Without it, `install.sh`
+picks the host's gh, or the pinned gh on a host without one, by the rule
+of T17, and `pullgate doctor` shows which one. A release that fails a
 check gets a warning notice, never a question and never the "/update" hint.
 
 *Attack: a change of the release rules.* The rules that check the next
@@ -1376,9 +1385,10 @@ release may be used. The risks:
   the file name.
 - **The first verifier.** A verifier must not be checked only by
   itself. A first install has no pullgate on the host yet, so
-  `install.sh` runs gh itself: a gh that the owner gives (`--gh`), or gh
-  2.102.0 with the SHA-256 that is written in the script, which the owner
-  reads before running it (T17). That gh is the trust anchor. From then
+  `install.sh` runs gh itself: a gh that the owner gives (`--gh`), else
+  the host's gh, or the pinned gh on a host without one (gh 2.102.0 with
+  the SHA-256 that is written in the script, which the owner reads before
+  running it; T17). That gh is the trust anchor. From then
   on, `pullgate update` passes `--verify-with-installed`: the installed
   pullgate (`pullgate verify-release`, verify-gh with a policy built into
   the binary) checks each new release before it is installed, so each
