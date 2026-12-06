@@ -92,10 +92,17 @@ go test -race -tags e2e ./test/e2e/...   # needs git
 ## Rules
 
 - **This repository is public.** Never add a real host name, domain name,
-  IP address, VPN or tailnet name, token, key, user ID, private name of a
-  person, household or company, or a link to a private repository. Use
-  example names: `example-host`, `config-repo`, `git.example.com`, and IP
-  addresses from `192.0.2.0/24`. Test keys and tokens are made by the test.
+  endpoint name, IP address, MAC address, VPN or tailnet name, serial
+  number, device name or ID, key (public or private), secret (token,
+  password, one-time code), user or chat ID of a setup, private name of a
+  person, household or company, path of a private setup, or the name,
+  issue or link of a private repository. This holds for code, tests, docs,
+  commits, branch names, pull requests and issues. Public services that the
+  code calls (for example the Telegram API and GitHub, with its published
+  host keys), loopback addresses in tests and the Git author line are fine.
+  Use example names: `example-host`, `config-repo`, `git.example.com`, and
+  IP addresses from `192.0.2.0/24`. Test keys and tokens are made by the
+  test.
 - **Never log, print or return a secret value** (the bot token, the deploy
   key, a one-time code), not even in an error or a test failure.
 - **Fail closed.** Every error, timeout, cancel or unclear case means: do
