@@ -346,6 +346,11 @@ func (f *Fetcher) FetchSource(ctx context.Context, src Source) (*Result, error) 
 		return nil, fmt.Errorf("the release source %s is not in this process. Fix: name it with --source, from the catalog", src.SourceID())
 	}
 	sc, sid := f.source(src)
+	// The source must be a source of this contract, with the version of
+	// the catalog (section 27), before anything is asked of it.
+	if _, err := source.Describe(ctx, sc, sid); err != nil {
+		return nil, fmt.Errorf("nothing was written: %w", err)
+	}
 	rel, err := source.Resolve(ctx, sc, sid, source.ResolveIn{Ref: src.Ref(), Version: src.Version})
 	if err != nil {
 		return nil, fmt.Errorf("nothing was written: %w", err)
@@ -561,7 +566,7 @@ func (f *Fetcher) unpack(src Source, tarball []byte, sum string) (string, *Manif
 	repoDir := filepath.Join(f.Dir, src.Owner, src.Repo)
 	final := filepath.Join(repoDir, src.Version)
 	if _, err := os.Lstat(final); err == nil {
-		return f.useExisting(repoDir, final, sum)
+		return f.useExisting(src, repoDir, final, sum)
 	}
 	// The temporary folder is at the root of the recipes, so a failed
 	// check leaves no OWNER/REPO folder either.
@@ -612,7 +617,7 @@ func (f *Fetcher) unpack(src Source, tarball []byte, sum string) (string, *Manif
 			// Another fetch of the same version (a bootstrap at the same
 			// time) was first: use its folder, with every check of a
 			// folder that is there already.
-			return f.useExisting(repoDir, final, sum)
+			return f.useExisting(src, repoDir, final, sum)
 		}
 		return "", nil, err
 	}
@@ -622,11 +627,28 @@ func (f *Fetcher) unpack(src Source, tarball []byte, sum string) (string, *Manif
 
 // useExisting is a version folder that is there already: it must pass
 // the checks of section 19 step 7, requires and the Check hook.
-func (f *Fetcher) useExisting(repoDir, final, sum string) (string, *Manifest, error) {
+func (f *Fetcher) useExisting(src Source, repoDir, final, sum string) (string, *Manifest, error) {
 	if err := safedir.CheckParents(repoDir, f.UID); err != nil {
 		return "", nil, fmt.Errorf("the recipes folder is not safe: %w", err)
 	}
 	m, err := f.checkExisting(final, sum)
+	if err == nil {
+		// A folder of another release source (or of a recipe named by
+		// --base) is not used for a recipe URL, nor the other way round:
+		// its record would not match (recipe use reads the URL).
+		var rec record
+		b, rerr := os.ReadFile(filepath.Join(final, RecordName)) //nolint:gosec // in the checked folder
+		if rerr == nil {
+			rerr = json.Unmarshal(b, &rec)
+		}
+		wantSource := ""
+		if src.SourceID() != source.GitHub {
+			wantSource = src.SourceID()
+		}
+		if rerr != nil || (rec.URL == "") != (src.URL == "") || rec.Source != wantSource {
+			err = fmt.Errorf("%s is there already, fetched in another way (source %q, url %q). Fix: move %s away, then run this again", final, rec.Source, rec.URL, final)
+		}
+	}
 	if err == nil {
 		err = m.CheckRequires(f.look())
 	}

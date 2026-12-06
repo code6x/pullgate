@@ -26,7 +26,12 @@ func (l *liar) Describe() plugin.Description {
 func (l *liar) Lookup(context.Context, LookupIn) (LookupOut, error)    { return l.lookup, nil }
 func (l *liar) Resolve(context.Context, ResolveIn) (ResolveOut, error) { return l.resolve, nil }
 func (l *liar) Fetch(_ context.Context, in FetchIn) (FetchOut, error) {
-	return FetchOut{}, l.fetch(in)
+	err := l.fetch(in)
+	fi, serr := os.Stat(filepath.Join(in.Dir, in.Name))
+	if err == nil && serr == nil && fi.Size() == 4 {
+		return FetchOut{Size: 4}, nil
+	}
+	return FetchOut{}, err
 }
 
 const liarID = "example.tools/source-liar"
@@ -116,6 +121,9 @@ func TestFetchResultsAreChecked(t *testing.T) {
 			_ = os.WriteFile(filepath.Join(in.Dir, "other"), []byte("x"), 0o600)
 			return os.WriteFile(filepath.Join(in.Dir, in.Name), []byte("x"), 0o600)
 		},
+		"another size": func(in FetchIn) error {
+			return os.WriteFile(filepath.Join(in.Dir, in.Name), []byte("x"), 0o600)
+		},
 		"over the limit": func(in FetchIn) error {
 			return os.WriteFile(filepath.Join(in.Dir, in.Name), []byte(strings.Repeat("x", 11)), 0o600)
 		},
@@ -148,6 +156,9 @@ func TestCheckBase(t *testing.T) {
 		if err := CheckBase(b); err != nil {
 			t.Errorf("%s: %v", b, err)
 		}
+	}
+	if err := CheckBase("https://user:hunter2@git.example.com"); err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("a base with a password: %v", err)
 	}
 	for _, b := range []string{"", "git.example.com", "http://git.example.com", "http://127.0.0.1", "http://127.0.0.2:80", "https://u@git.example.com",
 		"https://git.example.com/", "https://git.example.com?x", "https://git.example.com#x", "https://git.example.com/a/../b",

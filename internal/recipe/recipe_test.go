@@ -526,3 +526,30 @@ func TestNewSource(t *testing.T) {
 		}
 	}
 }
+
+// A version folder unpacked from a recipe named by another source is not
+// used again for a recipe URL (its record has no URL).
+func TestFolderOfAnotherSourceIsNotUsedForAURL(t *testing.T) {
+	r := newRel(t, tarball(t, good()))
+	srv := sourcetest.NewServer(t, sourcetest.Folder, "example-org/example-recipe")
+	srv.Publish("1.2.3", map[string][]byte{file: r.files[r.path(file)]})
+	r.f.Source = source.Local{ID: sourcetest.FolderID, Impl: &sourcetest.FolderImpl{}}
+	src, _ := NewSource(sourcetest.FolderID, srv.Ref().Base, "example-org/example-recipe", "1.2.3", file)
+	if _, err := r.f.FetchSource(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	r.f.Source = nil
+	if _, err := r.fetch(); err == nil || !strings.Contains(err.Error(), "fetched in another way") {
+		t.Fatalf("a folder of another source: %v", err)
+	}
+}
+
+// A source whose describe is wrong is not asked for anything.
+func TestFetchChecksDescribe(t *testing.T) {
+	r := newRel(t, tarball(t, good()))
+	r.f.Source = source.Local{ID: "example.tools/source-other", Impl: &sourcetest.FolderImpl{}}
+	src, _ := NewSource("example.tools/source-other", "https://git.example.com", "example-org/example-recipe", "1.2.3", file)
+	if _, err := r.f.FetchSource(context.Background(), src); err == nil || !strings.Contains(err.Error(), "describe") {
+		t.Fatalf("a bad describe: %v", err)
+	}
+}

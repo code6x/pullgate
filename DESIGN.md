@@ -3803,9 +3803,13 @@ checks refuse; it cannot make root accept a file.
 of the forge or server (`https://HOST[:PORT][/PATH]`, no user, query,
 fragment or trailing `/`; `http` only for a test server on
 `127.0.0.1:PORT`), and `project`, its path (one to four parts of
-`A-Za-z0-9_.+-`, no `.` or `..`). Both come from root's command line or
-host config, never from a commit. Besides `describe`, three operations;
-none reads a commit:
+`A-Za-z0-9_.+-`, no `.` or `..`). Both come from root's command line,
+or for a manager from a new entry of `instances.toml` that must match
+root's allow list, after a tap (section 23). A commit never chooses the
+source plugin. Before any other call, core calls `describe` and checks
+it (section 27: the ID, the contract and its version, the version, the
+three operations). Besides `describe`, three operations; none reads a
+commit:
 
 - **`lookup`** `{"base", "project"}` answers `{"project": "…", "id":
   "…"}`: the canonical path of the project (for example the exact case
@@ -3823,8 +3827,8 @@ none reads a commit:
 
 Core checks every request (also the plugin, in `pullgate plugin`), and
 every answer: the version that was asked for (for `latest` an X.Y.Z),
-at most 1000 file names of `A-Za-z0-9_.+-` that do not start with `.`
-or `-`, each once, and evidence that is another file of the release; a
+at most 1000 file names of at most 255 characters of `A-Za-z0-9_.+-`
+that do not start with `.` or `-`, each once, and evidence that is another file of the release; a
 canonical path and an ID of at most 64 characters of `A-Za-z0-9_.:-`.
 For `fetch`, core makes `dir` itself (never the caller): a new folder
 of root, 0700, in the temporary folder of root; the new folder and each
@@ -3833,7 +3837,7 @@ write only with the sticky bit, like `/tmp`), else nothing is called and
 the error says to unset `TMPDIR`. After the call it reads `dir/name` itself:
 the folder must hold only this entry, a regular file (opened without
 following a link), at most `max` bytes. Then it removes the folder, in
-every case. So the plugin's answer of the size is only for the log.
+every case. The size in the answer must be the size of the file.
 Every error, timeout and bad answer is a failure: nothing is used.
 
 **The user.** `fetch` writes into a folder of root, so a source of the
@@ -3886,7 +3890,11 @@ through `recipe fetch`, checked by verify-gh.
 **Where it is used.** `pullgate recipe fetch`, bootstrap, the update of
 a recipe and the adds of a manager download each recipe through
 source-github in this process. Only `pullgate recipe fetch` can name a
-source of the catalog, with `--source ID`. A recipe fetched with the
+source of the catalog, with `--source ID` (`--source
+code6x.pullgate/source-github` is the one in this process, unless the
+catalog has its own entry with that ID). A version folder is used again
+only for a fetch of the same kind (a URL, or the same source and
+`--base`); else the error says to move it away. A recipe fetched with the
 second form (`--base`, `--project`) is only checked and unpacked for
 now: bootstrap, `recipe use` and `recipe update` take a recipe URL, and
 refuse its folder (its record has no URL). `pullgate doctor` shows each

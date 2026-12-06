@@ -151,8 +151,8 @@ type FetchIn struct {
 
 // FetchOut is the answer of fetch.
 type FetchOut struct {
-	// Size is the size of the file it wrote. Core reads the file and
-	// counts it itself; this is for the log.
+	// Size is the size of the file it wrote. Core reads the file itself,
+	// and refuses it when its size is another.
 	Size int64 `json:"size"`
 }
 
@@ -163,7 +163,7 @@ const (
 
 var (
 	partRE    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,99}$`)
-	nameRE    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,200}$`)
+	nameRE    = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,254}$`)
 	versionRE = regexp.MustCompile(`^(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})$`)
 	idRE      = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,64}$`)
 )
@@ -172,7 +172,7 @@ var (
 func ValidVersion(v string) bool { return versionRE.MatchString(v) }
 
 // ValidName is true for a file name of a release: A-Za-z0-9_.+-, not
-// starting with "." or "-", at most 201 characters.
+// starting with "." or "-", at most 255 characters.
 func ValidName(n string) bool { return nameRE.MatchString(n) }
 
 // ValidProject is true for a project path of one to four parts.
@@ -223,7 +223,12 @@ func CheckBase(b string) error {
 		}
 	}
 	if bad {
-		return fmt.Errorf("the base %q is not https://HOST[:PORT][/PATH] (or http://127.0.0.1:PORT for a test server), with no user, query, fragment or trailing /", plugin.CleanReason(b))
+		shown := fmt.Sprintf("%q", plugin.CleanReason(b))
+		if strings.Contains(b, "@") {
+			// It may hold a password: never show it.
+			shown = "(not shown: it has a user part)"
+		}
+		return fmt.Errorf("the base %s is not https://HOST[:PORT][/PATH] (or http://127.0.0.1:PORT for a test server), with no user, query, fragment or trailing /", shown)
 	}
 	return nil
 }
@@ -410,6 +415,9 @@ func Fetch(ctx context.Context, c Caller, id string, uid uint32, in FetchIn) ([]
 		return nil, fmt.Errorf("source %s could not download %s of %s %s: %w. Fix: check that the release has this file, and the network, then try again", id, in.Name, in.Project, in.Version, err)
 	}
 	b, err := readOne(in.Dir, in.Name, in.Max)
+	if err == nil && out.Size != int64(len(b)) {
+		err = fmt.Errorf("it says %d bytes, and the file has %d", out.Size, len(b))
+	}
 	if err != nil {
 		return nil, fmt.Errorf("source %s said it downloaded %s, but %w. Nothing was used. Fix: the source plugin is wrong; fix or replace it", id, in.Name, err)
 	}

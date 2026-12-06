@@ -1506,9 +1506,13 @@ its files. The risks:
   folder must hold only this entry, a regular file, opened without
   following a link, at most the limit. A plugin writes a new file only
   (`O_EXCL`, no link followed). Core removes the folder in every case.
-- **The ref comes from the attacker.** It cannot: the base URL and the
-  project come from root's command line (later root's host config),
-  never from a commit, a recipe or the release itself.
+- **The ref comes from the attacker.** The base URL and the project come
+  from root's command line, or for a manager from a new entry of
+  `instances.toml`, a commit, that is refused unless its project is in
+  root's allow list and the owner taps Apply (section 23, T26). A commit
+  never chooses the source plugin: the manager always uses
+  source-github, and only `recipe fetch --source` on root's command line
+  names another. The release itself never chooses the ref.
 - **A network attacker or a redirect.** source-github uses TLS 1.2 or
   newer with no proxy, and a redirect must stay on HTTPS, at most 5. A
   test server on plain http is only `127.0.0.1`, with a warning.

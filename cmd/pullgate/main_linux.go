@@ -503,7 +503,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			if set["verifier"] {
 				f.Verifier = c
 			}
-			if set["source"] {
+			// source-github of the binary runs in this process, as
+			// without --source (doctor shows it so); a catalog entry
+			// with its ID replaces it.
+			if e := c.Catalog.Find(f.SourceID); set["source"] && (e == nil || !e.Builtin) {
 				f.Source = c
 			}
 		}
