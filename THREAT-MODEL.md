@@ -1397,8 +1397,22 @@ release may be used. The risks:
   on, `pullgate update` passes `--verify-with-installed`: the installed
   pullgate (`pullgate verify-release`, verify-gh with a policy built into
   the binary) checks each new release before it is installed, so each
-  new verifier is checked by the old one. `install.ps1` on Windows still
-  runs gh itself.
+  new verifier is checked by the old one. On Windows, `install.ps1` does
+  the same: an installed `pullgate.exe` checks an update with its
+  `verify-release`, and a first install runs GitHub CLI for all users
+  after it checks that the gh is 2.93.0 or newer and that only SYSTEM and
+  Administrators can change it (DESIGN.md, "Windows", "Install and
+  update"). An installed `pullgate.exe` that has no `verify-release` yet
+  gets the check of a first install. The installer stages the files in a
+  folder that only SYSTEM and Administrators can change, inside the
+  protected folder of pullgate, and gh gets a home that only they can
+  use, and runs gh with a cleared environment: programs of the operator
+  that run without elevation cannot swap a checked file or plant a token,
+  a config or a trusted root for gh. The README's first-install commands,
+  which check the archive that holds `install.ps1` and then run it, work
+  in the operator's download folder and console: that first step trusts
+  the operator's own session, as on Linux the owner trusts the shell in
+  which they read and run `install.sh`.
 - **A verifier that hangs or fails.** The catalog's time limit kills it.
   An error, a timeout or a bad answer is a refusal: nothing is used.
 

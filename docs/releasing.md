@@ -206,7 +206,8 @@ DESIGN.md.) Make a bridge release
 first (DESIGN.md section 15, "New release rules"):
 
 1. Add the new rule set to `releaseRuleSets` in
-   `internal/selfupdate/verify_linux.go`, after the old one. Release it
+   `internal/selfupdate/verify.go`, after the old one (the names of the
+   archives are in `verify_linux.go` and `verify_windows.go`). Release it
    under the old rules. Say in its notes that it is the bridge.
 2. Keep it as the newest release for at least 30 days.
    Keep the file names if you can; if not, see DESIGN.md for the other

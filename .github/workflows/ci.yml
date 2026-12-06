@@ -65,7 +65,9 @@ jobs:
   windows:
     name: Windows tests and end-to-end test
     runs-on: windows-latest
-    timeout-minutes: 10
+    # The tests of install.ps1 and verify-gh build pullgate.exe and a fake
+    # gh, and put them in Program Files (the runner is elevated).
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,8 +75,8 @@ jobs:
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
-      - run: go vet ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./cmd/pullgate
-      - run: go test ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./cmd/pullgate
+      - run: go vet ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./internal/verify/verifygh ./internal/verify/verifytest ./internal/selfupdate ./cmd/pullgate
+      - run: go test ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./internal/verify/verifygh ./internal/verify/verifytest ./internal/selfupdate ./cmd/pullgate
       - run: ./test/windows/task.ps1
       - run: go test -tags e2e ./cmd/pullgate
 

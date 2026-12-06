@@ -1,5 +1,3 @@
-//go:build linux
-
 // Package verifygh is the verifier plugin code6x.pullgate/verify-gh
 // (DESIGN.md section 29): it checks a Sigstore bundle of a GitHub
 // Actions build with "gh attestation verify", and answers the claims of
@@ -19,11 +17,9 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/code6x/pullgate/internal/plugin"
-	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/verify"
 )
 
@@ -32,9 +28,6 @@ var Version = "dev"
 
 // MinGH is the oldest gh that may check an attestation.
 const MinGH = "2.93.0"
-
-// DefaultGH is the path of gh when the settings name none.
-const DefaultGH = "/usr/bin/gh"
 
 // maxOutput is the most output of gh that is read.
 const maxOutput = 4 << 20
@@ -128,14 +121,7 @@ func checkGH(ctx context.Context, gh string, own bool) error {
 	if !filepath.IsAbs(gh) || filepath.Clean(gh) != gh {
 		return fmt.Errorf("gh %q is not a clean absolute path; fix the setting gh", gh)
 	}
-	uid := uint32(os.Getuid()) //nolint:gosec // a uid fits
-	// gh may be root's or the plugin user's own file.
-	if err := safedir.CheckFile(gh, 0, false); err != nil {
-		if uid == 0 || safedir.CheckFile(gh, uid, false) != nil {
-			return fmt.Errorf("gh: %w", err)
-		}
-	}
-	if err := safedir.CheckParents(filepath.Dir(gh), uid); err != nil {
+	if err := checkGHFile(gh); err != nil {
 		return fmt.Errorf("gh: %w", err)
 	}
 	out, err := run(ctx, own, gh, "--version")
@@ -163,21 +149,15 @@ func atLeast(have, want []string) bool {
 // run runs gh with no token, an empty home and an empty config. The
 // plugin's time limit (the catalog) bounds it through ctx.
 func run(ctx context.Context, own bool, gh string, args ...string) ([]byte, error) {
-	home, err := os.MkdirTemp("", "pullgate-gh-")
+	home, err := makeHome()
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(home) }()
 	cmd := exec.CommandContext(ctx, gh, args...) //nolint:gosec // gh, checked in CheckGH
-	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + home, "GH_CONFIG_DIR=" + home, "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "GH_TELEMETRY=false", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "NO_COLOR=1"}
+	cmd.Env = append(ghEnv(home), "GH_CONFIG_DIR="+home, "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "GH_TELEMETRY=false", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "NO_COLOR=1")
 	cmd.Dir = home
-	// With own, the whole process group of gh is killed at the time
-	// limit; else gh stays in the group of the plugin, which the catalog
-	// kills. A child that keeps a pipe open does not hold the call.
-	if own {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	}
+	setGroup(cmd, own)
 	cmd.WaitDelay = 5 * time.Second
 	var out, errOut limited
 	out.max, errOut.max = maxOutput, 4096

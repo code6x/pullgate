@@ -1648,7 +1648,8 @@ pullgate with rules built into its binary (`pullgate verify-release`,
 section 29): the repository and its stable ID, the release workflow on
 `main`, a runner that GitHub hosts, and the names of the files. They
 are a list of rule sets (`releaseRuleSets` in
-`internal/selfupdate/verify_linux.go`); a release passes when one set
+`internal/selfupdate/verify.go`; the file names of each system are in
+`verify_linux.go` and `verify_windows.go`); a release passes when one set
 accepts it, and a set is never read from a release, a bundle or a
 commit. Normally the list has one set. When the rules must change
 (another release workflow or file names), every host that runs an
@@ -1812,6 +1813,11 @@ download that stops in the middle runs nothing. The steps:
 A trap removes the temporary directory and a new file that was not renamed
 yet, at every exit. A failure exits with 1, and its last line says that
 nothing was installed. What the script trusts: THREAT-MODEL.md, T17.
+
+On Windows, `install.ps1` does the same checks on files that the owner
+downloaded: the SHA-256 of `SHA256SUMS`, then the attestation, through
+the installed `pullgate.exe verify-release` when there is one, else with
+GitHub CLI after a check of gh (section "Windows", "Install and update").
 
 ## 17. Bootstrap (`pullgate bootstrap`)
 
@@ -3633,10 +3639,16 @@ gh. `pullgate update` checks each new release of pullgate through the
 verifier of the installed pullgate (`pullgate verify-release`, run by
 `install.sh --verify-with-installed`, section 16, step 11): the old
 version checks the new one, and a release never checks itself. A first
-install has no pullgate to trust yet: `install.sh` then runs the pinned
-gh itself (the trust anchor), and so does `install.ps1` on Windows. A caller must give the verifier the same bytes that it
-hashed and then uses: a regular file that only root can write, in a
-folder that only root can write, from the download until its use.
+install has no pullgate to trust yet: `install.sh` then runs gh itself
+(the host's gh, or the pinned gh on a host without one; the trust
+anchor). On Windows, `install.ps1` does the same: an installed
+`pullgate.exe verify-release` checks an update, and a first install runs
+GitHub CLI itself after its checks (section "Windows"). A caller must give
+the verifier the same bytes that it hashed and then uses: a regular file
+that only root can write, in a folder that only root can write, from the
+download until its use. On Windows: a file of the current user, SYSTEM
+or Administrators that no other user can change, in folders that no
+other user can change, with no reparse point.
 
 ## 30. Approval channels (spec; not built yet)
 
@@ -4134,3 +4146,69 @@ with no profile, no interactive prompts, and `-File`. The script path
 and each argument go in their own argv slot. Windows places the process
 in a Job Object when it starts. Closing the job stops its children. Git uses the all-users Git for Windows installation
 and pinned SSH keys, or a protected local repository.
+
+### Install and update
+
+`install.ps1` checks the archive that the owner downloaded, as
+`install.sh` does on Linux (sections 16 and 29). It first makes the
+protected folder of pullgate (`%ProgramData%\pullgate`, owner
+Administrators, access for SYSTEM and Administrators only, as
+`pullgate init` makes it) when it is missing, and checks it. It copies
+the three files into a new folder in it, made with the same ACL (and an
+OWNER RIGHTS entry, so an owner that is not SYSTEM or Administrators
+cannot change the ACL of a staged file). Programs of the same user that
+run without elevation cannot change or swap a checked file before it is
+used, which they could in the user's own profile. Then:
+
+1. `SHA256SUMS` must have exactly one line for the archive, and the
+   SHA-256 must match.
+2. When `pullgate.exe` is installed already (an update), the installer
+   checks that only SYSTEM, Administrators and TrustedInstaller can change
+   it and its folders, and runs its `verify-release` with the archive,
+   the bundle, the SHA-256 and the gh of Program Files. The old version
+   checks the new one; the installer does not run
+   `gh attestation verify` itself then. `verify-release` on Windows is
+   the one of Linux: verify-gh in its own process, with the policy that
+   is built into the binary (the repository and its stable ID, the
+   release workflow on main, a runner that GitHub hosts, and the signed
+   name and SHA-256 of the archive). It accepts only the name of the
+   Windows archive, `pullgate_X.Y.Z_windows_amd64.tar.gz`. It checks the
+   archive and the bundle with `CheckUserPath`: files of the current
+   user, SYSTEM, Administrators or TrustedInstaller, that no other user
+   can change, in folders that no other user can change, with no reparse
+   point and one hard link. It checks gh as a managed file
+   (`CheckSystemPath`: SYSTEM, Administrators or TrustedInstaller own it
+   and its folders, and only they can change them), 2.93.0 or newer. gh
+   runs with no token, and with an empty home, profile and config: a new
+   folder with a random name in the Temp folder of Windows, made with an
+   ACL for SYSTEM and Administrators only, so no other user can put a
+   config or a trusted root of Sigstore there. At the time limit gh itself
+   is killed; gh runs in no Job Object of its own, so a child that it
+   started would keep running.
+3. A first install has no pullgate to trust yet. GitHub CLI for all users
+   (`Program Files\GitHub CLI\gh.exe`) is the trust anchor, as on Linux
+   (THREAT-MODEL.md T35, "The first verifier"). The installer first
+   checks it before it runs it: only SYSTEM, Administrators and
+   TrustedInstaller may own it or a folder above it; others may only read
+   and run them (the root of the drive and ProgramData may also let others
+   add new files of their own, as pullgate's own checks allow); no
+   reparse point and no access entry of another kind than allow or deny;
+   and `gh --version` must say 2.93.0 or newer. Else it stops and says
+   how to fix it. gh runs with a cleared environment (no token of the operator), and
+   its home, profile and config in a new folder of the protected stage. Then it runs `gh attestation verify` with the bundle,
+   the repository, the identity of the release workflow on main, and
+   `--deny-self-hosted-runners`.
+4. An installed `pullgate.exe` from before `verify-release` existed on
+   Windows (its `help` does not list it) cannot check the update; the
+   installer then checks it as a first install, with the checks of gh.
+   That is the check of every install before; it does not check the
+   repository's stable ID, which `verify-release` does. An installed
+   `pullgate.exe` that others can change stops the installer; it never
+   leads to this check.
+
+The README's install commands check `gh.exe` and its folders up to the
+root of the drive (the owner, who can change them, no reparse point, then
+the version) before they run
+`gh attestation verify` to check the archive that holds `install.ps1`.
+`install.ps1` then checks gh with its folders, as above.
+

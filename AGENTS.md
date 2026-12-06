@@ -60,7 +60,9 @@ goes into core and what goes into a recipe.
     `verifysigstore/` (a Sigstore bundle, checked with the standard
     library; its tests use a made-up Sigstore and a real release bundle in
     `testdata/`) are the shipped verifiers, and `verifytest/` is the
-    conformance suite every verifier passes.
+    conformance suite every verifier passes. `verifytest/fakegh/` is a
+    fake gh as a program, for the tests on Windows (`FakeGH` puts it in
+    Program Files).
   - `internal/selfupdate/` - `pullgate update`: the notice of a new release,
     `/update`, and the install with its units (DESIGN.md section 15).
 - `embed.go` - the files that the binary carries: `install.sh` and the

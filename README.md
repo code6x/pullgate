@@ -1411,14 +1411,25 @@ Download these three files from the same release into a private folder.
 - `SHA256SUMS`
 
 Replace `X.Y.Z` with the release version in the following commands. Run
-them in the folder with the downloads. Verify the archive before running
-the installer inside it.
+them in the folder with the downloads. They first check GitHub CLI before
+they run it: only SYSTEM, Administrators and TrustedInstaller may own or
+change `gh.exe` and the folders above it (up to the root of the drive),
+and it must be 2.93.0 or newer. Then they verify the archive before
+running the installer inside it. The installer checks gh again.
 
 ```powershell
 $version = 'X.Y.Z'
 $archive = "pullgate_${version}_windows_amd64.tar.gz"
 $bundle = "pullgate_${version}.sigstore.json"
 $gh = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'GitHub CLI\gh.exe'
+$sid = [System.Security.Principal.SecurityIdentifier]
+$trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+for ($p = $gh; [System.IO.Path]::GetDirectoryName($p); $p = [System.IO.Path]::GetDirectoryName($p)) {
+    $acl = Get-Acl -LiteralPath $p
+    $open = @($acl.GetAccessRules($true, $true, $sid) | Where-Object { $_.AccessControlType -eq 'Allow' -and $trusted -notcontains $_.IdentityReference.Value -and -not ($_.PropagationFlags -band 'InheritOnly') -and ([long]$_.FileSystemRights -band 0x500D0156) })
+    if ((Get-Item -LiteralPath $p -Force).Attributes -band 'ReparsePoint' -or $trusted -notcontains $acl.GetOwner($sid).Value -or $open.Count) { throw "Other users can change $p. Install GitHub CLI for all users in Program Files." }
+}
+if (@(& $gh --version)[0] -notmatch '\Agh version ([0-9]+\.[0-9]+\.[0-9]+)( |\z)' -or [version]$Matches[1] -lt [version]'2.93.0') { throw 'Install GitHub CLI 2.93.0 or newer for all users in Program Files.' }
 & $gh attestation verify $archive --bundle $bundle --repo code6x/pullgate --cert-identity 'https://github.com/code6x/pullgate/.github/workflows/release.yml@refs/heads/main' --deny-self-hosted-runners
 if ($LASTEXITCODE -ne 0) { throw 'Release verification failed.' }
 tar.exe -xf $archive install.ps1
@@ -1426,8 +1437,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not extract the installer.' }
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version $version
 ```
 
-The installer checks the checksum and attestation itself. It installs the
-binary in `%ProgramData%\pullgate` and registers a disabled boot task.
+The installer checks the checksum and attestation itself. On a first
+install it checks GitHub CLI again, with its folders, and runs it. It
+installs the binary in `%ProgramData%\pullgate` and registers a disabled
+boot task.
 The protected directory permits access only to SYSTEM and Administrators.
 
 ### Set up
@@ -1474,7 +1487,12 @@ summary command. Its listener runs as part of the SYSTEM agent.
 
 To update, verify and extract `install.ps1` from the new release and run
 the install commands again with the new version. Wait for any apply to
-finish first. The installer replaces the executable and restarts a task
+finish first. On an update, the installed `pullgate.exe` checks the new
+archive (`pullgate.exe verify-release`, with the release rules built into
+it), so the old version checks the new one, and the installer does not run
+`gh attestation verify` itself. An installed version from before
+`verify-release` existed on Windows cannot do this; the installer then
+checks the archive with GitHub CLI, as on a first install. The installer replaces the executable and restarts a task
 that was running. The config and state stay in ProgramData.
 
 To remove the boot task and stop the agent, run
