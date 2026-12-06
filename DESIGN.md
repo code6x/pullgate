@@ -4194,7 +4194,8 @@ used, which they could in the user's own profile. Then:
    add new files of their own, as pullgate's own checks allow); no
    reparse point and no access entry of another kind than allow or deny;
    and `gh --version` must say 2.93.0 or newer. Else it stops and says
-   how to fix it. Then it runs `gh attestation verify` with the bundle,
+   how to fix it. gh runs with a cleared environment (no token of the operator), and
+   its home, profile and config in a new folder of the protected stage. Then it runs `gh attestation verify` with the bundle,
    the repository, the identity of the release workflow on main, and
    `--deny-self-hosted-runners`.
 4. An installed `pullgate.exe` from before `verify-release` existed on

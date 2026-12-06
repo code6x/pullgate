@@ -91,17 +91,44 @@ function Assert-PullgateTrustedFile {
     }
 }
 
+# Invoke-PullgateGh runs gh with only the environment it needs, and its
+# home, profile and config in GhHome (a new folder in the protected
+# stage): no token, no config and no cache of the operator's profile,
+# which programs of the operator without elevation could change.
+function Invoke-PullgateGh {
+    param([string]$Gh, [string]$GhHome, [string[]]$Arguments)
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $Gh
+    $info.Arguments = ($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.EnvironmentVariables.Clear()
+    $windows = [Environment]::GetFolderPath('Windows')
+    $environment = @{
+        SystemRoot = $windows; PATH = (Join-Path $windows 'System32'); HOME = $GhHome; USERPROFILE = $GhHome
+        APPDATA = $GhHome; LOCALAPPDATA = $GhHome; TEMP = $GhHome; TMP = $GhHome; GH_CONFIG_DIR = $GhHome
+        GH_NO_UPDATE_NOTIFIER = '1'; GH_NO_EXTENSION_UPDATE_NOTIFIER = '1'; GH_PROMPT_DISABLED = '1'
+        GH_TELEMETRY = 'false'; NO_COLOR = '1'
+    }
+    foreach ($pair in $environment.GetEnumerator()) { $info.EnvironmentVariables[$pair.Key] = $pair.Value }
+    $process = [System.Diagnostics.Process]::Start($info)
+    $output = $process.StandardOutput.ReadToEnd()
+    $process.WaitForExit()
+    [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $output }
+}
+
 # Assert-PullgateGh stops unless the GitHub CLI at Gh is 2.93.0 or newer
 # (as install.sh needs) and only SYSTEM and Administrators can change it.
 function Assert-PullgateGh {
-    param([string]$Gh)
+    param([string]$Gh, [string]$GhHome)
     $fix = 'install GitHub CLI 2.93.0 or newer for all users in Program Files'
     if (-not (Test-Path -LiteralPath $Gh -PathType Leaf)) {
         throw "GitHub CLI is missing: $Gh. Fix: $fix."
     }
     Assert-PullgateTrustedFile -Path $Gh -Fix $fix
-    $first = @(& $Gh --version)[0]
-    if ($LASTEXITCODE -ne 0 -or "$first" -notmatch '\Agh version ([0-9]+\.[0-9]+\.[0-9]+)( |\z)') {
+    $result = Invoke-PullgateGh -Gh $Gh -GhHome $GhHome -Arguments @('--version')
+    $first = ($result.Output -split "`r?`n")[0]
+    if ($result.ExitCode -ne 0 -or "$first" -notmatch '\Agh version ([0-9]+\.[0-9]+\.[0-9]+)( |\z)') {
         throw "$Gh prints no version that the installer can read. Fix: $fix."
     }
     $have = [version]$Matches[1]
@@ -117,7 +144,7 @@ function Assert-PullgateGh {
 # or an installed version without verify-release, checks it with the
 # GitHub CLI, after Assert-PullgateGh.
 function Confirm-PullgateRelease {
-    param([string]$Archive, [string]$Bundle, [string]$Sha256, [string]$Installed, [string]$Gh, [string]$Repo)
+    param([string]$Archive, [string]$Bundle, [string]$Sha256, [string]$Installed, [string]$Gh, [string]$GhHome, [string]$Repo)
     if (Test-Path -LiteralPath $Installed -PathType Leaf) {
         Assert-PullgateTrustedFile -Path $Installed -Fix "restore the ACL of $Installed, or remove the pullgate task and install again"
         $usage = (& $Installed help) -join "`n"
@@ -131,11 +158,12 @@ function Confirm-PullgateRelease {
         }
         Write-Output "The installed $Installed cannot check a release, so GitHub CLI checks it."
     }
-    Assert-PullgateGh -Gh $Gh
-    & $Gh attestation verify $Archive --bundle $Bundle --repo $Repo `
-        --cert-identity "https://github.com/$Repo/.github/workflows/release.yml@refs/heads/main" `
-        --deny-self-hosted-runners
-    if ($LASTEXITCODE -ne 0) {
+    Assert-PullgateGh -Gh $Gh -GhHome $GhHome
+    $result = Invoke-PullgateGh -Gh $Gh -GhHome $GhHome -Arguments @('attestation', 'verify', $Archive, '--bundle', $Bundle,
+        '--repo', $Repo, '--cert-identity', "https://github.com/$Repo/.github/workflows/release.yml@refs/heads/main",
+        '--deny-self-hosted-runners')
+    Write-Output $result.Output
+    if ($result.ExitCode -ne 0) {
         throw 'The release attestation failed. Download the archive and bundle from the same release.'
     }
 }
@@ -226,7 +254,9 @@ try {
     }
 
     $gh = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'GitHub CLI\gh.exe'
-    Confirm-PullgateRelease -Archive $archive -Bundle $bundle -Sha256 $hashes[0] -Installed $installed -Gh $gh -Repo $repo
+    $ghHome = Join-Path $stage 'gh-home'
+    New-Item -Path $ghHome -ItemType Directory | Out-Null
+    Confirm-PullgateRelease -Archive $archive -Bundle $bundle -Sha256 $hashes[0] -Installed $installed -Gh $gh -GhHome $ghHome -Repo $repo
 
     $tar = Join-Path ([Environment]::SystemDirectory) 'tar.exe'
     & $tar -xf $archive -C $stage 'pullgate.exe'

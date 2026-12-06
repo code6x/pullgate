@@ -18,23 +18,24 @@ import (
 // psDriver loads the functions of install.ps1 that check a release, and
 // runs Confirm-PullgateRelease, as install.ps1 runs it after the check of
 // SHA256SUMS.
-const psDriver = `param($Installer, $Archive, $Bundle, $Sha256, $Installed, $Gh)
+const psDriver = `param($Installer, $Archive, $Bundle, $Sha256, $Installed, $Gh, $GhHome)
 $ErrorActionPreference = 'Stop'
 $tokens = $null
 $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$tokens, [ref]$errors)
 if ($errors.Count) { throw ($errors | Out-String) }
-foreach ($name in 'Assert-PullgateTrustedFile', 'Assert-PullgateGh', 'Confirm-PullgateRelease') {
+foreach ($name in 'Assert-PullgateTrustedFile', 'Invoke-PullgateGh', 'Assert-PullgateGh', 'Confirm-PullgateRelease') {
     $f = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
     if (-not $f) { throw "install.ps1 has no function $name" }
     . ([scriptblock]::Create($f.Extent.Text))
 }
-Confirm-PullgateRelease -Archive $Archive -Bundle $Bundle -Sha256 $Sha256 -Installed $Installed -Gh $Gh -Repo 'code6x/pullgate'
+Confirm-PullgateRelease -Archive $Archive -Bundle $Bundle -Sha256 $Sha256 -Installed $Installed -Gh $Gh -GhHome $GhHome -Repo 'code6x/pullgate'
 `
 
 type psRig struct {
 	t                     *testing.T
 	gh, ghDir, pullgate   string
+	ghHome                string
 	archive, bundle, sum  string
 	driver, installScript string
 }
@@ -42,7 +43,10 @@ type psRig struct {
 func newPSRig(t *testing.T, ghVersion string) *psRig {
 	t.Helper()
 	gh, dir := verifytest.FakeGH(t, ghVersion)
-	r := &psRig{t: t, gh: gh, ghDir: dir, pullgate: filepath.Join(dir, "pullgate.exe")}
+	r := &psRig{t: t, gh: gh, ghDir: dir, pullgate: filepath.Join(dir, "pullgate.exe"), ghHome: filepath.Join(dir, "gh-home")}
+	if err := os.Mkdir(r.ghHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	// The installed pullgate.exe: this build, in the same folder of
 	// Program Files, so only SYSTEM and Administrators can change it.
 	if out, err := exec.Command("go", "build", "-o", r.pullgate, ".").CombinedOutput(); err != nil {
@@ -76,10 +80,13 @@ func (r *psRig) write(p string, b []byte) {
 func (r *psRig) run(installed string) (string, error) {
 	r.t.Helper()
 	cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", r.driver,
-		"-Installer", r.installScript, "-Archive", r.archive, "-Bundle", r.bundle, "-Sha256", r.sum, "-Installed", installed, "-Gh", r.gh)
+		"-Installer", r.installScript, "-Archive", r.archive, "-Bundle", r.bundle, "-Sha256", r.sum, "-Installed", installed, "-Gh", r.gh,
+		"-GhHome", r.ghHome)
 	// The CI shell is PowerShell 7: its PSModulePath would make Windows
 	// PowerShell load the wrong modules (Get-Acl), so leave it out, as in a
 	// Windows PowerShell console.
+	// A token of the operator must never reach gh.
+	cmd.Env = []string{"GH_TOKEN=made-up-token"}
 	for _, e := range os.Environ() {
 		if !strings.HasPrefix(strings.ToUpper(e), "PSMODULEPATH=") {
 			cmd.Env = append(cmd.Env, e)
@@ -221,6 +228,10 @@ func TestInstallPs1FirstInstall(t *testing.T) {
 		args := r.ghArgs()
 		if !strings.Contains(args, "attestation\nverify\n") || strings.Contains(args, "--format") || !strings.Contains(args, "--deny-self-hosted-runners\n") {
 			t.Errorf("install.ps1 did not run gh attestation verify itself: %q", args)
+		}
+		env, _ := os.ReadFile(filepath.Join(r.ghDir, "env"))
+		if !strings.Contains(string(env), "GH_CONFIG_DIR="+r.ghHome+"\n") || strings.Contains(string(env), "GH_TOKEN") || strings.Contains(string(env), "PSModulePath") {
+			t.Errorf("gh did not get a clean environment:\n%s", env)
 		}
 	})
 	t.Run("a gh that is too old", func(t *testing.T) {

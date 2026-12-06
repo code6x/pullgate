@@ -1406,8 +1406,13 @@ release may be used. The risks:
   gets the check of a first install. The installer stages the files in a
   folder that only SYSTEM and Administrators can change, inside the
   protected folder of pullgate, and gh gets a home that only they can
-  use: programs of the operator that run without elevation cannot swap a
-  checked file or plant a config or a trusted root for gh.
+  use, and runs gh with a cleared environment: programs of the operator
+  that run without elevation cannot swap a checked file or plant a token,
+  a config or a trusted root for gh. The README's first-install commands,
+  which check the archive that holds `install.ps1` and then run it, work
+  in the operator's download folder and console: that first step trusts
+  the operator's own session, as on Linux the owner trusts the shell in
+  which they read and run `install.sh`.
 - **A verifier that hangs or fails.** The catalog's time limit kills it.
   An error, a timeout or a bad answer is a refusal: nothing is used.
 
