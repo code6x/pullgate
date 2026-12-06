@@ -535,6 +535,11 @@ environment of root changes what `tar`, `curl` or `gh` do.
 - **The pinned gh**: gh 2.102.0, checked against a SHA-256 for each CPU that
   is written in the script. Or a gh that the owner gives with `--gh`: it
   must be 2.93.0 or newer, and only root may change it.
+  The pin is moved only by hand, in a reviewed pull request. A monthly
+  workflow (`gh-pin.yml`) opens an issue when a newer gh is out, with its
+  SHA-256s and the advisories of gh since the pinned version, so the pin
+  does not get old unseen (docs/releasing.md, "Move the pinned gh"). The
+  workflow can only write issues: it never changes `install.sh`.
 - **The script itself**: the owner downloads it over HTTPS and reads it
   before running it.
 - **The host**: root, and the programs in `/usr/sbin:/usr/bin:/sbin:/bin`.

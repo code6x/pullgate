@@ -1754,6 +1754,8 @@ download that stops in the middle runs nothing. The steps:
 10. Get gh: the `--gh` file (gh 2.93.0 or newer), or gh 2.102.0, downloaded
     and checked against the SHA-256 for this CPU that is written in the
     script. gh runs with no token and an empty config.
+    The pin is moved by hand (docs/releasing.md, "Move the pinned gh"); a
+    monthly workflow opens an issue when a newer gh is out.
 11. Check the attestation of the tarball with the bundle:
     - With `--verify-with-installed` (`pullgate update` always gives it),
       run the installed binary: `DIR/pullgate verify-release --file

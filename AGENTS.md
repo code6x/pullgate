@@ -12,6 +12,9 @@ goes into core and what goes into a recipe.
 - `cmd/pullgate/` - the one binary. Subcommands: `run`, `listen`, `apply`,
   `status`, `doctor`, `bootstrap`, `update`, `units`, `recipe`,
   `instances`, `version`.
+- `cmd/gh-pin-check/` - a CI tool, not shipped: the monthly check of the
+  gh that `install.sh` pins (`.github/workflows/gh-pin.yml`). Its code is
+  in `internal/ghpin/`.
 - `internal/` - one package per part. Packages do not import `cmd/`.
   - `internal/config/` - the instance and listener configs, and the checks
     of the files they name (DESIGN.md sections 4 and 5).
