@@ -1411,22 +1411,23 @@ Download these three files from the same release into a private folder.
 - `SHA256SUMS`
 
 Replace `X.Y.Z` with the release version in the following commands. Run
-them in the folder with the downloads. They first check GitHub CLI: it
-must be 2.93.0 or newer, and only SYSTEM, Administrators and
-TrustedInstaller may own or change it. Then they verify the archive before
-running the installer inside it.
+them in the folder with the downloads. They first check GitHub CLI before
+they run it: only SYSTEM, Administrators and TrustedInstaller may own or
+change the file `gh.exe`, and it must be 2.93.0 or newer. (`install.ps1`
+checks its folders too.) Then they verify the archive before running the
+installer inside it.
 
 ```powershell
 $version = 'X.Y.Z'
 $archive = "pullgate_${version}_windows_amd64.tar.gz"
 $bundle = "pullgate_${version}.sigstore.json"
 $gh = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'GitHub CLI\gh.exe'
-if (@(& $gh --version)[0] -notmatch '\Agh version ([0-9]+\.[0-9]+\.[0-9]+)( |\z)' -or [version]$Matches[1] -lt [version]'2.93.0') { throw 'Install GitHub CLI 2.93.0 or newer for all users in Program Files.' }
 $sid = [System.Security.Principal.SecurityIdentifier]
 $trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
 $acl = Get-Acl -LiteralPath $gh
 $open = @($acl.GetAccessRules($true, $true, $sid) | Where-Object { $_.AccessControlType -eq 'Allow' -and $trusted -notcontains $_.IdentityReference.Value -and ([long]$_.FileSystemRights -band 0x500D0156) })
-if ($trusted -notcontains $acl.GetOwner($sid).Value -or $open.Count) { throw "Other users can change $gh. Install GitHub CLI for all users in Program Files." }
+if ((Get-Item -LiteralPath $gh -Force).Attributes -band 'ReparsePoint' -or $trusted -notcontains $acl.GetOwner($sid).Value -or $open.Count) { throw "Other users can change $gh. Install GitHub CLI for all users in Program Files." }
+if (@(& $gh --version)[0] -notmatch '\Agh version ([0-9]+\.[0-9]+\.[0-9]+)( |\z)' -or [version]$Matches[1] -lt [version]'2.93.0') { throw 'Install GitHub CLI 2.93.0 or newer for all users in Program Files.' }
 & $gh attestation verify $archive --bundle $bundle --repo code6x/pullgate --cert-identity 'https://github.com/code6x/pullgate/.github/workflows/release.yml@refs/heads/main' --deny-self-hosted-runners
 if ($LASTEXITCODE -ne 0) { throw 'Release verification failed.' }
 tar.exe -xf $archive install.ps1

@@ -24,6 +24,12 @@ func checkGHFile(gh string) error {
 	return safedir.CheckParents(filepath.Dir(gh), uid)
 }
 
+// makeHome makes the empty home of one run of gh: a new folder of mode
+// 0700 in the temporary folder.
+func makeHome() (string, error) {
+	return os.MkdirTemp("", "pullgate-gh-")
+}
+
 // ghEnv is the environment of gh, with home as its home.
 func ghEnv(home string) []string {
 	return []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + home}

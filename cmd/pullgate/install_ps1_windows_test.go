@@ -140,6 +140,47 @@ func TestInstallPs1Update(t *testing.T) {
 			t.Errorf("gh did not run through verify-release: %q", args)
 		}
 	})
+	t.Run("an archive that users can change is refused", func(t *testing.T) {
+		r := newPSRig(t, "2.106.1")
+		icacls(t, r.archive)
+		out, err := r.run(r.pullgate)
+		if err == nil || !strings.Contains(out, "The installed pullgate refused the release") {
+			t.Fatalf("err %v, want a refusal:\n%s", err, out)
+		}
+		if args := r.ghArgs(); args != "" {
+			t.Errorf("gh checked an archive that users can change: %q", args)
+		}
+	})
+	t.Run("an installed pullgate.exe that users can change stops it", func(t *testing.T) {
+		r := newPSRig(t, "2.106.1")
+		icacls(t, r.pullgate)
+		out, err := r.run(r.pullgate)
+		if err == nil || !strings.Contains(out, "Users other than SYSTEM and Administrators can change "+r.pullgate) {
+			t.Fatalf("err %v, want a stop:\n%s", err, out)
+		}
+		if args := r.ghArgs(); args != "" {
+			t.Errorf("gh ran after all: %q", args)
+		}
+	})
+	t.Run("an installed pullgate.exe without verify-release: gh checks it", func(t *testing.T) {
+		r := newPSRig(t, "2.106.1")
+		// A program whose help does not list verify-release: the fake gh.
+		b, err := os.ReadFile(r.gh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.write(r.pullgate, b)
+		out, err := r.run(r.pullgate)
+		if err != nil {
+			t.Fatalf("%v:\n%s", err, out)
+		}
+		if !strings.Contains(out, "cannot check a release, so GitHub CLI checks it") || !strings.Contains(out, "GitHub CLI 2.106.1 at "+r.gh+" checks the release.") {
+			t.Errorf("the output does not show the check of a first install:\n%s", out)
+		}
+		if args := r.ghArgs(); !strings.Contains(args, "attestation\nverify\n") || strings.Contains(args, "--format") {
+			t.Errorf("install.ps1 did not run gh attestation verify itself: %q", args)
+		}
+	})
 	t.Run("a Linux tarball is refused", func(t *testing.T) {
 		r := newPSRig(t, "2.106.1")
 		linux := filepath.Join(filepath.Dir(r.archive), "pullgate_0.99.0_linux_amd64.tar.gz")
@@ -193,9 +234,7 @@ func TestInstallPs1FirstInstall(t *testing.T) {
 	})
 	t.Run("a gh that users can change", func(t *testing.T) {
 		r := newPSRig(t, "2.106.1")
-		if out, err := exec.Command("icacls", r.gh, "/grant", "*S-1-5-32-545:(M)").CombinedOutput(); err != nil {
-			t.Fatalf("icacls: %v: %s", err, out)
-		}
+		icacls(t, r.gh)
 		out, err := r.run(filepath.Join(r.ghDir, "missing", "pullgate.exe"))
 		if err == nil || !strings.Contains(out, "Users other than SYSTEM and Administrators can change "+r.gh) {
 			t.Fatalf("err %v, want a refusal of a gh that users can change:\n%s", err, out)
@@ -216,4 +255,12 @@ func TestInstallPs1FirstInstall(t *testing.T) {
 			t.Fatalf("a gh in a folder of the user was used:\n%s", out)
 		}
 	})
+}
+
+// icacls lets the group Users change the file p.
+func icacls(t *testing.T, p string) {
+	t.Helper()
+	if out, err := exec.Command("icacls", p, "/grant", "*S-1-5-32-545:(M)").CombinedOutput(); err != nil {
+		t.Fatalf("icacls: %v: %s", err, out)
+	}
 }

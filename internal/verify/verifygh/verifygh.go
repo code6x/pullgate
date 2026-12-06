@@ -149,7 +149,7 @@ func atLeast(have, want []string) bool {
 // run runs gh with no token, an empty home and an empty config. The
 // plugin's time limit (the catalog) bounds it through ctx.
 func run(ctx context.Context, own bool, gh string, args ...string) ([]byte, error) {
-	home, err := os.MkdirTemp("", "pullgate-gh-")
+	home, err := makeHome()
 	if err != nil {
 		return nil, err
 	}

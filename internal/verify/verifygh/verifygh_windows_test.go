@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/code6x/pullgate/internal/verify/verifytest"
+	"github.com/code6x/pullgate/internal/winsecure"
 )
 
 // fakeGH is the fake gh of verifytest, in a folder of Program Files.
@@ -55,5 +56,18 @@ func TestDefaultGH(t *testing.T) {
 	s, err := settings(nil)
 	if err != nil || !strings.HasSuffix(s.GH, `\GitHub CLI\gh.exe`) || !filepath.IsAbs(s.GH) {
 		t.Fatalf("the default gh is %q (%v)", s.GH, err)
+	}
+}
+
+// TestHomeIsProtected: the home of gh is a new folder that only SYSTEM
+// and Administrators can use.
+func TestHomeIsProtected(t *testing.T) {
+	home, err := makeHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.RemoveAll(home) }()
+	if err := winsecure.Check(home, true); err != nil {
+		t.Fatalf("the home of gh: %v", err)
 	}
 }

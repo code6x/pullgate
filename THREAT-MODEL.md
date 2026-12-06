@@ -1403,7 +1403,11 @@ release may be used. The risks:
   after it checks that the gh is 2.93.0 or newer and that only SYSTEM and
   Administrators can change it (DESIGN.md, "Windows", "Install and
   update"). An installed `pullgate.exe` that has no `verify-release` yet
-  gets the check of a first install.
+  gets the check of a first install. The installer stages the files in a
+  folder that only SYSTEM and Administrators can change, inside the
+  protected folder of pullgate, and gh gets a home that only they can
+  use: programs of the operator that run without elevation cannot swap a
+  checked file or plant a config or a trusted root for gh.
 - **A verifier that hangs or fails.** The catalog's time limit kills it.
   An error, a timeout or a bad answer is a refusal: nothing is used.
 
