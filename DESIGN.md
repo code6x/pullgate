@@ -4205,8 +4205,9 @@ used, which they could in the user's own profile. Then:
    `pullgate.exe` that others can change stops the installer; it never
    leads to this check.
 
-The README's install commands check the file `gh.exe` (its owner, who can
-change it, no reparse point, then its version) before they run
+The README's install commands check `gh.exe` and its folders up to the
+root of the drive (the owner, who can change them, no reparse point, then
+the version) before they run
 `gh attestation verify` to check the archive that holds `install.ps1`.
 `install.ps1` then checks gh with its folders, as above.
 

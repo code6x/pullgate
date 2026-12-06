@@ -12,6 +12,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/selfupdate"
 	"github.com/code6x/pullgate/internal/verify/verifytest"
+	"github.com/code6x/pullgate/internal/winsecure"
 )
 
 // psDriver loads the functions of install.ps1 that check a release, and
@@ -262,5 +263,67 @@ func icacls(t *testing.T, p string) {
 	t.Helper()
 	if out, err := exec.Command("icacls", p, "/grant", "*S-1-5-32-545:(M)").CombinedOutput(); err != nil {
 		t.Fatalf("icacls: %v: %s", err, out)
+	}
+}
+
+// psFolders loads the functions of install.ps1 that make the protected
+// folder of pullgate and its stage folder, and runs them on Root.
+const psFolders = `param($Installer, $Root)
+$ErrorActionPreference = 'Stop'
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($Installer, [ref]$tokens, [ref]$errors)
+if ($errors.Count) { throw ($errors | Out-String) }
+foreach ($name in 'New-PullgateFolder', 'Initialize-PullgateRoot') {
+    $f = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
+    if (-not $f) { throw "install.ps1 has no function $name" }
+    . ([scriptblock]::Create($f.Extent.Text))
+}
+Initialize-PullgateRoot -Root $Root
+New-PullgateFolder -Path (Join-Path $Root 'stage-test') -Sddl 'O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;0x1200a9;;;OW)'
+`
+
+// TestInstallPs1Folders: install.ps1 makes the protected folder of
+// pullgate as pullgate init does (winsecure.Check passes), and a stage
+// folder whose files pass the check of verify-release. A protected
+// folder that others can use stops it.
+func TestInstallPs1Folders(t *testing.T) {
+	r := newPSRig(t, "2.106.1")
+	script := filepath.Join(filepath.Dir(r.driver), "folders.ps1")
+	r.write(script, []byte(psFolders))
+	run := func(root string) (string, error) {
+		cmd := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", script, "-Installer", r.installScript, "-Root", root)
+		for _, e := range os.Environ() {
+			if !strings.HasPrefix(strings.ToUpper(e), "PSMODULEPATH=") {
+				cmd.Env = append(cmd.Env, e)
+			}
+		}
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	root := filepath.Join(r.ghDir, "root")
+	if out, err := run(root); err != nil {
+		t.Fatalf("%v:\n%s", err, out)
+	}
+	if err := winsecure.Check(root, true); err != nil {
+		t.Fatalf("the protected folder: %v", err)
+	}
+	staged := filepath.Join(root, "stage-test", "pullgate_0.99.0_windows_amd64.tar.gz")
+	r.write(staged, []byte("a staged file"))
+	if err := winsecure.CheckUserPath(staged, false); err != nil {
+		t.Fatalf("a staged file: %v", err)
+	}
+	// A second run accepts the folder it made.
+	if out, err := run(root); err != nil {
+		t.Fatalf("a second run: %v:\n%s", err, out)
+	}
+	// A protected folder that users can use stops it.
+	bad := filepath.Join(r.ghDir, "bad")
+	if err := os.Mkdir(bad, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	icacls(t, bad)
+	if out, err := run(bad); err == nil || !strings.Contains(out, "Others than SYSTEM and Administrators have access to "+bad) {
+		t.Fatalf("err %v, want a stop:\n%s", err, out)
 	}
 }
