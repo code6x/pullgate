@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/source"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -366,12 +367,34 @@ func TestParseNamedRefuses(t *testing.T) {
 		"a path file":        {named("example-app", "example-org/example-recipe", "1.2.3", "../x.tar.gz", sumA), "file"},
 		"a source key":       {named("example-app", "example-org/example-recipe", "1.2.3", "x.tar.gz", sumA) + "source = \"example.tools/source-folder\"\n", "unknown key"},
 		"a base key":         {named("example-app", "example-org/example-recipe", "1.2.3", "x.tar.gz", sumA) + "base = \"https://evil.example.com\"\n", "unknown key"},
-		"nothing":            {"[[instance]]\nname = \"example-app\"\nsha256 = \"" + sumA + "\"\n", "give recipe"},
+		"nothing":            {"[[instance]]\nname = \"example-app\"\nsha256 = \"" + sumA + "\"\n", "no recipe and no project"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := Parse([]byte(tc.text)); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// A retry without recipe_instance sets up the instance of the record.
+func TestDecideRetryKeepsTheRecordedInstance(t *testing.T) {
+	p, err := Decide(&File{}, parse(t, entry("managed-app", urlA, sumA)), view())
+	if err != nil || p.Add == nil || p.Add.RecipeInstance != "example" {
+		t.Fatalf("retry: %+v %v", p.Add, err)
+	}
+}
+
+// The check of a base in the config is the check of the source contract.
+func TestBaseChecksAgree(t *testing.T) {
+	for _, b := range []string{
+		"https://github.com", "https://files.example.com/releases", "https://files.example.com:8443/a/b", "https://files.example.com/.releases",
+		"https://files.example.com/releases+stable", "https://files.example.com/..", "https://files.example.com/./x", "https://files.example.com/",
+		"https://u:p@files.example.com", "https://files.example.com?x=1", "https://files.example.com#x", "http://files.example.com",
+		"http://127.0.0.1:8080", "http://127.0.0.1:8080/files", "http://127.0.0.1", "https://", "files.example.com", "https://files.example.com/a b",
+	} {
+		if got, want := config.ValidSourceBase(b), source.CheckBase(b) == nil; got != want {
+			t.Errorf("%q: config %v, source %v", b, got, want)
+		}
 	}
 }

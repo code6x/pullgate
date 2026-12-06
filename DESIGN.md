@@ -2544,7 +2544,9 @@ entry of `project`, so a commit can only pick a release of a project
 that root allows, from the source that root names. A `recipe` URL is
 for a project on source-github at `https://github.com` (or the `base`
 of its entry, a test server); for a project whose entry names another
-source or base, the URL form is refused.
+source or base, the URL form is refused. With `test_server = true` and
+no `base`, a URL on any `http://127.0.0.1:PORT` is taken, as before
+(only for tests: the pinned SHA-256 and the signer still hold).
 
 **The rules** (`instances.Decide`). Only entries that are new since the
 applied commit are acted on (before the first apply, every entry is
@@ -2578,10 +2580,10 @@ refused, and no question is asked, when:
   URL for a project whose entry names another source or base.
 
 On Apply, root gets the recipe through the source of the entry: in this
-process for source-github, else through the catalog after the checks
-of section 27 (`source.CheckCatalog`: the plugin file, its owner, mode
-and SHA-256, `fetch` as root). A source that is not in the catalog adds
-nothing. The recipe is then checked as `recipe fetch` checks it, with
+process for source-github, else through the catalog: `source.CheckCatalog`
+checks its entry first (a source, `fetch` as root), and the caller
+checks the plugin file (its owner, mode and SHA-256) before each call
+(section 27). A source that is not in the catalog adds nothing. The recipe is then checked as `recipe fetch` checks it, with
 the pinned SHA-256. The record `NAME.recipe` of an instance added
 through another source has no URL but `source` and `base`. `pullgate
 recipe update` of such an instance is refused for now (it takes a URL):
@@ -4045,8 +4047,10 @@ catalog has its own entry with that ID). A version folder is used again
 only for a fetch of the same kind (a URL, or the same source and
 `--base`); else the error says to move it away. A recipe fetched with the
 second form (`--base`, `--project`) is only checked and unpacked for
-now: bootstrap, `recipe use` and `recipe update` take a recipe URL, and
-refuse its folder (its record has no URL). `pullgate doctor` shows each
+now: bootstrap `--recipe`, `recipe use` and `recipe update` take a
+recipe URL, and refuse its folder (its record has no URL). The add of a
+manager is the exception: it sets up an instance from a recipe that the
+source of root's allow entry names (section 23). `pullgate doctor` shows each
 shipped source and its version (section 18). `pullgate update` finds
 each release of pullgate and gets its files through source-github in
 this process, and the built-in `install.sh --from-dir` checks them

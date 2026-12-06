@@ -343,10 +343,35 @@ func (a Allow) SourceBase() string {
 }
 
 var (
-	sourceIDRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$`)
-	sourceBaseRE = regexp.MustCompile(`^https://[A-Za-z0-9]([A-Za-z0-9.-]{0,252}[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~-]+)*$`)
-	testBaseRE   = regexp.MustCompile(`^http://127\.0\.0\.1:[1-9][0-9]{0,4}(/[A-Za-z0-9._~-]+)*$`)
+	sourceIDRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$`)
+	basePartRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,99}$`)
 )
+
+// ValidSourceBase reports whether b is the base URL of a release source:
+// https with a host, an optional port and path, and no user, query,
+// fragment or trailing /; or http://127.0.0.1:PORT[/PATH] (a test
+// server). It is the check of source.CheckBase, without network.
+func ValidSourceBase(b string) bool {
+	u, err := url.Parse(b)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		strings.ContainsAny(b, "# \t\r\n\\@") || strings.HasSuffix(b, "/") || u.Opaque != "" {
+		return false
+	}
+	if u.Path != "" {
+		for _, s := range strings.Split(strings.TrimPrefix(u.Path, "/"), "/") {
+			if !basePartRE.MatchString(s) {
+				return false
+			}
+		}
+	}
+	return u.Scheme == "https" || (u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != "")
+}
+
+// testBase reports whether b is the base of a test server.
+func testBase(b string) bool {
+	u, err := url.Parse(b)
+	return err == nil && u.Scheme == "http"
+}
 
 // DefaultSignerWorkflow is the workflow that signs a recipe release when
 // an allow entry names none.
@@ -398,7 +423,7 @@ func (c *Instance) validateInstances() error {
 			return c.errf("[instances] allow", "min_version %q of %s is not a version X.Y.Z. Fix: write it like \"1.2.0\", or leave it out", a.MinVersion, a.Repo)
 		case a.Source != "" && !sourceIDRE.MatchString(a.Source):
 			return c.errf("[instances] allow", "source %q of %s is not a plugin ID. Fix: give OWNER.PROJECT/NAME of a release source in /etc/pullgate/plugins.toml, or leave it out for source-github", a.Source, a.Repo)
-		case a.Base != "" && ((!sourceBaseRE.MatchString(a.Base) && (!m.TestServer || !testBaseRE.MatchString(a.Base))) || strings.Contains(a.Base+"/", "/./") || strings.Contains(a.Base+"/", "/../")):
+		case a.Base != "" && (!ValidSourceBase(a.Base) || (testBase(a.Base) && !m.TestServer)):
 			return c.errf("[instances] allow", "base of %s is not https://HOST[/PATH] (no user, query or trailing /; http://127.0.0.1:PORT only with test_server = true); it is not shown, as it may hold a password. Fix: give the base URL of the release source, or leave it out for https://github.com", a.Repo)
 		}
 		seen[a.Repo] = true

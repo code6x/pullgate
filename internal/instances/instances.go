@@ -22,6 +22,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/recipe"
+	"github.com/code6x/pullgate/internal/source"
 )
 
 // FileName is the file of the manager's folder.
@@ -110,6 +111,12 @@ func Parse(b []byte) (*File, error) {
 			if _, err := recipe.ParseURL(e.Recipe); err != nil {
 				return nil, fmt.Errorf("%s: recipe: %w", where, err)
 			}
+		case e.Project == "":
+			return nil, fmt.Errorf("%s: it has no recipe and no project. Fix: give recipe (a URL of a GitHub release), or project = \"OWNER/REPO\", version and file", where)
+		case !source.ValidVersion(e.Version):
+			return nil, fmt.Errorf("%s: version %q is not X.Y.Z. Fix: write it like version = \"1.2.3\"", where, e.Version)
+		case !strings.HasSuffix(e.File, ".tar.gz") || !source.ValidName(e.File):
+			return nil, fmt.Errorf("%s: file %q is not a file name FILE.tar.gz. Fix: write the name of the release file, like file = \"example_1.2.3_recipe.tar.gz\"", where, e.File)
 		default:
 			// The base is root's; here only the form is checked.
 			if _, err := recipe.NewSource("", config.DefaultSourceBase, e.Project, e.Version, e.File); err != nil {
@@ -436,6 +443,11 @@ func Decide(old, cur *File, v *View) (*Plan, error) {
 	}
 	if a.SignerWorkflow == "" {
 		a.SignerWorkflow = config.DefaultSignerWorkflow
+	}
+	// A retry without recipe_instance takes the instance of the record,
+	// so it sets up the same instance of the manifest as the first try.
+	if r, ok := v.Records[e.Name]; ok && slices.Contains(v.Managed, e.Name) && e.RecipeInstance == "" {
+		e.RecipeInstance = r.Instance
 	}
 	p.Add, p.Source, p.Allow = &e, src, a
 	return p, nil
