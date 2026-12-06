@@ -118,3 +118,36 @@ func TestDirectCallChecksTheBase(t *testing.T) {
 		t.Fatal("plain http to another host")
 	}
 }
+
+// The proxy of the environment: never used without Proxy, and never for
+// the test server on 127.0.0.1, even with Proxy (pullgate update).
+func TestProxy(t *testing.T) {
+	hits := 0
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		http.Error(w, "proxy", http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		t.Setenv(k, proxy.URL)
+	}
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+	srv := sourcetest.NewServer(t, sourcetest.GitHub, "example-org/example-recipe")
+	srv.Publish("1.2.3", map[string][]byte{"a.tar.gz": []byte("a")})
+	for _, p := range []bool{false, true} {
+		c := source.Local{ID: source.GitHub, Impl: &Impl{Proxy: p}}
+		if _, err := source.Resolve(context.Background(), c, source.GitHub, source.ResolveIn{Ref: srv.Ref(), Version: "1.2.3"}); err != nil {
+			t.Fatalf("Proxy %v: %v", p, err)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("the proxy was used %d times", hits)
+	}
+	if (&Impl{}).client(false).Transport.(*http.Transport).Proxy != nil {
+		t.Fatal("a proxy without Proxy")
+	}
+	if (&Impl{Proxy: true}).client(false).Transport.(*http.Transport).Proxy == nil {
+		t.Fatal("no proxy with Proxy")
+	}
+}

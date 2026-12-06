@@ -1469,7 +1469,9 @@ the proxy of `https_proxy` and `no_proxy`, as curl in `install.sh` did,
 so a host that reaches GitHub only through a proxy can still update
 (TLS, the SHA-256 and the attestation protect what comes through it).
 These steps have 8 minutes and `install.sh` then 12: together the 20
-minutes that `install.sh` had for its downloads before. Then root runs the
+minutes that `install.sh` had for its downloads before. Without
+`[updates] gh`, `install.sh` also downloads gh in these 12 minutes; on a
+slow link, set `[updates] gh`. Then root runs the
 built-in `install.sh --check-only --from-dir
 /var/lib/pullgate/_update/tmp/release --version X.Y.Z
 --verify-with-installed` with `TMPDIR=/var/lib/pullgate/_update/tmp`,
