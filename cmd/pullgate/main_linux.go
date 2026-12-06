@@ -638,6 +638,7 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 	}
 	host, _ := os.Hostname()
 	u := &selfupdate.Updater{
+		Base:         cfg.Updates.TestServer,
 		Cfg:          cfg,
 		StateDir:     filepath.Join(stateDir, spool.SelfName),
 		Spool:        spool.Dirs{Base: cfg.SpoolDir, Name: spool.SelfName},

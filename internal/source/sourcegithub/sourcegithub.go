@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -63,12 +65,22 @@ func URL(r source.Ref, version, name string) string {
 	return r.Base + "/" + r.Project + "/releases/download/v" + version + "/" + name
 }
 
+// ReleasePage is the page of the notes of a release on GitHub.
+func ReleasePage(project, version string) string {
+	return Base + "/" + project + "/releases/tag/v" + version
+}
+
 // Impl is source-github.
 type Impl struct {
 	// Client is the HTTP client; nil is a client with TLS 1.2 or newer,
 	// no proxy, and redirects only to HTTPS (GitHub sends a release file
 	// to its storage), at most 5.
 	Client *http.Client
+	// Proxy uses the proxy of https_proxy and no_proxy for the default
+	// client, as curl in install.sh does: pullgate update sets it, so a
+	// host that reaches GitHub only through a proxy can still update. TLS,
+	// the SHA-256 and the attestation protect what comes through it.
+	Proxy bool
 }
 
 var _ source.Impl = (*Impl)(nil)
@@ -86,9 +98,13 @@ func (i *Impl) client(test bool) *http.Client {
 	if i.Client != nil {
 		return i.Client
 	}
+	var proxy func(*http.Request) (*url.URL, error)
+	if i.Proxy {
+		proxy = envProxy(os.Getenv)
+	}
 	return &http.Client{
 		Timeout:   10 * time.Minute,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, Proxy: nil},
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, Proxy: proxy},
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			local := test && r.URL.Scheme == "http" && r.URL.Hostname() == "127.0.0.1"
 			if len(via) > 5 || (r.URL.Scheme != "https" && !local) {
@@ -96,6 +112,55 @@ func (i *Impl) client(test bool) *http.Client {
 			}
 			return nil
 		},
+	}
+}
+
+// envProxy is the proxy of an HTTPS request as curl picks it:
+// https_proxy before HTTPS_PROXY, then all_proxy and ALL_PROXY;
+// no_proxy before NO_PROXY (a list of
+// host names, each also matching its subdomains, or "*"). The loopback
+// address (a test server) never goes through a proxy. A proxy URL that
+// does not parse is an error, as with curl, never a direct connection;
+// the error does not show the URL, which may hold a password.
+func envProxy(getenv func(string) string) func(*http.Request) (*url.URL, error) {
+	pick := func(lower, upper string) string {
+		if v := getenv(lower); v != "" {
+			return v
+		}
+		return getenv(upper)
+	}
+	raw, noProxy := pick("https_proxy", "HTTPS_PROXY"), pick("no_proxy", "NO_PROXY")
+	if raw == "" {
+		raw = pick("all_proxy", "ALL_PROXY")
+	}
+	// Parsed once: the function below only reads these.
+	var proxy *url.URL
+	var perr error
+	if raw != "" {
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw
+		}
+		u, err := url.Parse(raw)
+		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") {
+			perr = errors.New("https_proxy is not a proxy URL. Fix: set it to http://HOST:PORT (or socks5h://HOST:PORT) in the environment of the unit, or remove it")
+		}
+		proxy = u
+	}
+	return func(r *http.Request) (*url.URL, error) {
+		host := strings.ToLower(r.URL.Hostname())
+		if raw == "" || r.URL.Scheme != "https" || host == "localhost" || host == "127.0.0.1" || host == "::1" {
+			return nil, nil
+		}
+		for _, n := range strings.Split(noProxy, ",") {
+			n = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(n), "."))
+			if n == "*" || (n != "" && (host == n || strings.HasSuffix(host, "."+n))) {
+				return nil, nil
+			}
+		}
+		if perr != nil {
+			return nil, perr
+		}
+		return proxy, nil
 	}
 }
 

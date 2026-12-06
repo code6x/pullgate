@@ -118,3 +118,82 @@ func TestDirectCallChecksTheBase(t *testing.T) {
 		t.Fatal("plain http to another host")
 	}
 }
+
+// The proxy of the environment: never used without Proxy, and never for
+// the test server on 127.0.0.1, even with Proxy (pullgate update).
+func TestProxy(t *testing.T) {
+	hits := 0
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		http.Error(w, "proxy", http.StatusBadGateway)
+	}))
+	defer proxy.Close()
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"} {
+		t.Setenv(k, proxy.URL)
+	}
+	t.Setenv("NO_PROXY", "")
+	t.Setenv("no_proxy", "")
+	srv := sourcetest.NewServer(t, sourcetest.GitHub, "example-org/example-recipe")
+	srv.Publish("1.2.3", map[string][]byte{"a.tar.gz": []byte("a")})
+	for _, p := range []bool{false, true} {
+		c := source.Local{ID: source.GitHub, Impl: &Impl{Proxy: p}}
+		if _, err := source.Resolve(context.Background(), c, source.GitHub, source.ResolveIn{Ref: srv.Ref(), Version: "1.2.3"}); err != nil {
+			t.Fatalf("Proxy %v: %v", p, err)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("the proxy was used %d times", hits)
+	}
+	if (&Impl{}).client(false).Transport.(*http.Transport).Proxy != nil {
+		t.Fatal("a proxy without Proxy")
+	}
+	if (&Impl{Proxy: true}).client(false).Transport.(*http.Transport).Proxy == nil {
+		t.Fatal("no proxy with Proxy")
+	}
+}
+
+// envProxy picks the proxy as curl does: the lowercase names first.
+func TestEnvProxy(t *testing.T) {
+	req := func(u string) *http.Request {
+		r, err := http.NewRequest(http.MethodGet, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	for _, tt := range []struct {
+		name string
+		env  map[string]string
+		url  string
+		want string
+	}{
+		{"lowercase first", map[string]string{"https_proxy": "http://good.example:3128", "HTTPS_PROXY": "http://stale.example:1"}, "https://github.com/x", "http://good.example:3128"},
+		{"uppercase alone", map[string]string{"HTTPS_PROXY": "proxy.example:3128"}, "https://github.com/x", "http://proxy.example:3128"},
+		{"no proxy", map[string]string{}, "https://github.com/x", ""},
+		{"socks5h", map[string]string{"https_proxy": "socks5h://s.example:1080"}, "https://github.com/x", "socks5h://s.example:1080"},
+		{"all_proxy last", map[string]string{"ALL_PROXY": "http://all.example:3128"}, "https://github.com/x", "http://all.example:3128"},
+		{"https_proxy before all_proxy", map[string]string{"HTTPS_PROXY": "http://p.example:1", "all_proxy": "http://all.example:3128"}, "https://github.com/x", "http://p.example:1"},
+		{"no_proxy lowercase first", map[string]string{"https_proxy": "http://p.example:1", "no_proxy": "github.com", "NO_PROXY": "other.example"}, "https://api.github.com/x", ""},
+		{"no_proxy other host", map[string]string{"https_proxy": "http://p.example:1", "no_proxy": "example.org"}, "https://github.com/x", "http://p.example:1"},
+		{"no_proxy star", map[string]string{"https_proxy": "http://p.example:1", "NO_PROXY": "*"}, "https://github.com/x", ""},
+		{"no_proxy is not a suffix of a word", map[string]string{"https_proxy": "http://p.example:1", "no_proxy": "hub.com"}, "https://github.com/x", "http://p.example:1"},
+		{"loopback", map[string]string{"https_proxy": "http://p.example:1"}, "https://127.0.0.1:8443/x", ""},
+		{"plain http", map[string]string{"https_proxy": "http://p.example:1"}, "http://127.0.0.1:8080/x", ""},
+	} {
+		got, err := envProxy(func(k string) string { return tt.env[k] })(req(tt.url))
+		if err != nil || (got == nil) != (tt.want == "") || (got != nil && got.String() != tt.want) {
+			t.Errorf("%s: %v %v, want %q", tt.name, got, err, tt.want)
+		}
+	}
+	// A proxy URL that does not parse is an error, never a direct
+	// connection, and the error does not show it.
+	_, err := envProxy(func(k string) string {
+		if k == "https_proxy" {
+			return "ftp://user:secret@p.example"
+		}
+		return ""
+	})(req("https://github.com/x"))
+	if err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("a bad proxy: %v", err)
+	}
+}

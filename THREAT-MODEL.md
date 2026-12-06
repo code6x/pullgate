@@ -698,7 +698,10 @@ verify-release`: verify-gh with the release bundle, the release workflow
 identity, the stable ID of the repository, and the signed name and
 SHA-256 of the file). So the old version checks the new one; the new
 binary never checks itself. No code of the release runs before the
-tap: `--check-only` does not run the new binary. On Apply it downloads the
+tap: `--check-only` does not run the new binary. The files come through
+the release source source-github (T37), into a new folder of root;
+`install.sh --from-dir` copies them and checks them as it checks a
+download, so a source cannot skip a check. On Apply it gets the
 files again and does every check of T17 again, and also runs the new
 binary's `pullgate version`. On Apply, the tarball must also have the SHA-256 that the
 question showed (`--sha256`), so Apply installs only that file (rule 2). The
@@ -731,9 +734,10 @@ the release notes. The notes in the question and the notice come only
 from `CHANGELOG.md` in the tarball, read after the SHA-256 and the
 attestation passed, and HTML-escaped; the release body on GitHub is never
 shown. So whoever can only edit the release page cannot put text into the
-question. With notes, the "Security release" flag comes from that signed
-text too, not from the release body: an edited body can neither make a
-release look urgent nor hide that it is. A release is never installed without a tap: the daily
+question. The "Security release" flag comes from that signed text too,
+never from the release body: an edited body can neither make a release
+look urgent nor hide that it is. Without notes, a release is not a
+security release. A release is never installed without a tap: the daily
 notice only says "send /update". The owner can install a pinned version by
 hand with `install.sh --version X.Y.Z`.
 
@@ -1506,6 +1510,18 @@ its files. The risks:
   folder must hold only this entry, a regular file, opened without
   following a link, at most the limit. A plugin writes a new file only
   (`O_EXCL`, no link followed). Core removes the folder in every case.
+- **The update of pullgate.** `pullgate update` gets the files of a
+  release of pullgate through source-github, and the built-in
+  `install.sh --from-dir` checks them as before (T20): the SHA-256, the
+  attestation through the installed pullgate, the SHA-256 of the
+  question on Apply. `[updates] test_server` (root's `listener.toml`)
+  may point source-github at `http://127.0.0.1:PORT` only, for tests.
+  Only root writes that file. While it is set, any local user who can
+  listen on that port can answer: they cannot install a release (the
+  checks above still hold), but they can hide new releases. `pullgate
+  doctor` shows a note while it is set.
+  The release body is not used any more: a release is a security
+  release only when the signed `CHANGELOG.md` says so.
 - **The ref comes from the attacker.** The base URL and the project come
   from root's command line, or for a manager from a new entry of
   `instances.toml`, a commit, that is refused unless its project is in
@@ -1514,7 +1530,9 @@ its files. The risks:
   source-github, and only `recipe fetch --source` on root's command line
   names another. The release itself never chooses the ref.
 - **A network attacker or a redirect.** source-github uses TLS 1.2 or
-  newer with no proxy, and a redirect must stay on HTTPS, at most 5. A
+  newer with no proxy (`pullgate update` uses the proxy of
+  `https_proxy`, as curl did before: TLS, the SHA-256 and the
+  attestation still hold), and a redirect must stay on HTTPS, at most 5. A
   test server on plain http is only `127.0.0.1`, with a warning.
 - **A source with root's power.** `fetch` writes into a folder of root,
   so a source of the catalog runs `fetch` as root, like the downloads
