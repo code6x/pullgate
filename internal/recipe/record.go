@@ -29,6 +29,10 @@ type InstanceRecord struct {
 	// ManagedBy is the manager instance that added this instance from
 	// the host repo (DESIGN.md section 23); empty for one set up by hand.
 	ManagedBy string `toml:"managed_by,omitempty"`
+	// Source and Base name the release source of a recipe that has no
+	// URL (another source than a GitHub URL, DESIGN.md section 31).
+	Source string `toml:"source,omitempty"`
+	Base   string `toml:"base,omitempty"`
 }
 
 // RecordPath is the record of the instance name in the config folder.

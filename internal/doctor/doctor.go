@@ -6,13 +6,13 @@ package doctor
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
 	"maps"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/user"
@@ -25,14 +25,21 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
-	"github.com/code6x/pullgate/internal/ghdeploy"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/instances"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/safedir"
+	"github.com/code6x/pullgate/internal/sink"
+	"github.com/code6x/pullgate/internal/sink/sinkgithub"
+	"github.com/code6x/pullgate/internal/source"
+	"github.com/code6x/pullgate/internal/source/sourcegithub"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram"
+	"github.com/code6x/pullgate/internal/verify"
+	"github.com/code6x/pullgate/internal/verify/verifygh"
+	"github.com/code6x/pullgate/internal/verify/verifysigstore"
 )
 
 // Options are the inputs of a doctor run.
@@ -48,12 +55,9 @@ type Options struct {
 	// checks only the instances it adds (and the listener), so a problem
 	// of another instance does not stop the add.
 	Names    []string
-	Telegram bool // also check the bot token and the chat (it calls Telegram)
-	GitHub   bool // also check the [github] token with GitHub (GET only)
-	// GitHubHTTP is the HTTP client of --github; nil is the real one
-	// (tests give one for their fake server).
-	GitHubHTTP *http.Client
-	UID        uint32 // the owner of the gate files: root (the test user in tests)
+	Telegram bool   // also check the bot token and the chat (it calls Telegram)
+	GitHub   bool   // also run the check of each sink of sink-github: GET only
+	UID      uint32 // the owner of the gate files: root (the test user in tests)
 
 	Units  map[string]string // the units this binary carries
 	Enable []string          // the units the README enables; NAME is the instance
@@ -171,6 +175,13 @@ func Run(ctx context.Context, o *Options) int {
 			d.token(ctx, lc, ow)
 		}
 	}
+	if lc != nil && lc.Updates.TestServer != "" {
+		d.note("updates", "[updates] test_server is set: pullgate update asks "+lc.Updates.TestServer+" for releases, and whoever can listen on that port can hide new releases. Use it only for tests. Fix: remove test_server from "+o.Listener)
+	}
+	if lc != nil && !o.Public {
+		d.updatesGH(ctx, lc)
+	}
+	d.plugins(ctx, lc, names)
 	for _, n := range names {
 		d.instance(ctx, n, owners)
 	}
@@ -439,8 +450,9 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 		d.ok(what, "the owners and the modes of the state and the spool, as read back, are right")
 	}
 	d.outbox(ctx, name, sp, l)
-	d.github(ctx, env, sd)
+	d.github(env)
 	d.drift(ctx, what, cfg, env, sd)
+	d.boot(ctx, what, cfg)
 	if o.Public {
 		d.note(what, "git and the deploy key not checked from Telegram. Run pullgate doctor as root to check them")
 		return
@@ -607,44 +619,138 @@ func ReadOne(path string) error {
 	return err
 }
 
-// github checks the [github] block, the token file and the queue folder.
-// With --github it also calls GitHub, with GET only.
-func (d *doc) github(ctx context.Context, env *gate.Env, sd state.Dir) {
+// LegacyGitHubUntil is the last day that the old [github] block works.
+const LegacyGitHubUntil = "2027-06-30"
+
+// github names the old [github] block and prints the [[sink]] that
+// replaces it (DESIGN.md section 22). Until it is replaced, the block
+// runs as the sink github of sink-github, as root.
+func (d *doc) github(env *gate.Env) {
 	g := env.Cfg.GitHub
 	if g == nil {
 		return
 	}
 	what := "github " + env.Cfg.Name
-	// gate.New read the token file already: it passed its checks.
-	d.ok(what, "[github] is valid, and the token file "+g.TokenFile+" is owned by root and only root can read it; reports go to the environment "+g.Environment+" of "+g.Repository)
-	dir := ghdeploy.Dir(sd.Path)
-	err := readBack(want{path: dir, uid: int(d.o.UID), gid: -1, mode: 0o700})
-	if err == nil {
-		err = readBack(want{path: ghdeploy.File(dir), uid: int(d.o.UID), gid: -1, mode: 0o600, file: true})
-		if errors.Is(err, fs.ErrNotExist) {
-			err = nil
+	if hiddenByDeliver(g.TokenFile) {
+		d.problem(what, "[github] is the old form of the GitHub deployments, and its token file "+g.TokenFile+" is in a folder that pullgate-deliver@"+env.Cfg.Name+".service cannot see (ProtectHome=yes, PrivateTmp=yes). Fix: move it to /etc/pullgate/"+env.Cfg.Name+".github-token (root, mode 0600), set token_file to that path, then run pullgate doctor again")
+		return
+	}
+	if err := sinkgithub.CheckRootSecret(g.TokenFile, d.o.UID); err != nil {
+		// No chown or chmod advice for a file that fails its checks: on
+		// a link it would change the target.
+		why, _, _ := strings.Cut(err.Error(), ". Fix:")
+		d.problem(what, "[github] is the old form of the GitHub deployments, and its token file fails its checks: "+why+". Fix: write the token to a new regular file in /etc/pullgate, owned by root, mode 0600, set token_file to it, then run pullgate doctor again")
+		return
+	}
+	if env.Cfg.Promotion != nil {
+		// The promotion rule reads GitHub with this token, as root: a
+		// [[sink]] in its place would break it. No migration yet.
+		d.note(what, "[github] is the old form of the GitHub deployments. It still works, as the sink github of plugin "+config.LegacyGitHubPlugin+", run as root. Keep it: [promotion] reads GitHub with its token. A later pullgate moves the promotion rule out of root's code; then doctor prints the [[sink]] that replaces the block")
+		return
+	}
+	// A copy for pullgate-sink: the old file stays root's, so the old
+	// block works until the edit.
+	nf := migrationTokenFile(env.Cfg.Name, g.TokenFile)
+	d.note(what, "[github] is the old form of the GitHub deployments. It still works until "+LegacyGitHubUntil+", as the sink github of plugin "+config.LegacyGitHubPlugin+", run as root. Fix: first run: useradd --system --no-create-home --shell /usr/sbin/nologin "+sink.DefaultUser+"; { test ! -e "+shellQuote(nf)+" && install -o "+sink.DefaultUser+" -g "+sink.DefaultUser+" -m 0600 -- "+shellQuote(g.TokenFile)+" "+shellQuote(nf)+"; } || echo "+shellQuote(nf+" is there already: check whose it is; it was not overwritten"))
+	explicit := 0
+	for _, s := range env.Cfg.Sinks {
+		if !s.Legacy {
+			explicit++
 		}
 	}
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		d.note(what, "the queue folder "+dir+" is not made yet. The first run makes it")
-	case err != nil:
-		d.problem(what, err.Error())
-	default:
-		d.ok(what, "the queue folder "+dir+" is owned by root with mode 0700, as read back")
+	if explicit >= config.MaxSinks {
+		d.note(what, fmt.Sprintf("%s has %d [[sink]] blocks, the most there may be: remove one in the same edit, or the new one is one too many", env.Cfg.Path, explicit))
 	}
-	if d.o.Public {
-		return
+	d.note(what, "then, in one edit of "+env.Cfg.Path+", remove the [github] block and add these lines:")
+	for _, l := range LegacyGitHubSink(g, nf) {
+		d.note(what, "  "+l)
 	}
-	if !d.o.GitHub {
-		d.note(what, "the token is not checked with GitHub; run pullgate doctor --github to check it (GET only)")
-		return
+	d.note(what, "after that, this instance does not use the old token file "+g.TokenFile+": remove it when no other instance names it")
+}
+
+// migrationTokenFile is the token file that the migration of the old
+// block writes: NewGitHubTokenFile, or, when the old token file is there
+// already, another name, so the steps never copy a file onto itself or
+// remove the live token.
+func migrationTokenFile(name, old string) string {
+	nf := NewGitHubTokenFile(name)
+	if filepath.Clean(old) == nf {
+		nf += "-new"
 	}
-	if err := env.GitHubProbe(ctx, d.o.GitHubHTTP); err != nil {
-		d.problem(what, err.Error())
-		return
+	return nf
+}
+
+// NewGitHubTokenFile is the token file of the [[sink]] that replaces the
+// [github] block of instance name.
+func NewGitHubTokenFile(name string) string { return "/etc/pullgate/" + name + ".sink-github-token" }
+
+// LegacyGitHubSink are the lines of the [[sink]] that replaces g, with
+// the token in secretFile.
+func LegacyGitHubSink(g *config.GitHub, secretFile string) []string {
+	set := "settings = { repository = " + tomlQuote(g.Repository) + ", environment = " + tomlQuote(g.Environment)
+	if g.APIURL != "" {
+		set += ", api_url = " + tomlQuote(g.APIURL)
 	}
-	d.ok(what, "the token can read the repo and its deployments. Write access is checked only by the first post")
+	return []string{
+		"[[sink]]",
+		"name = " + tomlQuote(config.LegacyGitHubSink),
+		"plugin = " + tomlQuote(config.LegacyGitHubPlugin),
+		"secret_file = " + tomlQuote(secretFile),
+		set + " }",
+	}
+}
+
+// hiddenByDeliver reports a path that ProtectHome=yes or PrivateTmp=yes
+// of pullgate-deliver@.service hides.
+func hiddenByDeliver(p string) bool { return hiddenIn(deliverHidden, p) }
+
+// deliverHidden are the folders that pullgate-deliver@.service hides
+// (tests leave out /tmp, where their files are).
+var deliverHidden = DeliverHidden
+
+// DeliverHidden are the folders that pullgate-deliver@.service hides.
+var DeliverHidden = []string{"/root", "/home", "/run/user", "/tmp", "/var/tmp"}
+
+func hiddenIn(dirs []string, p string) bool {
+	for _, d := range dirs {
+		if p == d || strings.HasPrefix(p, d+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// tomlQuote is s as a TOML basic string.
+func tomlQuote(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch {
+		case r == '"' || r == '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+		case r < 0x20 || r == 0x7f:
+			fmt.Fprintf(&b, "\\u%04X", r)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// shellQuote is s as one word of sh: in single quotes.
+func shellQuote(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+
+func mustJSON(m map[string]any) json.RawMessage {
+	if m == nil {
+		return json.RawMessage("{}")
+	}
+	b, err := json.Marshal(m)
+	if err != nil {
+		return json.RawMessage("null")
+	}
+	return b
 }
 
 // manager checks a manager instance (DESIGN.md section 23): ask mode,
@@ -660,7 +766,7 @@ func (d *doc) manager(ctx context.Context, what string, cfg *config.Instance) {
 	if err := f.CheckGH(ctx); err != nil {
 		d.problem(what, "the manager checks each recipe with gh: "+err.Error()+". Fix: install gh "+recipe.GHMinVersion+" or newer as a file of root, and set [instances] gh to its path")
 	} else {
-		d.ok(what, "gh "+m.GH+" can check the recipes")
+		d.ok(what, "gh "+m.GH+" can check the recipes, through the verifier "+verify.GH+" "+verifygh.Version)
 	}
 	var allowed []string
 	for _, a := range m.Allow {
@@ -719,6 +825,39 @@ func (d *doc) checkSandbox(ctx context.Context, cfg *config.Instance, env *gate.
 	d.ok("check sandbox", fmt.Sprintf("systemd (%s, %s, %d tasks)", net, k.SandboxMemoryText, k.SandboxTasks))
 }
 
+// boot checks an apply that ends with a reboot (DESIGN.md section 10):
+// with [commands] reboot, pullgate-boot@NAME.service must be enabled, or
+// no health runs after the boot and the apply never ends.
+func (d *doc) boot(ctx context.Context, what string, cfg *config.Instance) {
+	o := d.o
+	unit := "pullgate-boot@" + cfg.Name + ".service"
+	set := len(cfg.Commands.Reboot) > 0
+	enabled, known := false, false
+	if o.Systemctl != nil && !o.BeforeEnable {
+		out, _ := o.Systemctl(ctx, "is-enabled", unit)
+		switch out {
+		case "enabled":
+			// enabled-runtime is gone after the reboot that needs it.
+			enabled, known = true, true
+		case "enabled-runtime", "disabled", "masked", "masked-runtime", "static", "indirect", "linked", "linked-runtime", "alias", "generated", "transient", "not-found":
+			known = true
+		}
+	}
+	switch {
+	case set && known && !enabled:
+		d.problem(what, "[commands] reboot is set, but "+unit+" is not enabled, so no health runs after the boot and an apply that ends with a reboot never ends. Fix: systemctl enable "+unit)
+	case set && enabled:
+		d.ok(what, "reboot: an apply may end with a reboot; "+unit+" is enabled")
+	case set:
+		d.note(what, "reboot: an apply may end with a reboot; whether "+unit+" is enabled is not known. Fix: check systemctl is-enabled "+unit)
+	case enabled:
+		d.note(what, unit+" is enabled, but [commands] reboot is not set, so it only ends an apply that was staged before reboot was removed. Fix: set reboot in "+cfg.Path+", or, once pullgate status "+cfg.Name+" shows no phase boot, systemctl disable "+unit)
+	}
+	if set && cfg.Mode == config.ModeAuto {
+		d.note(what, "mode is auto and [commands] reboot is set: every commit is applied with no tap, so a push can reboot the host (THREAT-MODEL.md T33). Fix: use mode = \"ask\" if that is not what you want")
+	}
+}
+
 // DriftPeriod is the period of pullgate-drift@.timer. A last drift run
 // older than three periods gets a note.
 const DriftPeriod = time.Hour
@@ -765,4 +904,387 @@ func (d *doc) drift(ctx context.Context, what string, cfg *config.Instance, env 
 	default:
 		d.note(what, "drift: "+line+", "+o.now().Sub(rec.RunAt).Round(time.Minute).String()+" ago")
 	}
+}
+
+// plugins checks the plugin catalog (DESIGN.md section 27): the file,
+// each plugin file and its SHA-256, the user of each operation, and,
+// but for /doctor from Telegram, the answer of describe. A builtin
+// plugin is checked only when an instance uses it. Then it checks the
+// sinks of each instance (DESIGN.md section 28).
+func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) {
+	used, usedNew := map[string]bool{}, map[string]bool{}
+	var cfgs []*config.Instance
+	for _, n := range names {
+		if cfg, err := config.Load(d.o.ConfigDir, n, d.o.UID); err == nil {
+			cfgs = append(cfgs, cfg)
+			for _, s := range cfg.Sinks {
+				used[s.Plugin] = true
+				usedNew[s.Plugin] = usedNew[s.Plugin] || !s.Legacy
+			}
+		}
+	}
+	// The users that no plugin runs as come from every instance of the
+	// host, as in pullgate deliver. Without them, no plugin runs here.
+	all := slices.Clone(names)
+	if lc != nil {
+		all = append(all, lc.Instances...)
+	}
+	host, err := config.InstanceNames(d.o.ConfigDir)
+	all = append(all, host...)
+	var others []string
+	known := lc != nil && err == nil
+	for _, n := range all {
+		cfg, err := config.Load(d.o.ConfigDir, n, d.o.UID)
+		if err != nil {
+			known = false
+			continue
+		}
+		others = append(others, cfg.Listener.User, cfg.Commands.CheckUser)
+	}
+	// The verifiers of the binary: recipe fetch uses verify-gh in its own
+	// process, whatever the catalog says.
+	for _, p := range plugin.Builtins {
+		switch p.Type {
+		case verify.Type:
+			d.builtinVerifier(ctx, p)
+		case source.Type:
+			// The release sources of the binary: recipe fetch uses
+			// source-github in its own process, unless --source names
+			// one of the catalog.
+			d.ok("source "+p.ID, fmt.Sprintf("builtin, version %s, %s contract %d: recipe fetch downloads each recipe from GitHub with it", sourcegithub.Version, source.Type, source.ContractVersion))
+		}
+	}
+	path := filepath.Join(d.o.ConfigDir, plugin.File)
+	cat, err := plugin.Load(path, d.o.UID, plugin.Builtins)
+	if err != nil {
+		d.problem("plugins", err.Error())
+		return
+	}
+	// Not as root (tests), every user is the test user.
+	rules := plugin.Rules{SameUserOK: d.o.UID != 0}
+	if lc != nil {
+		rules.ListenerUser = lc.Updates.ListenerUser
+	}
+	rules.Others = others
+	c := &plugin.Caller{Catalog: cat, UID: d.o.UID, Rules: rules, Version: d.o.Version}
+	bad := map[string]bool{}
+	for _, p := range cat.Plugins {
+		if p.Builtin && (p.Type == verify.Type || p.Type == source.Type) {
+			continue // shown above, from the binary
+		}
+		// A builtin that only old [github] blocks use is checked with
+		// each of them, as the user that pullgate deliver gives it.
+		if p.Builtin && (!used[p.ID] || !usedNew[p.ID]) {
+			continue
+		}
+		if !known {
+			d.problem("plugin "+p.ID, "not run: the listener config or the config of an instance cannot be read, so the users that no plugin may run as are not known. Fix: the problems above, then run pullgate doctor again")
+			bad[p.ID] = true
+			continue
+		}
+		if err := d.plugin(ctx, c, p, rules); err != nil {
+			d.problem("plugin "+p.ID, err.Error())
+			bad[p.ID] = true
+		}
+	}
+	for _, cfg := range cfgs {
+		for _, s := range cfg.Sinks {
+			d.sink(ctx, c, cfg, s, rules, bad[s.Plugin], known)
+		}
+	}
+}
+
+// builtinVerifier shows a verifier that pullgate ships (DESIGN.md
+// section 29), and its version: recipe fetch uses verify-gh in its own
+// process. Every shipped verifier is the pullgate binary, so its version
+// is the version of pullgate (verifygh.Version is set from it).
+func (d *doc) builtinVerifier(ctx context.Context, p plugin.Entry) {
+	what := "verifier " + p.ID
+	if p.ID == verifysigstore.ID {
+		text := fmt.Sprintf("builtin, version %s, %s contract %d: recipe fetch --verifier %s checks with it", verifysigstore.Version, verify.Type, verify.ContractVersion, p.ID)
+		if d.o.Public {
+			d.ok(what, text)
+			return
+		}
+		d.verifierSigstore(what, text)
+		return
+	}
+	text := fmt.Sprintf("builtin, version %s, %s contract %d: recipe fetch checks each recipe with it", verifygh.Version, verify.Type, verify.ContractVersion)
+	if d.o.Public || p.ID != verify.GH {
+		d.ok(what, text)
+		return
+	}
+	d.verifierGH(ctx, what, text)
+}
+
+// verifierSigstore checks the trusted root of verify-sigstore, as a
+// check reads it. No root is fine: verify-sigstore is not the default,
+// and only a recipe fetch that names it needs one. A root that is there
+// but bad is a note, not a problem.
+func (d *doc) verifierSigstore(what, text string) {
+	if _, err := os.Lstat(verifierSigstoreRoot); errors.Is(err, fs.ErrNotExist) {
+		d.ok(what, text+"; it has no trusted root yet ("+verifierSigstoreRoot+"), so it is not in use")
+		return
+	}
+	roots, err := verifysigstore.LoadTrustedRoot(verifierSigstoreRoot)
+	if err != nil {
+		d.note(what, text+", but it has no trusted root it can use: "+err.Error())
+		return
+	}
+	d.ok(what, fmt.Sprintf("%s, with the trusted root %s (%d)", text, verifierSigstoreRoot, len(roots)))
+}
+
+// verifierSigstoreRoot is the trusted root of verify-sigstore; tests
+// give another.
+var verifierSigstoreRoot = verifysigstore.DefaultTrustedRoot
+
+// verifierGH checks the gh of verify-gh, as a fetch checks it, within
+// 30 seconds (25 for gh, and at most 5 for its pipes to close). A gh that
+// is missing or too old is a note, not a problem: only a recipe fetch
+// needs it.
+func (d *doc) verifierGH(ctx context.Context, what, text string) {
+	ctx, cancel := context.WithTimeout(ctx, verifierGHLimit)
+	defer cancel()
+	if err := verifygh.CheckGH(ctx, verifierGH); err != nil {
+		d.note(what, text+", but a recipe fetch cannot use its gh: "+err.Error()+". Fix: install it as a file of root at "+verifierGH+", or give recipe fetch --gh PATH")
+		return
+	}
+	d.ok(what, text+", with gh "+verifierGH)
+}
+
+// updatesGH says which gh /update gives install.sh (DESIGN.md section
+// 15): [updates] gh; else the gh of the host; else the pinned gh that
+// install.sh downloads on each check. It follows the rule of install.sh:
+// a gh of the host that another user can change, or that is not a regular
+// file, is a problem, because install.sh stops; one that is too old or
+// prints no version gets the pinned gh.
+func (d *doc) updatesGH(ctx context.Context, lc *config.Listener) {
+	const what = "updates gh"
+	ctx, cancel := context.WithTimeout(ctx, verifierGHLimit)
+	defer cancel()
+	if g := lc.Updates.GH; g != "" {
+		// install.sh resolves the folders of --gh (real_dir); so does this.
+		if err := verifygh.CheckGH(ctx, realFolder(g)); err != nil {
+			d.problem(what, "/update checks each release with [updates] gh "+g+", but it cannot use it: "+err.Error()+". Fix: install gh "+verifygh.MinGH+" or newer there as a file of root, or remove gh from [updates] in "+d.o.Listener)
+			return
+		}
+		d.ok(what, "/update checks each release with [updates] gh "+g)
+		return
+	}
+	host := updatesHostGH
+	if _, err := os.Lstat(host); errors.Is(err, fs.ErrNotExist) {
+		d.ok(what, "/update checks each release with the pinned gh of install.sh, downloaded on each check (there is no "+host+")")
+		return
+	}
+	host = realFolder(host)
+	err := safedir.CheckFile(host, 0, false)
+	if err != nil && d.o.UID != 0 && safedir.CheckFile(host, d.o.UID, false) == nil {
+		err = nil
+	}
+	if err == nil {
+		err = safedir.CheckParents(filepath.Dir(host), d.o.UID)
+	}
+	if err != nil {
+		d.problem(what, "/update stops, because install.sh refuses the host's gh: "+err.Error())
+		return
+	}
+	if err := verifygh.CheckGH(ctx, host); err != nil {
+		d.note(what, "/update checks each release with the pinned gh of install.sh, downloaded on each check, because the host's gh cannot be used: "+err.Error()+". Fix: install gh "+verifygh.MinGH+" or newer from GitHub's package repository, or leave it as it is")
+		return
+	}
+	d.ok(what, "/update checks each release with the host's gh "+host)
+}
+
+// realFolder returns path with the links in its folder resolved, as
+// real_dir of install.sh does; the file itself stays as it is. When the
+// folder cannot be resolved, path comes back, and its check fails.
+func realFolder(path string) string {
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return path
+	}
+	return filepath.Join(dir, filepath.Base(path))
+}
+
+// updatesHostGH is the gh of the host that install.sh uses when
+// [updates] gh is not set (host_gh in install.sh); tests give a fake.
+var updatesHostGH = verifygh.DefaultGH
+
+// verifierGH is the gh of verify-gh, and verifierGHLimit the time limit
+// of its check; tests give a fake and a short limit.
+var (
+	verifierGH      = verifygh.DefaultGH
+	verifierGHLimit = 25 * time.Second
+)
+
+func (d *doc) plugin(ctx context.Context, c *plugin.Caller, p plugin.Entry, rules plugin.Rules) error {
+	if _, err := c.Check(p.ID); err != nil {
+		return err
+	}
+	if ct, ok := plugin.ContractOf(p.Type); ok {
+		for _, op := range slices.Sorted(maps.Keys(ct.Ops)) {
+			if _, err := p.UserFor(op, rules); err != nil {
+				return err
+			}
+		}
+	}
+	where := p.Path
+	if p.Builtin {
+		where += " (builtin)"
+	}
+	if d.o.Public {
+		d.ok("plugin "+p.ID, "the file passes its checks")
+		return nil
+	}
+	desc, err := c.DescribeCheck(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	d.ok("plugin "+p.ID, fmt.Sprintf("%s, version %s, %s contract %d", where, desc.Version, desc.Contract, desc.ContractVersion))
+	return nil
+}
+
+// sink checks one [[sink]]: its plugin is a sink of the catalog, its
+// secret file is owned by the sink's user with mode 0600, the plugin's
+// own check of its settings and secret (the operation check, when the
+// plugin has it; for sink-github only with --github, as it calls
+// GitHub), and the last delivery.
+func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, s config.Sink, rules plugin.Rules, badPlugin, known bool) {
+	what := "instance " + cfg.Name + ": sink " + s.Name
+	if !known {
+		// Fail closed: no plugin runs while the users that no plugin
+		// may run as are not known.
+		d.problem(what, "not checked: the listener config or the config of an instance cannot be read, so the users that no plugin may run as are not known. Fix: the problems above, then run pullgate doctor again")
+		return
+	}
+	if hiddenByDeliver(s.SecretFile) {
+		d.problem(what, "the secret_file "+s.SecretFile+" is in a folder that pullgate-deliver@"+cfg.Name+".service cannot see (ProtectHome=yes hides /root, /home and /run/user; PrivateTmp=yes hides /tmp and /var/tmp). Fix: move it to /etc/pullgate and set the new path in "+cfg.Path)
+		return
+	}
+	// The catalog of this sink: the old [github] block runs as root,
+	// as pullgate deliver runs it.
+	cat := &plugin.Catalog{Path: c.Catalog.Path, Plugins: slices.Clone(c.Catalog.Plugins)}
+	sink.Legacy(cat, &config.Instance{Sinks: []config.Sink{s}}, d.o.UID)
+	p := cat.Find(s.Plugin)
+	switch {
+	case p == nil:
+		d.problem(what, "the plugin "+s.Plugin+" is not in "+cat.Path+". Fix: add a [[plugin]] for it, or fix plugin in the [[sink]] block of "+cfg.Path)
+		return
+	case p.Type != sink.Type:
+		d.problem(what, "the plugin "+s.Plugin+" is a "+p.Type+" plugin, not a sink. Fix: name a sink in the [[sink]] block of "+cfg.Path)
+		return
+	case badPlugin && (!s.Legacy || !p.Builtin):
+		return // its problem is above (the old block's entry is checked below, as root)
+	}
+	sc := &plugin.Caller{Catalog: cat, UID: c.UID, Rules: c.Rules, Version: c.Version, Self: c.Self}
+	if s.Legacy && p.Builtin {
+		// The entry as pullgate deliver runs it for the old block.
+		if err := d.plugin(ctx, sc, *p, rules); err != nil {
+			d.problem(what, err.Error())
+			return
+		}
+	}
+	if s.Plugin == sink.GitHub {
+		// Without a call: the settings and the path of the token.
+		if _, err := sinkgithub.ParseSettings(mustJSON(s.Settings)); err != nil {
+			d.problem(what, err.Error()+" (in the [[sink]] block of "+cfg.Path+")")
+			return
+		}
+		if s.SecretFile == "" {
+			d.problem(what, "no secret_file: sink-github needs the token file. Fix: set secret_file in the [[sink]] block of "+cfg.Path)
+			return
+		}
+	}
+	cred, err := p.UserFor(sink.OpPublish, rules)
+	if err != nil {
+		d.problem(what, err.Error())
+		return
+	}
+	if s.Legacy && cred.UID == 0 {
+		if err := sinkgithub.CheckRootSecret(s.SecretFile, 0); err != nil {
+			d.problem(what, err.Error())
+			return
+		}
+	}
+	if s.SecretFile != "" {
+		fi, err := os.Lstat(s.SecretFile)
+		var st *syscall.Stat_t
+		if err == nil {
+			st, _ = fi.Sys().(*syscall.Stat_t)
+		}
+		switch {
+		case err != nil:
+			d.problem(what, "the secret_file "+s.SecretFile+": "+err.Error()+". Fix: write the secret there, owned by "+cred.Name+", mode 0600")
+			return
+		case !fi.Mode().IsRegular():
+			// No chown or chmod advice: on a link it would change the target.
+			d.problem(what, "the secret_file "+s.SecretFile+" is a link or not a regular file. Fix: replace it with a regular file that holds only the secret")
+			return
+		case st == nil || int(st.Uid) != cred.UID || fi.Mode().Perm()&0o177 != 0:
+			d.problem(what, fmt.Sprintf("the secret_file %s must be a regular file owned by %s (the user of the sink), mode 0600. Fix: chown %s %s; chmod 0600 %s", s.SecretFile, cred.Name, cred.Name, s.SecretFile, s.SecretFile))
+			return
+		}
+	}
+	if !d.o.Public && s.Plugin != sink.GitHub {
+		// The plugin checks its settings and its secret, as its own user;
+		// check sends nothing (the contract). A sink that cannot deliver
+		// shows here, not only at the first event. sink-github's check
+		// calls GitHub: it runs below, only with --github.
+		if desc, err := sc.DescribeCheck(ctx, s.Plugin); err != nil {
+			d.problem(what, err.Error())
+			return
+		} else if ccred, cerr := p.UserFor(sink.OpCheck, rules); desc.Has(sink.OpCheck) && (cerr != nil || ccred.UID != cred.UID) {
+			// check reads what publish reads: as another user its answer
+			// says nothing about the delivery.
+			d.note(what, "the plugin's check is not run: the catalog sets another user for check than for publish. Fix: set the same user for both")
+		} else if desc.Has(sink.OpCheck) {
+			settings, err := sink.SettingsJSON(s)
+			if err != nil {
+				d.problem(what, err.Error())
+				return
+			}
+			var out sink.CheckOut
+			if err := sc.Call(ctx, s.Plugin, sink.OpCheck, sink.CheckIn{Settings: settings, SecretFile: s.SecretFile}, &out); err != nil {
+				d.problem(what, err.Error())
+				return
+			}
+			if !out.OK {
+				d.problem(what, "the plugin "+s.Plugin+" says: "+plugin.CleanReason(out.Reason)+". Fix: correct [sink.settings] or the secret_file of the sink "+s.Name+" in "+cfg.Path)
+				return
+			}
+		}
+	}
+	for _, l := range sink.Lines(&config.Instance{Name: cfg.Name, Sinks: []config.Sink{s}}, filepath.Join(d.o.StateDir, cfg.Name)) {
+		d.ok(what, fmt.Sprintf("plugin %s as user %s; %s", s.Plugin, cred.Name, l))
+	}
+	if s.Plugin != sink.GitHub || d.o.Public {
+		return
+	}
+	if !d.o.GitHub {
+		d.note(what, "the token is not checked with GitHub; run pullgate doctor --github to check it (GET only)")
+		return
+	}
+	if desc, err := sc.DescribeCheck(ctx, s.Plugin); err != nil || !desc.Has(sink.OpCheck) {
+		d.note(what, "the token is not checked with GitHub: the plugin has no check (describe). Fix: install a sink-github that has it")
+		return
+	}
+	if ccred, cerr := p.UserFor(sink.OpCheck, rules); cerr != nil || ccred.UID != cred.UID {
+		d.note(what, "the token is not checked with GitHub: the catalog sets another user for check than for publish, so the check would not read the token that the delivery reads. Fix: set the same user for both")
+		return
+	}
+	settings, err := json.Marshal(s.Settings)
+	if err != nil {
+		d.problem(what, err.Error())
+		return
+	}
+	var out sink.CheckOut
+	if err := sc.Call(ctx, s.Plugin, sink.OpCheck, sink.CheckIn{Settings: settings, SecretFile: s.SecretFile}, &out); err != nil {
+		d.problem(what, "the check of the sink: "+err.Error())
+		return
+	}
+	if !out.OK {
+		d.problem(what, plugin.CleanReason(out.Reason))
+		return
+	}
+	d.ok(what, plugin.CleanReason(out.Reason))
 }

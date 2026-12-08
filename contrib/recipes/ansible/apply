@@ -20,20 +20,7 @@ an_py rules --tree "$PULLGATE_TREE" || pg_die "apply: the tree fails the rules o
 
 # 2. A private temporary folder, and a config of apply (not the tree's,
 # unless use_tree_config = true).
-ANSIBLE_HOME=$AN_TMP/ansible
-ANSIBLE_LOCAL_TEMP=$AN_TMP/tmp
-ANSIBLE_REMOTE_TEMP=$AN_TMP/remote-tmp
-mkdir -m 0700 -- "$ANSIBLE_HOME" "$ANSIBLE_LOCAL_TEMP" "$ANSIBLE_REMOTE_TEMP"
-export ANSIBLE_HOME ANSIBLE_LOCAL_TEMP ANSIBLE_REMOTE_TEMP
-if [ "$USE_TREE_CONFIG" = true ]; then
-	unset ANSIBLE_CONFIG
-else
-	ANSIBLE_CONFIG=$AN_TMP/ansible.cfg
-	# The usual places of collections and roles that root installed, as
-	# HOME is a temporary folder here.
-	printf '[defaults]\nretry_files_enabled = False\ncollections_path = /root/.ansible/collections:/usr/share/ansible/collections\nroles_path = /root/.ansible/roles:/usr/share/ansible/roles:/etc/ansible/roles\n' >"$ANSIBLE_CONFIG"
-	export ANSIBLE_CONFIG
-fi
+an_env
 cd -- "$PULLGATE_TREE"
 
 # The arguments, the same for the dry run and the real run.

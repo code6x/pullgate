@@ -96,7 +96,17 @@ func TestDoctorArgs(t *testing.T) {
 }
 
 func TestRecipeArgs(t *testing.T) {
-	for _, args := range [][]string{{"recipe"}, {"recipe", "use", "x"}, {"recipe", "fetch", "https://github.com/o/r/releases/download/v1.2.3/f.tar.gz", "--nope"}} {
+	u := "https://github.com/o/r/releases/download/v1.2.3/f.tar.gz"
+	for _, args := range [][]string{{"recipe"}, {"recipe", "use", "x"}, {"recipe", "fetch", u, "--nope"},
+		{"recipe", "fetch", u, "--verifier="}, {"recipe", "fetch", u, "--verifier", "not an id"},
+		{"recipe", "fetch", u, "--verifier", "code6x.pullgate/verify-gh", "--gh", "/usr/bin/gh"},
+		{"recipe", "fetch", u, "--source", "not an id"},
+		{"recipe", "fetch", "https://git.example.com/o/r/releases/download/v1.2.3/f.tar.gz"},
+		{"recipe", "fetch", "f.tar.gz", "--base", "https://git.example.com", "--project", "o/r", "--version", "1.2.3"},
+		{"recipe", "fetch", "f.tar.gz", "--source", "example.tools/source-x", "--base", "https://git.example.com", "--project", "o/r"},
+		{"recipe", "fetch", "f.tar.gz", "--source", "example.tools/source-x", "--base", "http://git.example.com", "--project", "o/r", "--version", "1.2.3"},
+		{"recipe", "fetch", "f.tar.gz", "--source", "example.tools/source-x", "--base", "https://git.example.com", "--project", "o", "--version", "1.2.3"},
+		{"recipe", "fetch", "../f.tar.gz", "--source", "example.tools/source-x", "--base", "https://git.example.com", "--project", "o/r", "--version", "1.2.3"}} {
 		if code, _, _ := runArgs(t, args...); code != 64 {
 			t.Errorf("pullgate %v: exit %d, want 64", args, code)
 		}
@@ -106,5 +116,22 @@ func TestRecipeArgs(t *testing.T) {
 		if code != 1 || !strings.Contains(errOut, "must run as root") {
 			t.Errorf("recipe fetch as a user: exit %d, stderr %q", code, errOut)
 		}
+	}
+}
+
+// TestVerifyReleaseArgs: wrong arguments are a usage error, and a file
+// that is not a release tarball is refused before gh runs.
+func TestVerifyReleaseArgs(t *testing.T) {
+	for _, args := range [][]string{{"verify-release"}, {"verify-release", "--file", "/x"},
+		{"verify-release", "--file", "/x", "--bundle", "/y"}, {"verify-release", "--file", "/x", "--bundle", "/y", "--sha256", "z", "extra"},
+		{"verify-release", "--nope"}} {
+		if code, _, _ := runArgs(t, args...); code != 64 {
+			t.Errorf("pullgate %v: exit %d, want 64", args, code)
+		}
+	}
+	code, out, errOut := runArgs(t, "verify-release", "--file", "/nonexistent/recipe.tar.gz", "--bundle", "/nonexistent/b.json",
+		"--sha256", strings.Repeat("0", 64), "--gh", "/nonexistent/gh")
+	if code != 1 || out != "" || !strings.Contains(errOut, "not the name of a Linux tarball") {
+		t.Errorf("verify-release of another file: exit %d, stdout %q, stderr %q", code, out, errOut)
 	}
 }

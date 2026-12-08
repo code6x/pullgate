@@ -1,0 +1,84 @@
+#!/bin/sh
+# drift: as root, on a fresh tree of the APPLIED commit only, in the
+# read-only pullgate-drift@.service (pullgate DESIGN.md section 25). The
+# applied commit is approved code, so its dry run as root is fine at any
+# time. The rules of check, then ansible-playbook --check --diff with the
+# arguments of apply, in a private temporary folder. Never ansible-galaxy.
+# Exit 0: no changed task. Exit 1: drift, one sorted line "PLAY / TASK" per
+# changed task. Exit 2: an error; the last line says what and how to fix.
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/ansible.sh"
+# On stderr, so that a failure inside $(...) still shows (pullgate keeps
+# stdout and stderr together); set -e then ends the script with exit 2.
+fail() {
+	echo "drift: $*" >&2
+	exit 2
+}
+# An error of the shared code is an error of the drift command (exit 2),
+# never a drift (exit 1).
+# shellcheck disable=SC2317 # called by the shared code
+pg_die() { fail "$*"; }
+pg_init "$@"
+an_load
+[ -n "${PULLGATE_TREE:-}" ] || fail "PULLGATE_TREE is empty. Fix: run this script from pullgate (pullgate-drift@NAME.service)."
+AP=$(pg_setting ansible_playbook)
+pg_program "$AP" ansible_playbook
+
+# 1. The rules of check, on the applied tree.
+an_py rules --tree "$PULLGATE_TREE" >/dev/null 2>&1 || fail "the applied commit fails the rules of check. Fix: push a commit that passes them, and apply it."
+
+# 2. The private temporary folder and the config of apply. The output
+# format is fixed by the environment, which comes before any ansible.cfg:
+# the default callback, no cowsay, no colours, no task arguments in the
+# headers. Else the parser below could miss a changed task.
+an_env
+ANSIBLE_STDOUT_CALLBACK=ansible.builtin.default
+ANSIBLE_NOCOWS=1
+ANSIBLE_NOCOLOR=1
+ANSIBLE_FORCE_COLOR=0
+ANSIBLE_DISPLAY_ARGS_TO_STDOUT=0
+export ANSIBLE_STDOUT_CALLBACK ANSIBLE_NOCOWS ANSIBLE_NOCOLOR ANSIBLE_FORCE_COLOR ANSIBLE_DISPLAY_ARGS_TO_STDOUT
+cd -- "$PULLGATE_TREE" || fail "cannot enter the tree."
+
+# 3. The arguments of apply.
+set -- -i "$INVENTORY" -c "$CONNECTION"
+[ -z "$LIMIT" ] || set -- "$@" --limit "$LIMIT"
+vault=$(pg_setting vault_password_file)
+if [ -n "$vault" ]; then
+	(pg_secret_file "$vault") >/dev/null 2>&1 || fail "vault_password_file $vault is not a private file of root. Fix: chmod 0600 it, owned by root."
+	set -- "$@" --vault-password-file "$vault"
+fi
+set -f
+_ifs=$IFS
+IFS='
+'
+# shellcheck disable=SC2086
+set -- "$@" -- $PLAYBOOKS
+IFS=$_ifs
+set +f
+
+# 4. The dry run. Its log is never printed: --diff can show the values of
+# secrets, and this output goes to Telegram.
+rc=0
+"$AP" --check --diff "$@" >"$AN_TMP/drift.log" 2>&1 || rc=$?
+[ "$rc" = 0 ] || fail "ansible-playbook --check --diff failed with exit $rc. Fix: run it by hand on the applied tree, as root, to see why."
+
+# 5. One stable line per changed task.
+rc=0
+an_py changed --tree "$PULLGATE_TREE" --log "$AN_TMP/drift.log" >"$AN_TMP/changed" 2>/dev/null || rc=$?
+# ansible.py changed: 0 no changed task, 10 drift; anything else is an
+# error (also its exit 1, which Python uses for an uncaught error).
+case $rc in
+0) exit 0 ;;
+10)
+	[ -s "$AN_TMP/changed" ] || fail "ansible.py found drift but printed no task. Fix: run ansible-playbook --check by hand on the applied tree, as root."
+	cat "$AN_TMP/changed"
+	exit 1
+	;;
+*) fail "the output of ansible-playbook could not be read (no PLAY RECAP, or changed tasks that could not be named). Fix: run it by hand on the applied tree, as root, to see why." ;;
+esac

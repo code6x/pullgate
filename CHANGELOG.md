@@ -1,5 +1,67 @@
 # Changelog
 
+## [0.11.0](https://github.com/code6x/pullgate/compare/v0.10.0...v0.11.0) (2026-12-06)
+
+
+### Features
+
+* install.ps1 checks an update through the installed pullgate, and checks its gh first ([#152](https://github.com/code6x/pullgate/issues/152)) ([8597acb](https://github.com/code6x/pullgate/commit/8597acb29e03f938c11d47746ba429553d827f81))
+* install.sh and /update use the host's gh first; the pinned gh only on a host without one ([#150](https://github.com/code6x/pullgate/issues/150)) ([b08cca7](https://github.com/code6x/pullgate/commit/b08cca79180eec94ce0d08f7e3dd8a683df2d062)), closes [#142](https://github.com/code6x/pullgate/issues/142)
+
+## [0.10.0](https://github.com/code6x/pullgate/compare/v0.9.0...v0.10.0) (2026-12-06)
+
+
+### Features
+
+* /update gets pullgate's releases through the release source; install.sh --from-dir ([#145](https://github.com/code6x/pullgate/issues/145)) ([c21f62b](https://github.com/code6x/pullgate/commit/c21f62bac68e3b32d335e402007bde7ecbde12d9))
+* a manager gets recipes through the release source of root's allow list ([#148](https://github.com/code6x/pullgate/issues/148)) ([79af5ab](https://github.com/code6x/pullgate/commit/79af5aba2033108127fef2ec42d7abc939889860))
+* release rule sets for pullgate itself, and the bridge release to new rules ([#146](https://github.com/code6x/pullgate/issues/146)) ([c8bc6b6](https://github.com/code6x/pullgate/commit/c8bc6b68f886d0c18a9a81923f8470337232610d))
+* release sources: the source contract and source-github; recipe fetch downloads through it ([#143](https://github.com/code6x/pullgate/issues/143)) ([81fb2fa](https://github.com/code6x/pullgate/commit/81fb2fa3c5735ea6b9901604501ca94157cb69ab))
+
+## [0.9.0](https://github.com/code6x/pullgate/compare/v0.8.0...v0.9.0) (2026-12-05)
+
+
+### Features
+
+* /update checks a new release through the verifier of the installed pullgate ([#138](https://github.com/code6x/pullgate/issues/138)) ([6a51772](https://github.com/code6x/pullgate/commit/6a51772c1371c25a0647e156ea7735007c124a14))
+* doctor shows each shipped verifier, its version and its gh ([#134](https://github.com/code6x/pullgate/issues/134)) ([b349e72](https://github.com/code6x/pullgate/commit/b349e72012ddc37cf02222af78824db240865ddc))
+* verify-sigstore checks a Sigstore bundle itself, for GitHub builds and keyless signatures of other CIs ([#139](https://github.com/code6x/pullgate/issues/139)) ([5896aef](https://github.com/code6x/pullgate/commit/5896aef8f0dd917cbbe701f06f33ed9e9d84fab6))
+
+
+### Documentation
+
+* the spec of approval channels; Telegram becomes the first channel ([#136](https://github.com/code6x/pullgate/issues/136)) ([7ce43af](https://github.com/code6x/pullgate/commit/7ce43af3e5bea70c4f7898c4b147f7f15c9bd618))
+
+## [0.8.0](https://github.com/code6x/pullgate/compare/v0.7.0...v0.8.0) (2026-12-05)
+
+
+### Features
+
+* GitHub deployments become the sink-github plugin ([#124](https://github.com/code6x/pullgate/issues/124)) ([217629e](https://github.com/code6x/pullgate/commit/217629e63a98c85f217a73124832a880143823ab)), closes [#112](https://github.com/code6x/pullgate/issues/112)
+* plugin mechanism, lifecycle events and sinks, with sink-http ([#123](https://github.com/code6x/pullgate/issues/123)) ([12b3957](https://github.com/code6x/pullgate/commit/12b3957c69503d73d6a7e54c6005018ff6348848))
+* recipe fetch checks each recipe through a verifier ([#133](https://github.com/code6x/pullgate/issues/133)) ([e666351](https://github.com/code6x/pullgate/commit/e66635145b86cc40b1340bc5660e643e27ea22bd))
+* the artifact verifier contract, verify-gh and its conformance suite ([#132](https://github.com/code6x/pullgate/issues/132)) ([e69b619](https://github.com/code6x/pullgate/commit/e69b619e6fb7f22f8733a2af86f74719504c367f))
+
+## [0.7.0](https://github.com/code6x/pullgate/compare/v0.6.0...v0.7.0) (2026-12-04)
+
+
+### Features
+
+* an apply that ends with a reboot: apply exits 10, pullgate reboots, health runs after the boot ([#125](https://github.com/code6x/pullgate/issues/125)) ([066fe2d](https://github.com/code6x/pullgate/commit/066fe2d5ac24f2b9e4cff524d56f247338187703))
+* check_sandbox = "systemd": check and summary in their own transient units ([#108](https://github.com/code6x/pullgate/issues/108)) ([d00cc54](https://github.com/code6x/pullgate/commit/d00cc545ce75dec40406cef1e854781006060983)), closes [#86](https://github.com/code6x/pullgate/issues/86)
+* contrib recipe bootc: stage the OS image by digest, reboot, health after the boot ([#126](https://github.com/code6x/pullgate/issues/126)) ([901104a](https://github.com/code6x/pullgate/commit/901104a7759d3f327e93ef90d1c3d0075f4b9859))
+* contrib recipe flux: pin Flux's GitRepository to the approved commit and wait for the Kustomizations at that revision ([#109](https://github.com/code6x/pullgate/issues/109)) ([e02ddcc](https://github.com/code6x/pullgate/commit/e02ddccddd9849ae4f40d913000b1a6fc703795a))
+* drift report: [drift] reapply = "ask" adds the button "Apply the same commit again", which makes root ask the normal question ([#101](https://github.com/code6x/pullgate/issues/101)) ([565f5dc](https://github.com/code6x/pullgate/commit/565f5dc60acd7cb23e5c50316da1c5721e65456f))
+* drift report: pullgate drift runs a read-only drift command on the applied commit and reports each new drift once ([#100](https://github.com/code6x/pullgate/issues/100)) ([2e868c8](https://github.com/code6x/pullgate/commit/2e868c858997190fb94ecb523fad72512e213635))
+* drift report: the ansible recipe ships a drift command, a dry run of the applied commit with one sorted line per changed task ([#102](https://github.com/code6x/pullgate/issues/102)) ([30424f3](https://github.com/code6x/pullgate/commit/30424f3b6a79618429953c3195306c33575b1d01)), closes [#84](https://github.com/code6x/pullgate/issues/84)
+* promotion between environments: ask only for a commit that has had success in another GitHub deployments environment ([#128](https://github.com/code6x/pullgate/issues/128)) ([437f605](https://github.com/code6x/pullgate/commit/437f605d4aec97eb99a6b3c4be6713547618f730))
+* report changes to pullgate-owned files ([#105](https://github.com/code6x/pullgate/issues/105)) ([69105b7](https://github.com/code6x/pullgate/commit/69105b7a7c69a078ebd2ba454097a658f1e99618))
+
+
+### Bug Fixes
+
+* run the PR title check as a plain pull_request workflow, so it starts again ([#122](https://github.com/code6x/pullgate/issues/122)) ([9aa3199](https://github.com/code6x/pullgate/commit/9aa3199d9241ce4676ec2b3423592a473ef2bd4e))
+
 ## [0.6.0](https://github.com/code6x/pullgate/compare/v0.5.0...v0.6.0) (2026-11-30)
 
 

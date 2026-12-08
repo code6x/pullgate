@@ -1,0 +1,34 @@
+#!/bin/sh
+# summary: the image of the commit against the applied one, for the
+# question. The warnings come first (THREAT-MODEL T3).
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/bootc.sh"
+pg_init "$@"
+bc_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+new=$(bc_image "$PULLGATE_TREE") || exit 1
+old=
+if [ -n "${PULLGATE_OLD_TREE:-}" ]; then
+	# Any name: allowed_images may have changed since the old commit.
+	old=$(bc_py image --any --file "$PULLGATE_OLD_TREE/$FILE" 2>/dev/null) || old=
+fi
+nname=${new% *}
+ndig=${new#* }
+if [ -z "$old" ]; then
+	echo "image: $nname"
+	echo "digest: (none) → sha256:$ndig"
+else
+	oname=${old% *}
+	odig=${old#* }
+	if [ "$oname" != "$nname" ]; then
+		echo "WARN: the image name changes: $oname → $nname"
+	fi
+	echo "image: $nname"
+	echo "digest: sha256:$odig → sha256:$ndig"
+fi
+echo "Apply stages the image. The host then reboots. pullgate reports after the boot."

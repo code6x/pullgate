@@ -17,6 +17,7 @@ import (
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram/faketg"
 	"github.com/code6x/pullgate/internal/testgit"
+	"github.com/code6x/pullgate/internal/verify/verifygh"
 )
 
 const (
@@ -45,11 +46,18 @@ func TestMain(m *testing.M) {
 func newFix(t *testing.T) *fix {
 	t.Helper()
 	testgit.NeedGit(t)
+	// The files of the tests are in /tmp, which the delivery unit hides.
+	deliverHidden = []string{"/root", "/home", "/run/user"}
+	t.Cleanup(func() { deliverHidden = DeliverHidden })
 	u, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
 	}
 	f := &fix{t: t, base: testgit.PrivateDir(t), tg: faketg.New(t, token), active: "active"}
+	// The gh of the host of /update: missing unless a test makes it, so
+	// the gh of the machine that runs the tests never counts.
+	updatesHostGH = filepath.Join(f.base, "host-gh")
+	t.Cleanup(func() { updatesHostGH = verifygh.DefaultGH })
 	r := testgit.New(t)
 	r.Commit("first", map[string]string{"value": "1\n"})
 	b := f.base
@@ -282,6 +290,22 @@ func TestNotesAreNotProblems(t *testing.T) {
 	}
 }
 
+// [updates] test_server is a note, not a problem: it is for tests only.
+func TestUpdatesTestServerIsANote(t *testing.T) {
+	f := newFix(t)
+	b, err := os.ReadFile(f.o.Listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/listener.toml", string(b)+"test_server = \"http://127.0.0.1:8080\"\n", 0o600)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	if out := f.out.String(); !strings.Contains(out, "[updates] test_server is set") {
+		t.Fatalf("no note:\n%s", out)
+	}
+}
+
 // token_file outside the config dir: doctor checks that file, not
 // ConfigDir/bot-token (no CREDENTIALS_DIRECTORY under sudo).
 func TestTokenFileOfTheConfig(t *testing.T) {
@@ -361,7 +385,7 @@ func TestManager(t *testing.T) {
 			n := f.run()
 			out := f.out.String()
 			if tc.want == "" {
-				if n != 0 || !strings.Contains(out, "a manager: it adds instances from manager/instances.toml") || !strings.Contains(out, "it may add recipes of example-org/example-recipe") {
+				if n != 0 || !strings.Contains(out, "a manager: it adds instances from manager/instances.toml") || !strings.Contains(out, "it may add recipes of example-org/example-recipe") || !strings.Contains(out, "through the verifier code6x.pullgate/verify-gh") {
 					t.Fatalf("%d problems:\n%s", n, out)
 				}
 				return
@@ -430,5 +454,124 @@ func TestDrift(t *testing.T) {
 	now = now.Add(4 * time.Hour)
 	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "more than three timer periods") {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+}
+
+// TestBoot: with [commands] reboot, pullgate-boot@NAME.service must be
+// enabled (a problem), a note for mode auto, and a note for an enabled
+// unit with no reboot (DESIGN.md section 10).
+func TestBoot(t *testing.T) {
+	f := newFix(t)
+	unit := "pullgate-boot@" + name + ".service"
+	if n := f.run(); n != 0 || strings.Contains(f.out.String(), unit) {
+		t.Fatalf("no reboot, no unit: %d problems:\n%s", n, f.out.String())
+	}
+	f.enabled[unit] = "enabled"
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), unit+" is enabled, but [commands] reboot is not set, so it only ends") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	delete(f.enabled, unit)
+	p := filepath.Join(f.base, "etc", name+".toml")
+	b, _ := os.ReadFile(p)
+	withReboot := strings.Replace(string(b), "[commands]\n", "[commands]\nreboot = ["+fmt.Sprintf("%q", filepath.Join(f.base, "bin/apply.sh"))+"]\n", 1)
+	f.write("etc/"+name+".toml", withReboot, 0o600)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM") || !strings.Contains(f.out.String(), "[commands] reboot is set, but "+unit+" is not enabled") || !strings.Contains(f.out.String(), "Fix: systemctl enable "+unit) {
+		t.Fatalf("want one problem: %d problems:\n%s", n, f.out.String())
+	}
+	// Enabled only until the next boot is not enough.
+	f.enabled[unit] = "enabled-runtime"
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "is not enabled") {
+		t.Fatalf("enabled-runtime: %d problems:\n%s", n, f.out.String())
+	}
+	f.enabled[unit] = "enabled"
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), unit+" is enabled") || strings.Contains(f.out.String(), "a push can reboot") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	f.write("etc/"+name+".toml", "mode = \"auto\"\n"+withReboot, 0o600)
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "a push can reboot the host") {
+		t.Fatalf("auto with reboot: %d problems:\n%s", n, f.out.String())
+	}
+}
+
+// TestUpdatesGH: doctor says which gh /update gives install.sh, by the
+// rule of install.sh (DESIGN.md sections 15 and 18).
+func TestUpdatesGH(t *testing.T) {
+	f := newFix(t)
+	line := func() string {
+		for _, l := range strings.Split(f.out.String(), "\n") {
+			if strings.Contains(l, " updates gh: ") {
+				return l
+			}
+		}
+		return ""
+	}
+	// No gh on the host: the pinned gh.
+	if n := f.run(); n != 0 || !strings.HasPrefix(line(), "ok       updates gh: /update checks each release with the pinned gh of install.sh") {
+		t.Fatalf("no gh: %d problems, line %q\n%s", n, line(), f.out.String())
+	}
+	// A good gh of the host.
+	f.write("host-gh", "#!/bin/sh\necho 'gh version 2.106.1 (2026-12-04)'\n", 0o755)
+	if n := f.run(); n != 0 || line() != "ok       updates gh: /update checks each release with the host's gh "+updatesHostGH {
+		t.Fatalf("a good gh: %d problems, line %q", n, line())
+	}
+	// Too old: a note, the pinned gh.
+	f.write("host-gh", "#!/bin/sh\necho 'gh version 2.45.0 (2024-01-01)'\n", 0o755)
+	if n := f.run(); n != 0 || !strings.Contains(line(), "the pinned gh of install.sh, downloaded on each check, because the host's gh cannot be used") {
+		t.Fatalf("an old gh: %d problems, line %q", n, line())
+	}
+	// Others can change it: a problem, as install.sh stops.
+	f.write("host-gh", "#!/bin/sh\necho 'gh version 2.106.1 (2026-12-04)'\n", 0o755)
+	if err := os.Chmod(updatesHostGH, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 1 || !strings.Contains(line(), "PROBLEM  updates gh: /update stops, because install.sh refuses the host's gh") {
+		t.Fatalf("a gh others can change: %d problems, line %q", n, line())
+	}
+	// A parent folder that others can change, a link, and a folder: a
+	// problem too.
+	hostGH := updatesHostGH
+	if err := os.Mkdir(filepath.Join(f.base, "hg"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.write("hg/gh", "#!/bin/sh\necho 'gh version 2.106.1 (2026-12-04)'\n", 0o755)
+	if err := os.Chmod(filepath.Join(f.base, "hg"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	updatesHostGH = filepath.Join(f.base, "hg", "gh")
+	if n := f.run(); n != 1 || !strings.Contains(line(), "PROBLEM  updates gh: /update stops") {
+		t.Fatalf("a folder others can change: %d problems, line %q", n, line())
+	}
+	updatesHostGH = hostGH
+	for name, make := range map[string]func() error{
+		"a link":   func() error { return os.Symlink("/bin/sh", updatesHostGH) },
+		"a folder": func() error { return os.Mkdir(updatesHostGH, 0o755) },
+	} {
+		if err := os.RemoveAll(updatesHostGH); err != nil {
+			t.Fatal(err)
+		}
+		if err := make(); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.run(); n != 1 || !strings.Contains(line(), "PROBLEM  updates gh: /update stops, because install.sh refuses the host's gh") {
+			t.Fatalf("%s: %d problems, line %q", name, n, line())
+		}
+	}
+	if err := os.RemoveAll(updatesHostGH); err != nil {
+		t.Fatal(err)
+	}
+	// [updates] gh wins.
+	b, err := os.ReadFile(f.o.Listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("gh", "#!/bin/sh\necho 'gh version 2.100.0 (2026-01-01)'\n", 0o755)
+	gh := filepath.Join(f.base, "gh")
+	f.write("etc/listener.toml", strings.Replace(string(b), "[updates]\n", "[updates]\ngh = \""+gh+"\"\n", 1), 0o600)
+	if n := f.run(); n != 0 || line() != "ok       updates gh: /update checks each release with [updates] gh "+gh {
+		t.Fatalf("[updates] gh: %d problems, line %q\n%s", n, line(), f.out.String())
+	}
+	f.write("gh", "#!/bin/sh\necho 'gh version 2.0.0 (2020-01-01)'\n", 0o755)
+	if n := f.run(); n != 1 || !strings.Contains(line(), "PROBLEM  updates gh: /update checks each release with [updates] gh "+gh+", but it cannot use it") {
+		t.Fatalf("an old [updates] gh: %d problems, line %q", n, line())
 	}
 }

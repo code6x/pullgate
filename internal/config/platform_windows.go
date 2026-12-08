@@ -13,11 +13,20 @@ import (
 )
 
 func validatePlatform(c *Instance) error {
+	if c.Promotion != nil {
+		return c.errf("[promotion]", "promotion works only on Linux, as [github] does. Fix: remove the [promotion] block")
+	}
+	if len(c.Sinks) > 0 {
+		return c.errf("[[sink]]", "sinks work only on Linux. Fix: remove the [[sink]] blocks")
+	}
 	if c.GitHub != nil {
 		return c.errf("[github]", "GitHub deployment reports work only on Linux. Fix: remove the [github] block")
 	}
 	if len(c.Commands.Drift) != 0 {
 		return c.errf("[commands] drift", "the drift report works only on Linux. Fix: remove drift")
+	}
+	if len(c.Commands.Reboot) != 0 {
+		return c.errf("[commands] reboot", "an apply that ends with a reboot works only on Linux. Fix: remove reboot")
 	}
 	if c.Mode == ModeAuto {
 		return c.errf("mode", "Windows needs approval before apply. Fix: set mode to ask or off")

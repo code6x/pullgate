@@ -251,13 +251,17 @@ func TestListenerUpdates(t *testing.T) {
 	}
 	for _, bad := range []string{
 		"listener_user = \"root;x\"", "listener_user = \"-x\"", "gh = \"gh\"", "gh = \"/usr/bin/../bin/gh\"",
-		"skip_attestation = true", "check = \"no\"",
+		"skip_attestation = true", "check = \"no\"", "test_server = \"https://github.com\"",
+		"test_server = \"http://127.0.0.1\"", "test_server = \"http://127.0.0.1:80@example.com\"", "test_server = \"http://127.0.0.1:99999\"",
+		"test_server = \"http://user:secret-pass@127.0.0.1:8080\"",
 	} {
 		if err := os.WriteFile(p, []byte(body+"[updates]\n"+bad+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := LoadListenerForUpdate(p, uid()); err == nil {
 			t.Errorf("%s must be refused", bad)
+		} else if strings.Contains(err.Error(), "secret-pass") {
+			t.Errorf("the error shows the value: %v", err)
 		}
 	}
 }
@@ -335,20 +339,41 @@ func TestInstancesBlock(t *testing.T) {
 		t.Fatalf("defaults: %+v", c.Instances)
 	}
 	for name, body := range map[string]string{
-		"no dir":         good + "[instances]\n",
-		"relative gh":    mgr + "[instances]\ngh = \"gh\"\n",
-		"bad repo":       mgr + "[instances]\nallow = [{ repo = \"example-org\" }]\n",
-		"repo twice":     mgr + "[instances]\nallow = [{ repo = \"a/b\" }, { repo = \"a/b\" }]\n",
-		"bad workflow":   mgr + "[instances]\nallow = [{ repo = \"a/b\", signer_workflow = \"release.yml\" }]\n",
-		"bad version":    mgr + "[instances]\nallow = [{ repo = \"a/b\", min_version = \"v1.2\" }]\n",
-		"unknown key":    mgr + "[instances]\nallow_all = true\n",
-		"unknown in one": mgr + "[instances]\nallow = [{ repo = \"a/b\", any = true }]\n",
+		"no dir":             good + "[instances]\n",
+		"relative gh":        mgr + "[instances]\ngh = \"gh\"\n",
+		"bad repo":           mgr + "[instances]\nallow = [{ repo = \"example-org\" }]\n",
+		"repo twice":         mgr + "[instances]\nallow = [{ repo = \"a/b\" }, { repo = \"a/b\" }]\n",
+		"bad workflow":       mgr + "[instances]\nallow = [{ repo = \"a/b\", signer_workflow = \"release.yml\" }]\n",
+		"bad version":        mgr + "[instances]\nallow = [{ repo = \"a/b\", min_version = \"v1.2\" }]\n",
+		"unknown key":        mgr + "[instances]\nallow_all = true\n",
+		"unknown in one":     mgr + "[instances]\nallow = [{ repo = \"a/b\", any = true }]\n",
+		"bad source":         mgr + "[instances]\nallow = [{ repo = \"a/b\", source = \"Source Folder\" }]\n",
+		"http base":          mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"http://git.example.com\" }]\n",
+		"base with user":     mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"https://u:secret-pw@git.example.com\" }]\n",
+		"base query":         mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"https://git.example.com/?x=1\" }]\n",
+		"base dot-dot":       mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"https://git.example.com/..\" }]\n",
+		"base dot":           mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"https://git.example.com/./x\" }]\n",
+		"base slash":         mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"https://git.example.com/\" }]\n",
+		"github, other base": mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"https://git.example.com\" }]\n",
+		"test base":          mgr + "[instances]\nallow = [{ repo = \"a/b\", base = \"http://127.0.0.1:8080\" }]\n",
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := Load(write(t, body, 0o600), "x", uid()); err == nil || !strings.Contains(err.Error(), "Fix") {
+			_, err := Load(write(t, body, 0o600), "x", uid())
+			if err == nil || !strings.Contains(err.Error(), "Fix") || strings.Contains(err.Error(), "secret-pw") {
 				t.Fatalf("err = %v", err)
 			}
 		})
+	}
+	// Another source and base; a test base only with test_server.
+	c, err = Load(write(t, mgr+"[instances]\ntest_server = true\nallow = [{ repo = \"a/b\", source = \"example.tools/source-folder\", base = \"https://files.example.com/releases\" }, { repo = \"a/c\", base = \"http://127.0.0.1:8080/files\" }]\n", 0o600), "x", uid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a := c.Instances.Allow; a[0].SourceID() != "example.tools/source-folder" || a[0].SourceBase() != "https://files.example.com/releases" || a[1].SourceID() != DefaultSource || a[1].SourceBase() != "http://127.0.0.1:8080/files" {
+		t.Fatalf("sources: %+v", a)
+	}
+	if a := (Allow{}); a.SourceID() != DefaultSource || a.SourceBase() != DefaultSourceBase {
+		t.Fatalf("defaults: %+v", a)
 	}
 }
 
@@ -430,6 +455,9 @@ func TestDrift(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if c.Drift.Reapply != "off" {
+		t.Fatalf("reapply defaults to off: %q", c.Drift.Reapply)
+	}
 	if strings.Join(c.Commands.Drift, " ") != "/usr/local/sbin/config-drift --check" || c.Commands.DriftTimeout.Duration != 2*time.Minute || c.Limits.DriftNoticesPerDay != 5 {
 		t.Fatalf("drift: %+v %+v", c.Commands, c.Limits)
 	}
@@ -439,6 +467,8 @@ func TestDrift(t *testing.T) {
 		"drift_timeout below 0":  strings.Replace(good, "[commands]", "[commands]\ndrift_timeout = \"-1m\"", 1),
 		"notices below 0":        good + "[limits]\ndrift_notices_per_day = -1\n",
 		"drift_timeout too long": strings.Replace(good, "[commands]", "[commands]\ndrift_timeout = \"26m\"", 1),
+		"reapply unknown":        strings.Replace(good, "[commands]", "[commands]\ndrift = [\"/x\"]", 1) + "[drift]\nreapply = \"yes\"\n",
+		"reapply ask, no drift":  good + "[drift]\nreapply = \"ask\"\n",
 		"drift not a list":       strings.Replace(good, "[commands]", "[commands]\ndrift = \"/x\"", 1),
 	} {
 		if _, err := Load(write(t, b, 0o600), "x", uid()); err == nil {
@@ -461,5 +491,52 @@ func TestDrift(t *testing.T) {
 	ic := &Instance{Path: "x.toml", Repo: Repo{URL: d}, Commands: Commands{Apply: []string{apply}, Drift: []string{prog}}}
 	if err := ic.CheckGateFiles(uid()); err == nil || !strings.Contains(err.Error(), "[commands] drift") {
 		t.Fatalf("a drift program that others can write must be refused: %v", err)
+	}
+}
+
+// TestReboot: reboot and boot_timeout, an apply that ends with a reboot
+// (DESIGN.md section 10).
+func TestReboot(t *testing.T) {
+	c, err := Load(write(t, good, 0o600), "x", uid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Commands.Reboot) != 0 || c.Commands.BootTimeout.Duration != 30*time.Minute {
+		t.Fatalf("reboot defaults: %+v", c.Commands)
+	}
+	body := strings.Replace(good, "[commands]", "[commands]\nreboot = [\"/usr/bin/systemctl\", \"reboot\"]\nboot_timeout = \"45m\"", 1)
+	c, err = Load(write(t, body, 0o600), "x", uid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(c.Commands.Reboot, " ") != "/usr/bin/systemctl reboot" || c.Commands.BootTimeout.Duration != 45*time.Minute {
+		t.Fatalf("reboot: %+v", c.Commands)
+	}
+	for n, b := range map[string]string{
+		"relative reboot":      strings.Replace(good, "[commands]", "[commands]\nreboot = [\"systemctl\", \"reboot\"]", 1),
+		"reboot with a NUL":    strings.Replace(good, "[commands]", "[commands]\nreboot = [\"/x\", \"a\\u0000b\"]", 1),
+		"boot_timeout below 0": strings.Replace(good, "[commands]", "[commands]\nreboot = [\"/x\"]\nboot_timeout = \"-1m\"", 1),
+		"reboot not a list":    strings.Replace(good, "[commands]", "[commands]\nreboot = \"/x\"", 1),
+	} {
+		if _, err := Load(write(t, b, 0o600), "x", uid()); err == nil {
+			t.Errorf("%s: must be refused", n)
+		} else if n == "relative reboot" && !strings.Contains(err.Error(), "[commands] reboot") {
+			t.Errorf("the error names the key: %v", err)
+		}
+	}
+	// The program of reboot is a gate file, like apply.
+	d := testgit.PrivateDir(t)
+	prog := filepath.Join(d, "reboot")
+	if err := os.WriteFile(prog, []byte("x"), 0o722); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.Chmod(prog, 0o722)
+	apply := filepath.Join(d, "apply")
+	if err := os.WriteFile(apply, []byte("x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ic := &Instance{Path: "x.toml", Repo: Repo{URL: d}, Commands: Commands{Apply: []string{apply}, Reboot: []string{prog}}}
+	if err := ic.CheckGateFiles(uid()); err == nil || !strings.Contains(err.Error(), "[commands] reboot") {
+		t.Fatalf("a reboot program that others can write must be refused: %v", err)
 	}
 }

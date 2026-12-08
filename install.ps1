@@ -1,4 +1,5 @@
 #Requires -Version 5.1
+#Requires -PSEdition Desktop
 #Requires -RunAsAdministrator
 
 [CmdletBinding(DefaultParameterSetName = 'Install')]
@@ -32,6 +33,176 @@ function Register-PullgateTask {
         -Principal $principal -Settings $settings -Force | Out-Null
 }
 
+# Assert-PullgateTrustedFile stops unless only SYSTEM, Administrators and
+# TrustedInstaller can change the file at Path, as pullgate checks its own
+# files on Windows. They must own it and each folder above it. No other
+# account may write, delete or take the file, or change its ACL. A folder
+# above it may let others only read and run, except the root of the drive
+# and ProgramData, where others may add new files of their own (as
+# pullgate's own checks allow). A reparse point, and an access entry of a
+# kind other than allow or deny, are refused.
+function Assert-PullgateTrustedFile {
+    param([string]$Path, [string]$Fix)
+    $trusted = @('S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
+    # The masks are decimal: Windows PowerShell reads a hex number over
+    # 0x7FFFFFFF as a negative Int32.
+    $all = [long]4294967295
+    # Read, run, read the ACL, synchronize (0x1200A9), generic read and
+    # execute (0xA0000000).
+    $readOnly = [long]1179817 -bor [long]2684354560
+    # Also add a file or a folder, write attributes, generic write
+    # (0x40000116).
+    $addOnly = $readOnly -bor [long]1073742102
+    $addRoots = @([System.IO.Path]::GetPathRoot($Path), [Environment]::GetFolderPath('CommonApplicationData')) |
+        ForEach-Object { $_.TrimEnd('\') }
+    $sid = [System.Security.Principal.SecurityIdentifier]
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    if (-not $item -or $item.PSIsContainer) {
+        throw "$Path is not a file. Fix: $Fix."
+    }
+    $current = $item.FullName
+    while ($current) {
+        $allowed = $readOnly
+        if ($current -ne $item.FullName -and $addRoots -contains $current.TrimEnd('\')) { $allowed = $addOnly }
+        $entry = Get-Item -LiteralPath $current -Force
+        if ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            throw "$current is a link or another reparse point. Fix: $Fix."
+        }
+        $acl = Get-Acl -LiteralPath $current
+        foreach ($type in [regex]::Matches($acl.GetSecurityDescriptorSddlForm('Access'), '\(([A-Z]+);')) {
+            if ($type.Groups[1].Value -cne 'A' -and $type.Groups[1].Value -cne 'D') {
+                throw "$current has an access entry of a kind that the installer does not check. Fix: $Fix."
+            }
+        }
+        if ($trusted -notcontains $acl.GetOwner($sid).Value) {
+            throw "$current is not owned by SYSTEM or Administrators. Fix: $Fix."
+        }
+        foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
+            if ($rule.AccessControlType -ne 'Allow' -or $trusted -contains $rule.IdentityReference.Value) { continue }
+            if ($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) { continue }
+            $rights = ([long][int]$rule.FileSystemRights) -band $all
+            if (($rights -band ($all -bxor $allowed)) -ne 0) {
+                throw "Users other than SYSTEM and Administrators can change $current. Fix: $Fix."
+            }
+        }
+        $parent = [System.IO.Path]::GetDirectoryName($current)
+        if (-not $parent -or $parent -eq $current) { break }
+        $current = $parent
+    }
+}
+
+# Invoke-PullgateGh runs gh with only the environment it needs, and its
+# home, profile and config in GhHome (a new folder in the protected
+# stage): no token, no config and no cache of the operator's profile,
+# which programs of the operator without elevation could change.
+function Invoke-PullgateGh {
+    param([string]$Gh, [string]$GhHome, [string[]]$Arguments)
+    $info = New-Object System.Diagnostics.ProcessStartInfo
+    $info.FileName = $Gh
+    $info.Arguments = ($Arguments | ForEach-Object { '"' + $_ + '"' }) -join ' '
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.EnvironmentVariables.Clear()
+    $windows = [Environment]::GetFolderPath('Windows')
+    $environment = @{
+        SystemRoot = $windows; PATH = (Join-Path $windows 'System32'); HOME = $GhHome; USERPROFILE = $GhHome
+        APPDATA = $GhHome; LOCALAPPDATA = $GhHome; TEMP = $GhHome; TMP = $GhHome; GH_CONFIG_DIR = $GhHome
+        GH_NO_UPDATE_NOTIFIER = '1'; GH_NO_EXTENSION_UPDATE_NOTIFIER = '1'; GH_PROMPT_DISABLED = '1'
+        GH_TELEMETRY = 'false'; NO_COLOR = '1'
+    }
+    foreach ($pair in $environment.GetEnumerator()) { $info.EnvironmentVariables[$pair.Key] = $pair.Value }
+    $process = [System.Diagnostics.Process]::Start($info)
+    $output = $process.StandardOutput.ReadToEnd()
+    $process.WaitForExit()
+    [pscustomobject]@{ ExitCode = $process.ExitCode; Output = $output }
+}
+
+# Assert-PullgateGh stops unless the GitHub CLI at Gh is 2.93.0 or newer
+# (as install.sh needs) and only SYSTEM and Administrators can change it.
+function Assert-PullgateGh {
+    param([string]$Gh, [string]$GhHome)
+    $fix = 'install GitHub CLI 2.93.0 or newer for all users in Program Files'
+    if (-not (Test-Path -LiteralPath $Gh -PathType Leaf)) {
+        throw "GitHub CLI is missing: $Gh. Fix: $fix."
+    }
+    Assert-PullgateTrustedFile -Path $Gh -Fix $fix
+    $result = Invoke-PullgateGh -Gh $Gh -GhHome $GhHome -Arguments @('--version')
+    $first = ($result.Output -split "`r?`n")[0]
+    if ($result.ExitCode -ne 0 -or "$first" -notmatch '\Agh version ([0-9]+\.[0-9]+\.[0-9]+)( |\z)') {
+        throw "$Gh prints no version that the installer can read. Fix: $fix."
+    }
+    $have = [version]$Matches[1]
+    if ($have -lt [version]'2.93.0') {
+        throw "$Gh is gh $have, older than 2.93.0. Fix: $fix."
+    }
+    Write-Output "GitHub CLI $have at $Gh checks the release."
+}
+
+# Confirm-PullgateRelease checks the build attestation of the archive. An
+# installed pullgate.exe with verify-release checks it, with the policy
+# built into it, so the old version checks the new one. A first install,
+# or an installed version without verify-release, checks it with the
+# GitHub CLI, after Assert-PullgateGh.
+function Confirm-PullgateRelease {
+    param([string]$Archive, [string]$Bundle, [string]$Sha256, [string]$Installed, [string]$Gh, [string]$GhHome, [string]$Repo)
+    if (Test-Path -LiteralPath $Installed -PathType Leaf) {
+        Assert-PullgateTrustedFile -Path $Installed -Fix "restore the ACL of $Installed, or remove the pullgate task and install again"
+        $usage = (& $Installed help) -join "`n"
+        if ($usage -match 'verify-release') {
+            Write-Output "The installed $Installed checks the release (verify-release)."
+            & $Installed verify-release --file $Archive --bundle $Bundle --sha256 $Sha256.ToLowerInvariant() --gh $Gh
+            if ($LASTEXITCODE -ne 0) {
+                throw 'The installed pullgate refused the release: its build attestation is not valid. Read the error above. Fix: download the archive, SHA256SUMS and the bundle again from the same release; do not use this release if it fails again.'
+            }
+            return
+        }
+        Write-Output "The installed $Installed cannot check a release, so GitHub CLI checks it."
+    }
+    Assert-PullgateGh -Gh $Gh -GhHome $GhHome
+    $result = Invoke-PullgateGh -Gh $Gh -GhHome $GhHome -Arguments @('attestation', 'verify', $Archive, '--bundle', $Bundle,
+        '--repo', $Repo, '--cert-identity', "https://github.com/$Repo/.github/workflows/release.yml@refs/heads/main",
+        '--deny-self-hosted-runners')
+    Write-Output $result.Output
+    if ($result.ExitCode -ne 0) {
+        throw 'The release attestation failed. Download the archive and bundle from the same release.'
+    }
+}
+
+# New-PullgateFolder makes a folder with the security descriptor Sddl,
+# set when the folder is made, so there is no moment when others can
+# change it.
+function New-PullgateFolder {
+    param([string]$Path, [string]$Sddl)
+    $security = New-Object System.Security.AccessControl.DirectorySecurity
+    $security.SetSecurityDescriptorSddlForm($Sddl)
+    [void][System.IO.Directory]::CreateDirectory($Path, $security)
+}
+
+# Initialize-PullgateRoot makes the protected folder of pullgate when it
+# is missing, as pullgate init makes it, and checks it: owned by SYSTEM or
+# Administrators, with access for those two only, and not a reparse point.
+function Initialize-PullgateRoot {
+    param([string]$Root)
+    if (-not (Test-Path -LiteralPath $Root)) {
+        New-PullgateFolder -Path $Root -Sddl 'O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)'
+    }
+    $fix = "remove $Root, or restore its owner (Administrators) and its ACL (SYSTEM and Administrators only)"
+    $entry = Get-Item -LiteralPath $Root -Force
+    if (-not $entry.PSIsContainer -or ($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) {
+        throw "$Root is not a plain folder. Fix: $fix."
+    }
+    $sid = [System.Security.Principal.SecurityIdentifier]
+    $acl = Get-Acl -LiteralPath $Root
+    $privileged = @('S-1-5-18', 'S-1-5-32-544')
+    if ($privileged -notcontains $acl.GetOwner($sid).Value) { throw "$Root is not owned by SYSTEM or Administrators. Fix: $fix." }
+    foreach ($type in [regex]::Matches($acl.GetSecurityDescriptorSddlForm('Access'), '\(([A-Z]+);')) {
+        if ($type.Groups[1].Value -cne 'A') { throw "$Root has an access entry that is not an allow entry. Fix: $fix." }
+    }
+    foreach ($rule in $acl.GetAccessRules($true, $true, $sid)) {
+        if ($privileged -notcontains $rule.IdentityReference.Value) { throw "Others than SYSTEM and Administrators have access to $Root. Fix: $fix." }
+    }
+}
+
 function Stop-PullgateTask {
     $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
     if ($task -and $task.State -eq 'Running') {
@@ -58,9 +229,15 @@ if ($Remove) {
 }
 
 $archiveName = "pullgate_${Version}_windows_amd64.tar.gz"
-# Use the elevated operator's private profile for the staging directory.
-$stage = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ("pullgate-" + [Guid]::NewGuid().ToString('N'))
-New-Item -Path $stage -ItemType Directory | Out-Null
+# Stage the files in the protected folder of pullgate, in a new folder
+# that only SYSTEM and Administrators can change. Not in the operator's
+# profile: programs of the same user that run without elevation could
+# swap a checked file there before it is used. The OWNER RIGHTS entry
+# keeps an owner that is not SYSTEM or Administrators from changing the
+# ACL of a staged file.
+Initialize-PullgateRoot -Root $root
+$stage = Join-Path $root ("stage-" + [Guid]::NewGuid().ToString('N'))
+New-PullgateFolder -Path $stage -Sddl 'O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICIIO;0x1200a9;;;OW)'
 try {
     foreach ($name in @($archiveName, 'SHA256SUMS', "pullgate_${Version}.sigstore.json")) {
         Copy-Item -LiteralPath (Join-Path $ReleaseDir $name) -Destination $stage
@@ -77,15 +254,9 @@ try {
     }
 
     $gh = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'GitHub CLI\gh.exe'
-    if (-not (Test-Path -LiteralPath $gh -PathType Leaf)) {
-        throw 'GitHub CLI is missing. Install it for all users in Program Files.'
-    }
-    & $gh attestation verify $archive --bundle $bundle --repo $repo `
-        --cert-identity "https://github.com/$repo/.github/workflows/release.yml@refs/heads/main" `
-        --deny-self-hosted-runners
-    if ($LASTEXITCODE -ne 0) {
-        throw 'The release attestation failed. Download the archive and bundle from the same release.'
-    }
+    $ghHome = Join-Path $stage 'gh-home'
+    New-Item -Path $ghHome -ItemType Directory | Out-Null
+    Confirm-PullgateRelease -Archive $archive -Bundle $bundle -Sha256 $hashes[0] -Installed $installed -Gh $gh -GhHome $ghHome -Repo $repo
 
     $tar = Join-Path ([Environment]::SystemDirectory) 'tar.exe'
     & $tar -xf $archive -C $stage 'pullgate.exe'

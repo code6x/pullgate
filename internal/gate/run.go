@@ -11,6 +11,7 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -77,11 +78,11 @@ func (e *Env) cutOff(st *state.State) error {
 	}
 	m := st.SetMark(ip.SHA, state.MarkFailed, e.now())
 	m.Tries++
-	e.ghCutOff(ip) // queued before the state save
 	st.InProgress = nil
 	if err := e.Dir.Save(st); err != nil {
 		return err
 	}
+	e.emitCutOff(ip)
 	e.notice(fmt.Sprintf("⚠ The %s of %s was cut off. The host may be part way. The instance is paused.\nCheck the host, then run as root: <code>pullgate status %s --resume</code>", ip.Phase, code(ip.SHA), e.Cfg.Name))
 	return nil
 }
@@ -98,7 +99,11 @@ func (e *Env) expire(st *state.State) {
 		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
 			st.SetMark(q.SHA, state.MarkExpired, now)
 		}
-		if q.Open && !q.Auto {
+		switch {
+		case q.Open && q.Reapply:
+			e.edit(q.ID, "This question to apply "+code(q.SHA)+" again expired. If the drift stays, the next drift run sends its notice with the button again.")
+			e.resendDrift()
+		case q.Open && !q.Auto:
 			e.edit(q.ID, "This question for "+code(q.SHA)+" expired. "+e.againHint())
 		}
 		e.Log.Info("question expired", "question", q.ID, "sha", q.SHA)
@@ -145,15 +150,8 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
-	// GitHub reports (DESIGN.md section 22): only with the lock, so no
-	// step of another process is half way; sent on every exit below.
-	if e.Cfg.GitHub != nil {
-		e.ghOpen()
-		defer e.ghDone()
-		if st, err := e.Dir.Load(); err == nil {
-			e.ghCheck(st)
-		}
-	}
+	e.promoSeen = nil // the promotion rule asks GitHub again in each run
+	e.sinkAlerts()
 	paused, off := e.Dir.Paused(), e.Cfg.Mode == config.ModeOff
 	if (paused || off) && !e.Spool.HasCheck() {
 		if paused {
@@ -210,6 +208,10 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	requested := requests.Check > 0
 	if requested {
 		if r := e.limitCheck(st); r != "" {
+			if requests.Reapply > 0 {
+				e.notice("Not asked to apply the same commit again: a check ran less than a minute ago. If the drift stays, the next drift run sends its notice with the button again.")
+				e.resendDrift()
+			}
 			return r, e.Dir.Save(st)
 		}
 		if err := e.Dir.Save(st); err != nil {
@@ -227,15 +229,50 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		if requested {
 			e.notice(why)
 		}
+		if requests.Reapply > 0 && e.Cfg.Drift.Reapply == config.ReapplyAsk {
+			e.notice("Not asked to apply the same commit again: " + why)
+			e.resendDrift()
+		}
 		return res, nil
 	}
+	if st.InProgress.Booting() {
+		// Not a cut-off: the change waits for the reboot (DESIGN.md
+		// section 10).
+		return e.waitRun(st, requested, requests.Reapply > 0)
+	}
 	if st.InProgress != nil {
+		if requests.Reapply > 0 {
+			e.notice("Not asked to apply the same commit again: an apply was cut off, and the instance is paused.")
+			e.resendDrift()
+		}
 		return CutOff, e.cutOff(st)
+	}
+	if e.Cfg.Promotion == nil {
+		st.Promotion = nil // the block was removed: an older pullgate can read the state
+	}
+	// [promotion]: a failure in from removes the open question and the
+	// replaced ones. Before
+	// the fetch, so a git server that is down does not keep it open.
+	if err := e.promoRecheck(ctx, st); err != nil {
+		return "", err
 	}
 	limitNote := st.LimitNote
 	res, err := e.fetchAndDecide(ctx, st)
 	if requested {
 		e.checkReply(st, res, err, !st.LimitNote.Equal(limitNote))
+	}
+	// A tap on the re-apply button of a drift notice: after the normal
+	// run, so that a new commit comes first (DESIGN.md section 25). A run
+	// that failed asks nothing (fail closed).
+	if requests.Reapply > 0 {
+		if err != nil {
+			e.notice("Not asked to apply the same commit again: the run failed. See the journal of the host. If the drift stays, the next drift run sends its notice with the button again.")
+			e.resendDrift()
+		} else if r, rerr := e.reapplyRequest(ctx, st); rerr != nil {
+			err = rerr
+		} else if r == ReapplyAsked || r == NotDelivered {
+			res = r
+		}
 	}
 	if serr := e.Dir.Save(st); serr != nil && err == nil {
 		err = serr
@@ -361,6 +398,8 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	now := e.now()
 	open := st.Open()
 	switch {
+	case tip == st.Applied && open != nil && open.Reapply:
+		return Nothing, nil // the question to apply it again stays open
 	case tip == st.Applied:
 		e.closeOpen(st, "the branch is back to the applied commit.")
 		return Nothing, nil
@@ -437,6 +476,11 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 			return Refused, nil
 		}
 	}
+	// [promotion] (DESIGN.md section 26): only a commit that has had
+	// success in another environment is checked and asked.
+	if !e.promoted(ctx, st, tip) {
+		return Promoting, nil
+	}
 	// Questions per day.
 	var recent []time.Time
 	for _, t := range st.AskTimes {
@@ -494,7 +538,7 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	q := &message.Question{
 		Host: e.Cfg.Host, Instance: e.Cfg.Name, SHA: tip, Applied: st.Applied,
 		Held: st.Held, Broken: brokenReason(st), NotDescendant: notDesc, Files: p.files, Watch: e.Cfg.Watch.Paths,
-		Submodules: p.tree.Submodules,
+		Submodules: p.tree.Submodules, Promotion: e.promoHead(st, tip),
 	}
 	for _, s := range p.tree.Symlinks {
 		q.Symlinks = append(q.Symlinks, message.Symlink{Path: s.Path, Target: s.Target})
@@ -511,8 +555,14 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 			q.Summary = out
 		}
 	}
-	text := q.Text()
+	return e.askQuestion(ctx, st, tip, q.Text(), ask, false)
+}
 
+// askQuestion records a question for tip and writes it to the outbox, or,
+// when ask is false (auto mode), the auto approval. A re-apply question
+// (DESIGN.md section 25) sets no mark: its SHA is the applied one.
+func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, ask, reapply bool) (Result, error) {
+	now := e.now()
 	e.closeOpen(st, "a newer commit replaced this question.")
 	c, err := state.NewCode()
 	if err != nil {
@@ -521,7 +571,7 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	nq := state.Question{
 		ID: st.NextID, Code: c, SHA: tip, Base: st.Applied, Asked: now,
 		Expires: now.Add(e.Cfg.Limits.ApprovalTTL.Duration), Open: true,
-		Auto: !ask,
+		Auto: !ask, Reapply: reapply,
 	}
 	if ask {
 		// Saved with the question before the file exists, so a receipt
@@ -530,7 +580,9 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	}
 	st.NextID++
 	st.Questions = append(st.Questions, nq)
-	st.SetMark(tip, state.MarkAsked, now)
+	if !reapply {
+		st.SetMark(tip, state.MarkAsked, now)
+	}
 	if err := e.Dir.Save(st); err != nil {
 		return "", err
 	}
@@ -540,7 +592,9 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 		if i := st.FindCode(c); i >= 0 {
 			st.Remove(i)
 		}
-		delete(st.Marks, tip)
+		if !reapply {
+			delete(st.Marks, tip)
+		}
 		return "", err
 	}
 	if nq.Auto {
@@ -553,6 +607,7 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	if _, err := e.Spool.SendAs(e.Owners.ListenerGID, nq.Outbox, spool.Message{Kind: spool.KindAsk, Question: nq.ID, Code: c, Expires: nq.Expires, Text: text}); err != nil {
 		return undo(err)
 	}
+	e.emit(sink.QuestionSent, sink.Data{SHA: tip, OldSHA: st.Applied})
 	st.AskTimes = append(st.AskTimes, now)
 	// "asked" is logged only after the receipt of the listener (takeReceipts).
 	switch e.waitReceipt(st, c, nq.Outbox) {

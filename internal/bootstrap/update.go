@@ -47,6 +47,9 @@ func (u *Update) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("instance %s has no good recipe record (%w). Fix: set it up with pullgate bootstrap --recipe URL first", u.Name, err)
 	}
+	if rec.URL == "" && rec.Source != "" {
+		return fmt.Errorf("%s: the recipe of instance %s came from the release source %s, and pullgate recipe update and recipe use take only a recipe URL for now (code6x/pullgate#147). Nothing was changed. Fix: wait for that issue, or add the new version as a new instance through the manager, under another name", rp, u.Name, rec.Source)
+	}
 	cur, err := recipe.ParseURL(rec.URL)
 	if err != nil || cur.Slug() != rec.Repo {
 		return fmt.Errorf("%s: the url %q is not the recipe of the record. Fix: set the instance up again with pullgate bootstrap --recipe URL", rp, rec.URL)
@@ -57,7 +60,7 @@ func (u *Update) Run(ctx context.Context) error {
 			return errors.New("recipe use takes a version, not --url")
 		}
 		// The same release file name, with the new version in it.
-		newURL = strings.Replace(cur.Base, "/v"+cur.Version, "/v"+u.Version, 1) + "/" + strings.ReplaceAll(cur.File, cur.Version, u.Version)
+		newURL = cur.WithVersion(u.Version).URL
 	}
 	src, err := recipe.ParseURL(newURL)
 	if err != nil {

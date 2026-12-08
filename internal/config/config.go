@@ -4,11 +4,13 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -92,7 +94,16 @@ type Commands struct {
 	// whether the host still matches it (DESIGN.md section 25). Optional.
 	Drift        []string `toml:"drift"`
 	DriftTimeout Duration `toml:"drift_timeout"`
+	// Reboot turns on "an apply that ends with a reboot" (DESIGN.md
+	// section 10): with it, apply may exit 10, "staged; a reboot finishes
+	// it". Root then runs this command, and health runs after the boot,
+	// for at most BootTimeout. Optional; Linux only.
+	Reboot      []string `toml:"reboot"`
+	BootTimeout Duration `toml:"boot_timeout"`
 }
+
+// DefaultBootTimeout is the default boot_timeout.
+const DefaultBootTimeout = 30 * time.Minute
 
 // The kinds of check_sandbox.
 const (
@@ -212,6 +223,20 @@ type Limits struct {
 	DriftNoticesPerDay int `toml:"drift_notices_per_day"`
 }
 
+// Drift is the [drift] section: what a drift notice offers.
+type Drift struct {
+	// Reapply is ReapplyOff (the default: the notice only reports) or
+	// ReapplyAsk (the notice has the button "Apply the same commit
+	// again", which makes root ask the normal question).
+	Reapply string `toml:"reapply"`
+}
+
+// The values of [drift] reapply.
+const (
+	ReapplyOff = "off"
+	ReapplyAsk = "ask"
+)
+
 // ListenerUser is the [listener] section of an instance.
 type ListenerUser struct {
 	User string `toml:"user"`
@@ -229,14 +254,46 @@ type Instance struct {
 	Watch     Watch        `toml:"watch"`
 	Limits    Limits       `toml:"limits"`
 	Listener  ListenerUser `toml:"listener"`
+	// Drift is the [drift] section (DESIGN.md section 25).
+	Drift Drift `toml:"drift"`
 	// GitHub is the optional [github] block: the deployment reports
 	// (DESIGN.md section 22). nil: no GitHub code runs.
 	GitHub *GitHub `toml:"github"`
+	// Promotion is the optional [promotion] block: ask only for a commit
+	// that has had success in another GitHub deployments environment
+	// (DESIGN.md section 26). nil: no promotion rule. It needs [github].
+	Promotion *Promotion `toml:"promotion"`
 	// Instances is the optional [instances] block: this instance is a
 	// manager, which adds instances from its folder of the host repo
 	// (DESIGN.md section 23). nil: an ordinary instance.
 	Instances *Instances `toml:"instances"`
+	// Sinks are the optional [[sink]] blocks: the plugins that get the
+	// lifecycle events of this instance (DESIGN.md section 28).
+	Sinks []Sink `toml:"sink"`
 }
+
+// Sink is one [[sink]] block: one plugin of the catalog that gets the
+// events of this instance, with its settings.
+type Sink struct {
+	// Name is the local name: the folder of its queue, and its name in
+	// pullgate status. It has the rules of an instance name.
+	Name string `toml:"name"`
+	// Plugin is the full ID of a sink in /etc/pullgate/plugins.toml.
+	Plugin string `toml:"plugin"`
+	// SecretFile is optional: a file that only the sink's user can read.
+	// Root never reads it; the plugin does.
+	SecretFile string `toml:"secret_file,omitempty"`
+	// Settings go to the plugin as they are, as JSON.
+	Settings map[string]any `toml:"settings,omitempty"`
+	// Legacy marks the sink that an old [github] block maps to.
+	Legacy bool `toml:"-"`
+}
+
+// MaxSinks is the most sinks of one instance.
+const MaxSinks = 8
+
+// MaxSinkSettings is the largest settings of one sink, as JSON.
+const MaxSinkSettings = 4096
 
 // Instances is the [instances] block of a manager instance. Only root's
 // config holds it: the host repo cannot change what may be added.
@@ -253,9 +310,67 @@ type Instances struct {
 
 // Allow is one project whose recipes a manager may add.
 type Allow struct {
-	Repo           string `toml:"repo" json:"repo"`                       // OWNER/REPO on GitHub
+	Repo           string `toml:"repo" json:"repo"`                       // OWNER/REPO: the project, and the GitHub repository of its build
 	SignerWorkflow string `toml:"signer_workflow" json:"signer_workflow"` // the workflow that signs its releases
 	MinVersion     string `toml:"min_version,omitempty" json:"min_version,omitempty"`
+	// Source is the release source of its recipes (DESIGN.md section
+	// 31): a plugin ID of the catalog; "" is source-github. Base is the
+	// base URL of that source; "" is https://github.com.
+	Source string `toml:"source,omitempty" json:"source,omitempty"`
+	Base   string `toml:"base,omitempty" json:"base,omitempty"`
+}
+
+// The release source of a recipe when an allow entry names none.
+const (
+	DefaultSource     = "code6x.pullgate/source-github"
+	DefaultSourceBase = "https://github.com"
+)
+
+// SourceID is the release source of the entry.
+func (a Allow) SourceID() string {
+	if a.Source == "" {
+		return DefaultSource
+	}
+	return a.Source
+}
+
+// SourceBase is the base URL of the entry's release source.
+func (a Allow) SourceBase() string {
+	if a.Base == "" {
+		return DefaultSourceBase
+	}
+	return a.Base
+}
+
+var (
+	sourceIDRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$`)
+	basePartRE = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.+-]{0,99}$`)
+)
+
+// ValidSourceBase reports whether b is the base URL of a release source:
+// https with a host, an optional port and path, and no user, query,
+// fragment or trailing /; or http://127.0.0.1:PORT[/PATH] (a test
+// server). It is the check of source.CheckBase, without network.
+func ValidSourceBase(b string) bool {
+	u, err := url.Parse(b)
+	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		strings.ContainsAny(b, "# \t\r\n\\@") || strings.HasSuffix(b, "/") || u.Opaque != "" {
+		return false
+	}
+	if u.Path != "" {
+		for _, s := range strings.Split(strings.TrimPrefix(u.Path, "/"), "/") {
+			if !basePartRE.MatchString(s) {
+				return false
+			}
+		}
+	}
+	return u.Scheme == "https" || (u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != "")
+}
+
+// testBase reports whether b is the base of a test server.
+func testBase(b string) bool {
+	u, err := url.Parse(b)
+	return err == nil && u.Scheme == "http"
 }
 
 // DefaultSignerWorkflow is the workflow that signs a recipe release when
@@ -306,6 +421,12 @@ func (c *Instance) validateInstances() error {
 			return c.errf("[instances] allow", "signer_workflow %q of %s is not a workflow file. Fix: give .github/workflows/NAME.yml", a.SignerWorkflow, a.Repo)
 		case a.MinVersion != "" && !minVersRE.MatchString(a.MinVersion):
 			return c.errf("[instances] allow", "min_version %q of %s is not a version X.Y.Z. Fix: write it like \"1.2.0\", or leave it out", a.MinVersion, a.Repo)
+		case a.Source != "" && !sourceIDRE.MatchString(a.Source):
+			return c.errf("[instances] allow", "source %q of %s is not a plugin ID. Fix: give OWNER.PROJECT/NAME of a release source in /etc/pullgate/plugins.toml, or leave it out for source-github", a.Source, a.Repo)
+		case a.Base != "" && (!ValidSourceBase(a.Base) || (testBase(a.Base) && !m.TestServer)):
+			return c.errf("[instances] allow", "base of %s is not https://HOST[/PATH] (no user, query or trailing /; http://127.0.0.1:PORT only with test_server = true); it is not shown, as it may hold a password. Fix: give the base URL of the release source, or leave it out for https://github.com", a.Repo)
+		case a.SourceID() == DefaultSource && a.Base != "" && a.Base != DefaultSourceBase && !testBase(a.Base):
+			return c.errf("[instances] allow", "%s uses source-github, which serves only https://github.com (and a test server), with another base. Fix: name the release source of that base in source, or leave base out", a.Repo)
 		}
 		seen[a.Repo] = true
 	}
@@ -322,6 +443,52 @@ type GitHub struct {
 	APIURL string `toml:"api_url,omitempty"`
 }
 
+// Promotion is the [promotion] block of an instance (DESIGN.md section
+// 26).
+type Promotion struct {
+	// From is the GitHub deployments environment, of the repo of
+	// [github], where a commit must have had success first.
+	From string `toml:"from"`
+	// MinAgeText is min_age as the owner wrote it ("" when not set), so a
+	// recipe rewrite keeps the block as it is. MinAge is its value.
+	MinAgeText string        `toml:"min_age,omitempty"`
+	MinAge     time.Duration `toml:"-"`
+}
+
+// MaxPromotionAge is the longest [promotion] min_age. The limit keeps a
+// typo from making a wait of years.
+const MaxPromotionAge = 720 * time.Hour
+
+func (c *Instance) validatePromotion() error {
+	p := c.Promotion
+	if p == nil {
+		return nil
+	}
+	switch {
+	case c.GitHub == nil:
+		return c.errf("[promotion]", "it needs the [github] block: promotion reads the GitHub deployments of the repo with its token. Fix: add [github], or remove [promotion]")
+	case p.From == "":
+		return c.errf("[promotion] from", "it is missing. Fix: set the GitHub deployments environment of the host that applies a commit first, like \"test-host\"")
+	case !ValidName(p.From):
+		return c.errf("[promotion] from", "%q is not a valid name. Fix: use [a-z0-9][a-z0-9-]{0,31}, the environment of another host", p.From)
+	case p.From == c.GitHub.Environment:
+		return c.errf("[promotion] from", "%q is the environment of this instance ([github] environment). Fix: set the environment of the host that applies a commit first", p.From)
+	}
+	p.MinAge = 0
+	if p.MinAgeText != "" {
+		d, err := time.ParseDuration(p.MinAgeText)
+		if err != nil || d < 0 || d > MaxPromotionAge {
+			return c.errf("[promotion] min_age", "%q is not a time from 0s to 720h. Fix: use a time like \"0s\" or \"24h\", or remove the key (default 0s)", p.MinAgeText)
+		}
+		p.MinAge = d
+	}
+	return nil
+}
+
+// MaxGitHubToken is the largest GitHub token file that root reads (for
+// the promotion rule).
+const MaxGitHubToken = 1024
+
 // DefaultGitHubAPI is the GitHub API that [github] api_url defaults to.
 const DefaultGitHubAPI = "https://api.github.com"
 
@@ -332,9 +499,6 @@ func (g *GitHub) API() string {
 	}
 	return strings.TrimSuffix(g.APIURL, "/")
 }
-
-// MaxGitHubToken is the largest GitHub token file that root reads.
-const MaxGitHubToken = 1024
 
 var ghRepoRE = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$`)
 
@@ -421,6 +585,12 @@ func (c *Instance) defaults() {
 	if c.Commands.ApplyTimeout.Duration == 0 {
 		c.Commands.ApplyTimeout.Duration = 30 * time.Minute
 	}
+	if c.Drift.Reapply == "" {
+		c.Drift.Reapply = ReapplyOff
+	}
+	if c.Commands.BootTimeout.Duration == 0 {
+		c.Commands.BootTimeout.Duration = DefaultBootTimeout
+	}
 	if c.Commands.DriftTimeout.Duration == 0 {
 		c.Commands.DriftTimeout.Duration = 15 * time.Minute
 	}
@@ -479,7 +649,7 @@ func (c *Instance) validate() error {
 	if len(c.Commands.Apply) == 0 {
 		return c.errf("[commands] apply", "it is missing. Fix: set apply = [\"/absolute/path\", ...]")
 	}
-	for key, argv := range map[string][]string{"check": c.Commands.Check, "summary": c.Commands.Summary, "apply": c.Commands.Apply, "health": c.Commands.Health, "drift": c.Commands.Drift} {
+	for key, argv := range map[string][]string{"check": c.Commands.Check, "summary": c.Commands.Summary, "apply": c.Commands.Apply, "health": c.Commands.Health, "drift": c.Commands.Drift, "reboot": c.Commands.Reboot} {
 		if len(argv) > 0 && !filepath.IsAbs(argv[0]) {
 			return c.errf("[commands] "+key, "the program %q is not an absolute path. Fix: give the full path, like \"/usr/local/bin/x\"", argv[0])
 		}
@@ -504,11 +674,20 @@ func (c *Instance) validate() error {
 	if c.Limits.ReaskAfter.Duration < 0 {
 		return c.errf("[limits] reask_after", "is below 0. Fix: use a time like \"24h\", or \"0\" to never ask again")
 	}
-	if c.Commands.CheckTimeout.Duration < 0 || c.Commands.ApplyTimeout.Duration < 0 || c.Commands.DriftTimeout.Duration < 0 {
+	if c.Commands.CheckTimeout.Duration < 0 || c.Commands.ApplyTimeout.Duration < 0 || c.Commands.DriftTimeout.Duration < 0 || c.Commands.BootTimeout.Duration < 0 {
 		return c.errf("[commands]", "a timeout is below 0")
 	}
 	if err := c.validateSandbox(); err != nil {
 		return err
+	}
+	switch c.Drift.Reapply {
+	case ReapplyOff:
+	case ReapplyAsk:
+		if len(c.Commands.Drift) == 0 {
+			return c.errf("[drift] reapply", "\"ask\" needs a drift command. Fix: set [commands] drift, or set reapply = \"off\"")
+		}
+	default:
+		return c.errf("[drift] reapply", "%q is not allowed. Fix: use \"off\" (the notice only reports) or \"ask\" (the notice has the button \"Apply the same commit again\")", c.Drift.Reapply)
 	}
 	if c.Commands.DriftTimeout.Duration > MaxDriftTimeout {
 		return c.errf("[commands] drift_timeout", "is more than %s: pullgate-drift@.service stops a run after 30 minutes, and an apply waits for the lock of a drift run. Fix: use at most \"25m\"", MaxDriftTimeout)
@@ -521,7 +700,16 @@ func (c *Instance) validate() error {
 	if err := c.validateGitHub(); err != nil {
 		return err
 	}
+	if err := c.validatePromotion(); err != nil {
+		return err
+	}
+	if err := c.legacyGitHub(); err != nil {
+		return err
+	}
 	if err := c.validateInstances(); err != nil {
+		return err
+	}
+	if err := c.validateSinks(); err != nil {
 		return err
 	}
 	return validatePlatform(c)
@@ -581,7 +769,7 @@ func (c *Instance) CheckGateFiles(uid uint32) error {
 			return c.errf("[repo] known_hosts", "%v", err)
 		}
 	}
-	for key, argv := range map[string][]string{"check": c.Commands.Check, "summary": c.Commands.Summary, "apply": c.Commands.Apply, "health": c.Commands.Health, "drift": c.Commands.Drift} {
+	for key, argv := range map[string][]string{"check": c.Commands.Check, "summary": c.Commands.Summary, "apply": c.Commands.Apply, "health": c.Commands.Health, "drift": c.Commands.Drift, "reboot": c.Commands.Reboot} {
 		if len(argv) == 0 {
 			continue
 		}
@@ -654,8 +842,14 @@ type Updates struct {
 	// updates. Default "pullgate".
 	ListenerUser string `toml:"listener_user"`
 	// GH is the gh that checks the build attestation, as install.sh --gh.
-	// Default: install.sh downloads gh and checks its SHA-256.
+	// Default: install.sh uses the host's /usr/bin/gh when only root can
+	// change it and it is 2.93.0 or newer, else it downloads the pinned gh
+	// and checks its SHA-256 (DESIGN.md section 16, step 10).
 	GH string `toml:"gh"`
+	// TestServer is only for tests: a fake release server on
+	// http://127.0.0.1:PORT that source-github asks instead of GitHub
+	// (DESIGN.md section 31). Default: none.
+	TestServer string `toml:"test_server"`
 }
 
 // Notices reports whether the daily notice of new releases is on.
@@ -710,7 +904,18 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 	if g := c.Updates.GH; g != "" && (!filepath.IsAbs(g) || filepath.Clean(g) != g || strings.HasPrefix(g, "-")) {
 		return nil, fmt.Errorf("%s: updates.gh: %q is not a clean absolute path. Fix: give the path of the gh program, such as \"/usr/bin/gh\", or remove the key", path, g)
 	}
+	if t := c.Updates.TestServer; t != "" && (!testServerRE.MatchString(t) || !validPort(strings.TrimPrefix(t, "http://127.0.0.1:"))) {
+		return nil, fmt.Errorf("%s: updates.test_server is not http://127.0.0.1:PORT (port 1-65535). Fix: remove the key; it is only for tests with a fake release server", path)
+	}
 	return c, nil
+}
+
+var testServerRE = regexp.MustCompile(`^http://127\.0\.0\.1:[1-9][0-9]{0,4}$`)
+
+// validPort is true for a port number 1-65535.
+func validPort(s string) bool {
+	n, err := strconv.Atoi(s)
+	return err == nil && n >= 1 && n <= 65535
 }
 
 // CheckAPIURL checks the URL of an API: https:// with a host, or
@@ -732,4 +937,119 @@ func CheckAPIURL(s, def string) error {
 		return nil
 	}
 	return fmt.Errorf("%q: it must be an https:// url. Fix: use %s", s, def)
+}
+
+// CheckProgram checks a program file like a gate file: not a symlink
+// (but for safe links on the way), owned by uid, not writable by group or
+// others, in safe folders (DESIGN.md section 4). Plugins use it before
+// each call (DESIGN.md section 27).
+func CheckProgram(p string, uid uint32) error { return checkProgram(p, uid) }
+
+// DecodeFile reads a TOML file into v with the rules of every pullgate
+// config: lower-case keys only, no unknown key.
+func DecodeFile(path string, v any) error { return decodeFile(path, v) }
+
+// CheckConfigFile checks a config file and the folders above it: owned
+// by uid, not writable by group or others, not a symlink.
+func CheckConfigFile(path string, uid uint32) error { return checkFile(path, uid, false) }
+
+var sinkPluginRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$`)
+
+func (c *Instance) validateSinks() error {
+	n := 0
+	for _, s := range c.Sinks {
+		if !s.Legacy { // the sink of an old [github] block does not count
+			n++
+		}
+	}
+	if n > MaxSinks {
+		return c.errf("sink", "%d sinks, at most %d. Fix: remove [[sink]] blocks", n, MaxSinks)
+	}
+	seen := map[string]bool{}
+	for i, s := range c.Sinks {
+		key := fmt.Sprintf("sink %d", i+1)
+		if !ValidName(s.Name) || s.Name == "seq" || s.Name == "kick" {
+			return c.errf(key+", name", "%q is not a sink name. Fix: use [a-z0-9][a-z0-9-]{0,31}, but not seq or kick", s.Name)
+		}
+		if seen[s.Name] {
+			return c.errf(key+", name", "%q is used twice. Fix: give each [[sink]] its own name", s.Name)
+		}
+		seen[s.Name] = true
+		if !sinkPluginRE.MatchString(s.Plugin) {
+			return c.errf(key+", plugin", "%q is not a full plugin ID. Fix: write the id of a sink in plugins.toml, such as code6x.pullgate/sink-http", s.Plugin)
+		}
+		if s.SecretFile != "" && (!filepath.IsAbs(s.SecretFile) || filepath.Clean(s.SecretFile) != s.SecretFile) {
+			return c.errf(key+", secret_file", "%q is not a clean absolute path", s.SecretFile)
+		}
+		b, err := json.Marshal(s.Settings)
+		if err != nil {
+			return c.errf(key+", settings", "cannot be sent as JSON: %v", err)
+		}
+		if len(b) > MaxSinkSettings {
+			return c.errf(key+", settings", "%d bytes as JSON, at most %d", len(b), MaxSinkSettings)
+		}
+		if repo, _ := s.Settings["repository"].(string); s.Plugin == LegacyGitHubPlugin && repo != "" {
+			if r := GitHubRepoOf(c.Repo.URL); r != "" && !strings.EqualFold(r, repo) {
+				return c.errf(key+", settings", "repository %q is not the repo of [repo] url (%s). Fix: set repository to the repo that pullgate fetches", repo, r)
+			}
+		}
+	}
+	return nil
+}
+
+// LegacyGitHubPlugin is the plugin that an old [github] block maps to.
+const LegacyGitHubPlugin = "code6x.pullgate/sink-github"
+
+// LegacyGitHubSink is the name of the sink that [github] maps to.
+const LegacyGitHubSink = "github"
+
+// legacyGitHub maps the old [github] block to a [[sink]] of sink-github
+// (DESIGN.md section 22), once. The block keeps working; pullgate doctor
+// prints the [[sink]] that replaces it.
+func (c *Instance) legacyGitHub() error {
+	g := c.GitHub
+	if g == nil {
+		return nil
+	}
+	for _, s := range c.Sinks {
+		if s.Legacy {
+			return nil
+		}
+		if s.Name == LegacyGitHubSink || s.Plugin == LegacyGitHubPlugin {
+			return c.errf("[github]", "a [[sink]] of %s (%s) is set too. Fix: remove the [github] block when you add the [[sink]] that replaces it; pullgate doctor prints it", LegacyGitHubPlugin, s.Name)
+		}
+	}
+	c.Sinks = append(c.Sinks, Sink{Name: LegacyGitHubSink, Plugin: LegacyGitHubPlugin, SecretFile: g.TokenFile, Settings: g.Settings(), Legacy: true})
+	return nil
+}
+
+// Settings are the settings of the sink-github [[sink]] that replaces
+// the block.
+func (g *GitHub) Settings() map[string]any {
+	m := map[string]any{"repository": g.Repository, "environment": g.Environment}
+	if g.APIURL != "" {
+		m["api_url"] = g.APIURL
+	}
+	return m
+}
+
+// ReservedName reports whether n names a file of the config folder that is
+// not an instance: listener.toml, plugins.toml.
+func ReservedName(n string) bool { return n == "listener" || n == "plugins" }
+
+// InstanceNames lists the instance configs in dir: each NAME.toml with a
+// valid name that is not reserved.
+func InstanceNames(dir string) ([]string, error) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var l []string
+	for _, e := range ents {
+		n, ok := strings.CutSuffix(e.Name(), ".toml")
+		if ok && ValidName(n) && !ReservedName(n) {
+			l = append(l, n)
+		}
+	}
+	return l, nil
 }

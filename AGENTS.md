@@ -12,6 +12,9 @@ goes into core and what goes into a recipe.
 - `cmd/pullgate/` - the one binary. Subcommands: `run`, `listen`, `apply`,
   `status`, `doctor`, `bootstrap`, `update`, `units`, `recipe`,
   `instances`, `version`.
+- `cmd/gh-pin-check/` - a CI tool, not shipped: the monthly check of the
+  gh that `install.sh` pins (`.github/workflows/gh-pin.yml`). Its code is
+  in `internal/ghpin/`.
 - `internal/` - one package per part. Packages do not import `cmd/`.
   - `internal/config/` - the instance and listener configs, and the checks
     of the files they name (DESIGN.md sections 4 and 5).
@@ -43,6 +46,23 @@ goes into core and what goes into a recipe.
     section 23). No side effects.
   - `internal/manager/` - `pullgate instances check|summary|apply|health`,
     the commands of a manager instance (DESIGN.md section 23).
+  - `internal/plugin/` - the plugin catalog (`plugins.toml`), the checks
+    before each call, the users, and the call itself (DESIGN.md section
+    27).
+  - `internal/sink/` - the sink contract: the events, the queue that root
+    writes under the lock, and `pullgate deliver` (DESIGN.md section 28).
+    `sinkhttp/` and `sinkgithub/` are the shipped sinks (`sinkgithub/` is
+    the GitHub deployments of section 22, with a fake GitHub in
+    `fakegh/`), `sinktest/` is the conformance suite every sink passes,
+    and `firstparty/` runs the shipped plugins (`pullgate plugin NAME`).
+  - `internal/verify/` - the artifact verifier contract and its policy
+    (DESIGN.md section 29). `verifygh/` (`gh attestation verify`) and
+    `verifysigstore/` (a Sigstore bundle, checked with the standard
+    library; its tests use a made-up Sigstore and a real release bundle in
+    `testdata/`) are the shipped verifiers, and `verifytest/` is the
+    conformance suite every verifier passes. `verifytest/fakegh/` is a
+    fake gh as a program, for the tests on Windows (`FakeGH` puts it in
+    Program Files).
   - `internal/selfupdate/` - `pullgate update`: the notice of a new release,
     `/update`, and the install with its units (DESIGN.md section 15).
 - `embed.go` - the files that the binary carries: `install.sh` and the
@@ -78,10 +98,17 @@ go test -race -tags e2e ./test/e2e/...   # needs git
 ## Rules
 
 - **This repository is public.** Never add a real host name, domain name,
-  IP address, VPN or tailnet name, token, key, user ID, private name of a
-  person, household or company, or a link to a private repository. Use
-  example names: `example-host`, `config-repo`, `git.example.com`, and IP
-  addresses from `192.0.2.0/24`. Test keys and tokens are made by the test.
+  endpoint name, IP address, MAC address, VPN or tailnet name, serial
+  number, device name or ID, key (public or private), secret (token,
+  password, one-time code), user or chat ID of a setup, private name of a
+  person, household or company, path of a private setup, or the name,
+  issue or link of a private repository. This holds for code, tests, docs,
+  commits, branch names, pull requests and issues. Public services that the
+  code calls (for example the Telegram API and GitHub, with its published
+  host keys), loopback addresses in tests and the Git author line are fine.
+  Use example names: `example-host`, `config-repo`, `git.example.com`, and
+  IP addresses from `192.0.2.0/24`. Test keys and tokens are made by the
+  test.
 - **Never log, print or return a secret value** (the bot token, the deploy
   key, a one-time code), not even in an error or a test failure.
 - **Fail closed.** Every error, timeout, cancel or unclear case means: do

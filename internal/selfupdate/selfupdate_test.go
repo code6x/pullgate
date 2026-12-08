@@ -1,3 +1,5 @@
+//go:build linux
+
 package selfupdate
 
 import (
@@ -12,9 +14,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -34,7 +39,15 @@ import (
 // the network. They do not run as root: as root, install.sh runs only the
 // programs of the system.
 
+// fakeVerify, when set (bridge_linux_test.go), is the verify-release of
+// a fake pullgate with a rule set: the fake runs this test binary with
+// PULLGATE_FAKE_VERIFY.
+var fakeVerify func() int
+
 func TestMain(m *testing.M) {
+	if fakeVerify != nil && os.Getenv("PULLGATE_FAKE_VERIFY") != "" {
+		os.Exit(fakeVerify())
+	}
 	syscall.Umask(0o022)
 	os.Exit(m.Run())
 }
@@ -54,6 +67,7 @@ case $url in
 https://*) ;;
 *) echo "fake curl: not HTTPS: $url" >&2; exit 1 ;;
 esac
+echo "$url" >>WEB/curl-calls
 file=WEB/${url#https://}
 if [ ! -f "$file" ]; then
 	echo "curl: (22) The requested URL returned error: 404" >&2
@@ -81,9 +95,25 @@ esac
 `
 
 // fakeBin is a fake pullgate: "version" prints the line; "units" prints
-// the file units.
+// the file units; "verify-release" writes its arguments to
+// verify-calls, next to the file units, and runs the gh of its --gh as
+// the real one does.
 func fakeBin(versionLine, units string) []byte {
-	return fmt.Appendf(nil, "#!/bin/sh\ncase $1 in\nversion) echo '%s' ;;\nunits) cat '%s' ;;\n*) exit 1 ;;\nesac\n", versionLine, units)
+	return fmt.Appendf(nil, "#!/bin/sh\ncase $1 in\nversion) echo '%s' ;;\nunits) cat '%s' ;;\n"+
+		"verify-release) echo \"%s: $*\" >>'%s'; gh=; while [ $# -gt 0 ]; do [ \"$1\" = --gh ] && gh=$2; shift; done; exec \"$gh\" attestation verify ;;\n"+
+		"*) exit 1 ;;\nesac\n", versionLine, units, versionLine, filepath.Join(filepath.Dir(units), "verify-calls"))
+}
+
+// fakeBinRules is fakeBin whose "verify-release" is the real check with
+// the rule sets rules ("old" or "bridge"), run by this test binary.
+func fakeBinRules(versionLine, units, rules string) []byte {
+	self, err := os.Executable()
+	if err != nil {
+		panic(err)
+	}
+	return fmt.Appendf(nil, "#!/bin/sh\ncase $1 in\nversion) echo '%s' ;;\nunits) cat '%s' ;;\n"+
+		"verify-release) PULLGATE_FAKE_VERIFY=%s PULLGATE_FAKE_VERIFY_LOG='%s' exec '%s' \"$@\" ;;\n"+
+		"*) exit 1 ;;\nesac\n", versionLine, units, rules, filepath.Join(filepath.Dir(units), "verify-errors"), self)
 }
 
 type rig struct {
@@ -147,6 +177,21 @@ func newRig(t *testing.T) *rig {
 		Path: r.fakes + ":" + os.Getenv("PATH"), Arch: "amd64", Systemctl: r.systemctl,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Out: io.Discard, Now: func() time.Time { return r.now },
 	}
+	// The fake GitHub of source-github (DESIGN.md section 31): the files
+	// of WEB/github.com, and the API of WEB/api.github.com under /api/v3.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		p := filepath.Join(r.web, "github.com", filepath.FromSlash(q.URL.Path))
+		if rest, ok := strings.CutPrefix(q.URL.Path, "/api/v3/"); ok {
+			p = filepath.Join(r.web, "api.github.com", filepath.FromSlash(rest))
+		}
+		if strings.Contains(q.URL.Path, "..") {
+			http.NotFound(w, q)
+			return
+		}
+		http.ServeFile(w, q, p)
+	}))
+	t.Cleanup(srv.Close)
+	r.u.Base = srv.URL
 	if err := r.u.ensure(); err != nil {
 		t.Fatal(err)
 	}
@@ -198,6 +243,12 @@ type release struct {
 	license  string
 	// changelog is CHANGELOG.md in the tarball; "" is none.
 	changelog string
+	// rules: its pullgate checks the next release with these rule sets
+	// (fakeBinRules); "" is fakeBin.
+	rules string
+	// bundle makes the bundle from the tarball's name and SHA-256; nil
+	// is "{}".
+	bundle func(name, sum string) string
 }
 
 // publish puts a release on the fake GitHub, as the newest one, and
@@ -214,7 +265,7 @@ func (r *rig) publish(rel release) string {
 		name string
 		body []byte
 		mode int64
-	}{{"pullgate", fakeBin(rel.binLine, r.unitsV), 0o755}, {"LICENSE", []byte("license\n" + rel.license), 0o644}, {"CHANGELOG.md", []byte(rel.changelog), 0o644}} {
+	}{{"pullgate", binOf(rel, r.unitsV), 0o755}, {"LICENSE", []byte("license\n" + rel.license), 0o644}, {"CHANGELOG.md", []byte(rel.changelog), 0o644}} {
 		if f.name == "CHANGELOG.md" && rel.changelog == "" {
 			continue
 		}
@@ -241,15 +292,26 @@ func (r *rig) publish(rel release) string {
 	tarball := "pullgate_" + rel.version + "_linux_amd64.tar.gz"
 	write(r.t, filepath.Join(dl, tarball), buf.String(), 0o644)
 	write(r.t, filepath.Join(dl, "SHA256SUMS"), listed+"  "+tarball+"\n", 0o644)
-	write(r.t, filepath.Join(dl, "pullgate_"+rel.version+".sigstore.json"), "{}\n", 0o644)
+	bundle := "{}\n"
+	if rel.bundle != nil {
+		bundle = rel.bundle(tarball, hexSum)
+	}
+	write(r.t, filepath.Join(dl, "pullgate_"+rel.version+".sigstore.json"), bundle, 0o644)
 	body := `## [` + rel.version + `](https://example.com)\n\n### Bug Fixes\n\n* a fix\n`
 	if rel.security {
 		body = `## [` + rel.version + `](https://example.com)\n\n### Security\n\n* a fix\n`
 	}
-	js := `{"tag_name": "v` + rel.version + `", "body": "` + body + `"}` + "\n"
+	js := `{"tag_name": "v` + rel.version + `", "body": "` + body + `", "assets": [{"name": "` + tarball + `"}, {"name": "SHA256SUMS"}, {"name": "pullgate_` + rel.version + `.sigstore.json"}]}` + "\n"
 	write(r.t, filepath.Join(api, "latest"), js, 0o644)
 	write(r.t, filepath.Join(api, "tags", "v"+rel.version), js, 0o644)
 	return hexSum
+}
+
+func binOf(rel release, units string) []byte {
+	if rel.rules != "" {
+		return fakeBinRules(rel.binLine, units, rel.rules)
+	}
+	return fakeBin(rel.binLine, units)
 }
 
 func (r *rig) run() Result {
@@ -379,6 +441,43 @@ func TestUpdateAsksAndInstalls(t *testing.T) {
 	// The code works once.
 	if res, ms := r.tap(q.Code, "apply"); res != ResNothing || len(ms) != 1 || strings.Contains(ms[0].Text, "updated") {
 		t.Fatalf("a second tap must install nothing: %q %+v", res, ms)
+	}
+}
+
+// TestTheInstalledPullgateChecksTheNewOne: the check before the question
+// and the install after the tap both go through "verify-release" of the
+// installed (old) pullgate, with the SHA-256 of the tarball and the gh of
+// the config; never through the new binary.
+func TestTheInstalledPullgateChecksTheNewOne(t *testing.T) {
+	r := newRig(t)
+	sum := r.publish(release{version: "0.3.0"})
+	calls := func() []string {
+		b, err := os.ReadFile(filepath.Join(r.web, "verify-calls"))
+		if err != nil {
+			t.Fatal("verify-release of the installed pullgate was not called")
+		}
+		return strings.Split(strings.TrimSpace(string(b)), "\n")
+	}
+	q := r.ask(release{version: "0.3.0"})
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("want one check before the question, got %q", got)
+	}
+	if res, ms := r.tap(q.Code, "apply"); res != ResInstalled {
+		t.Fatalf("got %q: %+v", res, ms)
+	}
+	lines := calls()
+	if len(lines) != 2 {
+		t.Fatalf("want one more check before the install, got %q", lines)
+	}
+	for _, l := range lines {
+		if len(strings.Fields(l)) != 11 || !strings.HasPrefix(l, "pullgate "+installed+": verify-release ") {
+			t.Fatalf("the check must run in the installed pullgate %s: %q", installed, l)
+		}
+		for _, want := range []string{"verify-release --file /", "/pullgate_0.3.0_linux_amd64.tar.gz --bundle /", "/pullgate_0.3.0.sigstore.json --sha256 " + sum + " --gh " + r.u.Cfg.Updates.GH} {
+			if !strings.Contains(l, want) {
+				t.Errorf("the call %q has no %q", l, want)
+			}
+		}
 	}
 }
 
@@ -644,7 +743,7 @@ func TestDailyNotice(t *testing.T) {
 		t.Fatal("a release gets one notice")
 	}
 	// A security release: it says so first, and comes again each day.
-	r.publish(release{version: "0.3.1", security: true})
+	r.publish(release{version: "0.3.1", security: true, changelog: "## [0.3.1](x) (2026-12-02)\n\n### Security\n\n* a security fix\n"})
 	r.run()
 	m = one(t, r.outbox(), spool.KindNotice, "Security release", "<code>0.3.1</code> is out")
 	if strings.Index(m.Text, "Security release") > strings.Index(m.Text, "is out") {
@@ -849,11 +948,12 @@ func TestSecurityFlagFromTheNotes(t *testing.T) {
 	if strings.Index(m.Text, "Security release") > strings.Index(m.Text, "is out") {
 		t.Fatal("a security release says so first")
 	}
-	// Without CHANGELOG.md the release body still counts, as before.
+	// Without CHANGELOG.md the release body does not count: the release
+	// source gives no body (DESIGN.md section 31), and it is not signed.
 	r.publish(release{version: "0.3.2", security: true})
 	r.run()
-	if m := one(t, r.outbox(), spool.KindNotice, "is out"); !strings.Contains(m.Text, "Security release") || strings.Contains(m.Text, "What changed") {
-		t.Fatalf("without notes, the flag comes from the release as before:\n%s", m.Text)
+	if m := one(t, r.outbox(), spool.KindNotice, "is out"); strings.Contains(m.Text, "Security release") || strings.Contains(m.Text, "What changed") {
+		t.Fatalf("without notes, a release is not a security release:\n%s", m.Text)
 	}
 }
 
@@ -871,4 +971,150 @@ func TestNoNotesFileLeft(t *testing.T) {
 	if _, err := os.Lstat(stale); err == nil {
 		t.Fatal("the notes file must be removed")
 	}
+}
+
+// TestCleanHostThenUpdateThroughTheSource: a host with no pullgate and
+// no plugins installs with the built-in first fetch of install.sh (the
+// fake curl), and the next /update gets its files through the release
+// source, source-github (the fake GitHub server): curl is not used for
+// it (DESIGN.md sections 16 and 31).
+func TestCleanHostThenUpdateThroughTheSource(t *testing.T) {
+	r := newRig(t)
+	if err := os.Remove(r.bin); err != nil {
+		t.Fatal(err)
+	}
+	r.publish(release{version: installed})
+	cmd := exec.Command("/bin/sh", "-c", pullgate.InstallScript, "install.sh", "--bin-dir", filepath.Dir(r.bin), "--gh", r.u.Cfg.Updates.GH)
+	tmp := filepath.Join(filepath.Dir(r.bin), "..", "first-tmp")
+	if err := os.Mkdir(tmp, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd.Env = []string{"PATH=" + r.u.Path, "TMPDIR=" + tmp, "HOME=" + tmp}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the first install: %v\n%s", err, out)
+	}
+	if r.binSays() != "pullgate "+installed {
+		t.Fatalf("after the first install: %q", r.binSays())
+	}
+	calls, err := os.ReadFile(filepath.Join(r.web, "curl-calls"))
+	if err != nil || !strings.Contains(string(calls), "https://github.com/code6x/pullgate/releases/download/v"+installed+"/") {
+		t.Fatalf("the first install did not use its built-in fetch: %q %v", calls, err)
+	}
+	if err := os.Remove(filepath.Join(r.web, "curl-calls")); err != nil {
+		t.Fatal(err)
+	}
+	q := r.ask(release{version: "0.3.0"})
+	if res, ms := r.tap(q.Code, "apply"); res != ResInstalled {
+		t.Fatalf("got %q: %+v", res, ms)
+	}
+	if r.binSays() != "pullgate 0.3.0" {
+		t.Fatalf("after /update: %q", r.binSays())
+	}
+	if calls, err := os.ReadFile(filepath.Join(r.web, "curl-calls")); err == nil {
+		t.Fatalf("/update used curl, not the release source: %q", calls)
+	}
+}
+
+// TestUpdateThroughTheSourceDenies: what the source gives is checked as
+// before; a release without one of its files, or a server that does not
+// answer, installs nothing and asks nothing.
+func TestUpdateThroughTheSourceDenies(t *testing.T) {
+	t.Run("no bundle", func(t *testing.T) {
+		r := newRig(t)
+		r.publish(release{version: "0.3.0"})
+		api := filepath.Join(r.web, "api.github.com/repos/code6x/pullgate/releases/latest")
+		write(t, api, `{"tag_name": "v0.3.0", "assets": [{"name": "pullgate_0.3.0_linux_amd64.tar.gz"}, {"name": "SHA256SUMS"}]}`, 0o644)
+		res, ms := r.update()
+		if res == ResAsked || r.binSays() != "pullgate "+installed {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		one(t, ms, spool.KindNotice, "Could not look for a new release", "no file pullgate_0.3.0.sigstore.json")
+	})
+	t.Run("a changed tarball", func(t *testing.T) {
+		r := newRig(t)
+		r.publish(release{version: "0.3.0", badSum: true})
+		res, ms := r.update()
+		if res == ResAsked || r.binSays() != "pullgate "+installed {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		one(t, ms, spool.KindNotice, "failed a check")
+	})
+	t.Run("no server", func(t *testing.T) {
+		r := newRig(t)
+		r.publish(release{version: "0.3.0"})
+		r.u.Base = "http://127.0.0.1:1"
+		res, ms := r.update()
+		if res == ResAsked || r.binSays() != "pullgate "+installed {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		one(t, ms, spool.KindNotice, "Could not look for a new release")
+	})
+	t.Run("the release is gone after the tap", func(t *testing.T) {
+		r := newRig(t)
+		q := r.ask(release{version: "0.3.0"})
+		if err := os.RemoveAll(filepath.Join(r.web, "api.github.com/repos/code6x/pullgate/releases/tags/v0.3.0")); err != nil {
+			t.Fatal(err)
+		}
+		res, ms := r.tap(q.Code, "apply")
+		if res == ResInstalled || r.binSays() != "pullgate "+installed {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		one(t, ms, spool.KindReply, "cannot get the files of the release")
+		if _, err := os.Lstat(filepath.Join(filepath.Dir(r.bin), ".pullgate.prev")); err == nil {
+			t.Fatal("the old binary is kept after a failure before the install")
+		}
+	})
+}
+
+// TestUpdateWithoutUpdatesGH: with no [updates] gh, install.sh picks the
+// gh itself (DESIGN.md section 15). A good gh of the host checks the
+// release, and no gh is downloaded. With no gh on the host, install.sh
+// downloads the pinned gh; here the fake GitHub does not have it, so the
+// look fails and nothing is offered.
+func TestUpdateWithoutUpdatesGH(t *testing.T) {
+	hostGH := func(r *rig, path string) {
+		t.Helper()
+		line := regexp.MustCompile(`(?m)^host_gh=/usr/bin/gh$`)
+		if n := len(line.FindAllString(r.u.Script, -1)); n != 1 {
+			t.Fatalf("install.sh has %d lines host_gh=/usr/bin/gh, want 1", n)
+		}
+		r.u.Script = line.ReplaceAllString(r.u.Script, "host_gh="+path)
+		r.u.Cfg.Updates.GH = ""
+	}
+	t.Run("the host's gh", func(t *testing.T) {
+		r := newRig(t)
+		gh := r.u.Cfg.Updates.GH
+		hostGH(r, gh)
+		r.publish(release{version: "0.3.0"})
+		q := r.ask(release{version: "0.3.0"})
+		if res, ms := r.tap(q.Code, "apply"); res != ResInstalled {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		b, err := os.ReadFile(filepath.Join(r.web, "verify-calls"))
+		if err != nil {
+			t.Fatal("verify-release of the installed pullgate was not called")
+		}
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if len(lines) != 2 {
+			t.Fatalf("want a check before the question and one on Apply, got %q", lines)
+		}
+		for _, l := range lines {
+			if !strings.HasSuffix(l, " --gh "+gh) {
+				t.Errorf("the check %q does not use the host's gh %s", l, gh)
+			}
+		}
+	})
+	t.Run("no gh on the host", func(t *testing.T) {
+		r := newRig(t)
+		hostGH(r, filepath.Join(t.TempDir(), "missing", "gh"))
+		r.publish(release{version: "0.3.0"})
+		res, ms := r.update()
+		if res != ResChecked {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		one(t, ms, spool.KindNotice, "Could not look for a new release", "cannot download gh_2.102.0_linux_amd64.tar.gz")
+		if _, err := os.Stat(filepath.Join(r.web, "verify-calls")); err == nil {
+			t.Error("verify-release ran without a gh")
+		}
+	})
 }

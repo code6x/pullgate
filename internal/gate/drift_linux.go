@@ -205,7 +205,7 @@ func (e *Env) driftResult(rec *state.Drift, prev, applied, out string, exit int,
 	case 0:
 		rec.Result, rec.Hash, rec.Text, rec.FoundAt = state.DriftNone, "", "", time.Time{}
 		e.Log.Info("no drift: the host matches the applied commit", "sha", applied)
-		if rec.SentHash != "" && e.driftNotice(rec, now, "✅ Drift is gone: the host matches the applied commit "+code(applied)+" again.") {
+		if rec.SentHash != "" && e.driftNotice(rec, now, "✅ Drift is gone: the host matches the applied commit "+code(applied)+" again.", false) {
 			rec.SentHash, rec.SentApplied = "", ""
 		}
 		return DriftNone
@@ -227,7 +227,7 @@ func (e *Env) driftResult(rec *state.Drift, prev, applied, out string, exit int,
 			body += o + "\n"
 		}
 		body += "Found: " + rec.FoundAt.UTC().Format("2006-01-02 15:04 MST")
-		if e.driftNotice(rec, now, body) {
+		if e.driftNotice(rec, now, body, e.Cfg.Drift.Reapply == config.ReapplyAsk) {
 			rec.SentHash, rec.SentApplied, rec.SentAt = hash, applied, now
 		}
 		return DriftFound
@@ -253,7 +253,7 @@ func (e *Env) driftResult(rec *state.Drift, prev, applied, out string, exit int,
 		body += o + "\n"
 	}
 	body += "So pullgate does not know whether the host still matches it. The next notice of a failed drift command comes at most a day later."
-	if e.driftNotice(rec, now, body) {
+	if e.driftNotice(rec, now, body, false) {
 		rec.FailNote = now
 	}
 	return DriftFailed
@@ -261,7 +261,9 @@ func (e *Env) driftResult(rec *state.Drift, prev, applied, out string, exit int,
 
 // driftNotice sends one drift notice, within [limits]
 // drift_notices_per_day. It reports whether it went to the outbox.
-func (e *Env) driftNotice(rec *state.Drift, now time.Time, text string) bool {
+// With button ([drift] reapply = "ask"), it is a drift notice with the
+// button "Apply the same commit again", which works for ReapplyMaxAge.
+func (e *Env) driftNotice(rec *state.Drift, now time.Time, text string, button bool) bool {
 	var recent []time.Time
 	for _, t := range rec.Notices {
 		if d := now.Sub(t); d < 24*time.Hour && d > -24*time.Hour {
@@ -273,7 +275,11 @@ func (e *Env) driftNotice(rec *state.Drift, now time.Time, text string) bool {
 		e.Log.Warn("drift_notices_per_day reached; no notice", "limit", e.Cfg.Limits.DriftNoticesPerDay)
 		return false
 	}
-	if _, err := e.Spool.Send(e.Owners.ListenerGID, spool.Message{Kind: spool.KindNotice, Text: e.head() + "\n" + text}); err != nil {
+	m := spool.Message{Kind: spool.KindNotice, Text: e.head() + "\n" + text}
+	if button {
+		m.Kind, m.Expires = spool.KindDrift, now.Add(ReapplyMaxAge)
+	}
+	if _, err := e.Spool.Send(e.Owners.ListenerGID, m); err != nil {
 		e.Log.Error("write a drift notice to the outbox", "err", err)
 		return false
 	}

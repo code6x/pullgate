@@ -7,7 +7,8 @@
 # 2. Nothing else: no user, no unit, no config, no folder (issues #49,
 #    #55).
 # 3. It publishes the instance as a recipe on a fake GitHub release
-#    server on 127.0.0.1, with a fake gh, and makes a local bare repo as
+#    server on 127.0.0.1 (its files and the release API), with a fake gh,
+#    and makes a local bare repo as
 #    the remote and a fake Telegram on 127.0.0.1 that taps Apply on every
 #    question. Then `pullgate bootstrap --recipe` checks and unpacks the
 #    recipe, makes the users, the directories, the units and the config
@@ -30,6 +31,14 @@
 #    /proc/sys under the real pullgate-drift@.service: each try fails, and
 #    pullgate drift still records the drift and sends its notice. It runs
 #    on the binary under test: with --installed, only after /update.
+#    8c. With the binary under test: the events of steps 5 to 7 reached a
+#    sink-http receiver on 127.0.0.1 with good signatures, delivered by
+#    pullgate-deliver@ as the user pullgate-sink, who cannot read root's
+#    queue or state.
+#    8d. pullgate-boot@.service passes systemd-analyze verify, can be
+#    enabled, does nothing without a staged apply or without a reboot,
+#    and runs health and ends the apply after a boot (a state with
+#    another boot ID).
 # 9. Every unit the README enables is enabled and active.
 # 10. It runs the README "install-test:doctor" block: pullgate doctor must
 #    find no problem.
@@ -267,6 +276,7 @@ sha1="$(commit 'a = 1' 'a good commit')"
 install -d -m 0755 -o root -g root "$lib"
 install -d -m 0755 -o root -g root "$out"
 rport=18445
+uport=18448 # the fake release server of /update (step 3b)
 rweb="$out/releases"
 rgh="$lib/recipe-gh"
 cat >"$rgh" <<'EOF'
@@ -276,19 +286,28 @@ cat >"$rgh" <<'EOF'
 set -eu
 if [ "$1" = --version ]; then echo "gh version 2.100.0 (2026-01-01)"; exit 0; fi
 [ "$1 $2" = "attestation verify" ] || exit 9
-f=$3
-shift 3
+# An older pullgate gives the file first; a newer one after "--".
+f=
+case $3 in
+-*) shift 2 ;;
+*) f=$3; shift 3 ;;
+esac
 self=0
+id=https://github.com/example-org/example-recipe/.github/workflows/release.yml@refs/heads/main
 while [ $# -gt 0 ]; do
 	case $1 in
+	--) f=$2; shift 2 ;;
 	--repo) [ "$2" = example-org/example-recipe ] || exit 1; shift 2 ;;
-	--cert-identity) [ "$2" = https://github.com/example-org/example-recipe/.github/workflows/release.yml@refs/heads/main ] || exit 1; shift 2 ;;
+	--cert-identity) [ "$2" = "$id" ] || exit 1; shift 2 ;;
+	--cert-oidc-issuer) [ "$2" = https://token.actions.githubusercontent.com ] || exit 1; shift 2 ;;
 	--deny-self-hosted-runners) self=1; shift ;;
 	*) shift 2 ;;
 	esac
 done
 [ "$self" = 1 ] || exit 1
-printf '[{"verificationResult":{"statement":{"subject":[{"name":"%s","digest":{"sha256":"%s"}}]}}}]' "$(basename "$f")" "$(sha256sum "$f" | cut -d ' ' -f 1)"
+[ -n "$f" ] || exit 1
+printf '[{"verificationResult":{"statement":{"predicateType":"https://slsa.dev/provenance/v1","subject":[{"name":"%s","digest":{"sha256":"%s"}}]},' "$(basename "$f")" "$(sha256sum "$f" | cut -d ' ' -f 1)"
+printf '"signature":{"certificate":{"issuer":"https://token.actions.githubusercontent.com","subjectAlternativeName":"%s","sourceRepositoryURI":"https://github.com/example-org/example-recipe","buildSignerURI":"%s","sourceRepositoryRef":"refs/heads/main","runnerEnvironment":"github-hosted"}}}}]' "$id" "$id"
 EOF
 chown root:root "$rgh"
 chmod 0755 "$rgh"
@@ -364,6 +383,11 @@ EOF
 	tar -C "$rdir" --owner=0 --group=0 --numeric-owner -czf "$rel/loop_$1_recipe.tar.gz" .
 	(cd "$rel" && sha256sum "loop_$1_recipe.tar.gz" >SHA256SUMS)
 	printf '{}\n' >"$rel/loop_$1_recipe.sigstore.json"
+	# The release API that source-github asks for the files of the
+	# release (DESIGN.md section 31).
+	api="$rweb/api/v3/repos/example-org/example-recipe/releases/tags"
+	install -d -m 0755 "$api"
+	printf '{"tag_name":"v%s","assets":[{"name":"loop_%s_recipe.tar.gz"},{"name":"SHA256SUMS"},{"name":"loop_%s_recipe.sigstore.json"}]}\n' "$1" "$1" "$1" >"$api/v$1"
 	rm -rf "$rdir"
 }
 make_recipe 1.0.0
@@ -375,9 +399,13 @@ python3 -I "$here/faketg.py" "$port" "$tglog" --tap "$texts" &
 tgpid=$!
 python3 -I -m http.server --bind 127.0.0.1 --directory "$rweb" "$rport" >/dev/null 2>&1 &
 relpid=$!
+sinkpid=""
+updpid=""
 cleanup() {
 	kill "$tgpid" 2>/dev/null || true
+	[ -z "$sinkpid" ] || kill "$sinkpid" 2>/dev/null || true
 	kill "$relpid" 2>/dev/null || true
+	[ -z "$updpid" ] || kill "$updpid" 2>/dev/null || true
 	rm -rf "$work"
 	if [ -f /usr/bin/curl.full-loop ]; then
 		mv -f /usr/bin/curl.full-loop /usr/bin/curl
@@ -466,6 +494,13 @@ if [ -n "$update_to" ]; then
 		install -d -m 0755 "$api/tags"
 		printf '{"tag_name": "v%s", "body": "## v%s\\n\\n### Bug Fixes\\n\\n* a fix\\n"}\n' "$1" "$1" >"$api/latest"
 		cp "$api/latest" "$api/tags/v$1"
+		# The same release for source-github (DESIGN.md section 31): the
+		# API under /api/v3 of the fake release server on 127.0.0.1:$uport,
+		# with the names of the files.
+		api3="$web/github.com/api/v3/repos/code6x/pullgate/releases"
+		install -d -m 0755 "$api3/tags"
+		printf '{"tag_name": "v%s", "assets": [{"name": "pullgate_%s_linux_%s.tar.gz"}, {"name": "SHA256SUMS"}, {"name": "pullgate_%s.sigstore.json"}]}\n' "$1" "$1" "$arch" "$1" >"$api3/latest"
+		cp "$api3/latest" "$api3/tags/v$1"
 		[ $# -eq 2 ] || return 0
 		dl="$web/github.com/code6x/pullgate/releases/download/v$1"
 		stage="$(mktemp -d)"
@@ -506,18 +541,41 @@ cp "\$file" "\$out"
 FAKE
 	chmod 0755 /usr/bin/curl
 	# The fake gh: the build under test has no attestation. It writes down
-	# each call. [updates] gh names it, as install.sh --gh does.
+	# each call. [updates] gh names it, as install.sh --gh does. With
+	# --format json (verify-gh in pullgate verify-release, which a build
+	# with install.sh --verify-with-installed runs), it prints what gh
+	# prints for a good bundle of the release workflow: the claims of the
+	# file, its last argument, with the SHA-256 of that file.
 	cat >"$lib/gh" <<FAKE
 #!/bin/sh
 echo "\$*" >>"$out/gh-calls"
 if [ "\$1" = --version ]; then
 	echo "gh version 2.102.0 (2026-09-30)"
+	exit 0
 fi
-exit 0
+case " \$* " in
+*" --format json "*) ;;
+*) exit 0 ;;
+esac
+for f; do :; done
+sum=\$(sha256sum <"\$f") || exit 1
+id=https://github.com/code6x/pullgate/.github/workflows/release.yml@refs/heads/main
+printf '[{"verificationResult":{"statement":{"predicateType":"https://slsa.dev/provenance/v1","subject":[{"name":"%s","digest":{"sha256":"%s"}}]},"signature":{"certificate":{"issuer":"https://token.actions.githubusercontent.com","subjectAlternativeName":"%s","sourceRepositoryURI":"https://github.com/code6x/pullgate","sourceRepositoryIdentifier":"1453931786","buildSignerURI":"%s","sourceRepositoryRef":"refs/heads/main","runnerEnvironment":"github-hosted"}}}}]\n' "\${f##*/}" "\${sum%% *}" "\$id" "\$id"
 FAKE
 	chown root:root "$lib/gh"
 	chmod 0755 "$lib/gh"
 	printf '\n[updates]\ngh = "%s"\n' "$lib/gh" >>/etc/pullgate/listener.toml
+	# The build under test gets the files of /update through source-github
+	# from a fake release server; an installed release before it uses
+	# install.sh and the fake curl, and does not know the key. An
+	# installed release that knows the key (its binary has the text of
+	# the check) gets it too.
+	install -d -m 0755 "$web/github.com"
+	python3 -I -m http.server --bind 127.0.0.1 --directory "$web/github.com" "$uport" >/dev/null 2>&1 &
+	updpid=$!
+	if [ -z "$installed" ] || grep -q -a -F 'updates.test_server' /usr/local/bin/pullgate; then
+		printf 'test_server = "http://127.0.0.1:%s"\n' "$uport" >>/etc/pullgate/listener.toml
+	fi
 fi
 
 step "4. What bootstrap made: users, directories, units"
@@ -533,6 +591,40 @@ if [ -n "$start_units" ]; then
 	check_shipped_units "$start_units"
 elif [ -z "$installed" ] || [ -z "$update_to" ]; then
 	check_shipped_units "$top/contrib/systemd"
+fi
+
+# A sink for the events (DESIGN.md section 28): sink-http to a fake
+# receiver on 127.0.0.1, as its own user. Only with the binary under test:
+# a published release may not know [[sink]].
+sinklog=""
+if [ -z "$installed" ]; then
+	step "4b. A sink: sink-http to a fake receiver, as the user pullgate-sink"
+	id pullgate-sink >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin pullgate-sink
+	sport=18447
+	sinklog="$(mktemp)"
+	chmod 0644 "$sinklog"
+	secret_file="/etc/pullgate/$name.hooks-secret"
+	head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$secret_file"
+	chown pullgate-sink "$secret_file"
+	chmod 0600 "$secret_file"
+	python3 -I "$here/fakesink.py" "$sport" "$secret_file" "$sinklog" &
+	sinkpid=$!
+	i=0
+	until python3 -I -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 1)' "$sport" 2>/dev/null; do
+		i=$((i + 1))
+		[ "$i" -lt 20 ] || die "the fake receiver did not start on 127.0.0.1:$sport"
+		sleep 0.5
+	done
+	cat >>"/etc/pullgate/$name.toml" <<SINK
+
+[[sink]]
+name = "hooks"
+plugin = "code6x.pullgate/sink-http"
+secret_file = "$secret_file"
+[sink.settings]
+url = "http://127.0.0.1:$sport/pullgate"
+SINK
+	pullgate doctor "$name" | grep -F "sink hooks" || err "pullgate doctor shows no line for the sink"
 fi
 
 step "5. A good commit: ask, tap, apply"
@@ -647,6 +739,13 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % s
 	[ -f /etc/systemd/system/pullgate-listen.service.d/loop.conf ] || err "/update removed a drop-in"
 	[ "$(grep -c '^attestation verify' "$out/gh-calls" || true)" -ge 2 ] ||
 		err "gh attestation verify must run before the question and again on Apply"
+	# A build under test has pullgate verify-release, so its install.sh
+	# lets the installed pullgate check the new one (verify-gh asks gh
+	# for JSON). A published start may be older than that.
+	if [ -z "$installed" ]; then
+		[ "$(grep -c -e '--format json' "$out/gh-calls" || true)" -ge 2 ] ||
+			err "the installed pullgate (pullgate verify-release) must check the release before the question and again on Apply"
+	fi
 	[ ! -e /usr/local/bin/.pullgate.prev ] || err "the old binary is still kept after a good update"
 	i=0
 	while [ "$i" -lt 30 ] && [ -n "$(ls -A /var/spool/pullgate/_update/outbox)" ]; do
@@ -751,6 +850,119 @@ EOF
 	listener_read_all "after the drift report"
 fi
 
+if [ -n "$sinklog" ]; then
+	step "8c. The events reached the sink, outside the lock, as its own user"
+	i=0
+	until grep -q 'ok dev.pullgate.rolled_back ' "$sinklog"; do
+		i=$((i + 1))
+		if [ "$i" -ge 90 ]; then
+			cat "$sinklog"
+			journalctl --no-pager -o cat -u "pullgate-deliver@$name.service" | tail -40 || true
+			die "the event rolled_back did not reach the fake receiver"
+		fi
+		systemctl start "pullgate-deliver@$name.service" || true
+		sleep 2
+	done
+	cat "$sinklog"
+	for ev in question_sent approved apply_started applied failed rollback_started rolled_back; do
+		grep -q "^ok dev.pullgate.$ev " "$sinklog" || err "the receiver got no $ev event"
+	done
+	if grep -q '^bad' "$sinklog"; then
+		err "the receiver got an event with a bad signature or content type"
+	fi
+	want "/var/lib/pullgate/$name/events" "root root 700"
+	want "/var/lib/pullgate/$name/events/hooks" "root root 700"
+	# The sink's user cannot read root's queue or state.
+	for f in "/var/lib/pullgate/$name/events/hooks/status.json" "/var/lib/pullgate/$name/events/seq" "/var/lib/pullgate/$name/state.json"; do
+		[ -f "$f" ] || err "$f is not there, so the read test of the sink's user means nothing"
+		if runuser -u pullgate-sink -- cat "$f" >/dev/null 2>&1; then
+			err "the sink's user can read $f"
+		fi
+	done
+	journalctl --sync || true
+	journalctl --no-pager -o cat -u "pullgate-deliver@$name.service" | grep -q 'msg="deliver: accepted"' || err "pullgate-deliver@$name.service logged no accepted event"
+	# The receiver logs before it answers: wait until the deliverer has
+	# removed the last event too.
+	i=0
+	until pullgate status "$name" | grep -E '^sink: +sink hooks: 0 waiting'; do
+		i=$((i + 1))
+		if [ "$i" -ge 30 ]; then
+			err "pullgate status does not show the sink with nothing waiting"
+			break
+		fi
+		systemctl start "pullgate-deliver@$name.service" || true
+		sleep 1
+	done
+fi
+
+# The boot unit of an apply that ends with a reboot (DESIGN.md section
+# 10). It needs the binary under test, as 8b does. CI cannot reboot, so a
+# reboot is a state.json in phase boot with a boot ID that is not this
+# boot's: the same as a power loss after the staging.
+if [ -n "$installed" ] && [ -z "$update_to" ]; then
+	step "8d. pullgate-boot@.service: skipped, pullgate $installed may not have it. Use --update-to"
+else
+	step "8d. pullgate-boot@.service: verify, enable, and health after a boot"
+	unit=/etc/systemd/system/pullgate-boot@.service
+	[ -f "$unit" ] || err "$unit was not installed"
+	want "$unit" "root root 644"
+	vout="$(systemd-analyze verify --man=no "$unit" 2>&1)" || err "systemd-analyze verify $unit failed: $vout"
+	# Only messages about our own unit count, as in the CI job of the
+	# example units.
+	if printf '%s\n' "$vout" | grep -F 'pullgate-boot@'; then
+		err "systemd-analyze verify $unit printed a message about it (above)"
+	fi
+	systemctl enable "pullgate-boot@$name.service" || err "systemctl enable pullgate-boot@$name.service failed"
+	[ "$(systemctl is-enabled "pullgate-boot@$name.service" 2>/dev/null || true)" = enabled ] || err "pullgate-boot@$name.service is not enabled"
+	stf="/var/lib/pullgate/$name/state.json"
+	# boot_unit RESULT: start the unit, wait for its end, and check that
+	# it logged result=RESULT.
+	boot_unit() {
+		since="$(date '+%Y-%m-%d %H:%M:%S')"
+		sleep 1
+		systemctl start "pullgate-boot@$name.service" || err "pullgate-boot@$name.service did not start"
+		i=0
+		while [ "$i" -lt 60 ] && systemctl is-active --quiet "pullgate-boot@$name.service"; do
+			i=$((i + 1))
+			sleep 1
+		done
+		journalctl --sync || true
+		journalctl --no-pager -o cat -u "pullgate-boot@$name.service" --since "$since" | grep -q "result=$1" ||
+			err "pullgate-boot@$name.service did not log result=$1: $(journalctl --no-pager -o cat -u "pullgate-boot@$name.service" --since "$since" | tail -n 5)"
+	}
+	# stage BOOT_ID: the phase boot of the applied commit, as apply
+	# writes it after exit 10.
+	stage() {
+		python3 -I -c 'import json, sys
+p, boot = sys.argv[1], sys.argv[2]
+with open(p) as f:
+    st = json.load(f)
+st["in_progress"] = {"phase": "boot", "sha": st["applied"], "old_sha": "", "started": "2026-01-01T00:00:00Z", "boot_id": boot, "staged": "2026-01-01T00:00:00Z"}
+with open(p, "w") as f:
+    json.dump(st, f, indent=2)' "$stf" "$1" || err "could not write the phase boot to $stf"
+	}
+	# 1. No phase boot: it does nothing.
+	boot_unit nothing
+	# 2. The same boot ID: not rebooted yet; the phase stays.
+	stage "$(cat /proc/sys/kernel/random/boot_id)"
+	boot_unit waiting-for-reboot
+	grep -q '"phase": "boot"' "$stf" || err "the phase boot is gone without a reboot"
+	pullgate status "$name" | grep -q '^in progress: *boot: waiting for the reboot since ' || err "pullgate status does not show the wait for the reboot"
+	# 3. Another boot ID (a reboot): health runs and ends the apply.
+	stage 00000000-0000-4000-8000-000000000000
+	boot_unit applied
+	if grep -q in_progress "$stf"; then
+		err "health after the boot did not end the phase boot"
+	fi
+	want "$stf" "root root 600"
+	wait_text "Health after the boot passed." 60 || err "no report after the boot reached the fake Telegram"
+	systemctl disable "pullgate-boot@$name.service" || err "systemctl disable pullgate-boot@$name.service failed"
+	if journalctl --no-pager -o cat -u "pullgate-boot@$name.service" | grep -E 'level=ERROR'; then
+		err "pullgate-boot@$name.service logged an error (above)"
+	fi
+	listener_read_all "after the boot unit"
+fi
+
 step "9. Every unit that bootstrap enables"
 units="$(pullgate units | python3 -I -c 'import json, sys; print("\n".join(sorted(json.load(sys.stdin)["enable"])))' | sed "s/NAME/$name/g")"
 n=0
@@ -778,9 +990,10 @@ if printf '%s\n' "$doctor_out" | grep -q '^PROBLEM'; then
 fi
 # A note is no problem, but here every check must be ok: only the note
 # that Telegram was not checked (no --telegram), and the note that check
-# and summary use the default sandbox (check_sandbox, issue #86), are
-# expected.
-if printf '%s\n' "$doctor_out" | grep '^note' | grep -v -e '^note *telegram: not checked' -e '^note *check sandbox: default '; then
+# and summary use the default sandbox (check_sandbox, issue #86), and
+# the note of [updates] test_server (the fake release server of this
+# test), are expected.
+if printf '%s\n' "$doctor_out" | grep '^note' | grep -v -e '^note *telegram: not checked' -e '^note *check sandbox: default ' -e '^note *updates: \[updates\] test_server is set'; then
 	err "pullgate doctor printed a note (above); on this host every check must be ok"
 fi
 

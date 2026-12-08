@@ -1,0 +1,36 @@
+# pullgate apply NAME --after-boot: health after the boot, for an apply
+# that ends with a reboot (DESIGN.md section 10). Enable it only when the
+# instance config sets [commands] reboot:
+#   systemctl enable pullgate-boot@config-repo.service
+# At each boot it acts only when an apply (or a rollback) was staged
+# before the boot; else it does nothing. It runs the owner's health
+# command as root, like pullgate-apply@.service. When health fails and
+# on_failure = "rollback", it also runs the rollback apply and may run the
+# reboot command again. So if you gave pullgate-apply@.service a drop-in
+# for what apply and health need, give this one the same.
+#
+# Type=exec, not oneshot: the boot is done as soon as this starts. So a
+# health command can wait for the end of the boot
+# (systemctl is-system-running --wait) without waiting for itself.
+[Unit]
+Description=pullgate health after the boot for %i
+After=multi-user.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=exec
+ExecStart=/usr/local/bin/pullgate apply %i --after-boot
+SyslogIdentifier=pullgate
+UMask=0022
+KillMode=control-group
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
