@@ -104,6 +104,12 @@ jobs:
             *) echo "::error::install.sh would get the variable $n; run_installer must give it only PATH and GITHUB_TOKEN"; exit 1 ;;
             esac
           done
+          for n in PATH GITHUB_TOKEN; do
+            case " $names " in
+            *" $n "*) ;;
+            *) echo "::error::install.sh would not get $n; check run_installer"; exit 1 ;;
+            esac
+          done
           run_installer sh ./install.sh --version "$VERSION"
           /usr/local/bin/pullgate --version
       # Since 0.5.0, each tarball holds CHANGELOG.md for the notes of the

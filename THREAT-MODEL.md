@@ -613,7 +613,8 @@ scopes is enough. In CI the workflows give `install.sh` the job's own
 read-only token on the standard input of `sudo env -i PATH=...`, so the
 script gets only `PATH` and `GITHUB_TOKEN`, and the token is never on a
 command line. (sudo's own `env_reset` is not enough: the runner's sudo
-keeps many variables of the job.)
+keeps many variables of the job.) A sudo with `log_input` would write the
+standard input, so the token, to its I/O log; the runner does not set it.
 
 ### T18. Many check requests
 
