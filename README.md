@@ -97,12 +97,20 @@ removes it from the environment of every program it runs (gh and the new
 pullgate get no token), and gives it to curl on its standard input, never
 on a command line. It must have only `A-Z`, `a-z`, `0-9` and `_`, `sh` must
 have `printf` as a builtin (dash and bash have), and curl must be 7.83.0
-or newer; else the script stops. The token changes no check. To pass it
-on as root, use `sudo --preserve-env=GITHUB_TOKEN sh /root/install.sh`
-from a shell where it is set, not `env -i ... GITHUB_TOKEN=...`: a command
-line shows the token to every user of the host. sudo's `env_reset` is not
-`env -i`: the variables of the `env_keep` list of sudoers stay too. Check
-them with `sudo --preserve-env=GITHUB_TOKEN env | cut -d= -f1`.
+or newer; else the script stops. The token changes no check. Never put
+the token on a command line (`env -i ... GITHUB_TOKEN=...`): a command
+line shows it to every user of the host. To start the script with a clean
+environment and the token, give the token on the standard input, from a
+root shell where `GITHUB_TOKEN` is set (`printf` is a builtin of bash):
+
+```sh
+printf '%s\n' "$GITHUB_TOKEN" | env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+  sh -c 'IFS= read -r GITHUB_TOKEN && export GITHUB_TOKEN && exec sh /root/install.sh'
+```
+
+`sudo --preserve-env=GITHUB_TOKEN sh /root/install.sh` works too, but
+sudo's `env_reset` is not `env -i`: the variables of the `env_keep` list
+of sudoers stay, and some hosts keep many.
 
 What it does and
 what it trusts: [DESIGN.md](DESIGN.md) section 16 and

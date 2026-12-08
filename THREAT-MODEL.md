@@ -610,9 +610,10 @@ What is left: a user who can read the environment of root's process (root
 itself) can read it, as before the script ran. Give it a token with no
 permissions it does not need; for a public repository a token with no
 scopes is enough. In CI the workflows give `install.sh` the job's own
-read-only token, through `sudo --preserve-env=GITHUB_TOKEN` (sudo's
-`env_reset` removes the rest of the job's environment), never on a
-command line.
+read-only token on the standard input of `sudo env -i PATH=...`, so the
+script gets only `PATH` and `GITHUB_TOKEN`, and the token is never on a
+command line. (sudo's own `env_reset` is not enough: the runner's sudo
+keeps many variables of the job.)
 
 ### T18. Many check requests
 
