@@ -229,7 +229,7 @@ jobs:
               sh -c 'IFS= read -r GITHUB_TOKEN && export GITHUB_TOKEN && exec "$@"' sh "$@"
           }
           # Show that it is clean: the names only, never a value.
-          names="$(run_installer sh -c 'env | cut -d= -f1 | sort')"
+          names="$(run_installer sh -c 'env | cut -d= -f1 | sort' | tr '\n' ' ')"
           echo "The environment of install.sh:" $names
           for n in $names; do
             case "$n" in
