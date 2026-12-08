@@ -83,7 +83,8 @@ goes into core and what goes into a recipe.
 - `docs/releasing.md` - how releases are made and checked. Only the owner
   merges a release pull request (`chore(main): release …`).
 - `.claude/agents/security-reviewer.md` - the security review every change
-  gets.
+  gets. `.agents/skills/security-reviewer/SKILL.md` is its Codex form: a
+  thin skill that only points to the agent file.
 
 ## Commands
 
@@ -119,6 +120,10 @@ go test -race -tags e2e ./test/e2e/...   # needs git
 - **Every change gets a security review** by the agent in
   `.claude/agents/security-reviewer.md` before it is committed. Fix what it
   finds. If you do not fix a finding, say why in the pull request.
+  Claude Code: run it as the `security-reviewer` subagent. Codex: use the
+  `security-reviewer` skill (it reads and applies the same file). The agent
+  file is the one source: when you add or rename an agent, or change its
+  `description`, change its skill in `.agents/skills/` the same way.
 - **If a change alters** what a message shows, what root or the listener
   checks, what runs as which user, or where a file goes, update DESIGN.md
   and THREAT-MODEL.md in the same pull request. If it changes the config, a
