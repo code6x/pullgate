@@ -204,6 +204,15 @@ jobs:
         working-directory: previous-release
         env:
           VERSION: ${{ steps.previous.outputs.version }}
+          # The job's own token (contents: read). install.sh sends it only
+          # to https://api.github.com/, so the GitHub API does not refuse
+          # the call for the shared address of the runner (issue #127). An
+          # install.sh older than this change does not use it, but the
+          # programs it runs (the checked release among them) can see it;
+          # the token is read-only. sudo resets the environment
+          # (env_reset) and passes on only this variable of the job,
+          # never on a command line.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           # Match install-release.yml: install.sh checks the bin directory
           # and all its parents, including the runner's /usr/local/bin.
@@ -211,7 +220,29 @@ jobs:
             sudo chown root:root "$d"
             sudo chmod go-w "$d"
           done
-          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh ./install.sh --version "$VERSION"
+          # The installer starts from a clean environment: only the
+          # variables that sudo sets, and GITHUB_TOKEN. The names only.
+          names="$(sudo --preserve-env=GITHUB_TOKEN sh -c 'env | cut -d= -f1 | sort')"
+          echo "The environment of install.sh:" $names
+          for n in $names; do
+            case "$n" in
+            HOME | LOGNAME | MAIL | PATH | SHELL | TERM | USER | SUDO_COMMAND | SUDO_GID | SUDO_HOME | SUDO_UID | SUDO_USER | GITHUB_TOKEN | PWD | OLDPWD | SHLVL | _) ;;
+            *) echo "::error::sudo passes $n to install.sh; check the sudo env_keep of the runner"; exit 1 ;;
+            esac
+          done
+          # The installer of a release before this change asks the API
+          # with no token, so it gets up to three tries, 60 seconds apart.
+          # install.sh installs nothing when a check fails.
+          for try in 1 2 3; do
+            if sudo --preserve-env=GITHUB_TOKEN sh ./install.sh --version "$VERSION"; then
+              exit 0
+            fi
+            if [ "$try" -lt 3 ]; then
+              echo "::warning::install.sh failed (try $try of 3); trying again in 60 seconds"
+              sleep 60
+            fi
+          done
+          exit 1
       - name: The README install, a good commit, a failed one, and /update
         if: matrix.start == 'build'
         # The install commands come from README.md itself. Root and the

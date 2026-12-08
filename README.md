@@ -84,7 +84,27 @@ again, or replaces a build of unknown version. Exit codes: 0 done or nothing
 to do, 1 failure (nothing was installed), 64 wrong usage. To get the
 script of one release, put its tag (`vX.Y.Z`) in the URL instead of `main`.
 To start it with a clean environment, run it as
-`env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh /root/install.sh`. What it does and
+`env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh /root/install.sh`.
+
+The script asks the GitHub API (`api.github.com`) for the release. With no
+token, GitHub allows 60 such requests an hour for each IP address, and a
+shared address (a CI runner, a NAT) can get `403`. `GITHUB_TOKEN` is
+optional: when it is set, the script sends it only to
+`https://api.github.com/`, never to a download of a release file or of gh,
+and never to another host after a redirect. Any GitHub token works; it
+needs no permissions for a public repository. The script reads it once,
+removes it from the environment of every program it runs (gh and the new
+pullgate get no token), and gives it to curl on its standard input, never
+on a command line. It must have only `A-Z`, `a-z`, `0-9` and `_`, `sh` must
+have `printf` as a builtin (dash and bash have), and curl must be 7.83.0
+or newer; else the script stops. The token changes no check. To pass it
+on as root, use `sudo --preserve-env=GITHUB_TOKEN sh /root/install.sh`
+from a shell where it is set, not `env -i ... GITHUB_TOKEN=...`: a command
+line shows the token to every user of the host. sudo's `env_reset` is not
+`env -i`: the variables of the `env_keep` list of sudoers stay too. Check
+them with `sudo --preserve-env=GITHUB_TOKEN env | cut -d= -f1`.
+
+What it does and
 what it trusts: [DESIGN.md](DESIGN.md) section 16 and
 [THREAT-MODEL.md](THREAT-MODEL.md) T17.
 

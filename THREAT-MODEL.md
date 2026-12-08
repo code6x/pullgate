@@ -567,7 +567,9 @@ The new binary runs only after the attestation passed. Every download has
 a size limit, uses HTTPS only with TLS 1.2 or newer, and reads no
 `.curlrc`. The script removes a list of variables that change `tar`,
 `gzip`, `curl`, OpenSSL, gh, name lookups, libc and the dynamic loader, sets
-`LC_ALL=C`, and as root uses a fixed `PATH`. pullgate and gh run with a time
+`LC_ALL=C`, and as root uses a fixed `PATH`. It also removes the token
+variables (`GH_TOKEN`, `GITHUB_TOKEN` and the others for gh) after it read
+`GITHUB_TOKEN` into a variable that is not exported. pullgate and gh run with a time
 limit (`timeout`), and curl has its own. It writes the new file to the disk before the rename. gh runs with no token and an empty config. Only root may
 change the bin directory, the old binary, `TMPDIR`, the new temporary
 directory and the `--gh` file, and each directory above them. A directory
@@ -588,6 +590,29 @@ variables stay on purpose: TLS and the attestation protect what comes
 through a proxy. The old binary runs once, as root, to print its version; only
 root can change it, so this gives nothing new to an attacker. The script
 restarts nothing.
+
+*The optional token* (`GITHUB_TOKEN`, issue #127). It only lifts the rate
+limit of the GitHub API; the release, `SHA256SUMS`, the attestation and
+the version are checked as without it. The risk is that it leaks.
+Defense: it goes only to a URL that starts with `https://api.github.com/`,
+never to a release file or to the download of gh, and never on a
+command line (`ps` shows that to every user): curl reads it from a config
+on its standard input, and `printf`, a builtin of `sh` (the script checks
+it), writes it there. curl 7.83.0 and newer never send a header of a
+config to another host or port after a redirect (the script refuses an
+older curl), and
+`--proto-redir '=https'` keeps a redirect on HTTPS. Through a proxy, the
+header is inside the TLS connection to `api.github.com`. The script never
+prints it, and refuses a value with a character that a GitHub token does
+not have, so it cannot add a line to the config of curl. No program of
+the script gets it in its environment: not gh, not the new pullgate.
+What is left: a user who can read the environment of root's process (root
+itself) can read it, as before the script ran. Give it a token with no
+permissions it does not need; for a public repository a token with no
+scopes is enough. In CI the workflows give `install.sh` the job's own
+read-only token, through `sudo --preserve-env=GITHUB_TOKEN` (sudo's
+`env_reset` removes the rest of the job's environment), never on a
+command line.
 
 ### T18. Many check requests
 

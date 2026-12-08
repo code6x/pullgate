@@ -121,6 +121,10 @@ Before it installs anything, it checks the SHA-256 and the build
 attestation of the release, and the version of the new pullgate. It
 restarts nothing.
 
+GITHUB_TOKEN (optional): a GitHub token. The script sends it only to the
+GitHub API (https://api.github.com/), so the API allows more requests
+than the 60 an hour of an IP address with no token. It changes no check.
+
 Exit codes: 0 done or nothing to do, 1 failure, 64 wrong usage.
 EOF
 }
@@ -213,7 +217,11 @@ check_tools() {
 #   - GH_DEBUG, GH_PAGER, PAGER, GH_BROWSER, BROWSER: what gh prints and
 #     runs;
 #   - CDPATH and IFS: how cd finds a directory and how the shell splits
-#     words.
+#     words;
+#   - GH_TOKEN, GITHUB_TOKEN, GH_HOST, GH_ENTERPRISE_TOKEN,
+#     GITHUB_ENTERPRISE_TOKEN: a token or a host for gh, the new pullgate
+#     or any other program. main reads GITHUB_TOKEN before, for the API
+#     calls of download only.
 # The proxy variables (https_proxy and the others) stay: some hosts need a
 # proxy, and TLS and the attestation protect what comes through it.
 # Variables that act before the first line runs (for example SHELLOPTS
@@ -224,7 +232,8 @@ clean_env() {
 		SSLKEYLOGFILE OPENSSL_CONF OPENSSL_MODULES OPENSSL_ENGINES \
 		LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT GCONV_PATH \
 		LD_DEBUG LD_DEBUG_OUTPUT LD_PROFILE LD_PROFILE_OUTPUT GLIBC_TUNABLES MALLOC_TRACE MALLOC_CHECK_ MALLOC_PERTURB_ \
-		HOSTALIASES RES_OPTIONS LOCALDOMAIN GODEBUG GH_DEBUG GH_PAGER PAGER GH_BROWSER BROWSER CDPATH IFS
+		HOSTALIASES RES_OPTIONS LOCALDOMAIN GODEBUG GH_DEBUG GH_PAGER PAGER GH_BROWSER BROWSER CDPATH IFS \
+		GH_TOKEN GITHUB_TOKEN GH_HOST GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 	LC_ALL=C
 	export LC_ALL
 	uid=$(
@@ -544,9 +553,66 @@ make_tmp() {
 # also after a redirect, with TLS 1.2 or newer, with retries and a time
 # limit. An HTTP error is a failure. -q comes first, so curl reads no
 # .curlrc.
+#
+# With a token (api_token, from GITHUB_TOKEN; read_token), only a URL that
+# starts with https://api.github.com/ gets the header "Authorization:
+# Bearer TOKEN". A token only lifts the rate limit of the API: the
+# release, SHA256SUMS and the attestation are checked as without one. The
+# header goes to curl through a config on its standard input (--config -),
+# never on its command line, which every user of the host can read (ps).
+# printf is a builtin of sh (read_token checks it), so it does not show
+# the token either. These calls follow a redirect too, but curl 7.83.0 and
+# newer never send a header of -H or of a config to another host, or to
+# another port, after a redirect (only --location-trusted would; 7.58.0
+# fixed the host, 7.83.0 the port), and --proto-redir keeps them on HTTPS;
+# read_token refuses an older curl. A release file and gh never get the
+# header.
 download() {
+	case $1 in
+	https://api.github.com/*)
+		if [ -n "$api_token" ]; then
+			printf 'header = "Authorization: Bearer %s"\n' "$api_token" |
+				curl -q --config - --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
+					--retry 3 --connect-timeout 30 --max-time 600 --max-filesize "$3" --output "$2" "$1"
+			return
+		fi
+		;;
+	esac
 	curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
 		--retry 3 --connect-timeout 30 --max-time 600 --max-filesize "$3" --output "$2" "$1" </dev/null
+}
+
+# read_token checks the token that main read from GITHUB_TOKEN into
+# api_token. Only the letters A-Z and a-z, the digits and _ may be in it,
+# as in every GitHub token, at most 255 of them: so it cannot break the
+# config line of download. printf must be a builtin of the shell, so the
+# token is never on the command line of a program. curl must be 7.83.0 or
+# newer, so that the header never follows a redirect to another host or
+# port. The error never shows the token.
+read_token() {
+	if [ -z "$api_token" ]; then
+		return 0
+	fi
+	case $api_token in
+	*[!A-Za-z0-9_]*) die "GITHUB_TOKEN has a character that a GitHub token does not have (only A-Z, a-z, 0-9 and _); set it to a GitHub token, or unset it to ask GitHub with no token" ;;
+	esac
+	if [ "${#api_token}" -gt 255 ]; then
+		die "GITHUB_TOKEN is longer than 255 characters, so it is not a GitHub token; set it to a GitHub token, or unset it to ask GitHub with no token"
+	fi
+	if [ "$(command -v printf)" != printf ]; then
+		die "printf is not a builtin of this sh, so GITHUB_TOKEN would be on a command line that every user can see; run the script with dash or bash, or unset GITHUB_TOKEN"
+	fi
+	curl_line=$(curl -q --version </dev/null) || die "cannot run curl --version; check that curl works"
+	curl_version=${curl_line#curl }
+	curl_version=${curl_version%%[!0-9.]*}
+	if ! is_version "$curl_version"; then
+		die "cannot read the version of curl, and an old curl may send GITHUB_TOKEN to another host after a redirect; update curl, or unset GITHUB_TOKEN"
+	fi
+	compare_versions "$curl_version" 7.83.0
+	if [ "$cmp" -lt 0 ]; then
+		die "curl $curl_version is older than 7.83.0 and may send GITHUB_TOKEN to another host or port after a redirect; update curl, or unset GITHUB_TOKEN"
+	fi
+	say "GITHUB_TOKEN is set: the calls to the GitHub API send it, no other call does."
 }
 
 # limited runs the program $2 with its arguments, at most $1 seconds.
@@ -989,6 +1055,14 @@ main() {
 	# A signal ends the script through exit, so the EXIT trap runs too.
 	trap on_signal HUP INT PIPE TERM
 
+	# The token for the GitHub API, read once and never exported: clean_env
+	# removes GITHUB_TOKEN and the other tokens from the environment, so
+	# no program of the script gets one (download sends it only to the
+	# API).
+	# unset first: a variable api_token from the environment would stay
+	# exported after the assignment.
+	unset api_token
+	api_token=${GITHUB_TOKEN-}
 	clean_env
 	parse_args "$@"
 	# An old notes file never counts: only this run, after its checks,
@@ -999,6 +1073,7 @@ main() {
 	check_platform
 	check_tools
 	check_paths
+	read_token
 	make_tmp
 	choose_version
 	check_installed

@@ -78,9 +78,25 @@ jobs:
         # installs nothing when a check fails. It needs no GitHub login.
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          # The job's own token (contents: read). install.sh sends it only
+          # to https://api.github.com/, so the GitHub API does not refuse
+          # the call for the shared address of the runner (issue #127).
+          # sudo resets the environment (env_reset) and passes on only
+          # this variable of the job, never on a command line.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh ./install.sh --version "$VERSION"
+          # The installer starts from a clean environment: only the
+          # variables that sudo sets, and GITHUB_TOKEN. The names only.
+          names="$(sudo --preserve-env=GITHUB_TOKEN sh -c 'env | cut -d= -f1 | sort')"
+          echo "The environment of install.sh:" $names
+          for n in $names; do
+            case "$n" in
+            HOME | LOGNAME | MAIL | PATH | SHELL | TERM | USER | SUDO_COMMAND | SUDO_GID | SUDO_HOME | SUDO_UID | SUDO_USER | GITHUB_TOKEN | PWD | OLDPWD | SHLVL | _) ;;
+            *) echo "::error::sudo passes $n to install.sh; check the sudo env_keep of the runner"; exit 1 ;;
+            esac
+          done
+          sudo --preserve-env=GITHUB_TOKEN sh ./install.sh --version "$VERSION"
           /usr/local/bin/pullgate --version
       # Since 0.5.0, each tarball holds CHANGELOG.md for the notes of the
       # update question (issue #70). install.sh takes only pullgate out.
