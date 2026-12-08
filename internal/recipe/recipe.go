@@ -12,7 +12,6 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -35,6 +34,10 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/safedir"
+	"github.com/code6x/pullgate/internal/source"
+	"github.com/code6x/pullgate/internal/source/sourcegithub"
+	"github.com/code6x/pullgate/internal/verify"
+	"github.com/code6x/pullgate/internal/verify/verifygh"
 )
 
 // Limits of the downloads and of the unpack, in bytes and files.
@@ -62,15 +65,18 @@ const GHMinVersion = "2.93.0"
 // DefaultWorkflow is the workflow that must have built the tarball.
 const DefaultWorkflow = ".github/workflows/release.yml"
 
-// Source is a checked recipe URL.
+// Source is a checked recipe: the release file of a project of a
+// release source (DESIGN.md section 31).
 type Source struct {
-	URL     string // as given
-	Base    string // the release folder: https://github.com/OWNER/REPO/releases/download/vX.Y.Z
+	URL     string // as given; "" for a recipe named by --base and --project
+	Base    string // the base URL of the release source
 	Owner   string
 	Repo    string
 	Version string // X.Y.Z
 	File    string // FILE.tar.gz
 	Test    bool   // a test server on http://127.0.0.1:PORT
+	// Plugin is the ID of the release source; "" is source-github.
+	Plugin string
 }
 
 // Tag is vX.Y.Z.
@@ -79,16 +85,71 @@ func (s Source) Tag() string { return "v" + s.Version }
 // Slug is OWNER/REPO.
 func (s Source) Slug() string { return s.Owner + "/" + s.Repo }
 
-var urlRE = regexp.MustCompile(`^(https://github\.com|http://127\.0\.0\.1:[0-9]{1,5})/([A-Za-z0-9_.-]{1,100})/([A-Za-z0-9_.-]{1,100})/releases/download/v((?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8})\.(?:0|[1-9][0-9]{0,8}))/([A-Za-z0-9][A-Za-z0-9_.+-]{0,200}\.tar\.gz)$`)
-
-// ParseURL checks a recipe URL: https://github.com/OWNER/REPO/releases/download/vX.Y.Z/FILE.tar.gz,
-// or the same path on a test server http://127.0.0.1:PORT.
-func ParseURL(u string) (Source, error) {
-	m := urlRE.FindStringSubmatch(u)
-	if m == nil || strings.Contains(u, "/../") || strings.HasPrefix(m[2], ".") || strings.HasPrefix(m[3], ".") {
-		return Source{}, fmt.Errorf("the recipe URL %q is not a file of a GitHub release. Fix: give https://github.com/OWNER/REPO/releases/download/vX.Y.Z/FILE.tar.gz (no \"latest\", no other host)", u)
+// WithVersion is the same release file of version v: the version in the
+// file name is changed too.
+func (s Source) WithVersion(v string) Source {
+	n := s
+	n.Version, n.File = v, strings.ReplaceAll(s.File, s.Version, v)
+	if s.URL != "" {
+		n.URL = sourcegithub.URL(s.Ref(), v, n.File)
 	}
-	return Source{URL: u, Base: strings.TrimSuffix(u, "/"+m[5]), Owner: m[2], Repo: m[3], Version: m[4], File: m[5], Test: m[1] != "https://github.com"}, nil
+	return n
+}
+
+// Ref is the source ref of the project.
+func (s Source) Ref() source.Ref { return source.Ref{Base: s.Base, Project: s.Slug()} }
+
+// SourceID is the ID of the release source.
+func (s Source) SourceID() string {
+	if s.Plugin == "" {
+		return source.GitHub
+	}
+	return s.Plugin
+}
+
+// ParseURL checks a recipe URL: the URL of a file of a GitHub release,
+// https://github.com/OWNER/REPO/releases/download/vX.Y.Z/FILE.tar.gz, or
+// the same path on a test server http://127.0.0.1:PORT. source-github
+// knows the form (DESIGN.md section 31).
+func ParseURL(u string) (Source, error) {
+	f, ok := sourcegithub.ParseURL(u)
+	if !ok || strings.Contains(u, "/../") {
+		shown := fmt.Sprintf("%q", u)
+		if strings.Contains(u, "@") {
+			// It may hold a password: never show it.
+			shown = "(not shown: it has a user part)"
+		}
+		return Source{}, fmt.Errorf("the recipe URL %s is not a file of a GitHub release. Fix: give %s (no \"latest\", no other host), or name another release source with --source, --base and --project", shown, sourcegithub.URL(source.Ref{Base: sourcegithub.Base, Project: "OWNER/REPO"}, "X.Y.Z", "FILE.tar.gz"))
+	}
+	owner, repo, _ := strings.Cut(f.Ref.Project, "/")
+	return Source{URL: u, Base: f.Ref.Base, Owner: owner, Repo: repo, Version: f.Version, File: f.Name, Test: source.IsTest(f.Ref.Base)}, nil
+}
+
+var (
+	slugRE = regexp.MustCompile(`^([A-Za-z0-9_][A-Za-z0-9_.-]{0,99})/([A-Za-z0-9_-][A-Za-z0-9_.-]{0,99})$`)
+	fileRE = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.+-]{0,200}\.tar\.gz$`)
+)
+
+// ValidFile reports whether f is the name of a recipe file: FILE.tar.gz
+// of A-Za-z0-9_.+-, that starts with a letter or a digit.
+func ValidFile(f string) bool { return fileRE.MatchString(f) }
+
+// NewSource checks a recipe that a release source names: the base URL,
+// the project OWNER/REPO, the version X.Y.Z and FILE.tar.gz. plugin ""
+// is source-github.
+func NewSource(plugin, base, project, version, file string) (Source, error) {
+	m := slugRE.FindStringSubmatch(project)
+	switch {
+	case source.CheckBase(base) != nil:
+		return Source{}, fmt.Errorf("--base: %w", source.CheckBase(base))
+	case m == nil:
+		return Source{}, fmt.Errorf("--project %q is not OWNER/REPO. Fix: give the project as OWNER/REPO; its build attestation must name this repository", project)
+	case !versionRE.MatchString(version):
+		return Source{}, fmt.Errorf("--version %q is not X.Y.Z", version)
+	case !fileRE.MatchString(file):
+		return Source{}, fmt.Errorf("the file %q is not a name FILE.tar.gz of A-Za-z0-9_.+-", file)
+	}
+	return Source{Base: base, Owner: m[1], Repo: m[2], Version: version, File: file, Test: source.IsTest(base), Plugin: plugin}, nil
 }
 
 // Instance is one instance of the manifest.
@@ -208,9 +269,20 @@ type Fetcher struct {
 	Check  func(dir string, m *Manifest) error
 	Out    io.Writer
 	Client *http.Client
-	// GHTimeout caps gh attestation verify (it gets the Sigstore trusted
-	// root online); 0 is 5 minutes.
+	// GHTimeout caps the verifier (it may get the Sigstore trusted root
+	// online); 0 is the time limit of the verifier: 5 minutes for
+	// verify-gh in this process, the catalog's for another.
 	GHTimeout time.Duration
+	// Verifier, when set, is the caller of the catalog verifier
+	// VerifierID (DESIGN.md section 29). nil is
+	// verify-gh in this process, run as root with the gh of GH.
+	Verifier   verify.Caller
+	VerifierID string
+	// Source, when set, is the caller of the catalog release sources
+	// (DESIGN.md section 31), and SourceID the source of a recipe URL.
+	// nil is source-github in this process, with Client.
+	Source   source.Caller
+	SourceID string
 }
 
 // Result is a fetched recipe.
@@ -225,48 +297,6 @@ func (f *Fetcher) say(format string, a ...any) {
 	if f.Out != nil {
 		_, _ = fmt.Fprintf(f.Out, format+"\n", a...)
 	}
-}
-
-func (f *Fetcher) client(test bool) *http.Client {
-	if f.Client != nil {
-		return f.Client
-	}
-	return &http.Client{
-		Timeout:   10 * time.Minute,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, Proxy: nil},
-		CheckRedirect: func(r *http.Request, via []*http.Request) error {
-			// GitHub redirects a release file to its storage: HTTPS only.
-			local := test && r.URL.Scheme == "http" && r.URL.Hostname() == "127.0.0.1"
-			if len(via) > 5 || (r.URL.Scheme != "https" && !local) {
-				return errors.New("a redirect to a URL that is not HTTPS")
-			}
-			return nil
-		},
-	}
-}
-
-// get downloads url, at most max bytes; an HTTP error is a failure.
-func (f *Fetcher) get(ctx context.Context, test bool, url string, max int64) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := f.client(test).Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("download %s: %w. Fix: check the network and the URL", url, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download %s: HTTP %d. Fix: check that the release has this file", url, resp.StatusCode)
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
-	if err != nil {
-		return nil, fmt.Errorf("download %s: %w", url, err)
-	}
-	if int64(len(b)) > max {
-		return nil, fmt.Errorf("download %s: larger than %d bytes. Fix: the recipe is too large for pullgate", url, max)
-	}
-	return b, nil
 }
 
 // SumFor finds the one line of file in SHA256SUMS and returns its SHA-256.
@@ -295,15 +325,18 @@ func (f *Fetcher) Fetch(ctx context.Context, u string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
+	src.Plugin = f.SourceID
+	return f.FetchSource(ctx, src)
+}
+
+// FetchSource downloads the recipe src through its release source,
+// checks it, and unpacks it. It writes nothing unless every check passes.
+func (f *Fetcher) FetchSource(ctx context.Context, src Source) (*Result, error) {
 	if src.Test {
-		f.say("WARNING: the release server is %s, not https://github.com. Use it only for tests.", strings.SplitN(src.URL, "/"+src.Owner+"/", 2)[0])
+		f.say("WARNING: the release server %s is a test server (plain http on 127.0.0.1). Use it only for tests.", src.Base)
 	}
-	bundle := f.Bundle
-	if bundle == "" {
-		bundle = strings.TrimSuffix(src.File, ".tar.gz") + ".sigstore.json"
-	}
-	if !progRE.MatchString(bundle) || !strings.HasSuffix(bundle, ".sigstore.json") {
-		return nil, fmt.Errorf("--bundle %q is not a file name that ends in .sigstore.json", bundle)
+	if f.Bundle != "" && (!source.ValidName(f.Bundle) || !strings.HasSuffix(f.Bundle, ".sigstore.json")) {
+		return nil, fmt.Errorf("--bundle %q is not a file name that ends in .sigstore.json", f.Bundle)
 	}
 	wf := f.Workflow
 	if wf == "" {
@@ -312,18 +345,53 @@ func (f *Fetcher) Fetch(ctx context.Context, u string) (*Result, error) {
 	if !workflowRE.MatchString(wf) {
 		return nil, fmt.Errorf("--signer-workflow %q is not a workflow file. Fix: give .github/workflows/NAME.yml", wf)
 	}
-	if err := f.checkGH(ctx); err != nil {
-		return nil, err
+	if f.Verifier == nil {
+		// verify-gh of this process: check gh before any download.
+		if err := f.checkGH(ctx); err != nil {
+			return nil, err
+		}
 	}
-	tarball, err := f.get(ctx, src.Test, src.URL, MaxTarball)
+	if f.Source == nil && src.SourceID() != source.GitHub {
+		return nil, fmt.Errorf("the release source %s is not in this process. Fix: name it with --source, from the catalog", src.SourceID())
+	}
+	sc, sid := f.source(src)
+	// The source must be a source of this contract, with the version of
+	// the catalog (section 27), before anything is asked of it.
+	if _, err := source.Describe(ctx, sc, sid); err != nil {
+		return nil, fmt.Errorf("nothing was written: %w", err)
+	}
+	rel, err := source.Resolve(ctx, sc, sid, source.ResolveIn{Ref: src.Ref(), Version: src.Version})
+	if err != nil {
+		return nil, fmt.Errorf("nothing was written: %w", err)
+	}
+	bundle := f.Bundle
+	if bundle == "" {
+		bundle = rel.Evidence[src.File]
+	}
+	if bundle == "" {
+		bundle = strings.TrimSuffix(src.File, ".tar.gz") + ".sigstore.json"
+	}
+	for _, n := range []string{src.File, source.SumsFile, bundle} {
+		if !rel.Has(n) {
+			return nil, fmt.Errorf("the release %s of %s has no file %s (source %s). Nothing was written. Fix: check the URL and the release; give --bundle when the bundle has another name", src.Tag(), src.Slug(), n, sid)
+		}
+	}
+	get := func(name string, max int64) ([]byte, error) {
+		b, err := source.Fetch(ctx, sc, sid, f.UID, source.FetchIn{Ref: src.Ref(), Version: src.Version, Name: name, Max: max})
+		if err != nil {
+			return nil, fmt.Errorf("nothing was written: %w", err)
+		}
+		return b, nil
+	}
+	tarball, err := get(src.File, MaxTarball)
 	if err != nil {
 		return nil, err
 	}
-	sums, err := f.get(ctx, src.Test, src.Base+"/SHA256SUMS", MaxSmall)
+	sums, err := get(source.SumsFile, MaxSmall)
 	if err != nil {
 		return nil, err
 	}
-	b, err := f.get(ctx, src.Test, src.Base+"/"+bundle, MaxSmall)
+	b, err := get(bundle, MaxSmall)
 	if err != nil {
 		return nil, err
 	}
@@ -339,19 +407,31 @@ func (f *Fetcher) Fetch(ctx context.Context, u string) (*Result, error) {
 	if f.WantSHA256 != "" && got != f.WantSHA256 {
 		return nil, fmt.Errorf("the SHA-256 of %s is %s, not the pinned %s. Nothing was written. Fix: check the release; if it is right, pin its SHA-256 (sha256 in instances.toml)", src.File, got, f.WantSHA256)
 	}
-	identity := "https://github.com/" + src.Slug() + "/" + wf + "@refs/heads/main"
-	if err := f.verify(ctx, src, tarball, b, got, identity); err != nil {
+	pol, err := f.verify(ctx, src, tarball, b, got, wf)
+	if err != nil {
 		return nil, err
 	}
 	f.say("Recipe: %s %s, file %s", src.Slug(), src.Tag(), src.File)
+	f.say("Source: %s (%s)", sid, src.Base)
 	f.say("SHA-256: %s", got)
-	f.say("Signed by: %s (a GitHub-hosted runner)", identity)
+	f.say("Signed by: %s (a GitHub-hosted runner)", pol.GitHubIdentity())
+	_, vid, _ := f.verifier()
+	f.say("Verifier: %s", vid)
 	dir, m, err := f.unpack(src, tarball, got)
 	if err != nil {
 		return nil, err
 	}
 	f.say("Unpacked to %s", dir)
 	return &Result{Source: src, SHA256: got, Dir: dir, Manifest: m}, nil
+}
+
+// source is the release source of src: the one of the catalog that
+// Source names, or source-github in this process.
+func (f *Fetcher) source(src Source) (source.Caller, string) {
+	if f.Source != nil {
+		return f.Source, src.SourceID()
+	}
+	return source.Local{ID: source.GitHub, Impl: &sourcegithub.Impl{Client: f.Client}}, source.GitHub
 }
 
 var ghVersionRE = regexp.MustCompile(`^gh version ([0-9]+)\.([0-9]+)\.([0-9]+)[ \n]`)
@@ -364,8 +444,8 @@ func (f *Fetcher) checkGH(ctx context.Context) error { return f.CheckGH(ctx) }
 // that only root can change, in safe folders, version GHMinVersion or
 // newer. doctor and bootstrap --manager use it too.
 func (f *Fetcher) CheckGH(ctx context.Context) error {
-	if !filepath.IsAbs(f.GH) {
-		return fmt.Errorf("--gh %q is not an absolute path", f.GH)
+	if !filepath.IsAbs(f.GH) || filepath.Clean(f.GH) != f.GH {
+		return fmt.Errorf("--gh %q is not a clean absolute path", f.GH)
 	}
 	if err := safedir.CheckFile(f.GH, f.UID, false); err != nil {
 		return fmt.Errorf("--gh: %w", err)
@@ -408,6 +488,11 @@ func (f *Fetcher) gh(ctx context.Context, max time.Duration, dir string, args ..
 	cmd := exec.CommandContext(ctx, f.GH, args...) //nolint:gosec // gh, checked in checkGH
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + home, "GH_CONFIG_DIR=" + home, "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "NO_COLOR=1"}
 	cmd.Dir = home
+	// At the time limit the process group of gh is killed, and a child
+	// that keeps a pipe open does not hold the fetch.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -422,54 +507,60 @@ func (f *Fetcher) gh(ctx context.Context, max time.Duration, dir string, args ..
 
 // verify runs gh attestation verify on the tarball, with the bundle, and
 // checks that the signed statement names the file with its SHA-256.
-func (f *Fetcher) verify(ctx context.Context, src Source, tarball, bundle []byte, sum, identity string) error {
+func (f *Fetcher) verify(ctx context.Context, src Source, tarball, bundle []byte, sum, wf string) (verify.Policy, error) {
+	// A folder of root, 0700, in a temporary folder that passes the
+	// check of rule 6: the verifier reads the same bytes that were
+	// hashed, and no other user can change them.
 	tmp, err := os.MkdirTemp("", "pullgate-recipe-")
 	if err != nil {
-		return err
+		return verify.Policy{}, err
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
+	if err := safedir.CheckParents(tmp, f.UID); err != nil {
+		return verify.Policy{}, fmt.Errorf("nothing was written: the temporary folder %s is not safe (%w). Fix: unset TMPDIR, or set it to a folder that only root can write", os.TempDir(), err)
+	}
 	tf, bf := filepath.Join(tmp, src.File), filepath.Join(tmp, "bundle.sigstore.json")
 	if err := os.WriteFile(tf, tarball, 0o600); err != nil {
-		return err
+		return verify.Policy{}, err
 	}
 	if err := os.WriteFile(bf, bundle, 0o600); err != nil {
-		return err
+		return verify.Policy{}, err
 	}
-	max := f.GHTimeout
-	if max == 0 {
-		max = 5 * time.Minute
+	c, id, settings := f.verifier()
+	in := verify.In{File: tf, Name: src.File, SHA256: sum, Evidence: bf, Settings: settings, Policy: verify.Policy{
+		Profile: verify.ProfileGitHub, Repository: src.Slug(), Workflow: wf, Ref: "refs/heads/main",
+	}}
+	limit := f.GHTimeout
+	if limit == 0 && f.Verifier == nil {
+		limit = verify.BuiltinTimeout
 	}
-	out, err := f.gh(ctx, max, tmp, "attestation", "verify", tf, "--bundle", bf, "--repo", src.Slug(),
-		"--cert-identity", identity, "--deny-self-hosted-runners", "--format", "json")
-	if err != nil {
-		return fmt.Errorf("gh attestation verify failed, so it is not proven that %s built %s: %w. Nothing was written. Fix: after a network error, try again; else do not use this release", identity, src.File, err)
+	if limit > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, limit)
+		defer cancel()
 	}
-	var res []struct {
-		VerificationResult struct {
-			Statement struct {
-				Subject []struct {
-					Name   string            `json:"name"`
-					Digest map[string]string `json:"digest"`
-				} `json:"subject"`
-			} `json:"statement"`
-		} `json:"verificationResult"`
+	if _, err := verify.Verify(ctx, c, id, in); err != nil {
+		return in.Policy, fmt.Errorf("nothing was written: it is not proven that %s built %s: %w", in.Policy.GitHubIdentity(), src.File, err)
 	}
-	if err := json.Unmarshal(out, &res); err != nil {
-		return fmt.Errorf("gh attestation verify: cannot read its JSON output: %w", err)
+	return in.Policy, nil
+}
+
+// verifier is the verifier of the fetch: the one of the catalog that
+// Verifier names (with no settings: it uses its own defaults), or
+// verify-gh in this process with the gh of GH.
+func (f *Fetcher) verifier() (verify.Caller, string, json.RawMessage) {
+	if f.Verifier != nil {
+		return f.Verifier, f.VerifierID, nil
 	}
-	for _, r := range res {
-		for _, s := range r.VerificationResult.Statement.Subject {
-			if s.Name == src.File && strings.EqualFold(s.Digest["sha256"], sum) {
-				return nil
-			}
-		}
-	}
-	return fmt.Errorf("the attestation does not name %s with its SHA-256 %s. Nothing was written. Fix: do not use this release; report it to its project", src.File, sum)
+	b, _ := json.Marshal(verifygh.Settings{GH: f.GH})
+	return verify.Local{ID: verify.GH, Impl: &verifygh.Impl{OwnGroup: true}}, verify.GH, b
 }
 
 // record is the record of an unpack: the tarball and each file.
 type record struct {
-	URL      string            `json:"url,omitempty"` // the URL it was fetched from
+	URL      string            `json:"url,omitempty"`    // the URL it was fetched from
+	Source   string            `json:"source,omitempty"` // the release source, when not source-github
+	Base     string            `json:"base,omitempty"`   // its base URL, when not source-github
 	Bundle   string            `json:"bundle,omitempty"`
 	Workflow string            `json:"signer_workflow,omitempty"`
 	SHA256   string            `json:"sha256"`
@@ -484,7 +575,7 @@ func (f *Fetcher) unpack(src Source, tarball []byte, sum string) (string, *Manif
 	repoDir := filepath.Join(f.Dir, src.Owner, src.Repo)
 	final := filepath.Join(repoDir, src.Version)
 	if _, err := os.Lstat(final); err == nil {
-		return f.useExisting(repoDir, final, sum)
+		return f.useExisting(src, repoDir, final, sum)
 	}
 	// The temporary folder is at the root of the recipes, so a failed
 	// check leaves no OWNER/REPO folder either.
@@ -502,6 +593,9 @@ func (f *Fetcher) unpack(src Source, tarball []byte, sum string) (string, *Manif
 		}
 	}()
 	rec := record{URL: src.URL, Bundle: f.Bundle, Workflow: f.Workflow, SHA256: sum, Files: map[string]string{}}
+	if src.URL == "" || src.SourceID() != source.GitHub {
+		rec.Source, rec.Base = src.SourceID(), src.Base
+	}
 	if err := extract(tarball, tmp, rec.Files); err != nil {
 		return "", nil, err
 	}
@@ -532,7 +626,7 @@ func (f *Fetcher) unpack(src Source, tarball []byte, sum string) (string, *Manif
 			// Another fetch of the same version (a bootstrap at the same
 			// time) was first: use its folder, with every check of a
 			// folder that is there already.
-			return f.useExisting(repoDir, final, sum)
+			return f.useExisting(src, repoDir, final, sum)
 		}
 		return "", nil, err
 	}
@@ -542,11 +636,28 @@ func (f *Fetcher) unpack(src Source, tarball []byte, sum string) (string, *Manif
 
 // useExisting is a version folder that is there already: it must pass
 // the checks of section 19 step 7, requires and the Check hook.
-func (f *Fetcher) useExisting(repoDir, final, sum string) (string, *Manifest, error) {
+func (f *Fetcher) useExisting(src Source, repoDir, final, sum string) (string, *Manifest, error) {
 	if err := safedir.CheckParents(repoDir, f.UID); err != nil {
 		return "", nil, fmt.Errorf("the recipes folder is not safe: %w", err)
 	}
 	m, err := f.checkExisting(final, sum)
+	if err == nil {
+		// A folder of another release source (or of a recipe named by
+		// --base) is not used for a recipe URL, nor the other way round:
+		// its record would not match (recipe use reads the URL).
+		var rec record
+		b, rerr := os.ReadFile(filepath.Join(final, RecordName)) //nolint:gosec // in the checked folder
+		if rerr == nil {
+			rerr = json.Unmarshal(b, &rec)
+		}
+		wantSource, wantBase := "", ""
+		if src.URL == "" || src.SourceID() != source.GitHub {
+			wantSource, wantBase = src.SourceID(), src.Base
+		}
+		if rerr != nil || (rec.URL == "") != (src.URL == "") || rec.Source != wantSource || rec.Base != wantBase {
+			err = fmt.Errorf("%s is there already, fetched in another way (source %q, url %q). Fix: move %s away, then run this again", final, rec.Source, rec.URL, final)
+		}
+	}
 	if err == nil {
 		err = m.CheckRequires(f.look())
 	}

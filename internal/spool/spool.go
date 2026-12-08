@@ -27,6 +27,11 @@ const (
 	KindEdit   = "edit"
 	KindNotice = "notice"
 	KindReply  = "reply"
+	// KindDrift is a drift notice with the button "Apply the same commit
+	// again" ([drift] reapply = "ask", DESIGN.md section 25): text and
+	// expires. The listener keeps no code for it; a tap only writes the
+	// request file RequestReapply.
+	KindDrift = "drift"
 )
 
 // Message is one outbox file.
@@ -389,11 +394,12 @@ const (
 	RequestResume   = "resume"    // code6x/pullgate#33
 	RequestAskAgain = "ask-again" // code6x/pullgate#33
 	RequestDoctor   = "doctor"    // code6x/pullgate#50
+	RequestReapply  = "reapply"   // code6x/pullgate#84: the tap on a drift notice
 )
 
 // WriteRequest writes a status or pause request (the listener).
 func (d Dirs) WriteRequest(kind string) error {
-	if kind != RequestStatus && kind != RequestPause && kind != RequestResume && kind != RequestAskAgain && kind != RequestDoctor {
+	if kind != RequestStatus && kind != RequestPause && kind != RequestResume && kind != RequestAskAgain && kind != RequestDoctor && kind != RequestReapply {
 		return fmt.Errorf("unknown request kind %q", kind)
 	}
 	_, err := writeIn(d.CheckDir(), []byte(kind+"\n"), 0o600, -1, kind)
@@ -401,10 +407,12 @@ func (d Dirs) WriteRequest(kind string) error {
 }
 
 // Requests counts the valid requests that TakeRequests took.
-type Requests struct{ Check, Status, Pause, Resume, AskAgain, Doctor int }
+type Requests struct{ Check, Status, Pause, Resume, AskAgain, Doctor, Reapply int }
 
 // Any reports whether there was a valid request.
-func (r Requests) Any() bool { return r.Check+r.Status+r.Pause+r.Resume+r.AskAgain+r.Doctor > 0 }
+func (r Requests) Any() bool {
+	return r.Check+r.Status+r.Pause+r.Resume+r.AskAgain+r.Doctor+r.Reapply > 0
+}
 
 // TakeChecks is TakeRequests, for callers that know only check requests.
 func (d Dirs) TakeChecks(listenerUID int) (int, []error, error) {
@@ -452,6 +460,8 @@ func (d Dirs) TakeRequests(listenerUID int) (Requests, []error, error) {
 			count, want = &r.AskAgain, RequestAskAgain+"\n"
 		case RequestDoctor:
 			count, want = &r.Doctor, RequestDoctor+"\n"
+		case RequestReapply:
+			count, want = &r.Reapply, RequestReapply+"\n"
 		}
 		switch {
 		case err != nil:

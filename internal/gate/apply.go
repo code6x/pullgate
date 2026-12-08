@@ -10,8 +10,8 @@ import (
 	"path/filepath"
 
 	"github.com/code6x/pullgate/internal/config"
-	"github.com/code6x/pullgate/internal/ghdeploy"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -26,13 +26,15 @@ func (e *Env) Apply(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
-	e.ghOpen()
-	defer e.ghDone()
 	st, err := e.Dir.Load()
 	if err != nil {
 		return "", err
 	}
-	e.ghCheck(st)
+	if ip := st.InProgress; ip.Booting() {
+		// Not a cut-off: the change waits for the reboot (DESIGN.md
+		// section 10). No apply until health after the boot ends it.
+		return e.ignoreWith(st, "pullgate waits for the reboot of "+code(bootSHA(ip))+". Nothing else is applied until health after the boot passes.", Waiting)
+	}
 	if st.InProgress != nil {
 		return CutOff, e.cutOff(st)
 	}
@@ -102,6 +104,12 @@ func (e *Env) ignoreAll(st *state.State, paused bool) (Result, error) {
 		why = "the instance is paused. " + e.resumeHint()
 		res = Paused
 	}
+	return e.ignoreWith(st, why, res)
+}
+
+// ignoreWith removes every approval; each known one gets the reply that
+// its tap was ignored, and why.
+func (e *Env) ignoreWith(st *state.State, why string, res Result) (Result, error) {
 	for {
 		a, err := e.next()
 		var bad badFile
@@ -116,6 +124,9 @@ func (e *Env) ignoreAll(st *state.State, paused bool) (Result, error) {
 		}
 		if i := st.FindCode(a.Code); i >= 0 {
 			q := st.Remove(i)
+			if q.Reapply {
+				e.resendDrift() // the next drift run sends the button again
+			}
 			if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
 				delete(st.Marks, q.SHA) // ask again after resume
 			}
@@ -139,6 +150,9 @@ func (e *Env) handle(ctx context.Context, st *state.State, a spool.Approval) (Re
 		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
 			st.SetMark(q.SHA, state.MarkExpired, now)
 		}
+		if q.Reapply {
+			e.resendDrift() // the next drift run sends the button again
+		}
 		e.Log.Warn("approval out of its time; ignored", "question", q.ID, "sha", q.SHA)
 		e.reply(q.ID, "The tap for "+code(q.SHA)+" came outside the time limit of the question, so it was ignored.")
 		return Ignored, false, e.Dir.Save(st)
@@ -146,11 +160,21 @@ func (e *Env) handle(ctx context.Context, st *state.State, a spool.Approval) (Re
 	if err := e.Dir.Save(st); err != nil {
 		return "", true, err
 	}
+	if a.Action == "skip" && q.Reapply {
+		e.Log.Info("skipped: the applied commit is not applied again", "sha", q.SHA)
+		e.reply(q.ID, "Skipped. "+code(q.SHA)+" is not applied again. A new drift notice comes when the drift changes.")
+		e.emit(sink.Skipped, sink.Data{SHA: q.SHA, OldSHA: q.SHA})
+		return Skipped, false, nil
+	}
 	if a.Action == "skip" {
 		st.SetMark(q.SHA, state.MarkSkipped, now)
 		e.Log.Info("skipped", "sha", q.SHA)
 		e.reply(q.ID, "Skipped "+code(q.SHA)+". "+e.skipHint())
-		return Skipped, false, e.Dir.Save(st)
+		if err := e.Dir.Save(st); err != nil {
+			return Skipped, false, err
+		}
+		e.emit(sink.Skipped, sink.Data{SHA: q.SHA, OldSHA: st.Applied})
+		return Skipped, false, nil
 	}
 	r, err := e.applySHA(ctx, st, q)
 	ran := r != Ignored && r != Refused
@@ -160,6 +184,10 @@ func (e *Env) handle(ctx context.Context, st *state.State, a spool.Approval) (Re
 // applySHA applies the SHA of question q, taken from root's own state.
 func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (Result, error) {
 	sha, now := q.SHA, e.now()
+	if q.Reapply && !q.Auto {
+		// The one exception to "applied already" (DESIGN.md section 25).
+		return e.reapplySHA(ctx, st, q)
+	}
 	if sha == st.Applied {
 		e.reply(q.ID, code(sha)+" is applied already.")
 		return Ignored, nil
@@ -194,17 +222,18 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 		}
 	}
 	old := st.Applied
-	// Each GitHub post is queued before the state save of its step
-	// (DESIGN.md section 22).
-	gk := e.ghStart("apply", sha)
-	st.InProgress = &state.InProgress{Phase: "apply", SHA: sha, OldSHA: old, Started: now}
+	dep := sink.NewID()
+	st.InProgress = &state.InProgress{Phase: "apply", SHA: sha, OldSHA: old, Started: now, Deployment: dep}
 	if err := e.Dir.Save(st); err != nil {
 		// The command never runs: the save at the end of Apply must not
 		// write in_progress, or the next start would see a cut-off.
 		st.InProgress = nil
 		return "", err
 	}
-	e.ghSend() // the create and in_progress go out before the apply command
+	// The events are queued after the state save of their step: a crash
+	// before it loses the event, and the next start sends cut_off.
+	e.emit(sink.Approved, sink.Data{SHA: sha, OldSHA: old})
+	e.emit(sink.ApplyStarted, sink.Data{SHA: sha, OldSHA: old, Deployment: dep})
 	t, err := e.newTrees()
 	if err != nil {
 		return "", err
@@ -212,10 +241,26 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 	defer t.remove()
 
 	wasBroken := st.Broken
-	report, err := e.tryApply(ctx, t, "apply", sha, old, failedSHA(st), false)
+	report, err := e.tryApply(ctx, t, "apply", sha, old, failedSHA(st), false, false)
 	if stopped(ctx, err) {
 		return "", err // in_progress stays: the next start pauses
 	}
+	if errors.Is(err, errStaged) {
+		return e.stage(ctx, st, state.PhaseBoot, q.ID, report, "")
+	}
+	return e.finishApply(ctx, st, t, q.ID, sha, old, report, err, wasBroken, false)
+}
+
+// finishApply ends an apply whose apply and health ran: right after
+// them, or after the boot (phase boot). err is their error, nil when
+// both passed. wasBroken is the broken state before the apply.
+// afterBoot: health ran after the boot.
+func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid int64, sha, old, report string, err error, wasBroken *state.Broken, afterBoot bool) (Result, error) {
+	booted := ""
+	if afterBoot {
+		booted = " Health after the boot passed."
+	}
+	dep := deployment(st.InProgress)
 	if err == nil {
 		st.Applied, st.AppliedAt = sha, e.now()
 		st.InProgress, st.Held, st.Broken = nil, "", nil
@@ -224,20 +269,20 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 			e.Log.Warn("keep the applied ref", "err", gerr)
 		}
 		e.afterApply(st)
-		if wasBroken != nil {
-			e.ghStatus(gk, ghdeploy.Success, ghdeploy.DescFixedForward)
-		} else {
-			e.ghStatus(gk, ghdeploy.Success, ghdeploy.DescApplied)
-		}
 		if err := e.Dir.Save(st); err != nil {
 			return "", err
 		}
+		ev := sink.Data{SHA: sha, OldSHA: old, Deployment: dep}
+		if wasBroken != nil {
+			ev.Outcome = sink.OutcomeFixForward
+		}
+		e.emit(sink.Applied, ev)
 		e.Log.Info("applied", "sha", sha)
 		if wasBroken != nil {
-			e.reply(q.ID, withReport("✅ Applied "+code(sha)+". The fix forward worked: the instance is no longer broken.", report))
+			e.reply(qid, withReport("✅ Applied "+code(sha)+"."+booted+" The fix forward worked: the instance is no longer broken.", report))
 			return Applied, nil
 		}
-		e.reply(q.ID, withReport("✅ Applied "+code(sha)+".", report))
+		e.reply(qid, withReport("✅ Applied "+code(sha)+"."+booted, report))
 		return Applied, nil
 	}
 
@@ -251,70 +296,91 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 		// A failed fix forward: no rollback against a half state.
 		b.SHA, b.Reason = sha, "the fix forward "+message.Short(sha)+" failed: "+message.CutLine(err.Error())
 		st.InProgress = nil
-		e.ghStatus(gk, ghdeploy.Error, ghdeploy.DescFixForwardFailed)
 		if err := e.Dir.Save(st); err != nil {
 			return "", err
 		}
+		e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeBroken})
+		e.emit(sink.Broken, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeFixForward})
 		e.Log.Error("the fix forward failed; the instance stays broken", "sha", sha)
-		e.reply(q.ID, withReport("❌ The fix forward "+code(sha)+" failed ("+failure+"). No rollback was tried. The instance stays broken.\n"+e.waysOut(), report))
+		e.reply(qid, withReport("❌ The fix forward "+code(sha)+" failed ("+failure+"). No rollback was tried. The instance stays broken.\n"+e.waysOut(), report))
 		return StillBroken, nil
 	}
 	if e.Cfg.OnFailure == config.OnFailureRollback && old != "" {
-		e.ghStatus(gk, ghdeploy.Failure, ghdeploy.DescRollbackStarts)
-		rk := e.ghStart("rollback", old)
 		applying := st.InProgress
-		st.InProgress = &state.InProgress{Phase: "rollback", SHA: sha, OldSHA: old, Started: e.now()}
+		rdep := sink.NewID()
+		st.InProgress = &state.InProgress{Phase: state.PhaseRollback, SHA: sha, OldSHA: old, Started: e.now(), Deployment: rdep}
 		if err := e.Dir.Save(st); err != nil {
 			// The rollback never runs: the save at the end of Apply keeps
-			// the apply phase, which the next start cuts off.
+			// the phase before, which the next start cuts off (phase
+			// apply) or waits on (phase boot).
 			st.InProgress = applying
 			return "", err
 		}
-		e.ghSend() // the failure and the rollback's create go out before the rollback
-		_, rerr := e.tryApply(ctx, t, "rb", old, sha, sha, true)
+		e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeRollingBack})
+		e.emit(sink.RollbackStarted, sink.Data{SHA: old, OldSHA: sha, Deployment: rdep})
+		_, rerr := e.tryApply(ctx, t, "rb", old, sha, sha, true, false)
 		if stopped(ctx, rerr) {
 			return "", rerr
 		}
-		if rerr == nil {
-			st.InProgress = nil
-			e.ghStatus(rk, ghdeploy.Success, ghdeploy.DescRolledBack)
-			if err := e.Dir.Save(st); err != nil {
-				return "", err
-			}
-			e.reply(q.ID, withReport("❌ The apply of "+code(sha)+" failed ("+failure+"). Rolled back to "+code(old)+".", report))
-			return RolledBack, nil
+		if errors.Is(rerr, errStaged) {
+			return e.stage(ctx, st, state.PhaseBootRollback, qid, report, message.CutLine(err.Error()))
 		}
-		// The broken state (DESIGN.md section 10). If this save fails,
-		// in_progress stays in the file, and the next start pauses.
-		st.InProgress = nil
-		st.Broken = &state.Broken{
-			Since: e.now(), SHA: sha, OldSHA: old,
-			Reason: "the apply of " + message.Short(sha) + " failed: " + message.CutLine(err.Error()) +
-				"; the rollback to " + message.Short(old) + " failed: " + message.CutLine(rerr.Error()),
-		}
-		// Questions asked before have no warning (or are auto ones): drop
-		// them all, so no old tap applies. The next run asks again.
-		e.dropQuestions(st, "the instance is broken. A fix forward is asked again, with a warning.")
-		e.ghStatus(rk, ghdeploy.Error, ghdeploy.DescBroken)
-		if err := e.Dir.Save(st); err != nil {
-			// Keep in_progress, so the next start pauses (a crash).
-			st.Broken = nil
-			st.InProgress = &state.InProgress{Phase: "rollback", SHA: sha, OldSHA: old, Started: e.now()}
-			return RollbackError, err
-		}
-		e.Log.Error("the apply and its rollback failed; the instance is broken", "sha", sha, "old", old)
-		e.reply(q.ID, withReport("❌ The apply of "+code(sha)+" failed ("+failure+"), and the rollback to "+code(old)+" failed too ("+message.Reason(rerr.Error())+"). The host may be in a half state. The instance is now broken.\n"+e.waysOut(), report))
-		return RollbackError, nil
+		return e.finishRollback(st, qid, sha, old, message.CutLine(err.Error()), report, rerr, false)
 	}
 	// on_failure = "pause", or nothing to roll back to: hold the SHA.
 	st.Held = sha
 	st.InProgress = nil
-	e.ghStatus(gk, ghdeploy.Failure, ghdeploy.DescHeld)
 	if err := e.Dir.Save(st); err != nil {
 		return "", err
 	}
-	e.reply(q.ID, withReport("❌ The apply of "+code(sha)+" failed ("+failure+"). It is held and not tried again. A newer commit will be asked, so you can fix it forward.", report))
+	e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeHeld})
+	e.reply(qid, withReport("❌ The apply of "+code(sha)+" failed ("+failure+"). It is held and not tried again. A newer commit will be asked, so you can fix it forward.", report))
 	return Held, nil
+}
+
+// finishRollback ends a rollback whose apply and health ran: right after
+// them, or after the boot (phase boot-rollback). failure is the reason of
+// the failed apply of sha, as one line; rerr the error of the rollback,
+// nil when it passed.
+// afterBoot: health ran after the boot.
+func (e *Env) finishRollback(st *state.State, qid int64, sha, old, failure, report string, rerr error, afterBoot bool) (Result, error) {
+	booted := ""
+	if afterBoot {
+		booted = " Health after the boot passed."
+	}
+	rdep := deployment(st.InProgress)
+	if rerr == nil {
+		st.InProgress = nil
+		if err := e.Dir.Save(st); err != nil {
+			return "", err
+		}
+		e.emit(sink.RolledBack, sink.Data{SHA: old, OldSHA: sha, Deployment: rdep})
+		e.reply(qid, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"). Rolled back to "+code(old)+"."+booted, report))
+		return RolledBack, nil
+	}
+	// The broken state (DESIGN.md section 10). If this save fails,
+	// in_progress stays in the file, and the next start pauses.
+	rolling := st.InProgress
+	st.InProgress = nil
+	st.Broken = &state.Broken{
+		Since: e.now(), SHA: sha, OldSHA: old,
+		Reason: "the apply of " + message.Short(sha) + " failed: " + failure +
+			"; the rollback to " + message.Short(old) + " failed: " + message.CutLine(rerr.Error()),
+	}
+	// Questions asked before have no warning (or are auto ones): drop
+	// them all, so no old tap applies. The next run asks again.
+	e.dropQuestions(st, "the instance is broken. A fix forward is asked again, with a warning.")
+	if err := e.Dir.Save(st); err != nil {
+		// Keep in_progress, so the next start pauses (a crash), or, in
+		// phase boot-rollback, health runs again after the next boot.
+		st.Broken = nil
+		st.InProgress = rolling
+		return RollbackError, err
+	}
+	e.emit(sink.Broken, sink.Data{SHA: old, OldSHA: sha, Deployment: rdep, Outcome: sink.OutcomeRollbackFails})
+	e.Log.Error("the apply and its rollback failed; the instance is broken", "sha", sha, "old", old)
+	e.reply(qid, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"), and the rollback to "+code(old)+" failed too ("+message.Reason(rerr.Error())+"). The host may be in a half state. The instance is now broken.\n"+e.waysOut(), report))
+	return RollbackError, nil
 }
 
 // dropQuestions removes every question from the state, and closes the
@@ -344,13 +410,15 @@ func stopped(ctx context.Context, err error) bool {
 // tryApply exports fresh trees and runs apply, then health. Outside a
 // rollback, apply gets a report file; report is its text for the
 // message (DESIGN.md section 11), "" when it is empty.
-func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed string, rollback bool) (report string, err error) {
+// With reapply, sha and old are the same applied SHA (DESIGN.md section 25).
+func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed string, rollback, reapply bool) (report string, err error) {
 	p, err := e.prepare(ctx, t, tag, sha, old)
 	if err != nil {
 		return "", fmt.Errorf("prepare: %w", err)
 	}
 	p.env.Failed = failed
 	p.env.Rollback = rollback
+	p.env.Reapply = reapply
 	if !rollback {
 		p.env.Report = filepath.Join(t.dir, tag+"-report")
 		f, err := os.OpenFile(p.env.Report, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -365,7 +433,7 @@ func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed stri
 		defer func() { report = e.readReport(p.env.Report, made) }()
 	}
 	if err := e.runRoot(ctx, "apply", e.Cfg.Commands.Apply, p.env); err != nil {
-		return "", err
+		return "", stagedOr(err, len(e.Cfg.Commands.Reboot) > 0, reapply)
 	}
 	if argv := e.Cfg.Commands.Health; len(argv) > 0 {
 		h := p.env

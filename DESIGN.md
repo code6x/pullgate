@@ -41,7 +41,8 @@ These rules come from issue #1. Each one has tests (section 14).
 
 1. **The gate lives on the host, never in the repo.** What runs, who may
    approve and which paths get a warning come only from the host config:
-   `/etc/pullgate/NAME.toml` and `/etc/pullgate/listener.toml`. pullgate
+   `/etc/pullgate/NAME.toml`, `/etc/pullgate/listener.toml` and the plugin
+   catalog `/etc/pullgate/plugins.toml` (section 27). pullgate
    never reads any setting from the repo. A commit cannot change the gate.
 2. **One exact commit.** The question shows the full SHA once, on its last
    line. Apply applies only that SHA, even when a newer commit arrives in
@@ -57,7 +58,10 @@ These rules come from issue #1. Each one has tests (section 14).
    for that open question. The approval carries only the code. Root looks
    up the SHA in its own state. The only other thing it can write is a
    check request for `/check` of the owner. That request holds no data, and
-   it only starts a normal run sooner (sections 8 and 9).
+   it only starts a normal run sooner (sections 8 and 9). The re-apply
+   request of a drift notice (section 25) is such a check request too: it
+   holds no data, and root asks the normal question about the applied
+   commit only when its own drift record shows a drift on it.
 5. **Root does the apply.** It acts only on an approval whose code matches a
    question that root recorded itself, and only within the time limit of that
    question. By default it moves forward only: the new SHA must descend from
@@ -80,8 +84,12 @@ These rules come from issue #1. Each one has tests (section 14).
 | `check`, `summary` | `check_user` (default `pullgate-check`) | `pullgate run` | nothing |
 | `apply`, `health` | root | `pullgate apply` | what the owner's command needs |
 | `pullgate status NAME` | root | the owner | nothing |
+| `pullgate apply NAME --after-boot` | root | a service at each boot (`pullgate-boot@NAME.service`, only with `[commands] reboot`) | the state; it runs `health`, and on a failure the rollback `apply` and `reboot` (section 10, "An apply that ends with a reboot") |
+| `reboot` | root | `pullgate apply` (also `--after-boot`, for a rollback), after `apply` exited 10 | what the owner's command needs |
 | `pullgate drift NAME` | root, in a read-only unit | a timer (`pullgate-drift@NAME.timer`, optional) | nothing; it only reads the host (section 25) |
 | `drift` | root, in the same read-only unit | `pullgate drift` | nothing |
+| `pullgate deliver NAME` | root | a path unit (`pullgate-deliver@NAME.path`) when root queues an event, and a timer (`pullgate-deliver@NAME.timer`) | the events of the sinks; no instance lock (section 28) |
+| a sink plugin | the user of the catalog (default `pullgate-sink`) | `pullgate deliver` | its `secret_file` (section 28) |
 | `pullgate update` | root | a timer (`pullgate-update.timer`, daily), or a path unit (`pullgate-update.path`) for `/update` and a tap | the binary, the units, its own state (section 15) |
 
 Root and the listener never talk directly. They use a spool directory
@@ -99,6 +107,7 @@ can be less strict; each example sets what its `apply` needs.
 |---|---|---|
 | `/etc/pullgate/NAME.toml` | root, 0600 or 0644 | the instance config |
 | `/etc/pullgate/listener.toml` | root, 0640 group listener, or 0644 | the listener config |
+| `/etc/pullgate/plugins.toml` | root, 0600 or 0644 | the plugin catalog (section 27); optional |
 | the deploy key | root, 0600 | read-only SSH deploy key |
 | the known hosts file | root, 0644 | the pinned SSH host key of the git server |
 | the bot token file | the listener user, 0600 (or a systemd credential) | the bot token |
@@ -107,13 +116,16 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/lib/pullgate/NAME/state.json` | root, 0600 | the state (section 9) |
 | `/var/lib/pullgate/NAME/lock` | root, 0600 | the lock (`flock`) |
 | `/var/lib/pullgate/NAME/paused` | root | the pause file |
+| `/proc/sys/kernel/random/boot_id` | the kernel | the boot ID, new at each boot; only with `[commands] reboot` (section 10) |
+| `/etc/systemd/system/pullgate-boot@.service` | root, 0644 | health after the boot; enabled only with `[commands] reboot` (section 10) |
 | `/var/lib/pullgate/NAME/auto-approval` | root, 0600 | the approval that `auto` mode writes (section 13) |
 | `/var/lib/pullgate/NAME/trees/` | root, 0711 | the trees of one process (section 6) |
 | `/var/lib/pullgate/NAME/drift/` | root, 0700 | the drift folder; `pullgate run` makes it (section 25) |
 | `/var/lib/pullgate/NAME/drift/last.json` | root, 0600 | the drift record: the last drift run and the last drift notice (section 25) |
-| `/var/lib/pullgate/NAME/github/` | root, 0700 | the queue of the GitHub reports, only with `[github]` (section 22) |
-| `/var/lib/pullgate/NAME/github/queue.json` | root, 0600 | the posts that wait, the deployments, the last post (section 22) |
-| the GitHub token file (`[github] token_file`) | root, 0600 | the token of the GitHub reports (section 22) |
+| `/var/lib/pullgate/NAME/events/` and `events/SINK/` | root, 0700 | the events that wait for each sink, the sequence, the lost count, the delivery record; only with `[[sink]]` (section 28) |
+| `/var/lib/pullgate/NAME/events/SINK/alerted` | root, 0600 | the time of the last notice of the sink's alert (section 28) |
+| the GitHub token file (`secret_file` of sink-github) | `pullgate-sink`, 0600 (root, 0600 for an old `[github]` block) | the token of the GitHub deployments (section 22); root reads the old block's file for the promotion rule (section 26) |
+| `/var/lib/pullgate/NAME/promotion-refused` | root, 0600 | the time of the last "token refused" notice of the promotion rule (section 26) |
 | `/var/spool/pullgate/` and `/var/spool/pullgate/NAME/` | root, 0755 | the spool |
 | `/var/spool/pullgate/NAME/outbox` | root, group listener, 0770 (no setgid) | messages from root to the listener |
 | `/var/spool/pullgate/NAME/outbox/*.json` | root, group listener, 0640 | one message |
@@ -192,6 +204,8 @@ check = ["/usr/local/bin/check-config", "--strict"]   # optional
 summary = ["/usr/local/bin/config-diff"]              # optional
 apply = ["/usr/local/sbin/install-config"]            # required
 health = ["/usr/local/sbin/health-check"]             # optional
+reboot = ["/usr/bin/systemctl", "reboot"]             # optional: apply may exit 10 (section 10)
+boot_timeout = "30m"                                  # health after the boot; default 30m
 check_user = "pullgate-check"
 check_timeout = "5m"
 apply_timeout = "30m"
@@ -430,6 +444,14 @@ used again.
      is committed. After an apply, the tip is refused with one notice and
      the mark `no-folder`; a later tip with no folder has the same (no)
      folder, so it acts on the same commit and is silent.
+   - **`[promotion]`** (section 26): the tip must have had success in the
+     environment `from` (and be `min_age` old there, and nothing failed
+     there since). Else the run logs "waiting for promotion" and stops:
+     no check, no summary, no question, no notice (a `/check` gets a
+     reply). The next run looks again. This also holds in `auto` mode,
+     for a fix forward, for a retry and after `--ask-again`. While a
+     question is open, each run checks the environment again: a failure
+     there removes the question (section 26).
    - the questions in the last 24 hours reached `questions_per_day`: log it,
      send one notice per day, and do not ask.
 6. Export the tree of the tip, and the tree of the applied SHA
@@ -474,7 +496,12 @@ name order and skips names that start with `.`. Kinds:
   its buttons. The listener forgets the code of the question;
 - `notice`: `text`: a new message;
 - `reply`: `question`, `text`: a reply to that question, or a new message
-  when the listener does not know the question.
+  when the listener does not know the question;
+- `drift`: `text`, `expires`: a drift notice with the button "Apply the
+  same commit again" (section 25). It holds no code. The listener keeps
+  its message ID, the hash of its text and `expires`, at most one per
+  instance (a newer one replaces it). After `expires` it is sent with no
+  button.
 
 A file the listener cannot read or parse is removed and logged. The owner
 also gets one notice per round for such files: "an outbox message of
@@ -537,7 +564,8 @@ a SHA, not a code. A check request can only start a normal run. It is not
 an approval, and `pullgate apply` never reads this directory.
 
 `pullgate-check@NAME.path` watches the files `check/request`,
-`check/status`, `check/pause` and `check/doctor` (`PathExists=`; `resume`
+`check/status`, `check/pause`, `check/doctor` and `check/reapply` (the tap
+on the re-apply button of a drift notice, section 25) (`PathExists=`; `resume`
 and `ask-again` wait for the timer; another file there starts
 nothing) and starts `pullgate-run@NAME.service`, the unit of the timer. `pullgate run`,
 with the lock held (a run that had to wait for the lock, and then finds
@@ -623,6 +651,17 @@ these hold, else it answers "This question is closed." and writes nothing:
 
 Then it writes the approval, edits the question ("Apply tapped. Waiting for
 the host." or "Skipped."), and answers the tap.
+
+**A tap on a drift notice** (section 25). The data of the button is the
+fixed `reapply`. The listener accepts it with the checks of a question
+tap: `from.id` is `owner_id`, `message.chat.id` is `chat_id`, the message
+ID is that of a drift notice with a button that it sent, the message was
+not edited and has the same text hash, and its `expires` has not passed
+(24 hours). Then it writes the request file `check/reapply` with the fixed
+content `reapply\n` and nothing from the message, edits the notice
+("Re-apply asked …", no button), and forgets it, so a second tap does
+nothing. Any other tap gets "This question is closed." and writes
+nothing.
 
 **`/status` and `/pause`** (code6x/pullgate#32). The same checks of the
 sender, the chat and the edit hold, as for `/check`. The text is `/status`
@@ -848,10 +887,109 @@ know what happened on the host. It writes the pause file, marks the SHA
 failed and reports "the apply (or rollback) of SHA was cut off; check the
 host, then run `pullgate status NAME --resume`".
 
+### An apply that ends with a reboot (`[commands] reboot`)
+
+Some changes run only after a reboot: an image-based host (the `bootc`
+recipe) boots a whole OS image. An apply cannot live through a reboot: a
+reboot during `apply` leaves the phase `apply`, and the next start pauses
+(a crash, below). And an apply that reports "applied" before the reboot
+would record a commit as live before it ever ran. So the config can name
+a reboot command:
+
+```toml
+[commands]
+reboot = ["/usr/bin/systemctl", "reboot"]   # optional
+boot_timeout = "30m"                        # the most time health may take after the boot
+```
+
+Without `reboot`, nothing changes: an exit status 10 of `apply` is a normal
+failure. With it, `apply` may exit **10**: "staged; a reboot finishes
+it". A recipe template may set `reboot` (it names a program, like
+`apply`). On Windows, `reboot` is a config error. The steps:
+
+1. `apply` runs as in step 2 above (phase `apply`), stages the change for
+   the next boot, and exits 10. `health` does not run now.
+2. Root reads the kernel's boot ID (`/proc/sys/kernel/random/boot_id`, a
+   UUID) and writes `in_progress = {phase: "boot", sha, old_sha, started,
+   boot_id, staged, question}` →. `started` stays the start of the apply,
+   so the GitHub deployment of the step is still found (section 22). In a
+   rollback the phase is `boot-rollback`, and `failure` holds the reason
+   of the failed apply. The new fields are absent from the file in every
+   other phase: an older pullgate refuses unknown fields. If the boot ID
+   cannot be read, root saves nothing new: the phase `apply` stays, and
+   the next start pauses (fail closed). A saved boot ID that is not a UUID
+   (a broken state file) never counts as a reboot: `--after-boot` fails
+   with a fix.
+3. It closes every other open question ("pullgate waits for the reboot";
+   the next run after the boot asks again), so no tap that waits for the
+   lock applies once the phase ends. It reports "SHA is staged. The host
+   reboots now; pullgate reports after the boot.", with the report lines of `apply` (a rollback has none,
+   section 11), and sends what waits for GitHub.
+4. It runs `reboot` as root, for at most 2 minutes, with the environment
+   of section 11: `PULLGATE_SHA` is the commit that boots (in a rollback,
+   the last good one, with `PULLGATE_ROLLBACK=1`). If it fails, the phase
+   stays, and a reply says "reboot the host by hand": the staged change is
+   the next boot anyway, and a reboot by hand finishes the apply. A
+   shutdown may end the command by a signal a moment before it stops
+   pullgate, so after a signal root waits 10 seconds before that reply.
+5. At each boot, `pullgate-boot@NAME.service` runs `pullgate apply NAME
+   --after-boot`. It takes the lock and acts only in the phase `boot` or
+   `boot-rollback`, and only when the boot ID differs from the saved one.
+   While the instance is paused or off it runs no health, keeps the phase,
+   and sends a notice: "the host rebooted, but NAME is paused, so health
+   after the boot did not run", with the fix (resume, then `systemctl
+   start pullgate-boot@NAME.service`). Else it exports a fresh
+   tree of the staged SHA and runs `health` with `PULLGATE_AFTER_BOOT=1`,
+   for at most `boot_timeout` (no `health`: the boot is the check). Then:
+   - success: step 3 above ("applied"), or "rolled back" after
+     `boot-rollback`. The reply says "Health after the boot passed.";
+   - failure: step 4 above, by `on_failure`. A rollback runs `apply` with
+     the old tree, which may exit 10 again: phase `boot-rollback`, a second
+     reboot, and health after it. A failed health after `boot-rollback`
+     makes the instance broken, as a failed rollback does.
+6. The same boot ID (no reboot yet): `--after-boot` does nothing.
+
+The unit is `Type=exec`, not `oneshot`: a oneshot unit that
+`multi-user.target` wants would hold the boot until it ends, so a
+`health` that waits for the end of the boot (`systemctl
+is-system-running --wait`) would wait for itself.
+
+**During the phase `boot`**, `pullgate run` and `pullgate apply` do not
+treat it as a cut-off. They do nothing else: `run` fetches nothing and
+asks nothing (a `/check` gets the reply "pullgate waits for the reboot of
+SHA"), and every approval that comes in gets the reply "pullgate waits for
+the reboot of SHA" and is dropped. A re-apply after a drift (section 25)
+is not asked. When the phase is older than 24 hours, a notice goes out,
+and then one more each 24 hours while the phase lasts: "the host has not
+rebooted yet", or, when the boot ID is new already, that health after the
+boot has not run (the unit is not enabled, or it ran while the instance
+was paused). The run unit cannot read the boot ID (`ProcSubset=pid`), so
+there the notice says both: "the host has not rebooted yet, or health
+after the boot has not run". While the instance is paused or off, `run`
+stops before this, so no such notice goes out; `--after-boot` sends its
+own notice after the reboot. `pullgate status NAME --resume` in this phase clears it as a
+cut-off (section 13): the staged change may still be the next boot, so
+check the host first. A `/resume` of a pause that root set says how to
+lift only the pause file, so the wait stays.
+
+**Crashes.** A crash or power loss before the save of step 2 is a
+cut-off, as below (phase `apply`). A power loss after it is a reboot: the
+boot ID is new, and health decides. That is safe, because `apply` exits
+10 only after the staged change is in place and checked. A crash during
+health after the boot leaves the phase: health runs again at the next
+boot, or at `systemctl start pullgate-boot@NAME.service`. A
+re-apply after a drift cannot end with a reboot: there, exit 10 is a
+failure. The reboot is for the whole host: on a host with more than one
+instance, it cuts off an apply of another instance that runs at the same
+time, and that instance pauses (a crash, below).
+
 **Changes to the gate.** An approved commit may change the gate itself: the
 host config, the units, or the pullgate binary, when the `apply` command
 installs them. pullgate reads its config once when a process starts, so a
-rollback uses the commands of the process that did the apply. Put the gate
+rollback uses the commands of the process that did the apply. After a
+reboot (section 10) a new process starts: health after the boot, and a
+rollback from there, use the config as it is after the boot, so an
+approved commit that changed the host config changed them too. Put the gate
 files of the repo in the `watch` list, so the question warns about them.
 
 ## 11. Commands and their environment
@@ -873,6 +1011,13 @@ They run with an empty environment plus:
 - `PULLGATE_FAILED_SHA`: the held SHA, if there is one. The host may be
   part way to it, not at `PULLGATE_OLD_SHA`.
 - `PULLGATE_ROLLBACK`: `1` during a rollback, else empty.
+- `PULLGATE_DRIFT`: `1` for the drift command only (section 25).
+- `PULLGATE_REAPPLY`: `1` for `apply` and `health` of the same commit
+  again after a drift (section 25); not set otherwise.
+- `PULLGATE_AFTER_BOOT`: `1` for `health` after the boot, in an apply that
+  ends with a reboot (section 10); not set otherwise. The `reboot` command
+  gets `PULLGATE_INSTANCE`, `PULLGATE_SHA` (the commit that boots),
+  `PULLGATE_OLD_SHA` and `PULLGATE_ROLLBACK`, and no trees.
 - `PULLGATE_INSTANCES_FILE`: only for a manager (section 23): a
   read-only JSON file of root with its view of the host. Only `check`
   and `summary` use it; `apply` and `health` make it again themselves.
@@ -898,7 +1043,8 @@ killed and the command counts as failed. pullgate keeps at most 64 KiB of
 their output. The output of `apply` and `health` goes to the journal; the
 report shows only the exit status. `check` exits 0 to pass, 3 for
 "nothing to apply on this host" (section 7, step 7), and anything else to
-fail. The output of `check` (its last lines)
+fail. `apply` exits 10 for "staged; a reboot finishes it", only with
+`[commands] reboot` (section 10); without it, 10 is a failure. The output of `check` (its last lines)
 and of `summary` goes into Telegram messages, after the cleaning of
 section 12.
 
@@ -1127,8 +1273,10 @@ the summary" line, so that the message still fits.
   `/check` only makes it sooner. It cannot apply a commit that the timer
   would not apply. The reply says "it is applied now, without a tap". Who
   does not want this keeps the instance in `ask` mode.
-- `off`: `pullgate run` and `pullgate apply` do nothing. With `[github]`
-  they still send the GitHub reports that wait in the queue (section 22),
+  **With `[commands] reboot`** (section 10), an `auto` instance reboots
+  the host for a push with no tap. `pullgate doctor` prints a note for it.
+- `off`: `pullgate run` and `pullgate apply` do nothing. `pullgate
+  deliver` still hands the events that wait to the sinks (section 28),
   also when the instance is paused.
 
 `pullgate status NAME` prints the mode, the applied SHA, the last tip (with
@@ -1138,9 +1286,20 @@ the held SHA, the mark of the last tip (`nothing` reads "nothing (the check
 found nothing to apply on this host)"), "settling until …" while the tip
 waits for `settle`, the broken state ("broken since …, last error …"), the
 pause file and an apply in progress, and the line `drift:` (section 25).
-With `[github]` it also shows the
-last GitHub post (when, which status, `OK` or the HTTP code and a fixed
-reason) and how many posts wait (section 22). Flags:
+In the phase `boot` or `boot-rollback` (section 10), the line `in
+progress:` says "waiting for the reboot since TIME (staged SHA)", or,
+after the boot, "booted; health after the boot runs, or has not run
+yet". `/status` comes from `pullgate-run@NAME.service`, which cannot read
+the boot ID (`ProcSubset=pid`), so it says "waiting for the reboot, or for
+health after the boot, since TIME (staged SHA)", and so does the daily
+notice from a run.
+With `[[sink]]` (or an old `[github]` block) it also shows one `sink:`
+line for each sink: the events that wait, the last OK, the last error
+(for sink-github, the HTTP code and a fixed reason), the dropped and the
+lost ones (section 28). The last error of a retry that later passed is
+not shown after the OK; the reason of a dropped or rejected event stays,
+with its time. With `[promotion]` it has one line `promotion:`
+with what the last run found (section 26). Flags:
 
 - `--ask-again`: clear the marks of the last fetched tip (expired, skipped,
   check failed, nothing, refused, failed, held), so the next run asks again. If a
@@ -1152,8 +1311,8 @@ reason) and how many posts wait (section 22). Flags:
 - `--pause`: write the pause file;
 - `--resume`: remove the pause file, clear an apply in progress, and end
   the broken state (section 10). Run it only after you checked the host.
-  An apply in progress that it clears gets the GitHub status "cut off"
-  (section 22).
+  An apply in progress that it clears sends the event `cut_off`; on
+  GitHub it is the status "cut off" (section 22).
 
 The listener (`pullgate listen --config /etc/pullgate/listener.toml`):
 
@@ -1295,15 +1454,47 @@ of pullgate…". A tap on an update question writes an approval to
 `_update/inbox`, as for an instance (section 9). It sends what root puts
 in `_update/outbox`.
 
-**Looking for a release.** Root runs the built-in `install.sh
---check-only` with `TMPDIR=/var/lib/pullgate/_update/tmp`. The script does
-the checks of section 16 on the newest release (the SHA-256 and the
+**Looking for a release.** Root asks the release source
+`code6x.pullgate/source-github` (section 31, in this process) for the
+newest release of `code6x/pullgate` (`resolve` with `latest`). When it
+is not newer than this pullgate, it is up to date, and nothing is
+downloaded. Else root gets three files with `fetch`: the tarball
+`pullgate_X.Y.Z_linux_ARCH.tar.gz`, `SHA256SUMS`, and the bundle (the
+evidence that the source names for the tarball, else
+`pullgate_X.Y.Z.sigstore.json`), into a new folder of root,
+`/var/lib/pullgate/_update/tmp/release` (0700), under the names that
+`install.sh` uses. An error here (the release or a file is missing, no
+answer) counts as "no answer from GitHub" below. Here source-github uses
+the proxy of `https_proxy` (else `all_proxy`) and `no_proxy`, as curl in
+`install.sh` did (a host name in `no_proxy` also matches its subdomains),
+so a host that reaches GitHub only through a proxy can still update
+(TLS, the SHA-256 and the attestation protect what comes through it).
+These steps have 8 minutes and `install.sh` then 12: together the 20
+minutes that `install.sh` had for its downloads before. Without
+`[updates] gh`, `install.sh` picks the gh as in section 16, step 10: the
+host's `/usr/bin/gh` when only root can change it and it is 2.93.0 or
+newer, else it downloads the pinned gh in these 12 minutes; on a slow
+link with no good `/usr/bin/gh`, set `[updates] gh`. `[updates] gh` is
+passed as `--gh`, as before. `pullgate doctor` shows which gh `/update`
+will use (section 18). Then root runs the
+built-in `install.sh --check-only --from-dir
+/var/lib/pullgate/_update/tmp/release --version X.Y.Z
+--verify-with-installed` with `TMPDIR=/var/lib/pullgate/_update/tmp`,
+and removes the folder after it. The script downloads no release file
+(only the pinned gh, when `[updates] gh` is not set and the host has no
+good `/usr/bin/gh`); it does
+the checks of section 16 on these files (the SHA-256 and the
 attestation; it does not run the new binary before the tap), installs
 nothing, and
 prints lines that start with `@pullgate ` for root: `version X.Y.Z
 security|normal`, `up-to-date X.Y.Z`, `fetched X.Y.Z`, `checked X.Y.Z
 SHA256 security|normal`, and `notes X.Y.Z` (below). Root itself checks
-again that the version is newer than its own.
+again that the version is newer than its own. `install.sh` prints
+`fetched` after it took the files from the folder and has gh: a failure
+before that line (a folder or file that is not safe, no gh) counts as
+"no answer from GitHub" too, and one after it as a failed check. When
+the binary on disk is newer than the release found (installed by hand
+meanwhile), `install.sh --check-only --from-dir` says `up-to-date`.
 
 **The notes, from the signed tarball** (code6x/pullgate#70). Each tarball
 holds `CHANGELOG.md` of the tag, so it is covered by `SHA256SUMS` and the
@@ -1329,9 +1520,10 @@ the release.
 **A security release.** When there are notes, a release is a security
 release when a version in that range has the section `### Security`
 (release-please makes it from `security:` pull requests,
-docs/releasing.md); the release body does not count then. Without notes
-(an older release, or no `CHANGELOG.md`), it is one when the release body
-has `### Security`, as before. Then:
+docs/releasing.md). The release body never counts: the release source
+does not give it, and it is not signed. Without notes (an older
+release, or no `CHANGELOG.md`), a release is not a security release.
+Then:
 
 - **Up to date**: nothing. For `/update`, a notice says so.
 - **A newer release that passed every check**: for `/update`, root asks.
@@ -1392,11 +1584,16 @@ and takes the version and the SHA-256 **from its own state**. Skip: a reply,
 nothing else. Apply, forward only (the version must be newer than its
 own; never an older one from Telegram):
 
-1. Write `in_progress` (synced). Give the old binary a second name,
-   `DIR/.pullgate.prev` (a hard link), and sync the directory.
-2. Run the built-in `install.sh --version X.Y.Z --sha256 SHA256
-   --forward-only --bin-dir DIR` (and `--gh` from `[updates] gh`). It
-   downloads the files again and does every check again; the tarball must
+1. Write `in_progress` (synced). Get the three files of the release
+   X.Y.Z again through the release source, as above. An error installs
+   nothing: root clears `in_progress` and reports why (no
+   `.pullgate.prev` is made yet). Then give the old binary a second
+   name, `DIR/.pullgate.prev` (a hard link), and sync the directory.
+2. Run the built-in
+   `install.sh --version X.Y.Z --sha256 SHA256 --forward-only --bin-dir
+   DIR --verify-with-installed --from-dir
+   /var/lib/pullgate/_update/tmp/release` (and `--gh` from `[updates]
+   gh`). It does every check again on these files; the tarball must
    also have the SHA-256 of the question. It renames the new file over
    `DIR/pullgate` as its last step. A failure here installs nothing: root
    removes `.pullgate.prev`, clears `in_progress` and reports why.
@@ -1430,7 +1627,7 @@ hand with `install.sh`.
 one: each change of the name `pullgate` is a rename in one directory, after
 a sync (THREAT-MODEL.md, T10). The next start reports "the update was cut
 off" with what `pullgate version` says, and how to check the host. It does
-not guess, and leaves `.pullgate.prev` for the owner.
+not guess, and leaves `.pullgate.prev` (if step 1 made it) for the owner.
 
 **The config** (in `listener.toml`, every key optional):
 
@@ -1439,9 +1636,64 @@ not guess, and leaves `.pullgate.prev` for the owner.
 check = true                # false: no daily look, no notices; /update works
 listener_user = "pullgate"  # the listener user: owns the inbox of the updates
 gh = "/usr/bin/gh"          # the gh that checks the attestation, as install.sh --gh
+test_server = "http://127.0.0.1:8080"  # only for tests: a fake release server
 ```
 
-There is no key to skip a check.
+There is no key to skip a check. `test_server` must be
+`http://127.0.0.1:PORT`: source-github asks it instead of GitHub (its
+API under `/api/v3`). It is only for tests with a fake release server.
+
+**New release rules.** Each pullgate checks the next release of
+pullgate with rules built into its binary (`pullgate verify-release`,
+section 29): the repository and its stable ID, the release workflow on
+`main`, a runner that GitHub hosts, and the names of the files. They
+are a list of rule sets (`releaseRuleSets` in
+`internal/selfupdate/verify.go`; the file names of each system are in
+`verify_linux.go` and `verify_windows.go`); a release passes when one set
+accepts it, and a set is never read from a release, a bundle or a
+commit. Normally the list has one set. When the rules must change
+(another release workflow or file names), every host that runs an
+older version would refuse the new release. So the
+move takes two releases:
+
+1. **The bridge.** A release that is built and signed under the old
+   rules, and whose binary has two rule sets: the old and the new. Hosts
+   take it with `/update` as any release. Its notes say that it is the
+   bridge.
+2. **The new rules.** A later release, built and signed only under the
+   new rules. The bridge takes it with `/update`. A release after it may
+   drop the old set.
+
+The project keeps the bridge as the newest release for at least 30 days,
+so the daily look of each host offers it. The file names are best kept.
+If they must change, the bridge also needs both names in
+`Updater.tarball` and `getRelease` (`internal/selfupdate/`) and in
+`install.sh` (`tarball=`): the old one for a hand install of the bridge,
+the new one for its `/update`. `cert_identity` in `install.sh` stays
+old in the bridge and changes in the first release under the new
+rules. A new repository or source needs more in the bridge: it must
+also look for releases there (`Repo` and `Updater.source()`, the
+release page, `repo=` in `install.sh`), so that it finds the first
+release under the new rules.
+
+**A host older than the bridge**, when the newest release is under the
+new rules: it installs nothing and asks nothing. With a new workflow,
+the check of the installed pullgate refuses the release, and the owner
+gets a warning notice for it ("A release that failed a check", above):
+once from the daily look, and again for each `/update`. The notice
+cannot name the bridge, as the old binary does not know it. With new
+file names, the release has no file of the old name, so the daily look
+only logs it, and `/update` answers that it could not look for a new
+release. The warning says not to install that release by hand; that is
+right, as it is not the bridge. To move on, install the bridge by hand:
+download `install.sh` of the bridge's tag and run it as root with
+`--version BRIDGE` (section 16; it checks the bridge under the old
+rules). After that, `/update` takes the new release. A test
+(`internal/selfupdate/bridge_linux_test.go`) shows the path with the
+fake release server, through `/update` with the real `install.sh`, the
+question and the tap: the old host takes the bridge, a host older than
+the bridge refuses the release under the new rules, and the bridge
+takes it.
 
 **Not yet**: signed commits (`git verify-commit`), a web UI.
 
@@ -1455,10 +1707,13 @@ sh install.sh [--version X.Y.Z] [--bin-dir DIR] [--gh PATH] [--reinstall]
 ```
 
 `pullgate update` runs the copy of this script that is built into the
-binary, with three more flags (section 15): `--check-only` (every check,
+binary, with five more flags (section 15): `--check-only` (every check,
 install nothing), `--sha256 HEX` (with `--version`: install only a tarball
-with this SHA-256) and `--forward-only` (never the same or an older
-version). It reads the lines that start with `@pullgate ` on the standard
+with this SHA-256), `--forward-only` (never the same or an older
+version), `--verify-with-installed` (step 11: the installed pullgate
+checks the attestation, so the old version checks the new one), and
+`--from-dir DIR` (steps 6 and 8: take the files from DIR, download no
+release file; only gh, pinned, when `--gh` is not given). It reads the lines that start with `@pullgate ` on the standard
 output.
 
 All the work is in functions. Only the last line starts `main`, so a
@@ -1468,11 +1723,18 @@ download that stops in the middle runs nothing. The steps:
    `SSL_CERT_*`, `OPENSSL_*` and `LD_*` variables, `GCONV_PATH`,
    `GLIBC_TUNABLES`, `GODEBUG`, `CDPATH`, `IFS` and more (the list and the
    reasons are in `clean_env` of the script). Set `LC_ALL=C`. As root, set
-   `PATH=/usr/sbin:/usr/bin:/sbin:/bin`. pullgate and gh run with a time
-   limit (`timeout`): 60 seconds, and 300 seconds for
-   `gh attestation verify`. curl has its own limit.
+   `PATH=/usr/sbin:/usr/bin:/sbin:/bin`. Before that, it reads
+   `GITHUB_TOKEN` into a shell variable that is not exported, and then
+   removes `GH_TOKEN`, `GITHUB_TOKEN`, `GH_HOST`, `GH_ENTERPRISE_TOKEN`
+   and `GITHUB_ENTERPRISE_TOKEN` from the environment: no program of the
+   script gets a token. pullgate and gh run with a time
+   limit (`timeout`): 60 seconds, and 300 seconds for the check of the
+   attestation (step 11). curl has its own limit.
 2. Read the arguments. `--version` must be `X.Y.Z`. A wrong argument
-   exits with 64.
+   exits with 64. After the checks of step 4, when `GITHUB_TOKEN` was set:
+   it must have only `A-Z`, `a-z`, `0-9` and `_`, at most 255 of them,
+   `printf` must be a builtin of `sh`, and `curl --version` must say
+   7.83.0 or newer; else the script stops.
 3. Check the platform: Linux on amd64 or arm64 only.
 4. Check the paths: only root may change the bin directory
    (default `/usr/local/bin`), each directory above it, the old binary and
@@ -1482,25 +1744,79 @@ download that stops in the middle runs nothing. The steps:
 5. Make a temporary directory with `mktemp -d` in `TMPDIR` (default
    `/tmp`). Check `TMPDIR`, each directory above it, and the new directory.
 6. Ask the GitHub API for the newest release, or for the release of
-   `--version`. Its tag must be `vX.Y.Z` of that version.
+   `--version`. Its tag must be `vX.Y.Z` of that version. With
+   `--from-dir` (it needs `--version` and `--verify-with-installed`),
+   ask nothing: the version is the one of `--version`, which `pullgate
+   update` found through its release source (section 31), and the
+   release is not a security release here (the notes decide, section
+   15). This built-in fetch is for a first install and a run by hand.
+   With a token from `GITHUB_TOKEN` (step 1), only a call to a URL that
+   starts with `https://api.github.com/` gets the header `Authorization:
+   Bearer TOKEN`, so the rate limit of an IP address with no token (60
+   an hour) does not apply. curl gets the header through a config on its
+   standard input (`--config -`), never on its command line. The call
+   still follows a redirect, but curl 7.83.0 and newer never send a
+   header of a config to another host or another port after one (only
+   `--location-trusted` would; 7.58.0 fixed the host, 7.83.0 the port),
+   and `--proto-redir '=https'` keeps it on HTTPS. The token changes no
+   check.
 7. Run the old binary with `version`. The same version: nothing to do,
    exit 0, unless `--reinstall`. A newer installed version: nothing to do,
    unless `--version` asks for the older one; then it says that this is a
    downgrade. An unknown version (`pullgate dev`, no output, or it does not
    run): fail, unless `--reinstall`.
 8. Download `pullgate_<version>_linux_<arch>.tar.gz`, `SHA256SUMS` and
-   `pullgate_<version>.sigstore.json`. Every download uses
+   `pullgate_<version>.sigstore.json`. With `--from-dir`, copy them from
+   DIR instead: DIR and each folder above it must pass the check of step
+   4, and each file must be a regular file, not a link, of a user that
+   may (root), not writable by others, within the size limits below.
+   These downloads, and the one of gh in step 10, never get the token.
+   Every download uses
    `curl -q --proto '=https' --tlsv1.2` and has a size limit: 1 MiB for the
    API answer, `SHA256SUMS` and the bundle; 64 MiB for a tarball.
 9. `SHA256SUMS` must have exactly one line for the tarball, and the SHA-256
    must match.
-10. Get gh: the `--gh` file (gh 2.93.0 or newer), or gh 2.102.0, downloaded
-    and checked against the SHA-256 for this CPU that is written in the
-    script. gh runs with no token and an empty config.
-11. Run `gh attestation verify` on the tarball with the bundle,
-    `--repo code6x/pullgate`, `--cert-identity
-    https://github.com/code6x/pullgate/.github/workflows/release.yml@refs/heads/main`
-    and `--deny-self-hosted-runners`.
+10. Get gh, and say which one it is (its path, its version, and "the gh
+    of --gh", "the host's gh" or "the pinned gh"):
+    - The `--gh` file (gh 2.93.0 or newer; else the script stops).
+    - Without `--gh`, the host's gh, `/usr/bin/gh` (`host_gh` in the
+      script). It is checked in step 2's place, before any download, as
+      `--gh` is: a regular file, not a link, owned by root (or by the user
+      that runs the script, when it is not root), not writable
+      by group or others, in folders that only root can change. If it is
+      there but fails this check, the script stops: a file in `/usr/bin`
+      that others can change is a broken host, not a reason to use
+      another gh. If it passes, and `gh --version` says 2.93.0 or newer,
+      the script uses it.
+    - Else (no `/usr/bin/gh`, or it is older than 2.93.0, or prints no
+      version that the script can read; the script says which), gh
+      2.102.0, downloaded and checked against the SHA-256 for this CPU
+      that is written in the script.
+
+    gh runs with no token and an empty config.
+    The pin is moved by hand (docs/releasing.md, "Move the pinned gh"); a
+    monthly workflow opens an issue when a newer gh is out.
+11. Check the attestation of the tarball with the bundle:
+    - With `--verify-with-installed` (`pullgate update` always gives it),
+      run the installed binary: `DIR/pullgate verify-release --file
+      TARBALL --bundle BUNDLE --sha256 HEX --gh GH`. It is the verifier
+      verify-gh of section 29, in the old pullgate, with a policy that is
+      built into it: the repository `code6x/pullgate` and its stable ID,
+      the workflow `.github/workflows/release.yml`, the ref
+      `refs/heads/main`, a runner that GitHub hosts, and a signed
+      statement that names this file (`pullgate_X.Y.Z_linux_ARCH.tar.gz`)
+      with its SHA-256. It hashes the file itself and refuses it unless
+      the SHA-256 is the one of step 9. Without an installed binary the
+      flag fails before any download.
+    - Else (whenever the flag is left out: a first install, where there
+      is no pullgate on the host to trust yet, and also a manual run of
+      the script to update), run `gh attestation verify` itself, `--repo code6x/pullgate`,
+      `--cert-identity
+      https://github.com/code6x/pullgate/.github/workflows/release.yml@refs/heads/main`
+      and `--deny-self-hosted-runners`. This gh is the trust anchor of
+      a run without the flag: the owner gives it, or the script pins its
+      SHA-256 (step 10), and the owner read the script (THREAT-MODEL.md
+      T17 and T35).
 12. Take only `pullgate` out of the tarball. Run `pullgate version` from the
     temporary directory. It must print `pullgate X.Y.Z` of the version
     asked for, and nothing else.
@@ -1516,6 +1832,11 @@ download that stops in the middle runs nothing. The steps:
 A trap removes the temporary directory and a new file that was not renamed
 yet, at every exit. A failure exits with 1, and its last line says that
 nothing was installed. What the script trusts: THREAT-MODEL.md, T17.
+
+On Windows, `install.ps1` does the same checks on files that the owner
+downloaded: the SHA-256 of `SHA256SUMS`, then the attestation, through
+the installed `pullgate.exe verify-release` when there is one, else with
+GitHub CLI after a check of gh (section "Windows", "Install and update").
 
 ## 17. Bootstrap (`pullgate bootstrap`)
 
@@ -1683,7 +2004,8 @@ The checks:
   README enables are enabled: the listener, `pullgate-apply@NAME.path` and
   `pullgate-run@NAME.timer` must be (else a problem); the check path unit
   and the update units are optional (a note). `pullgate-listen.service`
-  must be active.
+  must be active. `[updates] test_server` in `listener.toml` is a note
+  (section 15: only for tests).
 - **Configs.** `listener.toml` is valid and safe (section 4), and lists
   NAME. The bot token file is owned by root (the systemd credential of the
   example unit) or by the listener user, with mode 0600. Each instance
@@ -1725,15 +2047,44 @@ The checks:
 - **Telegram**, only with `--telegram`: `getMe` (the token works) and
   `getChat` with `chat_id` (the bot can reach the chat). No message is
   sent. The token is never printed.
-- **GitHub**, for an instance with `[github]` (section 22): the block is
-  valid and the token file passes its checks (as every start reads it);
-  the queue folder and the queue file have the owner and the mode of
-  section 4, as read back (a missing folder is a note). Only with
-  `--github`, and never from `/doctor`: `GET /repos/OWNER/REPO` and
-  `GET /repos/OWNER/REPO/deployments?per_page=1` with the token. The second
-  one needs Deployments: read, so on a private repo it shows that the token
-  has the permission. Doctor writes nothing to GitHub, and says: "Write
-  access is checked only by the first post". The token is never printed.
+- **GitHub**, for each sink of sink-github (section 22): the checks of a
+  sink (section 28). For an old `[github]` block, a note that names it and
+  prints the exact `[[sink]]` that replaces it, with the steps. Only with
+  `--github`, and never from `/doctor`: the plugin's `check`, `GET
+  /repos/OWNER/REPO` and `GET /repos/OWNER/REPO/deployments?per_page=1`
+  with the token. The second one needs Deployments: read, so on a private
+  repo it shows that the token has the permission. Doctor writes nothing
+  to GitHub, and says: "Write access is checked only by the first post".
+  The token is never printed.
+- **Verifiers** (section 29): one line for each verifier that pullgate
+  ships, from the binary, even when the catalog replaces its entry or
+  cannot be read (recipe fetch uses verify-gh in its own process): its
+  version and contract, and for verify-gh also its gh (`/usr/bin/gh`),
+  checked as a fetch checks it (owner, mode, folders, and a first line
+  `gh version X.Y.Z`), within 30 seconds, and never from `/doctor`; for
+  verify-sigstore also its trusted root
+  (`/etc/pullgate/sigstore-trusted-root.json`, read with the checks of a
+  call; no root is fine, as verify-sigstore is not the default, but a
+  root that is bad or that others can change is a note). A gh
+  that is missing, too old, or that others can change is a note, not a
+  problem: only a recipe fetch needs it. A verifier of the catalog file
+  gets the checks of every plugin (section 27); its line shows its
+  version from `describe`, except from `/doctor`, which does not call
+  `describe`.
+- **The gh of `/update`** (sections 15 and 16, step 10), not from
+  `/doctor`: one line `updates gh` that says which gh `install.sh` will
+  use. With `[updates] gh`: that file, checked as verify-gh checks its
+  gh; a check that fails is a problem. Without it, by the rule of
+  `install.sh`: no `/usr/bin/gh` is ok (the pinned gh, downloaded on each
+  check); a `/usr/bin/gh` that is not a regular file, that another user
+  owns, or that others can change is a problem (`install.sh` stops); one
+  that is too old or prints no version is a note (the pinned gh); else
+  ok, the host's gh.
+- **Release sources** (section 31): one line for each source that
+  pullgate ships, from the binary (recipe fetch uses source-github in
+  its own process): its version and contract. It makes no request to
+  GitHub. A source of the catalog file gets the checks of every plugin
+  (section 27).
 
 - **Drift** (section 25): a note when `[commands] drift` is set and
   `pullgate-drift@NAME.timer` is not enabled, or the other way round; a
@@ -1741,6 +2092,12 @@ The checks:
   its age; and a note when the last drift run is older than three timer
   periods (3 hours) while the timer is enabled. The drift unit and timer
   are checked with the other units. None of these is a problem.
+
+- **Reboot** (section 10): with `[commands] reboot`,
+  `pullgate-boot@NAME.service` must be enabled (not only `enabled-runtime`, which is gone after the reboot), else a problem: no health
+  runs after the boot, and the apply never ends. A note when the unit is
+  enabled with no `reboot`, and a note for `mode = "auto"` with `reboot`:
+  a push can reboot the host.
 
 The README "Install" ends with `pullgate doctor`, and the CI install test
 (`test/units/full-loop.sh`) runs that README block and needs exit 0.
@@ -1752,37 +2109,60 @@ a GitHub release of the project that ships it (code6x/pullgate#55). This
 section has the first step: fetch, check and unpack. README "Recipes" has
 the format and the test options.
 
-`pullgate recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH] [--dir DIR]`,
+`pullgate recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH] [--dir DIR] [--verifier ID] [--source ID]`,
+or `pullgate recipe fetch FILE.tar.gz --source ID --base URL --project OWNER/REPO --version X.Y.Z [the same flags]`,
 as root:
 
 1. **The URL** must match
    `https://github.com/OWNER/REPO/releases/download/vX.Y.Z/FILE.tar.gz`
    as a whole (OWNER, REPO and FILE of `A-Za-z0-9_.+-`, not starting with
    `.`). For tests the same path on `http://127.0.0.1:PORT`, with a
-   warning. A redirect must stay on HTTPS (GitHub sends release files to
-   its storage), at most 5. TLS 1.2 or newer, no proxy.
-2. **gh** is checked before any download: an absolute path, a regular
+   warning. source-github knows this form (section 31). With the second
+   form, `--base` is the base URL of a release source of the catalog
+   (`--source`, required), `--project` is OWNER/REPO (the repository that
+   its build attestation must name, and the folder of the unpack),
+   `--version` X.Y.Z, and FILE a name `FILE.tar.gz`.
+2. **gh** is checked before any download (not with `--verifier`): an absolute path, a regular
    file owned by root and not writable by group or others, in safe
    directories (rule 6), version 2.93.0 or newer (the minimum of
    install.sh). It runs with only `PATH`, `LC_ALL`, an empty `HOME` and
    `GH_CONFIG_DIR`, so it has no token.
-3. **Downloads**: the tarball (at most 64 MiB), `SHA256SUMS` and the
-   bundle (at most 1 MiB each), into memory. An HTTP error is a failure.
+3. **Downloads**, through a release source (section 31): source-github
+   in this process, or `--source ID` of the catalog (it must have the
+   user root for `fetch`; another user, an ID that is not in the catalog
+   or not a source is refused before any download). `resolve` lists the
+   files of the release vX.Y.Z; it must have FILE, `SHA256SUMS` and the
+   bundle: `--bundle`, else the evidence that the source names for FILE,
+   else `FILE.sigstore.json` (FILE without `.tar.gz`). Then `fetch` gets
+   the tarball (at most 64 MiB), `SHA256SUMS` and the bundle (at most
+   1 MiB each); core reads each into memory. An error is a failure.
 4. **SHA-256**: `SHA256SUMS` must have exactly one line for FILE, and it
    must match. An add by a manager also pins the SHA-256 of its entry
    (section 23): another one is refused here, before anything is
    written.
-5. **Attestation**: `gh attestation verify` on a private copy, with the
-   bundle, `--repo OWNER/REPO`, `--cert-identity
-   https://github.com/OWNER/REPO/WORKFLOW@refs/heads/main` (WORKFLOW is
-   `.github/workflows/release.yml`, or `--signer-workflow`),
-   `--deny-self-hosted-runners` and `--format json`, at most 5 minutes.
-   A subject of the signed statement must have the name FILE and the
-   SHA-256 of step 4. Then it prints the repo, the tag, the file, the
-   SHA-256 and the identity.
+5. **Attestation**, through a verifier (section 29), on a private copy
+   (a folder of root, 0700), with the policy `github-actions`:
+   OWNER/REPO, the workflow `.github/workflows/release.yml` (or
+   `--signer-workflow`) and the ref `refs/heads/main`. Without
+   `--verifier` it is verify-gh in this process, as root, with the gh of
+   step 2 (`gh attestation verify` with the bundle, `--repo`,
+   `--cert-identity https://github.com/OWNER/REPO/WORKFLOW@refs/heads/main`,
+   `--cert-oidc-issuer`, `--deny-self-hosted-runners` and
+   `--format json`), at most 5 minutes. `--verifier ID` names a verifier
+   of the catalog instead: it runs as its catalog user, within its
+   catalog time limit, and needs `listener.toml` (no plugin runs as the
+   listener user or a check user). It must have the user root in the
+   catalog, so that it can read the private copy: another user, an ID
+   that is not in the catalog or not a verifier is refused before any
+   download. `--gh` together with `--verifier` is refused. Core checks the claims of the answer
+   against the policy, FILE and the SHA-256 of step 4. Then it prints
+   the repo, the tag, the file, the source, the SHA-256, the identity and
+   the verifier.
 6. **Unpack** into `DIR/.tmp-*` (DIR is
    `/usr/local/lib/pullgate/recipes`; the folders are made 0755 and must
    pass the check of rule 6; `OWNER/REPO` is made only after every check).
+   The record names the source and its base URL when it is not
+   source-github.
    A pax global header (as `git archive` writes) is skipped. Only regular files and folders, with
    clean relative names of `A-Za-z0-9_.+-` and `/`; no `..`, no absolute
    path, no setuid, setgid or sticky bit, no entry named like the record;
@@ -1942,148 +2322,186 @@ Both run as root, on an instance that has a record `NAME.recipe`
   version, and forward only keeps it there. A recipe's `apply` must be
   able to roll back with the new version's scripts.
 
-## 22. GitHub deployments (`[github]`)
+## 22. GitHub deployments (`sink-github`)
 
-An optional block of the instance config. With it, root posts each apply,
-rollback, hold, broken state and cut-off to the config repo on GitHub as a
-**deployment** with **deployment statuses**. The repo's Deployments page
-then shows which commit is live on which host, and since when. Without the
-block nothing of this runs: no token is read, no folder is made, and the
-state file is the same.
+The plugin `code6x.pullgate/sink-github` is a sink (section 28). It
+records each apply, rollback, hold, broken state and cut-off of an
+instance in the config repo on GitHub as a **deployment** with
+**deployment statuses**. The repo's Deployments page then shows which
+commit is live on which host, and since when. It is part of the pullgate
+binary (`pullgate plugin sink-github`), and none of its code is in root's
+part: root only queues the events.
+
+```toml
+[[sink]]
+name = "github"
+plugin = "code6x.pullgate/sink-github"
+secret_file = "/etc/pullgate/NAME.github-token"
+settings = { repository = "owner/config-repo", environment = "example-host" }
+# for GitHub Enterprise or a test: api_url = "https://ghe.example.com/api/v3"
+```
+
+**The settings.** `repository` is `OWNER/REPO`. `environment` has the
+rules of an instance name. It is required because hosts that follow one
+repo often use the same instance name: with one environment, a `success`
+on host B would make the live deployment of host A `inactive`. `api_url`
+has the rules of the Bot API url: `https` only, or `http://127.0.0.1:PORT`
+for tests. Any other key is an error. A bad setting rejects each event,
+and `pullgate doctor` names it. When `[repo] url` is on GitHub, the config
+checks that `repository` names the same repo, without case.
+
+**The token.** A fine-grained token for the one repo, with only
+Deployments: read and write, in `secret_file`. The file holds only the
+token; one newline at the end is removed, any other space, control
+character or character that is not ASCII is an error. It is owned by the sink's user (`pullgate-sink`),
+mode 0600, not a link. Only the plugin reads it. It never goes to root's
+state, the events, the listener, the spool, Telegram, a log line, an
+error, `pullgate status`, or the environment of the commands.
+
+**What is posted.** One event posts one status, and creates the deployment
+first when the sink knows no deployment for it yet.
+
+| event | posts |
+|---|---|
+| `apply_started` | create a deployment for the SHA, then `in_progress` |
+| `applied` | `success` (a fix forward: "applied: the fix forward passed …") |
+| `failed`, outcome `rolling_back` | `failure`, "failed: the rollback to the commit before starts" |
+| `rollback_started` | create a deployment for the old SHA, then `in_progress` |
+| `rolled_back` | `success` on the old-SHA deployment: the old SHA is live again |
+| `broken`, outcome `rollback_failed` | `error` on the old-SHA deployment, "broken: the rollback failed; the host may be in a half state" |
+| `failed`, outcome `held` | `failure`, "held: the host may be in a half state" |
+| `failed`, outcome `broken` | nothing (the `broken` event that follows posts) |
+| `broken`, outcome `fix_forward` | `error`, "broken: the fix forward failed" |
+| `cut_off` | `error` on the deployment of the phase, "cut off: check the host" |
+
+In the phases `boot` and `boot-rollback` (section 10) the deployment of
+the step stays `in_progress` while the host waits for the reboot: the
+step keeps its deployment, and health after the boot sends its `applied`,
+`failed`, `rolled_back` or `broken`.
+
+`pullgate status NAME --resume` that clears an apply in progress sends the
+same `cut_off`. `auto` mode posts the same. All other events post nothing
+and are accepted. So a skip, an expired or refused tap, "applied
+already", a failed check, a check that found nothing, and a settling tip
+post nothing. A create has `ref` = the full SHA, the environment,
+`task: "deploy"`, `auto_merge: false` (GitHub never merges anything),
+`required_contexts: []` (this records what the host did; it does not wait
+for CI), `production_environment: false`, `transient_environment: false`,
+and no payload. Statuses keep `auto_inactive` (true). Each description is
+fixed text of at most 140 characters: never output of a command, never a
+host name.
+
+**The remote id.** The plugin answers a remote id for the deployment of
+the event (section 28): `ID@TAG/STATE`. `ID` is GitHub's deployment id.
+`TAG` is a hash of the API url, the repository and the environment: an id
+of other settings is rejected, so a status never goes to another repo or
+server after the settings change. `STATE` is the last status that GitHub
+took. Within one deployment each state comes once, so an event that is
+sent again after its answer was saved posts nothing a second time. A stop
+after GitHub took a post but before the delivery saved the answer sends
+it again: GitHub then shows one more deployment or one more status of the
+same state.
+
+**Order and crash safety.** The events are queued after the state save
+of their step (section 28), so there is no event of a step that never
+started, and a crash before the save leaves no open deployment behind: the
+next start cuts off the apply in progress, and its `cut_off` closes the
+deployment. Delivery runs outside the lock, after the step: so the
+`in_progress` status may come on GitHub after the apply command has
+started, and, in a long outage, long after it ended. The order of the
+statuses is kept.
+
+**The answers.**
+
+| answer | result |
+|---|---|
+| `201` | accepted |
+| `201` on a create whose answer is cut off | retry (GitHub may then show one more deployment, with no status) |
+| no answer, a timeout, `5xx`, `429`, `401`, `403`, `404` on a create | retry, for up to 24 hours (section 28) |
+| `404` on a status, `409`, `422`, `3xx`, any other code | rejected: the event is dropped, with a line in `pullgate status` |
+
+A `401`, a `403` that is not a rate limit, or a `404` on a create means
+the token is refused. The plugin then answers an `alert`, "the GitHub
+token of instance NAME is refused: make a new one for REPO with
+Deployments: read and write". `pullgate run` sends a new alert as a
+Telegram notice, at most once a day for each sink (section 28). The answer
+is read up to 64 KiB, and only the deployment id is taken from it. A
+redirect is never followed: a renamed repo answers with one, and the
+reason says "the repo moved". TLS 1.2 or newer, no proxy (as in section
+19), and no idle connections. GitHub's answer text is never logged or
+shown: the reason has the HTTP code and fixed text, because `/status`
+sends it to Telegram. A GitHub problem never changes the apply, the health
+check, the rollback, the state or the messages.
+
+**`pullgate doctor --github`** runs the plugin's `check`: a GET of the
+repo and of one deployment, with the token. It writes nothing to GitHub.
+Without `--github`, and from Telegram (`/doctor`), it is not run.
+
+### The old `[github]` block
+
+Before the plugin, the deployments were part of root's code, set with a
+`[github]` block. That block still works until 2027-06-30:
 
 ```toml
 [github]
 repository = "owner/config-repo"                # required
 environment = "example-host"                    # required: one per host
 token_file = "/etc/pullgate/NAME.github-token"  # required
-api_url = "https://api.github.com"              # optional; tests, GitHub Enterprise
+api_url = "https://api.github.com"              # optional
 ```
 
-**The checks of the config.** `repository` is `OWNER/REPO`. When `[repo]
-url` is on GitHub (`git@github.com:owner/repo`,
-`ssh://git@github.com/owner/repo` or
-`ssh://git@ssh.github.com:443/owner/repo`, with or without `.git`), it must
-name the same repo, without case. `environment` has the rules of an
-instance name. It is required because hosts that follow one repo often use
-the same instance name: with one environment, a `success` on host B would
-make the live deployment of host A `inactive`. `api_url` has the rules of
-the Bot API url: `https` only, or `http://127.0.0.1:PORT` for tests (a loud
-warning in the log). `token_file` is an absolute path.
+The config reads it as a `[[sink]]` named `github` of sink-github, with
+`token_file` as `secret_file` and the other keys as settings. A
+`[[sink]]` of sink-github, or one named `github`, next to a `[github]`
+block is an error: one instance never has both, so the old sink is the
+only one of sink-github that runs as root.
+`pullgate deliver` runs this sink as root, not as `pullgate-sink`,
+because the old token file is owned by root; this is the trust of the old
+code, and it reads the token file only after the checks of a root secret
+(owned by root, mode 0600, not a link, and in folders that only root can
+write; `pullgate doctor` checks the same). It is the
+pullgate binary itself, pinned to its own SHA-256 (section 27). The
+checks of the old block stay: when `[repo] url` is on GitHub
+(`git@github.com:owner/repo`, `ssh://git@github.com/owner/repo` or
+`ssh://git@ssh.github.com:443/owner/repo`, with or without `.git`), it
+must name the same repo, without case. A bad token file no longer stops
+the instance: like any sink problem, it is a retry and a line in
+`pullgate status`.
 
-**The token.** A fine-grained token for the one repo, with only
-Deployments: read and write. The file holds only the token; one newline at
-the end is removed, any other space or control character is an error. The
-file is checked like the deploy key (section 4): not a symlink, owned by
-root, mode 0600, at most 1024 bytes, in safe folders. It is read with
-`O_NOFOLLOW` and checked again on the open file. A bad token file is a
-config error: the instance does not start, like with a bad deploy key.
-This is the one GitHub problem that stops a deploy. Only root reads the
-token. It never goes to the listener, the spool, Telegram, a log line, an
-error, `pullgate status`, `state.json`, the queue, or the environment of
-the commands.
+`pullgate doctor` names the old block and prints the steps and the exact
+`[[sink]]` that replaces it: make the user `pullgate-sink` and copy the
+token to `/etc/pullgate/NAME.sink-github-token`, owned by it, mode 0600
+(the old file stays root's, so the old block works until the edit); then,
+in one edit, remove the `[github]` block and add the `[[sink]]`; then
+remove the old token file when no other instance names it. The copy
+never overwrites a file that is there already (and when the old file has
+the new name, the copy gets another one). The events and the delivery are the same before and
+after.
 
-**What is posted.** A post is one API call: a create, or one status.
+The old queue, `/var/lib/pullgate/NAME/github/queue.json`, is no longer
+read. Posts that waited in it when pullgate was updated are not sent.
+`pullgate-deliver@.service` has `ProtectHome=yes` and `PrivateTmp=yes`:
+a token file under `/root`, `/home`, `/run/user`, `/tmp` or `/var/tmp` is
+hidden from it, and `pullgate doctor` says so, and prints no migration for it. Keep it in `/etc/pullgate`.
+When the old token file fails its checks, doctor prints no `chown` or
+`chmod` advice for it (on a link it would change the target): it says to
+write the token to a new file.
 
-| step | posts |
-|---|---|
-| the apply starts (phase `apply`) | create a deployment for the SHA, then `in_progress` |
-| applied: apply and health passed | `success` |
-| failed, the rollback starts (phase `rollback`) | `failure` on the new deployment; create one for the old SHA, then `in_progress` |
-| the rollback passed | `success` on the old-SHA deployment: the old SHA is live again |
-| the rollback failed: broken | `error` on the old-SHA deployment, "broken: the rollback failed; the host may be in a half state" |
-| failed, held | `failure`, "held: the host may be in a half state" |
-| a fix forward passed | `success` |
-| a fix forward failed | `error`, "broken: the fix forward failed" |
-| cut off (section 10) | `error` on the deployment of the phase, "cut off: check the host" |
-| `pullgate status NAME --resume` clears an apply in progress | the same `error` as a cut-off |
+**Recipes.** The `[github]` block and every `[[sink]]` are host config.
+Every command that writes `NAME.toml` from a recipe template keeps them
+as they are. A template with a `[github]` block or a `[[sink]]` is
+refused, like one that sets `mode`.
 
-`auto` mode posts the same. A skip, an expired or refused tap, "applied
-already", a failed check, a check that found nothing, and a settling tip
-post nothing. A create has `ref` = the full SHA, the environment,
-`task: "deploy"`, `auto_merge: false` (GitHub never merges anything),
-`required_contexts: []` (this records what the host did; it does not wait
-for CI), `production_environment: false`, `transient_environment: false`,
-and no payload. Statuses keep `auto_inactive` (true): a new `success` makes
-the older `success` deployments of the environment `inactive`. Each
-description is fixed text of at most 140 characters: never output of a
-command, never a host name.
+**Promotion** (section 26) reads the deployments of another environment
+before a question. It is not a sink: root does it in `pullgate run`, with
+the token of the old `[github]` block, as before. So an instance with
+`[promotion]` keeps the old block for now, and `pullgate doctor` prints no
+migration for it; a later change moves the promotion rule out of root's
+code too. A GitHub that cannot be read makes the tip wait; a refused
+token is a notice at most once a day.
 
-**The queue.** A post is only a report. Root writes each post to
-`/var/lib/pullgate/NAME/github/queue.json` (folder 0700, file 0600; root
-sets the modes itself and reads them back, as the apply unit has
-`UMask=0022`). Each deployment has a local key; its statuses name the key.
-The sender keeps the GitHub id of each key in the queue, and each
-deployment keeps the repo, the API url and the environment it was queued
-with: when `[github]` changes, its posts that wait are dropped, so an id is
-never sent to another repo or server. `state.json` does not
-change. At most 1000 posts wait: in a very long outage the oldest
-deployment is dropped first, so the file always stays small enough to be
-read.
-
-**Crash safety.** The queue entry of a step is written and synced before
-the state save of that step. An open deployment is one that was created
-and has no final status (`success`, `failure`, `error`) queued or sent.
-`run` and `apply` check the queue right after they take the instance lock,
-before the paused or off exit (a run that finds the lock busy checks
-nothing):
-
-- the open deployment of the state's apply in progress (phase `apply`: of
-  `in_progress.sha`; phase `rollback`: of `in_progress.old_sha`) is left
-  open; the cut-off of section 10 posts its `error`;
-- every other open deployment belongs to a step whose state save never
-  happened, so its command never ran: it gets `error`, "stopped before the
-  step started", and nothing pauses.
-
-In mode `off` and while paused, `run` ends before the cut-off of section
-10, so the deployment of an apply in progress stays open until the next
-`apply` (which cuts it off in every mode) or `pullgate status NAME
---resume`.
-
-A cut-off posts its `error` after anything that is queued for the
-deployment already (a `success` queued before a failed state save), so it
-is the last status. A deployment whose last status is `error` already (a
-failed save of the broken state) gets no second one, and a deployment that
-was queued more than 10 minutes before or after the start of the apply in
-progress is not its deployment (a step that was never queued).
-
-**Sending.** Under the instance lock, in order. `apply` sends the create
-and `in_progress` right after the `in_progress` save, before the apply
-command; the `failure` and the rollback's create and `in_progress` before
-the rollback runs; and the rest at the end. Every exit of `run`, `apply` and
-`status --resume` sends what waits, also when the instance is paused, off,
-held, broken or cut off. One process spends at most 10 seconds in total
-on sending (each call at most 5 seconds; the time of the apply command
-between two sends does not count); it stops at the first post that must be
-tried again, and goes on after a post that is dropped.
-
-| answer | what happens |
-|---|---|
-| `201` | sent |
-| `201` on a create whose answer is cut off | tried again (GitHub may then show one more deployment, with no status) |
-| no answer, a timeout, `5xx`, `429`, `401`, `403`, `404` on a create | tried again by the next process, for up to 24 hours after the post was queued |
-| `404` on a status, `409`, `422`, `3xx`, `202`, any other code | dropped at once with a log line, with the statuses that depend on it |
-
-After 24 hours a post is dropped with a log line, with the statuses that
-depend on it. A `401`, a `403` that is not a rate limit, or a `404` on a
-create means the token is refused: once per day the log says, and the owner
-gets a Telegram notice, "the GitHub token of instance NAME is refused: make
-a new one for REPO with Deployments: read and write". The answer is read up
-to 64 KiB, and only the deployment id is taken from it. A redirect is never
-followed: a renamed repo answers with one, and the log says "the repo
-moved". TLS 1.2 or newer, no proxy (as in section 19), and no idle connections
-(Go's client logs bytes that come on an idle one). GitHub's answer
-text is never logged or shown: `pullgate status` shows the HTTP code and a
-fixed reason, because `/status` sends it to Telegram. Apart from the
-token-refused notice, a GitHub problem never changes the apply, the health
-check, the rollback, the state or the messages.
-
-**Recipes.** The `[github]` block is host config. Every command that writes
-`NAME.toml` from a recipe template (`bootstrap --recipe`, with or without
-`--replace-config`, `recipe update`, `recipe use`) keeps the block of the
-old `NAME.toml` as it is, so the diff of a kept config counts it. A
-template with a `[github]` block is refused, like one that sets `mode`.
-
-**Windows.** Not supported yet: a `[github]` block is a config error there.
+**Windows.** Not supported yet: a `[github]` block or a `[[sink]]` is a
+config error there.
 
 ## 23. Add instances from git (a manager instance)
 
@@ -2129,12 +2547,26 @@ with a fake release server.
 gh = "/usr/bin/gh"        # default; gh 2.93.0 or newer, a file of root
 allow = [
   { repo = "OWNER/REPO", signer_workflow = ".github/workflows/release.yml", min_version = "X.Y.Z" },
+  { repo = "OWNER/OTHER", source = "example.tools/source-folder", base = "https://files.example.com/releases" },
 ]
 test_server = false       # only tests: recipes on http://127.0.0.1:PORT
 ```
 
 `signer_workflow` defaults to `.github/workflows/release.yml`;
-`min_version` is optional. A repo twice, a bad workflow or version, or
+`min_version` is optional. **The host config of the release sources**
+is the allow list: `source` is the release source of the project's
+recipes (a plugin ID of the catalog, section 31; default
+`code6x.pullgate/source-github`), and `base` its base URL (`https://`
+with a host and an optional path, no user, query or trailing `/`;
+default `https://github.com`; `http://127.0.0.1:PORT[/PATH]` only with
+`test_server = true`). The verifier policy of each entry is the signer
+workflow of `repo` on GitHub (section 29), and `min_version` the
+minimum version. A source needs no credential for now (contract 1 has
+none, and source-github sends no token); a credential file will be a
+key of the entry, a file of the source's user that root never reads,
+as `secret_file` of a sink (section 28). A bad `source` or `base` is a
+config error; the error does not show a bad base, which may hold a
+password. A repo twice, a bad workflow or version, or
 `[instances]` without `[repo] dir` is a config error. A recipe's
 template may not set `[instances]` (section 20), so only `bootstrap
 --manager` and root make a manager. A host has one manager:
@@ -2151,6 +2583,27 @@ sha256 = "…the SHA-256 of FILE, 64 hex digits in lower case…"
 recipe_instance = "example"   # optional: --recipe-instance
 ```
 
+Or, instead of `recipe`, the release names it:
+
+```toml
+[[instance]]
+name = "other-app"
+project = "OWNER/OTHER"
+version = "X.Y.Z"
+file = "FILE.tar.gz"
+sha256 = "…"
+```
+
+An entry never chooses the release source or its base: there is no
+such key (an unknown key is refused). Both come from root's `allow`
+entry of `project`, so a commit can only pick a release of a project
+that root allows, from the source that root names. A `recipe` URL is
+for a project on source-github at `https://github.com` (or the `base`
+of its entry, a test server); for a project whose entry names another
+source or base, the URL form is refused. With `test_server = true` and
+no `base`, a URL on any `http://127.0.0.1:PORT` is taken, as before
+(only for tests: the pinned SHA-256 and the signer still hold).
+
 **The rules** (`instances.Decide`). Only entries that are new since the
 applied commit are acted on (before the first apply, every entry is
 new): an entry records an add, not the running version. The commit is
@@ -2160,8 +2613,9 @@ refused, and no question is asked, when:
   `allow`: the allow list is root's) or a key not in lower case, or is
   larger than 64 KiB;
 - an entry has a bad name, a name twice, a recipe URL that is not of
-  section 19 step 1, a SHA-256 that is not 64 hex digits in lower case,
-  or a bad `recipe_instance`;
+  section 19 step 1 (or both `recipe` and `project`, or a bad `project`,
+  `version` or `file`), a SHA-256 that is not 64 hex digits in lower
+  case, or a bad `recipe_instance`;
 - an existing entry changed (its URL, SHA-256 or `recipe_instance`;
   the error names a changed project);
 - an entry was removed while its instance is on the host (the error
@@ -2175,10 +2629,27 @@ refused, and no question is asked, when:
 - a new entry has the manager's own name, the name `listener`, or the
   name of an instance on the host that this manager did not add (a name
   this manager added is a new try of an add that failed late, and is
-  allowed only with the URL, the SHA-256 and the `recipe_instance` of
-  its record);
+  allowed only with the URL (or the project, version, file, source and
+  base), the SHA-256 and the `recipe_instance` of its record);
 - its recipe is not of an `allow` entry, is older than its
-  `min_version`, or is on a test server without `test_server`.
+  `min_version`, is on a test server without `test_server`, or is a
+  URL for a project whose entry names another source or base.
+
+On Apply, root gets the recipe through the source of the entry: in this
+process for source-github, else through the catalog: `source.CheckCatalog`
+checks its entry first (a source, `fetch` as root), and the caller
+checks the plugin file (its owner, mode and SHA-256) before each call
+(section 27). A source that is not in the catalog adds nothing. The recipe is then checked as `recipe fetch` checks it, with
+the pinned SHA-256. The record `NAME.recipe` of an instance added
+through another source has no URL but `source` and `base`. `pullgate
+recipe update` of such an instance is refused for now (it takes a URL):
+set the instance up again (code6x/pullgate#147). So the name form is
+only for a project whose entry names a `source` other than
+source-github; with source-github (any `base`) an entry gives the URL. The question shows the source
+and base from root's allow list at the time of the question; on Apply,
+root reads its allow list again. Only root can change it in between,
+and the recipe must still have the pinned SHA-256 and the signer of
+the entry.
 
 A commit that changes no entry (for example a comment) is "nothing to
 apply" (section 7 step 7: exit 3): no question.
@@ -2329,6 +2800,33 @@ temporary folder and its own `ANSIBLE_CONFIG`, runs `--check --diff`
 first, then the real run; never `ansible-galaxy`. The template sets
 `on_failure = "pause"`.
 
+`flux` ([contrib/recipes/flux/](contrib/recipes/flux/README.md)): Flux
+on Kubernetes. The gated `GitRepository` and its `Kustomization` objects
+are made by hand, outside the repo. `check` reads the kustomization files
+as data first and refuses a remote base, an absolute path, a path out of
+the tree, `helmCharts:` and plugins before `kustomize build` runs (with
+no Helm, no plugins, no exec, `LoadRestrictionsRootOnly`, no cluster
+access); then it refuses the gated objects in the build, and every
+source that is not pinned (a `GitRepository` without `ref.commit`, an
+`OCIRepository` without a digest, a `Bucket`, a chart without one exact
+version; the full list is in the recipe's README and THREAT-MODEL.md
+T32). `apply` checks again as root, checks the live gated objects and
+that the instance config has no `[repo] dir`, patches `spec.ref.commit`
+with the full SHA, and reconciles; `health` waits until the source and each
+Kustomization are Ready at that SHA. The template sets
+`on_failure = "pause"`.
+
+`bootc` ([contrib/recipes/bootc/](contrib/recipes/bootc/README.md)):
+the OS image of an image-based host, one line `NAME@sha256:DIGEST` in
+`bootc-image`. `check` refuses anything else and a name that is not in
+the host's `allowed_images`; `apply` checks again as root, stages the
+image (`bootc switch`, with `--enforce-container-sigpolicy` by default,
+or `bootc rollback` in a rollback when the old image is bootc's rollback
+deployment), checks the staged digest, and exits 10: an apply that ends
+with a reboot (section 10). `health` checks the **booted** digest, and
+after a boot that the system is `running` and the `post_boot_units` are
+active. The template sets `reboot` and `on_failure = "rollback"`.
+
 `migrate` ([contrib/recipes/migrate/](contrib/recipes/migrate/README.md),
 [docs/database-migrations.md](docs/database-migrations.md)): database
 migrations with dbmate, golang-migrate or Atlas. `check` reads only file
@@ -2379,7 +2877,9 @@ drift_notices_per_day = 3                  # the default
 - It must print **stable** text: no times, no counters. pullgate compares
   the text with the last notice to know whether a drift is new.
 - It must **only read**: use `--check`, `config`, `inspect`,
-  `is-active`, `cmp`. A recipe may ship a drift command.
+  `is-active`, `cmp`. A recipe may ship a drift command: the `ansible`
+  recipe has `drift`, a `--check --diff` of the applied commit that prints
+  one sorted line `PLAY / TASK` per changed task.
 - Its output **leaves root's trust zone**: it goes to an outbox file that
   the listener user can read, and to Telegram. The drift command runs as
   root and can read every file, so it must print names and short facts
@@ -2426,8 +2926,8 @@ apply (section 6): with `refuse_symlinks`, a symlink out of the tree is a
 failed drift command. Of the output, the last 64 KiB are kept.
 
 `pullgate drift` never writes `state.json`, never asks a question, never
-applies, never touches `refs/pullgate/*`, and sends no GitHub post (it
-leaves the queue of section 22 alone). A test compares the bytes of every
+applies, never touches `refs/pullgate/*`, and queues no event (it
+leaves the events of section 28 alone). A test compares the bytes of every
 file in the state directory before and after drift runs.
 
 ### As which user, and why
@@ -2500,6 +3000,75 @@ command, for example a run without `--check`, would change the host).
   `Found` is when this drift (this text, on this applied SHA) was first
   found.
 
+### "Apply the same commit again" (`[drift] reapply`)
+
+Putting the host back may be wanted or not, depending on the setup. So it
+is an option of the host config:
+
+```toml
+[drift]
+reapply = "off"   # the default: the notice only reports, with no button
+# reapply = "ask" # the notice has the button "Apply the same commit again"
+```
+
+`"ask"` needs `[commands] drift`. With it, the drift notice (only the one
+for a new drift, not "drift is gone" or a failed command) is an outbox
+message of kind `drift` (section 8), whose button works for 24 hours.
+
+- **The button is a request, not an approval.** A tap makes the listener
+  write the fixed request file `check/reapply` (section 9), as `/check`
+  does. The listener keeps no code.
+- **Root then asks the normal question.** `pullgate run` (started by the
+  path unit) takes the request with the checks of a check request, after
+  the normal run, so a new commit comes first. It asks only when **all**
+  of these hold, else it replies why and asks nothing:
+  - `reapply = "ask"` (with `"off"`, a request is logged and dropped);
+  - root's own drift record says that the last drift run found a drift on
+    the **applied SHA**, and it is not older than 24 hours;
+  - the instance is not paused, off, broken or held, no apply is in
+    progress, and no question is open;
+  - `questions_per_day`, and one request per minute (`reapply_at` in
+    `state.json`, by root's clock).
+- The question is a normal question (code, buttons, time limit, the rules
+  of section 9), with `"reapply": true` in `state.json`, the head line "⚠
+  This commit is applied already. The host differs from it (drift found at
+  TIME). Apply runs it again.", "Apply this commit again?", and the drift
+  output (as code) instead of the commits and the files. It sets no SHA
+  mark. A later run keeps it open while the branch tip is the applied
+  commit; a new commit replaces it, as any question.
+- **In `auto` mode** this asks too: nothing is applied again by itself (as
+  in the broken state, section 10).
+- **The button is not lost.** The listener forgets a notice after its tap.
+  So when root does not ask (a rule above fails, the request came within a
+  minute, a check ran within a minute), or the question expires, or its tap
+  comes too late, or it could not be written, root clears the drift of the
+  last notice in the drift record (`sent_hash`), and each such case gets a
+  reply. If the drift stays, the next drift run sends the drift notice with
+  its button again, within `drift_notices_per_day`. Skip does not do this:
+  the same drift is not sent again.
+- At the tap root also refuses the re-apply when `[drift] reapply` is not
+  `"ask"` any more.
+- **The apply.** `applySHA` refuses a SHA that is the applied SHA ("is
+  applied already"); a question that root marked as a re-apply is the one
+  exception. At the tap root checks again that the SHA is still the applied
+  SHA, and that the instance is not broken or held. The environment:
+  `PULLGATE_SHA` = `PULLGATE_OLD_SHA` = the applied SHA, both trees of it,
+  an empty `PULLGATE_CHANGED_FILES`, and `PULLGATE_REAPPLY=1`.
+  - Success: the applied SHA (and its time) stays; the drift of the drift
+    record is cleared, so a drift that is still there is sent again by the
+    next drift run; the report says "applied again".
+  - Failure: **no rollback** (there is no older commit to go to), also
+    with `on_failure = "rollback"`. The SHA becomes the held SHA, as with
+    `on_failure = "pause"`. The applied SHA does not change. A newer
+    commit is asked with the warning of a held SHA.
+  - GitHub (section 22): a new deployment of the same SHA, then `success`
+    or `failure`, as for any apply.
+  - Skip: nothing is applied and no mark is set.
+
+So a stolen bot token, or a listener that was taken over, can at most make
+root **ask** about the applied commit while there is real drift, at most
+once a minute and within `questions_per_day` (THREAT-MODEL.md T2).
+
 ### The drift record
 
 `/var/lib/pullgate/NAME/drift/last.json` (root, 0600), read with unknown
@@ -2523,6 +3092,1040 @@ failed TIME on SHA (exit N)`, `not checked yet`, or `no drift command`.
 
 Not supported yet: a `drift` key is a config error there, as `[github]`
 is.
+
+## 26. Promotion between environments (`[promotion]`)
+
+Many owners have a test host and a real host that follow the same config
+repo. The safe order is: the test host applies a commit first, the commit
+runs well there, and only then the real host gets it. With `[github]`
+(section 22) each host posts its applies to the repo's GitHub
+deployments, one environment per host. With `[promotion]`, the real host
+reads the environment of the test host, and asks about a commit only when
+that commit has had `success` there. It makes pullgate ask **less**, never
+apply more.
+
+```toml
+[promotion]
+from = "test-host"  # required: a GitHub deployments environment of the same repo
+min_age = "0s"      # optional, default 0s: no wait after the success there
+```
+
+**The config.** The block needs the old `[github]` block (section 22):
+it uses its `repository`, `api_url` and `token_file`, and root reads the
+token file for each check (owned by root, mode 0600, as the old block
+needs). This is why an instance with `[promotion]` keeps the old block for
+now, in place of a `[[sink]]` of sink-github. Deployments: read, which the token of section
+22 has already, is enough. `from` has the rules of `[github]
+environment`, and must not be this instance's own `environment`.
+`min_age` is a time from `0s` to `720h` (the limit keeps a typo from
+making a wait of years). A recipe template cannot set `[promotion]`, like
+`[github]`; every command that writes `NAME.toml` from a recipe keeps the
+block of the old `NAME.toml`. On Windows the block is a config error, as
+`[github]` is.
+
+**The success should mean "accepted", not only "applied".** A fixed wait
+proves little when nothing uses the test host. So the test host's own
+`health` runs acceptance tests (or its `apply` ends with them): its
+`success` status comes only after they pass (section 22: `success` comes
+after apply and health). Then the real host goes on at once, with the
+default `min_age = "0s"`. A `min_age` makes sense only when the test host
+is really used.
+
+**The rule (exact SHA).** In `pullgate run`, step 5 of section 7, after
+`settle` and the other checks of the tip, and before the export, `check`
+and `summary`, the tip T may be asked only when **all** of these hold:
+
+1. The environment `from` has a deployment with `sha` = T (the full SHA)
+   and `task` = `deploy`, with a `success` status. S is the time of the
+   first such `success`. A `success` that GitHub dates more than 5 minutes
+   after root's clock does not count.
+2. At least `min_age` has passed since S, by root's clock. With the
+   default `0s` this always holds.
+3. The environment `from` has no `failure` and no `error` status after S,
+   of any deployment. A failure of anything on the test host after T went
+   live there means the owner should look first. The way forward is a
+   newer commit that passes the test host.
+
+The calls, all `GET`, with the token: `/repos/OWNER/REPO/deployments?sha=T&environment=FROM&task=deploy`;
+`/deployments/ID/statuses` of each; and, for rule 3,
+`/deployments?environment=FROM`, newest first, back to the deployments
+made 24 hours before S, with the statuses of each. 24 hours is the time
+that pullgate tries a post before it drops it (section 22), so a later
+status of an older deployment is not seen: a known limit. pullgate counts
+the pages itself (10 items each, `page=1`, `2`, …) and never follows the
+`Link` header, so no url comes from GitHub. At most 10 pages of the
+deployments of T, 50 pages of the environment and 10 pages of the
+statuses of one deployment; more is an answer that pullgate cannot read.
+The list of the environment must be newest first, and must hold each
+deployment of T from rule 1 in its time; else it is an answer that
+pullgate cannot read. The HTTP
+rules of section 22 hold: no redirect, TLS 1.2 or newer, no proxy, at
+most 64 KiB read per answer, each call at most 5 seconds, all calls of
+one check at most 30 seconds. Only the fields `id`, `sha`, `task`,
+`environment`, `state` and `created_at` are read, and the filters of the
+call are checked again on each item. GitHub's answer text is never logged
+or shown. Without the block, a run removes the `promotion` field from
+`state.json`, so an older pullgate can read the state again.
+
+**While it waits.** Not promoted yet: the run logs "waiting for
+promotion" and stops. No `check`, no `summary`, no question, no notice:
+nothing new runs for a commit that may never be asked. A `/check` gets a
+reply that says why. The next run looks again.
+
+GitHub not reachable, a timeout, a `5xx`, a `429`, a redirect, or any
+answer that pullgate cannot read: the tip **waits** (fail closed). A
+refused token (`401`, a `403` that is not a rate limit, `404`) gives the
+once-a-day log line and notice (the time of the last one is in
+`/var/lib/pullgate/NAME/promotion-refused`); sink-github's own alert for
+the posts is separate. A token file that cannot be read is a wait too, with
+a line in the journal. A run makes at most one check for each
+commit: the tip, and each question that can still be applied (open or
+replaced), each with the calls above; GitHub's rate limit of the token counts them all.
+
+`pullgate status NAME` and `/status` have one line `promotion:` with what
+the last run found (in `state.json`, field `promotion`, absent without the
+block):
+
+- `not checked yet (from FROM)`;
+- `waiting: no success of SHA in FROM yet`;
+- `waiting: success of SHA in FROM since TIME; asks after TIME`;
+- `waiting: FROM had a failure at TIME after the success of SHA`;
+- `waiting: GitHub not reachable (HTTP code or reason, fixed text)`;
+- `promoted at TIME: SHA, success in FROM since TIME`.
+
+The question has one more head line: "Promoted from FROM: success since
+TIME."
+
+**After the question is asked.** While a question for T is open, each
+run checks rule 3 again, before the fetch (step 3 of section 7), so a git
+server that is down does not keep the question open. A new `failure` or
+`error` in `from` after S **removes** the question from root's state, as
+`--ask-again` does, marks T `promotion-failed`, saves the state, and then
+asks the listener to edit its message ("FROM had a failure at TIME, after
+the success of this commit there"). A tap on it, also one written before,
+then finds no question and applies nothing; an auto approval of it finds
+no question either. A question that a newer commit replaced (step 9 of
+section 7) can still be applied by a tap (section 9), so it is checked the
+same way and removed the same way. The mark keeps T from being asked again when the
+failure is gone from GitHub later: only a newer commit with a success in
+`from` is asked. `--ask-again` removes the mark, and then the rule decides
+again: T still waits while the failure is in `from`. A tap that comes between the failure
+on GitHub and the next run still applies: the window is one run interval
+(and longer while the instance is paused or off, when `run` stops early;
+`apply` does nothing then either). GitHub not
+reachable while a question is open changes nothing: the question stays.
+
+`pullgate apply` makes no promotion call. It still sends its deployment
+posts (section 22). A GitHub outage never blocks a tap.
+
+**The other states.** In `auto` mode the rule holds too: an auto instance
+applies only promoted commits. In the broken state a fix forward needs
+promotion too: a fix that did not run on the test host has the same risk
+as any other commit. In an emergency, root removes the block from
+`NAME.toml`. `--ask-again` and `/ask_again` do not skip the rule.
+
+**Known limits.**
+
+- **A busy branch can wait for ever.** The rule looks only at the tip.
+  When commits come faster than `min_age`, or faster than the test host
+  applies them, no tip is ever promoted. pullgate asks only about the tip
+  today.
+- **The test host must act on the same commit.** A commit that the test
+  host's `check` marks "nothing to apply" (exit 3) gets no deployment
+  there, so the real host waits for it for ever. This rule fits hosts
+  that apply the same things.
+- **`[repo] dir` (section 5).** With `dir`, the test host posts
+  deployments only for commits that change its own folder (it acts on an
+  older commit with the same folder). The real host then waits when its
+  tip is not that commit.
+- **A lost `failure` of `from`.** The `from` host posts through its sink
+  (section 28). An event that it loses (a full queue, a crash between the
+  state save and the queue write, a rejected post, 24 hours of failed
+  tries) never reaches GitHub, so rule 3 cannot see that failure.
+- **Two notices for one refused token.** With the old `[github]` block,
+  a refused token gives the notice of the promotion rule and the alert of
+  the sink github, each at most once a day.
+- **A busy `from` costs calls.** Rule 3 reads the statuses of each
+  deployment of `from` back to 24 hours before S, in every run, also
+  while a question is open. With many deployments there (more than 500,
+  or more than the 30 seconds allow) each run waits with "GitHub not
+  reachable". It fails closed; the status line names the reason.
+- **Any token of the repo can post a `success`.** A fine-grained token is
+  for a repo, not for an environment. A workflow that someone pushes to
+  the repo can post one too, unless GitHub Actions or the environment is
+  restricted (THREAT-MODEL.md T34).
+## 27. Plugins (`/etc/pullgate/plugins.toml`)
+
+A plugin is a program that does one kind of work for pullgate behind a
+**contract**: a fixed set of operations with fixed JSON in and out. The
+core names no tool and no service; a plugin does. Each contract (for
+example the sinks of section 28) uses the mechanism of this section.
+
+**The catalog.** Root's host config lists each plugin in
+`/etc/pullgate/plugins.toml`, so no instance may be named `plugins`. The file is checked like the instance
+config (section 4): owned by root, not writable by group or others, not
+a symlink, in safe folders. A missing file is an empty catalog.
+
+```toml
+[[plugin]]
+id = "example.tools/sink-example"    # full, stable ID: OWNER.PROJECT/NAME
+type = "sink"                        # the contract
+path = "/usr/local/lib/pullgate/plugins/sink-example"
+args = []                            # optional, fixed arguments before the operation
+version = "1.4.0"                    # what its describe reports
+sha256 = "<64 hex digits>"           # sha256sum of the file
+timeout = "30s"                      # optional: 1s to 10m, default 30s
+output_limit = 65536                 # optional: 1024 to 1048576 bytes, default 65536
+user = "pullgate-sink"               # the user of every operation
+users = { publish = "pullgate-sink" } # optional: the user of one operation
+env = ["EXAMPLE_LEVEL=2"]            # optional: NAME=value; not PATH, LD_*, PULLGATE_*
+```
+
+An instance config names a plugin only by its `id`. A commit can never
+choose or change a plugin (rule 1): the repo is never read for this.
+
+**The plugins that pullgate ships** are the pullgate binary itself, with
+fixed arguments (`args = ["plugin", "NAME"]`), pinned with `sha256 =
+"pullgate"` and `version = "pullgate"`: the file must be the same bytes as
+the pullgate binary that runs, and describe must report its version.
+pullgate adds an entry for each of them (a **builtin** entry) unless the
+catalog has a `[[plugin]]` with the same `id`. So `pullgate update`
+changes them in the same step as the binary, and they go through the same
+catalog, checks and tests as any other plugin. Today they are
+`sink-http`, `sink-github` (sections 28 and 22), `verify-gh` and
+`verify-sigstore` (section 29), and `source-github` (section 31).
+
+**Before each call** root checks again:
+
+1. the plugin is in the catalog, and the operation is one of its
+   contract;
+2. the file: the checks of a program (section 4: not a symlink but for
+   safe links on the way, owned by root, not writable by group or
+   others, in folders only root can write);
+3. its SHA-256 is the one of the catalog;
+4. the user of the operation (below).
+
+A plugin that fails a check does not run. The checks hold against every
+user but root: only root can change the file between the check and the
+start (for example `pullgate update`, which replaces the binary; then the
+call fails, and the event waits for the next try).
+
+**The call.** One operation per call (as CNI plugins do). Root runs
+`PATH ARGS… OP` in `/`, in its own process group, with:
+
+- stdin: one JSON object: `contract`, `contract_version`, `op`,
+  `plugin_id`, and `data`, the input of the operation;
+- the environment: only `PATH` (a fixed list), `LC_ALL=C.UTF-8`,
+  `PULLGATE_PLUGIN_ID`, `PULLGATE_PLUGIN_OP`, and `env` of the catalog.
+  Nothing of root's environment;
+- stdout: one JSON object, at most `output_limit` bytes. More output,
+  no JSON, or a second JSON value is a failure;
+- a non-zero exit is a failure. Its reason is the first line of stderr
+  (at most 4 KiB is read), cleaned: printable characters only, at most
+  200 characters. A reason may show in a log line, `pullgate status` and
+  Telegram, so a plugin must never write a secret to stderr;
+- after `timeout` the whole process group is killed, and the call fails.
+
+**describe.** Every plugin has the operation `describe`. It answers
+`id`, `version`, `contract`, `contract_version`, `operations` and what
+it can do (`can`, in the words of the contract). Root uses a plugin only
+when describe gives the `id` and the `version` of the catalog and the
+contract version of this pullgate, and lists every required operation.
+`pullgate doctor` runs these checks and describe for each plugin, and
+prints one line for each.
+
+**Users.** The catalog chooses the user of each operation (`user`, or
+`users.OP`), never the plugin. Root switches to it with no extra groups.
+A plugin cannot give itself root: its file is owned by root and cannot
+be changed by its user, and the unit sets no new privileges.
+
+- No operation runs as the listener user, or as a user that shares its
+  group: that user holds the bot token (rule 4).
+- No operation runs as the `check_user` of any instance of the host (each
+  `NAME.toml` of the config folder), or a user that shares its group: a check runs code of a commit before the tap, and
+  could read the plugin's secret. A user that cannot be looked up is a
+  refusal too. When the listener config or the config of any instance
+  cannot be read, this list is not known, and no plugin runs on the host
+  (for example, no event is delivered) until `pullgate doctor` is clean.
+- An operation that **reads the commit before the tap** (its contract
+  says which) gets data only, and never runs as root (uid or gid 0), as
+  the check user rule of section 11 says (rule 3).
+- Give each plugin its own system user. Root may be chosen for an
+  operation that does not read the commit, but then the plugin runs with
+  all of root's power, like an `apply` command.
+
+**Not on Windows yet.** A call fails there with a clear error.
+
+## 28. Lifecycle events and sinks (`[[sink]]`)
+
+Root records what happens to an instance as **events**. A **sink** is a
+plugin (section 27, type `sink`) that takes each event to a forge or a
+service. An instance names its sinks in `/etc/pullgate/NAME.toml`:
+
+```toml
+[[sink]]
+name = "hooks"                                 # the local name: [a-z0-9][a-z0-9-]{0,31}, not seq or kick
+plugin = "code6x.pullgate/sink-http"           # an id of the catalog, type sink
+secret_file = "/etc/pullgate/NAME.hooks-secret" # optional: owned by the sink's user, 0600
+[sink.settings]                                # sent to the plugin as they are (JSON, at most 4 KiB)
+url = "https://hooks.example.com/pullgate"
+```
+
+At most 8 sinks. Root never reads `secret_file`: the plugin does, as its
+own user. The question itself (its text, its code, its buttons) is never
+in an event, and no sink sends it: `question_sent` only says that one
+went out. Without `[[sink]]` nothing of this runs and no folder is made.
+
+**The events.** Each is a CloudEvents 1.0 event in structured mode
+(JSON): `specversion`, `id` (random, 128 bits, the same across retries),
+`source` (`pullgate://HOST/INSTANCE`, `host` of the instance config, each character that a URI host may not hold made `-`),
+`type` (`dev.pullgate.NAME`), `time`, `datacontenttype`, and `data`:
+`event`, `instance`, `host`, `repo` (`[repo] url`, but empty for a local
+path or `file:`), `sha`, `old_sha`,
+`deployment`, `sequence` (per instance, it goes up by one; a lost
+`events/seq` goes on after the newest waiting event), `outcome`,
+and `cdevent`, the CDEvents type where one fits. The data never holds
+the output of a command, a secret, or a path of the host.
+
+| event | when | `sha`, `old_sha` | `deployment`, `outcome`, `cdevent` |
+|---|---|---|---|
+| `question_sent` | a question goes to the outbox (not in `auto` mode) | the tip, the applied SHA | |
+| `approved` | a tap on Apply (or `auto`) passed root's checks | new, applied | |
+| `skipped` | a tap on Skip | the commit, applied | |
+| `apply_started` | the apply command starts | new, applied | a new deployment D1 |
+| `applied` | apply and health passed | new, old | D1; `fix_forward` when it ended the broken state; `service.deployed` (first apply) or `service.upgraded` |
+| `failed` | apply or health failed | new, old | D1; `rolling_back`, `held`, or `broken` (a fix forward failed; `broken` follows) |
+| `rollback_started` | the rollback starts | old, new | a new deployment D2 |
+| `rolled_back` | the rollback passed: the old commit is live again | old, new | D2; `service.rolledback` |
+| `broken` | the rollback failed, or a fix forward failed | as its deployment | D2 `rollback_failed`, or D1 `fix_forward` |
+| `cut_off` | an apply in progress was cut off (section 10), or `status --resume` cleared it | as its deployment | its deployment; `stopped` |
+| `paused`, `resumed` | `/pause`, `/resume`, `status --resume` (`status --pause` takes no lock, so it queues no event) | | |
+
+The `deployment` links the events of one apply, or of one rollback. It
+is kept in `state.json` (`in_progress.deployment`), so a cut-off names the
+deployment of the step that was cut off. An apply that ends with a reboot
+(section 10) keeps it across the boot: `applied`, `failed`,
+`rolled_back` or `broken` come from health after the boot, with the
+deployment of the step that was staged. The staging itself is no event.
+A re-apply of the applied commit (section 25) queues the events of an
+apply (`approved`, `apply_started`, then `applied` or `failed` `held`),
+with `sha` = `old_sha` and a new deployment.
+
+**Root queues, under the lock.** Root writes each event **after** the
+state save of its step, while it holds the instance lock: one file for
+each sink in `/var/lib/pullgate/NAME/events/SINK/` (folders 0700, files
+0600, owned by root, written and synced under a temporary name, then
+renamed). This is fast and local: no plugin runs, no network. A crash
+before the event is written loses it. When the step was still in
+progress in the state file (`apply_started`, `rollback_started`), the
+next start sends `cut_off` for it; the event of a step that ended
+(`applied`, `rolled_back`, `failed`, `broken`, …) is lost with no
+`cut_off`, because the saved state no longer names the step. At most 1000 events wait for one sink. When the
+queue is full, the new event is lost, the count in
+`events/SINK/lost` goes up, the log says so, and the apply goes on. A
+problem with the queue is logged and never fails, holds or slows a step.
+After each event root writes `events/kick`.
+
+**Delivery, outside the lock.** `pullgate deliver NAME` (root, in
+`pullgate-deliver@NAME.service`) is started by `pullgate-deliver@NAME.path`
+when `events/kick` changes, and by `pullgate-deliver@NAME.timer` every 2
+minutes. It takes its own lock (`events/deliver.lock`, no wait) and never
+the instance lock. For each sink with events, it first checks the plugin with
+`describe` (the type, the id, the version, the contract version; a
+failure is a retry), then, oldest event first, it calls the operation
+`publish`, as the user of the catalog. The
+plugin gets the event, the settings, `secret_file`, and the remote ID it
+gave before for the same deployment. The sink's user never reads root's
+queue or state: it gets its event on stdin.
+
+| answer | what happens |
+|---|---|
+| `accepted` | the event is removed; a `remote_id` is kept for later events of the same deployment |
+| `retry` (also a failed call: a check of the plugin, a timeout, bad JSON, a non-zero exit) | the event waits: 30 seconds, then twice as long each time, at most 1 hour. Later events of the sink wait behind it, so the order holds |
+| `rejected` | the event is dropped, with a log line |
+
+An event is dropped after 24 hours of tries, or when a try of it fails
+and it is older than 24 hours (it waited behind others that long). One run spends at most 5
+minutes, shared out among the sinks, so a slow sink does not starve the
+others; a sink whose time is up counts it as a retry. Delivery is **at least once**: a stop after the remote took an
+event, and before root removed it, sends it again with the same `id`. A
+receiver drops a duplicate by its `id`; a sink with remote state uses
+the `remote_id`. `events/SINK/status.json` keeps the delivery record:
+the remote IDs (the last 200), the try of the oldest event, the last OK,
+the last error (the plugin's cleaned reason), and the counts.
+
+`pullgate status NAME` and `/status` show one line for each sink: the
+events that wait, the last OK, the last error, the dropped and the lost
+ones. `pullgate doctor` checks each sink: its plugin (section 27), its
+user, its `secret_file` (owned by the sink's user, mode 0600), and shows
+the same line. When the plugin has the operation `check`, and the
+catalog sets the same user for it as for `publish`, doctor calls it: the
+plugin checks its settings and its secret, as its own user, and sends
+nothing (the contract). A "not OK" is a problem with the plugin's
+cleaned reason. `/doctor` does not call it.
+
+**The sink contract** (version 1). `describe` lists in `can` what the
+sink records: `deployment` (a deployment record, like the APIs of
+GitHub, GitLab and Bitbucket Data Center), `commit_status` (a status on
+the commit) or `event` (the event itself). `publish` gets one event and
+answers `{"result": "accepted" | "retry" | "rejected", "remote_id": "…",
+"reason": "…", "alert": "…"}`; `remote_id` is opaque, at most 256
+printable characters (a longer one is a retry), and may come with `retry`
+or `rejected` too (for example the id of a create that the remote took
+before it refused the status); an empty one keeps the id before. `alert` (optional) is a short text for the owner, such as "the token
+is refused". The delivery keeps the last one in the sink's record, with
+the time it last came. `pullgate run` sends it as a Telegram notice, "⚠
+sink NAME: TEXT.", cleaned and in `<code>`, when it came again after the
+last notice, and at most once a day for each sink; it writes
+`events/SINK/alerted` first. An alert that stops coming gives no more
+notices, and an accepted answer with a new `remote_id` and no alert (the
+remote took the event, so the token works again) ends it. A bad answer (an unknown result, a
+`remote_id` that is too long) changes neither the remote id nor the
+alert.
+`check` (optional) checks the settings and the secret, and changes
+nothing. Every sink passes the conformance suite in
+`internal/sink/sinktest`: bad JSON, a timeout, retry, rejected, a
+duplicate delivery and a restart in the middle.
+
+**sink-http** (`code6x.pullgate/sink-http`). An HTTPS POST of the event,
+`Content-Type: application/cloudevents+json; charset=utf-8`, with the
+header `X-Pullgate-Signature-256: sha256=HEX`, the HMAC-SHA256 of the
+body made with the secret of `secret_file` (at least 16 characters, one
+line). The receiver checks it before it trusts the event. Settings: `url`
+only (https, or `http://127.0.0.1:PORT` for tests; no user info, query or
+fragment). TLS 1.2 or newer, no proxy, no redirect followed, 20 seconds
+for one POST. `2xx` is accepted; no answer, `408`, `425`, `429` and `5xx`
+are retry; any other answer is rejected. A missing or bad secret file is
+retry, so the owner can fix it before the events are dropped.
+
+**sink-github** (`code6x.pullgate/sink-github`): section 22.
+
+**Recipes.** `[[sink]]` is host config, like `[github]` (section 22): a
+recipe template that sets it is refused, and every rewrite of `NAME.toml`
+from a recipe keeps the blocks of the old file as they are.
+
+**Windows.** Not supported yet: `[[sink]]` is a config error there.
+
+## 29. Artifact verifiers (`verifier` plugins)
+
+pullgate downloads files that it must trust: a recipe (section 19), a
+release of itself (sections 15 and 16). Each comes with evidence, today a
+Sigstore bundle of a GitHub Actions build. A **verifier** is a plugin
+(section 27) of the type `verifier` that checks the evidence. pullgate
+ships `code6x.pullgate/verify-gh`, which runs `gh attestation verify`.
+Other verifiers can check other evidence (for example a bundle of a
+GitLab CI job) without a change in core.
+
+**The contract (version 1).** One operation besides `describe`:
+`verify`. `describe` lists in `can` the profiles that the verifier can
+check. `verify` gets:
+
+```json
+{"file": "/path/recipe.tar.gz", "name": "recipe.tar.gz",
+ "sha256": "HEX", "evidence": "/path/bundle.sigstore.json",
+ "policy": {"profile": "github-actions", "repository": "OWNER/REPO",
+            "repository_id": "123", "workflow": ".github/workflows/release.yml",
+            "ref": "refs/heads/main"},
+ "settings": {}}
+```
+
+and answers `{"ok": true|false, "claims": {…}, "reason": "…"}`. The
+claims are values of the signed evidence, never of the request:
+`subject_name`, `subject_sha256`, `issuer`, `identity`, `repository`,
+`repository_id`, `workflow` (the signer workflow URI), `ref`, `runner`
+and `predicate_type`. `file` and `evidence` must be clean absolute paths
+(so a tool never reads one as an option), `name` a file name without a
+slash, and `sha256` 64 hex digits; core and the plugin both refuse other
+input. `verify` does not read a commit, so the catalog may
+run it as root.
+
+**The policy** comes from root: from the host config and the release
+that root asked for, never from the file, the bundle or a commit. Two
+profiles:
+
+- `github-actions`: the issuer is `https://token.actions.githubusercontent.com`
+  (the only one; GitHub Enterprise Server is not supported yet), the
+  repository is `OWNER/REPO` in the exact case of GitHub, the
+  workflow is one exact file in `.github/workflows/`, and the ref is one
+  exact `refs/heads/NAME` or `refs/tags/NAME`. The certificate identity
+  and the signer workflow must both be
+  `https://github.com/OWNER/REPO/WORKFLOW@REF`, the statement must be a
+  build provenance (`https://slsa.dev/provenance/v1`), and the runner
+  must be GitHub-hosted. With `repository_id`, the stable numeric ID of
+  the repository must match too, so a repository that was deleted and
+  made again under the same name is refused. Set it when you can.
+- `keyless`: a keyless signature of another CI. The policy names the
+  issuer (an https URL with a host, and no user, query or fragment) and
+  the exact certificate identity, and nothing else. It does not check
+  the type of the statement: anything that identity signed for the file
+  is accepted.
+
+**Core never trusts an "ok" alone.** After each answer, root checks the
+claims against the policy, the file name and the SHA-256 that root
+computed itself (`verify.Check`). A claim that is missing or different
+is a refusal, even when the plugin said ok. So a verifier that is wrong
+can refuse a good file, but it cannot make root accept a file whose
+claims do not match. A verifier that lies about the claims too (it
+reports what the policy wants) can make root accept any file: **the
+verifier in the catalog is inside the trust boundary**, like root
+itself (THREAT-MODEL.md T35). Before `verify`, root calls `describe`
+and checks it against the catalog entry (section 27: the ID, the
+contract and its version, the version, the op `verify`), and the plugin
+must list the profile of the policy in `can`; the catalog itself refuses `verify` for
+a plugin of another type. Every error, timeout and bad answer is a
+refusal: nothing is used. The reason of a refusal is cleaned like any
+plugin text (one line, at most 200 characters).
+
+**verify-gh** (`code6x.pullgate/verify-gh`, profile `github-actions`).
+It runs `gh attestation verify --bundle EVIDENCE --repo OWNER/REPO
+--cert-identity IDENTITY --cert-oidc-issuer ISSUER
+--deny-self-hosted-runners --format json -- FILE`, with no token, an empty home
+and an empty config. It reads the claims of the first result whose
+statement names the file with its SHA-256 and that meets the policy. Settings: `gh`, the absolute path of gh
+(default `/usr/bin/gh`). gh must be a file that only the plugin's user
+or root can change, in safe folders, version 2.93.0 or newer. Its output
+is read up to 4 MiB. In root's own process (the default of `recipe
+fetch`) gh runs in its own process group, which is killed at the time
+limit; through the catalog it stays in the plugin's process group, which
+the catalog kills. The catalog entry is built in: the pullgate binary
+with `plugin verify-gh`, pinned to itself, user `root` (as gh ran
+before), time limit 5 minutes.
+
+**verify-sigstore** (`code6x.pullgate/verify-sigstore`, profiles
+`github-actions` and `keyless`). It checks a Sigstore bundle itself, with
+the Go standard library only: no gh, no network, no new dependency, and
+nothing that is tied to GitHub. It reads a Sigstore trusted root from
+`/etc/pullgate/sigstore-trusted-root.json`: one JSON object, or several,
+one a line. (Its setting `trusted_root` can name another path, but no
+caller passes settings to a verifier of the catalog yet, so today it is
+always this path.) The owner writes it as root, for example with `gh
+attestation trusted-root > /etc/pullgate/sigstore-trusted-root.json`, and
+renews it when Sigstore changes its keys. It must be a file that only the
+plugin's user or root can change, in safe folders; it is read up to
+4 MiB. verify-sigstore checks, and refuses on the first failure:
+
+1. the bundle (version 0.1 to 0.3, up to 4 MiB) has one signing
+   certificate and a DSSE envelope with one signature of an in-toto
+   statement. A bundle with only a public key, or with a message
+   signature (it signs the bytes, not the file name), is refused;
+2. a transparency log entry of a log of the trusted root, whose key was
+   valid at the entry's time: the entry is of the kind `dsse` 0.0.1, of
+   this payload, this signature and this certificate; its signed entry
+   timestamp is good with the log's key; and when the bundle has an
+   inclusion proof, the proof leads to its root hash, and the checkpoint
+   has that size and root and is signed by the log's key. An entry with
+   no signed entry timestamp (a log that only gives a proof and a
+   timestamp authority) is refused for now;
+3. the certificate chains to a certificate authority of the trusted root
+   that was valid then, at the time of the log entry (a Fulcio
+   certificate lives for minutes), and may sign code;
+4. the DSSE signature is good with the key of the certificate;
+5. the statement names the file with its SHA-256. It also hashes the file
+   itself, and refuses it when the SHA-256 is not the one of the request.
+
+The claims are read from the certificate (the identity, and the Fulcio
+extensions: the issuer, the signer workflow, the runner, the source
+repository, its ref and its ID) and from the statement (the subject and
+the predicate type). It does not check the signed certificate
+timestamps of the certificate transparency logs; the transparency log
+entry and its time are the proof that the certificate was used while it
+was valid. Its catalog entry is built in like verify-gh's (user `root`,
+5 minutes). verify-gh stays the default of `recipe fetch` and of
+`pullgate update`: a host has no trusted root until its owner writes
+one. `recipe fetch --verifier code6x.pullgate/verify-sigstore` uses it.
+
+**Conformance.** Every verifier that pullgate ships passes the suite in
+`internal/verify/verifytest`, for each profile it lists: a good fake
+bundle is accepted, and a bundle with a wrong digest, a wrong file name,
+the subject of another file, another workflow, another ref, another
+signer identity, a statement that is not a build provenance, a
+self-hosted runner, an unknown issuer, another repository or repository
+ID, a bad signature, or no bundle at all is refused. The plugin itself refuses
+a profile that it does not list. verify-sigstore passes it with bundles of
+a made-up Sigstore (its own certificate authority and log), for both
+profiles, the keyless one with a GitLab-style identity; it also passes on
+the real bundle of the release v0.8.0 of pullgate with the public
+Sigstore trusted root, and refuses every change of that bundle (the
+payload, the signature, the time, the log index, the signed entry
+timestamp, the proof, the checkpoint, the log, the kind of the entry).
+
+**Where it is used.** `pullgate recipe fetch`, bootstrap, the update of
+a recipe and the adds of a manager check each recipe through a verifier
+(section 19, step 5): verify-gh in this process. Only `pullgate recipe
+fetch` can name a verifier of the catalog instead, with `--verifier ID`. `pullgate doctor` shows each verifier
+and its version (section 18), and names it on the line of a manager's
+gh. `pullgate update` checks each new release of pullgate through the
+verifier of the installed pullgate (`pullgate verify-release`, run by
+`install.sh --verify-with-installed`, section 16, step 11): the old
+version checks the new one, and a release never checks itself. A first
+install has no pullgate to trust yet: `install.sh` then runs gh itself
+(the host's gh, or the pinned gh on a host without one; the trust
+anchor). On Windows, `install.ps1` does the same: an installed
+`pullgate.exe verify-release` checks an update, and a first install runs
+GitHub CLI itself after its checks (section "Windows"). A caller must give
+the verifier the same bytes that it hashed and then uses: a regular file
+that only root can write, in a folder that only root can write, from the
+download until its use. On Windows: a file of the current user, SYSTEM
+or Administrators that no other user can change, in folders that no
+other user can change, with no reparse point.
+
+## 30. Approval channels (spec; not built yet)
+
+This section is a spec (code6x/pullgate#115). Today Telegram is the only
+way to approve, and its code is part of the core (sections 8 and 9). The
+spec below makes Telegram the first **approval channel**, a plugin
+(section 27), so that an owner can use another channel later. Until it is
+built, sections 8 and 9 are what runs.
+
+A channel is the most sensitive plugin: it is where "who may approve"
+reaches the host. So the core keeps every decision that matters, and a
+channel only carries a question out and a decision back.
+
+### What the core keeps
+
+Root keeps the **question record** in its own state, as it keeps the
+question today. A channel never chooses or changes any of it:
+
+- `question_id`: a fresh random ID of 128 bits for each question (today's
+  `code`). It is never used again, also not after a restart. Every
+  channel (and a signing page) sees it, so no check may depend on it
+  being secret; root still compares it in constant time.
+- `host` (the host label), `instance`, and `repo_sha256` (the SHA-256 of
+  the url of the config, so a private url never goes into a link).
+- `sha` (the full SHA) and `old_sha` (the applied SHA).
+- `actions`: what may be decided: `apply` and `skip` for a commit; for
+  `/update`, `update` with the exact version and the SHA-256 of the
+  release file (section 15); for a drift notice, `reapply`.
+- `text_sha256`: the SHA-256 of the text that the core made for the
+  question (section 12). A channel shows this text, cleaned, and may not
+  change it.
+- `asked` and `expires`.
+- `decision`: empty until the first valid decision. One use: after it,
+  every other decision for the question is refused.
+
+The **approvers** are host config, never repo or channel data: in
+`/etc/pullgate/listener.toml`, one `[[approver]]` for each person and
+channel, with `name` (the person; one person may have one entry for each
+channel, with the same name), `channel`, `id` (the person's ID inside that
+channel; the pair of channel and ID is unique), and
+for the level `signed` the person's passkey (credential ID, algorithm and
+public key), enrolled on the host only (below).
+An instance config may name a subset with `approvers = ["NAME", …]`; it
+matches on `name`.
+
+**A config that cannot approve is an error**, never a silent fallback:
+an instance with no channel that can show a question and bring back a
+decision *and* that has an approver of the instance's subset, an
+`approvers` subset that is empty or names no `[[approver]]`, or a level
+of `signed` (its own or the floor of `listener.toml`) with no approver
+of the subset, on such a channel, that has a passkey. Root checks the
+pairs of channel and approver, not each list alone. Root refuses to load the instance and says how to fix it, and
+doctor shows it as a problem. Root never asks nobody, and never falls
+back to `chat`.
+
+`/resume` and `/update` keep their rules: `/resume NAME` holds only a
+checked instance name (THREAT-MODEL.md T18b); an update is only the exact
+version and SHA-256 that root wrote into the question record, never a
+version that a channel names.
+
+### What a channel does
+
+A channel has the plugin type `channel` (contract version 1). Unlike a
+sink, it is a long-running process: Telegram needs a long poll. The
+catalog pins it like every plugin, and a unit
+`pullgate-channel@NAME.service` runs `PATH ARGS… serve` (the path and the
+args of the catalog entry, section 27) as the channel's user.
+Root and the channel talk only through files of the spool (section 8),
+as root and the listener do today: an outbox that root writes and the
+channel reads, and an inbox that the channel writes and root reads.
+
+- `describe` (one call, as in section 27) says what the channel can do,
+  in `can`: `question` (show a question with its actions), `decision`
+  (bring back a decision), `command` (bring back commands) and `notice`
+  (show a notice). A channel without one of these does not offer it; a
+  channel without `question` and `decision` cannot approve.
+- **A question** in the outbox holds the question record and the text.
+  The channel shows the text with one button or choice for each action.
+- **A decision** in the inbox holds only: the `question_id`, the
+  `action`, the `approver` (the person's ID inside the channel) and,
+  optionally, the `evidence` (a passkey signature, below). It holds no
+  level, no channel name, no SHA, no version and no path. Root takes the
+  channel from the inbox folder (and checks that the file's owner is that
+  channel's user), the level from the evidence, and the SHA from its own
+  record. An inbox file is at most 4 KiB of strict JSON.
+- **A command** in the inbox is one of a fixed list: `check`, `status`,
+  `pause`, `resume`, `ask_again`, `update`, `doctor`, with at most one
+  instance name, checked with the rules of instance names, and the
+  `approver` who sent it. Root checks that the approver is an
+  `[[approver]]` of that channel, in the instance's subset for a command
+  of one instance, and with `update = true` for `update`. A command
+  without a name (`/check`, `/status`, `/doctor`) means each instance
+  whose subset holds that approver: root checks the subset for every
+  instance after it expands the command, and leaves out the others. Commands never
+  need `signed`: they only start, show or stop work, and an update still
+  needs its own question. Root keeps its checks for each, as today
+  (sections 9 and 15). No other text reaches root.
+- **A notice** in the outbox is a short text from root (below).
+
+**Root checks every decision**, in its run, under the instance lock: the
+question is open and not expired by root's clock; the action is one of
+its `actions`; the channel (its inbox) is one that root sent the question
+to; the approver is an `[[approver]]` of that channel (approver IDs are
+matched only within their own channel) and of the instance's subset; and
+the level is the level of the host or higher. The level comes from the
+evidence alone: a decision with evidence is checked as `signed` and is
+refused when the signature fails (it never counts as `chat`); a decision
+without evidence is `chat`. A decision that fails any check is
+refused, logged, and writes nothing. Then root records the decision
+(one use) and acts as today (section 10).
+
+### Trust
+
+A channel can say "approved", so it is trusted like a recipe, and more
+narrowly than root:
+
+- root installs it; the catalog pins it by version and SHA-256 (section
+  27), and doctor checks it;
+- it runs as its own user, which replaces today's listener user: never
+  uid 0 or gid 0, never a check user, and not the user of another
+  channel. For the type `channel`, the rule of section 27 "no plugin runs
+  as the listener user, or as a user that shares its group" becomes "no
+  other plugin runs as a channel's user, or as a user that shares its
+  group". Each channel's spool folders have their own group, with only
+  that channel's user in it, so no other plugin can write a question into
+  its outbox;
+- its long-running process is pinned too: the unit runs `pullgate
+  channel-exec NAME` as root with full rights (`ExecStart=+…`, so no
+  hidden path of the unit applies to it). It reads the catalog and the
+  channel's settings, makes the checks of section 27 ("Before each
+  call": the catalog, the owner, the mode, the folders and the SHA-256 of
+  the file) on a file it holds open, then makes its own mount namespace,
+  drops to the catalog user, with no other groups, and runs `PATH ARGS…
+  serve` from that open file;
+- it can write only into its own inbox: decisions for open questions, and
+  commands of the fixed list. It cannot read root's state, the trees, the
+  config of an instance, or another channel's files. File modes alone do
+  not ensure this (an instance config may be 0644), so in its mount
+  namespace `channel-exec` hides `/etc/pullgate`, `/var/lib/pullgate` and
+  all of the spool (a tmpfs over it, with only the channel's own folders
+  bound back), whatever their modes, before it drops its rights. It gives
+  the channel only its own settings, on stdin. A channel that is added
+  later is hidden from the others in the same way;
+- its secret (a bot token, for example) is a file that only its user can
+  read; root never reads it.
+
+At the level `chat`, root must believe the channel's word that the
+approver tapped, as it believes the listener today (rule 4). The level
+`signed` removes that trust: the channel only carries a signature that it
+cannot make.
+
+### Assurance levels
+
+The level is a host setting: `approval_level = "chat"` (the default) or
+`"signed"` in the instance config; `listener.toml` may set a floor for
+every instance.
+
+- **`chat`**: the channel saw a known approver choose the action in the
+  configured chat or room, on the original question message, and the
+  message was not edited. For Telegram these are the checks of section 9
+  and THREAT-MODEL.md T1, as today.
+- **`signed`**: the approver signed the question record and the chosen
+  action with a passkey (WebAuthn). The challenge is
+  `SHA-256("pullgate-approval-v1\n" + RECORD + "\n" + ACTION)`. RECORD
+  is the canonical record, as JSON with no spaces, these fields in this
+  order, times as RFC 3339 in UTC with seconds, and strings as Go's
+  `encoding/json` writes them:
+  - a commit (and a drift re-apply): `kind` (`"commit"`), `question_id`,
+    `host`, `instance`, `repo_sha256`, `sha`, `old_sha`, `actions`,
+    `text_sha256`, `asked`, `expires`;
+  - an update: `kind` (`"update"`), `question_id`, `host`, `version`,
+    `file_sha256` (the release file), `installed` (the version that runs),
+    `actions`, `text_sha256`, `asked`, `expires`.
+
+  The build adds a test vector for each: a fixed record, its JSON bytes
+  and its challenge. So one signature is good for one
+  action only: a signed Skip can never be sent as an Apply. A host set to
+  `signed` refuses a `chat` decision, also from the same person.
+
+**Root's checks of a signature.** Root checks, in this order, and refuses
+on the first failure: `clientDataJSON.type` is `webauthn.get`; its
+challenge is exactly the challenge that root computes from its own record
+and the action of the decision; `origin` is exactly the configured origin
+(not only a host under the relying party ID); `crossOrigin` is absent or
+false; `rpIdHash` is the SHA-256 of the configured relying party ID; the
+flags UP (user present) and UV (user verified, a PIN or a biometric) are
+set; the credential ID is one of the approver's; the signature over
+`authData || SHA-256(clientDataJSON)` is good with the approver's public
+key (ES256 or Ed25519 only). Root keeps the `signCount` of each
+credential in its own state: when the stored count or the new count is
+not zero, the new count must be higher than the stored one, else the
+signature is refused and logged (a cloned key). One credential may sign
+for several instances and for an update, so root reads, compares and
+writes the count under one host-wide lock of the credentials
+(`/var/lib/pullgate/approvers.lock`), held from the read until the new
+count is synced to the disk, before it acts. The count never moves back. A synced passkey (the flag BE) always reports 0,
+so the count proves nothing for it, and "the approver's device" is then
+also the approver's cloud account; `refuse_synced_passkeys = true` in
+`listener.toml` refuses such credentials. Both algorithms can be checked
+with the Go standard library; the build adds a WebAuthn library only
+with a reason in the pull request (AGENTS.md, "Dependencies").
+
+**Enrollment of a passkey.** Only on the host, by root:
+`pullgate approver add NAME --channel CHANNEL --id ID`. It prints a
+one-time registration link to the static page (below) with a fresh
+challenge; the owner makes the passkey there; the page shows the result
+as a short text, and the owner pastes it into the same command. Root
+checks the registration (the challenge, the origin, `rpIdHash`, UP and
+UV, the algorithm ES256 or Ed25519; attestation `none` is allowed, as
+the key is bound by this ceremony, not by its maker) and prints the
+credential ID and a fingerprint of the key. It writes `credential_id`,
+`alg` and the public key into the `[[approver]]` of `listener.toml`
+(root's, 0644 at most). A channel never takes part: a key that came
+through a channel could be the attacker's. Doctor checks every entry. To
+revoke a key, remove it from `listener.toml`.
+
+**The signing page** is a static file on an https origin that the owner
+controls (the relying party ID); pullgate serves no page (rule 4). The
+channel's message links to it with the record and the actions. The page
+shows host, instance (or version), the action, the full SHA and the old
+SHA, the expiry and the text of the question, checks the text against
+`text_sha256`, and computes the challenge itself from the record; it
+never takes a ready challenge. The other fields (`question_id`,
+`repo_sha256`, `asked`) it takes from the link as they are. Root
+rebuilds the challenge from its own record, so a channel that puts a
+false record into the link only gets a signature that root refuses. Core
+cleans the text (section 12) before the question goes out; `text_sha256`
+is the SHA-256 of exactly those UTF-8 bytes, and the channel and the page
+show them as they are. The record and the text go in the fragment of the
+link (after `#`), which the browser does not send to the server. The assertion goes back to the channel
+without a port on the host: the page sends it to a relay of the channel
+outside the host, which the channel polls (the build chooses it). The
+relay is not trusted: it can drop a signature but not make one. A page or
+origin that an attacker changes can show one thing and sign another
+(THREAT-MODEL.md T36).
+
+**Update and level.** `/update` changes root's binary for every instance
+on the host. Its question record is the update record above. It needs the
+highest level of any instance on the host, and an approver that
+`listener.toml` lists for the host (`update = true`), not one of an
+instance subset.
+
+### More than one channel
+
+The instance config may name several channels. Root writes the question
+to the outbox of each channel that can show it. The first valid decision
+wins: root takes the inbox files under the lock, in the order in which
+it reads them (never by a time that the channel set), and records one
+decision. Root reads and checks every file of the batch first, and
+records the decision only after that: when one batch holds different
+valid actions for one question, `skip` wins and nothing is applied. Root then writes a `closed` entry
+to the outbox of every other channel, and each channel closes or edits
+its message ("Decided on another channel."). A decision that comes later
+is refused as a decision for a closed question.
+
+### Notices
+
+Notices (applied, failed, paused, drift, a new release …) stay a channel
+capability (`notice`), and are not moved to the sinks of section 28:
+
+- the owner decides in the channel, and some notices carry a button (a
+  drift re-apply, an update). As today, such a button is only a request,
+  a command of the fixed list from a checked approver: it never applies
+  anything. Root then asks a normal question, with its own record and
+  every rule of sections 10, 15 and 25 (at most one open question, not
+  paused, broken or held, `questions_per_day`, re-apply still allowed,
+  the applied SHA). Only the decision on that question can act, so a
+  listener or channel that was taken over can at most make root ask
+  (THREAT-MODEL.md T2);
+- a sink is for machines (a dashboard, GitHub), cannot carry a decision,
+  and is not trusted to show anything to the owner.
+
+A notice may also go to sinks as an event, as today; a sink never
+approves.
+
+### The move from today's Telegram code
+
+- Today's listener becomes the first channel plugin,
+  `code6x.pullgate/channel-telegram`, built into the pullgate binary
+  (`args = ["plugin", "channel-telegram"]`, pinned with sha256 =
+  "pullgate"), so `pullgate update` updates it with the binary.
+- Its config becomes a `[[channel]]` in `listener.toml` (name, plugin,
+  `secret_file`, settings `chat_id` and `api_url`) and one `[[approver]]`
+  for the owner, with `update = true`, so `/update` keeps working. The old keys `owner_id`, `chat_id`, `api_url` and
+  `token_file` keep working for at least six releases and until a date
+  that the build pull request writes down; until then they mean that
+  channel and that approver. `pullgate doctor` prints the exact new
+  config, as it does for an old `[github]` block (section 22), and a note
+  with the date.
+- The checks of a tap, the edit-hash check, `/check`, `/status`,
+  `/pause`, `/resume`, `/ask_again`, `/update` and `/doctor` move with
+  it, unchanged.
+- `pullgate bootstrap` writes the new config. The Windows agent moves in
+  a later step; until then it keeps its own Telegram code.
+
+### What the build rewrites
+
+The build changes these rules and sections, in the same pull request as
+the code: rule 2 (the code becomes the `question_id`, seen by every
+channel but never trusted alone), rule 4 (the listener, the bot token and
+`owner_id` become a channel, its secret and its approvers), section 3
+(users), section 4 (the files: `listener.toml` is no longer readable by
+one listener group; each channel gets its secret file and its spool
+folders), section 8 (one outbox and inbox for each channel; the inbox
+format changes from `{"code","action"}` to `question_id`, `action`,
+`approver` and `evidence`, at most 4 KiB, one owner for each folder),
+section 9 (a channel's checks of a tap), section 12 (core cleans the
+text, the channel shows it as it is), section 15 (the update record),
+sections 17 and 18 (bootstrap and doctor: channels instead of the bot
+token and the listener), section 25 (the drift button
+stays a request; it names its approver), section 20 (a recipe template
+may not set `approval_level`, `approvers` or the channels of an
+instance: bootstrap sets them from root's defaults and the floor of
+`listener.toml`), section 27 (the users and groups of a channel,
+`channel-exec`), and THREAT-MODEL.md T1, T2, T18b and T21.
+
+### No port
+
+pullgate still opens no port. Every channel on the host connects out
+only, as Telegram's long poll does today (rule 4). A channel that can
+only receive webhooks needs a relay outside the host that the channel
+polls; the relay is outside the gate, and at the level `chat` it is
+trusted like the channel. At the level `signed` it can drop a decision,
+but not make one.
+
+## 31. Release sources (`source` plugins)
+
+pullgate downloads files from releases: a recipe (section 19), and a
+release of itself (sections 15 and 16). A **release source** is a
+plugin (section 27) of the type `source` that finds a release of a
+project and downloads its files. pullgate ships
+`code6x.pullgate/source-github`, the releases of a project on
+github.com; it is the only code of pullgate that knows the URLs of
+GitHub releases. Other sources (GitLab releases, Forgejo releases, a
+plain HTTPS folder with `SHA256SUMS`) need no change in core.
+
+**A source is never trusted on its own.** What it downloads is checked
+as before: core hashes each file itself, `SHA256SUMS` must match, and a
+verifier (section 29) checks the evidence against root's policy. A
+hostile source can refuse a release or give a bad file, which these
+checks refuse; it cannot make root accept a file.
+
+**The contract (version 1).** Every call gets a ref: `base`, the base URL
+of the forge or server (`https://HOST[:PORT][/PATH]`, no user, query,
+fragment or trailing `/`; `http` only for a test server on
+`127.0.0.1:PORT`), and `project`, its path (one to four parts of
+`A-Za-z0-9_.+-`, no `.` or `..`). Both come from root's command line,
+or for a manager from root's allow entry of the project that a new
+entry of `instances.toml` names, after a tap (section 23; a recipe URL
+of the entry gives the base only when it is the base of that allow
+entry, or, with `test_server`, a test server). A commit never chooses
+the source plugin. Before any other call, core calls `describe` and checks
+it (section 27: the ID, the contract and its version, the version, the
+three operations). Besides `describe`, three operations; none reads a
+commit:
+
+- **`lookup`** `{"base", "project"}` answers `{"project": "…", "id":
+  "…"}`: the canonical path of the project (for example the exact case
+  of the forge), and its stable ID where the forge has one (it stays
+  when the project is renamed, and changes when it is deleted and made
+  again). `describe` lists `stable_id` in `can` when it gives one.
+- **`resolve`** `{"base", "project", "version"}` (X.Y.Z, or `latest`
+  when `describe` lists `latest` in `can`) answers `{"version": "X.Y.Z",
+  "files": […], "evidence": {"FILE": "BUNDLE"}}`: the files of the
+  release, and the evidence file of a file when it has one.
+- **`fetch`** `{"base", "project", "version", "name", "dir", "max"}`
+  downloads the one file `name` of the release into `dir`, at most `max`
+  bytes, and answers `{"size": N}`. It writes only `dir/name`, as a new
+  file (a file or a link there already is refused).
+
+Core checks every request (also the plugin, in `pullgate plugin`), and
+every answer: the version that was asked for (for `latest` an X.Y.Z),
+at most 1000 file names of at most 255 characters of `A-Za-z0-9_.+-`
+that do not start with `.` or `-`, each once, and evidence that is another file of the release; a
+canonical path and an ID of at most 64 characters of `A-Za-z0-9_.:-`.
+For `fetch`, core makes `dir` itself (never the caller): a new folder
+of root, 0700, in the temporary folder of root; the new folder and each
+folder above it must pass the check of rule 6 (a folder that others can
+write only with the sticky bit, like `/tmp`), else nothing is called and
+the error says to unset `TMPDIR`. After the call it reads `dir/name` itself:
+the folder must hold only this entry, a regular file (opened without
+following a link), at most `max` bytes. Then it removes the folder, in
+every case. The size in the answer must be the size of the file.
+Every error, timeout and bad answer is a failure: nothing is used.
+
+**The user.** `fetch` writes into a folder of root, so a source of the
+catalog must have the user root for `fetch`; `recipe fetch --source`
+refuses another user before any download. Like a verifier, a source of
+the catalog is inside the trust boundary of root (THREAT-MODEL.md T37):
+add only sources you trust as much as root.
+
+**source-github** (`code6x.pullgate/source-github`, `can`: `latest`,
+`stable_id`). It serves only the base `https://github.com` (and a test
+server on `http://127.0.0.1:PORT`, whose API is under `/api/v3`), and a
+project OWNER/REPO.
+
+- `lookup`: `GET https://api.github.com/repos/OWNER/REPO`: `full_name`
+  (it must be OWNER/REPO in another case at most) and `id`.
+- `resolve`: `GET https://api.github.com/repos/OWNER/REPO/releases/tags/vX.Y.Z`
+  (or `/releases/latest`). The tag must be `v` and the version asked
+  for; a draft is refused, and a pre-release only for `latest`. The files are the names of
+  its assets; a name that pullgate cannot use is left out. The evidence
+  of `FILE.tar.gz` is `FILE.sigstore.json`, or else the only
+  `*.sigstore.json` of the release (pullgate's own releases have one
+  bundle for all files).
+- `fetch`: `GET https://github.com/OWNER/REPO/releases/download/vX.Y.Z/NAME`.
+
+Every request has TLS 1.2 or newer and no proxy (only `pullgate update`
+uses the proxy of `https_proxy`, section 15). A redirect must stay on
+HTTPS (GitHub sends release files to its storage), at most 5. An answer
+of the API is read up to 1 MiB (a release with some hundreds of assets
+is refused). It sends no token: the API allows 60 requests an hour for
+each IP address, and a fetch makes one. So a host must reach
+`api.github.com` as well as `github.com` and its release storage, and a
+fetch fails (nothing written) when the API refuses. Its catalog
+entry is built in: the pullgate binary with `plugin source-github`,
+pinned to itself, user `root` (as the downloads ran before), time limit
+10 minutes.
+
+**Conformance.** Every source that pullgate ships passes the suite in
+`internal/source/sourcetest`, with a fake server: `describe`, `resolve`
+of a version and of `latest`, `lookup`, `fetch` of the same file twice,
+and the refusals: an unknown release, a release of another project, an
+unknown file, a file over the limit, a link in the folder (the plugin
+must not write through it), bad JSON and bad requests (an unknown key,
+a name with a slash, a relative folder, no limit, `latest` for `fetch`,
+a project with `..`, a base with a user or plain http), a ref that the
+source does not serve, and a server that does not answer (the time
+limit stops it). A second source of the tests, a plain folder on a web
+server (`BASE/PROJECT/X.Y.Z/NAME`, every file listed in its
+`SHA256SUMS`), passes the same suite, and installs a recipe end to end
+through `recipe fetch`, checked by verify-gh.
+
+**Where it is used.** `pullgate recipe fetch`, bootstrap, the update of
+a recipe and the adds of a manager download each recipe through
+source-github in this process, unless root names a source of the
+catalog: `pullgate recipe fetch --source ID`, or the `source` of an
+`allow` entry of a manager (section 23; the manager calls that source
+on Apply, after `source.CheckCatalog`) (`--source
+code6x.pullgate/source-github` is the one in this process, unless the
+catalog has its own entry with that ID). A version folder is used again
+only for a fetch of the same kind (a URL, or the same source and
+`--base`); else the error says to move it away. A recipe fetched with the
+second form (`--base`, `--project`) is only checked and unpacked for
+now: bootstrap `--recipe`, `recipe use` and `recipe update` take a
+recipe URL, and refuse its folder (its record has no URL). The add of a
+manager is the exception: it sets up an instance from a recipe that the
+source of root's allow entry names (section 23). `pullgate doctor` shows each
+shipped source and its version (section 18). `pullgate update` finds
+each release of pullgate and gets its files through source-github in
+this process, and the built-in `install.sh --from-dir` checks them
+(sections 15 and 16): it downloads no release file then (only the
+pinned gh, when `[updates] gh` is not set and the host has no good
+`/usr/bin/gh`). `install.sh` downloads a release by itself only for a
+first install (where no pullgate and no plugin is on the host yet) and
+for a run by hand: one fixed release URL on github.com, checked with the
+host's gh, or the pinned gh on a host without one (section 16,
+THREAT-MODEL.md T35).
 
 ## Windows
 
@@ -2562,3 +4165,69 @@ with no profile, no interactive prompts, and `-File`. The script path
 and each argument go in their own argv slot. Windows places the process
 in a Job Object when it starts. Closing the job stops its children. Git uses the all-users Git for Windows installation
 and pinned SSH keys, or a protected local repository.
+
+### Install and update
+
+`install.ps1` checks the archive that the owner downloaded, as
+`install.sh` does on Linux (sections 16 and 29). It first makes the
+protected folder of pullgate (`%ProgramData%\pullgate`, owner
+Administrators, access for SYSTEM and Administrators only, as
+`pullgate init` makes it) when it is missing, and checks it. It copies
+the three files into a new folder in it, made with the same ACL (and an
+OWNER RIGHTS entry, so an owner that is not SYSTEM or Administrators
+cannot change the ACL of a staged file). Programs of the same user that
+run without elevation cannot change or swap a checked file before it is
+used, which they could in the user's own profile. Then:
+
+1. `SHA256SUMS` must have exactly one line for the archive, and the
+   SHA-256 must match.
+2. When `pullgate.exe` is installed already (an update), the installer
+   checks that only SYSTEM, Administrators and TrustedInstaller can change
+   it and its folders, and runs its `verify-release` with the archive,
+   the bundle, the SHA-256 and the gh of Program Files. The old version
+   checks the new one; the installer does not run
+   `gh attestation verify` itself then. `verify-release` on Windows is
+   the one of Linux: verify-gh in its own process, with the policy that
+   is built into the binary (the repository and its stable ID, the
+   release workflow on main, a runner that GitHub hosts, and the signed
+   name and SHA-256 of the archive). It accepts only the name of the
+   Windows archive, `pullgate_X.Y.Z_windows_amd64.tar.gz`. It checks the
+   archive and the bundle with `CheckUserPath`: files of the current
+   user, SYSTEM, Administrators or TrustedInstaller, that no other user
+   can change, in folders that no other user can change, with no reparse
+   point and one hard link. It checks gh as a managed file
+   (`CheckSystemPath`: SYSTEM, Administrators or TrustedInstaller own it
+   and its folders, and only they can change them), 2.93.0 or newer. gh
+   runs with no token, and with an empty home, profile and config: a new
+   folder with a random name in the Temp folder of Windows, made with an
+   ACL for SYSTEM and Administrators only, so no other user can put a
+   config or a trusted root of Sigstore there. At the time limit gh itself
+   is killed; gh runs in no Job Object of its own, so a child that it
+   started would keep running.
+3. A first install has no pullgate to trust yet. GitHub CLI for all users
+   (`Program Files\GitHub CLI\gh.exe`) is the trust anchor, as on Linux
+   (THREAT-MODEL.md T35, "The first verifier"). The installer first
+   checks it before it runs it: only SYSTEM, Administrators and
+   TrustedInstaller may own it or a folder above it; others may only read
+   and run them (the root of the drive and ProgramData may also let others
+   add new files of their own, as pullgate's own checks allow); no
+   reparse point and no access entry of another kind than allow or deny;
+   and `gh --version` must say 2.93.0 or newer. Else it stops and says
+   how to fix it. gh runs with a cleared environment (no token of the operator), and
+   its home, profile and config in a new folder of the protected stage. Then it runs `gh attestation verify` with the bundle,
+   the repository, the identity of the release workflow on main, and
+   `--deny-self-hosted-runners`.
+4. An installed `pullgate.exe` from before `verify-release` existed on
+   Windows (its `help` does not list it) cannot check the update; the
+   installer then checks it as a first install, with the checks of gh.
+   That is the check of every install before; it does not check the
+   repository's stable ID, which `verify-release` does. An installed
+   `pullgate.exe` that others can change stops the installer; it never
+   leads to this check.
+
+The README's install commands check `gh.exe` and its folders up to the
+root of the drive (the owner, who can change them, no reparse point, then
+the version) before they run
+`gh attestation verify` to check the archive that holds `install.ps1`.
+`install.ps1` then checks gh with its folders, as above.
+

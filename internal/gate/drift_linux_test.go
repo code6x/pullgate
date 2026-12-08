@@ -257,7 +257,7 @@ func TestDriftIgnoresCheckSandbox(t *testing.T) {
 
 // snapshot is every file of the state directory but the drift record and
 // the trees, with its bytes: state.json, the clone with refs/pullgate/*,
-// and the GitHub queue.
+// and the events of the sinks.
 func snapshot(t *testing.T, dir string) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -285,7 +285,7 @@ func snapshot(t *testing.T, dir string) map[string]string {
 }
 
 // TestDriftChangesNoState: a drift run leaves state.json, refs/pullgate/*
-// and the GitHub queue as they were, sends no GitHub post and asks no
+// and the events of the sinks as they were, and asks no
 // question.
 func TestDriftChangesNoState(t *testing.T) {
 	f := newGH(t, ``, "")
@@ -303,11 +303,10 @@ func TestDriftChangesNoState(t *testing.T) {
 	if err := f.env.Dir.Save(st); err != nil {
 		t.Fatal(err)
 	}
-	if q := f.queue(); len(q.Posts) == 0 {
-		t.Fatal("the test needs a GitHub post that waits")
+	if f.waiting() == 0 {
+		t.Fatal("the test needs an event that waits")
 	}
 	f.up()
-	steps := len(f.srv.Steps())
 	before := snapshot(t, f.stateDir())
 	for _, exit := range []string{"0", "1", "2"} {
 		f.later()
@@ -322,9 +321,6 @@ func TestDriftChangesNoState(t *testing.T) {
 				t.Errorf("%s changed in a drift run", k)
 			}
 		}
-	}
-	if len(f.srv.Steps()) != steps {
-		t.Fatalf("a drift run sent a GitHub post: %v", f.srv.Steps()[steps:])
 	}
 	for _, m := range f.outbox() {
 		if m.Kind == spool.KindAsk || m.Code != "" {

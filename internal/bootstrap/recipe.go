@@ -107,7 +107,7 @@ func (o *Options) locals() error {
 		// Forward only: a recipe older than the one of the record is
 		// refused here too.
 		if r, err := recipe.ReadInstanceRecord(recipe.RecordPath(o.EtcDir, in.Name)); err == nil {
-			if src, err := recipe.ParseURL(o.Recipe); err == nil && src.Slug() == r.Repo && recipe.Older(src.Version, r.Version) {
+			if src, err := o.recipeSource(); err == nil && src.Slug() == r.Repo && recipe.Older(src.Version, r.Version) {
 				return fmt.Errorf("--instance %s runs version %s of %s; %s is older. Updates go forward only. Nothing was written. Fix: give a newer version", in.Name, r.Version, r.Repo, src.Version)
 			}
 		}
@@ -139,7 +139,7 @@ func pick(m *recipe.Manifest, in Instance) (*recipe.Instance, error) {
 // config of each instance from its template. A bad template fails inside
 // the fetch, so it writes nothing.
 func (o *Options) fetchRecipe(ctx context.Context) (*recipeRun, error) {
-	src, err := recipe.ParseURL(o.Recipe)
+	src, err := o.recipeSource()
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +150,7 @@ func (o *Options) fetchRecipe(ctx context.Context) (*recipeRun, error) {
 	f := *o.Fetcher
 	f.Out = o.Out
 	f.Check = o.checkTemplates(rr)
-	res, err := f.Fetch(ctx, o.Recipe)
+	res, err := f.FetchSource(ctx, src)
 	if err != nil {
 		return nil, err
 	}
@@ -241,6 +241,10 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 		return nil, bad("it sets [commands] check_user; pullgate writes it")
 	case t["github"] != nil:
 		return nil, bad("it sets [github]; the GitHub reports are host config, written by the owner")
+	case t["promotion"] != nil:
+		return nil, bad("it sets [promotion]; the promotion rule is host config, written by the owner")
+	case t["sink"] != nil:
+		return nil, bad("it sets [[sink]]; the sinks are host config, written by the owner")
 	case t["listener"] != nil:
 		return nil, bad("it sets [listener]; the listener user is pullgate's")
 	case t["instances"] != nil:
@@ -286,6 +290,21 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 	if l.kept != nil && l.kept.GitHub != nil {
 		// Host config, not recipe config: a rewrite keeps it as it is.
 		t["github"] = l.kept.GitHub
+	}
+	if l.kept != nil && l.kept.Promotion != nil {
+		// Host config too, like [github], which it needs.
+		t["promotion"] = l.kept.Promotion
+	}
+	if l.kept != nil {
+		var sinks []config.Sink
+		for _, s := range l.kept.Sinks {
+			if !s.Legacy { // a sink that [github] maps to is not written
+				sinks = append(sinks, s)
+			}
+		}
+		if len(sinks) > 0 {
+			t["sink"] = sinks // host config, kept as it is
+		}
 	}
 	var b bytes.Buffer
 	// No date: the same recipe makes the same file, so a run again shows
@@ -371,6 +390,9 @@ func (o *Options) writeRecord(name string, rr *recipeRun) error {
 		URL: rr.src.URL, Repo: rr.src.Slug(), Version: rr.src.Version, File: rr.src.File, SHA256: rr.res.SHA256,
 		Dir: rr.dir, Instance: rr.picks[name].Name, Bundle: o.Fetcher.Bundle, SignerWorkflow: o.Fetcher.Workflow,
 		Host: o.host(), Installed: o.Now().UTC().Format(time.RFC3339), ManagedBy: o.ManagedBy,
+	}
+	if rr.src.URL == "" {
+		r.Source, r.Base = rr.src.SourceID(), rr.src.Base
 	}
 	return state.WriteFileAtomic(recipe.RecordPath(o.EtcDir, name), r.Encode(), 0o644)
 }

@@ -9,7 +9,20 @@ it.**
 Every pull request is squash merged, and its title becomes the commit
 message on `main`. So the title must follow
 [Conventional Commits](https://www.conventionalcommits.org/). The PR title
-workflow checks it.
+workflow (`.github/workflows/pr-title.yml`) checks it. Its job
+"Conventional Commits title" is a required check of `main`.
+
+The workflow is a plain `pull_request` workflow with one shell step: no
+token, no action from outside. Until 2026-12-03 it was a
+`pull_request_target` workflow with an action; then every run ended with
+`startup_failure`, the required check never reported, and no pull request
+could be merged (#119). **Watch for this:** if a pull request waits for
+"Conventional Commits title" and the run of "PR title" shows
+`startup_failure` or never starts, the check is broken, not the title. Fix
+the workflow; do not remove the required check.
+
+The workflow file now comes from the pull request itself. So read a pull
+request that changes `pr-title.yml` before you trust its green check.
 
 | type | release | changelog section |
 |---|---|---|
@@ -185,5 +198,79 @@ gh attestation verify "pullgate_${VERSION}_linux_${ARCH}.tar.gz" \
 
 Both checks must say OK before you install the binary.
 
+## New release rules
+
+When the release workflow or the file names change, old hosts would
+refuse the new release. (A new repository or source needs more; see
+DESIGN.md.) Make a bridge release
+first (DESIGN.md section 15, "New release rules"):
+
+1. Add the new rule set to `releaseRuleSets` in
+   `internal/selfupdate/verify.go`, after the old one (the names of the
+   archives are in `verify_linux.go` and `verify_windows.go`). Release it
+   under the old rules. Say in its notes that it is the bridge.
+2. Keep it as the newest release for at least 30 days.
+   Keep the file names if you can; if not, see DESIGN.md for the other
+   places that must know both names. Keep `cert_identity` in
+   `install.sh` as it is.
+3. Then change the release itself to the new rules (and `cert_identity`
+   in `install.sh`), and release.
+4. A later release may remove the old rule set.
+
 `install.sh` makes the same checks, and checks the version of the new
 binary too (README.md, section "Install").
+
+## Move the pinned gh
+
+A first install with `install.sh`, without `--gh`, downloads gh and
+checks it against a SHA-256 in the script. Three lines of `install.sh`
+pin it: `gh_version`, `gh_sha256_amd64` and `gh_sha256_arm64`.
+Dependabot does not see them.
+
+The **gh pin** workflow (`.github/workflows/gh-pin.yml`) watches the pin.
+It runs on the 3rd of each month, and by hand (Actions, "gh pin", "Run
+workflow"). When a newer gh is out, it opens one issue titled "Update the
+pinned gh to X.Y.Z", or updates the open one. The issue has the release
+link, the two SHA-256 lines from `gh_X.Y.Z_checksums.txt`, the result of
+`gh attestation verify --repo cli/cli` on the runner for each tarball,
+and the advisories of `cli/cli` published after the pinned version came
+out (those that name attestation first). An advisory published earlier is
+not listed, even when it affects the pinned version. When a check of a
+tarball does not pass, the issue says so at the top and the run fails.
+The run also fails when the advisories cannot be read. The workflow only
+writes the issue; it never changes `install.sh`. Its code is `cmd/gh-pin-check` and `internal/ghpin`, tested
+with a fake GitHub.
+
+To move the pin:
+
+1. Download both tarballs and the checksums file yourself, and check
+   them. Do not copy the SHA-256s from the issue without this check:
+
+   ```sh
+   V=2.106.1
+   U="https://github.com/cli/cli/releases/download/v$V"
+   for a in amd64 arm64; do curl -fLO "$U/gh_${V}_linux_${a}.tar.gz"; done
+   curl -fLO "$U/gh_${V}_checksums.txt"
+   sha256sum --ignore-missing -c "gh_${V}_checksums.txt"
+   for a in amd64 arm64; do
+     gh attestation verify "gh_${V}_linux_${a}.tar.gz" --repo cli/cli
+   done
+   ```
+
+   Both checks must pass for both tarballs.
+2. Read the advisories in the issue, first those that name attestation.
+3. Change the three lines in `install.sh` together, in one pull request:
+   `gh_version` and the SHA-256 for each CPU. Do not change
+   `gh_min_version` unless an advisory says that older versions are not
+   safe; then change it in `TestPinnedGh` too. Raise it for every advisory
+   about `gh attestation verify` with `--bundle` or `--cert-identity`:
+   `install.sh` uses the host's gh when it is `gh_min_version` or newer,
+   so moving the pin alone does not keep an unsafe gh of the host out.
+4. Change the version in the docs that name it (`grep -rn` for the old
+   version in `README.md`, `DESIGN.md` and `THREAT-MODEL.md`).
+5. Run `go test -race ./...`. `TestPinnedGh` checks the format and that
+   the two SHA-256s differ, and the `install.sh` tests run the script
+   against a fake release.
+6. The pull request gets the security review, like every change. Write
+   the version, the release link and the result of both checks in it.
+   The issue closes with the merge (`Fixes #N`).

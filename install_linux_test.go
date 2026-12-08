@@ -75,11 +75,21 @@ const (
 const fakeCurl = `#!/bin/sh
 # A fake curl. It serves https://HOST/PATH from $FAKE_WEB/HOST/PATH into the
 # file of --output, at most --max-filesize bytes. It writes down its
-# arguments: one call, one line.
+# arguments: one call, one line. With --config -, it reads the config from
+# its standard input. For each call it writes to $FAKE_LOGS/curl-auth the
+# URL and the value of the Authorization header of the config, or "none".
+# For --version, it prints the version $FAKE_CURL_VERSION (default 8.5.0)
+# and writes down only that it ran.
+if [ "$1" = -q ] && [ "$2" = --version ]; then
+	echo version >>"$FAKE_LOGS/curl-version"
+	echo "curl ${FAKE_CURL_VERSION:-8.5.0} (x86_64-pc-linux-gnu) libcurl/${FAKE_CURL_VERSION:-8.5.0}"
+	exit 0
+fi
 printf '%s\n' "$*" >>"$FAKE_LOGS/curl"
 out=
 max=
 url=
+config=
 while [ "$#" -gt 0 ]; do
 	case $1 in
 	--output)
@@ -90,10 +100,33 @@ while [ "$#" -gt 0 ]; do
 		max=$2
 		shift
 		;;
+	--config)
+		config=$2
+		shift
+		;;
 	esac
 	url=$1
 	shift
 done
+auth=none
+if [ "$config" = - ]; then
+	while IFS= read -r line; do
+		case $line in
+		'header = "Authorization: '*'"')
+			auth=${line#'header = "Authorization: '}
+			auth=${auth%'"'}
+			;;
+		*)
+			echo "fake curl: an unknown line in the config" >&2
+			exit 2
+			;;
+		esac
+	done
+elif [ -n "$config" ]; then
+	echo "fake curl: a config that is not on stdin" >&2
+	exit 2
+fi
+printf '%s %s\n' "$url" "$auth" >>"$FAKE_LOGS/curl-auth"
 case $url in
 https://*) ;;
 *)
@@ -152,11 +185,11 @@ exit "${FAKE_GH_EXIT:-0}"
 
 // fakePullgate returns a fake pullgate. "pullgate version" prints the
 // lines. The note tells copies apart, such as the CPU of a tarball. Each
-// run writes the note to $FAKE_LOGS/pullgate-runs, and the note and the
-// directory of the file to $FAKE_LOGS/pullgate-dirs, so a test can see
-// which copies ran, and where.
+// run writes the note to $FAKE_LOGS/pullgate-runs, its environment to
+// $FAKE_LOGS/pullgate-env, and the note and the directory of the file to
+// $FAKE_LOGS/pullgate-dirs, so a test can see which copies ran, and where.
 func fakePullgate(note string, lines ...string) []byte {
-	return fmt.Appendf(nil, "#!/bin/sh\n# A fake pullgate (%s).\necho '%s' >>\"$FAKE_LOGS/pullgate-runs\"\n"+
+	return fmt.Appendf(nil, "#!/bin/sh\n# A fake pullgate (%s).\necho '%s' >>\"$FAKE_LOGS/pullgate-runs\"\nenv >>\"$FAKE_LOGS/pullgate-env\"\n"+
 		"echo \"%s ${0%%/*}\" >>\"$FAKE_LOGS/pullgate-dirs\"\n"+
 		"if [ \"$1\" = version ]; then\n\tprintf '%%s\\n' '%s'\nfi\n",
 		note, note, note, strings.Join(lines, "' '"))
@@ -213,6 +246,7 @@ type installer struct {
 	logs   string   // what the fake programs write down
 	fakes  string   // the fake curl and uname, first in PATH
 	gh     string   // the fake gh, for --gh
+	hostGh string   // the gh of the host in the copy of the script; missing at first
 	binArg string   // the value of --bin-dir, if it is not bin
 	env    []string // more environment for the script
 }
@@ -227,16 +261,19 @@ func newInstaller(t *testing.T) *installer {
 			skipOrFail(t, "%s is not installed", name)
 		}
 	}
-	script, err := filepath.Abs("install.sh")
-	if err != nil {
-		t.Fatal(err)
-	}
 	// The script refuses a directory that group or others can write to.
 	// Under a umask such as 002, t.TempDir is one.
 	dir := privateDir(t)
+	// The tests run a copy of the script whose gh of the host is in the
+	// test directory, so the gh of the machine that runs the tests never
+	// counts. It is missing until a test makes it.
+	hostGh := filepath.Join(dir, "host", "gh")
+	script := filepath.Join(dir, "install.sh")
+	writeFile(t, script, hostGhScript(t, hostGh), 0o600)
 	in := &installer{
 		t:      t,
 		dir:    dir,
+		hostGh: hostGh,
 		script: script,
 		web:    filepath.Join(dir, "web"),
 		bin:    filepath.Join(dir, "bin"),
@@ -245,7 +282,7 @@ func newInstaller(t *testing.T) *installer {
 		fakes:  filepath.Join(dir, "fakes"),
 		gh:     filepath.Join(dir, "gh"),
 	}
-	for _, d := range []string{in.web, in.bin, in.tmp, in.logs, in.fakes} {
+	for _, d := range []string{in.web, in.bin, in.tmp, in.logs, in.fakes, filepath.Dir(hostGh)} {
 		mkdir(t, d, 0o700)
 	}
 	writeFile(t, filepath.Join(in.fakes, "curl"), []byte(fakeCurl), 0o700)
@@ -255,6 +292,17 @@ func newInstaller(t *testing.T) *installer {
 		skipOrFail(t, "a program in the temporary directory %s cannot run", dir)
 	}
 	return in
+}
+
+// hostGhScript returns install.sh with the gh of the host at path.
+func hostGhScript(t *testing.T, path string) []byte {
+	t.Helper()
+	script := readFile(t, "install.sh")
+	line := regexp.MustCompile(`(?m)^host_gh=/usr/bin/gh$`)
+	if n := len(line.FindAll(script, -1)); n != 1 {
+		t.Fatalf("install.sh has %d lines host_gh=/usr/bin/gh, want 1", n)
+	}
+	return line.ReplaceAll(script, []byte("host_gh="+path))
 }
 
 // privateDir returns a new temporary directory with mode 0700, by its path
@@ -521,11 +569,15 @@ func TestInstall(t *testing.T) {
 	in.latest("v0.2.0")
 	in.release("0.2.0", says("pullgate 0.2.0"))
 	// Tokens, a host and other places for the config of gh: none of them
-	// may reach gh.
-	token := "made-up-token-" + rand.Text()
+	// may reach gh or the new pullgate. The token has the form of a GitHub
+	// token, so GITHUB_TOKEN goes to the API call (TestInstallGitHubToken).
+	token := "made_up_token_" + rand.Text()
 	for _, name := range tokenVars {
 		in.env = append(in.env, name+"="+token)
 	}
+	// The variable of the script for the token: one from the environment
+	// must not make the token an exported variable.
+	in.env = append(in.env, "api_token=made-up")
 	in.env = append(in.env, "GH_CONFIG_DIR=/nonexistent/gh", "XDG_CONFIG_HOME=/nonexistent/config",
 		"XDG_CACHE_HOME=/nonexistent/cache", "XDG_DATA_HOME=/nonexistent/data", "XDG_STATE_HOME=/nonexistent/state")
 	// Variables that change what the programs do: the script removes
@@ -605,6 +657,26 @@ func TestInstall(t *testing.T) {
 	}
 	if checked := readFile(t, filepath.Join(in.logs, "gh-bundle")); string(checked) != bundle("0.2.0") {
 		t.Errorf("gh checked with the bundle %q, want %q", checked, bundle("0.2.0"))
+	}
+
+	// Only the call of the API got GITHUB_TOKEN, and only through the
+	// config on stdin.
+	wantAuth := []string{latestURL + " Bearer " + token}
+	for _, u := range releaseURLs("0.2.0") {
+		wantAuth = append(wantAuth, u+" none")
+	}
+	if got := in.log("curl-auth"); !slices.Equal(got, wantAuth) {
+		t.Errorf("curl got the headers\n%q\nwant\n%q", got, wantAuth)
+	}
+	// The new pullgate got no token and no host for gh.
+	pgEnv := strings.Join(in.log("pullgate-env"), "\n")
+	if strings.Contains(pgEnv, token) {
+		t.Error("the new pullgate got the token")
+	}
+	for _, name := range tokenVars {
+		if strings.Contains("\n"+pgEnv, "\n"+name+"=") {
+			t.Errorf("the new pullgate got %s", name)
+		}
 	}
 
 	// The new pullgate ran first from the temporary directory, then as the
@@ -1093,6 +1165,11 @@ func TestInstallUsage(t *testing.T) {
 		{[]string{"--sha256", strings.Repeat("a", 64)}, "--sha256 needs --version"},
 		{[]string{"--check-only", "--version", "0.2.0", "--sha256", strings.Repeat("a", 64)}, "--check-only and --sha256 do not go together"},
 		{[]string{"--forward-only", "--reinstall"}, "--forward-only and --reinstall do not go together"},
+		{[]string{"--from-dir"}, "--from-dir needs a directory"},
+		{[]string{"--from-dir", "", "--version", "0.2.0", "--verify-with-installed"}, "not an empty word"},
+		{[]string{"--from-dir", "rel", "--version", "0.2.0", "--verify-with-installed"}, "--from-dir must be an absolute path"},
+		{[]string{"--from-dir", "/rel", "--verify-with-installed"}, "--from-dir needs --version and --verify-with-installed"},
+		{[]string{"--from-dir", "/rel", "--version", "0.2.0"}, "--from-dir needs --version and --verify-with-installed"},
 	} {
 		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
 			in := newInstaller(t)
@@ -1135,6 +1212,10 @@ func TestInstallDownloadsGh(t *testing.T) {
 	in.script = filepath.Join(in.dir, "install-with-fake-gh.sh")
 	writeFile(t, in.script, []byte(pin.ReplaceAllString(script, "gh_sha256_amd64="+sum)), 0o600)
 
+	// With a token: only the API call gets it, not the files of the
+	// release and not the download of gh.
+	token := "made_up_token_" + rand.Text()
+	in.env = append(in.env, "GITHUB_TOKEN="+token)
 	r := in.run()
 	if r.code != 0 {
 		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
@@ -1143,6 +1224,19 @@ func TestInstallDownloadsGh(t *testing.T) {
 	want = append(want, "https://"+ghPath+"2.102.0/gh_2.102.0_linux_amd64.tar.gz")
 	if got := in.urls(); !slices.Equal(got, want) {
 		t.Errorf("curl got the URLs\n%q\nwant\n%q", got, want)
+	}
+	wantAuth := []string{latestURL + " Bearer " + token}
+	for _, u := range want[1:] {
+		wantAuth = append(wantAuth, u+" none")
+	}
+	if got := in.log("curl-auth"); !slices.Equal(got, wantAuth) {
+		t.Errorf("curl got the headers\n%q\nwant\n%q", got, wantAuth)
+	}
+	env := readEnv(t, filepath.Join(in.logs, "gh-env-attestation"))
+	for name, value := range env {
+		if strings.Contains(value, token) {
+			t.Errorf("the downloaded gh got the token in %s", name)
+		}
 	}
 	if last := in.curlCalls()[len(want)-1]; !slices.Contains(last, maxBig) {
 		t.Errorf("the download of gh has no size limit %s: %q", maxBig, last)
@@ -1516,5 +1610,517 @@ func TestNotesOutUsage(t *testing.T) {
 		if r := in.run(c.args...); r.code != 64 || !strings.Contains(r.stderr, c.want) {
 			t.Errorf("%q: exit %d, want 64 and %q:\n%s", c.args, r.code, c.want, r.stderr)
 		}
+	}
+}
+
+// verifierPullgate is an installed pullgate 0.1.0 that has the command
+// verify-release, as pullgate update installs it: it writes down its
+// arguments and the SHA-256 of the file it got, and says that the
+// attestation is valid unless $FAKE_VERIFY_EXIT says otherwise.
+const verifierPullgate = `#!/bin/sh
+echo installed >>"$FAKE_LOGS/pullgate-runs"
+case $1 in
+version) echo 'pullgate 0.1.0' ;;
+verify-release)
+	printf '%s\n' "$@" >"$FAKE_LOGS/verify-args"
+	sha256sum <"$3" >"$FAKE_LOGS/verify-sum"
+	exit "${FAKE_VERIFY_EXIT:-0}"
+	;;
+*) exit 1 ;;
+esac
+`
+
+// TestInstallVerifiesWithTheInstalledPullgate: with
+// --verify-with-installed, the installed (old) pullgate checks the
+// attestation of the new release (pullgate verify-release, DESIGN.md
+// sections 16 and 29), with the file that the script hashed, its
+// SHA-256 and the gh of --gh. The script never runs gh attestation
+// verify itself then.
+func TestInstallVerifiesWithTheInstalledPullgate(t *testing.T) {
+	for _, checkOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("check-only=%v", checkOnly), func(t *testing.T) {
+			in := newInstaller(t)
+			in.latest("v0.2.0")
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.installed([]byte(verifierPullgate))
+			args := []string{"--gh", in.gh, "--verify-with-installed"}
+			if checkOnly {
+				args = append(args, "--check-only")
+			}
+			r := in.run(args...)
+			if r.code != 0 {
+				t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+			}
+			name := "pullgate_0.2.0_linux_amd64.tar.gz"
+			data, err := os.ReadFile(filepath.Join(in.web, releasePath+"0.2.0", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sum := fmt.Sprintf("%x", sha256.Sum256(data))
+			got := in.log("verify-args")
+			if len(got) != 9 || got[0] != "verify-release" || got[1] != "--file" || !strings.HasPrefix(got[2], in.tmp+"/") ||
+				filepath.Base(got[2]) != name || got[3] != "--bundle" || filepath.Base(got[4]) != "pullgate_0.2.0.sigstore.json" ||
+				got[5] != "--sha256" || got[6] != sum || got[7] != "--gh" || got[8] != in.gh {
+				t.Fatalf("verify-release got %q", got)
+			}
+			if s := in.log("verify-sum"); len(s) != 1 || !strings.HasPrefix(s[0], sum+" ") {
+				t.Fatalf("verify-release read a file with the SHA-256 %q, want %s", s, sum)
+			}
+			for _, call := range in.log("gh") {
+				if call != "--version" {
+					t.Errorf("the script ran gh %s itself; only the installed pullgate may check", call)
+				}
+			}
+			if !strings.Contains(r.stdout, "with the installed "+in.bin+"/pullgate (verify-release, gh 2.102.0).") {
+				t.Errorf("stdout does not name the installed verifier:\n%s", r.stdout)
+			}
+			want := "pullgate 0.2.0"
+			if checkOnly {
+				want = "pullgate 0.1.0"
+			}
+			if out, _ := exec.CommandContext(t.Context(), filepath.Join(in.bin, "pullgate"), "version").Output(); strings.TrimSpace(string(out)) != want {
+				t.Errorf("the bin directory has %q, want %q", out, want)
+			}
+			in.checkTmpGone()
+		})
+	}
+}
+
+// TestInstallVerifyWithInstalledDenies: a refusal of the installed
+// pullgate installs nothing and runs no new file; without an installed
+// pullgate, --verify-with-installed stops before any download.
+func TestInstallVerifyWithInstalledDenies(t *testing.T) {
+	t.Run("refused", func(t *testing.T) {
+		in := newInstaller(t)
+		in.latest("v0.2.0")
+		in.release("0.2.0", says("pullgate 0.2.0"))
+		in.installed([]byte(verifierPullgate))
+		in.env = append(in.env, "FAKE_VERIFY_EXIT=1")
+		before := files(t, in.bin)
+		r := in.run("--gh", in.gh, "--verify-with-installed")
+		in.checkFailed(r, 1, "verify-release refused pullgate_0.2.0_linux_amd64.tar.gz", before)
+		if runs := in.log("pullgate-runs"); slices.ContainsFunc(runs, func(s string) bool { return s != "installed" }) {
+			t.Errorf("a new copy of pullgate ran: %q", runs)
+		}
+	})
+	t.Run("no installed pullgate", func(t *testing.T) {
+		in := newInstaller(t)
+		in.latest("v0.2.0")
+		in.release("0.2.0", says("pullgate 0.2.0"))
+		r := in.run("--gh", in.gh, "--verify-with-installed")
+		in.checkFailed(r, 1, "--verify-with-installed needs an installed pullgate", map[string]string{})
+		if urls := in.urls(); len(urls) != 0 {
+			t.Errorf("curl got %q before the check", urls)
+		}
+	})
+}
+
+// fromDir copies the files of the release version on the fake GitHub
+// into a new private directory, as pullgate update does through its
+// release source, and returns it.
+func (in *installer) fromDir(version string) string {
+	in.t.Helper()
+	dir := filepath.Join(in.dir, "release")
+	mkdir(in.t, dir, 0o700)
+	for _, n := range []string{"pullgate_" + version + "_linux_amd64.tar.gz", "SHA256SUMS", "pullgate_" + version + ".sigstore.json"} {
+		writeFile(in.t, filepath.Join(dir, n), readFile(in.t, filepath.Join(in.web, releasePath+version, n)), 0o600)
+	}
+	return dir
+}
+
+// TestInstallFromDir: with --from-dir (pullgate update, which gets the
+// files through its release source, DESIGN.md section 31), the script
+// downloads nothing and does every check on the files of the directory:
+// the SHA-256, the attestation through the installed pullgate, the new
+// version.
+func TestInstallFromDir(t *testing.T) {
+	for _, checkOnly := range []bool{false, true} {
+		t.Run(fmt.Sprintf("check-only=%v", checkOnly), func(t *testing.T) {
+			in := newInstaller(t)
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.installed([]byte(verifierPullgate))
+			dir := in.fromDir("0.2.0")
+			args := []string{"--gh", in.gh, "--verify-with-installed", "--from-dir", dir, "--version", "0.2.0"}
+			if checkOnly {
+				args = append(args, "--check-only")
+			}
+			r := in.run(args...)
+			if r.code != 0 {
+				t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+			}
+			if urls := in.urls(); len(urls) != 0 {
+				t.Errorf("curl got %q; --from-dir downloads nothing", urls)
+			}
+			if !strings.Contains(r.stdout, "@pullgate version 0.2.0 normal") || !strings.Contains(r.stdout, "@pullgate fetched 0.2.0") {
+				t.Errorf("stdout:\n%s", r.stdout)
+			}
+			if got := in.log("verify-args"); len(got) < 3 || !strings.HasPrefix(got[2], in.tmp+"/") {
+				t.Errorf("verify-release did not check the copy in the temporary directory: %q", got)
+			}
+			want := "pullgate 0.2.0"
+			if checkOnly {
+				want = "pullgate 0.1.0"
+			}
+			if out, _ := exec.CommandContext(t.Context(), filepath.Join(in.bin, "pullgate"), "version").Output(); strings.TrimSpace(string(out)) != want {
+				t.Errorf("the bin directory has %q, want %q", out, want)
+			}
+			in.checkTmpGone()
+		})
+	}
+}
+
+// TestInstallFromDirNewerOnDisk: when the binary on disk became newer
+// than the release that pullgate update found (installed by hand
+// meanwhile), --check-only says up to date and offers no downgrade.
+func TestInstallFromDirNewerOnDisk(t *testing.T) {
+	in := newInstaller(t)
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	in.installed([]byte(strings.Replace(verifierPullgate, "pullgate 0.1.0", "pullgate 0.3.0", 1)))
+	dir := in.fromDir("0.2.0")
+	r := in.run("--gh", in.gh, "--verify-with-installed", "--from-dir", dir, "--version", "0.2.0", "--check-only")
+	if r.code != 0 || !strings.Contains(r.stdout, "@pullgate up-to-date 0.3.0") || strings.Contains(r.stdout, "@pullgate checked") {
+		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// TestInstallFromDirDenies: a file that is missing, a link, too large or
+// changed, or a directory that others can write, installs nothing.
+func TestInstallFromDirDenies(t *testing.T) {
+	tarball := "pullgate_0.2.0_linux_amd64.tar.gz"
+	for _, tt := range []struct {
+		name string
+		set  func(in *installer, dir string)
+		want string
+	}{
+		{"no bundle", func(_ *installer, dir string) { _ = os.Remove(filepath.Join(dir, "pullgate_0.2.0.sigstore.json")) }, "pullgate_0.2.0.sigstore.json is not a file"},
+		{"a link", func(in *installer, dir string) {
+			p := filepath.Join(dir, "SHA256SUMS")
+			_ = os.Remove(p)
+			if err := os.Symlink(filepath.Join(in.web, releasePath+"0.2.0", "SHA256SUMS"), p); err != nil {
+				in.t.Fatal(err)
+			}
+		}, "SHA256SUMS is not a file"},
+		{"too large", func(in *installer, dir string) {
+			writeFile(in.t, filepath.Join(dir, "SHA256SUMS"), bytes.Repeat([]byte("x"), 1048577), 0o600)
+		}, "is larger than 1048576 bytes"},
+		{"a changed tarball", func(in *installer, dir string) {
+			writeFile(in.t, filepath.Join(dir, tarball), []byte("changed"), 0o600)
+		}, "is not the one in SHA256SUMS"},
+		{"writable by others", func(in *installer, dir string) { chmod(in.t, dir, 0o777) }, "group or others can write to"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := newInstaller(t)
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.installed([]byte(verifierPullgate))
+			dir := in.fromDir("0.2.0")
+			tt.set(in, dir)
+			before := files(t, in.bin)
+			r := in.run("--gh", in.gh, "--verify-with-installed", "--from-dir", dir, "--version", "0.2.0")
+			in.checkFailed(r, 1, tt.want, before)
+			if urls := in.urls(); len(urls) != 0 {
+				t.Errorf("curl got %q", urls)
+			}
+		})
+	}
+}
+
+// pinFakeGh serves the fake gh as the pinned gh release, and puts its
+// SHA-256 into the copy of the script.
+func (in *installer) pinFakeGh() {
+	in.t.Helper()
+	sum := in.ghRelease()
+	pin := regexp.MustCompile(`(?m)^gh_sha256_amd64=[0-9a-f]{64}$`)
+	script := string(readFile(in.t, in.script))
+	if n := len(pin.FindAllString(script, -1)); n != 1 {
+		in.t.Fatalf("install.sh has %d lines gh_sha256_amd64=, want 1", n)
+	}
+	writeFile(in.t, in.script, []byte(pin.ReplaceAllString(script, "gh_sha256_amd64="+sum)), 0o600)
+}
+
+// hostGhFake is the fake gh as the gh of the host. Its version comes from
+// $FAKE_HOST_GH_VERSION, so that it can differ from the pinned gh.
+var hostGhFake = strings.ReplaceAll(fakeGh, "FAKE_GH_VERSION", "FAKE_HOST_GH_VERSION")
+
+// TestInstallHostGh: without --gh, the script uses the gh of the host when
+// only root (here: the test user) can change it and it is 2.93.0 or newer.
+// A missing gh, a gh that is too old, and a gh with no version that the
+// script can read get the pinned gh. A gh of the host that another user
+// can change stops the script before any download.
+func TestInstallHostGh(t *testing.T) {
+	ghURL := "https://" + ghPath + "2.102.0/gh_2.102.0_linux_amd64.tar.gz"
+	for _, tt := range []struct {
+		name   string
+		host   bool     // make the gh of the host
+		env    []string // for the script
+		pinned bool     // the pinned gh is downloaded and checks
+		say    string   // a line of the output; HOST is the gh of the host
+	}{
+		{"good", true, []string{"FAKE_HOST_GH_VERSION=2.106.1"}, false, "Using the host's gh to check the attestation: HOST, gh 2.106.1."},
+		{"exactly the minimum", true, []string{"FAKE_HOST_GH_VERSION=2.93.0"}, false, "Using the host's gh to check the attestation: HOST, gh 2.93.0."},
+		{"missing", false, nil, true, "Using the pinned gh to check the attestation: "},
+		{"too old", true, []string{"FAKE_HOST_GH_VERSION=2.45.0"}, true, "The host's gh HOST is gh 2.45.0, older than 2.93.0, so the script uses the pinned gh 2.102.0."},
+		{"no readable version", true, []string{"FAKE_HOST_GH_VERSION=2.93.0-rc.1"}, true, "The host's gh HOST prints no version that the script can read, so the script uses the pinned gh 2.102.0."},
+		{"version fails", true, []string{"FAKE_HOST_GH_VERSION_EXIT=3"}, true, "The host's gh HOST prints no version that the script can read"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := newInstaller(t)
+			in.latest("v0.2.0")
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.pinFakeGh()
+			if tt.host {
+				writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+			}
+			in.env = append(in.env, tt.env...)
+			r := in.run()
+			if r.code != 0 {
+				t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+			}
+			if say := strings.ReplaceAll(tt.say, "HOST", in.hostGh); !strings.Contains(r.stdout, say) {
+				t.Errorf("the output has no %q:\n%s", say, r.stdout)
+			}
+			if got := slices.Contains(in.urls(), ghURL); got != tt.pinned {
+				t.Errorf("gh downloaded: %v, want %v (URLs %q)", got, tt.pinned, in.urls())
+			}
+			// gh-path holds the path of the last gh that ran: the one that
+			// checked the attestation.
+			args := in.log("gh-args")
+			if !in.ghChecked() || len(args) < 3 {
+				t.Fatalf("gh attestation verify did not run: %q", args)
+			}
+			want := in.hostGh
+			if tt.pinned {
+				want = filepath.Join(filepath.Dir(args[2]), "gh", "gh_2.102.0_linux_amd64", "bin", "gh")
+				if !strings.Contains(r.stdout, "Using the pinned gh to check the attestation: "+want+", gh 2.102.0.") {
+					t.Errorf("the output does not name the pinned gh %s:\n%s", want, r.stdout)
+				}
+			}
+			if got := in.log("gh-path"); len(got) != 1 || got[0] != want {
+				t.Errorf("the gh that checked is %q, want %s", got, want)
+			}
+			if got := files(t, in.bin); got["pullgate"] != "-rwxr-xr-x "+string(fakePullgate("amd64", "pullgate 0.2.0")) {
+				t.Errorf("the bin directory holds %q", got)
+			}
+		})
+	}
+}
+
+// fakeStat is a stat that says that the file $FAKE_STAT_OTHER is owned by
+// user 4242. A test cannot make a file of another user.
+const fakeStat = `#!/bin/sh
+if [ "$3" = "$FAKE_STAT_OTHER" ]; then
+	echo "4242 755"
+	exit 0
+fi
+exec REAL "$@"
+`
+
+// TestInstallHostGhDenies: a gh of the host that another user can change,
+// that another user owns, or that is a link or not a file, stops the
+// script before any download. --gh still wins over the gh of the host.
+func TestInstallHostGhDenies(t *testing.T) {
+	realStat, err := exec.LookPath("stat")
+	if err != nil {
+		skipOrFail(t, "stat is not installed")
+	}
+	for _, tt := range []struct {
+		name  string
+		setup func(in *installer)
+		want  string // HOST is the gh of the host
+	}{
+		{"others can write", func(in *installer) {
+			writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+			chmod(t, in.hostGh, 0o757)
+		}, "group or others can write to HOST; only root or user " + strconv.Itoa(os.Geteuid()) + " may (fix it with chmod go-w, or use another path)"},
+		{"group can write", func(in *installer) {
+			writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+			chmod(t, in.hostGh, 0o775)
+		}, "group or others can write to HOST"},
+		{"directory others can write", func(in *installer) {
+			writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+			chmod(t, filepath.Dir(in.hostGh), 0o777)
+		}, "group or others can write to " + "HOSTDIR"},
+		{"another user's", func(in *installer) {
+			writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+			writeFile(t, filepath.Join(in.fakes, "stat"), []byte(strings.ReplaceAll(fakeStat, "REAL", realStat)), 0o700)
+			in.env = append(in.env, "FAKE_STAT_OTHER="+in.hostGh)
+		}, "HOST is owned by user 4242; it must be owned by root or user " + strconv.Itoa(os.Geteuid())},
+		{"a link", func(in *installer) {
+			if err := os.Symlink(in.gh, in.hostGh); err != nil {
+				t.Fatal(err)
+			}
+		}, "HOST is a link or not a file; put the gh program file itself there, or give its path with --gh (for /update: gh in [updates] of /etc/pullgate/listener.toml)"},
+		{"a directory", func(in *installer) { mkdir(t, in.hostGh, 0o700) }, "HOST is a link or not a file"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := newInstaller(t)
+			in.latest("v0.2.0")
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.pinFakeGh()
+			in.installed(fakePullgate("installed", "pullgate 0.1.0"))
+			tt.setup(in)
+			before := files(t, in.bin)
+			r := in.run()
+			want := strings.ReplaceAll(strings.ReplaceAll(tt.want, "HOSTDIR", filepath.Dir(in.hostGh)), "HOST", in.hostGh)
+			in.checkFailed(r, 1, want, before)
+			if urls := in.urls(); len(urls) != 0 {
+				t.Errorf("curl ran before the check of the gh of the host: %q", urls)
+			}
+			if ran := in.log("gh-path"); ran != nil {
+				t.Errorf("a gh ran: %q", ran)
+			}
+		})
+	}
+	// --gh wins: the bad gh of the host is not looked at.
+	in := newInstaller(t)
+	in.latest("v0.2.0")
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+	chmod(t, in.hostGh, 0o757)
+	if r := in.run("--gh", in.gh); r.code != 0 {
+		t.Fatalf("with --gh: exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	} else if !strings.Contains(r.stdout, "Using the gh of --gh to check the attestation: "+in.gh+", gh 2.102.0.") {
+		t.Errorf("with --gh, the output does not name it:\n%s", r.stdout)
+	}
+}
+
+// TestInstallHostGhInALinkedFolder: the folder of the gh of the host is
+// resolved, as for --gh, so a link in the folder path is fine when the
+// real folders are safe, and the output names the real path.
+func TestInstallHostGhInALinkedFolder(t *testing.T) {
+	in := newInstaller(t)
+	in.latest("v0.2.0")
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	writeFile(t, in.hostGh, []byte(hostGhFake), 0o755)
+	link := filepath.Join(in.dir, "linked")
+	if err := os.Symlink(filepath.Dir(in.hostGh), link); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, in.script, hostGhScript(t, filepath.Join(link, "gh")), 0o600)
+	in.env = append(in.env, "FAKE_HOST_GH_VERSION=2.106.1")
+	r := in.run()
+	if r.code != 0 {
+		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	}
+	if want := "Using the host's gh to check the attestation: " + in.hostGh + ", gh 2.106.1."; !strings.Contains(r.stdout, want) {
+		t.Errorf("the output has no %q:\n%s", want, r.stdout)
+	}
+}
+
+// TestInstallGitHubToken checks the token of GITHUB_TOKEN: it goes only to
+// the calls of https://api.github.com/, through a curl config on stdin,
+// never on the command line of curl and never in the output. Without
+// GITHUB_TOKEN, no call has the header and curl runs as before.
+func TestInstallGitHubToken(t *testing.T) {
+	token := "made_up_token_" + rand.Text()
+	for _, tc := range []struct {
+		name  string
+		token bool
+		args  []string
+		api   string
+	}{
+		{"the newest release, a token", true, nil, latestURL},
+		{"--version, a token", true, []string{"--version", "0.2.0"}, tagURL("0.2.0")},
+		{"the newest release, no token", false, nil, latestURL},
+		{"--version, no token", false, []string{"--version", "0.2.0"}, tagURL("0.2.0")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := newInstaller(t)
+			in.latest("v0.2.0")
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			if tc.token {
+				in.env = append(in.env, "GITHUB_TOKEN="+token)
+			}
+			r := in.run(append([]string{"--gh", in.gh}, tc.args...)...)
+			if r.code != 0 {
+				t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+			}
+			if strings.Contains(r.stdout+r.stderr, token) {
+				t.Error("the output of the script shows the token")
+			}
+			wantURLs := append([]string{tc.api}, releaseURLs("0.2.0")...)
+			if got := in.urls(); !slices.Equal(got, wantURLs) {
+				t.Fatalf("curl got the URLs\n%q\nwant\n%q", got, wantURLs)
+			}
+			auth := "none"
+			if tc.token {
+				auth = "Bearer " + token
+			}
+			wantAuth := []string{tc.api + " " + auth}
+			for _, u := range wantURLs[1:] {
+				wantAuth = append(wantAuth, u+" none")
+			}
+			if got := in.log("curl-auth"); !slices.Equal(got, wantAuth) {
+				t.Errorf("curl got the headers\n%q\nwant\n%q", got, wantAuth)
+			}
+			for i, call := range in.curlCalls() {
+				line := strings.Join(call, " ")
+				if strings.Contains(line, token) || strings.Contains(line, "Authorization") {
+					t.Errorf("call %d of curl has the token or the header on its command line", i)
+				}
+				hasConfig := slices.Contains(call, "--config")
+				if want := tc.token && i == 0; hasConfig != want {
+					t.Errorf("call %d of curl: --config is %v, want %v: %q", i, hasConfig, want, call)
+				}
+				if call[0] != "-q" {
+					t.Errorf("call %d of curl does not start with -q: %q", i, call)
+				}
+			}
+			ran := in.log("curl-version") != nil
+			if ran != tc.token {
+				t.Errorf("curl --version ran: %v, want %v (only with a token)", ran, tc.token)
+			}
+			said := strings.Contains(r.stdout, "GITHUB_TOKEN is set")
+			if said != tc.token {
+				t.Errorf("the script says that GITHUB_TOKEN is set: %v, want %v\n%s", said, tc.token, r.stdout)
+			}
+		})
+	}
+}
+
+// TestInstallGitHubTokenDenies refuses a GITHUB_TOKEN that could break the
+// config line of curl, or that an old curl could send to another host
+// or port after a redirect. Nothing is downloaded then, and the error does not
+// show the token.
+func TestInstallGitHubTokenDenies(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		token string
+		curl  string
+		want  string
+	}{
+		{"a quote", `made_up"token`, "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"a new line", "made_up\ntoken", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"a space", "made up", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"a backslash", `made_up\token`, "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"too long", strings.Repeat("a", 256), "", "GITHUB_TOKEN is longer than 255 characters"},
+		{"an old curl", "made_up_token", "7.82.0", "curl 7.82.0 is older than 7.83.0"},
+		{"a curl with no version", "made_up_token", "unknown", "cannot read the version of curl"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := newInstaller(t)
+			in.latest("v0.2.0")
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.env = append(in.env, "GITHUB_TOKEN="+tc.token)
+			if tc.curl != "" {
+				in.env = append(in.env, "FAKE_CURL_VERSION="+tc.curl)
+			}
+			before := files(t, in.bin)
+			r := in.run("--gh", in.gh)
+			in.checkFailed(r, 1, tc.want, before)
+			if strings.Contains(r.stdout+r.stderr, tc.token) {
+				t.Error("the output of the script shows the token")
+			}
+			if urls := in.urls(); len(urls) != 0 {
+				t.Errorf("curl got %q", urls)
+			}
+		})
+	}
+	// The longest token that passes: 255 characters.
+	in := newInstaller(t)
+	in.latest("v0.2.0")
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	in.env = append(in.env, "GITHUB_TOKEN="+strings.Repeat("a", 255), "FAKE_CURL_VERSION=7.83.0")
+	if r := in.run("--gh", in.gh); r.code != 0 {
+		t.Errorf("a token of 255 characters and curl 7.83.0: exit code %d\nstderr:\n%s", r.code, r.stderr)
 	}
 }

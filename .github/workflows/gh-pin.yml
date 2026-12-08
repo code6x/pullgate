@@ -1,0 +1,52 @@
+name: gh pin
+
+# Once a month: is there a newer gh than the one install.sh pins? If so,
+# open one issue, or update the open one, with the new version, its
+# SHA-256s, the result of gh attestation verify, and the advisories of
+# cli/cli since the pinned version (docs/releasing.md, "Move the pinned
+# gh"; issue #140). It never changes install.sh: a person checks the new
+# SHA-256s and moves the pin in a pull request.
+#
+# An issue and not a pull request: a pull request made with GITHUB_TOKEN
+# starts no CI (docs/releasing.md).
+#
+# Only schedule and workflow_dispatch start it: no pull request and no
+# outside event can run it. It uses no secrets, only the GITHUB_TOKEN of
+# the run, with the two permissions below. internal/ghpin/workflow_test.go
+# checks all of this.
+
+on:
+  schedule:
+    # The 3rd of each month, 06:41 UTC.
+    - cron: "41 6 3 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: gh-pin
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: newer gh than the pin
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+          # No cache: a job that can write issues builds from the source only.
+          cache: false
+      - name: Compare the pinned gh with the newest gh release
+        env:
+          # GITHUB_TOKEN for the API calls of the check, GH_TOKEN for
+          # gh attestation verify. Both are the token of this run.
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
+        run: go run ./cmd/gh-pin-check -install install.sh -repo "$GITHUB_REPOSITORY"

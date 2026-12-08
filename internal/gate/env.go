@@ -15,7 +15,9 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/ghpromo"
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -46,15 +48,54 @@ type Env struct {
 	// this instance, and returns the redacted text (doctor.RunPublic,
 	// code6x/pullgate#50). nil: /doctor answers that it is not available.
 	Doctor func(ctx context.Context) string
-	// GitHubHTTP is the HTTP client of the GitHub posts; nil is
-	// ghdeploy.NewHTTPClient (tests give one for their fake server).
+	// GitHubHTTP is the HTTP client of the reads of the promotion rule
+	// (section 26); nil is ghpromo.NewHTTPClient (tests give one for
+	// their fake server).
 	GitHubHTTP *http.Client
-	// GitHubSendLimit is the most time one process sends to GitHub; 0 is
-	// ghdeploy.SendLimit.
-	GitHubSendLimit time.Duration
+	// BootIDFile is where the kernel's boot ID is read; "" is
+	// DefaultBootIDFile. Only tests set it.
+	BootIDFile string
 
-	ghToken string // the token of [github]; read by New, never printed
-	gh      *ghRun
+	// promoSeen is what the promotion rule found in this process, by SHA.
+	promoSeen map[string]ghpromo.Verdict
+
+	// events writes the lifecycle events to the queue of each sink
+	// (DESIGN.md section 28); nil without [[sink]].
+	events emitter
+}
+
+// emitter writes one event to the sink queues; *sink.Emitter is one.
+type emitter interface {
+	Emit(name string, d sink.Data)
+}
+
+// emit queues an event for the sinks. The caller holds the instance
+// lock. It never fails the step.
+func (e *Env) emit(name string, d sink.Data) {
+	if e.events == nil {
+		e.openEvents()
+	}
+	if e.events != nil {
+		e.events.Emit(name, d)
+	}
+}
+
+// deployment is the deployment of an apply in progress; a state of an
+// older pullgate has none, so it is made from the start time.
+func deployment(ip *state.InProgress) string {
+	if ip.Deployment != "" {
+		return ip.Deployment
+	}
+	return ip.Phase + "-" + ip.Started.UTC().Format("20060102T150405.000000000Z")
+}
+
+// emitCutOff queues cut_off for the apply in progress ip.
+func (e *Env) emitCutOff(ip *state.InProgress) {
+	sha, old := ip.SHA, ip.OldSHA
+	if ip.Phase == state.PhaseRollback || ip.Phase == state.PhaseBootRollback {
+		sha, old = ip.OldSHA, ip.SHA
+	}
+	e.emit(sink.CutOff, sink.Data{SHA: sha, OldSHA: old, Deployment: deployment(ip), Outcome: sink.OutcomeStopped})
 }
 
 func (e *Env) now() time.Time {
@@ -79,6 +120,8 @@ type cmdEnv struct {
 	Instances                                   string // PULLGATE_INSTANCES_FILE; only for a manager
 	Rollback                                    bool
 	Drift                                       bool // PULLGATE_DRIFT=1; only for the drift command
+	Reapply                                     bool // PULLGATE_REAPPLY=1; apply and health of the same commit again
+	AfterBoot                                   bool // PULLGATE_AFTER_BOOT=1; health after the boot (DESIGN.md section 10)
 }
 
 func (e *Env) environ(c cmdEnv) []string {
@@ -105,11 +148,22 @@ func (e *Env) environ(c cmdEnv) []string {
 	if c.Drift {
 		env = append(env, "PULLGATE_DRIFT=1")
 	}
+	if c.Reapply {
+		env = append(env, "PULLGATE_REAPPLY=1")
+	}
+	if c.AfterBoot {
+		env = append(env, "PULLGATE_AFTER_BOOT=1")
+	}
 	return env
 }
 
 func (e *Env) runRoot(parent context.Context, what string, argv []string, c cmdEnv) error {
-	ctx, cancel := context.WithTimeout(parent, e.Cfg.Commands.ApplyTimeout.Duration)
+	return e.runRootFor(parent, what, argv, c, e.Cfg.Commands.ApplyTimeout.Duration)
+}
+
+// runRootFor runs a command as root for at most limit.
+func (e *Env) runRootFor(parent context.Context, what string, argv []string, c cmdEnv, limit time.Duration) error {
+	ctx, cancel := context.WithTimeout(parent, limit)
 	defer cancel()
 	w := e.CmdOut
 	if w == nil {
@@ -121,7 +175,7 @@ func (e *Env) runRoot(parent context.Context, what string, argv []string, c cmdE
 		return fmt.Errorf("%s stopped: %w", what, ErrStopped)
 	}
 	if ctx.Err() != nil && err != nil {
-		err = fmt.Errorf("timed out after %s", e.Cfg.Commands.ApplyTimeout.Duration)
+		err = fmt.Errorf("timed out after %s", limit)
 	}
 	if err != nil {
 		e.Log.Warn(what+" failed", "sha", c.SHA, "err", err)

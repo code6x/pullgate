@@ -35,6 +35,11 @@ const (
 	// MarkNoFolder: the commit has no folder [repo] dir, after an apply
 	// (DESIGN.md section 7). It is refused, with one notice.
 	MarkNoFolder = "no-folder"
+	// MarkPromoFailed: [promotion] removed a question (open or replaced), because the
+	// environment from had a failure after the success (DESIGN.md section
+	// 26). Only a newer commit is asked; --ask-again removes the mark,
+	// and the rule decides again.
+	MarkPromoFailed = "promotion-failed"
 )
 
 // Question is one question that root asked.
@@ -55,6 +60,10 @@ type Question struct {
 	Delivery string `json:"delivery,omitempty"`
 	// Warned is set when a run logged that no receipt came in time.
 	Warned bool `json:"warned,omitempty"`
+	// Reapply marks a question that applies the applied commit again,
+	// after a drift (DESIGN.md section 25). It is the only question for
+	// the applied SHA.
+	Reapply bool `json:"reapply,omitempty"`
 }
 
 // The values of Question.Delivery.
@@ -70,12 +79,49 @@ type Mark struct {
 	At    time.Time `json:"at"`
 }
 
+// The phases of an apply in progress (DESIGN.md section 10).
+const (
+	PhaseApply    = "apply"
+	PhaseRollback = "rollback"
+	// PhaseBoot: apply staged the change and exited 10; a reboot
+	// finishes it, and health runs after the boot.
+	PhaseBoot = "boot"
+	// PhaseBootRollback: the same, for the apply of a rollback.
+	PhaseBootRollback = "boot-rollback"
+)
+
 // InProgress is an apply or a rollback that started and has not ended.
+// The fields after Started are set only in the phases boot and
+// boot-rollback, and are absent from the file otherwise: an older
+// pullgate refuses unknown fields, so it must never see them in a normal
+// state.
 type InProgress struct {
-	Phase   string    `json:"phase"` // "apply" or "rollback"
+	Phase   string    `json:"phase"` // a Phase constant
 	SHA     string    `json:"sha"`
 	OldSHA  string    `json:"old_sha"`
-	Started time.Time `json:"started"`
+	Started time.Time `json:"started"` // the start of the step (apply or rollback) whose GitHub deployment is open
+	// Deployment links the events of this apply or rollback (DESIGN.md
+	// section 28). Empty in a state of an older pullgate.
+	Deployment string `json:"deployment,omitempty"`
+	// BootID is the kernel's boot ID when the change was staged. Health
+	// after the boot runs only when the boot ID differs.
+	BootID string `json:"boot_id,omitempty"`
+	// Staged is when apply exited 10.
+	Staged time.Time `json:"staged,omitzero"`
+	// Question is the question of the tap; the report after the boot
+	// replies to it.
+	Question int64 `json:"question,omitempty"`
+	// Failure is the reason of the failed apply that the rollback of
+	// phase boot-rollback answers, as one line.
+	Failure string `json:"failure,omitempty"`
+	// WaitNote is when the last notice "the host has not rebooted yet"
+	// went out (at most one in BootWaitNotice).
+	WaitNote time.Time `json:"wait_note,omitzero"`
+}
+
+// Booting reports whether the phase waits for a reboot.
+func (ip *InProgress) Booting() bool {
+	return ip != nil && (ip.Phase == PhaseBoot || ip.Phase == PhaseBootRollback)
 }
 
 // Broken is the state after an apply failed and its rollback failed too
@@ -107,8 +153,29 @@ type State struct {
 	StatusAt   time.Time        `json:"status_at,omitzero"`  // the last /status that was answered
 	PauseNote  time.Time        `json:"pause_note,omitzero"` // the last reply to /pause
 	DoctorAt   time.Time        `json:"doctor_at,omitzero"`  // the last /doctor that was answered
+	ReapplyAt  time.Time        `json:"reapply_at,omitzero"` // the last re-apply request that was taken (DESIGN.md section 25)
+	Promotion  *Promotion       `json:"promotion,omitempty"` // what the promotion rule found last (DESIGN.md section 26)
 	NextID     int64            `json:"next_id"`
 }
+
+// Promotion is what the promotion rule found last, for SHA ([promotion],
+// DESIGN.md section 26). It is only shown: each run checks again.
+type Promotion struct {
+	SHA    string    `json:"sha"`
+	Status string    `json:"status"`
+	Since  time.Time `json:"since,omitzero"`   // the first success of SHA in from
+	At     time.Time `json:"at,omitzero"`      // the failure after Since, or when SHA was found promoted
+	Reason string    `json:"reason,omitempty"` // why GitHub could not be read: a fixed text with the HTTP code
+}
+
+// The statuses of a Promotion.
+const (
+	PromoWaitSuccess = "waiting-success" // no success of SHA in from yet
+	PromoWaitAge     = "waiting-age"     // a success, younger than min_age
+	PromoWaitFailure = "waiting-failure" // a failure or an error in from after the success
+	PromoWaitGitHub  = "waiting-github"  // GitHub could not be read
+	PromoPromoted    = "promoted"
+)
 
 // MaxMarks is the most SHA marks kept; the oldest go first.
 const MaxMarks = 500
