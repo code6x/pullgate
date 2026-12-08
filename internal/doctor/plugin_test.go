@@ -1,0 +1,284 @@
+package doctor
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"os"
+	"os/user"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/code6x/pullgate/internal/plugin"
+	"github.com/code6x/pullgate/internal/testgit"
+)
+
+func init() {
+	plugin.Register("doctortest", plugin.Contract{Version: 1, Ops: map[string]plugin.Op{"send": {}}})
+}
+
+func TestPluginCatalog(t *testing.T) {
+	f := newFix(t)
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "#!/bin/sh\necho '{\"id\":\"example.tools/doctor-one\",\"version\":\"1.0.0\",\"contract\":\"doctortest\",\"contract_version\":1,\"operations\":[\"describe\",\"send\"]}'\n"
+	f.write("etc/doctor-one", body, 0o755)
+	sum := sha256.Sum256([]byte(body))
+	entry := "[[plugin]]\nid = \"example.tools/doctor-one\"\ntype = \"doctortest\"\npath = \"" + filepath.Join(f.base, "etc", "doctor-one") + "\"\nversion = \"1.0.0\"\nuser = \"" + me.Username + "\"\nsha256 = \""
+	f.write("etc/"+plugin.File, entry+hex.EncodeToString(sum[:])+"\"\n", 0o644)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	if out := f.out.String(); !strings.Contains(out, "ok       plugin example.tools/doctor-one: ") || !strings.Contains(out, "version 1.0.0, doctortest contract 1") {
+		t.Fatal(out)
+	}
+	// The builtin verifier is shown with its version; its gh is only a
+	// note when it is missing.
+	if out := f.out.String(); !strings.Contains(out, "verifier code6x.pullgate/verify-gh: builtin, version ") || !strings.Contains(out, "verifier contract 1: recipe fetch checks each recipe with it") {
+		t.Fatal(out)
+	}
+	// A wrong SHA-256 is a problem, and the plugin does not run.
+	f.write("etc/"+plugin.File, entry+strings.Repeat("0", 64)+"\"\n", 0o644)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  plugin example.tools/doctor-one: plugin example.tools/doctor-one: the SHA-256 of") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	// A bad catalog is a problem.
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"short\"\n", 0o644)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  plugins: ") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+}
+
+func TestBuiltinVerifierGH(t *testing.T) {
+	f := newFix(t)
+	old := verifierGH
+	t.Cleanup(func() { verifierGH = old })
+	verifierGH = filepath.Join(f.base, "no-gh")
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "a recipe fetch cannot use its gh") {
+		t.Fatalf("a missing gh: %d problems:\n%s", n, f.out.String())
+	}
+	dir := testgit.PrivateDir(t)
+	verifierGH = filepath.Join(dir, "gh")
+	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\necho 'gh version 2.100.0 (2026-01-01)'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "recipe fetch checks each recipe with it, with gh "+verifierGH) {
+		t.Fatalf("a good gh: %d problems:\n%s", n, f.out.String())
+	}
+	// Too old, or writable by others: a note, and no problem.
+	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\necho 'gh version 2.0.0 (2020-01-01)'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "is not gh 2.93.0 or newer") {
+		t.Fatalf("an old gh: %d problems:\n%s", n, f.out.String())
+	}
+	marker := filepath.Join(dir, "ran")
+	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\ntouch "+marker+"\necho 'gh version 2.100.0 (2026-01-01)'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(verifierGH, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "cannot use its gh: gh: ") {
+		t.Fatalf("a gh others can write: %d problems:\n%s", n, f.out.String())
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a gh that others can write was run")
+	}
+	// The public doctor (/doctor) never runs gh.
+	if err := os.Chmod(verifierGH, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = RunPublic(context.Background(), f.o)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the public doctor ran gh")
+	}
+}
+
+// A gh that hangs does not hold doctor longer than its time limit.
+func TestBuiltinVerifierGHHangs(t *testing.T) {
+	f := newFix(t)
+	oldGH, oldLimit := verifierGH, verifierGHLimit
+	t.Cleanup(func() { verifierGH, verifierGHLimit = oldGH, oldLimit })
+	verifierGH, verifierGHLimit = filepath.Join(testgit.PrivateDir(t), "gh"), 300*time.Millisecond
+	started := filepath.Join(filepath.Dir(verifierGH), "started")
+	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\ntouch "+started+"\nsleep 30\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	f.run()
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("doctor waited %s for a gh that hangs", d)
+	}
+	if _, err := os.Stat(started); err != nil {
+		t.Fatal("the fake gh did not start: the test does not test the time limit")
+	}
+	if !strings.Contains(f.out.String(), "a recipe fetch cannot use its gh: "+verifierGH+" --version: ") {
+		t.Fatal(f.out.String())
+	}
+}
+
+// The shipped verifier is shown also when the catalog replaces its entry
+// or cannot be read: recipe fetch uses it from the binary.
+func TestBuiltinVerifierWithoutTheCatalog(t *testing.T) {
+	f := newFix(t)
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"short\"\n", 0o644)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "verifier code6x.pullgate/verify-gh: builtin, version ") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	// A valid entry that replaces verify-gh: both lines.
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "#!/bin/sh\necho '{\"id\":\"code6x.pullgate/verify-gh\",\"version\":\"1.0.0\",\"contract\":\"verifier\",\"contract_version\":1,\"operations\":[\"describe\",\"verify\"],\"can\":[\"github-actions\"]}'\n"
+	f.write("etc/verify-own", body, 0o755)
+	sum := sha256.Sum256([]byte(body))
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"code6x.pullgate/verify-gh\"\ntype = \"verifier\"\npath = \""+filepath.Join(f.base, "etc", "verify-own")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n", 0o644)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	if out := f.out.String(); !strings.Contains(out, "verifier code6x.pullgate/verify-gh: builtin, version ") || !strings.Contains(out, "plugin code6x.pullgate/verify-gh: ") || !strings.Contains(out, "version 1.0.0, verifier contract 1") {
+		t.Fatal(out)
+	}
+}
+
+func TestSinkChecks(t *testing.T) {
+	f := newFix(t)
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := "#!/bin/sh\necho '{\"id\":\"example.tools/sink-one\",\"version\":\"1.0.0\",\"contract\":\"sink\",\"contract_version\":1,\"operations\":[\"describe\",\"publish\"],\"can\":[\"event\"]}'\n"
+	f.write("etc/sink-one", body, 0o755)
+	sum := sha256.Sum256([]byte(body))
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.tools/sink-one\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "sink-one")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n", 0o644)
+	secret := filepath.Join(f.base, "etc", "hooks-secret")
+	f.write("etc/hooks-secret", "0123456789abcdef0123\n", 0o600)
+	cfgPath := filepath.Join(f.base, "etc", name+".toml")
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/"+name+".toml", string(b)+"\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-one\"\nsecret_file = \""+secret+"\"\n", 0o600)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	if out := f.out.String(); !strings.Contains(out, "ok       instance config-repo: sink hooks: plugin example.tools/sink-one as user "+me.Username+"; sink hooks: 0 waiting, 0 delivered") {
+		t.Fatal(out)
+	}
+	// A secret that others can read is a problem.
+	f.write("etc/hooks-secret", "0123456789abcdef0123\n", 0o644)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "must be a regular file owned by "+me.Username) {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	// A sink that is not in the catalog is a problem.
+	f.write("etc/"+name+".toml", string(b)+"\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-none\"\n", 0o600)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "the plugin example.tools/sink-none is not in") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+}
+
+// A sink plugin that has the operation check: doctor calls it, and a
+// "not OK" is a problem with the plugin's reason.
+func TestSinkPluginCheck(t *testing.T) {
+	f := newFix(t)
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	flag := filepath.Join(f.base, "check-fails")
+	body := "#!/bin/sh\ncase \"$1\" in\ndescribe) echo '{\"id\":\"example.tools/sink-two\",\"version\":\"1.0.0\",\"contract\":\"sink\",\"contract_version\":1,\"operations\":[\"describe\",\"publish\",\"check\"],\"can\":[\"event\"]}' ;;\n" +
+		"check) if [ -e " + flag + " ]; then echo '{\"ok\":false,\"reason\":\"settings: url is not https\"}'; else echo '{\"ok\":true}'; fi ;;\nesac\n"
+	f.write("etc/sink-two", body, 0o755)
+	sum := sha256.Sum256([]byte(body))
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.tools/sink-two\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "sink-two")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n", 0o644)
+	cfgPath := filepath.Join(f.base, "etc", name+".toml")
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/"+name+".toml", string(b)+"\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-two\"\n[sink.settings]\nurl = \"http://hooks.example.com/\"\n", 0o600)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	f.write("check-fails", "", 0o600)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  instance config-repo: sink hooks: the plugin example.tools/sink-two says: settings: url is not https. Fix: correct [sink.settings]") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+}
+
+// When the catalog sets another user for check than for publish, doctor
+// does not run check (its answer would say nothing about the delivery):
+// a note, and the plugin's check never runs.
+func TestSinkPluginCheckOtherUser(t *testing.T) {
+	f := newFix(t)
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := filepath.Join(f.base, "check-ran")
+	body := "#!/bin/sh\ncase \"$1\" in\ndescribe) echo '{\"id\":\"example.tools/sink-three\",\"version\":\"1.0.0\",\"contract\":\"sink\",\"contract_version\":1,\"operations\":[\"describe\",\"publish\",\"check\"],\"can\":[\"event\"]}' ;;\n" +
+		"check) touch " + ran + "; echo '{\"ok\":true}' ;;\nesac\n"
+	f.write("etc/sink-three", body, 0o755)
+	sum := sha256.Sum256([]byte(body))
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.tools/sink-three\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "sink-three")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n[plugin.users]\ncheck = \"nobody\"\n", 0o644)
+	cfgPath := filepath.Join(f.base, "etc", name+".toml")
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/"+name+".toml", string(b)+"\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-three\"\n", 0o600)
+	f.run()
+	if !strings.Contains(f.out.String(), "the plugin's check is not run: the catalog sets another user for check than for publish") {
+		t.Fatal(f.out.String())
+	}
+	if _, err := os.Stat(ran); err == nil {
+		t.Fatal("check ran as another user than publish")
+	}
+}
+
+// TestBuiltinVerifierSigstore: doctor shows verify-sigstore with its
+// version, and its trusted root: a missing or bad one is a note, not a
+// problem; a good one is named.
+func TestBuiltinVerifierSigstore(t *testing.T) {
+	f := newFix(t)
+	old := verifierSigstoreRoot
+	t.Cleanup(func() { verifierSigstoreRoot = old })
+	verifierSigstoreRoot = filepath.Join(f.base, "no-root.json")
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "verifier code6x.pullgate/verify-sigstore: builtin, version ") ||
+		!strings.Contains(f.out.String(), "it has no trusted root yet ("+verifierSigstoreRoot+"), so it is not in use") ||
+		strings.Contains(f.out.String(), "note     verifier code6x.pullgate/verify-sigstore") {
+		t.Fatalf("no trusted root is fine: %d problems:\n%s", n, f.out.String())
+	}
+	dir := testgit.PrivateDir(t)
+	verifierSigstoreRoot = filepath.Join(dir, "trusted-root.json")
+	if err := os.WriteFile(verifierSigstoreRoot, []byte(`{"mediaType":"application/vnd.dev.sigstore.trustedroot+json;version=0.1"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "with the trusted root "+verifierSigstoreRoot+" (1)") {
+		t.Fatalf("a good trusted root: %d problems:\n%s", n, f.out.String())
+	}
+	if err := os.Chmod(verifierSigstoreRoot, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "but it has no trusted root it can use") {
+		t.Fatalf("a trusted root that others can change: %d problems:\n%s", n, f.out.String())
+	}
+}
+
+// doctor shows source-github, from the binary, with its version, and
+// makes no request for it.
+func TestBuiltinSourceGitHub(t *testing.T) {
+	f := newFix(t)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	if out := f.out.String(); !strings.Contains(out, "source code6x.pullgate/source-github: builtin, version ") || !strings.Contains(out, "source contract 1") {
+		t.Fatal(out)
+	}
+}

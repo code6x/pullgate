@@ -12,3 +12,5 @@ instances = ["config-repo", "playbooks"]
 # check = false               # no daily notice of new releases; /update still works
 # listener_user = "pullgate"  # the user of the listener
 # gh = "/usr/bin/gh"          # the gh that checks the attestation, as install.sh --gh
+#                              (default: the host's /usr/bin/gh, or the pinned gh)
+# test_server = "http://127.0.0.1:8080"  # only for tests: a fake release server

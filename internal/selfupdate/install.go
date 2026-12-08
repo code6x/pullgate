@@ -1,3 +1,5 @@
+//go:build linux
+
 package selfupdate
 
 import (
@@ -15,6 +17,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -95,6 +98,13 @@ func (u *Updater) install(ctx context.Context, st *State, q *Question) (Result, 
 		return "", err
 	}
 	u.Log.Info("update started", "version", q.Version, "sha256", q.SHA256, "from", from)
+	// The release source gets the files again (DESIGN.md section 31);
+	// install.sh checks them again, and the SHA-256 of the question.
+	_, rdir, err := u.getRelease(ctx, q.Version)
+	if err != nil {
+		return u.failed(st, q, "cannot get the files of the release: "+plugin.CleanReason(err.Error()))
+	}
+	defer func() { _ = os.RemoveAll(rdir) }()
 	dir := filepath.Dir(u.Bin)
 	prev := filepath.Join(dir, ".pullgate.prev")
 	// Keep the old binary: a second name for the same file. The rename of
@@ -110,7 +120,9 @@ func (u *Updater) install(ctx context.Context, st *State, q *Question) (Result, 
 	if u.crash("kept") {
 		return "", errCrash
 	}
-	args := []string{"--version", q.Version, "--sha256", q.SHA256, "--forward-only", "--bin-dir", dir}
+	// The installed pullgate checks the attestation of the new release
+	// (DESIGN.md sections 15 and 29): the old version checks the new one.
+	args := []string{"--version", q.Version, "--sha256", q.SHA256, "--forward-only", "--bin-dir", dir, "--verify-with-installed", "--from-dir", rdir}
 	if u.Cfg.Updates.GH != "" {
 		args = append(args, "--gh", u.Cfg.Updates.GH)
 	}

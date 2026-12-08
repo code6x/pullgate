@@ -26,10 +26,16 @@ import (
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/manager"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/selfupdate"
+	"github.com/code6x/pullgate/internal/sink"
+	"github.com/code6x/pullgate/internal/sink/firstparty"
+	"github.com/code6x/pullgate/internal/source"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/telegram"
+	"github.com/code6x/pullgate/internal/verify"
+	"github.com/code6x/pullgate/internal/verify/verifygh"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -41,6 +47,11 @@ const usage = `usage: pullgate [--config-dir DIR] [--state-dir DIR] [--spool-dir
 commands:
   run NAME       fetch, check, and ask (the timer runs it, as root)
   apply NAME     act on approvals (the path unit runs it, as root)
+  apply NAME --after-boot
+                 health after the boot, when an apply ended with a reboot
+                 (pullgate-boot@NAME.service runs it at each boot)
+  deliver NAME   hand the queued events of NAME to its sinks, outside the
+                 instance lock (pullgate-deliver@NAME.service runs it)
   drift NAME     run the drift command on the applied commit and report a
                  new drift once; it changes nothing (the drift timer runs
                  it, as root)
@@ -51,10 +62,18 @@ commands:
   update [--config FILE]   look for a new release of pullgate, and install
                  one after a tap (pullgate-update.service runs it, as root)
   units          print the units this binary carries, as JSON
+  verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]
+                 check a Linux tarball of a pullgate release with its
+                 bundle, through verify-gh, against the release workflow
+                 of pullgate (install.sh --verify-with-installed runs it)
   recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH]
-                 [--dir DIR]   download a recipe from a GitHub release,
-                 check its SHA-256 and build attestation, and unpack it,
-                 as root; the last line is its folder
+                 [--dir DIR] [--verifier ID] [--source ID]   download a recipe
+                 from a GitHub release, check its SHA-256 and build
+                 attestation, and unpack it, as root; the last line is its
+                 folder
+  recipe fetch FILE.tar.gz --source ID --base URL --project OWNER/REPO
+                 --version X.Y.Z [the flags above]   the same, from another
+                 release source of the catalog
   recipe update NAME (--version X.Y.Z | --url URL) [--reinstall] [--gh PATH]
                  move an instance to a newer version of its recipe, with
                  the checks of the first install, as root (forward only)
@@ -64,7 +83,7 @@ commands:
                  check the setup of the host, as root: one line per check,
                  and exit 1 on any problem. --telegram also checks the bot
                  token and the chat with Telegram; --github checks the
-                 [github] token with GitHub (GET only)
+                 token of each GitHub sink with GitHub (GET only)
   bootstrap [--token-stdin] [--add] [--recipe URL [--gh PATH] [--bundle NAME]
                  [--signer-workflow PATH] [--replace-config]]
                  --instance NAME --repo URL [--branch B] [--apply PROGRAM]
@@ -82,6 +101,85 @@ commands:
                  the commands of a manager instance; pullgate run and
                  pullgate apply start them
   version`
+
+// deliverCmd is pullgate deliver NAME: it hands the queued events to the
+// sinks, outside the instance lock (DESIGN.md section 28).
+func deliverCmd(ctx context.Context, log *slog.Logger, name, configDir, stateDir string, euid uint32) int {
+	cfg, err := config.Load(configDir, name, euid)
+	if err != nil {
+		log.Error("config", "err", err)
+		return 78
+	}
+	if len(cfg.Sinks) == 0 {
+		return 0
+	}
+	cat, err := plugin.Load(filepath.Join(configDir, plugin.File), euid, plugin.Builtins)
+	if err != nil {
+		log.Error("plugins", "err", err)
+		return 78
+	}
+	// The old [github] block runs as root, as before (DESIGN.md section 22).
+	sink.Legacy(cat, cfg, euid)
+	// No plugin runs as the listener user or a check user of any
+	// instance of the host. Fail closed: without the list, no delivery.
+	others, err := plugin.HostUsers(configDir, euid)
+	if err != nil {
+		log.Error("no delivery", "err", err)
+		return 78
+	}
+	others = append(others, cfg.Commands.CheckUser)
+	c := &plugin.Caller{Catalog: cat, UID: euid, Version: version,
+		Rules: plugin.Rules{ListenerUser: cfg.Listener.User, Others: others, SameUserOK: euid != 0}}
+	d := &sink.Deliverer{Cfg: cfg, Dir: sink.Dir(filepath.Join(stateDir, name)), UID: euid, Plugin: c, Log: log}
+	if err := d.Run(ctx); err != nil {
+		log.Error("deliver", "err", err)
+		return 1
+	}
+	return 0
+}
+
+// verifyRelease is "pullgate verify-release": the check of a release of
+// pullgate by the installed pullgate, for install.sh (DESIGN.md sections
+// 16 and 29). It uses verify-gh in this process.
+func verifyRelease(ctx context.Context, log *slog.Logger, args []string, euid uint32, stdout, stderr io.Writer) int {
+	vf := flag.NewFlagSet("verify-release", flag.ContinueOnError)
+	vf.SetOutput(io.Discard)
+	file := vf.String("file", "", "")
+	bundle := vf.String("bundle", "", "")
+	sum := vf.String("sha256", "", "")
+	gh := vf.String("gh", "/usr/bin/gh", "")
+	if err := vf.Parse(args); err != nil || vf.NArg() > 0 || *file == "" || *bundle == "" || *sum == "" {
+		return usageErr(stderr, "give pullgate verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]")
+	}
+	settings, _ := json.Marshal(verifygh.Settings{GH: *gh})
+	ctx, cancel := context.WithTimeout(ctx, verify.BuiltinTimeout)
+	defer cancel()
+	c := verify.Local{ID: verify.GH, Impl: &verifygh.Impl{OwnGroup: true}}
+	claims, err := selfupdate.VerifyRelease(ctx, c, verify.GH, settings, *file, *bundle, *sum, euid)
+	if err != nil {
+		log.Error("verify-release", "err", err)
+		return 1
+	}
+	_, _ = fmt.Fprintf(stdout, "verified %s (SHA-256 %s): built by %s on a %s runner\n", claims.SubjectName, claims.SubjectSHA256, claims.Workflow, claims.Runner)
+	return 0
+}
+
+// catalogVerifier is the caller of the verifiers and the release sources
+// of the catalog (DESIGN.md sections 29 and 31). No plugin runs as the
+// listener user or a check user of an instance of the host; fail closed
+// without the list.
+func catalogVerifier(configDir string, euid uint32) (*plugin.Caller, error) {
+	cat, err := plugin.Load(filepath.Join(configDir, plugin.File), euid, plugin.Builtins)
+	if err != nil {
+		return nil, err
+	}
+	others, err := plugin.HostUsers(configDir, euid)
+	if err != nil {
+		return nil, fmt.Errorf("no plugin of the catalog runs: %w", err)
+	}
+	return &plugin.Caller{Catalog: cat, UID: euid, Version: version,
+		Rules: plugin.Rules{Others: others, SameUserOK: euid != 0}}, nil
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -135,6 +233,16 @@ func instancesCmd(ctx context.Context, log *slog.Logger, args []string, configDi
 		}
 		hostBootstrap(o, configDir, stateDir, spoolDir, stdout, stderr)
 		c.Bootstrap = o
+		c.SourceFor = func(id string) (source.Caller, error) {
+			cv, err := catalogVerifier(configDir, euid)
+			if err == nil {
+				err = source.CheckCatalog(cv.Catalog, cv.Rules, id)
+			}
+			if err != nil {
+				return nil, err
+			}
+			return cv, nil
+		}
 		return c.Apply(ctx)
 	}
 	return usageErr(stderr, "pullgate instances "+args[0]+": give check, summary, apply or health")
@@ -187,14 +295,31 @@ func run(args []string, stdout, stderr io.Writer) int {
 	defer stop()
 	euid := uint32(os.Geteuid()) //nolint:gosec // a uid fits in uint32
 
+	// The shipped plugins report this version, also in this process.
+	firstparty.SetVersion(version)
 	switch cmd := rest[0]; cmd {
 	case "version":
 		_, _ = fmt.Fprintln(stdout, "pullgate", version)
 		return 0
+	case "plugin":
+		// A plugin that pullgate ships, started by root through the
+		// catalog as the plugin's own user (DESIGN.md section 27).
+		return firstparty.Main(ctx, rest[1:], os.Stdin, stdout, stderr)
+	case "verify-release":
+		return verifyRelease(ctx, log, rest[1:], euid, stdout, stderr)
+	case "deliver":
+		if len(rest) != 2 {
+			return usageErr(stderr, "give the instance name: pullgate deliver NAME")
+		}
+		return deliverCmd(ctx, log.With("instance", rest[1], "step", "deliver"), rest[1], *configDir, *stateDir, euid)
 	case "run", "apply", "status", "drift":
 		sf := flag.NewFlagSet(cmd, flag.ContinueOnError)
 		sf.SetOutput(io.Discard)
 		var flags gate.StatusFlags
+		afterBoot := false
+		if cmd == "apply" {
+			sf.BoolVar(&afterBoot, "after-boot", false, "")
+		}
 		if cmd == "status" {
 			sf.BoolVar(&flags.AskAgain, "ask-again", false, "")
 			sf.BoolVar(&flags.Pause, "pause", false, "")
@@ -233,6 +358,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			res, err := env.Run(ctx)
 			return done(log, string(res), err)
 		case "apply":
+			if afterBoot {
+				res, err := env.AfterBoot(ctx)
+				return done(log, string(res), err)
+			}
 			res, err := env.Apply(ctx)
 			return done(log, string(res), err)
 		case "drift":
@@ -329,14 +458,69 @@ func run(args []string, stdout, stderr io.Writer) int {
 		rf.StringVar(&f.Bundle, "bundle", "", "")
 		rf.StringVar(&f.Workflow, "signer-workflow", "", "")
 		rf.StringVar(&f.Dir, "dir", f.Dir, "")
+		rf.StringVar(&f.VerifierID, "verifier", "", "")
+		rf.StringVar(&f.SourceID, "source", "", "")
+		base := rf.String("base", "", "")
+		project := rf.String("project", "", "")
+		ver := rf.String("version", "", "")
 		if err := rf.Parse(rest[3:]); err != nil || rf.NArg() > 0 {
 			return usageErr(stderr, "unknown arguments after pullgate recipe fetch URL")
+		}
+		set := map[string]bool{}
+		rf.Visit(func(fl *flag.Flag) { set[fl.Name] = true })
+		if set["verifier"] && !plugin.ValidID(f.VerifierID) {
+			return usageErr(stderr, fmt.Sprintf("--verifier %q is not a plugin ID. Fix: give OWNER.PROJECT/NAME of a verifier in the catalog", f.VerifierID))
+		}
+		if set["verifier"] && set["gh"] {
+			return usageErr(stderr, "--gh and --verifier together: a verifier of the catalog gets no --gh, it uses its own defaults (verify-gh: /usr/bin/gh). Give one of them")
+		}
+		if set["source"] && !plugin.ValidID(f.SourceID) {
+			return usageErr(stderr, fmt.Sprintf("--source %q is not a plugin ID. Fix: give OWNER.PROJECT/NAME of a release source in the catalog", f.SourceID))
+		}
+		named := set["base"] || set["project"] || set["version"]
+		if named && (!set["base"] || !set["project"] || !set["version"] || !set["source"]) {
+			return usageErr(stderr, "--base, --project and --version name a recipe of a release source: give all three, with --source ID, and FILE.tar.gz in place of the URL")
+		}
+		var src recipe.Source
+		if named {
+			var err error
+			if src, err = recipe.NewSource(f.SourceID, *base, *project, *ver, rest[2]); err != nil {
+				return usageErr(stderr, err.Error())
+			}
+		} else {
+			var err error
+			if src, err = recipe.ParseURL(rest[2]); err != nil {
+				return usageErr(stderr, err.Error())
+			}
+			src.Plugin = f.SourceID
 		}
 		if euid != 0 {
 			log.Error("recipe", "err", "it must run as root: it writes to "+f.Dir+". Fix: run it with sudo, or as root")
 			return 1
 		}
-		res, err := f.Fetch(ctx, rest[2])
+		if set["verifier"] || set["source"] {
+			c, err := catalogVerifier(*configDir, euid)
+			if err == nil && set["verifier"] {
+				err = verify.CheckCatalog(c.Catalog, c.Rules, f.VerifierID)
+			}
+			if err == nil && set["source"] {
+				err = source.CheckCatalog(c.Catalog, c.Rules, f.SourceID)
+			}
+			if err != nil {
+				log.Error("recipe", "err", err)
+				return 78
+			}
+			if set["verifier"] {
+				f.Verifier = c
+			}
+			// source-github of the binary runs in this process, as
+			// without --source (doctor shows it so); a catalog entry
+			// with its ID replaces it.
+			if e := c.Catalog.Find(f.SourceID); set["source"] && (e == nil || !e.Builtin) {
+				f.Source = c
+			}
+		}
+		res, err := f.FetchSource(ctx, src)
 		if err != nil {
 			log.Error("recipe", "err", err)
 			return 1
@@ -464,6 +648,7 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 	}
 	host, _ := os.Hostname()
 	u := &selfupdate.Updater{
+		Base:         cfg.Updates.TestServer,
 		Cfg:          cfg,
 		StateDir:     filepath.Join(stateDir, spool.SelfName),
 		Spool:        spool.Dirs{Base: cfg.SpoolDir, Name: spool.SelfName},

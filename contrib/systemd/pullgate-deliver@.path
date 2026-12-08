@@ -1,0 +1,13 @@
+# Starts pullgate-deliver@NAME.service when root queues a lifecycle event
+# for the sinks of NAME (DESIGN.md section 28).
+[Unit]
+Description=pullgate events of %i for the sinks
+
+[Path]
+PathChanged=/var/lib/pullgate/%i/events/kick
+Unit=pullgate-deliver@%i.service
+TriggerLimitIntervalSec=60s
+TriggerLimitBurst=20
+
+[Install]
+WantedBy=paths.target

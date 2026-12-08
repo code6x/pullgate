@@ -78,9 +78,39 @@ jobs:
         # installs nothing when a check fails. It needs no GitHub login.
         env:
           VERSION: ${{ steps.version.outputs.version }}
+          # The job's own token (contents: read). install.sh sends it only
+          # to https://api.github.com/, so the GitHub API does not refuse
+          # the call for the shared address of the runner (issue #127).
+          # run_installer below passes on only this variable of the job,
+          # never on a command line.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh ./install.sh --version "$VERSION"
+          # run_installer runs "$@" as root with a clean environment
+          # (env -i): PATH and GITHUB_TOKEN only. The token goes through
+          # the standard input (printf is a builtin of bash), never on a
+          # command line. sudo alone is not clean here: the runner's sudo
+          # keeps many variables of the job.
+          run_installer() {
+            printf '%s\n' "$GITHUB_TOKEN" | sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+              sh -c 'IFS= read -r GITHUB_TOKEN && export GITHUB_TOKEN && exec "$@"' sh "$@"
+          }
+          # Show that it is clean: the names only, never a value.
+          names="$(run_installer sh -c 'env | cut -d= -f1 | sort' | tr '\n' ' ')"
+          echo "The environment of install.sh:" $names
+          for n in $names; do
+            case "$n" in
+            PATH | GITHUB_TOKEN | PWD | OLDPWD | SHLVL | _) ;;
+            *) echo "::error::install.sh would get the variable $n; run_installer must give it only PATH and GITHUB_TOKEN"; exit 1 ;;
+            esac
+          done
+          for n in PATH GITHUB_TOKEN; do
+            case " $names " in
+            *" $n "*) ;;
+            *) echo "::error::install.sh would not get $n; check run_installer"; exit 1 ;;
+            esac
+          done
+          run_installer sh ./install.sh --version "$VERSION"
           /usr/local/bin/pullgate --version
       # Since 0.5.0, each tarball holds CHANGELOG.md for the notes of the
       # update question (issue #70). install.sh takes only pullgate out.

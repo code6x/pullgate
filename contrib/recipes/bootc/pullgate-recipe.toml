@@ -1,0 +1,10 @@
+# The bootc recipe of pullgate (README.md in this folder). The build
+# (contrib/recipes/build.sh) writes the version of the release here.
+format = 1
+version = "0.0.0"
+
+[[instance]]
+name = "bootc"
+config = "bootc.toml.in"
+requires = ["python3", "bootc", "systemctl"]
+setup = ["setup"]

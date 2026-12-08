@@ -19,6 +19,7 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/instances"
 	"github.com/code6x/pullgate/internal/recipe"
+	"github.com/code6x/pullgate/internal/source"
 )
 
 // Exit codes of the commands.
@@ -42,6 +43,10 @@ type Cmd struct {
 	Run func(ctx context.Context, o *bootstrap.Options) error
 	// Systemctl runs systemctl with args (health).
 	Systemctl func(ctx context.Context, args ...string) (string, error)
+	// SourceFor gives the caller of a release source of the catalog, after
+	// its checks (DESIGN.md section 31), for a recipe whose allow entry
+	// names a source other than source-github. nil: only source-github.
+	SourceFor func(id string) (source.Caller, error)
 }
 
 func (c *Cmd) say(format string, a ...any) { _, _ = fmt.Fprintf(c.Out, format+"\n", a...) }
@@ -113,6 +118,7 @@ func (c *Cmd) describe(p *instances.Plan) {
 	if p.Add != nil {
 		c.say("WARN: %s", p.Warning())
 		c.say("Recipe file: %s", p.Source.File)
+		c.say("Release source: %s (%s)", p.Source.SourceID(), p.Source.Base)
 		c.say("SHA-256 (pinned): %s", p.Add.SHA256)
 		if p.Add.RecipeInstance != "" {
 			c.say("Instance of the recipe: %s", p.Add.RecipeInstance)
@@ -173,8 +179,23 @@ func (c *Cmd) Apply(ctx context.Context) int {
 	c.say("Adding the instance %s from %s %s (%s).", p.Add.Name, p.Source.Slug(), p.Source.Tag(), p.Source.File)
 	o := bootstrap.ForManager(c.Bootstrap, cfg, bootstrap.Managed{
 		Name: p.Add.Name, Recipe: p.Add.Recipe, SHA256: p.Add.SHA256,
-		RecipeInstance: p.Add.RecipeInstance, SignerWorkflow: p.Allow.SignerWorkflow,
+		RecipeInstance: p.Add.RecipeInstance, SignerWorkflow: p.Allow.SignerWorkflow, Source: p.Source,
 	})
+	if id := p.Source.SourceID(); id != source.GitHub {
+		var sc source.Caller
+		err := fmt.Errorf("the release source %s of %s is not available here. Fix: add it to /etc/pullgate/plugins.toml, or remove source from its allow entry", id, p.Source.Slug())
+		if c.SourceFor != nil {
+			if sc, err = c.SourceFor(id); err != nil {
+				reason, _, _ := strings.Cut(firstLine(err.Error()), " Fix: ")
+				err = fmt.Errorf("the release source %s of the allow entry of %s cannot be used (%s). Fix: correct source in [instances] allow of the manager's config, or its entry in /etc/pullgate/plugins.toml", id, p.Source.Slug(), strings.TrimSuffix(reason, "."))
+			}
+		}
+		if err != nil {
+			c.report("Nothing was added: " + firstLine(err.Error()))
+			return c.fail(err)
+		}
+		o.Fetcher.Source = sc
+	}
 	o.Out, o.Err = c.Out, c.Out
 	run := c.Run
 	if run == nil {

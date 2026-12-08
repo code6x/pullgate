@@ -20,7 +20,10 @@
 #   - the SHA-256 of the tarball is the one in SHA256SUMS of the release;
 #   - gh attestation verify, with the bundle file of the release, says that
 #     the release workflow of code6x/pullgate on main built the tarball, on
-#     a runner that GitHub hosts;
+#     a runner that GitHub hosts. With --verify-with-installed, the
+#     installed pullgate checks it (pullgate verify-release, the verifier
+#     verify-gh of DESIGN.md section 29), so the old version checks the
+#     new one; without it (a first install), this script runs gh itself;
 #   - the new pullgate says that it is the version asked for. The
 #     attestation proves which workflow built a file, not its version, so
 #     this check stops an older build that was published under a newer
@@ -42,7 +45,13 @@ gh_version=2.102.0
 gh_sha256_amd64=bb766f710eef8ede859c18578c72c327597cd4c8a85b06001b1f3843c6019386
 gh_sha256_arm64=7862c86c72f43df3a2d93ddde6f473285b4e2af61b494849846827e513ef6484
 
-# The oldest gh that --gh may name. Older versions have known bugs in
+# The gh of the host. Without --gh, the script uses it when only root can
+# change it and it is $gh_min_version or newer. When it is missing, too
+# old, or prints no version, the script downloads the pinned gh above. When
+# it is there but another user can change it, the script stops.
+host_gh=/usr/bin/gh
+
+# The oldest gh that --gh, or the gh of the host, may be. Older versions have known bugs in
 # gh attestation verify (GHSA-fgw4-v983-mgp8, GHSA-8xvp-7hj6-mcj9). Newer
 # advisories (GHSA-mm27-mwq9-fr5g, GHSA-wjmr-j3rp-mh2g, GHSA-4mq3-hpgx-9cx8)
 # are about --signer-repo, --signer-workflow and --source-ref only, which
@@ -81,10 +90,15 @@ the host itself.
                    installed one (default: the newest release)
   --bin-dir DIR    install pullgate as DIR/pullgate (default /usr/local/bin)
   --gh PATH        check the attestation with this gh, $gh_min_version or newer,
-                   which only root can change (default: download gh
-                   $gh_version and check its SHA-256)
+                   which only root can change (default: $host_gh when only
+                   root can change it and it is $gh_min_version or newer, else
+                   download gh $gh_version and check its SHA-256)
   --reinstall      install also when this version is installed already,
                    or when the installed pullgate has an unknown version
+  --verify-with-installed
+                   check the attestation with the installed pullgate
+                   (pullgate verify-release, which runs the gh above),
+                   not with gh directly; for pullgate update
   --check-only     check the SHA-256 and the attestation of the newest
                    release (or of --version), but run and install nothing;
                    for pullgate update
@@ -92,6 +106,11 @@ the host itself.
                    --version; for pullgate update
   --forward-only   never install the same or an older version; for
                    pullgate update
+  --from-dir DIR   take the tarball, SHA256SUMS and the bundle of the
+                   release --version from DIR, a directory that only root
+                   can write, and download no release file; needs --version and
+                   --verify-with-installed; for pullgate update, which
+                   gets the files through its release source
   --notes-out FILE with --check-only: after every check passed, write
                    CHANGELOG.md of the checked tarball to FILE (an
                    absolute path); none when it is missing or too big;
@@ -101,6 +120,10 @@ the host itself.
 Before it installs anything, it checks the SHA-256 and the build
 attestation of the release, and the version of the new pullgate. It
 restarts nothing.
+
+GITHUB_TOKEN (optional): a GitHub token. The script sends it only to the
+GitHub API (https://api.github.com/), so the API allows more requests
+than the 60 an hour of an IP address with no token. It changes no check.
 
 Exit codes: 0 done or nothing to do, 1 failure, 64 wrong usage.
 EOF
@@ -194,7 +217,11 @@ check_tools() {
 #   - GH_DEBUG, GH_PAGER, PAGER, GH_BROWSER, BROWSER: what gh prints and
 #     runs;
 #   - CDPATH and IFS: how cd finds a directory and how the shell splits
-#     words.
+#     words;
+#   - GH_TOKEN, GITHUB_TOKEN, GH_HOST, GH_ENTERPRISE_TOKEN,
+#     GITHUB_ENTERPRISE_TOKEN: a token or a host for gh, the new pullgate
+#     or any other program. main reads GITHUB_TOKEN before, for the API
+#     calls of download only.
 # The proxy variables (https_proxy and the others) stay: some hosts need a
 # proxy, and TLS and the attestation protect what comes through it.
 # Variables that act before the first line runs (for example SHELLOPTS
@@ -205,7 +232,8 @@ clean_env() {
 		SSLKEYLOGFILE OPENSSL_CONF OPENSSL_MODULES OPENSSL_ENGINES \
 		LD_PRELOAD LD_LIBRARY_PATH LD_AUDIT GCONV_PATH \
 		LD_DEBUG LD_DEBUG_OUTPUT LD_PROFILE LD_PROFILE_OUTPUT GLIBC_TUNABLES MALLOC_TRACE MALLOC_CHECK_ MALLOC_PERTURB_ \
-		HOSTALIASES RES_OPTIONS LOCALDOMAIN GODEBUG GH_DEBUG GH_PAGER PAGER GH_BROWSER BROWSER CDPATH IFS
+		HOSTALIASES RES_OPTIONS LOCALDOMAIN GODEBUG GH_DEBUG GH_PAGER PAGER GH_BROWSER BROWSER CDPATH IFS \
+		GH_TOKEN GITHUB_TOKEN GH_HOST GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
 	LC_ALL=C
 	export LC_ALL
 	uid=$(
@@ -349,9 +377,23 @@ parse_args() {
 			check_only=1
 			shift
 			;;
+		--verify-with-installed)
+			verify_installed=1
+			shift
+			;;
 		--forward-only)
 			forward_only=1
 			shift
+			;;
+		--from-dir)
+			if [ "$#" -lt 2 ]; then
+				usage_error "--from-dir needs a directory"
+			fi
+			if [ -z "$2" ]; then
+				usage_error "--from-dir needs a directory, not an empty word"
+			fi
+			from_dir=$2
+			shift 2
 			;;
 		--notes-out)
 			if [ "$#" -lt 2 ]; then
@@ -408,6 +450,15 @@ parse_args() {
 	if [ -n "$forward_only" ] && [ -n "$reinstall" ]; then
 		usage_error "--forward-only and --reinstall do not go together"
 	fi
+	if [ -n "$from_dir" ]; then
+		case $from_dir in
+		/*) ;;
+		*) usage_error "--from-dir must be an absolute path" ;;
+		esac
+		if [ -z "$want_version" ] || [ -z "$verify_installed" ]; then
+			usage_error "--from-dir needs --version and --verify-with-installed: the installed pullgate checks the files of one version"
+		fi
+	fi
 }
 
 # check_platform checks that this is Linux on amd64 or arm64.
@@ -434,9 +485,11 @@ check_platform() {
 
 # check_paths checks, before anything is downloaded, the places that the
 # script runs programs from and writes to: the bin directory, the old
-# file, and the gh of --gh. The script runs the old file and the gh, and
-# as root it must not run a file that another user can change. A link as
-# the old file or as the gh is refused: name the file itself.
+# file, and the gh of --gh or of the host. The script runs the old file
+# and the gh, and as root it must not run a file that another user can
+# change. A link as the old file or as the gh is refused: name the file
+# itself. A gh of the host that another user can change stops the script:
+# that is a broken host, not a reason to use the pinned gh.
 check_paths() {
 	if [ ! -d "$bin_dir" ]; then
 		die "$bin_dir is not a directory; make it, or give another --bin-dir"
@@ -456,6 +509,8 @@ check_paths() {
 			die "$target is not a file; remove it, or give another --bin-dir"
 		fi
 		check_entry "$target" own
+	elif [ -n "$verify_installed" ]; then
+		die "--verify-with-installed needs an installed pullgate, and $target is not there; leave out --verify-with-installed for a first install"
 	fi
 	if [ -n "$gh" ]; then
 		if [ -L "$gh" ] || [ ! -f "$gh" ] || [ ! -x "$gh" ]; then
@@ -465,6 +520,16 @@ check_paths() {
 		real_dir "${gh_dir:-/}"
 		gh=${real%/}/${gh##*/}
 		check_tree "$gh" own
+	elif [ -e "$host_gh" ] || [ -L "$host_gh" ]; then
+		if [ -L "$host_gh" ] || [ ! -f "$host_gh" ]; then
+			die "$host_gh is a link or not a file; put the gh program file itself there, or give its path with --gh (for /update: gh in [updates] of /etc/pullgate/listener.toml)"
+		fi
+		say "Checking the owner and the mode of the host's gh $host_gh and its folders."
+		host_gh_dir=${host_gh%/*}
+		real_dir "${host_gh_dir:-/}"
+		host_gh=${real%/}/${host_gh##*/}
+		check_tree "$host_gh" own
+		host_gh_found=1
 	fi
 }
 
@@ -477,7 +542,7 @@ make_tmp() {
 	real_dir "${TMPDIR:-/tmp}"
 	tmp_parent=$real
 	check_tree "$tmp_parent" shared
-	tmp=$(mktemp -d "$tmp_parent/pullgate-install.XXXXXXXX") ||
+	tmp=$(mktemp -d "${tmp_parent%/}/pullgate-install.XXXXXXXX") ||
 		die "cannot make a temporary directory in $tmp_parent; set TMPDIR to a directory that only root can write, such as /root"
 	check_entry "$tmp" own
 	tmp_fix="set TMPDIR to a directory that only root can write and where programs can run, such as /root"
@@ -488,9 +553,66 @@ make_tmp() {
 # also after a redirect, with TLS 1.2 or newer, with retries and a time
 # limit. An HTTP error is a failure. -q comes first, so curl reads no
 # .curlrc.
+#
+# With a token (api_token, from GITHUB_TOKEN; read_token), only a URL that
+# starts with https://api.github.com/ gets the header "Authorization:
+# Bearer TOKEN". A token only lifts the rate limit of the API: the
+# release, SHA256SUMS and the attestation are checked as without one. The
+# header goes to curl through a config on its standard input (--config -),
+# never on its command line, which every user of the host can read (ps).
+# printf is a builtin of sh (read_token checks it), so it does not show
+# the token either. These calls follow a redirect too, but curl 7.83.0 and
+# newer never send a header of -H or of a config to another host, or to
+# another port, after a redirect (only --location-trusted would; 7.58.0
+# fixed the host, 7.83.0 the port), and --proto-redir keeps them on HTTPS;
+# read_token refuses an older curl. A release file and gh never get the
+# header.
 download() {
+	case $1 in
+	https://api.github.com/*)
+		if [ -n "$api_token" ]; then
+			printf 'header = "Authorization: Bearer %s"\n' "$api_token" |
+				curl -q --config - --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
+					--retry 3 --connect-timeout 30 --max-time 600 --max-filesize "$3" --output "$2" "$1"
+			return
+		fi
+		;;
+	esac
 	curl -q --proto '=https' --proto-redir '=https' --tlsv1.2 --fail --silent --show-error --location \
 		--retry 3 --connect-timeout 30 --max-time 600 --max-filesize "$3" --output "$2" "$1" </dev/null
+}
+
+# read_token checks the token that main read from GITHUB_TOKEN into
+# api_token. Only the letters A-Z and a-z, the digits and _ may be in it,
+# as in every GitHub token, at most 255 of them: so it cannot break the
+# config line of download. printf must be a builtin of the shell, so the
+# token is never on the command line of a program. curl must be 7.83.0 or
+# newer, so that the header never follows a redirect to another host or
+# port. The error never shows the token.
+read_token() {
+	if [ -z "$api_token" ]; then
+		return 0
+	fi
+	case $api_token in
+	*[!A-Za-z0-9_]*) die "GITHUB_TOKEN has a character that a GitHub token does not have (only A-Z, a-z, 0-9 and _); set it to a GitHub token, or unset it to ask GitHub with no token" ;;
+	esac
+	if [ "${#api_token}" -gt 255 ]; then
+		die "GITHUB_TOKEN is longer than 255 characters, so it is not a GitHub token; set it to a GitHub token, or unset it to ask GitHub with no token"
+	fi
+	if [ "$(command -v printf)" != printf ]; then
+		die "printf is not a builtin of this sh, so GITHUB_TOKEN would be on a command line that every user can see; run the script with dash or bash, or unset GITHUB_TOKEN"
+	fi
+	curl_line=$(curl -q --version </dev/null) || die "cannot run curl --version; check that curl works"
+	curl_version=${curl_line#curl }
+	curl_version=${curl_version%%[!0-9.]*}
+	if ! is_version "$curl_version"; then
+		die "cannot read the version of curl, and an old curl may send GITHUB_TOKEN to another host after a redirect; update curl, or unset GITHUB_TOKEN"
+	fi
+	compare_versions "$curl_version" 7.83.0
+	if [ "$cmp" -lt 0 ]; then
+		die "curl $curl_version is older than 7.83.0 and may send GITHUB_TOKEN to another host or port after a redirect; update curl, or unset GITHUB_TOKEN"
+	fi
+	say "GITHUB_TOKEN is set: the calls to the GitHub API send it, no other call does."
 }
 
 # limited runs the program $2 with its arguments, at most $1 seconds.
@@ -535,6 +657,16 @@ run_gh() {
 # release. It asks the GitHub API for the release, and its tag must be
 # vX.Y.Z of that version: the files of the release are found by the tag.
 choose_version() {
+	if [ -n "$from_dir" ]; then
+		# pullgate update found the release through its release source
+		# (DESIGN.md section 31): the version is the one it asked for. The
+		# notes of the checked tarball say whether it is a security
+		# release.
+		version=$want_version
+		security=normal
+		tell version "$version" "$security"
+		return 0
+	fi
 	if [ -n "$want_version" ]; then
 		say "Asking GitHub for the release v$want_version of pullgate."
 		download "https://api.github.com/repos/$repo/releases/tags/v$want_version" "$tmp/release.json" "$max_small" ||
@@ -606,7 +738,10 @@ check_installed() {
 		say "Updating $target from pullgate $installed to pullgate $version."
 		;;
 	*)
-		if [ -z "$want_version" ]; then
+		# pullgate update looks for a newer release: a binary that became
+		# newer meanwhile (installed by hand) is up to date, never offered
+		# a downgrade.
+		if [ -z "$want_version" ] || { [ -n "$check_only" ] && [ -n "$from_dir" ]; }; then
 			tell up-to-date "$installed"
 			say "$target says that it is pullgate $installed, which is newer than $version, the newest release. Nothing to do."
 			say "This did not check the installed file. To install $version anyway, run this again with --version $version."
@@ -622,11 +757,41 @@ check_installed() {
 download_release() {
 	tarball=pullgate_${version}_linux_${arch}.tar.gz
 	bundle=pullgate_${version}.sigstore.json
+	if [ -n "$from_dir" ]; then
+		copy_release
+		return 0
+	fi
 	base=https://github.com/$repo/releases/download/v$version
 	say "Downloading $tarball, SHA256SUMS and $bundle."
 	download "$base/$tarball" "$tmp/$tarball" "$max_big" || die "cannot download $base/$tarball; check the network and try again"
 	download "$base/SHA256SUMS" "$tmp/SHA256SUMS" "$max_small" || die "cannot download $base/SHA256SUMS; check the network and try again"
 	download "$base/$bundle" "$tmp/$bundle" "$max_small" || die "cannot download $base/$bundle; check the network and try again"
+}
+
+# copy_release takes the three files of the release from --from-dir: a
+# directory that only root can write (check_tree), and in it regular
+# files, not links, within the size limits of a download. The copies in
+# the temporary directory are what the checks below read.
+copy_release() {
+	if [ ! -d "$from_dir" ] || [ -L "$from_dir" ]; then
+		die "--from-dir $from_dir is not a directory. Fix: give the folder that holds the tarball, SHA256SUMS and the bundle of the release"
+	fi
+	real_dir "$from_dir"
+	check_tree "$real" own
+	say "Taking $tarball, SHA256SUMS and $bundle from $from_dir."
+	for f in "$tarball" SHA256SUMS "$bundle"; do
+		if [ -L "$real/$f" ] || [ ! -f "$real/$f" ]; then
+			die "$from_dir/$f is not a file; the release source did not get it, so try again later"
+		fi
+		check_entry "$real/$f" own
+		lim=$max_small
+		[ "$f" != "$tarball" ] || lim=$max_big
+		size=$(wc -c <"$real/$f") || die "cannot read $from_dir/$f. Fix: check that root can read it, then send /update again"
+		if [ "$size" -gt "$lim" ]; then
+			die "$from_dir/$f is larger than $lim bytes; do not use this release, and report it at https://github.com/$repo/issues"
+		fi
+		cp "$real/$f" "$tmp/$f" || die "cannot copy $from_dir/$f to $tmp; check the free space"
+	done
 }
 
 # check_sha256 checks the SHA-256 of the tarball against its own line in
@@ -657,14 +822,55 @@ check_sha256() {
 	fi
 }
 
+# read_gh_version sets gh_have to the version of $gh, or to nothing when
+# it does not run or prints no version that this script can read. The
+# first line of gh --version must be "gh version X.Y.Z", then a space or
+# nothing, so a version such as 2.93.0-rc.1 does not count. gh_ran is 1
+# when gh ran and exited with 0.
+read_gh_version() {
+	gh_max=$max_run
+	gh_have=
+	gh_ran=
+	if gh_out=$(run_gh --version); then
+		gh_ran=1
+		case $gh_out in
+		"gh version "*) gh_have=${gh_out#gh version } ;;
+		esac
+		gh_have=${gh_have%%[[:space:]]*}
+		if ! is_version "$gh_have"; then
+			gh_have=
+		fi
+	fi
+}
+
 # get_gh sets gh to the gh that checks the attestation: the one of --gh,
-# which check_paths checked, or gh $gh_version, downloaded and checked
-# against the SHA-256 in this script. It must be $gh_min_version or newer:
-# the first line of gh --version must be "gh version X.Y.Z", then a space
-# or nothing, so a version such as 2.93.0-rc.1 does not count.
+# which check_paths checked; else the gh of the host, which check_paths
+# checked, when it is $gh_min_version or newer; else gh $gh_version,
+# downloaded and checked against the SHA-256 in this script. It must be
+# $gh_min_version or newer. It says which gh it uses, and why.
 get_gh() {
+	gh_kind="the gh of --gh"
+	if [ -z "$gh" ] && [ -n "$host_gh_found" ]; then
+		gh=$host_gh
+		read_gh_version
+		cmp=-1
+		if [ -n "$gh_have" ]; then
+			compare_versions "$gh_have" "$gh_min_version"
+		fi
+		if [ "$cmp" != -1 ]; then
+			say "Using the host's gh to check the attestation: $gh, gh $gh_have."
+			return 0
+		fi
+		if [ -n "$gh_have" ]; then
+			say "The host's gh $host_gh is gh $gh_have, older than $gh_min_version, so the script uses the pinned gh $gh_version."
+		else
+			say "The host's gh $host_gh prints no version that the script can read, so the script uses the pinned gh $gh_version."
+		fi
+		gh=
+	fi
 	gh_hint=" (check that $gh runs here and is gh $gh_min_version or newer)"
 	if [ -z "$gh" ]; then
+		gh_kind="the pinned gh"
 		gh_hint=" (if programs cannot run in $tmp_parent, use --gh, or $tmp_fix)"
 		gh_tarball=gh_${gh_version}_linux_${arch}.tar.gz
 		say "Downloading gh $gh_version to check the attestation."
@@ -681,22 +887,18 @@ get_gh() {
 			die "$gh_tarball holds no program gh; give a gh with --gh"
 		fi
 	fi
-	gh_max=$max_run
-	if ! gh_out=$(run_gh --version); then
+	read_gh_version
+	if [ -z "$gh_ran" ]; then
 		die "cannot run $gh --version$gh_hint"
 	fi
-	case $gh_out in
-	"gh version "*) gh_have=${gh_out#gh version } ;;
-	*) gh_have= ;;
-	esac
-	gh_have=${gh_have%%[[:space:]]*}
-	if ! is_version "$gh_have"; then
+	if [ -z "$gh_have" ]; then
 		die "cannot tell the version of $gh; it must be gh $gh_min_version or newer (give another gh with --gh, or leave out --gh)"
 	fi
 	compare_versions "$gh_have" "$gh_min_version"
 	if [ "$cmp" = -1 ]; then
 		die "$gh is gh $gh_have; it must be gh $gh_min_version or newer (update it, or leave out --gh)"
 	fi
+	say "Using $gh_kind to check the attestation: $gh, gh $gh_have."
 }
 
 # verify_attestation checks the build attestation of the tarball with the
@@ -705,11 +907,32 @@ get_gh() {
 # hosts. With --bundle, gh needs no login. It gets the trusted root of
 # Sigstore online.
 verify_attestation() {
+	if [ -n "$verify_installed" ]; then
+		verify_with_installed
+		return 0
+	fi
 	say "Checking the build attestation of $tarball with gh $gh_have."
 	gh_max=$max_verify
 	if ! run_gh attestation verify "$tmp/$tarball" --bundle "$tmp/$bundle" \
 		--repo "$repo" --cert-identity "$cert_identity" --deny-self-hosted-runners; then
 		die "gh attestation verify failed or ran longer than $max_verify seconds, so it is not proven that the release workflow built $tarball; read the output of gh above: after a network error, try again; else do not use this release, and report it at https://github.com/$repo/issues"
+	fi
+	say "The attestation is valid: the release workflow of $repo on main built this file."
+}
+
+# verify_with_installed checks the build attestation of the tarball with
+# the installed pullgate: pullgate verify-release runs the verifier
+# verify-gh with the policy that is built into it (the release workflow
+# of code6x/pullgate on main, the stable ID of the repository, a runner
+# that GitHub hosts), and also checks that the signed name of the file is
+# $tarball. It hashes the file itself, and refuses it unless the SHA-256
+# is the one that check_sha256 found. So an older pullgate checks the
+# newer one, and a release never checks itself.
+verify_with_installed() {
+	say "Checking the build attestation of $tarball with the installed $target (verify-release, gh $gh_have)."
+	if ! limited "$max_verify" "$target" verify-release --file "$tmp/$tarball" --bundle "$tmp/$bundle" \
+		--sha256 "$tarball_sha256" --gh "$gh" </dev/null; then
+		die "$target verify-release refused $tarball or ran longer than $max_verify seconds, so it is not proven that the release workflow built it; read its error above: after a network error, try again; else do not use this release, and report it at https://github.com/$repo/issues"
 	fi
 	say "The attestation is valid: the release workflow of $repo on main built this file."
 }
@@ -814,10 +1037,13 @@ main() {
 	bin_dir=/usr/local/bin
 	want_version=
 	gh=
+	host_gh_found=
 	reinstall=
 	check_only=
+	verify_installed=
 	forward_only=
 	notes_out=
+	from_dir=
 	pin_sha256=
 	security=normal
 	tarball_sha256=
@@ -829,6 +1055,14 @@ main() {
 	# A signal ends the script through exit, so the EXIT trap runs too.
 	trap on_signal HUP INT PIPE TERM
 
+	# The token for the GitHub API, read once and never exported: clean_env
+	# removes GITHUB_TOKEN and the other tokens from the environment, so
+	# no program of the script gets one (download sends it only to the
+	# API).
+	# unset first: a variable api_token from the environment would stay
+	# exported after the assignment.
+	unset api_token
+	api_token=${GITHUB_TOKEN-}
 	clean_env
 	parse_args "$@"
 	# An old notes file never counts: only this run, after its checks,
@@ -839,6 +1073,7 @@ main() {
 	check_platform
 	check_tools
 	check_paths
+	read_token
 	make_tmp
 	choose_version
 	check_installed

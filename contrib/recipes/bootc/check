@@ -1,0 +1,24 @@
+#!/bin/sh
+# check: the image file of the commit, as the check user, data only
+# (DESIGN.md rule 3). Exit 0: pass. Exit 3: the image did not change.
+# Else: refused, with the reason last.
+set -eu
+umask 022
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/bootc.sh"
+pg_init "$@"
+bc_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+new=$(bc_image "$PULLGATE_TREE") || exit 1
+# After a failed apply, the host may hold a staged image of the failed
+# commit: then the same image must still be asked.
+if [ -n "${PULLGATE_OLD_TREE:-}" ] && [ -z "${PULLGATE_FAILED_SHA:-}" ]; then
+	if old=$(bc_image "$PULLGATE_OLD_TREE" 2>/dev/null) && [ "$old" = "$new" ]; then
+		echo "bootc: the image did not change."
+		exit 3
+	fi
+fi
+echo "bootc: the image passes the checks."

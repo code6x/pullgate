@@ -77,7 +77,11 @@ type Options struct {
 
 	// Recipe is --recipe URL: the instances come from a checked recipe
 	// (DESIGN.md section 20). Fetcher downloads it.
-	Recipe        string
+	Recipe string
+	// RecipeSource, when set, is the recipe that a manager adds (its
+	// release source from root's allow list); Recipe is then only its
+	// name for messages.
+	RecipeSource  *recipe.Source
 	Fetcher       *recipe.Fetcher
 	Add           bool   // --add: the host is paired; no token, no pairing
 	ReplaceConfig bool   // --replace-config: write the recipe's NAME.toml over the one there, with a backup
@@ -228,7 +232,7 @@ func (o *Options) check() error {
 		return err
 	}
 	if o.Recipe != "" {
-		if _, err := recipe.ParseURL(o.Recipe); err != nil {
+		if _, err := o.recipeSource(); err != nil {
 			return fmt.Errorf("--recipe: %w", err)
 		}
 	}
@@ -246,8 +250,8 @@ func (o *Options) check() error {
 		if !config.ValidName(in.Name) || seen[in.Name] {
 			return fmt.Errorf("--instance %q: not a valid name, or given twice. Fix: use [a-z0-9][a-z0-9-]{0,31}, once", in.Name)
 		}
-		if in.Name == "listener" {
-			return errors.New("--instance listener: listener.toml is the config of the listener, so no instance may be named listener. Fix: give another name")
+		if config.ReservedName(in.Name) {
+			return fmt.Errorf("--instance %s: %s.toml is the config of the listener or the plugin catalog, so no instance may be named %s. Fix: give another name", in.Name, in.Name, in.Name)
 		}
 		seen[in.Name] = true
 		local, err := gitx.LocalPath(in.URL)
@@ -956,4 +960,18 @@ func (o *Options) waitRemote(ctx context.Context, in Instance, key, kh string) e
 		case <-time.After(o.RemoteEvery):
 		}
 	}
+}
+
+// recipeSource is the recipe of the run: RecipeSource, or the URL of
+// --recipe (through source-github, or the --source of the fetcher).
+func (o *Options) recipeSource() (recipe.Source, error) {
+	if o.RecipeSource != nil {
+		return *o.RecipeSource, nil
+	}
+	src, err := recipe.ParseURL(o.Recipe)
+	if err != nil {
+		return recipe.Source{}, err
+	}
+	src.Plugin = o.Fetcher.SourceID
+	return src, nil
 }

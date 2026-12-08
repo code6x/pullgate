@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -31,10 +32,6 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 			return err
 		}
 		defer func() { _ = lock.Close() }()
-		if f.Resume {
-			e.ghOpen()
-			defer e.ghDone()
-		}
 	}
 	st, err := e.Dir.Load()
 	if err != nil {
@@ -42,12 +39,13 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 	}
 	changed := false
 	var closed *state.Question
+	var cut *state.InProgress
 	if f.Resume {
 		if err := e.Dir.Resume(); err != nil {
 			return err
 		}
 		if st.InProgress != nil {
-			e.ghCutOff(st.InProgress) // queued before the state save
+			cut = st.InProgress
 			st.InProgress = nil
 			changed = true
 		}
@@ -71,8 +69,11 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 			return err
 		}
 	}
+	if cut != nil {
+		e.emitCutOff(cut)
+	}
 	if f.Resume {
-		e.ghSend() // so the status below shows the cut-off as sent
+		e.emit(sink.Resumed, sink.Data{})
 	}
 	if closed != nil && !closed.Auto {
 		// After the save: the listener forgets the code only when root
@@ -136,14 +137,19 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 	} else {
 		show("paused", "no")
 	}
-	if l := e.ghStatusLine(); l != "" {
-		show("github", l)
+	if l := e.promoLine(st); l != "" {
+		show("promotion", l)
+	}
+	for _, l := range e.sinkLines() {
+		show("sink", l)
 	}
 	if l := e.DriftLine(); l != "" {
 		show("drift", l)
 	}
-	if st.InProgress != nil {
-		show("in progress", fmt.Sprintf("%s of %s since %s", st.InProgress.Phase, st.InProgress.SHA, st.InProgress.Started.Format("2006-01-02 15:04 MST")))
+	if ip := st.InProgress; ip.Booting() {
+		show("in progress", ip.Phase+": "+e.bootState(ip))
+	} else if ip != nil {
+		show("in progress", fmt.Sprintf("%s of %s since %s", ip.Phase, ip.SHA, ip.Started.Format("2006-01-02 15:04 MST")))
 	}
 }
 

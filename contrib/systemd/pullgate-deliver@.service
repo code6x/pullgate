@@ -1,0 +1,53 @@
+# pullgate deliver NAME: hand the queued lifecycle events of NAME to its
+# sinks (DESIGN.md section 28). Started by pullgate-deliver@NAME.path when
+# root queues an event, and by pullgate-deliver@NAME.timer for the
+# retries. It takes no instance lock, so a slow sink never holds an
+# apply. Root runs each sink plugin as the user that the catalog
+# (/etc/pullgate/plugins.toml) names, never as the listener user. Without
+# [[sink]] in /etc/pullgate/NAME.toml it ends at once.
+[Unit]
+Description=pullgate event delivery for %i
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pullgate deliver %i
+SyslogIdentifier=pullgate
+UMask=0077
+# pullgate deliver spends at most 5 minutes; each plugin call has its own
+# timeout from the catalog.
+TimeoutStartSec=15min
+# When the run ends, systemd stops every process left in its cgroup.
+KillMode=control-group
+
+# Root needs CAP_SETUID and CAP_SETGID to start a plugin as its own user,
+# and CAP_KILL to stop its process group on a timeout. Only the events
+# folder of this instance can be written.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_KILL
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/pullgate/%i/events
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@resources @mount @swap @reboot @module @raw-io @clock @debug @cpu-emulation @obsolete
+SystemCallErrorNumber=EPERM
+DevicePolicy=closed

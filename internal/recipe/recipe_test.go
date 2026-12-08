@@ -16,7 +16,11 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 
+	"github.com/code6x/pullgate/internal/recipe/recipetest"
+	"github.com/code6x/pullgate/internal/source"
+	"github.com/code6x/pullgate/internal/source/sourcetest"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -96,6 +100,9 @@ func newRel(t *testing.T, tb []byte) *rel {
 	r := &rel{t: t, files: map[string][]byte{}}
 	r.set(tb)
 	r.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if recipetest.ServeAPI(w, q, r.files) {
+			return
+		}
 		b, ok := r.files[q.URL.Path]
 		if !ok {
 			http.NotFound(w, q)
@@ -115,9 +122,11 @@ if [ "$1" = --version ]; then echo "gh version 2.100.0 (2026-01-01)"; exit 0; fi
 [ "$1 $2" = "attestation verify" ] || exit 9
 want_repo=example-org/example-recipe
 want_id=https://github.com/example-org/example-recipe/.github/workflows/release.yml@refs/heads/main
-f=$3; shift 3
+shift 2
+f=
 while [ $# -gt 0 ]; do
 	case $1 in
+	--) f=$2; shift 2 ;;
 	--repo) [ "$2" = "$want_repo" ] || { echo "repo mismatch" >&2; exit 1; }; shift 2 ;;
 	--cert-identity) [ "$2" = "$want_id" ] || { echo "identity mismatch" >&2; exit 1; }; shift 2 ;;
 	--bundle|--format) shift 2 ;;
@@ -129,7 +138,8 @@ done
 [ -f ` + base + `/selfhosted ] && { echo "self-hosted runner" >&2; exit 1; }
 if [ -f ` + base + `/body ]; then cat ` + base + `/body; exit 0; fi
 s=$(sha256sum "$f" | cut -d' ' -f1)
-printf '[{"verificationResult":{"statement":{"subject":[{"name":"%s","digest":{"sha256":"%s"}}]}}}]' "$(basename "$f")" "$s"
+printf '[{"verificationResult":{"statement":{"predicateType":"https://slsa.dev/provenance/v1","subject":[{"name":"%s","digest":{"sha256":"%s"}}]},' "$(basename "$f")" "$s"
+printf '"signature":{"certificate":{"issuer":"https://token.actions.githubusercontent.com","subjectAlternativeName":"%s","sourceRepositoryURI":"https://github.com/example-org/example-recipe","buildSignerURI":"%s","sourceRepositoryRef":"refs/heads/main","runnerEnvironment":"github-hosted"}}}}]' "$want_id" "$want_id"
 `
 	if err := os.WriteFile(gh, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -242,7 +252,9 @@ func TestDeny(t *testing.T) {
 			b := r.files[r.path("SHA256SUMS")]
 			r.files[r.path("SHA256SUMS")] = append(b, b...)
 		}, "has 2 lines"},
-		{"no bundle", nil, func(r *rel) { delete(r.files, r.path("example_1.2.3_recipe.sigstore.json")) }, "HTTP 404"},
+		{"no bundle", nil, func(r *rel) { delete(r.files, r.path("example_1.2.3_recipe.sigstore.json")) }, "has no file example_1.2.3_recipe.sigstore.json"},
+		{"no SHA256SUMS", nil, func(r *rel) { delete(r.files, r.path("SHA256SUMS")) }, "has no file SHA256SUMS"},
+		{"no release", nil, func(r *rel) { r.files = map[string][]byte{} }, "could not find the release"},
 		{"attestation of another repo", nil, func(r *rel) {
 			r.f.GH = r.rewriteGH("want_repo=example-org/example-recipe", "want_repo=other/repo")
 		}, "gh attestation verify failed"},
@@ -253,7 +265,7 @@ func TestDeny(t *testing.T) {
 		{"self-hosted runner", nil, func(r *rel) { r.write("selfhosted", "") }, "gh attestation verify failed"},
 		{"statement does not name the file", nil, func(r *rel) {
 			r.write("body", `[{"verificationResult":{"statement":{"subject":[{"name":"other.tar.gz","digest":{"sha256":"00"}}]}}}]`)
-		}, "does not name"},
+		}, "no verified statement names the file"},
 		{"a symlink", append(good(), entry{name: "link", typ: tar.TypeSymlink, link: "/etc/shadow"}), nil, "not a plain file"},
 		{"a hard link", append(good(), entry{name: "hard", typ: tar.TypeLink, link: "bin/apply.sh"}), nil, "not a plain file"},
 		{"a device", append(good(), entry{name: "dev", typ: tar.TypeChar}), nil, "not a plain file"},
@@ -420,5 +432,149 @@ func TestFetchPinnedSHA256(t *testing.T) {
 	r.f.WantSHA256 = hex.EncodeToString(sum[:])
 	if _, err := r.fetch(); err != nil {
 		t.Fatalf("fetch with the right pin: %v", err)
+	}
+}
+
+// A second release source, a plain folder on a web server, installs a
+// recipe end to end: the same SHA-256 check and the same verifier.
+func TestFetchFromASecondSource(t *testing.T) {
+	r := newRel(t, tarball(t, good()))
+	srv := sourcetest.NewServer(t, sourcetest.Folder, "example-org/example-recipe")
+	srv.Publish("1.2.3", map[string][]byte{file: r.files[r.path(file)]})
+	r.f.Source = source.Local{ID: sourcetest.FolderID, Impl: &sourcetest.FolderImpl{}}
+	src, err := NewSource(sourcetest.FolderID, srv.Ref().Base, "example-org/example-recipe", "1.2.3", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := r.f.FetchSource(context.Background(), src)
+	if err != nil {
+		t.Fatalf("fetch: %v\n%s", err, r.out.String())
+	}
+	if res.Dir != filepath.Join(r.f.Dir, "example-org", "example-recipe", "1.2.3") {
+		t.Fatalf("result: %+v", res)
+	}
+	out := r.out.String()
+	for _, w := range []string{"Source: " + sourcetest.FolderID + " (" + srv.Ref().Base + ")", "Verifier: code6x.pullgate/verify-gh", "Signed by: https://github.com/example-org/example-recipe/.github/workflows/release.yml@refs/heads/main"} {
+		if !strings.Contains(out, w) {
+			t.Fatalf("no %q:\n%s", w, out)
+		}
+	}
+	rec, err := os.ReadFile(filepath.Join(res.Dir, RecordName))
+	if err != nil || !strings.Contains(string(rec), `"source": "`+sourcetest.FolderID+`"`) {
+		t.Fatalf("record: %s %v", rec, err)
+	}
+	// No hit on the fake GitHub: every file came from the folder.
+	for _, h := range srv.Hits() {
+		if !strings.HasPrefix(h, "/files/example-org/example-recipe/1.2.3/") {
+			t.Fatalf("hit %s", h)
+		}
+	}
+}
+
+// What the second source gives is checked as from GitHub: a changed
+// tarball, a statement of another repository, a source that is not the
+// one of the fetcher. Each writes nothing.
+func TestSecondSourceDenies(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		set  func(r *rel, srv *sourcetest.Server)
+		want string
+	}{
+		{"a changed tarball", func(_ *rel, srv *sourcetest.Server) { srv.Set("1.2.3", file, []byte("evil")) }, "but SHA256SUMS says"},
+		{"no bundle", func(_ *rel, srv *sourcetest.Server) {
+			srv.Publish("1.2.3", map[string][]byte{file: []byte("x"), "example_1.2.3_recipe.sigstore.json": nil, source.SumsFile: []byte("00  " + file + "\n")})
+		}, "has no file example_1.2.3_recipe.sigstore.json"},
+		{"another repository", func(r *rel, _ *sourcetest.Server) {
+			r.f.GH = r.rewriteGH("want_repo=example-org/example-recipe", "want_repo=other/repo")
+		}, "gh attestation verify failed"},
+		{"no catalog source", func(r *rel, _ *sourcetest.Server) { r.f.Source = nil }, "is not in this process"},
+		{"a slow server", func(_ *rel, srv *sourcetest.Server) { srv.Slow(true) }, "could not find the release"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := newRel(t, tarball(t, good()))
+			srv := sourcetest.NewServer(t, sourcetest.Folder, "example-org/example-recipe")
+			srv.Publish("1.2.3", map[string][]byte{file: r.files[r.path(file)]})
+			r.f.Source = source.Local{ID: sourcetest.FolderID, Impl: &sourcetest.FolderImpl{}}
+			c.set(r, srv)
+			src, err := NewSource(sourcetest.FolderID, srv.Ref().Base, "example-org/example-recipe", "1.2.3", file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			defer cancel()
+			_, err = r.f.FetchSource(ctx, src)
+			if err == nil || !strings.Contains(err.Error(), c.want) || !strings.Contains(err.Error(), "Fix") {
+				t.Fatalf("fetch: %v, want %q", err, c.want)
+			}
+			r.nothing()
+		})
+	}
+}
+
+func TestNewSource(t *testing.T) {
+	for _, c := range [][4]string{
+		{"http://git.example.com", "o/r", "1.2.3", "f.tar.gz"},
+		{"https://git.example.com", "o", "1.2.3", "f.tar.gz"},
+		{"https://git.example.com", "o/r/x", "1.2.3", "f.tar.gz"},
+		{"https://git.example.com", "o/..", "1.2.3", "f.tar.gz"},
+		{"https://git.example.com", "o/r", "latest", "f.tar.gz"},
+		{"https://git.example.com", "o/r", "1.2.3", "f.zip"},
+		{"https://git.example.com", "o/r", "1.2.3", "../f.tar.gz"},
+	} {
+		if _, err := NewSource("example.tools/source-x", c[0], c[1], c[2], c[3]); err == nil {
+			t.Errorf("%v passed", c)
+		}
+	}
+}
+
+// A version folder unpacked from a recipe named by another source is not
+// used again for a recipe URL (its record has no URL).
+func TestFolderOfAnotherSourceIsNotUsedForAURL(t *testing.T) {
+	r := newRel(t, tarball(t, good()))
+	srv := sourcetest.NewServer(t, sourcetest.Folder, "example-org/example-recipe")
+	srv.Publish("1.2.3", map[string][]byte{file: r.files[r.path(file)]})
+	r.f.Source = source.Local{ID: sourcetest.FolderID, Impl: &sourcetest.FolderImpl{}}
+	src, _ := NewSource(sourcetest.FolderID, srv.Ref().Base, "example-org/example-recipe", "1.2.3", file)
+	if _, err := r.f.FetchSource(context.Background(), src); err != nil {
+		t.Fatal(err)
+	}
+	// The same source with another base: not used either.
+	other := sourcetest.NewServer(t, sourcetest.Folder, "example-org/example-recipe")
+	other.Publish("1.2.3", map[string][]byte{file: r.files[r.path(file)]})
+	src2, _ := NewSource(sourcetest.FolderID, other.Ref().Base, "example-org/example-recipe", "1.2.3", file)
+	if _, err := r.f.FetchSource(context.Background(), src2); err == nil || !strings.Contains(err.Error(), "fetched in another way") {
+		t.Fatalf("a folder of another base: %v", err)
+	}
+	r.f.Source = nil
+	if _, err := r.fetch(); err == nil || !strings.Contains(err.Error(), "fetched in another way") {
+		t.Fatalf("a folder of another source: %v", err)
+	}
+}
+
+// A source whose describe is wrong is not asked for anything.
+func TestFetchChecksDescribe(t *testing.T) {
+	r := newRel(t, tarball(t, good()))
+	r.f.Source = source.Local{ID: "example.tools/source-other", Impl: &sourcetest.FolderImpl{}}
+	src, _ := NewSource("example.tools/source-other", "https://git.example.com", "example-org/example-recipe", "1.2.3", file)
+	if _, err := r.f.FetchSource(context.Background(), src); err == nil || !strings.Contains(err.Error(), "describe") {
+		t.Fatalf("a bad describe: %v", err)
+	}
+}
+
+func TestURLWithAPasswordIsNotShown(t *testing.T) {
+	_, err := ParseURL("https://user:hunter2@github.com/o/r/releases/download/v1.2.3/f.tar.gz")
+	if err == nil || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+// A long bundle name that the source may list is accepted by --bundle.
+func TestLongBundleName(t *testing.T) {
+	r := newRel(t, tarball(t, good()))
+	long := strings.Repeat("b", 100) + ".sigstore.json"
+	r.files[r.path(long)] = r.files[r.path("example_1.2.3_recipe.sigstore.json")]
+	r.f.Bundle = long
+	if _, err := r.fetch(); err != nil {
+		t.Fatalf("fetch: %v", err)
 	}
 }

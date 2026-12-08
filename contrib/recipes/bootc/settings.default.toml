@@ -1,0 +1,26 @@
+# The host settings of the bootc recipe of pullgate, for one instance.
+# The setup of the recipe wrote this file. pullgate recipe update and
+# recipe use never change it. The check user reads it: no secret here.
+# README.md of the recipe says what each key does.
+
+bootc = "/usr/bin/bootc"
+systemctl = "/usr/bin/systemctl"
+python3 = "/usr/bin/python3"
+
+# The file of the repo with the image: one line, NAME@sha256:DIGEST.
+file = "bootc-image"
+
+# The images that this host may boot, by name, with no tag and no digest.
+# The host decides this, never the repo. Set at least one.
+# allowed_images = ["registry.example.com/example-org/example-os"]
+
+# bootc switch --enforce-container-sigpolicy: the host's
+# /etc/containers/policy.json must accept the image.
+sigpolicy = true
+
+# The units that must be active after the boot.
+# post_boot_units = ["example-app.service"]
+
+# How long health waits for the system and the units, in seconds.
+health_timeout = 600
+health_interval = 5

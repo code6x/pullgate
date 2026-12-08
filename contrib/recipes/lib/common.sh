@@ -152,11 +152,11 @@ pg_init() {
 pg_setting() {
 	if [ "$1" = __check ]; then
 		awk -f "$RECIPE_DIR/lib/settings.awk" -v want="$(awk '!/^[ \t]*(#|$)/ { print $1; exit }' "$RECIPE_DIR/settings.schema")" -v file="$PG_SETTINGS" \
-			"$RECIPE_DIR/settings.schema" "$PG_SETTINGS" || exit 1
+			"$RECIPE_DIR/settings.schema" "$PG_SETTINGS" || pg_die "the settings file $PG_SETTINGS is not valid (see above)."
 		return 0
 	fi
 	awk -f "$RECIPE_DIR/lib/settings.awk" -v want="$1" -v file="$PG_SETTINGS" \
-		"$RECIPE_DIR/settings.schema" "$PG_SETTINGS" || exit 1
+		"$RECIPE_DIR/settings.schema" "$PG_SETTINGS" || pg_die "the settings file $PG_SETTINGS is not valid (see above)."
 }
 
 # pg_setting_list KEY: the items of the list KEY, one on each line.

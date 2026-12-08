@@ -61,15 +61,58 @@ It installs the newest release, or the one of `--version`, as
 every check passes: the SHA-256 in `SHA256SUMS`, the build attestation of
 the release (with `gh attestation verify`), and the version that the new
 binary prints. It needs `curl`, `tar`, `gzip`, `sed` and GNU coreutils. Without
-`--gh`, it downloads a pinned gh and checks its SHA-256. It replaces the old
+`--gh`, it uses the host's `/usr/bin/gh` when only root can change it and
+it is gh 2.93.0 or newer. When `/usr/bin/gh` is missing, older, or prints
+no version, it downloads a pinned gh and checks its SHA-256. When
+`/usr/bin/gh` is there but another user owns it or can change it, the
+script stops: fix its owner and mode (`chown root:root`, `chmod go-w`).
+The output names the gh it uses. Distribution packages of gh are often
+older than 2.93.0 (Ubuntu 24.04 ships 2.45.0). Install gh from GitHub's
+package repository
+(<https://github.com/cli/cli/blob/trunk/docs/install_linux.md>) to get its
+fixes with the system updates, or leave it out and the script uses its
+pinned gh. It replaces the old
 binary only in the last step, and restarts nothing: it prints what to
-restart. Run it again to update, or update from Telegram with `/update`
+restart. `/update` runs the same script with `--verify-with-installed`:
+then the installed pullgate checks the attestation of the new release
+(`pullgate verify-release`), so the old version checks the new one.
+Add `--verify-with-installed` when you run it by hand to update, too;
+without it, the script checks with gh itself.
+Run it again to update, or update from Telegram with `/update`
 (below). `--reinstall` installs the same version
 again, or replaces a build of unknown version. Exit codes: 0 done or nothing
 to do, 1 failure (nothing was installed), 64 wrong usage. To get the
 script of one release, put its tag (`vX.Y.Z`) in the URL instead of `main`.
 To start it with a clean environment, run it as
-`env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh /root/install.sh`. What it does and
+`env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh /root/install.sh`.
+
+The script asks the GitHub API (`api.github.com`) for the release. With no
+token, GitHub allows 60 such requests an hour for each IP address, and a
+shared address (a CI runner, a NAT) can get `403`. `GITHUB_TOKEN` is
+optional: when it is set, the script sends it only to
+`https://api.github.com/`, never to a download of a release file or of gh,
+and never to another host after a redirect. Any GitHub token works; it
+needs no permissions for a public repository. The script reads it once,
+removes it from the environment of every program it runs (gh and the new
+pullgate get no token), and gives it to curl on its standard input, never
+on a command line. It must have only `A-Z`, `a-z`, `0-9` and `_`, `sh` must
+have `printf` as a builtin (dash and bash have), and curl must be 7.83.0
+or newer; else the script stops. The token changes no check. Never put
+the token on a command line (`env -i ... GITHUB_TOKEN=...`): a command
+line shows it to every user of the host. To start the script with a clean
+environment and the token, give the token on the standard input, from a
+root shell where `GITHUB_TOKEN` is set (`printf` is a builtin of bash):
+
+```sh
+printf '%s\n' "$GITHUB_TOKEN" | env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
+  sh -c 'IFS= read -r GITHUB_TOKEN && export GITHUB_TOKEN && exec sh /root/install.sh'
+```
+
+`sudo --preserve-env=GITHUB_TOKEN sh /root/install.sh` works too, but
+sudo's `env_reset` is not `env -i`: the variables of the `env_keep` list
+of sudoers stay, and some hosts keep many.
+
+What it does and
 what it trusts: [DESIGN.md](DESIGN.md) section 16 and
 [THREAT-MODEL.md](THREAT-MODEL.md) T17.
 
@@ -135,7 +178,9 @@ pullgate bootstrap --instance config-repo --repo git@github.com:example/config-r
    doctor finds no problem, it enables `pullgate-listen.service` and
    restarts it (one start, so it reads the new `listener.toml`), and runs
    `systemctl enable --now` for `pullgate-apply@NAME.path`,
-   `pullgate-run@NAME.timer`, `pullgate-check@NAME.path` (for `/check`)
+   `pullgate-run@NAME.timer`, `pullgate-check@NAME.path` (for `/check`),
+   `pullgate-deliver@NAME.path` and `pullgate-deliver@NAME.timer` (the
+   events for the sinks; they end at once without `[[sink]]`)
    and `pullgate-update.timer` and `pullgate-update.path` (release notices
    and `/update`). A problem enables nothing: fix it, and run bootstrap
    again. Then it runs doctor again, with the units running; a problem
@@ -205,7 +250,7 @@ kernel kept them; that the listener user can read the outbox (it tries it
 with a test file); and that git can read the branch with the deploy key.
 `--telegram` also asks Telegram whether the token works and the bot can
 reach your chat (it sends no message). `--github` reads the repo and its
-deployments with the `[github]` token (GET only). Run it after the install, after an
+deployments with the token of each GitHub sink (GET only). Run it after the install, after an
 update, and whenever a question does not come. Before the first run, it
 notes the directories that the first run makes.
 
@@ -368,7 +413,28 @@ The settings, in `/etc/pullgate/listener.toml` (all optional):
 check = false               # no daily look and no notices; /update still works
 listener_user = "pullgate"  # the user of the listener (default "pullgate")
 gh = "/usr/bin/gh"          # the gh that checks the attestation, as install.sh --gh
+                            # (default: the host's /usr/bin/gh, or the pinned gh)
 ```
+
+`pullgate update` finds the release and gets its files through the
+release source `code6x.pullgate/source-github`
+([DESIGN.md section 31](DESIGN.md#31-release-sources-source-plugins)),
+so the host must reach `api.github.com`, `github.com` and GitHub's
+release storage, where `github.com` redirects the downloads (directly,
+or through the proxy of `https_proxy`). Without `gh`, `install.sh` uses
+the host's `/usr/bin/gh` by the rule of the install above, and
+downloads the pinned gh on each check only when the host has no good
+one; `pullgate doctor` shows which gh `/update` will use (the line
+`updates gh`). On a slow link with no good `/usr/bin/gh`, set `gh`. Then
+the built-in `install.sh --from-dir` checks those files and downloads no
+release file (only the pinned gh, when it needs it). `install.sh`
+downloads a release by itself only when you run it by hand, for example
+for the first install.
+
+For tests only, `test_server = "http://127.0.0.1:PORT"` in `[updates]`
+makes `pullgate update` ask a fake release server on this host instead.
+Do not leave it set: any user who can listen on that port can hide new
+releases. `pullgate doctor` shows a note while it is set.
 
 To use `/update` on a host that runs an older version: install this
 version with `install.sh`, copy the units of `contrib/systemd/` again, run
@@ -386,7 +452,8 @@ scripts and a config template, as a `.tar.gz` in a GitHub release, with
 `pullgate recipe fetch URL` only checks and unpacks it.
 
 ```
-pullgate recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH] [--dir DIR]
+pullgate recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH] [--dir DIR] [--verifier ID] [--source ID]
+pullgate recipe fetch FILE.tar.gz --source ID --base URL --project OWNER/REPO --version X.Y.Z [the same flags]
 ```
 
 As root, it downloads `URL`, checks it, and unpacks it. The last line it
@@ -394,10 +461,24 @@ prints is the folder of the recipe.
 
 - `URL` must be `https://github.com/OWNER/REPO/releases/download/vX.Y.Z/FILE.tar.gz`:
   no other host, no `latest`, no query.
+- The download goes through a **release source**, a plugin
+  ([DESIGN.md section 31](DESIGN.md#31-release-sources-source-plugins)).
+  The default is `code6x.pullgate/source-github`, in pullgate itself: it
+  asks the GitHub API for the files of the release `vX.Y.Z` (no token,
+  so 60 requests an hour for each IP address; the host must reach
+  `api.github.com`; a draft is refused, and a pre-release is never the newest release), then downloads
+  them.
+  `--source ID` names a source of `/etc/pullgate/plugins.toml` instead;
+  it must have `user = "root"` there. With the second form, a source
+  that is not GitHub names the recipe by its base URL, its project, its
+  version and its file name; for now such a recipe is only checked and
+  unpacked (bootstrap and `recipe update` take a URL). A source is never
+  trusted on its own: the checks below are the same for every source.
 - From the same release it gets `SHA256SUMS` (exactly one line for
   `FILE.tar.gz`, and the SHA-256 must match) and the attestation bundle:
-  `FILE.sigstore.json` (`FILE` without `.tar.gz`), or the name of
-  `--bundle NAME`.
+  the bundle that the source names for the file (for source-github
+  `FILE.sigstore.json`, with `FILE` without `.tar.gz`, or else the only
+  `*.sigstore.json` of the release), or the name of `--bundle NAME`.
 - It runs `gh attestation verify` with `--repo OWNER/REPO`,
   `--cert-identity https://github.com/OWNER/REPO/.github/workflows/release.yml@refs/heads/main`
   and `--deny-self-hosted-runners`, and the signed statement must name
@@ -405,8 +486,13 @@ prints is the folder of the recipe.
   names another workflow of the same repo. No flag skips a check.
   gh must be 2.93.0 or newer, a file of root that only root can change:
   `/usr/bin/gh`, or `--gh PATH`. gh runs with no token and an empty config.
-- Before it writes anything it prints the repo, the tag, the file, its
-  SHA-256 and the signer identity.
+  This check is the verifier `code6x.pullgate/verify-gh`, run as root.
+  `--verifier ID` uses another verifier of `/etc/pullgate/plugins.toml`
+  instead. It needs `listener.toml`, and the verifier must have
+  `user = "root"` in the catalog to read the file; not with `--gh`.
+  pullgate checks the claims of its answer again.
+- Before it writes anything it prints the repo, the tag, the file, the
+  source, its SHA-256 and the signer identity.
 - It unpacks into `/usr/local/lib/pullgate/recipes/OWNER/REPO/X.Y.Z/` (or
   `--dir DIR` instead of `/usr/local/lib/pullgate/recipes`), through a new
   temporary folder and a rename, with the record `.pullgate-recipe.json`
@@ -562,8 +648,10 @@ attestation bundle under the name of each recipe
 |---|---|---|
 | `compose` | `docker compose` or `podman compose`, every image pinned by digest | [contrib/recipes/compose/](contrib/recipes/compose/README.md) |
 | `quadlet` | Podman Quadlet units, every image pinned by digest, no `AutoUpdate=` | [contrib/recipes/quadlet/](contrib/recipes/quadlet/README.md) |
-| `ansible` | the Ansible playbooks of the repo, on the host itself, with a dry run first | [contrib/recipes/ansible/](contrib/recipes/ansible/README.md) |
+| `ansible` | the Ansible playbooks of the repo, on the host itself, with a dry run first, and a drift command (a dry run of the applied commit) | [contrib/recipes/ansible/](contrib/recipes/ansible/README.md) |
 | `migrate` | database migrations with dbmate, golang-migrate or Atlas, a backup first, never rolled back | [contrib/recipes/migrate/](contrib/recipes/migrate/README.md), and [docs/database-migrations.md](docs/database-migrations.md) |
+| `flux` | Flux on Kubernetes, pinned to the approved commit (`spec.ref.commit`), then Ready at it | [contrib/recipes/flux/](contrib/recipes/flux/README.md) |
+| `bootc` | the OS image of an image-based host (bootc), pinned by digest: staged, a reboot, health after the boot | [contrib/recipes/bootc/](contrib/recipes/bootc/README.md) |
 
 **Host settings.** A recipe needs a few settings per host: which tool,
 which files, how long to wait. They are not in `/etc/pullgate/NAME.toml`
@@ -638,6 +726,16 @@ allow = [
 Only root changes `allow`, in this file: add `min_version = "X.Y.Z"` to
 an entry to refuse older releases. The host repo cannot change it.
 
+A project that does not release on GitHub: add `source` (a release
+source of `/etc/pullgate/plugins.toml`) and `base` (its base URL) to its
+entry, for example `{ repo = "example-org/example-recipe", source =
+"example.tools/source-folder", base = "https://files.example.com/releases" }`.
+Its build must still be attested by the signer workflow of `repo` on
+GitHub. Its entries in `instances.toml` then name `project`, `version`
+and `file` instead of `recipe` (see below), and the manager gets the
+recipe from that source only. `pullgate recipe update` of such an
+instance is not supported yet (#147).
+
 **Then, from your phone:** add an entry to `manager/instances.toml`, and
 the data folder of the new instance, in one pull request:
 
@@ -647,6 +745,15 @@ name = "example-app"
 recipe = "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example_1.2.3_recipe.tar.gz"
 sha256 = "…the SHA-256 of the file (sha256sum FILE)…"
 recipe_instance = "example"   # optional: which instance of the recipe
+```
+
+For a project whose `allow` entry names a `source` other than
+source-github, name the release instead of `recipe` (only then):
+
+```toml
+project = "example-org/example-recipe"
+version = "1.2.3"
+file = "example_1.2.3_recipe.tar.gz"
 ```
 
 Merge it. The manager asks, with the add at the top: `⚠ add
@@ -709,6 +816,8 @@ health = ["/path/to/health"]     # optional; runs as root after apply
 drift = ["/path/to/drift"]       # optional; runs as root on the applied commit, read-only;
                                  # exit 1 means drift (see "Drift report")
 drift_timeout = "15m"
+reboot = ["/usr/bin/systemctl", "reboot"]  # optional; apply may exit 10: "staged; a reboot finishes it"
+boot_timeout = "30m"             # the most time health may take after the boot
 check_user = "pullgate-check"
 check_sandbox = "default"        # "default" or "systemd": a transient unit for each check and summary
 # check_network = false          # only with "systemd": true gives check and summary the network
@@ -726,6 +835,9 @@ allow_older = false
 settle = "0"           # e.g. "30m": ask only when the branch has not changed for this long
 reask_after = "0"      # e.g. "24h": ask a skipped or expired commit once more after this time
 drift_notices_per_day = 3
+
+[drift]
+reapply = "off"        # or "ask": the drift notice has the button "Apply the same commit again"
 ```
 
 The commands get these environment variables: `PULLGATE_SHA`,
@@ -733,7 +845,9 @@ The commands get these environment variables: `PULLGATE_SHA`,
 `PULLGATE_OLD_TREE` (the same for the applied commit),
 `PULLGATE_CHANGED_FILES` (a file with the changed paths, each ended by a NUL
 byte), `PULLGATE_FAILED_SHA`, `PULLGATE_ROLLBACK` and `PULLGATE_INSTANCE`
-(and `PULLGATE_INSTANCES_FILE` for a manager, above).
+(and `PULLGATE_INSTANCES_FILE` for a manager, above; `PULLGATE_DRIFT` and
+`PULLGATE_REAPPLY` for the drift report, below; `PULLGATE_AFTER_BOOT` for
+health after a boot, in "Applies that need a reboot").
 The full list of keys and what they do is in [DESIGN.md](DESIGN.md),
 sections 5 and 11.
 
@@ -824,10 +938,12 @@ each host, which commit is live and since when, with the history:
 | a fix forward passed or failed | `success` or `error` |
 | an apply that was cut off | `error`: "cut off: check the host" |
 
-It is off by default. A GitHub problem (GitHub down, a timeout, a refused
-token) never stops or changes a deploy: the posts wait in a root-only
-queue and go out with a later run, for up to 24 hours. Only a bad token
-file on the host stops the instance, like a bad deploy key.
+It is off by default. It is the shipped sink `code6x.pullgate/sink-github`
+(see [Events and sinks](#events-and-sinks-optional)). A GitHub problem
+(GitHub down, a timeout, a refused token, a bad token file) never stops or
+changes a deploy: the events wait in a root-only queue and go out later,
+for up to 24 hours. The status of an apply may show on GitHub a little
+after the apply started.
 
 **1. Make a token.** On GitHub: Settings, Developer settings, Personal
 access tokens, **Fine-grained tokens**, Generate new token. Pick:
@@ -839,22 +955,21 @@ access tokens, **Fine-grained tokens**, Generate new token. Pick:
 - **Repository permissions: Deployments: Read and write**, and nothing
   else (GitHub adds Metadata: Read itself).
 
-**2. Put it on the host**, as root, with only the token in the file:
+**2. Put it on the host.** As root, make the system user `pullgate-sink`
+(no home, no shell), if no other sink made it yet. Write only the token to
+`/etc/pullgate/NAME.github-token`, then make the file owned by
+`pullgate-sink` with mode 0600. The token is read only by the sink, as
+that user, never by root.
 
-```sh
-(umask 077 && cat > /etc/pullgate/NAME.github-token)   # paste the token, then Enter and Ctrl-D
-```
-
-The file must be owned by root with mode 0600: `umask 077` makes it so.
-
-**3. Add the block** to `/etc/pullgate/NAME.toml`:
+**3. Add the sink** to `/etc/pullgate/NAME.toml`:
 
 ```toml
-[github]
-repository = "owner/config-repo"                # the repo of [repo] url
-environment = "example-host"                    # one name for each host
-token_file = "/etc/pullgate/NAME.github-token"  # root, mode 0600
-# api_url = "https://api.github.com"            # the default; for GitHub Enterprise give its API url
+[[sink]]
+name = "github"
+plugin = "code6x.pullgate/sink-github"
+secret_file = "/etc/pullgate/NAME.github-token"   # pullgate-sink, mode 0600
+settings = { repository = "owner/config-repo", environment = "example-host" }
+# for GitHub Enterprise, add to settings: api_url = "https://ghe.example.com/api/v3"
 ```
 
 - **One environment for each host.** Hosts that follow one repo often use
@@ -875,10 +990,106 @@ token_file = "/etc/pullgate/NAME.github-token"  # root, mode 0600
 
 **4. Check it**, as root: `pullgate doctor NAME --github` reads the repo
 and its deployments with the token (it writes nothing; write access is
-checked only by the first post). `pullgate status NAME` shows the last
-post and how many posts wait. A recipe never sets `[github]`, and
-`bootstrap --recipe`, `recipe update` and `recipe use` keep the block of
-the old `NAME.toml`. Linux only.
+checked only by the first post). `pullgate status NAME` shows the line
+`sink github`: what waits, the last OK and the last error. A recipe never
+sets a `[[sink]]`, and `bootstrap --recipe`, `recipe update` and `recipe
+use` keep the sinks of the old `NAME.toml`. Linux only.
+
+**The old `[github]` block.** Before pullgate had sinks, this was a
+`[github]` block with `repository`, `environment`, `token_file` and
+`api_url`, and a token file owned by root. It still works until
+2027-06-30: pullgate reads it as the sink `github`, and runs that sink as
+root. `pullgate doctor` names it and prints the exact `[[sink]]` that
+replaces it, with the steps (make `pullgate-sink`, copy the token to a
+file of its own, then in one edit remove the `[github]` block and add the
+`[[sink]]`). The GitHub posts are the same before and
+after. Posts that waited in the old queue when you updated pullgate are
+not sent. With `[promotion]`, keep the old block for now: the promotion
+rule reads GitHub with its token, and doctor prints no `[[sink]]` for it.
+
+## Promotion (optional)
+
+Many owners have a test host and a real host that follow the same config
+repo. With `[promotion]`, the real host asks about a commit only when the
+test host has applied it with `success`, as GitHub deployments show
+(section "GitHub deployments" above). It makes pullgate ask **less**,
+never apply more. The test host posts with sink-github (a `[[sink]]` or
+the old `[github]` block). The real host needs the **old `[github]` block**
+for now, with its own `environment` and a token file owned by root, mode
+0600: root reads GitHub with that token for the promotion rule. A later
+pullgate moves the rule to a plugin.
+
+On the real host, in `/etc/pullgate/NAME.toml`, after `[github]`:
+
+```toml
+[promotion]
+from = "test-host"  # the [github] environment of the test host
+min_age = "0s"      # optional, default 0s: ask at once after the success there
+```
+
+- A run asks about the tip only when the environment `from` has a
+  deployment of **this exact commit** with `success`, and **no `failure`
+  and no `error`** of any deployment there since that success. Until then
+  the run logs "waiting for promotion" and does nothing else: no check, no
+  summary, no question. The next run looks again.
+- **GitHub not reachable**, a rate limit or an answer that pullgate
+  cannot read: the commit waits. A refused token gives a notice once a
+  day.
+- A failure in `from` while the question is open **closes the
+  question** at the next run: a tap on it applies nothing, and the same
+  commit is not asked again. The way forward is a newer commit that
+  passes the test host.
+- `pullgate status NAME` and `/status` show a line `promotion:`, for
+  example `waiting: no success of SHA in test-host yet` or
+  `promoted at TIME`. The question has the line "Promoted from test-host:
+  success since TIME."
+- It also holds in `auto` mode, for a fix forward in the broken state,
+  and after `--ask-again`. In an emergency, remove the block.
+  `pullgate apply` never asks GitHub: an outage never blocks a tap.
+
+**Make the success mean "accepted".** A wait proves little when nobody
+uses the test host. Let the test host's `health` run your acceptance
+tests: pullgate posts `success` only after `apply` and `health` pass, so
+the real host is asked as soon as the tests pass. On the test host:
+
+```toml
+[commands]
+apply = ["/usr/local/lib/pullgate/apply.sh"]
+# health runs after apply; a failure is a failed apply (a rollback or a
+# hold, by on_failure), and GitHub gets "failure", so the real host waits.
+health = ["/usr/local/lib/pullgate/acceptance-tests.sh"]
+apply_timeout = "30m"   # the most time of apply, and of health
+```
+
+```sh
+#!/bin/sh
+# /usr/local/lib/pullgate/acceptance-tests.sh (root, 0755): exit 0 only
+# when the host really works.
+set -eu
+curl --fail --silent --max-time 10 https://test-host.example.com/health >/dev/null
+/usr/local/lib/pullgate/smoke-tests.sh
+```
+
+Use `min_age` only when the test host is really used, for example
+`min_age = "24h"` for a day of real use.
+
+**Known limits.**
+
+- **A busy branch can wait for ever.** Only the tip is asked. When commits
+  come faster than the test host applies them (or than `min_age`), no tip
+  is promoted.
+- **The test host must act on the same commit.** A commit that the test
+  host's check marks "nothing to apply" (exit 3), or, with `[repo] dir`,
+  a commit that does not change the test host's folder, gets no
+  deployment there, and the real host waits for it.
+- **Any token of the repo can post a `success`.** A fine-grained token is
+  for a repo, not for an environment. Give each host its own token, and
+  use `mode = "auto"` with `[promotion]` only when every host with a token
+  of the repo is trusted as much as the real host (THREAT-MODEL.md T34).
+
+A recipe never sets `[promotion]`; `bootstrap --recipe`, `recipe update`
+and `recipe use` keep the block. Linux only. The details:
+[DESIGN.md section 26](DESIGN.md#26-promotion-between-environments-promotion).
 
 ## Drift report
 
@@ -937,6 +1148,25 @@ What you get on Telegram:
 - a notice when the drift command fails, at most once a day;
 - at most `[limits] drift_notices_per_day` (default 3) in 24 hours.
 
+**Apply the same commit again.** With
+
+```toml
+[drift]
+reapply = "ask"
+```
+
+the drift notice has the button **Apply the same commit again** (for 24
+hours). The tap is only a request: the host then sends the normal question
+about the applied commit, with the drift in it, and you tap Apply or Skip
+as for any commit. It asks only when its own last drift run found a drift
+on the applied commit (at most a day ago), the instance is not paused,
+off, broken or held, no question is open, and `questions_per_day` allows
+it. Also in `auto` mode it asks. `apply` gets `PULLGATE_REAPPLY=1`, and
+`PULLGATE_SHA` and `PULLGATE_OLD_SHA` are the same commit. A failed apply
+is not rolled back (there is no older commit); the commit is held, and a
+newer commit is asked, so you can fix it forward. The default
+`reapply = "off"` only reports.
+
 A drift run does nothing while the instance is paused, off, broken, holds
 a failed commit, or has no applied commit yet. When a run or an apply
 holds the lock, it logs "busy" and skips this time. It runs at most once
@@ -947,6 +1177,57 @@ comes during a drift run waits for it.
 match, or the last drift run is old.
 
 Rules and details: [DESIGN.md section 25](DESIGN.md#25-the-drift-report-pullgate-drift).
+
+## Applies that need a reboot
+
+Some changes run only after a reboot, for example a new OS image on an
+image-based host. pullgate cannot report such a change as applied before
+the host has booted it. With a **reboot command**, `apply` can say
+"staged; a reboot finishes it", and pullgate reports after the boot:
+
+1. Set the reboot command in the instance config:
+
+   ```toml
+   [commands]
+   reboot = ["/usr/bin/systemctl", "reboot"]
+   boot_timeout = "30m"   # the default: the most time health may take after the boot
+   ```
+
+2. Enable the boot unit: `systemctl enable pullgate-boot@NAME.service`.
+   It runs `pullgate apply NAME --after-boot` at each boot. `pullgate
+   doctor` shows a problem when `reboot` is set and the unit is not
+   enabled.
+
+3. Make `apply` stage the change and **exit 10** only when the staged
+   change is in place and checked. Health does not run then.
+
+After the tap, `apply` exits 10. pullgate saves "waiting for the reboot"
+with the kernel's boot ID, replies "SHA is staged. The host reboots now",
+and runs the reboot command. After the boot, the boot unit sees a new boot
+ID, runs `health` with `PULLGATE_AFTER_BOOT=1`, and replies "Applied …
+Health after the boot passed.". A failed health rolls back or holds by
+`on_failure`; a rollback may be staged and reboot again.
+
+- Without `reboot`, exit 10 is a normal failure.
+- While pullgate waits for the reboot, it fetches nothing and asks
+  nothing. A tap gets the reply "pullgate waits for the reboot of SHA".
+  `pullgate status` shows `in progress: boot: waiting for the reboot since
+  …`; `/status` cannot see the boot ID, so it shows "waiting for the
+  reboot, or for health after the boot".
+- If the reboot command fails, reboot the host by hand: pullgate reports
+  after that boot. After one day with no reboot, a notice says so, and
+  one more each day.
+- A reboot while the instance is paused or off runs no health; a notice
+  says how to start it after the resume.
+- The boot unit also runs the rollback `apply` when health fails. Give it
+  the same drop-in as `pullgate-apply@NAME.service`.
+- A power loss after the staging counts as the reboot: health decides.
+- In `mode = "auto"`, a push can reboot the host with no tap.
+  `pullgate doctor` shows a note for it.
+- Windows has no `reboot`.
+
+The `bootc` recipe uses this ([contrib/recipes/bootc/](contrib/recipes/bootc/README.md)).
+Rules and details: [DESIGN.md section 10](DESIGN.md#10-the-apply).
 
 ## Example 1: a config file and a service reload
 
@@ -985,6 +1266,83 @@ of this for you, with a `check` and a `summary` that read the files only
 as data, and a dry run as root after Apply. Its README says what the
 question can show before the tap, and why.
 
+## Events and sinks (optional)
+
+Root can report what happens to an instance (a question sent, an approval,
+an apply, a failure, a rollback, a cut-off, a pause) as
+[CloudEvents](https://github.com/cloudevents/spec/blob/main/cloudevents/spec.md)
+to one or more **sinks**. A sink never holds or fails an apply: root only
+writes the event to a local queue, and `pullgate-deliver@NAME.service`
+hands it to the sink later, with retries, as the sink's own user.
+
+pullgate ships two sinks: `code6x.pullgate/sink-github` records the
+applies as GitHub deployments (see
+[GitHub deployments](#github-deployments-optional)), and
+`code6x.pullgate/sink-http` POSTs each event to a url,
+signed with HMAC-SHA256. As root, make its own system user
+`pullgate-sink` (no home, no shell), and a random secret of at least 16
+characters in `/etc/pullgate/config-repo.hooks-secret` (for example the
+output of `openssl rand -hex 32`), owned by `pullgate-sink`, mode 0600.
+
+Then add to `/etc/pullgate/config-repo.toml`:
+
+```toml
+[[sink]]
+name = "hooks"
+plugin = "code6x.pullgate/sink-http"
+secret_file = "/etc/pullgate/config-repo.hooks-secret"
+[sink.settings]
+url = "https://hooks.example.com/pullgate"
+```
+
+The receiver checks the header `X-Pullgate-Signature-256: sha256=HEX`
+(the HMAC-SHA256 of the body with the secret) and drops an event whose
+`id` it has seen. `pullgate status NAME` shows a line for each sink with
+its last error, and `pullgate doctor` checks the sink, its user and its
+secret file. An event is a report: it never approves anything. The
+events, the queue and the contract:
+[DESIGN.md section 28](DESIGN.md#28-lifecycle-events-and-sinks-sink).
+
+## Plugins
+
+A plugin does one kind of work for pullgate behind a fixed contract. The
+plugins of a host are listed in `/etc/pullgate/plugins.toml`, owned by
+root (an example: [contrib/examples/plugins.toml](contrib/examples/plugins.toml)).
+Each entry has a full ID, the type, the path, the version, the SHA-256 of
+the file, a timeout, an output limit and the user of each operation.
+Before each call, root checks the file (owner, mode, folders) and its
+SHA-256; a changed file does not run. A commit never chooses a plugin.
+
+The plugins that pullgate ships need no entry: they are the pullgate
+binary itself, and `pullgate update` updates them with it. Add an entry
+only for another plugin, or to change the user or the limits of a shipped
+one. `pullgate doctor` checks each plugin and prints one line for it,
+also for each shipped verifier, with its version (and for verify-gh, a
+note when `/usr/bin/gh` is missing or too old).
+The rules: [DESIGN.md section 27](DESIGN.md#27-plugins-etcpullgatepluginstoml).
+
+The shipped plugins are the sinks `sink-http` and `sink-github`, and the
+verifiers `verify-gh` and `verify-sigstore`. A verifier checks the evidence of a download (a
+recipe or a release), for example a Sigstore bundle, against a policy of
+the host; pullgate then checks the claims of the answer again. verify-gh
+runs `gh attestation verify`; its one setting is `gh`, the path of gh.
+verify-sigstore checks a Sigstore bundle itself, with no gh and no
+network, for a GitHub build or a keyless signature of another CI (for
+example GitLab): an in-toto statement in a DSSE envelope, logged in the
+transparency log as an entry of the kind `dsse` (other kinds, such as
+`intoto`, are refused for now). It reads the Sigstore trusted root at
+`/etc/pullgate/sigstore-trusted-root.json` (a verifier of the catalog gets
+no settings yet), which you write as root:
+
+```sh
+gh attestation trusted-root > /etc/pullgate/sigstore-trusted-root.json
+pullgate recipe fetch URL --verifier code6x.pullgate/verify-sigstore
+```
+
+Renew the file when Sigstore changes its keys; `pullgate doctor` shows
+it. verify-gh stays the default.
+The rules: [DESIGN.md section 29](DESIGN.md#29-artifact-verifiers-verifier-plugins).
+
 ## The systemd units
 
 [contrib/systemd/](contrib/systemd/) has the units. Their
@@ -997,6 +1355,7 @@ better):
 | `pullgate-run@.service` | 2.4 OK | root, but only the capabilities it needs to run `check` as `check_user`, to stop it on a timeout, and to fix the spool; read-only system |
 | `pullgate-update.service` | not measured | it installs pullgate and its units as root, and restarts them, so its sandbox is light |
 | `pullgate-drift@.service` | not measured | root, so that the drift command can read root's files, but the file system is read-only, with no `CAP_SYS_ADMIN`, no mount calls and no `open_by_handle_at`; only the drift and trees folders and the outbox of the instance can be written |
+| `pullgate-boot@.service` | not measured | health after the boot, only with `[commands] reboot` (see "Applies that need a reboot"); it runs your `health` command as root, with the same light sandbox as the apply unit. Give it the same drop-in |
 | `pullgate-apply@.service` | 7.9 EXPOSED | it runs your `apply` command as root, which must change the system. Add a drop-in for what your `apply` needs (`systemctl edit pullgate-apply@NAME.service`) |
 
 The run unit sets `MemoryDenyWriteExecute=yes`, which also holds for
@@ -1080,14 +1439,25 @@ Download these three files from the same release into a private folder.
 - `SHA256SUMS`
 
 Replace `X.Y.Z` with the release version in the following commands. Run
-them in the folder with the downloads. Verify the archive before running
-the installer inside it.
+them in the folder with the downloads. They first check GitHub CLI before
+they run it: only SYSTEM, Administrators and TrustedInstaller may own or
+change `gh.exe` and the folders above it (up to the root of the drive),
+and it must be 2.93.0 or newer. Then they verify the archive before
+running the installer inside it. The installer checks gh again.
 
 ```powershell
 $version = 'X.Y.Z'
 $archive = "pullgate_${version}_windows_amd64.tar.gz"
 $bundle = "pullgate_${version}.sigstore.json"
 $gh = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'GitHub CLI\gh.exe'
+$sid = [System.Security.Principal.SecurityIdentifier]
+$trusted = 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
+for ($p = $gh; [System.IO.Path]::GetDirectoryName($p); $p = [System.IO.Path]::GetDirectoryName($p)) {
+    $acl = Get-Acl -LiteralPath $p
+    $open = @($acl.GetAccessRules($true, $true, $sid) | Where-Object { $_.AccessControlType -eq 'Allow' -and $trusted -notcontains $_.IdentityReference.Value -and -not ($_.PropagationFlags -band 'InheritOnly') -and ([long]$_.FileSystemRights -band 0x500D0156) })
+    if ((Get-Item -LiteralPath $p -Force).Attributes -band 'ReparsePoint' -or $trusted -notcontains $acl.GetOwner($sid).Value -or $open.Count) { throw "Other users can change $p. Install GitHub CLI for all users in Program Files." }
+}
+if (@(& $gh --version)[0] -notmatch '\Agh version ([0-9]+\.[0-9]+\.[0-9]+)( |\z)' -or [version]$Matches[1] -lt [version]'2.93.0') { throw 'Install GitHub CLI 2.93.0 or newer for all users in Program Files.' }
 & $gh attestation verify $archive --bundle $bundle --repo code6x/pullgate --cert-identity 'https://github.com/code6x/pullgate/.github/workflows/release.yml@refs/heads/main' --deny-self-hosted-runners
 if ($LASTEXITCODE -ne 0) { throw 'Release verification failed.' }
 tar.exe -xf $archive install.ps1
@@ -1095,8 +1465,10 @@ if ($LASTEXITCODE -ne 0) { throw 'Could not extract the installer.' }
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 -Version $version
 ```
 
-The installer checks the checksum and attestation itself. It installs the
-binary in `%ProgramData%\pullgate` and registers a disabled boot task.
+The installer checks the checksum and attestation itself. On a first
+install it checks GitHub CLI again, with its folders, and runs it. It
+installs the binary in `%ProgramData%\pullgate` and registers a disabled
+boot task.
 The protected directory permits access only to SYSTEM and Administrators.
 
 ### Set up
@@ -1143,7 +1515,12 @@ summary command. Its listener runs as part of the SYSTEM agent.
 
 To update, verify and extract `install.ps1` from the new release and run
 the install commands again with the new version. Wait for any apply to
-finish first. The installer replaces the executable and restarts a task
+finish first. On an update, the installed `pullgate.exe` checks the new
+archive (`pullgate.exe verify-release`, with the release rules built into
+it), so the old version checks the new one, and the installer does not run
+`gh attestation verify` itself. An installed version from before
+`verify-release` existed on Windows cannot do this; the installer then
+checks the archive with GitHub CLI, as on a first install. The installer replaces the executable and restarts a task
 that was running. The config and state stay in ProgramData.
 
 To remove the boot task and stop the agent, run

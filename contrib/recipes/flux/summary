@@ -1,0 +1,22 @@
+#!/bin/sh
+# summary: the objects that the commit adds, removes and changes, for the
+# question. Names only, never values. The warnings come first (THREAT-MODEL
+# T3).
+set -eu
+RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
+umask 022
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/lib/common.sh"
+# shellcheck source=/dev/null
+. "$RECIPE_DIR/flux.sh"
+pg_init "$@"
+fx_load
+[ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
+fx_rules "$PULLGATE_TREE" || exit 1
+fx_build "$PULLGATE_TREE" "$FX_TMP/new.yaml" || pg_die "flux: kustomize build failed (above)."
+old=
+if [ -n "${PULLGATE_OLD_TREE:-}" ] && fx_rules "$PULLGATE_OLD_TREE" >/dev/null 2>&1 &&
+	fx_build "$PULLGATE_OLD_TREE" "$FX_TMP/old.yaml" 2>/dev/null; then
+	old=$FX_TMP/old.yaml
+fi
+fx_py summary --built "$FX_TMP/new.yaml" --old "$old"
