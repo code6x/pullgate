@@ -1723,11 +1723,18 @@ download that stops in the middle runs nothing. The steps:
    `SSL_CERT_*`, `OPENSSL_*` and `LD_*` variables, `GCONV_PATH`,
    `GLIBC_TUNABLES`, `GODEBUG`, `CDPATH`, `IFS` and more (the list and the
    reasons are in `clean_env` of the script). Set `LC_ALL=C`. As root, set
-   `PATH=/usr/sbin:/usr/bin:/sbin:/bin`. pullgate and gh run with a time
+   `PATH=/usr/sbin:/usr/bin:/sbin:/bin`. Before that, it reads
+   `GITHUB_TOKEN` into a shell variable that is not exported, and then
+   removes `GH_TOKEN`, `GITHUB_TOKEN`, `GH_HOST`, `GH_ENTERPRISE_TOKEN`
+   and `GITHUB_ENTERPRISE_TOKEN` from the environment: no program of the
+   script gets a token. pullgate and gh run with a time
    limit (`timeout`): 60 seconds, and 300 seconds for the check of the
    attestation (step 11). curl has its own limit.
 2. Read the arguments. `--version` must be `X.Y.Z`. A wrong argument
-   exits with 64.
+   exits with 64. After the checks of step 4, when `GITHUB_TOKEN` was set:
+   it must have only `A-Z`, `a-z`, `0-9` and `_`, at most 255 of them,
+   `printf` must be a builtin of `sh`, and `curl --version` must say
+   7.83.0 or newer; else the script stops.
 3. Check the platform: Linux on amd64 or arm64 only.
 4. Check the paths: only root may change the bin directory
    (default `/usr/local/bin`), each directory above it, the old binary and
@@ -1743,6 +1750,16 @@ download that stops in the middle runs nothing. The steps:
    update` found through its release source (section 31), and the
    release is not a security release here (the notes decide, section
    15). This built-in fetch is for a first install and a run by hand.
+   With a token from `GITHUB_TOKEN` (step 1), only a call to a URL that
+   starts with `https://api.github.com/` gets the header `Authorization:
+   Bearer TOKEN`, so the rate limit of an IP address with no token (60
+   an hour) does not apply. curl gets the header through a config on its
+   standard input (`--config -`), never on its command line. The call
+   still follows a redirect, but curl 7.83.0 and newer never send a
+   header of a config to another host or another port after one (only
+   `--location-trusted` would; 7.58.0 fixed the host, 7.83.0 the port),
+   and `--proto-redir '=https'` keeps it on HTTPS. The token changes no
+   check.
 7. Run the old binary with `version`. The same version: nothing to do,
    exit 0, unless `--reinstall`. A newer installed version: nothing to do,
    unless `--version` asks for the older one; then it says that this is a
@@ -1752,7 +1769,9 @@ download that stops in the middle runs nothing. The steps:
    `pullgate_<version>.sigstore.json`. With `--from-dir`, copy them from
    DIR instead: DIR and each folder above it must pass the check of step
    4, and each file must be a regular file, not a link, of a user that
-   may (root), not writable by others, within the size limits below. Every download uses
+   may (root), not writable by others, within the size limits below.
+   These downloads, and the one of gh in step 10, never get the token.
+   Every download uses
    `curl -q --proto '=https' --tlsv1.2` and has a size limit: 1 MiB for the
    API answer, `SHA256SUMS` and the bundle; 64 MiB for a tarball.
 9. `SHA256SUMS` must have exactly one line for the tarball, and the SHA-256

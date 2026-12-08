@@ -75,11 +75,21 @@ const (
 const fakeCurl = `#!/bin/sh
 # A fake curl. It serves https://HOST/PATH from $FAKE_WEB/HOST/PATH into the
 # file of --output, at most --max-filesize bytes. It writes down its
-# arguments: one call, one line.
+# arguments: one call, one line. With --config -, it reads the config from
+# its standard input. For each call it writes to $FAKE_LOGS/curl-auth the
+# URL and the value of the Authorization header of the config, or "none".
+# For --version, it prints the version $FAKE_CURL_VERSION (default 8.5.0)
+# and writes down only that it ran.
+if [ "$1" = -q ] && [ "$2" = --version ]; then
+	echo version >>"$FAKE_LOGS/curl-version"
+	echo "curl ${FAKE_CURL_VERSION:-8.5.0} (x86_64-pc-linux-gnu) libcurl/${FAKE_CURL_VERSION:-8.5.0}"
+	exit 0
+fi
 printf '%s\n' "$*" >>"$FAKE_LOGS/curl"
 out=
 max=
 url=
+config=
 while [ "$#" -gt 0 ]; do
 	case $1 in
 	--output)
@@ -90,10 +100,33 @@ while [ "$#" -gt 0 ]; do
 		max=$2
 		shift
 		;;
+	--config)
+		config=$2
+		shift
+		;;
 	esac
 	url=$1
 	shift
 done
+auth=none
+if [ "$config" = - ]; then
+	while IFS= read -r line; do
+		case $line in
+		'header = "Authorization: '*'"')
+			auth=${line#'header = "Authorization: '}
+			auth=${auth%'"'}
+			;;
+		*)
+			echo "fake curl: an unknown line in the config" >&2
+			exit 2
+			;;
+		esac
+	done
+elif [ -n "$config" ]; then
+	echo "fake curl: a config that is not on stdin" >&2
+	exit 2
+fi
+printf '%s %s\n' "$url" "$auth" >>"$FAKE_LOGS/curl-auth"
 case $url in
 https://*) ;;
 *)
@@ -152,11 +185,11 @@ exit "${FAKE_GH_EXIT:-0}"
 
 // fakePullgate returns a fake pullgate. "pullgate version" prints the
 // lines. The note tells copies apart, such as the CPU of a tarball. Each
-// run writes the note to $FAKE_LOGS/pullgate-runs, and the note and the
-// directory of the file to $FAKE_LOGS/pullgate-dirs, so a test can see
-// which copies ran, and where.
+// run writes the note to $FAKE_LOGS/pullgate-runs, its environment to
+// $FAKE_LOGS/pullgate-env, and the note and the directory of the file to
+// $FAKE_LOGS/pullgate-dirs, so a test can see which copies ran, and where.
 func fakePullgate(note string, lines ...string) []byte {
-	return fmt.Appendf(nil, "#!/bin/sh\n# A fake pullgate (%s).\necho '%s' >>\"$FAKE_LOGS/pullgate-runs\"\n"+
+	return fmt.Appendf(nil, "#!/bin/sh\n# A fake pullgate (%s).\necho '%s' >>\"$FAKE_LOGS/pullgate-runs\"\nenv >>\"$FAKE_LOGS/pullgate-env\"\n"+
 		"echo \"%s ${0%%/*}\" >>\"$FAKE_LOGS/pullgate-dirs\"\n"+
 		"if [ \"$1\" = version ]; then\n\tprintf '%%s\\n' '%s'\nfi\n",
 		note, note, note, strings.Join(lines, "' '"))
@@ -536,11 +569,15 @@ func TestInstall(t *testing.T) {
 	in.latest("v0.2.0")
 	in.release("0.2.0", says("pullgate 0.2.0"))
 	// Tokens, a host and other places for the config of gh: none of them
-	// may reach gh.
-	token := "made-up-token-" + rand.Text()
+	// may reach gh or the new pullgate. The token has the form of a GitHub
+	// token, so GITHUB_TOKEN goes to the API call (TestInstallGitHubToken).
+	token := "made_up_token_" + rand.Text()
 	for _, name := range tokenVars {
 		in.env = append(in.env, name+"="+token)
 	}
+	// The variable of the script for the token: one from the environment
+	// must not make the token an exported variable.
+	in.env = append(in.env, "api_token=made-up")
 	in.env = append(in.env, "GH_CONFIG_DIR=/nonexistent/gh", "XDG_CONFIG_HOME=/nonexistent/config",
 		"XDG_CACHE_HOME=/nonexistent/cache", "XDG_DATA_HOME=/nonexistent/data", "XDG_STATE_HOME=/nonexistent/state")
 	// Variables that change what the programs do: the script removes
@@ -620,6 +657,26 @@ func TestInstall(t *testing.T) {
 	}
 	if checked := readFile(t, filepath.Join(in.logs, "gh-bundle")); string(checked) != bundle("0.2.0") {
 		t.Errorf("gh checked with the bundle %q, want %q", checked, bundle("0.2.0"))
+	}
+
+	// Only the call of the API got GITHUB_TOKEN, and only through the
+	// config on stdin.
+	wantAuth := []string{latestURL + " Bearer " + token}
+	for _, u := range releaseURLs("0.2.0") {
+		wantAuth = append(wantAuth, u+" none")
+	}
+	if got := in.log("curl-auth"); !slices.Equal(got, wantAuth) {
+		t.Errorf("curl got the headers\n%q\nwant\n%q", got, wantAuth)
+	}
+	// The new pullgate got no token and no host for gh.
+	pgEnv := strings.Join(in.log("pullgate-env"), "\n")
+	if strings.Contains(pgEnv, token) {
+		t.Error("the new pullgate got the token")
+	}
+	for _, name := range tokenVars {
+		if strings.Contains("\n"+pgEnv, "\n"+name+"=") {
+			t.Errorf("the new pullgate got %s", name)
+		}
 	}
 
 	// The new pullgate ran first from the temporary directory, then as the
@@ -1155,6 +1212,10 @@ func TestInstallDownloadsGh(t *testing.T) {
 	in.script = filepath.Join(in.dir, "install-with-fake-gh.sh")
 	writeFile(t, in.script, []byte(pin.ReplaceAllString(script, "gh_sha256_amd64="+sum)), 0o600)
 
+	// With a token: only the API call gets it, not the files of the
+	// release and not the download of gh.
+	token := "made_up_token_" + rand.Text()
+	in.env = append(in.env, "GITHUB_TOKEN="+token)
 	r := in.run()
 	if r.code != 0 {
 		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
@@ -1163,6 +1224,19 @@ func TestInstallDownloadsGh(t *testing.T) {
 	want = append(want, "https://"+ghPath+"2.102.0/gh_2.102.0_linux_amd64.tar.gz")
 	if got := in.urls(); !slices.Equal(got, want) {
 		t.Errorf("curl got the URLs\n%q\nwant\n%q", got, want)
+	}
+	wantAuth := []string{latestURL + " Bearer " + token}
+	for _, u := range want[1:] {
+		wantAuth = append(wantAuth, u+" none")
+	}
+	if got := in.log("curl-auth"); !slices.Equal(got, wantAuth) {
+		t.Errorf("curl got the headers\n%q\nwant\n%q", got, wantAuth)
+	}
+	env := readEnv(t, filepath.Join(in.logs, "gh-env-attestation"))
+	for name, value := range env {
+		if strings.Contains(value, token) {
+			t.Errorf("the downloaded gh got the token in %s", name)
+		}
 	}
 	if last := in.curlCalls()[len(want)-1]; !slices.Contains(last, maxBig) {
 		t.Errorf("the download of gh has no size limit %s: %q", maxBig, last)
@@ -1929,5 +2003,124 @@ func TestInstallHostGhInALinkedFolder(t *testing.T) {
 	}
 	if want := "Using the host's gh to check the attestation: " + in.hostGh + ", gh 2.106.1."; !strings.Contains(r.stdout, want) {
 		t.Errorf("the output has no %q:\n%s", want, r.stdout)
+	}
+}
+
+// TestInstallGitHubToken checks the token of GITHUB_TOKEN: it goes only to
+// the calls of https://api.github.com/, through a curl config on stdin,
+// never on the command line of curl and never in the output. Without
+// GITHUB_TOKEN, no call has the header and curl runs as before.
+func TestInstallGitHubToken(t *testing.T) {
+	token := "made_up_token_" + rand.Text()
+	for _, tc := range []struct {
+		name  string
+		token bool
+		args  []string
+		api   string
+	}{
+		{"the newest release, a token", true, nil, latestURL},
+		{"--version, a token", true, []string{"--version", "0.2.0"}, tagURL("0.2.0")},
+		{"the newest release, no token", false, nil, latestURL},
+		{"--version, no token", false, []string{"--version", "0.2.0"}, tagURL("0.2.0")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := newInstaller(t)
+			in.latest("v0.2.0")
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			if tc.token {
+				in.env = append(in.env, "GITHUB_TOKEN="+token)
+			}
+			r := in.run(append([]string{"--gh", in.gh}, tc.args...)...)
+			if r.code != 0 {
+				t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+			}
+			if strings.Contains(r.stdout+r.stderr, token) {
+				t.Error("the output of the script shows the token")
+			}
+			wantURLs := append([]string{tc.api}, releaseURLs("0.2.0")...)
+			if got := in.urls(); !slices.Equal(got, wantURLs) {
+				t.Fatalf("curl got the URLs\n%q\nwant\n%q", got, wantURLs)
+			}
+			auth := "none"
+			if tc.token {
+				auth = "Bearer " + token
+			}
+			wantAuth := []string{tc.api + " " + auth}
+			for _, u := range wantURLs[1:] {
+				wantAuth = append(wantAuth, u+" none")
+			}
+			if got := in.log("curl-auth"); !slices.Equal(got, wantAuth) {
+				t.Errorf("curl got the headers\n%q\nwant\n%q", got, wantAuth)
+			}
+			for i, call := range in.curlCalls() {
+				line := strings.Join(call, " ")
+				if strings.Contains(line, token) || strings.Contains(line, "Authorization") {
+					t.Errorf("call %d of curl has the token or the header on its command line", i)
+				}
+				hasConfig := slices.Contains(call, "--config")
+				if want := tc.token && i == 0; hasConfig != want {
+					t.Errorf("call %d of curl: --config is %v, want %v: %q", i, hasConfig, want, call)
+				}
+				if call[0] != "-q" {
+					t.Errorf("call %d of curl does not start with -q: %q", i, call)
+				}
+			}
+			ran := in.log("curl-version") != nil
+			if ran != tc.token {
+				t.Errorf("curl --version ran: %v, want %v (only with a token)", ran, tc.token)
+			}
+			said := strings.Contains(r.stdout, "GITHUB_TOKEN is set")
+			if said != tc.token {
+				t.Errorf("the script says that GITHUB_TOKEN is set: %v, want %v\n%s", said, tc.token, r.stdout)
+			}
+		})
+	}
+}
+
+// TestInstallGitHubTokenDenies refuses a GITHUB_TOKEN that could break the
+// config line of curl, or that an old curl could send to another host
+// or port after a redirect. Nothing is downloaded then, and the error does not
+// show the token.
+func TestInstallGitHubTokenDenies(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		token string
+		curl  string
+		want  string
+	}{
+		{"a quote", `made_up"token`, "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"a new line", "made_up\ntoken", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"a space", "made up", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"a backslash", `made_up\token`, "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"too long", strings.Repeat("a", 256), "", "GITHUB_TOKEN is longer than 255 characters"},
+		{"an old curl", "made_up_token", "7.82.0", "curl 7.82.0 is older than 7.83.0"},
+		{"a curl with no version", "made_up_token", "unknown", "cannot read the version of curl"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := newInstaller(t)
+			in.latest("v0.2.0")
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.env = append(in.env, "GITHUB_TOKEN="+tc.token)
+			if tc.curl != "" {
+				in.env = append(in.env, "FAKE_CURL_VERSION="+tc.curl)
+			}
+			before := files(t, in.bin)
+			r := in.run("--gh", in.gh)
+			in.checkFailed(r, 1, tc.want, before)
+			if strings.Contains(r.stdout+r.stderr, tc.token) {
+				t.Error("the output of the script shows the token")
+			}
+			if urls := in.urls(); len(urls) != 0 {
+				t.Errorf("curl got %q", urls)
+			}
+		})
+	}
+	// The longest token that passes: 255 characters.
+	in := newInstaller(t)
+	in.latest("v0.2.0")
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	in.env = append(in.env, "GITHUB_TOKEN="+strings.Repeat("a", 255), "FAKE_CURL_VERSION=7.83.0")
+	if r := in.run("--gh", in.gh); r.code != 0 {
+		t.Errorf("a token of 255 characters and curl 7.83.0: exit code %d\nstderr:\n%s", r.code, r.stderr)
 	}
 }
