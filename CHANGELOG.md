@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.12.0](https://github.com/code6x/pullgate/compare/v0.11.0...v0.12.0) (2026-12-09)
+
+
+### Features
+
+* **migrate:** adapter contract for migration tools; dbmate, golang-migrate and Atlas become adapters ([#158](https://github.com/code6x/pullgate/issues/158)) ([4615197](https://github.com/code6x/pullgate/commit/4615197caee8d51fea874e7ced754dca04dd7091))
+* **migrate:** backup adapters; postgres, mysql, sqlite and command become adapters ([#159](https://github.com/code6x/pullgate/issues/159)) ([cce373f](https://github.com/code6x/pullgate/commit/cce373f5235053300e0c005e102a8bac5035cf04))
+
+
+### Bug Fixes
+
+* install.sh sends GITHUB_TOKEN to the GitHub API only, so CI does not get a 403 ([#156](https://github.com/code6x/pullgate/issues/156)) ([f21bd90](https://github.com/code6x/pullgate/commit/f21bd9089f3879b56fc75c61efe4dc5c0dc8528c))
+
+
+### Documentation
+
+* Codex form of the security-reviewer agent as a thin skill ([#121](https://github.com/code6x/pullgate/issues/121)) ([2a797b0](https://github.com/code6x/pullgate/commit/2a797b08369464078f3df6a30731e088ac3319ef))
+* wider privacy rule in AGENTS.md ([#120](https://github.com/code6x/pullgate/issues/120)) ([e9ba2fc](https://github.com/code6x/pullgate/commit/e9ba2fc2c15cf8fdb96cb88abf2670b7ed40e0bb))
+
 ## [0.11.0](https://github.com/code6x/pullgate/compare/v0.10.0...v0.11.0) (2026-12-06)
 
 
