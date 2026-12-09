@@ -14,3 +14,18 @@ instances = ["config-repo", "playbooks"]
 # gh = "/usr/bin/gh"          # the gh that checks the attestation, as install.sh --gh
 #                              (default: the host's /usr/bin/gh, or the pinned gh)
 # test_server = "http://127.0.0.1:8080"  # only for tests: a fake release server
+
+# The host check: one check of the whole host, after every apply and
+# rollback of any instance, once after each boot, and on a timer
+# (DESIGN.md section 32). Optional. Keep it in this file, never in a repo:
+# a commit must not be able to change or turn off the check that watches it.
+# Enable the timer too: systemctl enable --now pullgate-host-check.timer
+# [host_check]
+# command = ["/usr/local/sbin/host-check"]  # a file of root; it only reads
+# timeout = "2m"                            # 1s to 25m
+# interval = "1h"                           # 5m to 168h, or "off": only after applies and boots
+# notices_per_day = 3
+# The heartbeat (a dead-man's switch), optional. Each file: owner root,
+# mode 0600, one https URL. The URL is a secret: pullgate never prints it.
+# heartbeat_url_file = "/etc/pullgate/heartbeat-url"
+# heartbeat_fail_url_file = "/etc/pullgate/heartbeat-fail-url"

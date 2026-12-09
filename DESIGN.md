@@ -135,6 +135,10 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/lib/pullgate-listener/state.json` | listener, 0600 | the listener's open questions |
 | `/var/lib/pullgate/_update/` and `.../tmp/` | root, 0700 | the state, the lock and the downloads of `pullgate update` (section 15) |
 | `/var/spool/pullgate/_update/` | as `NAME/` above | the outbox, inbox and check request of the updates |
+| `/var/lib/pullgate/_host/` | root, 0700 | the lock and the record (`host-check.json`, root, 0600) of the host check (section 32) |
+| `/var/spool/pullgate/_host/outbox` | as `NAME/outbox` above | the notices of the host check |
+| `/var/lib/pullgate-listener/alive` | the listener user, 0600 | written after a good poll of Telegram, at most once a minute; root reads only its time, for the heartbeat (section 32) |
+| the files of `heartbeat_url_file` and `heartbeat_fail_url_file` | root, 0600 | one https URL each: a secret (section 32) |
 | `/usr/local/bin/.pullgate.prev` | root | the old binary during an update (a hard link) |
 
 The paths can be changed with `--config-dir`, `--state-dir` and
@@ -2013,6 +2017,12 @@ The checks:
   and the update units are optional (a note). `pullgate-listen.service`
   must be active. `[updates] test_server` in `listener.toml` is a note
   (section 15: only for tests).
+- **Host check** (section 32). Without `[host_check]` one `ok` line.
+  With it: its program is a gate file; each heartbeat URL file is root's
+  private file with one https URL (never printed); a URL file with
+  `interval = "off"` is a problem; `pullgate-host-check.timer` must be
+  enabled; a last run older than 2 × `interval` is a problem; a result
+  that is not OK is a note.
 - **Configs.** `listener.toml` is valid and safe (section 4), and lists
   NAME. The bot token file is owned by root (the systemd credential of the
   example unit) or by the listener user, with mode 0600. Each instance
@@ -4161,6 +4171,217 @@ first install (where no pullgate and no plugin is on the host yet) and
 for a run by hand: one fixed release URL on github.com, checked with the
 host's gh, or the pinned gh on a host without one (section 16,
 THREAT-MODEL.md T35).
+
+## 32. The host check (`[host_check]`)
+
+Each instance's `health` checks the change of that instance, and a failure
+rolls back or holds that instance (section 10). Nothing checks the host as
+a whole: after an apply of instance B, nothing checks what instance A set
+up; between applies nothing runs; and when the host or the listener is
+dead, no message comes at all. The host check is one check of the whole
+host, set by root (code6x/pullgate#163). It only reports: it never rolls
+back, holds or pauses anything, and it never changes the result of an
+apply.
+
+### The config
+
+An optional table of `/etc/pullgate/listener.toml`. The owner edits it by
+hand, as `[updates]`:
+
+```toml
+[host_check]
+command = ["/usr/local/sbin/host-check"]  # an argv list, an absolute program, a gate file (section 4)
+timeout = "2m"            # the default; 1s to 25m
+interval = "1h"           # the default; 5m to 168h, or "off": only after applies and boots
+notices_per_day = 3       # the default; 1 to 100
+heartbeat_url_file = "/etc/pullgate/heartbeat-url"            # optional
+heartbeat_fail_url_file = "/etc/pullgate/heartbeat-fail-url"  # optional, needs heartbeat_url_file
+```
+
+- Unknown keys, keys not in lower case, a relative program, and values out
+  of range are config errors of `listener.toml` (the listener and root
+  both refuse the file).
+- **Why `listener.toml`, and not a repo or the instance config.** The host
+  check watches the applies, so an apply must not be able to change or
+  turn it off by a commit (rule 1, THREAT-MODEL.md T5). It is for the whole
+  host, not one instance, and `listener.toml` is root's host-wide file.
+  The names follow the issue; `heartbeat_*_url_file` say that the value is
+  a path of a file, not a URL.
+- The bootstrap baseline of `listener.toml` (section 18) leaves out
+  `[host_check]`, as `[updates]`: the owner adds and changes it by hand.
+  Doctor checks its values and its files at each run instead.
+- On Windows the table is a config error (not supported yet).
+
+### The command
+
+As the drift command (section 25):
+
+- It runs as **root**, with no tree, in `/`, with the environment `PATH`,
+  `LANG=C.UTF-8` and `PULLGATE_HOST_CHECK=1` only, in a unit with the
+  sandbox of `pullgate-drift@.service` (below).
+- Its program is checked as a gate file before **each** run (owner root,
+  not writable by others, safe folders). A program that fails the check is
+  a failed check, and it does not run.
+- Exit **0**: OK. Exit **1**: problems, one per line. **Anything else**,
+  the timeout (the whole process group is killed) or a signal: "host
+  check failed", with its last lines.
+- It must only read, print names and short facts (never the content of a
+  host file: its output goes to Telegram), and print stable text: no
+  times, no counters, a fixed order.
+- The output is cleaned and cut like the output of a drift command
+  (section 12): each line cleaned, at most 300 characters; the record
+  keeps the first 20 lines of problems, or the last 5 lines of a failed
+  check. Of the output, the last 64 KiB are kept.
+
+### When it runs
+
+1. **After every apply and every rollback** of any instance: after the
+   instance's `health`, after a rollback, after a failed apply that is
+   held, after a failed fix forward, after an apply again (section 25),
+   and after the health after a boot (section 10). The apply process saves
+   its state first, then starts `pullgate-host-check@NAME.service` and
+   waits for it, at most `timeout` plus 2 minutes. The message of the
+   apply ("Applied …", "Rolled back …", "… failed …") gets one more line:
+   `host check: OK`, or `⚠ host check: PROBLEMS (N)` and the first 5
+   lines as code, or `⚠ host check failed (exit N)` and its last lines,
+   or `⚠ host check: no result after this apply` when the unit wrote no
+   fresh result. None of these changes the result of the apply, its
+   state, its events or its rollback.
+2. **Once after each boot**: the first timer run after a boot (3 minutes
+   after it) whose kernel boot ID differs from the one of the last run.
+   It waits while any instance has an apply in progress, also one staged
+   for a reboot whose health after the boot has not run yet. A run after
+   an apply also records the boot ID, so the run of point 1 after the
+   health after a boot counts as the run after the boot.
+3. **On the timer**: `pullgate-host-check.timer` starts
+   `pullgate-host-check.service` every 5 minutes. It runs the check only
+   when `interval` has passed since the last run of any kind (with one
+   minute of slack), or after a boot. With `interval = "off"`, only point 1
+   and 2 run. So the owner sets the interval in `listener.toml` and never
+   edits the timer.
+
+**Never during an apply.** A timer or boot run takes the lock of the host
+check (`/var/lib/pullgate/_host/lock`) with no wait, then the lock of
+each instance of `listener.toml` with no wait (opened read-only, as the
+drift run, section 25), and holds them all while the check runs. When one
+is busy, or an instance has `in_progress` in its state, it logs "busy:
+…" and does nothing; the next timer run tries again. So it never sees a
+half-applied host, and an apply that comes during a run waits for it (at
+most `timeout`). The run after an apply holds no instance lock (its own
+apply holds the lock of its instance); it waits for the lock of the host
+check, at most `timeout` plus one minute, then gives up with "busy".
+
+### The notices
+
+Only timer and boot runs send notices, to the outbox of the host check
+(`/var/spool/pullgate/_host/outbox`), which the listener reads when
+`listener.toml` has `[host_check]`. The record keeps a key of each result:
+empty for OK, `problems:` and the SHA-256 of the cleaned lines, or
+`failed`, and the key that the owner saw last (`sent_key`).
+
+- A notice goes out when the key differs from the key that the owner saw
+  last. So the same problems are sent once; other problems are sent; a
+  failed check is sent once until the result changes; the first OK run
+  sends nothing.
+- **OK again**: one notice "✅ host check: OK again." when a run is OK after
+  problems or a failure that the owner saw.
+- A run after an apply sends no notice: the message of the apply showed
+  its result, so its key becomes the key that the owner saw. Problems that
+  an "Applied" message showed are not sent again by the timer.
+- At most `notices_per_day` notices in 24 hours (default 3). A notice held
+  back by the limit is sent by a later run, when the limit allows.
+- The notice:
+
+  ```
+  pullgate on <b>HOST</b>, host check
+  ⚠ host check: PROBLEMS (2)
+  <pre>the first 10 lines</pre>
+  Found: 2026-12-10 12:00 UTC
+  (the first run after a boot)
+  ```
+
+### The heartbeat (a dead-man's switch)
+
+A check on the host cannot say "the host is down", and a dead listener
+cannot send a notice. A watcher outside the host can: it waits for a ping
+and alerts on silence.
+
+- `heartbeat_url_file` and `heartbeat_fail_url_file` each name a file of
+  root with one `https://` URL: owner root, mode 0600 or less, not a
+  symlink, in safe folders, at most 2048 bytes, one URL with a host and no
+  user info or fragment (a query is allowed). The URL is read only after
+  this check, at each ping, and the open file is checked again.
+- **The URL is a secret**: whoever has it can send "OK" pings and hide a
+  dead host. It never goes to the journal, a log, the record, `pullgate
+  status`, `pullgate doctor`, `/doctor` or Telegram; no error holds it
+  (the error of the HTTP client holds the whole URL, so it is never
+  logged). The journal gets only its host name and a fixed text.
+- **Ping** (HTTPS GET, no body, no proxy from the environment, TLS 1.2 or
+  newer, no redirects, a 10 second limit, any 2xx is a success) after a
+  run with exit 0, **and** only while the listener is alive:
+  `systemctl is-active pullgate-listen.service`, and the listener's alive
+  file is less than 10 minutes old. The listener writes this file
+  (`alive`, next to its state file, mode 0600) after a good poll of
+  Telegram, at most once a minute; root reads only its time, and its owner
+  must be the listener user.
+- **No ping** after problems, a failed check, or a dead listener: the
+  silence is the alert. With `heartbeat_fail_url_file`, pullgate pings
+  that URL then (for services that take an explicit fail ping).
+- Pings go after every run, also after the runs after an apply. A failed
+  ping (no answer, TLS, a redirect, an error status, the timeout, a URL
+  file that fails its check) is only logged, and recorded as `failed` or
+  `bad-file`. It never changes the result of the run, and never fails or
+  blocks an apply (the apply's state is saved before the host check
+  starts).
+- The heartbeat needs the timer: doctor reports a problem when a URL file
+  is set and `interval` is `"off"`. The watcher's period should be
+  `interval` plus a grace time.
+- Nothing of the host and nothing of the check output goes to the
+  heartbeat service.
+
+### The units
+
+- `pullgate-host-check.service` (`pullgate host-check`) and
+  `pullgate-host-check@.service` (`pullgate host-check --after-apply %i`)
+  have every sandbox setting of `pullgate-drift@.service` with the same
+  value: a read-only file system (`ProtectSystem=strict`), no
+  `CAP_SYS_ADMIN`, the mount system calls filtered, `NoNewPrivileges`.
+  The only writable paths are `/var/lib/pullgate/_host` and
+  `/var/spool/pullgate/_host/outbox`. A test (`embed_test.go`) checks the
+  unit files, and `test/units/full-loop.sh` runs a check that tries to
+  write `/etc`, a `state.json` and an inbox under the real units: each
+  try fails.
+- A fixed first step, `ExecStartPre=+/usr/local/bin/pullgate host-check
+  --prepare`, makes `/var/lib/pullgate/_host` (root, 0700) and the spool
+  `_host` outside the sandbox. It runs no command of the owner.
+- As root, `pullgate host-check` runs the check only with
+  `PULLGATE_HOST_CHECK_UNIT=1`, which the units set; a run by hand is
+  refused with the fix `systemctl start pullgate-host-check.service`.
+- `pullgate-host-check.timer` is in the `Enable` list (bootstrap enables
+  it, and `/update` enables it as a new unit). Without `[host_check]`
+  each run logs "no host check" and ends.
+
+### The record, status and doctor
+
+`/var/lib/pullgate/_host/host-check.json` (root, 0600, read with unknown
+fields refused): the time, boot ID and trigger (`timer`, `boot`, `apply
+NAME`) of the last run, its result (`started` while it runs, so a killed
+run never reads as OK; then `ok`, `problems`, `failed`), its exit, the
+number of problems, the kept lines, the key and since when it holds, the
+key that the owner saw and when, the times of the notices of the last
+24 hours, and what the last run did with the heartbeat (`ok`, `fail`,
+`silent`, `failed`, `bad-file`, `none`; never the URL).
+
+`pullgate status --host` prints the last result, its time and trigger,
+the kept lines, the interval, and the heartbeat. A Telegram command
+(`/host`) is not built yet (code6x/pullgate#168).
+
+`pullgate doctor` (section 18): the program is a gate file; each URL file
+passes its check (with `/doctor`, only its owner and mode: the file is
+not read); a URL file with `interval = "off"` is a problem;
+`pullgate-host-check.timer` must be enabled when `[host_check]` is set;
+a last run older than 2 × `interval` is a problem; a result that is not
+OK is a note.
 
 ## Windows
 

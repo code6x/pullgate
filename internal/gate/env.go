@@ -48,6 +48,10 @@ type Env struct {
 	// this instance, and returns the redacted text (doctor.RunPublic,
 	// code6x/pullgate#50). nil: /doctor answers that it is not available.
 	Doctor func(ctx context.Context) string
+	// HostCheck runs the host check after an apply or a rollback of this
+	// instance and returns its lines for the message (DESIGN.md section
+	// 32); "" adds nothing. nil: no host check.
+	HostCheck func(ctx context.Context) string
 	// GitHubHTTP is the HTTP client of the reads of the promotion rule
 	// (section 26); nil is ghpromo.NewHTTPClient (tests give one for
 	// their fake server).

@@ -299,6 +299,25 @@ diagnosis and does not change run or apply decisions. The listener hash leaves
 out the `[updates]` table, which the owner edits by hand, so a change of
 `[updates] gh` or `listener_user` is not reported.
 
+*The host check* (DESIGN.md section 32, T38). A commit cannot change,
+weaken or turn off the host check, its timer, its run after a boot or its
+heartbeat by itself: its table (`[host_check]`), its program and its two
+heartbeat URL files are named only in root's `listener.toml`, never read
+from a repo or an instance config, and its units come from the pullgate
+binary (`pullgate units`, `/update`). But an approved apply runs as root
+and can write any root file, so code cannot stop an approved commit that
+changes `listener.toml`, the check program, a URL file or a unit. What the
+code does: doctor checks the table and its files at each run (the program
+is a gate file, each URL file is root's 0600 file with one https URL, the
+timer is enabled, the last run is not older than 2 × `interval`); the
+units are in doctor's unit check (a unit that differs from the binary's
+copy is a note); and when the repo holds these files and `watch` lists
+them, their change shows as a watched path in the question. The bootstrap
+baseline leaves out `[host_check]`, as `[updates]`: the owner edits it by
+hand, so a change of it is not reported as drift. A heartbeat that the
+owner set up outside the host still alerts when an apply turns the check
+or pullgate off: the pings stop.
+
 *A rollback after such an apply.* If the new gate fails `health`, the
 rollback runs the **old** apply on the old tree, with the commands of the
 current process (the old gate). So a rollback puts the old gate files back
@@ -1693,6 +1712,68 @@ signer of the entry. The source of
 
 **What is left.** A hostile source of the catalog runs as root. Add only
 sources that you trust as much as root.
+
+### T38. The host check and its heartbeat (`[host_check]`)
+
+The host check (DESIGN.md section 32) runs a command of root, as root,
+after every apply, after a boot and on a timer, with no tap, and pings an
+optional heartbeat URL. The risks:
+
+- **A commit turns off or weakens the check that watches it.** The table,
+  the program and the URL files are named only in root's
+  `listener.toml`, never in a repo or an instance config. A commit
+  cannot change them by itself (rule 1). An approved apply can (T5): see
+  the limit there.
+- **A mistake in the check changes the host.** It runs in
+  `pullgate-host-check.service` or `pullgate-host-check@.service`, with
+  the sandbox of the drift unit (T31): a read-only file system, no
+  `CAP_SYS_ADMIN`, no mount calls. Only its own folder
+  (`/var/lib/pullgate/_host`) and its outbox can be written; no
+  `state.json`, no inbox, no clone. A test checks the unit files, and the
+  CI test of the real units runs a check that tries to write `/etc`, a
+  `state.json` and an inbox: each try fails. As with drift, a command
+  that asks a daemon over its socket to change something is not stopped:
+  a host check must only read. The fixed `--prepare` step runs outside
+  the sandbox (`ExecStartPre=+`); it makes two folders and runs nothing
+  of the owner.
+- **The check blocks, skips or changes an apply.** The apply saves its
+  state, events and result first; the host check runs after that, and
+  its result is only a line of the message. It never rolls back, holds
+  or pauses. A check that hangs is killed after `timeout`, and the apply
+  waits at most `timeout` plus 2 minutes for its unit, then sends its
+  message with "no result". A timer run never runs during an apply: it
+  takes each instance lock with no wait and skips the run when one is
+  busy, so an apply waits for a timer run at most `timeout` (at most 25
+  minutes).
+- **Root's data in the output.** As drift (T31): the output goes to an
+  outbox that the listener user can read, and to Telegram. The docs say:
+  print names, never the content of a host file.
+- **Too many notices.** One notice per change of the result, one "OK
+  again", at most `notices_per_day` in 24 hours.
+- **The heartbeat URL is a secret.** Whoever has it can send "OK" pings
+  and hide a dead host. It lives in a file of root, mode 0600, that is
+  checked (owner, mode, not a symlink, safe folders) before each read.
+  It never goes to the journal, a log, the record, `status`, `doctor`,
+  `/doctor` or Telegram, and no error holds it: the HTTP client's error
+  holds the whole URL, so it is never logged; the journal gets only the
+  host name and a fixed text. Only `https://` is accepted, no redirect is
+  followed (a redirect could send the secret path to another host), and
+  no proxy from the environment is used. Nothing of the host and nothing
+  of the check output is sent.
+- **A false "alive".** The heartbeat is pinged only after exit 0 while
+  the listener unit is active and its alive file is fresh. A listener
+  that was taken over (T2) can keep its alive file fresh and drop the
+  notices; it could hide problems from the owner in other ways already.
+  The check itself runs as root and does not trust the listener for its
+  result. A host that is down, or a pullgate that no longer runs, stops
+  the pings, and the outside watcher alerts.
+- **A failed ping.** It is only logged; the watcher alerts on the
+  silence anyway. It never changes a run or an apply.
+
+**What is left.** An approved apply can change or remove `[host_check]`,
+its program, its URL files or its units (T5). The host check makes
+silence visible only with the heartbeat, which the owner sets up outside
+the host.
 
 ## 6. Out of scope
 

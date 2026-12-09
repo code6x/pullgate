@@ -181,6 +181,9 @@ func Run(ctx context.Context, o *Options) int {
 	if lc != nil && !o.Public {
 		d.updatesGH(ctx, lc)
 	}
+	if lc != nil {
+		d.hostCheck(ctx, lc)
+	}
 	d.plugins(ctx, lc, names)
 	for _, n := range names {
 		d.instance(ctx, n, owners)

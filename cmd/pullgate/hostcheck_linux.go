@@ -1,0 +1,128 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"time"
+
+	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/gate"
+	"github.com/code6x/pullgate/internal/hostcheck"
+	"github.com/code6x/pullgate/internal/listener"
+	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/state"
+)
+
+// hostRunner reads listener.toml as root and builds the runner of the
+// host check (DESIGN.md section 32).
+func hostRunner(log *slog.Logger, configDir, stateDir string, euid uint32) (*hostcheck.Runner, error) {
+	lc, err := config.LoadListenerForUpdate(filepath.Join(configDir, "listener.toml"), euid)
+	if err != nil {
+		return nil, err
+	}
+	owners, err := gate.ResolveOwners(lc.Updates.ListenerUser)
+	if err != nil {
+		return nil, err
+	}
+	host, _ := os.Hostname()
+	return &hostcheck.Runner{
+		Cfg: lc.HostCheck, Instances: lc.Instances, AliveFile: listener.AliveFile(lc.StateFile),
+		StateBase: stateDir, Spool: spool.Dirs{Base: lc.SpoolDir, Name: spool.HostName},
+		Owners: owners, UID: euid, Host: host, Log: log,
+	}, nil
+}
+
+// hostCheckCmd is "pullgate host-check [--after-apply NAME | --prepare]".
+func hostCheckCmd(ctx context.Context, log *slog.Logger, args []string, configDir, stateDir string, euid uint32, stderr io.Writer) int {
+	sf := flag.NewFlagSet("host-check", flag.ContinueOnError)
+	sf.SetOutput(io.Discard)
+	after := sf.String("after-apply", "", "")
+	prepare := sf.Bool("prepare", false, "")
+	if err := sf.Parse(args); err != nil || sf.NArg() > 0 || (*prepare && *after != "") {
+		return usageErr(stderr, "use: pullgate host-check [--after-apply NAME | --prepare]")
+	}
+	log = log.With("step", "host-check")
+	r, err := hostRunner(log, configDir, stateDir, euid)
+	if err != nil {
+		log.Error("config", "err", err)
+		return 78
+	}
+	if *prepare {
+		if err := r.Prepare(); err != nil {
+			log.Error("prepare", "err", err)
+			return 1
+		}
+		return 0
+	}
+	// As root, the check runs only in its read-only unit: a run by hand
+	// would have no sandbox.
+	if euid == 0 && os.Getenv(hostcheck.UnitEnv) != "1" {
+		log.Error("pullgate host-check runs the check as root only in pullgate-host-check.service, whose file system is read-only. Fix: systemctl start pullgate-host-check.service, then journalctl -u pullgate-host-check.service")
+		return 64
+	}
+	var res hostcheck.Result
+	if *after != "" {
+		res, err = r.AfterApply(ctx, *after)
+	} else {
+		res, err = r.Run(ctx)
+	}
+	return done(log, string(res), err)
+}
+
+// hostStatus is "pullgate status --host".
+func hostStatus(log *slog.Logger, configDir, stateDir string, euid uint32, stdout io.Writer) int {
+	r, err := hostRunner(log, configDir, stateDir, euid)
+	if err != nil {
+		log.Error("config", "err", err)
+		return 78
+	}
+	rec := &state.HostCheck{}
+	if r.Cfg != nil {
+		if rec, err = r.Dir().LoadHostCheck(); err != nil {
+			log.Error("status", "err", err)
+			return 1
+		}
+	}
+	_, _ = io.WriteString(stdout, hostcheck.Status(r.Cfg, rec))
+	return 0
+}
+
+// hostCheckHook is the HostCheck of an instance: after an apply or a
+// rollback it starts pullgate-host-check@NAME.service, waits for it, and
+// returns the lines of its result for the message. It never fails the
+// apply: a missing result is a line that says so.
+func hostCheckHook(log *slog.Logger, configDir, stateDir, name string, euid uint32) func(ctx context.Context) string {
+	return func(ctx context.Context) string {
+		r, err := hostRunner(log, configDir, stateDir, euid)
+		if errors.Is(err, fs.ErrNotExist) {
+			return ""
+		}
+		if err != nil {
+			log.Warn("host check: listener.toml cannot be read; no host check after this apply", "err", err)
+			return "⚠ host check: listener.toml cannot be read. Fix: run pullgate doctor"
+		}
+		if r.Cfg == nil {
+			return ""
+		}
+		return hostcheck.Message(ctx, r, name, startUnit)
+	}
+}
+
+// startUnit starts a unit and waits for its end (Type=oneshot).
+func startUnit(ctx context.Context, unit string) error {
+	prog := "/usr/bin/systemctl"
+	if _, err := os.Stat(prog); err != nil {
+		prog = "/bin/systemctl"
+	}
+	cmd := exec.CommandContext(ctx, prog, "start", unit) //nolint:gosec // systemctl of the system, a unit name from pullgate
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
+	cmd.WaitDelay = 5 * time.Second
+	return cmd.Run()
+}

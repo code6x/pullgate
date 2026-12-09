@@ -91,6 +91,10 @@ same way:
   ([#85](https://github.com/code6x/pullgate/issues/85));
 - an apply that ends with a reboot: the part of
   [#88](https://github.com/code6x/pullgate/issues/88) that is in core.
+- the host check and its heartbeat: one check of the whole host after
+  each apply, after a boot and on a timer
+  ([DESIGN.md section 32](../DESIGN.md#32-the-host-check-host_check)).
+  It decides what watches the host, so it is set only by root.
 
 **The test for a new feature:** if it decides **whether** something runs,
 or **who** may say so, it is core. If it decides **how** something is

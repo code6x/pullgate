@@ -1,0 +1,56 @@
+# pullgate host-check --after-apply NAME: the host check of [host_check]
+# in listener.toml, after an apply, a rollback or a health after the boot
+# of the instance NAME (DESIGN.md section 32). pullgate apply starts it and
+# puts its result into the message of the apply; it never changes the
+# result of the apply. Do not enable it. The same read-only sandbox as
+# pullgate-host-check.service.
+[Unit]
+Description=pullgate host check after an apply of %i
+
+[Service]
+Type=oneshot
+# Makes the folder of the host check and its outbox, as root, before the
+# sandbox: the read-only file system below cannot make them.
+ExecStartPre=+/usr/local/bin/pullgate host-check --prepare
+ExecStart=/usr/local/bin/pullgate host-check --after-apply %i
+# pullgate host-check runs the check as root only with this, so a run by
+# hand does not run it outside this sandbox.
+Environment=PULLGATE_HOST_CHECK_UNIT=1
+SyslogIdentifier=pullgate
+UMask=0077
+TimeoutStartSec=30min
+# When the run ends, systemd stops every process left in its cgroup.
+KillMode=control-group
+
+# Read-only: the same sandbox as pullgate-drift@.service. Only the folder
+# of the host check and its outbox can be written. The instance locks are
+# opened read-only (flock works on them); no state.json can change here.
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/pullgate/_host -/var/spool/pullgate/_host/outbox
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+# A root process could undo the read-only mounts. So: no mount system
+# calls, and no CAP_SYS_ADMIN. Root keeps CAP_CHOWN and CAP_FOWNER to give
+# each outbox file the listener's group (DESIGN.md section 4), and
+# CAP_DAC_OVERRIDE to read files of other users. No CAP_DAC_READ_SEARCH:
+# with it, open_by_handle_at could open a file of a read-only path through
+# a writable one; that call is filtered too. No CAP_KILL: pullgate stops
+# the check (root, as itself) without it.
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+AmbientCapabilities=
+SystemCallFilter=~@mount @swap @reboot @module @raw-io @clock @cpu-emulation @obsolete open_by_handle_at
+SystemCallErrorNumber=EPERM

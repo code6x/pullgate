@@ -1,0 +1,15 @@
+# Starts pullgate-host-check.service (DESIGN.md section 32): 3 minutes
+# after a boot, then every 5 minutes. pullgate host-check runs the check
+# only after a boot, or when the [host_check] interval of listener.toml
+# has passed since the last run, so the interval needs no change here.
+# Without a [host_check] table, each run does nothing.
+[Unit]
+Description=pullgate host check, after a boot and every [host_check] interval
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

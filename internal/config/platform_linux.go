@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -172,4 +173,57 @@ func (c *Instance) ReadGitHubToken(uid uint32) (string, error) {
 		return "", c.errf("[github] token_file", "%s does not hold one token: it is empty, or has a space, a control character or more than one line. Fix: write only the token in it, with at most one newline at the end", g.TokenFile)
 	}
 	return tok, nil
+}
+
+// CheckFiles checks the files that [host_check] names (DESIGN.md section
+// 32): the program of command is a gate file, and each heartbeat URL file
+// is a private file of uid (root, mode 0600, not a symlink) that holds one
+// https URL. The errors never hold the URL.
+func (h *HostCheck) CheckFiles(uid uint32) error {
+	if err := checkProgram(h.Command[0], uid); err != nil {
+		return fmt.Errorf("host_check.command: %w", err)
+	}
+	for key, f := range map[string]string{"heartbeat_url_file": h.HeartbeatURLFile, "heartbeat_fail_url_file": h.HeartbeatFailURLFile} {
+		if f == "" {
+			continue
+		}
+		if _, err := ReadHeartbeatURL(f, uid); err != nil {
+			return fmt.Errorf("host_check.%s: %w", key, err)
+		}
+	}
+	return nil
+}
+
+// MaxHeartbeatURL is the largest heartbeat URL file that is read.
+const MaxHeartbeatURL = 2048
+
+// ReadHeartbeatURL reads a heartbeat URL file of [host_check]. The URL is
+// a secret: whoever has it can send "OK" pings and hide a dead host. So
+// the file is read only after its check (owned by uid, mode 0600 or less,
+// not a symlink, in safe folders), and the open file is checked again. It
+// must hold one https:// URL with a host, and no user info or fragment.
+// No error holds the URL or a part of it.
+func ReadHeartbeatURL(path string, uid uint32) (*url.URL, error) {
+	if err := checkFile(path, uid, true); err != nil {
+		return nil, err
+	}
+	b, err := readSmall(path, MaxHeartbeatURL, int(uid))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	s := strings.TrimSpace(string(b))
+	u, err := url.Parse(s)
+	switch {
+	case s == "" || strings.ContainsAny(s, " \t\r\n"):
+		return nil, fmt.Errorf("%s does not hold one URL. Fix: write only the https URL of the heartbeat, on one line", path)
+	case err != nil:
+		return nil, fmt.Errorf("%s does not hold a URL that can be read. Fix: write only the https URL of the heartbeat, on one line", path)
+	case u.Scheme != "https":
+		return nil, fmt.Errorf("%s does not hold an https:// URL. Fix: use the https URL of the heartbeat; http:// would send the secret in clear text", path)
+	case u.Hostname() == "" || u.Opaque != "":
+		return nil, fmt.Errorf("%s holds a URL with no host. Fix: write the full https URL of the heartbeat", path)
+	case u.User != nil || u.Fragment != "":
+		return nil, fmt.Errorf("%s holds a URL with user info or a fragment. Fix: write the https URL of the heartbeat without them", path)
+	}
+	return u, nil
 }

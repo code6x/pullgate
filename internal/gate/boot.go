@@ -242,7 +242,7 @@ func (e *Env) AfterBoot(ctx context.Context) (Result, error) {
 		if stopped(ctx, herr) {
 			return "", herr // the phase stays: health runs again
 		}
-		return e.finishRollback(st, ip.Question, sha, old, ip.Failure, "", herr, true)
+		return e.finishRollback(ctx, st, ip.Question, sha, old, ip.Failure, "", herr, true)
 	}
 	herr := e.bootHealth(ctx, t, "apply", sha, old, failedSHA(st), false)
 	if stopped(ctx, herr) {

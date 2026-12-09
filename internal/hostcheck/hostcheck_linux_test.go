@@ -1,0 +1,473 @@
+package hostcheck
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/state"
+	"github.com/code6x/pullgate/internal/testgit"
+)
+
+func TestMain(m *testing.M) {
+	syscall.Umask(0o077)
+	os.Exit(m.Run())
+}
+
+// fx is a host with a fake check command: ctrl/exit is its exit status,
+// ctrl/out its output, ctrl/sleep a time to sleep first. Each run adds a
+// line to ctrl/runs.
+type fx struct {
+	t    *testing.T
+	base string
+	ctrl string
+	r    *Runner
+	now  time.Time
+	logs *syncBuf
+}
+
+type syncBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
+}
+
+func newFx(t *testing.T, hc string) *fx {
+	t.Helper()
+	f := &fx{t: t, base: testgit.PrivateDir(t), now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC), logs: &syncBuf{}}
+	f.ctrl = filepath.Join(f.base, "ctrl")
+	for _, d := range []string{f.ctrl, filepath.Join(f.base, "bin"), filepath.Join(f.base, "state"), filepath.Join(f.base, "spool"), filepath.Join(f.base, "etc"), filepath.Join(f.base, "listener")} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := filepath.Join(f.base, "bin", "host-check.sh")
+	c := f.ctrl
+	script := "#!/bin/sh\necho run >> " + c + "/runs\n" +
+		"[ -e " + c + "/sleep ] && sleep $(cat " + c + "/sleep)\n" +
+		"[ -e " + c + "/out ] && cat " + c + "/out\n" +
+		"exit $(cat " + c + "/exit 2>/dev/null || echo 0)\n"
+	if err := os.WriteFile(check, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	toml := "owner_id = 1\nchat_id = 1\ninstances = [\"config-repo\"]\n[host_check]\ncommand = [\"" + check + "\"]\n" + hc
+	lp := filepath.Join(f.base, "etc", "listener.toml")
+	if err := os.WriteFile(lp, []byte(toml), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	uid := uint32(os.Geteuid())
+	lc, err := config.LoadListenerForUpdate(lp, uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lc.HostCheck.CheckFiles(uid); err != nil {
+		t.Fatal(err)
+	}
+	f.r = &Runner{
+		Cfg: lc.HostCheck, Instances: lc.Instances,
+		AliveFile: filepath.Join(f.base, "listener", "alive"),
+		StateBase: filepath.Join(f.base, "state"),
+		Spool:     spool.Dirs{Base: filepath.Join(f.base, "spool"), Name: spool.HostName},
+		Owners:    spool.Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()},
+		UID:       uid, Host: "example-host",
+		Log:            slog.New(slog.NewTextHandler(f.logs, nil)),
+		Now:            func() time.Time { return f.now },
+		BootIDFile:     filepath.Join(f.ctrl, "boot_id"),
+		ListenerActive: func(context.Context) bool { return true },
+		LockWait:       2 * time.Second,
+	}
+	f.write("boot_id", "boot-1")
+	if err := f.r.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f *fx) write(n, s string) {
+	f.t.Helper()
+	if err := os.WriteFile(filepath.Join(f.ctrl, n), []byte(s), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fx) set(exit int, out string) {
+	f.write("exit", fmt.Sprint(exit))
+	f.write("out", out)
+}
+
+func (f *fx) runs() int {
+	b, _ := os.ReadFile(filepath.Join(f.ctrl, "runs"))
+	return strings.Count(string(b), "run\n")
+}
+
+func (f *fx) run() Result {
+	f.t.Helper()
+	res, err := f.r.Run(context.Background())
+	if err != nil {
+		f.t.Fatalf("run: %v", err)
+	}
+	return res
+}
+
+func (f *fx) rec() *state.HostCheck {
+	f.t.Helper()
+	r, err := f.r.Dir().LoadHostCheck()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return r
+}
+
+// notices reads and removes the outbox, as the listener would.
+func (f *fx) notices() []string {
+	f.t.Helper()
+	files, err := f.r.Spool.ReadOutbox()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var out []string
+	for _, of := range files {
+		if of.Err != nil {
+			f.t.Fatal(of.Err)
+		}
+		if of.Message.Kind != spool.KindNotice {
+			f.t.Fatalf("kind %q, want notice", of.Message.Kind)
+		}
+		out = append(out, of.Message.Text)
+		_ = f.r.Spool.Done(of.Name)
+	}
+	return out
+}
+
+// later moves the clock past the interval.
+func (f *fx) later() { f.now = f.now.Add(61 * time.Minute) }
+
+// TestFirstRunOKSendsNothing: the first run after a boot with exit 0 is
+// OK, with no notice: nothing changed for the owner.
+func TestFirstRunOKSendsNothing(t *testing.T) {
+	f := newFx(t, "")
+	f.set(0, "")
+	if r := f.run(); r != OK {
+		t.Fatalf("run: %s", r)
+	}
+	rec := f.rec()
+	if rec.Result != state.HostOK || rec.Trigger != TriggerBoot || rec.BootID != "boot-1" || rec.Exit != 0 {
+		t.Fatalf("record %+v", rec)
+	}
+	if n := f.notices(); len(n) != 0 {
+		t.Fatalf("notices %q", n)
+	}
+	// Not due: the interval has not passed, and no boot.
+	if r := f.run(); r != NotDue || f.runs() != 1 {
+		t.Fatalf("run: %s, %d runs", r, f.runs())
+	}
+	f.later()
+	if r := f.run(); r != OK || f.runs() != 2 || f.rec().Trigger != TriggerTimer {
+		t.Fatalf("run: %s, %d runs, %+v", r, f.runs(), f.rec())
+	}
+}
+
+// TestProblemsOnceThenOKAgain: problems send one notice with the lines;
+// the same problems again send nothing; new problems send one; the end
+// of the problems sends one "OK again"; OK after that sends nothing.
+func TestProblemsOnceThenOKAgain(t *testing.T) {
+	f := newFx(t, "")
+	f.set(1, "disk /var 96% full\nunit app.service failed <b>\n")
+	if r := f.run(); r != Problems {
+		t.Fatalf("run: %s", r)
+	}
+	n := f.notices()
+	if len(n) != 1 || !strings.Contains(n[0], "PROBLEMS (2)") || !strings.Contains(n[0], "disk /var 96% full") ||
+		!strings.Contains(n[0], "&lt;b&gt;") || !strings.Contains(n[0], "<b>example-host</b>") || !strings.Contains(n[0], "first run after a boot") {
+		t.Fatalf("notices %q", n)
+	}
+	f.later()
+	f.run()
+	if n := f.notices(); len(n) != 0 {
+		t.Fatalf("the same problems sent again: %q", n)
+	}
+	f.set(1, "disk /var 97% full\n")
+	f.later()
+	f.run()
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "PROBLEMS (1)") || strings.Contains(n[0], "after a boot") {
+		t.Fatalf("new problems: %q", n)
+	}
+	f.set(0, "")
+	f.later()
+	f.run()
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "OK again") {
+		t.Fatalf("OK again: %q", n)
+	}
+	f.later()
+	f.run()
+	if n := f.notices(); len(n) != 0 {
+		t.Fatalf("OK twice: %q", n)
+	}
+}
+
+// TestOtherExitIsAFailedCheck: an exit other than 0 and 1 is "host check
+// failed", with its last lines, once; a second failure with other output
+// sends nothing.
+func TestOtherExitIsAFailedCheck(t *testing.T) {
+	f := newFx(t, "")
+	f.set(3, "line 1\nline 2\nsome error\n")
+	if r := f.run(); r != Failed {
+		t.Fatalf("run: %s", r)
+	}
+	rec := f.rec()
+	if rec.Result != state.HostFailed || rec.Exit != 3 || rec.Key != "failed" {
+		t.Fatalf("record %+v", rec)
+	}
+	n := f.notices()
+	if len(n) != 1 || !strings.Contains(n[0], "host check failed (exit 3)") || !strings.Contains(n[0], "some error") {
+		t.Fatalf("notices %q", n)
+	}
+	f.set(2, "another error\n")
+	f.later()
+	f.run()
+	if n := f.notices(); len(n) != 0 {
+		t.Fatalf("a second failure sent again: %q", n)
+	}
+}
+
+// TestTimeoutIsAFailedCheck: a check that runs past its timeout is
+// killed, with its whole process group, and is a failed check.
+func TestTimeoutIsAFailedCheck(t *testing.T) {
+	f := newFx(t, "timeout = \"1s\"\n")
+	f.write("sleep", "30")
+	start := time.Now()
+	if r := f.run(); r != Failed {
+		t.Fatalf("run: %s", r)
+	}
+	if d := time.Since(start); d > 15*time.Second {
+		t.Fatalf("the timeout did not stop the check: %s", d)
+	}
+	rec := f.rec()
+	if rec.Exit != -1 || !strings.Contains(rec.Text, "timed out after 1s") {
+		t.Fatalf("record %+v", rec)
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "timed out") {
+		t.Fatalf("notices %q", n)
+	}
+}
+
+// TestNoticesPerDay: at most notices_per_day notices in 24 hours; a
+// notice held back by the limit goes out with a later run.
+func TestNoticesPerDay(t *testing.T) {
+	f := newFx(t, "notices_per_day = 1\n")
+	f.set(1, "a\n")
+	f.run()
+	if n := f.notices(); len(n) != 1 {
+		t.Fatalf("notices %q", n)
+	}
+	f.set(1, "b\n")
+	f.later()
+	f.run()
+	if n := f.notices(); len(n) != 0 {
+		t.Fatalf("over the limit: %q", n)
+	}
+	if rec := f.rec(); rec.SentKey == rec.Key {
+		t.Fatal("a notice that was not sent counts as sent")
+	}
+	f.now = f.now.Add(24 * time.Hour)
+	f.run()
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "b") {
+		t.Fatalf("the held notice: %q", n)
+	}
+}
+
+// TestIntervalOffRunsOnlyAfterABoot: with interval = "off", the timer
+// runs the check only once after each boot.
+func TestIntervalOffRunsOnlyAfterABoot(t *testing.T) {
+	f := newFx(t, "interval = \"off\"\n")
+	f.run()
+	f.now = f.now.Add(30 * 24 * time.Hour)
+	if r := f.run(); r != NotDue {
+		t.Fatalf("run: %s", r)
+	}
+	f.write("boot_id", "boot-2")
+	if r := f.run(); r != OK || f.runs() != 2 || f.rec().Trigger != TriggerBoot {
+		t.Fatalf("run after a boot: %s, %d runs", r, f.runs())
+	}
+}
+
+// TestTimerSkipsABusyInstance: a timer run never runs while an apply or
+// a run of any instance holds its lock, or while an apply is in progress
+// (also one that waits for its health after a boot). It tries again on
+// the next timer run, also after a boot.
+func TestTimerSkipsABusyInstance(t *testing.T) {
+	f := newFx(t, "")
+	sd := state.Dir{Path: filepath.Join(f.base, "state", "config-repo")}
+	if err := os.MkdirAll(sd.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := sd.Lock(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := f.run(); r != Busy || f.runs() != 0 {
+		t.Fatalf("run during an apply: %s, %d runs", r, f.runs())
+	}
+	_ = lock.Close()
+	if err := sd.Save(&state.State{Version: 1, InProgress: &state.InProgress{Phase: state.PhaseBoot, SHA: strings.Repeat("a", 40), Started: f.now}}); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.run(); r != Busy || f.runs() != 0 {
+		t.Fatalf("run before the health after a boot: %s, %d runs", r, f.runs())
+	}
+	if err := sd.Save(&state.State{Version: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.run(); r != OK || f.rec().Trigger != TriggerBoot {
+		t.Fatalf("run: %s, %+v", r, f.rec())
+	}
+}
+
+// TestTimerSkipsWhileAnotherHostCheckRuns: the lock of the host check.
+func TestTimerSkipsWhileAnotherHostCheckRuns(t *testing.T) {
+	f := newFx(t, "")
+	lock, err := f.r.Dir().Lock(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r := f.run(); r != Busy || f.runs() != 0 {
+		t.Fatalf("run: %s", r)
+	}
+	if r, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil || r != Busy {
+		t.Fatalf("after apply: %s %v, want busy after LockWait", r, err)
+	}
+	_ = lock.Close()
+}
+
+// TestAfterApplyCountsAsSeen: the run after an apply takes no instance
+// lock (its apply holds it), sends no notice (the message of the apply
+// shows the result), and its result counts as seen: the timer does not
+// send the same problems again. It counts as the run after a boot too.
+func TestAfterApplyCountsAsSeen(t *testing.T) {
+	f := newFx(t, "")
+	sd := state.Dir{Path: filepath.Join(f.base, "state", "config-repo")}
+	if err := os.MkdirAll(sd.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := sd.Lock(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.set(1, "firewall rule missing\n")
+	res, err := f.r.AfterApply(context.Background(), "config-repo")
+	if err != nil || res != Problems {
+		t.Fatalf("after apply: %s %v", res, err)
+	}
+	_ = lock.Close()
+	if n := f.notices(); len(n) != 0 {
+		t.Fatalf("notices %q", n)
+	}
+	rec := f.rec()
+	if rec.Trigger != "apply config-repo" || rec.SentKey != rec.Key || rec.BootID != "boot-1" {
+		t.Fatalf("record %+v", rec)
+	}
+	got := Lines(rec, MessageLines)
+	if !strings.HasPrefix(got, "⚠ host check: PROBLEMS (1)\n<pre>firewall rule missing</pre>") {
+		t.Fatalf("lines %q", got)
+	}
+	f.later()
+	f.run()
+	if n := f.notices(); len(n) != 0 {
+		t.Fatalf("the timer sent what the apply showed: %q", n)
+	}
+	if _, err := f.r.AfterApply(context.Background(), "../x"); err == nil {
+		t.Fatal("a bad instance name was taken")
+	}
+}
+
+// TestLinesShowFirstFive: the message of an apply shows the first five
+// lines of the problems, and the count of all.
+func TestLinesShowFirstFive(t *testing.T) {
+	f := newFx(t, "")
+	var b strings.Builder
+	for i := 1; i <= 8; i++ {
+		fmt.Fprintf(&b, "problem %d\n", i)
+	}
+	f.set(1, b.String())
+	if _, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil {
+		t.Fatal(err)
+	}
+	got := Lines(f.rec(), MessageLines)
+	if !strings.Contains(got, "PROBLEMS (8)") || !strings.Contains(got, "problem 5") || strings.Contains(got, "problem 6") {
+		t.Fatalf("lines %q", got)
+	}
+}
+
+// TestMessage: the hook of an apply reads the fresh result of its unit
+// run, and says so when there is none; neither is an error.
+func TestMessage(t *testing.T) {
+	f := newFx(t, "")
+	f.set(0, "")
+	got := Message(context.Background(), f.r, "config-repo", func(ctx context.Context, unit string) error {
+		if unit != "pullgate-host-check@config-repo.service" {
+			t.Errorf("unit %q", unit)
+		}
+		_, err := f.r.AfterApply(ctx, "config-repo")
+		return err
+	})
+	if got != "host check: OK" {
+		t.Fatalf("message %q", got)
+	}
+	got = Message(context.Background(), f.r, "other", func(context.Context, string) error { return fmt.Errorf("unit failed") })
+	if !strings.Contains(got, "no result after this apply") {
+		t.Fatalf("message %q", got)
+	}
+}
+
+// TestRunAsRootOnlyInTheUnit is in cmd/pullgate. Here: the program of the
+// check must stay a gate file at each run.
+func TestUnsafeProgramIsAFailedCheck(t *testing.T) {
+	f := newFx(t, "")
+	if err := os.Chmod(f.r.Cfg.Command[0], 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.run(); r != Failed || f.runs() != 0 {
+		t.Fatalf("run: %s, %d runs", r, f.runs())
+	}
+	if !strings.Contains(f.rec().Text, "not safe") {
+		t.Fatalf("record %+v", f.rec())
+	}
+}
+
+// TestStatus: the text of pullgate status --host.
+func TestStatus(t *testing.T) {
+	f := newFx(t, "")
+	if got := Status(nil, &state.HostCheck{}); !strings.Contains(got, "none") {
+		t.Fatalf("%q", got)
+	}
+	if got := Status(f.r.Cfg, f.rec()); !strings.Contains(got, "not run yet") || !strings.Contains(got, "heartbeat: not set") {
+		t.Fatalf("%q", got)
+	}
+	f.set(1, "a problem\n")
+	f.run()
+	got := Status(f.r.Cfg, f.rec())
+	if !strings.Contains(got, "PROBLEMS (1) since 2026-12-10 12:00 UTC") || !strings.Contains(got, "  a problem") || !strings.Contains(got, "timer: every 1h") {
+		t.Fatalf("%q", got)
+	}
+}

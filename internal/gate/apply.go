@@ -279,10 +279,10 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		e.emit(sink.Applied, ev)
 		e.Log.Info("applied", "sha", sha)
 		if wasBroken != nil {
-			e.reply(qid, withReport("✅ Applied "+code(sha)+"."+booted+" The fix forward worked: the instance is no longer broken.", report))
+			e.reply(qid, e.withHost(ctx, withReport("✅ Applied "+code(sha)+"."+booted+" The fix forward worked: the instance is no longer broken.", report)))
 			return Applied, nil
 		}
-		e.reply(qid, withReport("✅ Applied "+code(sha)+"."+booted, report))
+		e.reply(qid, e.withHost(ctx, withReport("✅ Applied "+code(sha)+"."+booted, report)))
 		return Applied, nil
 	}
 
@@ -302,7 +302,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeBroken})
 		e.emit(sink.Broken, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeFixForward})
 		e.Log.Error("the fix forward failed; the instance stays broken", "sha", sha)
-		e.reply(qid, withReport("❌ The fix forward "+code(sha)+" failed ("+failure+"). No rollback was tried. The instance stays broken.\n"+e.waysOut(), report))
+		e.reply(qid, e.withHost(ctx, withReport("❌ The fix forward "+code(sha)+" failed ("+failure+"). No rollback was tried. The instance stays broken.\n"+e.waysOut(), report)))
 		return StillBroken, nil
 	}
 	if e.Cfg.OnFailure == config.OnFailureRollback && old != "" {
@@ -325,7 +325,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		if errors.Is(rerr, errStaged) {
 			return e.stage(ctx, st, state.PhaseBootRollback, qid, report, message.CutLine(err.Error()))
 		}
-		return e.finishRollback(st, qid, sha, old, message.CutLine(err.Error()), report, rerr, false)
+		return e.finishRollback(ctx, st, qid, sha, old, message.CutLine(err.Error()), report, rerr, false)
 	}
 	// on_failure = "pause", or nothing to roll back to: hold the SHA.
 	st.Held = sha
@@ -334,7 +334,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		return "", err
 	}
 	e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeHeld})
-	e.reply(qid, withReport("❌ The apply of "+code(sha)+" failed ("+failure+"). It is held and not tried again. A newer commit will be asked, so you can fix it forward.", report))
+	e.reply(qid, e.withHost(ctx, withReport("❌ The apply of "+code(sha)+" failed ("+failure+"). It is held and not tried again. A newer commit will be asked, so you can fix it forward.", report)))
 	return Held, nil
 }
 
@@ -343,7 +343,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 // the failed apply of sha, as one line; rerr the error of the rollback,
 // nil when it passed.
 // afterBoot: health ran after the boot.
-func (e *Env) finishRollback(st *state.State, qid int64, sha, old, failure, report string, rerr error, afterBoot bool) (Result, error) {
+func (e *Env) finishRollback(ctx context.Context, st *state.State, qid int64, sha, old, failure, report string, rerr error, afterBoot bool) (Result, error) {
 	booted := ""
 	if afterBoot {
 		booted = " Health after the boot passed."
@@ -355,7 +355,7 @@ func (e *Env) finishRollback(st *state.State, qid int64, sha, old, failure, repo
 			return "", err
 		}
 		e.emit(sink.RolledBack, sink.Data{SHA: old, OldSHA: sha, Deployment: rdep})
-		e.reply(qid, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"). Rolled back to "+code(old)+"."+booted, report))
+		e.reply(qid, e.withHost(ctx, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"). Rolled back to "+code(old)+"."+booted, report)))
 		return RolledBack, nil
 	}
 	// The broken state (DESIGN.md section 10). If this save fails,
@@ -379,7 +379,7 @@ func (e *Env) finishRollback(st *state.State, qid int64, sha, old, failure, repo
 	}
 	e.emit(sink.Broken, sink.Data{SHA: old, OldSHA: sha, Deployment: rdep, Outcome: sink.OutcomeRollbackFails})
 	e.Log.Error("the apply and its rollback failed; the instance is broken", "sha", sha, "old", old)
-	e.reply(qid, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"), and the rollback to "+code(old)+" failed too ("+message.Reason(rerr.Error())+"). The host may be in a half state. The instance is now broken.\n"+e.waysOut(), report))
+	e.reply(qid, e.withHost(ctx, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"), and the rollback to "+code(old)+" failed too ("+message.Reason(rerr.Error())+"). The host may be in a half state. The instance is now broken.\n"+e.waysOut(), report)))
 	return RollbackError, nil
 }
 
@@ -477,6 +477,20 @@ func (e *Env) readReport(path string, made os.FileInfo) string {
 		b = b[:maxReport]
 	}
 	return message.Report(string(b), truncated)
+}
+
+// withHost adds the result of the host check to the message of an apply
+// or a rollback (DESIGN.md section 32). It runs after the state of the
+// apply is saved: it never changes the result, and a check that fails or
+// hangs only shows as such in the message.
+func (e *Env) withHost(ctx context.Context, text string) string {
+	if e.HostCheck == nil {
+		return text
+	}
+	if l := e.HostCheck(ctx); l != "" {
+		return text + "\n" + l
+	}
+	return text
 }
 
 // withReport adds the report of apply to a message.
