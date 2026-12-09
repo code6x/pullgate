@@ -13,4 +13,4 @@ RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
 pg_init "$@"
 mg_load
 [ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
-mg_rules summary "$PULLGATE_TREE" "${PULLGATE_OLD_TREE:-}" --backup "$BACKUP"
+mg_rules summary "$PULLGATE_TREE" "${PULLGATE_OLD_TREE:-}" --backup "$BACKUP" --backup-plan "$MG_TMP/backup.json" --instance "$NAME"

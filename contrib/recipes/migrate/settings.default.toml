@@ -18,18 +18,17 @@ migrations_dir = "migrations"
 # read it.
 # database_url_file = "/etc/pullgate/example.database-url"
 
-# The backup before each migration: "postgres", "sqlite", "mysql",
-# "command" or "none". "none" adds a warning to every question.
+# The backup before each migration, by a backup adapter: "postgres",
+# "sqlite", "mysql" or "command" (shipped in the recipe), the absolute
+# path of an outside one with its SHA-256 in backup_sha256, or "none".
+# "none" adds a warning to every question. Its settings are in
+# [backup_settings], at the end of this file.
 backup = "postgres"
-# backup_command = ["/usr/local/sbin/example-backup"]   # gets BACKUP_FILE and DATABASE_URL
-# pg_dump = "/usr/bin/pg_dump"
-# mysqldump = "/usr/bin/mysqldump"
-# sqlite3 = "/usr/bin/sqlite3"
+# backup_sha256 = ""
 
-# The backups: a folder of root (mode 0700). Default: /var/backups/pullgate/NAME
-# backup_dir = "/var/backups/pullgate/example"
-backup_keep = 5
-min_free_mib = 1024
+# The state of the recipe (root, 0700): the receipts of the backups.
+# Default: /var/lib/pullgate-migrate/NAME
+# state_dir = "/var/lib/pullgate-migrate/example"
 
 # Allow a new migration with an older version than the newest applied one
 # (only when the adapter can run one: dbmate can).
@@ -42,3 +41,15 @@ allow_repeatable_changes = false
 # Only tables of this name can be here, and only after the other keys.
 [adapter_settings]
 tool_path = "/usr/local/bin/dbmate"
+
+# The settings of the backup adapter; its describe lists the keys. The
+# file adapters take backup_dir (a folder of root, mode 0700; default
+# /var/backups/pullgate/NAME), keep and min_free_mib, and their program:
+# pg_dump, mysqldump or sqlite3; command takes command, an argv that gets
+# BACKUP_FILE and DATABASE_URL.
+[backup_settings]
+# backup_dir = "/var/backups/pullgate/example"
+keep = 5
+min_free_mib = 1024
+# pg_dump = "/usr/bin/pg_dump"
+# command = ["/usr/local/sbin/example-backup"]

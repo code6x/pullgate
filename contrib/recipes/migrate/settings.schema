@@ -11,13 +11,18 @@ python3 program /usr/bin/python3
 migrations_dir string migrations
 database_url_file string -
 backup string -
+backup_sha256 string -
+backup_settings table -
+# The old form of the backup settings: used as [backup_settings] when
+# there is no such table (backup_keep is keep, backup_command is command).
 backup_command list -
-pg_dump program /usr/bin/pg_dump
-mysqldump program /usr/bin/mysqldump
-sqlite3 program /usr/bin/sqlite3
+pg_dump program -
+mysqldump program -
+sqlite3 program -
 backup_dir string -
-backup_keep int 5
-min_free_mib int 1024
+backup_keep int -
+min_free_mib int -
+state_dir string -
 allow_out_of_order bool false
 allow_repeatable_changes bool false
 config_dir string /etc/pullgate

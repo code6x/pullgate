@@ -1,5 +1,6 @@
-"""The shared code of the migration adapters that the migrate recipe of
-pullgate ships (README.md of the recipe, "The adapter contract").
+"""The shared code of the migration and backup adapters that the migrate
+recipe of pullgate ships (README.md of the recipe, "The adapter contract"
+and "The backup contract").
 
 An adapter is a program: one JSON request on stdin, one JSON result on
 stdout, and on failure a short reason on stderr and a non-zero exit. This
@@ -19,10 +20,14 @@ import tempfile
 
 CONTRACT = "pullgate-migrate-adapter/1"
 OPS = ("describe", "inspect", "up", "status")
+BACKUP_CONTRACT = "pullgate-migrate-backup/1"
+BACKUP_OPS = ("describe", "preview", "create", "verify", "prune")
 MAX_REQUEST = 1 << 20
 MAX_FILE = 1 << 20
 MAX_FILES = 10000
-TYPES = {"string": str, "program": str, "bool": bool, "int": int, "list": list}
+TYPES = {"string": str, "program": str, "bool": bool, "int": int, "list": list, "argv": list}
+# The contract of this call: set by main from the adapter.
+_contract = [CONTRACT, OPS]
 
 
 class Fail(Exception):
@@ -49,10 +54,11 @@ def read_request(settings_spec):
         raise Fail("the request is not valid JSON")
     if not isinstance(req, dict):
         raise Fail("the request is not a JSON object")
-    if req.get("contract") != CONTRACT:
-        raise Fail("the request is not contract %s" % CONTRACT)
-    if req.get("op") not in OPS:
-        raise Fail("unknown op %r; the ops are %s" % (req.get("op"), ", ".join(OPS)))
+    contract, ops = _contract
+    if req.get("contract") != contract:
+        raise Fail("the request is not contract %s" % contract)
+    if req.get("op") not in ops:
+        raise Fail("unknown op %r; the ops are %s" % (req.get("op"), ", ".join(ops)))
     given = req.get("settings", {})
     if not isinstance(given, dict):
         raise Fail("settings is not a JSON object")
@@ -65,6 +71,10 @@ def read_request(settings_spec):
             raise Fail("the setting %r must be of type %s" % (k, t))
         if t == "program" and not v.startswith("/"):
             raise Fail("the setting %r must be an absolute path" % k)
+        if t in ("list", "argv") and not all(isinstance(x, str) for x in v):
+            raise Fail("the setting %r must be a list of strings" % k)
+        if t == "argv" and v and not v[0].startswith("/"):
+            raise Fail("the first word of the setting %r must be an absolute path" % k)
         settings[k] = v
     for k, (t, default) in settings_spec.items():
         settings.setdefault(k, default)
@@ -74,7 +84,7 @@ def read_request(settings_spec):
 
 def out(result):
     """Write the result: the contract first."""
-    doc = {"contract": CONTRACT}
+    doc = {"contract": _contract[0]}
     doc.update(result)
     sys.stdout.write(json.dumps(doc) + "\n")
     sys.stdout.flush()
@@ -193,13 +203,15 @@ def main(adapter):
     SETTINGS ({key: (type, default)}), CAN, and inspect, up and status
     functions of (req, work)."""
     work = None
+    _contract[:] = [getattr(adapter, "CONTRACT", CONTRACT), getattr(adapter, "OPS", OPS)]
     try:
         req = read_request(adapter.SETTINGS)
         op = req["op"]
         if op == "describe":
-            out({"name": adapter.NAME, "version": adapter.VERSION, "tool_tested": adapter.TOOL_TESTED,
-                 "settings": {k: {"type": t, "default": d} for k, (t, d) in adapter.SETTINGS.items()},
-                 "can": adapter.CAN})
+            d = {"name": adapter.NAME, "version": adapter.VERSION, "tool_tested": adapter.TOOL_TESTED,
+                 "settings": {k: {"type": t, "default": v} for k, (t, v) in adapter.SETTINGS.items()}}
+            d.update(adapter.DESCRIBE if hasattr(adapter, "DESCRIBE") else {"can": adapter.CAN})
+            out(d)
             return 0
         work = Work()
         out(getattr(adapter, op)(req, work))
@@ -216,6 +228,39 @@ def main(adapter):
     finally:
         if work:
             work.close()
+
+
+def self_uid():
+    """The uid that may own a file besides root: the user that runs the
+    adapter. In tests (not as root), PULLGATE_RECIPE_TEST_UID changes it,
+    as in lib/common.sh."""
+    u = os.getuid()
+    if u != 0 and os.environ.get("PULLGATE_RECIPE_TEST_UID", "").isdigit():
+        u = int(os.environ["PULLGATE_RECIPE_TEST_UID"])
+    return u
+
+
+def safe_parents(path):
+    """path and every folder above it: real folders of root (or the user
+    that runs this), not writable by group or others; above the leaf, a
+    folder writable by all only with the sticky bit and of root (like
+    /tmp). The checks of DESIGN.md section 4, as pg_safe_parents."""
+    if not path.startswith("/"):
+        raise Fail("%s is not an absolute path. Fix: use an absolute path" % path)
+    p, leaf = path, True
+    while True:
+        st = os.lstat(p)
+        if stat.S_ISLNK(st.st_mode):
+            raise Fail("%s is a symlink. Fix: use a path with no symlink" % p)
+        if not stat.S_ISDIR(st.st_mode):
+            raise Fail("%s is not a folder. Fix: make it a folder of root with mode 0755" % p)
+        if st.st_uid not in (0, self_uid()):
+            raise Fail("%s is owned by uid %d, not by root. Fix: chown root:root %s" % (p, st.st_uid, p))
+        if st.st_mode & 0o022 and (leaf or not st.st_mode & 0o1000 or st.st_uid != 0):
+            raise Fail("%s can be written by group or others (mode %o). Fix: chmod go-w %s" % (p, st.st_mode & 0o7777, p))
+        if p == "/":
+            return
+        p, leaf = os.path.dirname(p), False
 
 
 def load_lib():

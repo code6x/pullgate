@@ -1,0 +1,37 @@
+{
+ "settings": {
+  "backup_dir": "@WORK@/backups",
+  "keep": 5,
+  "min_free_mib": 1,
+  "command": [
+   "@FAKE@"
+  ]
+ },
+ "env": {
+  "FAKEDUMP_KIND": "command"
+ },
+ "url": "postgres://app:@SECRET@@db.example.com:5432/appdb",
+ "other_url": "postgres://app:@SECRET@@db.example.com:5432/otherdb",
+ "cases": {
+  "preview": {},
+  "create_verify": {},
+  "not_finished": {},
+  "old_file": {},
+  "other_target": {},
+  "prune": {
+   "keep": 2,
+   "settings": {
+    "keep": 2
+   },
+   "keep_me": "@WORK@/backups/keep-me.txt"
+  },
+  "create_fails": {
+   "env": {
+    "FAKEDUMP_FAIL": "1"
+   }
+  },
+  "partial": {
+   "skip": "the command adapter cannot read the form of your backup"
+  }
+ }
+}

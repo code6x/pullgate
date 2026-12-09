@@ -40,135 +40,36 @@ mg_rules approved "$PULLGATE_TREE" "${PULLGATE_OLD_TREE:-}" >"$MG_TMP/approved" 
 mg_url
 mg_copy
 
-# 4. The folder of this instance (root, 0700): the backups. The mark that
-# up ran once is next to it.
-bdir=$(pg_setting backup_dir)
-[ -n "$bdir" ] || bdir=/var/backups/pullgate/$NAME
-case $bdir in
-/*) ;;
-*) pg_die "backup_dir in $PG_SETTINGS is not an absolute path. Fix: use an absolute path." ;;
-esac
-case $bdir in
-*"'"* | *'"'*) pg_die "backup_dir in $PG_SETTINGS holds a quote. Fix: use a path with no quote." ;;
-esac
-if [ ! -d "$bdir" ]; then
-	mkdir -p -- "$bdir"
-	chmod 0700 -- "$bdir"
-fi
-pg_safe_parents "$bdir"
-m=$(stat -c '%a' -- "$bdir")
-[ $((0$m & 077)) -eq 0 ] || pg_die "apply: $bdir can be read by group or others (mode $m). Fix: chmod 0700 $bdir, and use a folder of its own for each instance. Nothing was changed."
+# 4. The state of the recipe for this instance (root, 0700).
+mg_state
 
-# The backup. A failed backup migrates nothing.
+# The backup, by the backup adapter: create, then verify, before any
+# migration. If either fails, nothing is migrated. The receipt goes into
+# the report and into the state; then the old backups are pruned.
 out=
 if [ "$BACKUP" != none ]; then
-	need=$(pg_setting min_free_mib)
-	free=$(df -Pk -- "$bdir" | awk 'NR == 2 { print $4 }')
-	case $free in
-	'' | *[!0-9]*) pg_die "apply: could not read the free space of $bdir. Nothing was changed." ;;
-	esac
-	if [ $((free / 1024)) -lt "$need" ]; then
-		pg_die "apply: $bdir has $((free / 1024)) MiB free, less than min_free_mib = $need. Fix: free some space, or lower min_free_mib in $PG_SETTINGS. Nothing was changed."
-	fi
-	short=$(printf '%s' "$PULLGATE_SHA" | cut -c1-12)
-	out=$bdir/$(date +%Y%m%d-%H%M%S)-$short
-	n=1
-	while [ -e "$out" ] || [ -L "$out" ]; do
-		n=$((n + 1))
-		out=$bdir/$(date +%Y%m%d-%H%M%S)-$short-$n
-	done
-	tmp=$out.tmp
-	rm -f -- "$tmp"
-	# set -e holds in the subshell only when it is not part of an && or ||
-	# list, so a failed step stops the backup.
-	set +e
-	(
-		set -e
-		umask 077
-		case $BACKUP in
-		postgres)
-			p=$(pg_setting pg_dump)
-			pg_program "$p" pg_dump
-			PGHOST=$(mg_py url --file "$MG_URL_FILE" --part host)
-			PGPORT=$(mg_py url --file "$MG_URL_FILE" --part port)
-			PGUSER=$(mg_py url --file "$MG_URL_FILE" --part user)
-			PGPASSWORD=$(mg_py url --file "$MG_URL_FILE" --part password)
-			PGDATABASE=$(mg_py url --file "$MG_URL_FILE" --part db)
-			export PGHOST PGPORT PGUSER PGPASSWORD PGDATABASE
-			# The options of the query (sslmode and others); an unknown
-			# key stops the backup, so no option is lost.
-			for v in PGSSLMODE PGSSLROOTCERT PGSSLCERT PGSSLKEY PGCONNECT_TIMEOUT PGAPPNAME PGHOST PGPORT; do
-				x=$(mg_py url --file "$MG_URL_FILE" --part "pg:$v")
-				if [ -n "$x" ]; then
-					export "$v=$x"
-				fi
-			done
-			"$p" --format=custom --no-password --file="$tmp"
-			;;
-		mysql)
-			p=$(pg_setting mysqldump)
-			pg_program "$p" mysqldump
-			host=$(mg_py url --file "$MG_URL_FILE" --part host)
-			port=$(mg_py url --file "$MG_URL_FILE" --part port)
-			user=$(mg_py url --file "$MG_URL_FILE" --part user)
-			pass=$(mg_py url --file "$MG_URL_FILE" --part password)
-			db=$(mg_py url --file "$MG_URL_FILE" --part db)
-			q() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
-			{
-				echo "[client]"
-				echo "host=$(q "$host")"
-				[ -z "$port" ] || echo "port=$port"
-				echo "user=$(q "$user")"
-				echo "password=$(q "$pass")"
-			} >"$MG_TMP/my.cnf"
-			"$p" --defaults-extra-file="$MG_TMP/my.cnf" --single-transaction --result-file="$tmp" -- "$db"
-			;;
-		sqlite)
-			p=$(pg_setting sqlite3)
-			pg_program "$p" sqlite3
-			db=$(mg_py url --file "$MG_URL_FILE" --part path)
-			[ -n "$db" ] || pg_die "apply: the database URL is not sqlite:/ABSOLUTE/PATH. Fix: correct $MG_URL_FILE."
-			[ -f "$db" ] || pg_die "apply: the database $db does not exist."
-			"$p" -bail "$db" ".backup '$tmp'"
-			;;
-		command)
-			cmd=$(pg_setting_list backup_command)
-			[ -n "$cmd" ] || pg_die "backup = \"command\" needs backup_command in $PG_SETTINGS."
-			first=$(printf '%s\n' "$cmd" | head -n 1)
-			pg_program "$first" backup_command
-			set -f
-			IFS='
-'
-			# shellcheck disable=SC2086
-			BACKUP_FILE=$tmp DATABASE_URL=$MG_URL $cmd
-			;;
-		esac
-	)
-	rc=$?
-	set -e
-	if [ "$rc" != 0 ]; then
-		rm -f -- "$tmp"
-		pg_die "apply: the backup ($BACKUP) failed (see above). Nothing was migrated."
-	fi
-	if [ ! -s "$tmp" ]; then
-		rm -f -- "$tmp"
-		pg_die "apply: the backup ($BACKUP) wrote no file. Nothing was migrated."
-	fi
-	chmod 0600 -- "$tmp"
-	mv -- "$tmp" "$out"
-	# Keep the last backup_keep backups.
-	keep=$(pg_setting backup_keep)
-	[ "$keep" -ge 1 ] || keep=1
-	for f in "$bdir"/*; do
-		n=${f##*/}
-		if [ -f "$f" ] && [ ! -L "$f" ] && printf '%s\n' "$n" | grep -Eq '^[0-9]{8}-[0-9]{6}-[0-9a-f]{12}(-[0-9]+)?$'; then
-			printf '%s\n' "$n"
-		fi
-	done | sort -r | tail -n +$((keep + 1)) >"$MG_TMP/old-backups"
-	while IFS= read -r old; do
-		rm -f -- "${bdir:?}/${old:?}"
-	done <"$MG_TMP/old-backups"
+	since=$(date +%s)
+	mg_py backup --backup-plan "$MG_TMP/backup.json" --url-file "$MG_URL_FILE" --instance "$NAME" --sha "$PULLGATE_SHA" \
+		--since "$since" --state "$MG_STATE" --location-file "$MG_TMP/location" >"$MG_TMP/backup-report" 2>"$MG_TMP/backup.err" || {
+		head -c 65536 "$MG_TMP/backup.err" >&2
+		pg_die "apply: the backup ($BACKUP) failed. Nothing was migrated: $(tail -n 1 "$MG_TMP/backup.err")"
+	}
+	head -c 65536 "$MG_TMP/backup.err" >&2
+	[ ! -s "$MG_TMP/location" ] || out=$(cat -- "$MG_TMP/location")
+	[ -n "$out" ] || out="(see the receipt in $MG_STATE/receipts.jsonl)"
 fi
+
+# The lines of the backup in the report (where it is, how to restore it),
+# also when up failed: then the owner needs them most.
+backup_report() {
+	if [ "$BACKUP" != none ]; then
+		while IFS= read -r m; do
+			pg_report "$m"
+		done <"$MG_TMP/backup-report"
+	else
+		pg_report "no backup (backup = \"none\")"
+	fi
+}
 
 # 5. Migrate, from the private copy of the migrations, only the approved
 # IDs. Anything but a clean success or a clean refusal is uncertain: the
@@ -179,9 +80,15 @@ cd -- "$MG_TMP"
 # only with no applied commit and no mark of an earlier up: a first apply
 # that failed and is held leaves no applied commit, but the database may
 # have moved.
-# The mark is next to the backup folder, in its parent of root.
-mark=$bdir.up-ran
+mark=$MG_STATE/up-ran
 [ ! -L "$mark" ] || pg_die "apply: $mark is a symlink. Fix: remove it (it is the mark that up ran once). Nothing was changed."
+# An earlier version of the recipe kept the mark next to the backup folder.
+if [ -L "$MG_OLD_MARK" ]; then
+	pg_die "apply: $MG_OLD_MARK is a symlink. Fix: remove it, and if up ran once on this database, create $mark (mode 0600). Nothing was changed."
+fi
+if [ -e "$MG_OLD_MARK" ] && [ ! -e "$mark" ]; then
+	: >"$mark" || pg_die "apply: cannot write $mark. Nothing was changed."
+fi
 set -- --plan "$MG_TMP/plan.json" --approved "$MG_TMP/approved" --migrations "$MG_DIR" --url-file "$MG_URL_FILE"
 new_mark=
 if [ -z "${PULLGATE_OLD_TREE:-}" ] && [ ! -e "$mark" ] && [ ! -L "$mark" ]; then
@@ -203,10 +110,12 @@ case $rc in
 0) ;;
 4)
 	pg_report "not migrated: $why"
+	backup_report
 	pg_die "apply: $why. The SHA is held. Fix it forward with a new migration, or restore the backup ${out:-(none)} by hand."
 	;;
 *)
 	pg_report "the database may have changed: $ADAPTER up did not end cleanly ($why). Run the status of the migration tool and look at the database before pullgate status $NAME --resume."
+	backup_report
 	pg_die "apply: $ADAPTER up failed ($why). The database may have changed: run the status of the migration tool and look at the database before a resume. The SHA is held. Fix it forward with a new migration, or restore the backup ${out:-(none)} by hand."
 	;;
 esac
@@ -215,9 +124,5 @@ esac
 while IFS= read -r m; do
 	pg_report "$m"
 done <"$MG_TMP/ran"
-if [ -n "$out" ]; then
-	pg_report "backup: $out"
-else
-	pg_report "no backup (backup = \"none\")"
-fi
+backup_report
 echo "migrate: done."

@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+"""The sqlite backup adapter of the migrate recipe of pullgate: sqlite3
+.backup of the database file of the URL (sqlite:/ABSOLUTE/PATH). A file
+with no SQLite header is not a finished backup."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import filebackup as fb  # noqa: E402
+
+NAME = "sqlite"
+VERSION = "1.0.0"
+TOOL_TESTED = "sqlite3 3"
+WHAT = "sqlite3 .backup of the database file"
+SETTINGS = dict(fb.COMMON, sqlite3=("program", "/usr/bin/sqlite3"))
+DESCRIBE = fb.describe("one database file")
+
+
+def db():
+    p = fb.dburl.part(fb.url(), "path")
+    if not p:
+        raise fb.kit.Fail("the database URL is not sqlite:/ABSOLUTE/PATH. Fix: correct the database URL file")
+    return p
+
+
+def covers(req):
+    return "sqlite file %s" % db()
+
+
+def dump(req, work, tmp):
+    p = db()
+    if not os.path.isfile(p):
+        raise fb.kit.Fail("the database %s does not exist" % p)
+    rc, _ = work.run([req["settings"]["sqlite3"], "-bail", p, ".backup '%s'" % tmp])
+    return rc
+
+
+def finished(path):
+    with open(path, "rb") as f:
+        if f.read(16) != b"SQLite format 3\x00":
+            raise fb.kit.Fail("the backup %s is not an SQLite file: it is not finished" % path)
+
+
+def restore(path):
+    return ["stop the app, then copy %s over the database file" % path]
+
+
+fb.ops(sys.modules[__name__])
+
+if __name__ == "__main__":
+    sys.exit(fb.kit.main(sys.modules[__name__]))

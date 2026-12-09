@@ -1,0 +1,50 @@
+#!/usr/bin/env python3
+"""The postgres backup adapter of the migrate recipe of pullgate: pg_dump
+--format=custom of the database of the URL. The password and the query
+keys go to pg_dump by libpq variables, never in argv."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import filebackup as fb  # noqa: E402
+
+NAME = "postgres"
+VERSION = "1.0.0"
+TOOL_TESTED = "pg_dump 16"
+WHAT = "pg_dump --format=custom of the database"
+SETTINGS = dict(fb.COMMON, pg_dump=("program", "/usr/bin/pg_dump"))
+DESCRIBE = fb.describe("one database")
+
+
+def covers(req):
+    u = fb.url()
+    return "postgres database %s on %s:%s" % (fb.dburl.part(u, "db"), fb.dburl.part(u, "host"), fb.dburl.part(u, "port") or "5432")
+
+
+def dump(req, work, tmp):
+    u = fb.url()
+    env = {"PGHOST": fb.dburl.part(u, "host"), "PGPORT": fb.dburl.part(u, "port"), "PGUSER": fb.dburl.part(u, "user"),
+           "PGPASSWORD": fb.dburl.part(u, "password"), "PGDATABASE": fb.dburl.part(u, "db")}
+    # The options of the query (sslmode and others); an unknown key stops
+    # the backup, so no option is lost.
+    for v in ("PGSSLMODE", "PGSSLROOTCERT", "PGSSLCERT", "PGSSLKEY", "PGCONNECT_TIMEOUT", "PGAPPNAME", "PGHOST", "PGPORT"):
+        x = fb.dburl.part(u, "pg:" + v)
+        if x:
+            env[v] = x
+    rc, _ = work.run([req["settings"]["pg_dump"], "--format=custom", "--no-password", "--file=" + tmp], env)
+    return rc
+
+
+def finished(path):
+    pass
+
+
+def restore(path):
+    return ["pg_restore --clean --if-exists -d DATABASE %s" % path]
+
+
+fb.ops(sys.modules[__name__])
+
+if __name__ == "__main__":
+    sys.exit(fb.kit.main(sys.modules[__name__]))

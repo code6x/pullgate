@@ -1,0 +1,35 @@
+{
+ "settings": {
+  "backup_dir": "@WORK@/backups",
+  "keep": 5,
+  "min_free_mib": 1,
+  "pg_dump": "@FAKE@"
+ },
+ "env": {
+  "FAKEDUMP_KIND": "pg_dump"
+ },
+ "url": "postgres://app:@SECRET@@db.example.com:5432/appdb",
+ "other_url": "postgres://app:@SECRET@@db.example.com:5432/otherdb",
+ "cases": {
+  "preview": {},
+  "create_verify": {},
+  "not_finished": {},
+  "old_file": {},
+  "other_target": {},
+  "prune": {
+   "keep": 2,
+   "settings": {
+    "keep": 2
+   },
+   "keep_me": "@WORK@/backups/keep-me.txt"
+  },
+  "create_fails": {
+   "env": {
+    "FAKEDUMP_FAIL": "1"
+   }
+  },
+  "partial": {
+   "skip": "pg_dump exits non-zero when it cannot finish; a custom dump has no end marker to check"
+  }
+ }
+}

@@ -1,0 +1,37 @@
+{
+ "settings": {
+  "backup_dir": "@WORK@/backups",
+  "keep": 5,
+  "min_free_mib": 1,
+  "mysqldump": "@FAKE@"
+ },
+ "env": {
+  "FAKEDUMP_KIND": "mysqldump"
+ },
+ "url": "mysql://app:@SECRET@@db.example.com:3306/appdb",
+ "other_url": "mysql://app:@SECRET@@db.example.com:3306/otherdb",
+ "cases": {
+  "preview": {},
+  "create_verify": {},
+  "not_finished": {},
+  "old_file": {},
+  "other_target": {},
+  "prune": {
+   "keep": 2,
+   "settings": {
+    "keep": 2
+   },
+   "keep_me": "@WORK@/backups/keep-me.txt"
+  },
+  "create_fails": {
+   "env": {
+    "FAKEDUMP_FAIL": "1"
+   }
+  },
+  "partial": {
+   "env": {
+    "FAKEDUMP_PARTIAL": "1"
+   }
+  }
+ }
+}

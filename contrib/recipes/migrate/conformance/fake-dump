@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""A fake backup program for the conformance suite of the backup adapters
+(README.md of the recipe, "The conformance suite"): pg_dump, mysqldump,
+sqlite3 or a backup command (FAKEDUMP_KIND). It writes a small file of the
+right form and never connects anywhere.
+
+  FAKEDUMP_FAIL     exit 1 with no file
+  FAKEDUMP_PARTIAL  write a file that is cut short, and exit 0
+"""
+
+import os
+import sys
+
+kind = os.environ["FAKEDUMP_KIND"]
+partial = bool(os.environ.get("FAKEDUMP_PARTIAL"))
+if os.environ.get("FAKEDUMP_FAIL"):
+    print("error: connection refused", file=sys.stderr)
+    sys.exit(1)
+args = sys.argv[1:]
+if kind == "pg_dump":
+    out = [a[len("--file="):] for a in args if a.startswith("--file=")][0]
+    body = b"PGDMP" + b"\x00" * 64
+elif kind == "mysqldump":
+    out = [a[len("--result-file="):] for a in args if a.startswith("--result-file=")][0]
+    body = b"-- MySQL dump\nCREATE TABLE a (id int);\n" + (b"" if partial else b"-- Dump completed on 2026-01-01\n")
+elif kind == "sqlite3":
+    cmd = args[-1]
+    out = cmd[len(".backup '"):-1]
+    body = (b"SQLite format 3\x00" if not partial else b"SQLite") + b"\x00" * 84
+else:
+    out = os.environ["BACKUP_FILE"]
+    body = b"backup\n"
+with open(out, "wb") as f:
+    f.write(body)

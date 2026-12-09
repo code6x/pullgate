@@ -1256,8 +1256,9 @@ never runs, for example after a held failure moved the database ahead of
 the applied commit. Only the first apply, when every migration of the
 folder is approved, counts such IDs as "already applied". The first apply
 means no applied commit **and** no earlier `up` of the instance: `apply`
-writes a root-only mark next to `backup_dir` before the first `up`, and removes
-it only after a clean refusal. So a first apply that failed and is held
+writes a root-only mark (`up-ran` in the recipe's `state_dir`) before the
+first `up`, and removes it only after a clean refusal. The mark of an
+earlier version of the recipe (`BACKUP_DIR.up-ran`) still counts. So a first apply that failed and is held
 (no applied commit yet, but the database moved) is not first again. A result of
 `up` that is not a clean success or a clean refusal, or that names an ID
 that was not approved, is uncertain: the SHA is held (`on_failure =
@@ -1265,6 +1266,25 @@ that was not approved, is uncertain: the SHA is held (`on_failure =
 runs as the user of the command (root for `apply` and `health`): it is
 trusted like the tool itself, so the owner pins an outside one by its
 SHA-256 and reads it first.
+
+*The backup adapters.* The same rules: a name (`backups/NAME`) or a path
+in the host settings, pinned by `backup_sha256`, never chosen by a commit.
+`preview` runs as the check user with no URL. `create` and `verify` run as
+root after the tap, before `up`, with the URL in `PULLGATE_DB_URL`: a
+backup that fails either one migrates nothing, so a "started" or partial
+backup, an old file or a backup of another database does not let a
+migration through. The receipt goes to the owner's chat, so the recipe
+refuses one that holds the URL, its password, a URL with a password, or
+something like a token or a signed URL (a text match: it can miss a
+secret in another form, so an outside adapter must leave secrets out; a
+weak password that is also a name of the URL, the instance or the
+settings, such as `postgres`, is not told apart from that name). When
+`create` or `verify` fails, the error of the apply (in the log of the
+apply, not the chat) holds the adapter's last line only when the same
+check finds no secret in it; the adapter's stderr itself goes to the log
+of the apply, as the output of the migration tool does.
+`prune` of the shipped adapters removes only files with the exact backup
+name in the folder of the instance.
 
 *Left.* The warnings are text matches; they also fire on words in
 comments and strings, so they are hard to hide, but SQL built at run time

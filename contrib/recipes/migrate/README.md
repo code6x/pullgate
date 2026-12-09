@@ -32,8 +32,7 @@ creates it on its own here).
 
 You can start on a database that already has the migrations of the repo:
 on the first apply (no applied commit yet, and no earlier `up` of this
-instance: `apply` keeps the mark `BACKUP_DIR.up-ran`, a file of root
-next to `backup_dir`, also with `backup = "none"`), `up` counts a migration that
+instance: `apply` keeps the mark `up-ran` in `state_dir`), `up` counts a migration that
 the database has already as "already applied", and runs nothing for it.
 If you point an instance at a new, empty database, remove that mark.
 On a later apply, an approved migration that the database has already is
@@ -56,12 +55,10 @@ change the watch path too.
 | `python3` | `"/usr/bin/python3"` | the Python that reads the files |
 | `migrations_dir` | `"migrations"` | the folder in the repo |
 | `database_url_file` | | a file of root, mode 0600, with the URL; only `apply` and `health` read it |
-| `backup` | `"postgres"` in the default file | `"postgres"`, `"sqlite"`, `"mysql"`, `"command"`, or `"none"` (only when written out) |
-| `backup_command` | | with `backup = "command"`: an argv; the first word is an absolute program. It gets `BACKUP_FILE` and `DATABASE_URL` |
-| `pg_dump`, `mysqldump`, `sqlite3` | `/usr/bin/...` | the backup programs |
-| `backup_dir` | `/var/backups/pullgate/NAME` | the backups, mode 0700 |
-| `backup_keep` | `5` | how many backups stay |
-| `min_free_mib` | `1024` | the free space that the backup folder needs |
+| `backup` | `"postgres"` in the default file | a shipped backup adapter (`"postgres"`, `"sqlite"`, `"mysql"`, `"command"`: a lookup of `backups/NAME`), the absolute path of an outside one, or `"none"` (only when written out) |
+| `backup_sha256` | | the SHA-256 of the backup adapter file; required with a path |
+| `[backup_settings]` | | a table at the end of the file, passed to the backup adapter as JSON; its `describe` lists the keys. The file adapters take `backup_dir` (default `/var/backups/pullgate/NAME`, mode 0700, a folder of this instance only), `keep` (`5`: how many backups stay) and `min_free_mib` (`1024`: the free space the folder needs), and their program `pg_dump`, `mysqldump` or `sqlite3` (`/usr/bin/...`). `command` takes `command`: an argv, the first word an absolute program; it gets `BACKUP_FILE` and `DATABASE_URL` |
+| `state_dir` | `/var/lib/pullgate-migrate/NAME` | the recipe's own state (root, 0700): the receipts of the backups (`receipts.jsonl`) and the mark that `up` ran once (`up-ran`). With the old top-level `backup_dir`, the default is `BACKUP_DIR.state` |
 | `allow_out_of_order` | `false` | allow a new migration with an older version than the newest applied one; only when the adapter's `describe` says it can (dbmate can) |
 | `allow_repeatable_changes` | `false` | allow a change to an applied repeatable migration; the question gets a `WARN: ` line with the old and the new hash |
 | `config_dir` | `"/etc/pullgate"` | where `apply` reads `NAME.toml` to check `on_failure` |
@@ -90,6 +87,12 @@ backup = "postgres"
 [adapter_settings]
 tool_path = "/usr/local/bin/migrate"
 ```
+
+The old form of the backup settings still works too: `backup_dir`,
+`backup_keep`, `min_free_mib`, `pg_dump`, `mysqldump`, `sqlite3` and
+`backup_command` at the top go to the backup adapter when there is no
+`[backup_settings]` table (`backup_keep` is `keep` there, `backup_command`
+is `command`).
 
 An outside adapter:
 
@@ -137,7 +140,9 @@ order (after pullgate's own head lines):
    each allowed repeatable change.
 
 Then the adapter's text: its `WARN: ` lines first, then the list of new
-migrations and what they do. Last the kind of backup.
+migrations and what they do. Last the backup adapter's line (its
+`preview`), for example `backup: postgres, before the migration (pg_dump
+--format=custom of the database; the last 5 are kept in DIR)`.
 
 The shipped SQL adapters use the shared helper `lib/sqlwarn.py`: the new
 migrations by name, with the kinds of their statements
@@ -164,12 +169,18 @@ template.
    stops before any change. A form that it cannot read counts as wrong.
 3. The rules of `check` again, as root, and the list of approved IDs:
    the new migrations (and the allowed repeatable changes).
-4. The backup: the free space, then `pg_dump`, `mysqldump`, `sqlite3` or
-   your command, into `backup_dir`: a folder of this instance only, mode
-   0700. A failed backup stops here: nothing is migrated. Older backups
-   beyond `backup_keep` are removed (only files named
-   `YYYYMMDD-HHMMSS-SHA`). The password goes to `pg_dump` by environment
-   and to `mysqldump` in a private file, never in argv.
+4. The backup, by the backup adapter: `create` makes it and returns only
+   when it is finished, with a receipt; `verify` checks that it is
+   complete and covers the database; only then the migration. If either
+   fails, nothing is migrated. The receipt goes into the report and into
+   `state_dir/receipts.jsonl`; a receipt that holds the database URL, its
+   password or something like a token is refused before it reaches the
+   report. Then `prune` keeps the last `keep` backups of this instance.
+   The shipped adapters write one file into `backup_dir` (after a check
+   of the free space and the folder), named `YYYYMMDD-HHMMSS-SHA`, mode
+   0600; `prune` removes only files of that exact name. The password goes
+   to `pg_dump` by environment and to `mysqldump` in a private file,
+   never in argv.
 5. The adapter's `up`, with the approved IDs, a private copy of the
    migrations folder, and the URL in `PULLGATE_DB_URL` (never in argv).
    The adapter runs the tool in a private working folder (never the tree:
@@ -195,7 +206,8 @@ template.
    that the database may have changed: run the status of the migration
    tool and look at the database before `pullgate status NAME --resume`.
 6. The report: the migrations that ran, the adapter's report lines, and
-   the path of the backup.
+   the receipt of the backup: where it is, what it covers, and how to
+   restore it.
 
 ## health (root)
 
@@ -250,6 +262,44 @@ The recipe gives each call the environment of the recipe without
 seconds for `describe`, `inspect` and `status`, and reads at most 4 MiB of
 a result. `up` has no limit of its own; `apply_timeout` holds.
 
+## The backup contract
+
+A backup adapter is a program like a migration adapter: one operation per
+call, JSON on stdin and stdout, `"contract": "pullgate-migrate-backup/1"`
+first. Each request has `op`, `settings` (the `[backup_settings]`, with
+the defaults of `describe`) and `instance` (the instance name).
+
+- **`describe`**: `name`, `version`, `tool_tested`, `settings`, and
+  `backup`: `kind` (`file`: a local file, or `remote`: an ID somewhere
+  else), `scope` (one database, a set of tables, a cluster …) and `point`
+  (one point in time, or a range).
+- **`preview`** (the check user, before the question; no database):
+  `question`, 1 to 20 lines for the question.
+- **`create`** (root, after the tap, before `up`): gets `sha` and the URL
+  in `PULLGATE_DB_URL`, never in argv. Makes the backup and returns only
+  when it is finished: `receipt` with `id`, `kind`, `location`, `covers`
+  (what the backup covers), `time` (or a time range) and `restore` (the
+  steps, as lines). It checks its own preconditions (for a file: the free
+  space). **A receipt holds no secret**: it goes to the owner's chat.
+- **`verify`** (root): gets the `receipt` and `since` (the time the apply
+  began, in Unix seconds). `"result": "ok"` only when that backup is
+  complete and covers the database of the URL. A backup that was started
+  but not finished, a partial one, an old one or one of another database
+  fails.
+- **`prune`** (root, with the `receipt` of the new backup and no URL):
+  never removes the backup of that receipt, keeps the last `keep` backups
+  of this instance besides it, and
+  touches nothing else.
+
+The shipped ones and how to restore:
+
+| `backup` | how | restore |
+|---|---|---|
+| `postgres` | `pg_dump --format=custom` | `pg_restore --clean --if-exists -d DATABASE FILE` |
+| `mysql` | `mysqldump --single-transaction --comments` (a dump with no `-- Dump completed` line fails `verify`) | `mysql DATABASE < FILE` |
+| `sqlite` | `sqlite3 DB ".backup FILE"` (a file with no SQLite header fails `verify`) | stop the app, then copy `FILE` over the database file |
+| `command` | your program, with `BACKUP_FILE` and `DATABASE_URL` | as your program says |
+
 ## The conformance suite
 
 `conformance/suite.py` (in the tarball) checks an adapter against the
@@ -294,6 +344,20 @@ stays in the output limits. The cases:
 A case that does not fit the tool says `"skip": "the reason"`; a required
 case cannot be skipped.
 
+The backup adapters have their own suite, `conformance/backup_suite.py`,
+with the same use (`--adapter NAME|/PATH --profile FILE`;
+`conformance/backup-postgres.json` is an example, and `fake-dump` is its
+fake `pg_dump`, `mysqldump`, `sqlite3` or command). The profile has
+`url` and `other_url` (another database), and `make_files`. Its checks:
+`describe`, bad requests, `preview` never connects; `create_verify`;
+`not_finished` (an empty file, or a receipt of a backup that is not there,
+fails `verify`); `old_file` (`verify` with a later `since` fails);
+`other_target` (`verify` with the URL of another database fails); `prune`
+(`keep_me`: a file that is not a backup stays, and only the newest `keep`
+backups are left); and, optional, `partial` and `create_fails` (with an
+`env` that makes the backup program fail). CI runs it on the four shipped
+adapters.
+
 ## Outside adapters
 
 An outside adapter may live in its own repo. It passes the conformance
@@ -306,5 +370,5 @@ suite with its own profile and its own fake tool. Known outside adapters:
 ## Not in this recipe
 
 Down migrations (they are not used for a rollback); schema diffs from a
-live database; backup adapters (code6x/pullgate#111); backups to another
-host.
+live database; backup adapters for non-SQL databases (the contract allows
+remote backups and time ranges); backups to another host.

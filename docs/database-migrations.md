@@ -150,11 +150,24 @@ database before `pullgate status NAME --resume`.
 
 ## Backups
 
-Before each migration, `apply` checks the free space (`min_free_mib`) and
-writes a backup to `backup_dir` (default `/var/backups/pullgate/NAME`,
-mode 0700), named `YYYYMMDD-HHMMSS-SHA`, mode 0600. A failed backup stops
-the apply: nothing is migrated. It keeps the last `backup_keep` backups
-(default 5).
+Backups are adapters too (contract `pullgate-migrate-backup/1`, in
+[the recipe's README](../contrib/recipes/migrate/README.md#the-backup-contract)):
+`preview` writes the line of the question, `create` makes the backup and
+returns a receipt only when it is finished, `verify` checks that it is
+complete and covers the database, and `prune` removes old backups. Before
+each migration `apply` runs `create`, then `verify`. If either fails,
+nothing is migrated. The receipt (where the backup is, what it covers,
+how to restore it) goes into the report of the apply and into the
+recipe's state (`state_dir/receipts.jsonl`). A receipt that holds the
+database URL, its password or a token is refused before it reaches the
+report.
+
+The shipped file adapters check the free space (`min_free_mib`) and write
+a backup to `backup_dir` (default `/var/backups/pullgate/NAME`, mode
+0700), named `YYYYMMDD-HHMMSS-SHA`, mode 0600. They keep the last `keep`
+backups (default 5). An outside backup adapter is an absolute path with
+its SHA-256 in `backup_sha256`; it can make a remote backup, as long as
+`create` returns only when it is finished.
 
 | `backup` | how | restore |
 |---|---|---|
