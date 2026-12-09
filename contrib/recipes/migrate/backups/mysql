@@ -1,0 +1,59 @@
+#!/usr/bin/env python3
+"""The mysql backup adapter of the migrate recipe of pullgate: mysqldump
+--single-transaction of the database of the URL. The password goes in a
+private option file, never in argv. A dump with no "-- Dump completed" line
+at its end is not finished."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import filebackup as fb  # noqa: E402
+
+NAME = "mysql"
+VERSION = "1.0.0"
+TOOL_TESTED = "mysqldump 8"
+WHAT = "mysqldump --single-transaction of the database"
+SETTINGS = dict(fb.COMMON, mysqldump=("program", "/usr/bin/mysqldump"))
+DESCRIBE = fb.describe("one database")
+
+
+def covers(req):
+    u = fb.url()
+    return "mysql database %s on %s:%s" % (fb.dburl.part(u, "db"), fb.dburl.part(u, "host"), fb.dburl.part(u, "port") or "3306")
+
+
+def q(s):
+    return '"%s"' % s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+def dump(req, work, tmp):
+    u = fb.url()
+    cnf = os.path.join(work.dir, "my.cnf")
+    port = fb.dburl.part(u, "port")
+    with open(cnf, "w") as f:
+        os.chmod(cnf, 0o600)
+        f.write("[client]\nhost=%s\n" % q(fb.dburl.part(u, "host")))
+        if port:
+            f.write("port=%s\n" % port)
+        f.write("user=%s\npassword=%s\n" % (q(fb.dburl.part(u, "user")), q(fb.dburl.part(u, "password"))))
+    rc, _ = work.run([req["settings"]["mysqldump"], "--defaults-extra-file=" + cnf, "--single-transaction",
+                      "--result-file=" + tmp, "--", fb.dburl.part(u, "db")])
+    return rc
+
+
+def finished(path):
+    with open(path, "rb") as f:
+        f.seek(max(0, os.path.getsize(path) - 4096))
+        if b"-- Dump completed" not in f.read():
+            raise fb.kit.Fail("the backup %s has no \"-- Dump completed\" line: it is not finished" % path)
+
+
+def restore(path):
+    return ["mysql DATABASE < %s" % path]
+
+
+fb.ops(sys.modules[__name__])
+
+if __name__ == "__main__":
+    sys.exit(fb.kit.main(sys.modules[__name__]))

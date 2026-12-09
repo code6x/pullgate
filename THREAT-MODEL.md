@@ -1266,6 +1266,19 @@ runs as the user of the command (root for `apply` and `health`): it is
 trusted like the tool itself, so the owner pins an outside one by its
 SHA-256 and reads it first.
 
+*The backup adapters.* The same rules: a name (`backups/NAME`) or a path
+in the host settings, pinned by `backup_sha256`, never chosen by a commit.
+`preview` runs as the check user with no URL. `create` and `verify` run as
+root after the tap, before `up`, with the URL in `PULLGATE_DB_URL`: a
+backup that fails either one migrates nothing, so a "started" or partial
+backup, an old file or a backup of another database does not let a
+migration through. The receipt goes to the owner's chat, so the recipe
+refuses one that holds the URL, its password, a URL with a password, or
+something like a token or a signed URL (a text match: it can miss a
+secret in another form, so an outside adapter must leave secrets out).
+`prune` of the shipped adapters removes only files with the exact backup
+name in the folder of the instance.
+
 *Left.* The warnings are text matches; they also fire on words in
 comments and strings, so they are hard to hide, but SQL built at run time
 can still miss them. A migration runs as the database user of the URL,

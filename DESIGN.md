@@ -2862,7 +2862,16 @@ the first apply, when every migration is approved, does that count as
 clean refusal is uncertain: the SHA is held, and the report says that the
 database may have changed. The URL is in a root-only file that the check
 user never reads. `conformance/suite.py` is the conformance suite that
-every adapter passes; CI runs it on the shipped ones.
+every adapter passes; CI runs it on the shipped ones. Backups are
+adapters too (`pullgate-migrate-backup/1`: `describe`, `preview`,
+`create`, `verify`, `prune`): `postgres`, `mysql`, `sqlite` and `command`
+are shipped (`backups/NAME`), an outside one is a path pinned by
+`backup_sha256`. `create`, then `verify`, run before `up`; if either
+fails, nothing is migrated. The receipt goes into the report and the
+recipe's state (`state_dir`), and a receipt that holds the URL, its
+password or a token is refused first. `backup = "none"` gives the first
+`WARN: ` line of the question. `conformance/backup_suite.py` is their
+suite.
 
 ## 25. The drift report (`pullgate drift`)
 

@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""The command backup adapter of the migrate recipe of pullgate: your own
+program (command, an argv; the first word is an absolute path) writes the
+backup to BACKUP_FILE. It gets the URL in DATABASE_URL."""
+
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import filebackup as fb  # noqa: E402
+
+NAME = "command"
+VERSION = "1.0.0"
+TOOL_TESTED = "any"
+WHAT = "your backup command"
+SETTINGS = dict(fb.COMMON, command=("argv", []))
+DESCRIBE = fb.describe("what your command backs up")
+
+
+def covers(req):
+    u = fb.url()
+    try:
+        target = "%s/%s" % (fb.dburl.part(u, "host"), fb.dburl.part(u, "db"))
+    except ValueError:
+        target = "the database of the URL"
+    return "the backup of %s by %s" % (target, os.path.basename(req["settings"]["command"][0]) if req["settings"]["command"] else "?")
+
+
+def dump(req, work, tmp):
+    cmd = req["settings"]["command"]
+    if not cmd:
+        raise fb.kit.Fail("backup = \"command\" needs command in the backup settings. Fix: set command = [\"/usr/local/sbin/example-backup\"]")
+    rc, _ = work.run(cmd, {"BACKUP_FILE": tmp, "DATABASE_URL": fb.url()})
+    return rc
+
+
+def finished(path):
+    pass
+
+
+def restore(path):
+    return ["restore %s as your backup command says" % path]
+
+
+fb.ops(sys.modules[__name__])
+
+if __name__ == "__main__":
+    sys.exit(fb.kit.main(sys.modules[__name__]))

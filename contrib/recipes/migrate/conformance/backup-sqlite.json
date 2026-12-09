@@ -1,0 +1,41 @@
+{
+ "settings": {
+  "backup_dir": "@WORK@/backups",
+  "keep": 5,
+  "min_free_mib": 1,
+  "sqlite3": "@FAKE@"
+ },
+ "env": {
+  "FAKEDUMP_KIND": "sqlite3"
+ },
+ "url": "sqlite:@WORK@/app.db",
+ "other_url": "sqlite:@WORK@/other.db",
+ "cases": {
+  "preview": {},
+  "create_verify": {},
+  "not_finished": {},
+  "old_file": {},
+  "other_target": {},
+  "prune": {
+   "keep": 2,
+   "settings": {
+    "keep": 2
+   },
+   "keep_me": "@WORK@/backups/keep-me.txt"
+  },
+  "create_fails": {
+   "env": {
+    "FAKEDUMP_FAIL": "1"
+   }
+  },
+  "partial": {
+   "env": {
+    "FAKEDUMP_PARTIAL": "1"
+   }
+  }
+ },
+ "make_files": [
+  "@WORK@/app.db",
+  "@WORK@/other.db"
+ ]
+}
