@@ -138,7 +138,7 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 		e.emit(sink.Applied, sink.Data{SHA: sha, OldSHA: sha, Deployment: dep})
 		e.clearDrift()
 		e.Log.Info("applied again", "sha", sha)
-		e.reply(q.ID, withReport("✅ Applied "+code(sha)+" again. The next drift run checks the host.", report))
+		e.reply(q.ID, e.withHost(ctx, withReport("✅ Applied "+code(sha)+" again. The next drift run checks the host.", report)))
 		return Applied, nil
 	}
 	st.Held, st.InProgress = sha, nil
@@ -147,7 +147,7 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 	}
 	e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: sha, Deployment: dep, Outcome: sink.OutcomeHeld})
 	e.Log.Error("the apply of the same commit again failed; it is held", "sha", sha)
-	e.reply(q.ID, withReport("❌ The apply of "+code(sha)+" again failed ("+message.Reason(err.Error())+"). No rollback: there is no older commit to go to. It is held, and the applied commit stays "+code(sha)+". A newer commit will be asked, so you can fix it forward.", report))
+	e.reply(q.ID, e.withHost(ctx, withReport("❌ The apply of "+code(sha)+" again failed ("+message.Reason(err.Error())+"). No rollback: there is no older commit to go to. It is held, and the applied commit stays "+code(sha)+". A newer commit will be asked, so you can fix it forward.", report)))
 	return Held, nil
 }
 

@@ -1,0 +1,627 @@
+package hostcheck
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"html"
+	"io/fs"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/state"
+)
+
+// The results of one "pullgate host-check".
+type Result string
+
+const (
+	// NoHostCheck: listener.toml has no [host_check] table.
+	NoHostCheck Result = "no-host-check"
+	// NotDue: a timer run, but the interval has not passed and there
+	// was no boot since the last run.
+	NotDue Result = "not-due"
+	// Busy: another host check run, an apply or a run of an instance
+	// holds a lock; the next timer run tries again.
+	Busy Result = "busy"
+	// The check ran: its exit was 0, 1, or something else.
+	OK       Result = "ok"
+	Problems Result = "problems"
+	Failed   Result = "failed"
+)
+
+// The triggers of a run, as the record keeps them.
+const (
+	TriggerTimer = "timer"
+	TriggerBoot  = "boot"
+	// TriggerFirst is the first run ever (no record yet).
+	TriggerFirst = "first"
+	// TriggerApply is followed by a space and the instance name.
+	TriggerApply = "apply"
+)
+
+// UnitEnv is set by the units of the host check. As root, the check runs
+// only there: a run by hand would have no read-only sandbox.
+const UnitEnv = "PULLGATE_HOST_CHECK_UNIT"
+
+// ListenerUnit is the unit of the listener; the heartbeat needs it active.
+const ListenerUnit = "pullgate-listen.service"
+
+// AliveMax is the oldest time of the listener's alive file that still
+// counts as a live listener.
+const AliveMax = 10 * time.Minute
+
+// PingTimeout is the time limit of one heartbeat ping.
+const PingTimeout = 10 * time.Second
+
+// MessageLines is the most lines of the check that the message of an
+// apply shows; NoticeLines the most that a notice shows; KeepLines the
+// most that the record keeps.
+const (
+	MessageLines = 5
+	NoticeLines  = 10
+	KeepLines    = 20
+)
+
+// MaxOutput is the most output of the check that is kept (its end).
+const MaxOutput = 64 << 10
+
+// DefaultBootIDFile is the kernel's boot ID: new on each boot.
+const DefaultBootIDFile = "/proc/sys/kernel/random/boot_id"
+
+// cmdPath is the PATH of the check command.
+const cmdPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// Runner runs the host check. Fields with a nil or zero value get the
+// production default.
+type Runner struct {
+	Cfg *config.HostCheck // nil: no host check
+	// Instances are the instances of listener.toml: a timer run takes
+	// the lock of each, so it never runs during an apply.
+	Instances []string
+	// AliveFile is the listener's alive file (listener.AliveFile).
+	AliveFile string
+	StateBase string     // /var/lib/pullgate
+	Spool     spool.Dirs // Base/_host
+	Owners    spool.Owners
+	UID       uint32 // root: the owner of the gate files
+	Host      string // the host name in the notices
+	Log       *slog.Logger
+	Now       func() time.Time
+	// BootIDFile: "" is DefaultBootIDFile. Only tests set it.
+	BootIDFile string
+	// HTTP is the client of the heartbeat; nil is NewHTTPClient().
+	HTTP *http.Client
+	// ListenerActive says whether the listener unit is active; nil asks
+	// systemctl.
+	ListenerActive func(ctx context.Context) bool
+	// LockWait is how long a run after an apply waits for the lock of
+	// the host check; 0 is the timeout of the check plus one minute.
+	LockWait time.Duration
+}
+
+// Dir is the state folder of the host check: StateBase/_host.
+func (r *Runner) Dir() state.Dir {
+	return state.Dir{Path: filepath.Join(r.StateBase, state.HostDirName)}
+}
+
+func (r *Runner) now() time.Time {
+	if r.Now != nil {
+		return r.Now()
+	}
+	return time.Now()
+}
+
+// Prepare makes the folders of the host check as root: the state folder
+// (root, 0700) and the outbox. It runs before the sandbox of the unit
+// (ExecStartPre=+), where these paths cannot be made.
+func (r *Runner) Prepare() error {
+	d := r.Dir()
+	if err := os.MkdirAll(d.Path, 0o700); err != nil {
+		return fmt.Errorf("make %s: %w", d.Path, err)
+	}
+	if err := os.Chmod(d.Path, 0o700); err != nil {
+		return err
+	}
+	return r.Spool.Ensure(r.UID, r.Owners)
+}
+
+// Run is one timer run: it runs the check when the interval has passed
+// or a boot happened since the last run, and when no apply or run of any
+// instance holds its lock (it never sees a half-applied host). It sends
+// a notice when the result differs from what the owner saw last.
+func (r *Runner) Run(ctx context.Context) (Result, error) {
+	if r.Cfg == nil {
+		r.Log.Info("no host check: listener.toml has no [host_check] table; nothing to do")
+		return NoHostCheck, nil
+	}
+	d := r.Dir()
+	lock, err := d.Lock(false)
+	if errors.Is(err, state.ErrBusy) {
+		r.Log.Info("busy: another host check run holds the lock; no timer run now")
+		return Busy, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("the lock of the host check: %w. Fix: run pullgate doctor", err)
+	}
+	defer func() { _ = lock.Close() }()
+	rec, err := d.LoadHostCheck()
+	if err != nil {
+		return "", err
+	}
+	now := r.now()
+	boot := r.bootID()
+	trigger := ""
+	switch {
+	case rec.RunAt.IsZero():
+		trigger = TriggerFirst
+	case boot != "" && rec.BootID != boot:
+		trigger = TriggerBoot
+	case r.Cfg.Every > 0 && due(now, rec.RunAt, r.Cfg.Every):
+		trigger = TriggerTimer
+	case strings.HasPrefix(rec.Trigger, TriggerApply+" ") && rec.Result != state.HostStarted && rec.Key != rec.SentKey:
+		// The apply did not show this result in full (it stopped
+		// waiting, or cut the lines): the next timer run sends it, also
+		// with interval = "off".
+		trigger = TriggerTimer
+	default:
+		r.Log.Info("not due: the interval has not passed, and there was no boot since the last run", "last", rec.RunAt, "interval", r.Cfg.Interval)
+		return NotDue, nil
+	}
+	locks, why := r.instanceLocks()
+	defer func() {
+		for _, l := range locks {
+			_ = l.Close()
+		}
+	}()
+	if why != "" {
+		r.Log.Info("busy: " + why + "; the next timer run tries again")
+		return Busy, nil
+	}
+	return r.check(ctx, d, rec, trigger, boot)
+}
+
+// due says whether a timer run is due: every has passed since last (with
+// one minute of slack for the timer), or the clock went back.
+func due(now, last time.Time, every time.Duration) bool {
+	if last.IsZero() {
+		return true
+	}
+	d := now.Sub(last)
+	return d < 0 || d >= every-time.Minute
+}
+
+// instanceLocks takes the lock of each instance with no wait, and
+// checks that no apply is in progress (also one staged for a boot,
+// whose health after the boot has not run yet). why is "" when all is
+// free; else the caller closes the locks and skips the run.
+func (r *Runner) instanceLocks() ([]*os.File, string) {
+	var locks []*os.File
+	for _, n := range r.Instances {
+		sd := state.Dir{Path: filepath.Join(r.StateBase, n)}
+		l, err := sd.LockReadOnly()
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // never ran: nothing applied
+		}
+		if errors.Is(err, state.ErrBusy) {
+			return locks, "a run or an apply of instance " + n + " holds its lock"
+		}
+		if err != nil {
+			return locks, "the lock of instance " + n + " cannot be taken (" + err.Error() + ")"
+		}
+		locks = append(locks, l)
+		st, err := sd.Load()
+		if err != nil {
+			return locks, "the state of instance " + n + " cannot be read (" + err.Error() + ")"
+		}
+		if st.InProgress != nil {
+			// Also an apply that was cut off: then the timer runs stop
+			// until the owner resolves it (pullgate status NAME), the
+			// heartbeat stops, and doctor reports the old last run.
+			r.Log.Warn("busy: an apply of instance "+n+" is in progress, or was cut off; no host check run until it ends", "instance", n, "phase", st.InProgress.Phase)
+			return locks, "an apply of instance " + n + " is in progress (phase " + st.InProgress.Phase + ")"
+		}
+	}
+	return locks, ""
+}
+
+// AfterApply is the run after an apply, a rollback or a health after the
+// boot of instance name. That run holds the lock of its instance, so this
+// takes no instance lock; it waits for the lock of the host check. The
+// owner sees the result in the message of the apply, so it sends no
+// notice.
+func (r *Runner) AfterApply(ctx context.Context, name string) (Result, error) {
+	if r.Cfg == nil {
+		r.Log.Info("no host check: listener.toml has no [host_check] table; nothing to do")
+		return NoHostCheck, nil
+	}
+	if !config.ValidName(name) {
+		return "", fmt.Errorf("%q is not an instance name. Fix: give the name of the instance that was applied", name)
+	}
+	d := r.Dir()
+	wait := r.LockWait
+	if wait == 0 {
+		wait = r.Cfg.Timeout.Duration + time.Minute
+	}
+	until := time.Now().Add(wait)
+	var lock *os.File
+	for {
+		l, err := d.Lock(false)
+		if err == nil {
+			lock = l
+			break
+		}
+		if !errors.Is(err, state.ErrBusy) {
+			return "", fmt.Errorf("the lock of the host check: %w. Fix: run pullgate doctor", err)
+		}
+		if time.Now().After(until) {
+			r.Log.Warn("busy: another host check run held the lock too long; no run after this apply", "instance", name)
+			return Busy, nil
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	defer func() { _ = lock.Close() }()
+	rec, err := d.LoadHostCheck()
+	if err != nil {
+		return "", err
+	}
+	return r.check(ctx, d, rec, TriggerApply+" "+name, r.bootID())
+}
+
+// check runs the command, writes the record, sends the notice that the
+// result needs and pings the heartbeat. The record says "started" while
+// the command runs, so a run that is killed never reads as OK.
+func (r *Runner) check(ctx context.Context, d state.Dir, rec *state.HostCheck, trigger, boot string) (Result, error) {
+	now := r.now()
+	rec.RunAt, rec.Trigger, rec.Result, rec.Exit = now, trigger, state.HostStarted, -1
+	if boot != "" {
+		rec.BootID = boot
+	}
+	if err := d.SaveHostCheck(rec); err != nil {
+		return "", fmt.Errorf("write the host check record: %w. Fix: run pullgate doctor", err)
+	}
+	out, exit, why := r.runCommand(ctx)
+	if ctx.Err() != nil {
+		return "", fmt.Errorf("the host check was stopped: %w", ctx.Err())
+	}
+	res := r.result(rec, out, exit, why)
+	r.Log.Info("host check", "trigger", trigger, "result", string(res), "exit", exit, "problems", rec.Problems)
+	if strings.HasPrefix(trigger, TriggerApply+" ") {
+		// No notice: the message of the apply shows this result. Message
+		// marks it as seen once it has it (MarkShown); a result that the
+		// apply did not get stays unseen, so the timer sends it.
+	} else if rec.Key != rec.SentKey {
+		if r.notice(rec, now, trigger) {
+			rec.SentKey, rec.SentAt = rec.Key, now
+		}
+	}
+	rec.Ping, rec.PingAt = r.heartbeat(ctx, res == OK), r.now()
+	if err := d.SaveHostCheck(rec); err != nil {
+		return "", fmt.Errorf("write the host check record: %w. Fix: run pullgate doctor", err)
+	}
+	return res, nil
+}
+
+// runCommand runs the check as root with the timeout. exit is -1 for a
+// timeout, a signal or no start; why then says which.
+func (r *Runner) runCommand(parent context.Context) (out string, exit int, why string) {
+	argv := r.Cfg.Command
+	if err := config.CheckProgram(argv[0], r.UID); err != nil {
+		return "", -1, "the program is not safe: " + err.Error()
+	}
+	ctx, cancel := context.WithTimeout(parent, r.Cfg.Timeout.Duration)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...) //nolint:gosec // argv comes from root's listener.toml (rule 1)
+	cmd.Env = []string{"PATH=" + cmdPath, "LANG=C.UTF-8", "PULLGATE_HOST_CHECK=1"}
+	cmd.Dir = "/"
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
+	buf := &tailBuf{}
+	cmd.Stdout, cmd.Stderr = buf, buf
+	err := cmd.Run()
+	out = string(buf.b)
+	switch {
+	case err == nil:
+		return out, 0, ""
+	case parent.Err() != nil:
+		return out, -1, "stopped"
+	case ctx.Err() != nil:
+		return out, -1, "timed out after " + r.Cfg.Timeout.String()
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() >= 0 {
+		return out, ee.ExitCode(), ""
+	}
+	if errors.As(err, &ee) {
+		return out, -1, "killed by a signal"
+	}
+	return out, -1, "it did not start: " + err.Error()
+}
+
+// result writes the result of one run into rec.
+func (r *Runner) result(rec *state.HostCheck, out string, exit int, why string) Result {
+	now := r.now()
+	prev := rec.Key
+	rec.Exit, rec.Problems = exit, 0
+	var res Result
+	switch exit {
+	case 0:
+		res, rec.Result, rec.Key, rec.Text = OK, state.HostOK, "", ""
+	case 1:
+		lines := problemLines(out)
+		h := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+		res, rec.Result, rec.Problems = Problems, state.HostProblems, len(lines)
+		rec.Key = "problems:" + hex.EncodeToString(h[:])
+		rec.Text = strings.Join(firstN(lines, KeepLines), "\n")
+	default:
+		res, rec.Result, rec.Key = Failed, state.HostFailed, "failed"
+		t := message.Tail(out, MessageLines)
+		if why != "" {
+			t = strings.TrimSpace(t + "\n" + message.CutLine(why))
+		}
+		rec.Text = t
+	}
+	if rec.Key != prev || rec.Since.IsZero() {
+		rec.Since = now
+	}
+	return res
+}
+
+// problemLines are the lines of a check that exited 1: each cleaned and
+// cut, without empty lines.
+func problemLines(out string) []string {
+	var lines []string
+	for l := range strings.SplitSeq(out, "\n") {
+		if c := message.CutLine(message.Clean(l)); c != "" {
+			lines = append(lines, c)
+		}
+	}
+	return lines
+}
+
+func firstN(lines []string, n int) []string {
+	if len(lines) > n {
+		return lines[:n]
+	}
+	return lines
+}
+
+// Lines is the result of rec for the message of an apply (DESIGN.md
+// section 32): "host check: OK", or the head line and the first lines of
+// the check, as code.
+func Lines(rec *state.HostCheck, n int) string {
+	switch rec.Result {
+	case state.HostOK:
+		return "host check: OK"
+	case state.HostProblems:
+		s := "⚠ host check: PROBLEMS (" + strconv.Itoa(rec.Problems) + ")"
+		if t := strings.Join(firstN(strings.Split(rec.Text, "\n"), n), "\n"); strings.TrimSpace(t) != "" {
+			s += "\n<pre>" + html.EscapeString(t) + "</pre>"
+		}
+		return s
+	case state.HostFailed:
+		s := "⚠ host check failed (" + exitText(rec.Exit) + ")"
+		if o := message.Output(rec.Text, n); o != "" {
+			s += "\n" + o
+		}
+		return s
+	}
+	return "⚠ host check: no result. Fix: see journalctl -u 'pullgate-host-check*'"
+}
+
+func exitText(exit int) string {
+	if exit < 0 {
+		return "timed out, killed or did not start"
+	}
+	return "exit " + strconv.Itoa(exit)
+}
+
+// notice sends one notice of a timer or boot run, within
+// notices_per_day. It reports whether it went to the outbox.
+func (r *Runner) notice(rec *state.HostCheck, now time.Time, trigger string) bool {
+	var recent []time.Time
+	for _, t := range rec.Notices {
+		if d := now.Sub(t); d < 24*time.Hour && d > -24*time.Hour {
+			recent = append(recent, t)
+		}
+	}
+	rec.Notices = recent
+	if len(recent) >= r.Cfg.NoticesPerDay {
+		r.Log.Warn("notices_per_day of [host_check] reached; no notice now, a later run sends it", "limit", r.Cfg.NoticesPerDay)
+		return false
+	}
+	var body string
+	switch rec.Result {
+	case state.HostOK:
+		body = "✅ host check: OK again."
+	case state.HostProblems:
+		body = Lines(rec, NoticeLines) + "\nFound: " + rec.Since.UTC().Format("2006-01-02 15:04 MST")
+	default:
+		body = Lines(rec, MessageLines) + "\nSo pullgate does not know the state of the host. The next notice comes when the result changes."
+	}
+	if trigger == TriggerBoot {
+		body += "\n(the first run after a boot)"
+	}
+	head := "pullgate on <b>" + html.EscapeString(r.Host) + "</b>, host check"
+	if _, err := r.Spool.Send(r.Owners.ListenerGID, spool.Message{Kind: spool.KindNotice, Text: head + "\n" + body}); err != nil {
+		r.Log.Error("write a host check notice to the outbox", "err", err)
+		return false
+	}
+	rec.Notices = append(rec.Notices, now)
+	return true
+}
+
+// bootID is the kernel's boot ID, or "" when it cannot be read.
+func (r *Runner) bootID() string {
+	p := r.BootIDFile
+	if p == "" {
+		p = DefaultBootIDFile
+	}
+	b, err := os.ReadFile(p) //nolint:gosec // the kernel's file, or a test file
+	if err != nil {
+		r.Log.Warn("read the boot ID; no run after a boot is known", "err", err)
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// tailBuf keeps the last MaxOutput bytes of the output.
+type tailBuf struct{ b []byte }
+
+func (t *tailBuf) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if over := len(t.b) - MaxOutput; over > 0 {
+		t.b = append(t.b[:0], t.b[over:]...)
+	}
+	return len(p), nil
+}
+
+// Status is the text of "pullgate status --host" (DESIGN.md section 32):
+// the last result, its time and what started it, and the heartbeat. It
+// never shows a heartbeat URL.
+func Status(cfg *config.HostCheck, rec *state.HostCheck) string {
+	if cfg == nil {
+		return "host check: none ([host_check] is not set in listener.toml)\n"
+	}
+	t := func(x time.Time) string { return x.UTC().Format("2006-01-02 15:04 MST") }
+	var b strings.Builder
+	by := ""
+	if rec.Trigger != "" {
+		by = ", " + rec.Trigger
+	}
+	switch rec.Result {
+	case state.HostOK:
+		fmt.Fprintf(&b, "host check: OK (last run %s%s)\n", t(rec.RunAt), by)
+	case state.HostProblems:
+		fmt.Fprintf(&b, "host check: PROBLEMS (%d) since %s (last run %s%s)\n", rec.Problems, t(rec.Since), t(rec.RunAt), by)
+	case state.HostFailed:
+		fmt.Fprintf(&b, "host check: failed since %s (%s; last run %s%s)\n", t(rec.Since), exitText(rec.Exit), t(rec.RunAt), by)
+	case state.HostStarted:
+		fmt.Fprintf(&b, "host check: a run started %s%s and has no result yet (it still runs, or it was stopped or killed; see journalctl -u 'pullgate-host-check*')\n", t(rec.RunAt), by)
+	default:
+		b.WriteString("host check: not run yet\n")
+	}
+	if rec.Text != "" {
+		for l := range strings.SplitSeq(rec.Text, "\n") {
+			b.WriteString("  " + l + "\n")
+		}
+	}
+	interval := cfg.Interval
+	if cfg.Every > 0 {
+		interval = "every " + interval
+	} else {
+		interval = "off: only after applies and boots"
+	}
+	fmt.Fprintf(&b, "timer: %s\n", interval)
+	switch {
+	case cfg.HeartbeatURLFile == "":
+		b.WriteString("heartbeat: not set\n")
+	case rec.Ping == "":
+		b.WriteString("heartbeat: no ping yet\n")
+	default:
+		fmt.Fprintf(&b, "heartbeat: %s (%s)\n", pingText(rec.Ping), t(rec.PingAt))
+	}
+	return b.String()
+}
+
+func pingText(p string) string {
+	switch p {
+	case PingOK:
+		return "ping sent"
+	case PingFail:
+		return "fail ping sent"
+	case PingSilent:
+		return "no ping on purpose (problems, a failed check or a dead listener)"
+	case PingFailed:
+		return "the last ping failed; see the journal"
+	case PingBadFile:
+		return "a URL file did not pass its check; run pullgate doctor"
+	case PingNone:
+		return "not set"
+	}
+	return "unknown"
+}
+
+// AfterApplyUnit is the unit of the run after an apply of name.
+func AfterApplyUnit(name string) string { return "pullgate-host-check@" + name + ".service" }
+
+// Message runs the host check after an apply of name, in its unit, and
+// returns its lines for the message of the apply. start starts the unit
+// and waits for its end. It waits at most the timeout of the check plus
+// two minutes. With no fresh result in the record, the line says so: the
+// apply's own result never depends on it.
+//
+// room is the most characters that the lines may take in the message
+// (message.Len). Longer lines are cut to their first line and a pointer
+// to pullgate status --host; then the result is not marked as seen, so
+// the timer sends it in full.
+func Message(ctx context.Context, r *Runner, name string, room int, start func(ctx context.Context, unit string) error) string {
+	unit := AfterApplyUnit(name)
+	begin := time.Now()
+	cctx, cancel := context.WithTimeout(ctx, r.Cfg.Timeout.Duration+2*time.Minute)
+	err := start(cctx, unit)
+	cancel()
+	rec, lerr := r.Dir().LoadHostCheck()
+	if lerr == nil && rec.Trigger == TriggerApply+" "+name && !rec.RunAt.Before(begin.Add(-time.Second)) && rec.Result != state.HostStarted && rec.Result != "" {
+		l := Lines(rec, MessageLines)
+		if message.Len(l) > room {
+			first, _, _ := strings.Cut(l, "\n")
+			return first + " (the lines: pullgate status --host)"
+		}
+		r.MarkShown(ctx, rec)
+		return l
+	}
+	r.Log.Warn("host check: no result after this apply", "unit", unit, "start_failed", err != nil, "record_err", lerr)
+	return "⚠ host check: no result after this apply. Fix: see journalctl -u " + unit
+}
+
+// MarkShown records that the message of an apply shows the result of
+// seen, so the timer does not send it again (DESIGN.md section 32). It
+// takes the lock of the host check for at most 10 seconds and changes
+// the record only when it still holds that run; else it does nothing,
+// and the timer may send the same result once more (safe).
+func (r *Runner) MarkShown(ctx context.Context, seen *state.HostCheck) {
+	d := r.Dir()
+	until := time.Now().Add(10 * time.Second)
+	for {
+		l, err := d.Lock(false)
+		if err == nil {
+			defer func() { _ = l.Close() }()
+			break
+		}
+		if !errors.Is(err, state.ErrBusy) || time.Now().After(until) {
+			r.Log.Warn("host check: could not mark the result as shown; the timer may send it once more", "err", err)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	rec, err := d.LoadHostCheck()
+	if err != nil || !rec.RunAt.Equal(seen.RunAt) || rec.Trigger != seen.Trigger || rec.Key != seen.Key {
+		return
+	}
+	rec.SentKey, rec.SentAt = rec.Key, r.now()
+	if err := d.SaveHostCheck(rec); err != nil {
+		r.Log.Warn("host check: could not mark the result as shown; the timer may send it once more", "err", err)
+	}
+}

@@ -38,14 +38,16 @@ func FileHash(path string, uid uint32) (string, error) {
 }
 
 // ListenerHash hashes listener.toml without its comments and without the
-// [updates] table: the owner may edit [updates] by hand (DESIGN.md
-// section 15), so it is not drift.
+// [updates] and [host_check] tables: the owner may edit them by hand
+// (DESIGN.md sections 15 and 32), so they are not drift. Doctor checks
+// their values instead.
 func ListenerHash(data []byte) (string, error) {
 	var t map[string]any
 	if _, err := toml.Decode(string(data), &t); err != nil {
 		return "", errors.New("not valid TOML")
 	}
 	delete(t, "updates")
+	delete(t, "host_check")
 	var b bytes.Buffer
 	if err := toml.NewEncoder(&b).Encode(t); err != nil {
 		return "", err

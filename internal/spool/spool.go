@@ -103,6 +103,11 @@ var ErrNotKept = errors.New("the kernel did not keep the owner or the mode that 
 // [a-z0-9][a-z0-9-]{0,31}, so no instance can have this name.
 const SelfName = "_update"
 
+// HostName is the spool name of the host check (DESIGN.md section 32):
+// Base/_host/outbox, for its notices. Like SelfName, no instance can have
+// this name.
+const HostName = "_host"
+
 // CheckFile is the one name a check request has in the check directory.
 const CheckFile = "request"
 

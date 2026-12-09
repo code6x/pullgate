@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -91,6 +92,7 @@ type Listener struct {
 	lastCheck map[string]time.Time // in memory: the last check request per instance
 	lastHint  time.Time            // in memory: the last "Not a command" reply
 	lastHelp  time.Time            // in memory: the last /help reply
+	aliveAt   time.Time            // in memory: the last write of the alive file
 }
 
 func hash(s string) string {
@@ -204,6 +206,7 @@ func (l *Listener) Run(ctx context.Context) error {
 			}
 			continue
 		}
+		l.alive()
 		for _, u := range ups {
 			l.Update(ctx, u)
 		}
@@ -211,12 +214,44 @@ func (l *Listener) Run(ctx context.Context) error {
 	return nil
 }
 
+// AliveFile is the file whose time says when the listener last polled
+// Telegram with success: AliveName next to its state file. Root reads
+// only its time, for the heartbeat of the host check (DESIGN.md section
+// 32).
+func AliveFile(stateFile string) string {
+	return filepath.Join(filepath.Dir(stateFile), AliveName)
+}
+
+// AliveName is the name of the alive file.
+const AliveName = "alive"
+
+// AliveEvery is how often the alive file is written at most.
+const AliveEvery = time.Minute
+
+// alive writes the alive file after a good poll, at most once per
+// AliveEvery. A failure is only logged: it never stops the listener.
+func (l *Listener) alive() {
+	now := l.now()
+	if d := now.Sub(l.aliveAt); !l.aliveAt.IsZero() && d < AliveEvery && d > -AliveEvery {
+		return
+	}
+	if err := state.WriteFileAtomic(AliveFile(l.Cfg.StateFile), []byte(now.UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
+		l.Log.Warn("write the alive file; the heartbeat of the host check stops while it fails. Fix: check the listener state folder", "err", err)
+		return
+	}
+	l.aliveAt = now
+}
+
 // Outbox sends every message in the outboxes, in order.
 func (l *Listener) Outbox(ctx context.Context) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	names := append(slices.Clone(l.Cfg.Instances), spool.SelfName)
+	if l.Cfg.HostCheck != nil {
+		names = append(names, spool.HostName)
+	}
 instances:
-	for _, inst := range append(slices.Clone(l.Cfg.Instances), spool.SelfName) {
+	for _, inst := range names {
 		d := l.dirs(inst)
 		files, err := d.ReadOutbox()
 		if err != nil {
@@ -278,7 +313,7 @@ instances:
 // removed without a send (DESIGN.md section 8). The updates of pullgate
 // itself have no receipts.
 func (l *Listener) receipt(d spool.Dirs, inst, name string, sent bool) {
-	if inst == spool.SelfName {
+	if inst == spool.SelfName || inst == spool.HostName {
 		return
 	}
 	if err := d.WriteReceipt(name, sent); err != nil {
@@ -292,6 +327,13 @@ func (l *Listener) receipt(d spool.Dirs, inst, name string, sent bool) {
 // only logged: the file is gone either way.
 func (l *Listener) badOutboxNotice(ctx context.Context, inst string) {
 	name := html.EscapeString(inst)
+	if inst == spool.HostName {
+		text := "pullgate: a notice of the host check could not be read and was removed. To see the last result, run as root: <code>pullgate status --host</code>"
+		if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, 0); err != nil {
+			l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
+		}
+		return
+	}
 	if inst == spool.SelfName {
 		text := "pullgate: a message about an update of pullgate could not be read and was removed. It may have been a question. To ask again, send <code>/update</code>."
 		if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, 0); err != nil {

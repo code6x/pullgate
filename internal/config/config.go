@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -837,6 +838,95 @@ type Listener struct {
 	StateFile string   `toml:"state_file"`
 	APIURL    string   `toml:"api_url"`
 	Updates   Updates  `toml:"updates"`
+	// HostCheck is the optional [host_check] table: one check of the
+	// whole host, after every apply, after a boot and on a timer
+	// (DESIGN.md section 32). Only root reads it; the listener only
+	// checks its form. nil: no host check.
+	HostCheck *HostCheck `toml:"host_check"`
+}
+
+// HostCheck is the [host_check] table of the listener config (DESIGN.md
+// section 32). It lives only in the host config: a commit cannot change
+// or turn off the check that watches it (THREAT-MODEL.md T5).
+type HostCheck struct {
+	// Command is the check: an argv list, no shell, an absolute program
+	// that is a gate file (DESIGN.md section 4).
+	Command []string `toml:"command"`
+	// Timeout of one run; default 2m, at most 25m.
+	Timeout Duration `toml:"timeout"`
+	// Interval of the timer runs: a duration of 5m to 7 days, or "off"
+	// (only after applies and after a boot). Default "1h".
+	Interval string `toml:"interval"`
+	// NoticesPerDay is the most notices of the timer and boot runs in 24
+	// hours; default 3.
+	NoticesPerDay int `toml:"notices_per_day"`
+	// HeartbeatURLFile is a file of root, mode 0600, with one https URL:
+	// it is pinged after a good run while the listener is alive. The URL
+	// is a secret.
+	HeartbeatURLFile string `toml:"heartbeat_url_file"`
+	// HeartbeatFailURLFile is like HeartbeatURLFile, pinged when the
+	// heartbeat is not.
+	HeartbeatFailURLFile string `toml:"heartbeat_fail_url_file"`
+
+	// Every is Interval as a duration; 0 is "off".
+	Every time.Duration `toml:"-"`
+}
+
+// The limits of [host_check] (DESIGN.md section 32).
+const (
+	HostCheckDefaultTimeout  = 2 * time.Minute
+	HostCheckMaxTimeout      = 25 * time.Minute
+	HostCheckDefaultInterval = "1h"
+	HostCheckMinInterval     = 5 * time.Minute
+	HostCheckMaxInterval     = 7 * 24 * time.Hour
+	HostCheckDefaultNotices  = 3
+)
+
+// validate sets the defaults of [host_check] and checks its form. path
+// is the listener config, for the errors.
+func (h *HostCheck) validate(path string) error {
+	fix := func(key, format string, a ...any) error {
+		return fmt.Errorf("%s: host_check.%s: %s", path, key, fmt.Sprintf(format, a...))
+	}
+	if len(h.Command) == 0 || h.Command[0] == "" {
+		return fix("command", "it is missing. Fix: give the check as an argv list, such as [\"/usr/local/sbin/host-check\"], or remove the [host_check] table")
+	}
+	if p := h.Command[0]; !filepath.IsAbs(p) || filepath.Clean(p) != p {
+		return fix("command", "%q is not a clean absolute path. Fix: give the full path of the program", p)
+	}
+	if h.Timeout.Duration == 0 {
+		h.Timeout.Duration = HostCheckDefaultTimeout
+	}
+	if h.Timeout.Duration < time.Second || h.Timeout.Duration > HostCheckMaxTimeout {
+		return fix("timeout", "%s is out of range. Fix: use 1s to 25m", h.Timeout.Duration)
+	}
+	if h.Interval == "" {
+		h.Interval = HostCheckDefaultInterval
+	}
+	if h.Interval == "off" {
+		h.Every = 0
+	} else {
+		d, err := time.ParseDuration(h.Interval)
+		if err != nil || d < HostCheckMinInterval || d > HostCheckMaxInterval {
+			return fix("interval", "%q is not \"off\" or a duration of 5m to 168h. Fix: use for example \"1h\", or \"off\" for no timer runs", h.Interval)
+		}
+		h.Every = d
+	}
+	if h.NoticesPerDay == 0 {
+		h.NoticesPerDay = HostCheckDefaultNotices
+	}
+	if h.NoticesPerDay < 1 || h.NoticesPerDay > 100 {
+		return fix("notices_per_day", "%d is out of range. Fix: use 1 to 100", h.NoticesPerDay)
+	}
+	for key, f := range map[string]string{"heartbeat_url_file": h.HeartbeatURLFile, "heartbeat_fail_url_file": h.HeartbeatFailURLFile} {
+		if f != "" && (!filepath.IsAbs(f) || filepath.Clean(f) != f) {
+			return fix(key, "%q is not a clean absolute path. Fix: give the full path of a file of root, mode 0600, such as /etc/pullgate/heartbeat-url", f)
+		}
+	}
+	if h.HeartbeatFailURLFile != "" && h.HeartbeatURLFile == "" {
+		return fix("heartbeat_fail_url_file", "it is set, but heartbeat_url_file is not. Fix: set heartbeat_url_file too, or remove heartbeat_fail_url_file")
+	}
+	return nil
 }
 
 // Updates is the [updates] table of the listener config: the updates of
@@ -910,6 +1000,14 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 	}
 	if g := c.Updates.GH; g != "" && (!filepath.IsAbs(g) || filepath.Clean(g) != g || strings.HasPrefix(g, "-")) {
 		return nil, fmt.Errorf("%s: updates.gh: %q is not a clean absolute path. Fix: give the path of the gh program, such as \"/usr/bin/gh\", or remove the key", path, g)
+	}
+	if c.HostCheck != nil {
+		if runtime.GOOS == "windows" {
+			return nil, fmt.Errorf("%s: [host_check]: the host check is not supported on Windows yet. Fix: remove the [host_check] table", path)
+		}
+		if err := c.HostCheck.validate(path); err != nil {
+			return nil, err
+		}
 	}
 	if t := c.Updates.TestServer; t != "" && (!testServerRE.MatchString(t) || !validPort(strings.TrimPrefix(t, "http://127.0.0.1:"))) {
 		return nil, fmt.Errorf("%s: updates.test_server is not http://127.0.0.1:PORT (port 1-65535). Fix: remove the key; it is only for tests with a fake release server", path)

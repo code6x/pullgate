@@ -27,6 +27,10 @@
 #    through a fake GitHub (a fake curl and a fake gh): the question, the
 #    tap, the install with the checks of install.sh, a changed unit put
 #    back, a drop-in listed, and the report from the new listener.
+#    8b2. A host check that tries to write /etc, a state.json and an
+#    inbox under the real pullgate-host-check.service: each try fails,
+#    its problems reach the fake Telegram once, and the run after an apply
+#    runs in pullgate-host-check@NAME.service.
 #    8b. A drift command that tries to write /etc, remount / and write
 #    /proc/sys under the real pullgate-drift@.service: each try fails, and
 #    pullgate drift still records the drift and sends its notice. It runs
@@ -848,6 +852,79 @@ EOF
 	pullgate status "$name"
 	cp -p "$out/config-before-drift" "/etc/pullgate/$name.toml"
 	listener_read_all "after the drift report"
+fi
+
+# The host check needs the binary under test and its units, as the drift
+# report.
+if [ -n "$installed" ] && [ -z "$update_to" ]; then
+	step "8b2. The host check: skipped, pullgate $installed may not have pullgate host-check. Use --update-to"
+else
+	step "8b2. The host check under the real pullgate-host-check.service"
+	# A check that tries to change the host. Each try must fail under the
+	# read-only unit (DESIGN.md section 32), and its problems must reach the
+	# owner once.
+	install -d -m 0755 "$lib"
+	cat >"$lib/host-check.sh" <<'EOF'
+#!/bin/sh
+try() {
+	what="$1"
+	shift
+	if msg="$("$@" 2>&1)"; then
+		echo "$what-written"
+	elif printf '%s' "$msg" | grep -q -i -E 'read-only file system|operation not permitted|permission denied'; then
+		echo "$what-denied"
+	else
+		echo "$what-unclear: $msg"
+	fi
+}
+try etc touch /etc/pullgate-host-check-probe
+try state sh -c 'for f in /var/lib/pullgate/*/state.json; do touch "$f" || exit 1; done'
+try inbox sh -c 'for d in /var/spool/pullgate/*/inbox; do echo x >"$d/host-probe.json" || exit 1; done'
+[ "$PULLGATE_HOST_CHECK" = 1 ] && echo env-ok
+exit 1
+EOF
+	chmod 0755 "$lib/host-check.sh"
+	cp -p /etc/pullgate/listener.toml "$out/listener-before-host-check"
+	printf '\n[host_check]\ncommand = ["%s"]\ninterval = "1h"\n' "$lib/host-check.sh" >>/etc/pullgate/listener.toml
+	# The listener reads the outbox of the host check only with [host_check].
+	systemctl restart pullgate-listen.service || err "the listener did not restart with [host_check]"
+	systemctl is-enabled --quiet pullgate-host-check.timer || err "pullgate-host-check.timer is not enabled"
+	state_before="$(sha256sum "/var/lib/pullgate/$name/state.json")"
+	hrec=/var/lib/pullgate/_host/host-check.json
+	# A run of an instance holds its lock: then the timer run logs "busy",
+	# so start it again.
+	i=0
+	while [ "$i" -lt 10 ]; do
+		systemctl start pullgate-host-check.service || err "pullgate-host-check.service failed"
+		if grep -q '"result": "problems"' "$hrec" 2>/dev/null; then
+			break
+		fi
+		i=$((i + 1))
+		sleep 2
+	done
+	[ -f "$hrec" ] || err "pullgate host-check wrote no record $hrec"
+	want "$hrec" "root root 600"
+	cat "$hrec" || true
+	[ ! -e /etc/pullgate-host-check-probe ] || err "the host check could write to /etc"
+	[ ! -e "$spool/inbox/host-probe.json" ] || err "the host check could write an inbox"
+	for w in etc-denied state-denied inbox-denied env-ok; do
+		grep -q -F "$w" "$hrec" || err "the host check record has no $w: the check could change the host"
+	done
+	[ "$(sha256sum "/var/lib/pullgate/$name/state.json")" = "$state_before" ] || err "a host check run changed state.json"
+	wait_text "host check: PROBLEMS (4)" 60 || err "no host check notice reached the fake Telegram"
+	pullgate status --host | grep -q '^host check: PROBLEMS (4)' || err "pullgate status --host does not show the problems"
+	# The run after an apply of the instance: its own unit, the same
+	# sandbox, no notice (the message of the apply shows it).
+	systemctl start "pullgate-host-check@$name.service" || err "pullgate-host-check@$name.service failed"
+	grep -q "\"trigger\": \"apply $name\"" "$hrec" || err "the run after an apply did not write its record"
+	journalctl --sync || true
+	if journalctl --no-pager -o cat -u pullgate-host-check.service -u "pullgate-host-check@$name.service" | grep -E 'level=ERROR'; then
+		err "the host check logged an error (above)"
+	fi
+	pullgate status --host
+	cp -p "$out/listener-before-host-check" /etc/pullgate/listener.toml
+	systemctl restart pullgate-listen.service || err "the listener did not restart"
+	listener_read_all "after the host check"
 fi
 
 if [ -n "$sinklog" ]; then
