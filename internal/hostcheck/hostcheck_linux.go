@@ -218,6 +218,10 @@ func (r *Runner) instanceLocks() ([]*os.File, string) {
 			return locks, "the state of instance " + n + " cannot be read (" + err.Error() + ")"
 		}
 		if st.InProgress != nil {
+			// Also an apply that was cut off: then the timer runs stop
+			// until the owner resolves it (pullgate status NAME), the
+			// heartbeat stops, and doctor reports the old last run.
+			r.Log.Warn("busy: an apply of instance "+n+" is in progress, or was cut off; no host check run until it ends", "instance", n, "phase", st.InProgress.Phase)
 			return locks, "an apply of instance " + n + " is in progress (phase " + st.InProgress.Phase + ")"
 		}
 	}
@@ -290,8 +294,9 @@ func (r *Runner) check(ctx context.Context, d state.Dir, rec *state.HostCheck, t
 	res := r.result(rec, out, exit, why)
 	r.Log.Info("host check", "trigger", trigger, "result", string(res), "exit", exit, "problems", rec.Problems)
 	if strings.HasPrefix(trigger, TriggerApply+" ") {
-		// The message of the apply shows this result.
-		rec.SentKey, rec.SentAt = rec.Key, now
+		// No notice: the message of the apply shows this result. Message
+		// marks it as seen once it has it (MarkShown); a result that the
+		// apply did not get stays unseen, so the timer sends it.
 	} else if rec.Key != rec.SentKey {
 		if r.notice(rec, now, trigger) {
 			rec.SentKey, rec.SentAt = rec.Key, now
@@ -561,8 +566,43 @@ func Message(ctx context.Context, r *Runner, name string, start func(ctx context
 	cancel()
 	rec, lerr := r.Dir().LoadHostCheck()
 	if lerr == nil && rec.Trigger == TriggerApply+" "+name && !rec.RunAt.Before(begin.Add(-time.Second)) && rec.Result != state.HostStarted && rec.Result != "" {
+		r.MarkShown(ctx, rec)
 		return Lines(rec, MessageLines)
 	}
 	r.Log.Warn("host check: no result after this apply", "unit", unit, "start_failed", err != nil, "record_err", lerr)
 	return "⚠ host check: no result after this apply. Fix: see journalctl -u " + unit
+}
+
+// MarkShown records that the message of an apply shows the result of
+// seen, so the timer does not send it again (DESIGN.md section 32). It
+// takes the lock of the host check for at most 10 seconds and changes
+// the record only when it still holds that run; else it does nothing,
+// and the timer may send the same result once more (safe).
+func (r *Runner) MarkShown(ctx context.Context, seen *state.HostCheck) {
+	d := r.Dir()
+	until := time.Now().Add(10 * time.Second)
+	for {
+		l, err := d.Lock(false)
+		if err == nil {
+			defer func() { _ = l.Close() }()
+			break
+		}
+		if !errors.Is(err, state.ErrBusy) || time.Now().After(until) {
+			r.Log.Warn("host check: could not mark the result as shown; the timer may send it once more", "err", err)
+			return
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	rec, err := d.LoadHostCheck()
+	if err != nil || !rec.RunAt.Equal(seen.RunAt) || rec.Trigger != seen.Trigger || rec.Key != seen.Key {
+		return
+	}
+	rec.SentKey, rec.SentAt = rec.Key, r.now()
+	if err := d.SaveHostCheck(rec); err != nil {
+		r.Log.Warn("host check: could not mark the result as shown; the timer may send it once more", "err", err)
+	}
 }

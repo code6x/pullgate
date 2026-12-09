@@ -384,12 +384,17 @@ func TestAfterApplyCountsAsSeen(t *testing.T) {
 		t.Fatalf("notices %q", n)
 	}
 	rec := f.rec()
-	if rec.Trigger != "apply config-repo" || rec.SentKey != rec.Key || rec.BootID != "boot-1" {
-		t.Fatalf("record %+v", rec)
+	if rec.Trigger != "apply config-repo" || rec.SentKey == rec.Key || rec.BootID != "boot-1" {
+		t.Fatalf("record %+v: not seen until the apply has the result", rec)
 	}
 	got := Lines(rec, MessageLines)
 	if !strings.HasPrefix(got, "⚠ host check: PROBLEMS (1)\n<pre>firewall rule missing</pre>") {
 		t.Fatalf("lines %q", got)
+	}
+	// The apply got the result for its message.
+	f.r.MarkShown(context.Background(), rec)
+	if rec := f.rec(); rec.SentKey != rec.Key {
+		t.Fatalf("record %+v: not marked as seen", rec)
 	}
 	f.later()
 	f.run()
@@ -398,6 +403,33 @@ func TestAfterApplyCountsAsSeen(t *testing.T) {
 	}
 	if _, err := f.r.AfterApply(context.Background(), "../x"); err == nil {
 		t.Fatal("a bad instance name was taken")
+	}
+}
+
+// TestAfterApplyNotShownIsSent: when the apply did not get the result of
+// its run (it gave up waiting, or the record changed), the result is not
+// seen, and the next timer run sends it. A later run does not let an old
+// MarkShown mark it either.
+func TestAfterApplyNotShownIsSent(t *testing.T) {
+	f := newFx(t, "")
+	f.set(1, "firewall rule missing\n")
+	if _, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil {
+		t.Fatal(err)
+	}
+	old := f.rec()
+	f.later()
+	f.set(1, "other problem\n")
+	if _, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil {
+		t.Fatal(err)
+	}
+	f.r.MarkShown(context.Background(), old) // a stale result: no change
+	if rec := f.rec(); rec.SentKey != "" {
+		t.Fatalf("a stale result marked the record: %+v", rec)
+	}
+	f.later()
+	f.run()
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "other problem") {
+		t.Fatalf("notices %q", n)
 	}
 }
 
@@ -433,6 +465,14 @@ func TestMessage(t *testing.T) {
 	})
 	if got != "host check: OK" {
 		t.Fatalf("message %q", got)
+	}
+	f.set(1, "a problem\n")
+	got = Message(context.Background(), f.r, "config-repo", func(ctx context.Context, _ string) error {
+		_, err := f.r.AfterApply(ctx, "config-repo")
+		return err
+	})
+	if rec := f.rec(); !strings.Contains(got, "PROBLEMS (1)") || rec.SentKey != rec.Key {
+		t.Fatalf("message %q, record %+v: the shown result must count as seen", got, rec)
 	}
 	got = Message(context.Background(), f.r, "other", func(context.Context, string) error { return fmt.Errorf("unit failed") })
 	if !strings.Contains(got, "no result after this apply") {

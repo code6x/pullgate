@@ -4245,8 +4245,10 @@ As the drift command (section 25):
    `host check: OK`, or `⚠ host check: PROBLEMS (N)` and the first 5
    lines as code, or `⚠ host check failed (exit N)` and its last lines,
    or `⚠ host check: no result after this apply` when the unit wrote no
-   fresh result. None of these changes the result of the apply, its
-   state, its events or its rollback.
+   fresh result. When the lines would make the message longer than one
+   Telegram message (section 12), only the first line is added, with
+   "(the lines: pullgate status --host)". None of these changes the
+   result of the apply, its state, its events or its rollback.
 2. **Once after each boot**: the first timer run after a boot (3 minutes
    after it) whose kernel boot ID differs from the one of the last run.
    It waits while any instance has an apply in progress, also one staged
@@ -4267,7 +4269,13 @@ drift run, section 25), and holds them all while the check runs. When one
 is busy, or an instance has `in_progress` in its state, it logs "busy:
 …" and does nothing; the next timer run tries again. So it never sees a
 half-applied host, and an apply that comes during a run waits for it (at
-most `timeout`). The run after an apply holds no instance lock (its own
+most `timeout`). As with a drift run (section 25), a tap near the end of
+the time limit of its question may so come too late and be refused as
+expired (fail closed); keep `timeout` short (the default is 2 minutes).
+An apply that was cut off keeps `in_progress` until the owner resolves it
+(section 10): until then, timer and boot runs skip with a warning in the
+journal, the heartbeat stops (so the outside watcher alerts), and doctor
+reports the old last run. The run after an apply holds no instance lock (its own
 apply holds the lock of its instance); it waits for the lock of the host
 check, at most `timeout` plus one minute, then gives up with "busy".
 
@@ -4285,9 +4293,13 @@ empty for OK, `problems:` and the SHA-256 of the cleaned lines, or
   sends nothing.
 - **OK again**: one notice "✅ host check: OK again." when a run is OK after
   problems or a failure that the owner saw.
-- A run after an apply sends no notice: the message of the apply showed
-  its result, so its key becomes the key that the owner saw. Problems that
-  an "Applied" message showed are not sent again by the timer.
+- A run after an apply sends no notice: the message of the apply shows
+  its result. When the apply process has read that fresh result for its
+  message, it marks the record (`sent_key`, under the lock of the host
+  check, only when the record still holds that run). So problems that an
+  "Applied" message showed are not sent again by the timer, and a result
+  that the apply did not get (it stopped waiting) is sent by the next
+  timer run.
 - At most `notices_per_day` notices in 24 hours (default 3). A notice held
   back by the limit is sent by a later run, when the limit allows.
 - The notice:

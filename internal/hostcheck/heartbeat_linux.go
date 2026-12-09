@@ -133,5 +133,15 @@ func (r *Runner) listenerAlive(ctx context.Context) (bool, string) {
 func systemctlActive(ctx context.Context) bool {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", ListenerUnit).Run() == nil
+	cmd := exec.CommandContext(ctx, Systemctl(), "is-active", "--quiet", ListenerUnit) //nolint:gosec // systemctl of the system, fixed arguments
+	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
+	return cmd.Run() == nil
+}
+
+// Systemctl is the path of the system's systemctl.
+func Systemctl() string {
+	if _, err := os.Stat("/usr/bin/systemctl"); err == nil {
+		return "/usr/bin/systemctl"
+	}
+	return "/bin/systemctl"
 }

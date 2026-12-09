@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
@@ -487,10 +488,18 @@ func (e *Env) withHost(ctx context.Context, text string) string {
 	if e.HostCheck == nil {
 		return text
 	}
-	if l := e.HostCheck(ctx); l != "" {
-		return text + "\n" + l
+	l := e.HostCheck(ctx)
+	if l == "" {
+		return text
 	}
-	return text
+	// The whole message must stay within one Telegram message
+	// (message.Limit, with the head line): else only the first line of
+	// the host check, which says where the rest is.
+	if message.Len(e.head())+message.Len(text)+message.Len(l)+2 > message.Limit {
+		first, _, _ := strings.Cut(l, "\n")
+		l = first + " (the lines: pullgate status --host)"
+	}
+	return text + "\n" + l
 }
 
 // withReport adds the report of apply to a message.

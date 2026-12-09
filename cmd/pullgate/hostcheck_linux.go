@@ -117,11 +117,7 @@ func hostCheckHook(log *slog.Logger, configDir, stateDir, name string, euid uint
 
 // startUnit starts a unit and waits for its end (Type=oneshot).
 func startUnit(ctx context.Context, unit string) error {
-	prog := "/usr/bin/systemctl"
-	if _, err := os.Stat(prog); err != nil {
-		prog = "/bin/systemctl"
-	}
-	cmd := exec.CommandContext(ctx, prog, "start", unit) //nolint:gosec // systemctl of the system, a unit name from pullgate
+	cmd := exec.CommandContext(ctx, hostcheck.Systemctl(), "start", unit) //nolint:gosec // systemctl of the system, a unit name from pullgate
 	cmd.Env = []string{"PATH=/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL=C"}
 	cmd.WaitDelay = 5 * time.Second
 	return cmd.Run()

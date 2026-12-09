@@ -120,3 +120,22 @@ func TestNoHostCheckNoLine(t *testing.T) {
 		t.Fatalf("message %q", text)
 	}
 }
+
+// TestHostCheckLinesKeepTheMessageInOneMessage: a long report and long
+// host check lines would pass the limit of one Telegram message; then the
+// message gets only the first line of the host check, with where to find
+// the rest.
+func TestHostCheckLinesKeepTheMessageInOneMessage(t *testing.T) {
+	f := newFixture(t, ``, "")
+	long := "⚠ host check failed (exit 2)\n<pre>" + strings.Repeat("x", message.OutputMax) + "</pre>"
+	withHostHook(f, long)
+	report := strings.Repeat("r", message.Limit-200)
+	got := f.env.withHost(context.Background(), report)
+	if message.Len(f.env.head())+message.Len(got) > message.Limit+100 || !strings.HasSuffix(got, "\n⚠ host check failed (exit 2) (the lines: pullgate status --host)") {
+		t.Fatalf("message of %d characters, end %q", message.Len(got), got[len(got)-80:])
+	}
+	short := f.env.withHost(context.Background(), "✅ Applied")
+	if short != "✅ Applied\n"+long {
+		t.Fatalf("a short message must keep all lines: %q", short)
+	}
+}

@@ -1741,10 +1741,13 @@ optional heartbeat URL. The risks:
   its result is only a line of the message. It never rolls back, holds
   or pauses. A check that hangs is killed after `timeout`, and the apply
   waits at most `timeout` plus 2 minutes for its unit, then sends its
-  message with "no result". A timer run never runs during an apply: it
-  takes each instance lock with no wait and skips the run when one is
-  busy, so an apply waits for a timer run at most `timeout` (at most 25
-  minutes).
+  message with "no result" (and the timer sends the result later). A
+  timer run never runs during an apply: it takes each instance lock with
+  no wait and skips the run when one is busy, so an apply waits for a
+  timer run at most `timeout` (at most 25 minutes). A tap that waits so
+  past the time limit of its question is refused as expired: the gate
+  fails closed. The host lines are cut so
+  that the message of the apply stays one Telegram message.
 - **Root's data in the output.** As drift (T31): the output goes to an
   outbox that the listener user can read, and to Telegram. The docs say:
   print names, never the content of a host file.
