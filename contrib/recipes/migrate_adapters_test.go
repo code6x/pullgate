@@ -557,3 +557,61 @@ func TestMigrateExistingDatabase(t *testing.T) {
 		})
 	}
 }
+
+// TestMigrateAlreadyAppliedLater: after the first apply, an approved
+// migration that the database has already (it moved ahead in a held
+// failure) is refused before any change, so it can never be approved and
+// skipped. A database version that is not a file of the commit is
+// refused too. With the #98 fake, an empty atlas status is refused when
+// there is an applied commit.
+func TestMigrateAlreadyAppliedLater(t *testing.T) {
+	needPython(t)
+	h := newMigrateHost(t, "")
+	fake := filepath.Join(h.recipe, "conformance", "fake-tool")
+	base := string(must(os.ReadFile(h.settings)))
+	write(t, h.settings, strings.Replace(base, "tool_path = ", "adapter = \"golang-migrate\"\n# tool_path = ", 1)+"[adapter_settings]\ntool_path = \""+fake+"\"\n", 0o644)
+	db := filepath.Join(h.base, "fakedb.json")
+	h.env["FAKEDB_KIND"] = "golang-migrate"
+	h.env["FAKEDB"] = db
+	pair := func(v, n string) map[string]string {
+		return map[string]string{"migrations/" + v + "_" + n + ".up.sql": "x;", "migrations/" + v + "_" + n + ".down.sql": "y;"}
+	}
+	join := func(ms ...map[string]string) map[string]string {
+		o := map[string]string{}
+		for _, m := range ms {
+			for k, v := range m {
+				o[k] = v
+			}
+		}
+		return o
+	}
+	old := h.tree(pair("1", "a"))
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"an approved ID below the database", join(pair("1", "a"), pair("2", "b"), pair("3", "c")), "so migrate would never run 2_b.up.sql, 3_c.up.sql: it is not a migration that pullgate ran"},
+		{"a database version that is not in the commit", join(pair("1", "a"), pair("2", "b")), "the database is at version 3, which is not a migration in this commit"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			write(t, db, `{"applied": [1, 3], "dirty": null}`, 0o600)
+			out, code := h.run("apply", map[string]string{"PULLGATE_TREE": h.tree(c.files), "PULLGATE_OLD_TREE": old, "PULLGATE_SHA": sha2})
+			if code != 1 || !strings.Contains(out, c.want) || !strings.Contains(out, "Nothing was changed") {
+				t.Fatalf("code %d:\n%s", code, out)
+			}
+			if got := string(must(os.ReadFile(db))); got != `{"applied": [1, 3], "dirty": null}` {
+				t.Fatalf("the fake database changed: %s", got)
+			}
+		})
+	}
+	t.Run("atlas with an empty status and an applied commit", func(t *testing.T) {
+		a := newMigrateHost(t, "tool = \"atlas\"\n")
+		m1 := map[string]string{"migrations/1_a.sql": "x;", "migrations/atlas.sum": "h1:a=\n1_a.sql h1:b=\n"}
+		m2 := map[string]string{"migrations/1_a.sql": "x;", "migrations/2_b.sql": "x;", "migrations/atlas.sum": "h1:a=\n1_a.sql h1:b=\n2_b.sql h1:c=\n"}
+		out, code := a.run("apply", map[string]string{"PULLGATE_TREE": a.tree(m2), "PULLGATE_OLD_TREE": a.tree(m1), "PULLGATE_SHA": sha2})
+		if code != 1 || !strings.Contains(out, "atlas migrate status printed nothing") || strings.Contains(a.dockerLog(), "migrate apply") {
+			t.Fatalf("code %d:\n%s\n%s", code, out, a.dockerLog())
+		}
+	})
+}

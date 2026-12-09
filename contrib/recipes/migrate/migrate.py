@@ -11,7 +11,8 @@ recipe call it. Run it with python3 -I.
   migrate.py rules    --plan PLAN --dir D --tree T [--old T] [--allow-out-of-order] [--allow-repeatable-changes]
   migrate.py summary  --plan PLAN --dir D --tree T [--old T] --backup KIND [...]
   migrate.py approved --plan PLAN --dir D --tree T [--old T] [...]     (the IDs to run, as JSON)
-  migrate.py up       --plan PLAN --approved F --migrations M --url-file U  (exit 4: refused, 5: uncertain)
+  migrate.py up       --plan PLAN --approved F --migrations M --url-file U [--first-apply]
+                      (exit 4: refused, 5: uncertain)
   migrate.py status   --plan PLAN --migrations M --url-file U             (exit 1: not clean)
   migrate.py relevant --dir D --changed LIST                               (exit 3: no)
   migrate.py url      --file F --part host|port|user|password|db|path|nopass|pg:VAR
@@ -361,7 +362,7 @@ def up(plan, a):
     with open(a.approved) as f:
         ids = json.load(f)
     try:
-        rc, doc = call(plan, "up", {"migrations": a.migrations, "approved": ids}, url=read_url(a.url_file), timeout=None)
+        rc, doc = call(plan, "up", {"migrations": a.migrations, "approved": ids, "first_apply": a.first_apply}, url=read_url(a.url_file), timeout=None)
     except AdapterError as e:
         print("%s" % e, file=sys.stderr)
         return 5
@@ -454,6 +455,7 @@ def main(argv):
     ap.add_argument("--part")
     ap.add_argument("--allow-out-of-order", action="store_true")
     ap.add_argument("--allow-repeatable-changes", action="store_true")
+    ap.add_argument("--first-apply", action="store_true")
     ap.add_argument("--adapter", default="")
     ap.add_argument("--sha256", default="")
     ap.add_argument("--settings-json")

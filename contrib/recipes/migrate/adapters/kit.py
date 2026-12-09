@@ -138,6 +138,14 @@ def approved(req):
     return a
 
 
+def first_apply(req):
+    """True on the first apply (no old tree): every migration of the folder
+    is approved, and one that the database has already counts as applied.
+    Else an approved ID that the database has already is refused: it was
+    not run by pullgate, so it may never run."""
+    return req.get("first_apply") is True
+
+
 def db_url():
     u = os.environ.get("PULLGATE_DB_URL", "")
     if not u:

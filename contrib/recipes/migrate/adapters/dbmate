@@ -93,6 +93,9 @@ def up(req, work):
         extra = [p for p in pending if p not in ok]
         if extra:
             return {"result": "refused", "reason": "the database is behind: dbmate would also run %s, which this commit did not approve. Nothing was changed. Fix: look at the database; apply the missing migrations of an older commit first" % ", ".join(extra)}
+        done = [a for a in ok if a not in pending]
+        if done and not kit.first_apply(req):
+            return {"result": "refused", "reason": "dbmate status shows %s as applied already, but it is not a migration that pullgate ran. Nothing was changed. Fix: look at the database; give the migration a newer version" % ", ".join(done)}
     # dbmate runs every file of its folder that the database does not
     # have: give it only the approved ones.
     rc, _ = tool(req, work, work.copy_only(folder, ok), "up")

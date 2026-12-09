@@ -2855,7 +2855,10 @@ migrations), and `summary_required`. `apply` fails at once in a
 rollback, refuses an instance config with another `on_failure` than
 `"pause"`, checks again, makes a backup (a failed backup migrates
 nothing), then calls `up` with only the approved IDs and the URL in
-`PULLGATE_DB_URL`. Any result of `up` that is not a clean success or a
+`PULLGATE_DB_URL`. `up` refuses before any change when the tool would
+run another ID, or when the database has an approved ID already (only on
+the first apply, when every migration is approved, does that count as
+"already applied"). Any result of `up` that is not a clean success or a
 clean refusal is uncertain: the SHA is held, and the report says that the
 database may have changed. The URL is in a root-only file that the check
 user never reads. `conformance/suite.py` is the conformance suite that

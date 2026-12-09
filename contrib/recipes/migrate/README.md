@@ -31,8 +31,10 @@ adapters check the status of the database before `up` (dbmate no longer
 creates it on its own here).
 
 You can start on a database that already has the migrations of the repo:
-`up` counts an approved migration that the database has already as
-"already applied", and runs nothing for it.
+on the first apply (no applied commit yet), `up` counts a migration that
+the database has already as "already applied", and runs nothing for it.
+On a later apply, an approved migration that the database has already is
+refused before any change: pullgate did not run it, so it might never run.
 
 The template sets `on_failure = "pause"`, `apply_timeout = "2h"` (time
 for a backup), `summary_required = true` (a failed summary sends no
@@ -228,9 +230,11 @@ contract, an unknown op or an unknown setting.
   the question, `WARN: ` lines first; at most 5000 lines of at most 1000
   characters).
 - **`up`** (root, after the tap): gets `migrations` (a private copy of the
-  folder) and `approved` (the IDs), and the URL in `PULLGATE_DB_URL`. Runs
-  only those IDs; refuses before any change when the tool would run
-  another one. Returns `"result": "ok"` with `ran` (the IDs that ran) and
+  folder), `approved` (the IDs), `first_apply` (true when there is no
+  applied commit yet: then every migration of the folder is approved),
+  and the URL in `PULLGATE_DB_URL`. Runs only those IDs; refuses before
+  any change when the tool would run another one, and, unless
+  `first_apply`, when the database has an approved ID already. Returns `"result": "ok"` with `ran` (the IDs that ran) and
   `report` (short lines), or `"result": "refused"` with `reason` when it
   changed nothing.
 - **`status`** (root): gets `migrations` and the URL. Returns `status`:

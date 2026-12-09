@@ -1249,7 +1249,12 @@ fails `check` and `summary`, and with `summary_required = true` (set by
 the template) no question is sent, so the owner never approves without
 the fixed lines. `up` runs as root after the tap with only the approved
 IDs and the URL in `PULLGATE_DB_URL`, never in argv; it must refuse
-before any change when the tool would also run another ID. A result of
+before any change when the tool would also run another ID, and when the
+database has an approved ID already (or is at a version that is not a
+file of the commit): else a commit could get a migration approved that
+never runs, for example after a held failure moved the database ahead of
+the applied commit. Only the first apply, when every migration of the
+folder is approved, counts such IDs as "already applied". A result of
 `up` that is not a clean success or a clean refusal, or that names an ID
 that was not approved, is uncertain: the SHA is held (`on_failure =
 "pause"`), and the report says the database may have changed. An adapter
@@ -1266,9 +1271,10 @@ takes the URL only in argv (for Postgres the password goes by
 `PGPASSWORD`). The backups stay on the host. An adapter can only refuse
 when the database is behind as far as the tool's status shows it: dbmate
 gets a folder with only the approved files, so it cannot run another
-one; an `atlas migrate status` that prints nothing is not a check (the
-report says so), and then `atlas migrate apply` gets the number of
-approved files, so it runs no more than that. An instance set up before
+one; an `atlas migrate status` that prints nothing is refused, except on
+the first apply, when every migration is approved (the report says that
+the check was not possible, and `atlas migrate apply` gets the number of
+approved files). An instance set up before
 the adapters keeps its config, so it may lack `summary_required = true`
 until `pullgate recipe update`; `setup` says so. A `code` migration can do anything as the database
 user; the question says that pullgate does not check it.

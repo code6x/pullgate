@@ -171,8 +171,12 @@ fi
 # IDs. Anything but a clean success or a clean refusal is uncertain: the
 # tool may have changed the database already.
 cd -- "$MG_TMP"
+# The first apply (no old tree) may meet a database that has some of the
+# migrations already; every migration of the folder is approved then.
+set -- --plan "$MG_TMP/plan.json" --approved "$MG_TMP/approved" --migrations "$MG_DIR" --url-file "$MG_URL_FILE"
+[ -n "${PULLGATE_OLD_TREE:-}" ] || set -- "$@" --first-apply
 rc=0
-mg_py up --plan "$MG_TMP/plan.json" --approved "$MG_TMP/approved" --migrations "$MG_DIR" --url-file "$MG_URL_FILE" >"$MG_TMP/ran" 2>"$MG_TMP/up.err" || rc=$?
+mg_py up "$@" >"$MG_TMP/ran" 2>"$MG_TMP/up.err" || rc=$?
 head -c 65536 "$MG_TMP/up.err" >&2
 why=$(tail -n 1 "$MG_TMP/up.err")
 case $rc in

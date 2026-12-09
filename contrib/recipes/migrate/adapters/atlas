@@ -106,18 +106,27 @@ def up(req, work):
     rc, text = tool(req, work, folder, ["migrate", "status"], capture=True)
     st, cur = read_status(text)
     if rc == 0 and not text.strip():
-        # atlas always prints its status; this is not a check, so say so.
+        # atlas always prints its status. Only on the first apply, when
+        # every migration of the folder is approved, can the adapter go
+        # on without it; it says so.
+        if not kit.first_apply(req):
+            return {"result": "refused", "reason": "atlas migrate status printed nothing, so the adapter cannot tell what atlas would run. Nothing was changed. Fix: run atlas migrate status by hand and look at the database"}
         report.append("atlas migrate status printed nothing: the adapter could not check that the database is not behind, or which of the approved migrations ran (atlas ran at most %d)" % len(ok))
         pending = None
     elif rc != 0 or cur is None or re.search(r"(?i)\berror", text):
         return {"result": "refused", "reason": "atlas migrate status failed or is not clear (see the tool's output by hand). Nothing was changed"}
     else:
+        if cur and cur not in {version_of(n) for n in ordered(files)}:
+            return {"result": "refused", "reason": "the database is at version %d, which is not a migration in this commit. Nothing was changed. Fix: look at the database" % cur}
         pending = [n for n in ordered(files) if version_of(n) > cur]
         extra = [p for p in pending if p not in ok]
         if extra:
             return {"result": "refused", "reason": "the database is behind: atlas would also run %s, which this commit did not approve. Nothing was changed. Fix: look at the database; apply the missing migrations of an older commit first" % ", ".join(extra)}
-        # An approved ID at or below the current version is applied
-        # already (check refuses one out of order): it is not in ran.
+        done = [a for a in ok if a not in pending]
+        if done and not kit.first_apply(req):
+            return {"result": "refused", "reason": "the database is at version %d, so atlas would never run %s: it is not a migration that pullgate ran. Nothing was changed. Fix: look at the database; give the migration a newer version" % (cur, ", ".join(done))}
+        # On the first apply, an approved ID at or below the current
+        # version is applied already: it is not in ran.
         if not pending:
             return {"result": "ok", "ran": [], "report": []}
     # Never more files than were approved.
