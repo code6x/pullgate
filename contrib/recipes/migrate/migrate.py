@@ -56,6 +56,9 @@ class Refuse(Exception):
     """A rule of the recipe refuses the commit."""
 
 
+LAST_ERR = [""]  # the last line that the adapter wrote to stderr
+
+
 class AdapterError(Exception):
     """The adapter crashed, timed out, or gave a result that is not valid."""
 
@@ -146,15 +149,21 @@ def call(plan, op, payload, url=None, timeout=CALL_TIMEOUT):
     if url is not None:
         env["PULLGATE_DB_URL"] = url
     try:
-        p = subprocess.Popen(plan["argv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+        p = subprocess.Popen(plan["argv"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
     except OSError as e:
         raise AdapterError("the adapter %s did not start (%s)" % (plan["file"], e.__class__.__name__))
     try:
-        stdout, _ = p.communicate(json.dumps(req).encode(), timeout=timeout)
+        stdout, stderr = p.communicate(json.dumps(req).encode(), timeout=timeout)
     except subprocess.TimeoutExpired:
         p.kill()
         p.communicate()
         raise AdapterError("the adapter did not finish %s in %d seconds" % (op, timeout))
+    # The adapter's own lines go on to stderr (the log of the apply); the
+    # last one is kept as the reason of a failure.
+    sys.stderr.write(stderr[:65536].decode("utf-8", "replace"))
+    sys.stderr.flush()
+    lines = [x for x in stderr.decode("utf-8", "replace").splitlines() if x.strip()]
+    LAST_ERR[0] = clean(lines[-1].strip()) if lines else ""
     if len(stdout) > MAX_RESULT:
         raise AdapterError("the result of %s is larger than 4 MiB" % op)
     try:
@@ -398,7 +407,7 @@ def preview(a):
 SECRET_RX = re.compile(r"://[^/@\s:]*:[^/@\s]*@|(?i:bearer\s)|(?i:(token|signature|sig|x-amz-[a-z-]+|password|passwd|secret|api_?key|access_?key)\s*[=:])")
 
 
-def secret_in(doc, url):
+def secret_in(doc, url, public=()):
     """True when a receipt holds the database URL, its password, or what
     looks like a token: the receipt goes to the owner's chat."""
     try:
@@ -426,11 +435,41 @@ def secret_in(doc, url):
     for s in plain + [text]:
         if url and url in s:
             return True
-        if any(len(p) >= 3 and p in s for p in (pw, raw)):
+        if any(len(p) >= 3 and p not in public and re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(p), s) for p in (pw, raw)):
             return True
         if SECRET_RX.search(s):
             return True
     return False
+
+
+def reason(url, plan, instance):
+    """The last line of the adapter, for the failure notice: only when it
+    holds no secret, as that notice goes to the owner's chat."""
+    x = LAST_ERR[0]
+    if not x:
+        return "see the log of the apply"
+    if secret_in(x, url, public(url, plan, instance)):
+        return "see the log of the apply (the last line of the adapter is not shown: it may hold a secret)"
+    return x
+
+
+def public(url, plan, instance):
+    """Words that a receipt may hold even when the password is one of them:
+    the parts of the URL besides the password, the names, and the folders
+    of the settings. A weak password like "postgres" is not told apart
+    from them."""
+    out = {instance or "", plan.get("name", ""), "pullgate", "backups", "var", "lib"}
+    for k in ("user", "host", "port", "db"):
+        try:
+            out.add(dburl.part(url, k) or "")
+        except ValueError:
+            pass
+    out.add(url.split(":", 1)[0])
+    for v in plan.get("settings", {}).values():
+        if isinstance(v, str) and v.startswith("/"):
+            out.update(v.split("/"))
+    out.discard("")
+    return out
 
 
 def backup(a):
@@ -443,15 +482,15 @@ def backup(a):
     base = {"instance": a.instance, "sha": a.sha}
     rc, doc = call(bplan, "create", base, url=url, timeout=None)
     if rc != 0 or doc is None:
-        raise AdapterError("create of the backup adapter %s failed (exit %d, see above)" % (bplan["name"], rc))
+        raise AdapterError("create of the backup adapter %s failed (exit %d): %s" % (bplan["name"], rc, reason(url, bplan, a.instance)))
     r = doc.get("receipt")
     need(isinstance(r, dict) and all(isinstance(r.get(k), str) and r.get(k) for k in ("id", "kind", "location", "covers", "time")), "the receipt needs id, kind, location, covers and time")
     need(r["kind"] in ("file", "remote") and isinstance(r.get("restore"), list) and all(isinstance(x, str) for x in r["restore"]), "the receipt kind or restore")
-    if secret_in(r, url):
+    if secret_in(r, url, public(url, bplan, a.instance)):
         raise AdapterError("the receipt of the backup holds a secret (the database URL, its password, or a token), so it is not written to the report. Fix: the backup adapter must leave secrets out of its receipt")
     rc, v = call(bplan, "verify", dict(base, receipt=r, since=since), url=url)
     if rc != 0 or v is None or v.get("result") != "ok":
-        raise AdapterError("verify of the backup %s failed (exit %d, see above): the backup is not complete or does not cover the database" % (clean(r["location"]), rc))
+        raise AdapterError("verify of the backup %s failed (exit %d): the backup is not complete or does not cover the database: %s" % (clean(r["location"]), rc, reason(url, bplan, a.instance)))
     with open(os.path.join(a.state, "receipts.jsonl"), "a") as f:
         f.write(json.dumps(dict(r, sha=a.sha)) + "\n")
     if a.location_file:

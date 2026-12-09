@@ -159,7 +159,7 @@ func TestMigrateOutsideBackupAdapter(t *testing.T) {
 		}
 	})
 	for i, c := range []struct{ bug, want, secret, url string }{
-		{"create-fail", "create of the backup adapter test-remote failed", "", ""},
+		{"create-fail", "Nothing was migrated: migrate.py backup: create of the backup adapter test-remote failed (exit 1): the snapshot service said no", "", ""},
 		{"verify-fail", "the backup is not complete or does not cover the database", "", ""},
 		{"receipt-password", "the receipt of the backup holds a secret", "pa55word", ""},
 		{"receipt-password", "the receipt of the backup holds a secret", "pa%40ss", "postgres://app:pa%40ss@db.example.com:5432/appdb"},
@@ -185,7 +185,15 @@ func TestMigrateOutsideBackupAdapter(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the summary has the adapter's line, and backup = none still warns first", func(t *testing.T) {
+	t.Run("a weak password that is also a name in the receipt is no secret", func(t *testing.T) {
+		h, _ := backupHost(t)
+		write(t, h.urlFile, "postgres://app:appdb@db.example.com:5432/appdb\n", 0o600)
+		out, rep, code := apply(t, h, "")
+		if code != 0 || !strings.Contains(rep, "backup covers: database appdb") {
+			t.Fatalf("code %d:\n%s\nreport: %s", code, out, rep)
+		}
+	})
+	t.Run("the summary has the adapter's line and no warning", func(t *testing.T) {
 		h, _ := backupHost(t)
 		out, code := h.run("summary", map[string]string{"PULLGATE_TREE": h.tree(files)})
 		if code != 0 || !strings.Contains(out, "backup: a test-remote snapshot, before the migration") || strings.Contains(out, "WARN: no backup") {

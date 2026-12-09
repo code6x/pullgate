@@ -39,7 +39,7 @@ def dump(req, work, tmp):
         if port:
             f.write("port=%s\n" % port)
         f.write("user=%s\npassword=%s\n" % (q(fb.dburl.part(u, "user")), q(fb.dburl.part(u, "password"))))
-    rc, _ = work.run([req["settings"]["mysqldump"], "--defaults-extra-file=" + cnf, "--single-transaction",
+    rc, _ = work.run([req["settings"]["mysqldump"], "--defaults-extra-file=" + cnf, "--single-transaction", "--comments",
                       "--result-file=" + tmp, "--", fb.dburl.part(u, "db")])
     return rc
 

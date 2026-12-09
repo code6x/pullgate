@@ -116,7 +116,8 @@ def verify(a, req, work):
         raise kit.Fail("the backup %s is not a finished file" % p)
     if st.st_mode & 0o077 or st.st_uid not in (0, kit.self_uid()):
         raise kit.Fail("the backup %s has the wrong owner or mode" % p)
-    if st.st_mtime < since - 1:
+    # A few minutes of skew: the clock of a network file system.
+    if st.st_mtime < since - 300:
         raise kit.Fail("the backup %s is older than this apply" % p)
     want = a.covers(req)
     if r.get("covers") != want:

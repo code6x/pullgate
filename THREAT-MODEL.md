@@ -1276,7 +1276,11 @@ backup, an old file or a backup of another database does not let a
 migration through. The receipt goes to the owner's chat, so the recipe
 refuses one that holds the URL, its password, a URL with a password, or
 something like a token or a signed URL (a text match: it can miss a
-secret in another form, so an outside adapter must leave secrets out).
+secret in another form, so an outside adapter must leave secrets out; a
+weak password that is also a name of the URL, the instance or the
+settings, such as `postgres`, is not told apart from that name). When
+`create` or `verify` fails, the failure notice holds the adapter's last
+line only when the same check finds no secret in it.
 `prune` of the shipped adapters removes only files with the exact backup
 name in the folder of the instance.
 

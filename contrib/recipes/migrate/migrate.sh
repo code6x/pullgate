@@ -34,8 +34,8 @@ mg_backup() {
 		pg_setting "$_k" >"$MG_TMP/old/$_k"
 		[ ! -s "$MG_TMP/old/$_k" ] || _set="$_set $_k"
 	done
-	[ "$BACKUP" != none ] || return 0
 	pg_setting backup_settings >"$MG_TMP/backup-settings.json"
+	[ "$BACKUP" != none ] || return 0
 	if [ -n "$_set" ] && [ "$(cat "$MG_TMP/backup-settings.json")" != "{}" ]; then
 		pg_die "$PG_SETTINGS sets the old backup keys ($_set ) at the top and has [backup_settings]. Fix: move them into [backup_settings] (backup_keep is keep there, backup_command is command)."
 	fi
@@ -57,8 +57,15 @@ mg_backup() {
 mg_state() {
 	MG_STATE=$(pg_setting state_dir)
 	_b=$(pg_setting backup_dir)
-	# The mark of an earlier version of the recipe, next to the backup folder.
-	MG_OLD_MARK=${_b:-/var/backups/pullgate/$NAME}.up-ran
+	# The mark of an earlier version of the recipe, next to the backup
+	# folder: the old top-level backup_dir, also when it moved into
+	# [backup_settings].
+	_ob=$_b
+	[ -n "$_ob" ] || _ob=$("$PY" -I -B -c 'import json, sys
+v = json.load(open(sys.argv[1])).get("backup_dir", "")
+print(v if isinstance(v, str) else "")' "$MG_TMP/backup-settings.json") ||
+		pg_die "cannot read [backup_settings] of $PG_SETTINGS. Nothing was changed."
+	MG_OLD_MARK=${_ob:-/var/backups/pullgate/$NAME}.up-ran
 	if [ -z "$MG_STATE" ]; then
 		if [ -n "$_b" ]; then
 			MG_STATE=$_b.state

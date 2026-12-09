@@ -52,7 +52,7 @@ if [ "$BACKUP" != none ]; then
 	mg_py backup --backup-plan "$MG_TMP/backup.json" --url-file "$MG_URL_FILE" --instance "$NAME" --sha "$PULLGATE_SHA" \
 		--since "$since" --state "$MG_STATE" --location-file "$MG_TMP/location" >"$MG_TMP/backup-report" 2>"$MG_TMP/backup.err" || {
 		head -c 65536 "$MG_TMP/backup.err" >&2
-		pg_die "apply: the backup ($BACKUP) failed: $(tail -n 1 "$MG_TMP/backup.err"). Nothing was migrated."
+		pg_die "apply: the backup ($BACKUP) failed. Nothing was migrated: $(tail -n 1 "$MG_TMP/backup.err")"
 	}
 	head -c 65536 "$MG_TMP/backup.err" >&2
 	[ ! -s "$MG_TMP/location" ] || out=$(cat -- "$MG_TMP/location")

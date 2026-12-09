@@ -296,7 +296,7 @@ The shipped ones and how to restore:
 | `backup` | how | restore |
 |---|---|---|
 | `postgres` | `pg_dump --format=custom` | `pg_restore --clean --if-exists -d DATABASE FILE` |
-| `mysql` | `mysqldump --single-transaction` (a dump with no `-- Dump completed` line fails `verify`) | `mysql DATABASE < FILE` |
+| `mysql` | `mysqldump --single-transaction --comments` (a dump with no `-- Dump completed` line fails `verify`) | `mysql DATABASE < FILE` |
 | `sqlite` | `sqlite3 DB ".backup FILE"` (a file with no SQLite header fails `verify`) | stop the app, then copy `FILE` over the database file |
 | `command` | your program, with `BACKUP_FILE` and `DATABASE_URL` | as your program says |
 
