@@ -67,7 +67,7 @@ def inspect(req, work):
         warn += w
         lines.append(s)
     question = warn + ["migrations: %d new in %s (golang-migrate)" % (len(added), d)] + lines
-    return {"migrations": listed(new_f), "old_migrations": listed(old_f), "refusals": refusals, "question": question}
+    return {"migrations": listed(new_f), "old_migrations": listed(old_f), "other_files": [], "refusals": refusals, "question": question}
 
 
 def tool(req, work, folder, *args, capture=False):

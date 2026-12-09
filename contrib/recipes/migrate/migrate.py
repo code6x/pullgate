@@ -267,6 +267,15 @@ def rules(plan, a):
     old = check_migrations(doc, "old_migrations", old_files, d) if a.old else []
     refusals = check_list(doc, "refusals")
     question = check_list(doc, "question")
+    other = check_list(doc, "other_files")
+    if not refusals:
+        # Every file of the folder is a file of a migration, or one that
+        # the adapter names as not a migration (like atlas.sum): a file
+        # that the adapter skips could still run in the tool.
+        covered = set(other) | {f["path"] for m in new for f in m["files"]}
+        left = sorted(set(new_files) - covered)
+        if left:
+            raise AdapterError("the adapter does not account for %s/%s (not a migration file, and not in other_files)" % (d, clean(left[0])))
     need(len(question) <= MAX_LINES and len(refusals) <= MAX_LINES, "too many lines")
     if refusals:
         raise Refuse("\n".join(clean(r) for r in refusals))

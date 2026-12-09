@@ -214,7 +214,10 @@ contract, an unknown op or an unknown setting.
   an opaque ID; `version`, for display; `files`, each `path` in the folder
   with its `sha256`; `kind`: `sql`, `data` for declarative non-SQL, or
   `code` for JavaScript, Java, Python, Go …; `run`: `once` or
-  `repeatable`), `refusals` (reasons, as text) and `question` (the text for
+  `repeatable`), `other_files` (the files of the folder that are not
+  migrations, like `atlas.sum`; with no refusal, every file of the folder
+  must be in a migration or here), `refusals` (reasons, as text) and
+  `question` (the text for
   the question, `WARN: ` lines first; at most 5000 lines of at most 1000
   characters).
 - **`up`** (root, after the tap): gets `migrations` (a private copy of the
@@ -256,7 +259,8 @@ The checks: `describe` is valid; bad requests (not JSON, another contract,
 an unknown op or setting, a key twice) fail; `inspect` never connects to
 the database (it gets a canary URL on a local port that counts
 connections, and must not print its password), never changes the tree,
-gives `WARN: ` lines first, and stays in the output limits. The cases:
+accounts for every file of the folder, gives `WARN: ` lines first, and
+stays in the output limits. The cases:
 
 | case | required | what it checks |
 |---|---|---|

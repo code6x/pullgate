@@ -179,7 +179,7 @@ class Suite:
             raise Failed("inspect changed the tree")
         if rc != 0 or doc is None:
             raise Failed("inspect failed (exit %d): %s" % (rc, err.strip()[-300:]))
-        for k in ("migrations", "old_migrations", "refusals", "question"):
+        for k in ("migrations", "old_migrations", "other_files", "refusals", "question"):
             if not isinstance(doc.get(k, []), list):
                 raise Failed("inspect: %s is not a list" % k)
         q = doc.get("question", [])
@@ -194,6 +194,11 @@ class Suite:
         for m in doc.get("migrations", []) + doc.get("old_migrations", []):
             if not isinstance(m, dict) or not isinstance(m.get("id"), str) or m.get("kind") not in ("sql", "data", "code") or m.get("run") not in ("once", "repeatable"):
                 raise Failed("inspect: a migration is not valid: %r" % (m,))
+        if not doc.get("refusals"):
+            covered = set(doc.get("other_files", [])) | {f.get("path") for m in doc.get("migrations", []) for f in m.get("files", [])}
+            left = sorted(set(new) - covered)
+            if left:
+                raise Failed("inspect does not account for %s: each file is a file of a migration, or in other_files" % left[0])
         for m in doc.get("migrations", []):
             for f in m.get("files", []):
                 body = new.get(f.get("path"))

@@ -19,7 +19,8 @@ import (
 // is repeatable. It keeps its fake database in FAKEDB. TESTADAPTER_LOG
 // gets one line per call: the op and whether PULLGATE_DB_URL was set.
 // TESTADAPTER_BUG makes it go wrong on purpose: inspect-crash,
-// inspect-badjson, inspect-connect, up-crash-after (one change, then a
+// inspect-badjson, inspect-connect, inspect-hides (leaves out a file),
+// up-crash-after (one change, then a
 // crash), up-runs-all (runs what was not approved), status-clean (says
 // clean when the tool failed).
 const testAdapter = `#!/usr/bin/python3 -I
@@ -90,6 +91,8 @@ if op == "inspect":
         if b"DROP" in new[m["id"]]:
             warn.append("WARN: %s: DROP" % m["id"])
         q.append("+ %s (%s)" % (m["id"], m["kind"]))
+    if BUG == "inspect-hides" and new:
+        new.pop(sorted(new)[-1])
     out({"migrations": migs(new), "old_migrations": migs(old), "refusals": ["%s is not a name of this tool" % n for n in new if not V.match(n) and not R.match(n)],
          "question": warn + ["test-flyway: %d new" % len(added)] + q})
 if os.environ.get("FAKEDB_BROKEN"):
@@ -206,6 +209,7 @@ func TestMigrateConformanceOutsideAdapter(t *testing.T) {
 		"inspect-badjson": "FAIL numeric_order: the result of inspect is not JSON",
 		"up-runs-all":     "FAIL behind: up ran on a database that is behind",
 		"status-clean":    "FAIL tool_fails: status is clean when the tool fails",
+		"inspect-hides":   "FAIL numeric_order: inspect does not account for V2__a.sql",
 	} {
 		t.Run(bug, func(t *testing.T) {
 			out, code := suite(t, dir, adapter, profile, "TESTADAPTER_BUG="+bug)
@@ -313,6 +317,14 @@ func TestMigrateOutsideAdapter(t *testing.T) {
 		}
 		if !strings.Contains(lines[2], ", was ") {
 			t.Fatalf("the WARN line has no old hash: %q", lines[2])
+		}
+	})
+	t.Run("an inspect that skips a file of the folder fails check", func(t *testing.T) {
+		h, _ := outsideHost(t, "")
+		h.env["TESTADAPTER_BUG"] = "inspect-hides"
+		out, code := h.run("check", map[string]string{"PULLGATE_TREE": h.tree(v2)})
+		if code != 1 || !strings.Contains(out, "the adapter does not account for migrations/V3__drop.sql") {
+			t.Fatalf("code %d:\n%s", code, out)
 		}
 	})
 	for _, bug := range []string{"inspect-crash", "inspect-badjson"} {
