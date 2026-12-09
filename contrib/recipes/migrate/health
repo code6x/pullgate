@@ -1,5 +1,6 @@
 #!/bin/sh
-# health: as root. No pending migration and no dirty state.
+# health: as root. The adapter's status must be "clean": no pending
+# migration, nothing dirty or failed, and never clean when it cannot tell.
 set -eu
 umask 022
 RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
@@ -12,26 +13,10 @@ mg_load
 [ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
 mg_url
 mg_copy
-case $TOOL in
-dbmate)
-	mg_tool status --exit-code || pg_die "health: dbmate status shows a pending migration (see above)."
-	;;
-golang-migrate)
-	v=$(mg_tool version 2>&1) || pg_die "health: migrate version failed (its output is not shown: it can hold the database URL)."
-	case $v in
-	*dirty*) pg_die "health: the database is dirty at $v. A person must look at the database, then run migrate force VERSION (docs/database-migrations.md)." ;;
-	esac
-	want=$(mg_py newest --tool "$TOOL" --dir "$DIR" --tree "$PULLGATE_TREE")
-	have=$(printf '%s\n' "$v" | tail -n 1 | tr -cd '0-9')
-	[ "${have:-0}" -ge "$want" ] || pg_die "health: the database is at version ${have:-none}, the newest migration is $want: a migration is pending."
-	;;
-atlas)
-	s=$(mg_tool migrate status 2>&1) || pg_die "health: atlas migrate status failed (see above)."
-	printf '%s\n' "$s"
-	case $s in
-	*"Migration Status: OK"*) ;;
-	*) pg_die "health: atlas migrate status is not OK: a migration is pending or failed." ;;
-	esac
-	;;
-esac
+cd -- "$MG_TMP"
+mg_py status --plan "$MG_TMP/plan.json" --migrations "$MG_DIR" --url-file "$MG_URL_FILE" 2>"$MG_TMP/status.err" || {
+	head -c 65536 "$MG_TMP/status.err" >&2
+	pg_die "health: $(tail -n 1 "$MG_TMP/status.err")"
+}
+cat -- "$MG_TMP/status.err" >&2
 echo "migrate: no pending migration."

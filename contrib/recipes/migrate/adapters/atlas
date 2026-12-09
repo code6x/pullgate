@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""The Atlas adapter of the migrate recipe of pullgate (README.md of the
+recipe, "The adapter contract"). Versioned migrations N_name.sql, listed
+in atlas.sum. The URL goes by environment (getenv in a private atlas.hcl)."""
+
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit  # noqa: E402
+
+kit.load_lib()
+import sqlwarn  # noqa: E402
+
+NAME = "atlas"
+VERSION = "1.0.0"
+TOOL_TESTED = "atlas 0.3x"
+SETTINGS = {"tool_path": ("program", "/usr/local/bin/atlas")}
+CAN = {"out_of_order": False, "repeatable": False, "transactions": "atlas --tx-mode (default: each file in its own transaction)",
+       "status": "atlas migrate status: clean only with Migration Status: OK"}
+PATTERN = re.compile(r"^(\d+)(?:_[A-Za-z0-9_-]+)?\.sql$")
+SUM = "atlas.sum"
+
+
+def ordered(files):
+    names = [n for n in files if n != SUM and PATTERN.match(n)]
+    return sorted(names, key=lambda n: (int(PATTERN.match(n).group(1)), n))
+
+
+def version_of(n):
+    return int(PATTERN.match(n).group(1))
+
+
+def listed(files):
+    return [kit.migration(n, version_of(n), files, [n]) for n in ordered(files)]
+
+
+def inspect(req, work):
+    d = req.get("dir", "")
+    new_f = kit.listing(kit.migrations_folder(req))
+    old_f = kit.listing(kit.migrations_folder(req, "old_tree"))
+    refusals = []
+    if req.get("allow_out_of_order") is True:
+        refusals.append("allow_out_of_order = true works only with dbmate; atlas would never run an older migration. Fix: set allow_out_of_order = false")
+    refusals += ["%s/%s does not match the names of atlas (N_name.sql, listed in atlas.sum)" % (d, n) for n in new_f if n != SUM and not PATTERN.match(n)]
+    seen = {}
+    for n in ordered(new_f):
+        v = version_of(n)
+        if v in seen:
+            refusals.append("%s/%s and %s have the same version %d; atlas cannot tell their order" % (d, seen[v], n, v))
+        seen[v] = n
+    if new_f:
+        if SUM not in new_f:
+            refusals.append("%s has no atlas.sum. Fix: run atlas migrate hash" % d)
+        else:
+            lines = new_f[SUM].decode("utf-8", "replace").splitlines()
+            names = {ln.split()[0] for ln in lines[1:] if ln.strip()}
+            files = {n for n in new_f if n != SUM}
+            if names != files:
+                refusals.append("%s/atlas.sum and the files do not agree (%s). Fix: run atlas migrate hash" % (d, ", ".join(sorted(names ^ files))))
+    added = [n for n in ordered(new_f) if n not in old_f]
+    warn, lines = [], []
+    for n in added:
+        w, s = sqlwarn.lines(n, new_f[n].decode("utf-8", "replace"))
+        warn += w
+        lines.append(s)
+    question = warn + ["migrations: %d new in %s (atlas)" % (len(added), d)] + lines
+    return {"migrations": listed(new_f), "old_migrations": listed(old_f), "other_files": [SUM] if SUM in new_f else [],
+            "refusals": refusals, "question": question}
+
+
+def tool(req, work, folder, args, capture=False, amount=None):
+    url = kit.db_url()
+    hcl = os.path.join(work.dir, "atlas.hcl")
+    with open(hcl, "w") as f:
+        f.write('env "pullgate" {\n  url = getenv("DATABASE_URL")\n  migration {\n    dir = "file://%s"\n  }\n}\n' % folder)
+    # The amount (atlas migrate apply [amount]) goes between the flags.
+    tail = [str(amount)] if amount is not None else []
+    return work.run([req["settings"]["tool_path"]] + args + ["--config", "file://" + hcl] + tail + ["--env", "pullgate"],
+                    {"DATABASE_URL": url}, capture=capture)
+
+
+def read_status(text):
+    """(status, current version or None) of atlas migrate status."""
+    m = re.search(r"^Migration Status:\s*(\w+)", text, re.M)
+    st = m.group(1) if m else ""
+    cur = None
+    m = re.search(r"Current Version:\s*(.+)$", text, re.M)
+    if m:
+        v = m.group(1).strip()
+        cur = 0 if v.startswith("No migration") else (int(v) if v.isdigit() else None)
+    return st, cur
+
+
+def up(req, work):
+    folder = kit.path_in(req, "migrations")
+    ok = kit.approved(req)
+    files = kit.listing(folder)
+    for a in ok:
+        if a not in ordered(files):
+            raise kit.Fail("the approved ID %s is not a migration of the folder" % a)
+    report = []
+    if not ok:
+        return {"result": "ok", "ran": [], "report": []}
+    rc, text = tool(req, work, folder, ["migrate", "status"], capture=True)
+    st, cur = read_status(text)
+    if rc == 0 and not text.strip():
+        # atlas always prints its status. Only on the first apply, when
+        # every migration of the folder is approved, can the adapter go
+        # on without it; it says so.
+        if not kit.first_apply(req):
+            return {"result": "refused", "reason": "atlas migrate status printed nothing, so the adapter cannot tell what atlas would run. Nothing was changed. Fix: run atlas migrate status by hand and look at the database"}
+        report.append("atlas migrate status printed nothing: the adapter could not check that the database is not behind, or which of the approved migrations ran (atlas ran at most %d)" % len(ok))
+        pending = None
+    elif rc != 0 or cur is None or re.search(r"(?i)\berror", text):
+        return {"result": "refused", "reason": "atlas migrate status failed or is not clear (see the tool's output by hand). Nothing was changed"}
+    else:
+        if cur and cur not in {version_of(n) for n in ordered(files)}:
+            return {"result": "refused", "reason": "the database is at version %d, which is not a migration in this commit. Nothing was changed. Fix: look at the database" % cur}
+        pending = [n for n in ordered(files) if version_of(n) > cur]
+        extra = [p for p in pending if p not in ok]
+        if extra:
+            return {"result": "refused", "reason": "the database is behind: atlas would also run %s, which this commit did not approve. Nothing was changed. Fix: look at the database; apply the missing migrations of an older commit first" % ", ".join(extra)}
+        done = [a for a in ok if a not in pending]
+        if done and not kit.first_apply(req):
+            return {"result": "refused", "reason": "the database is at version %d, so atlas would never run %s: it is not a migration that pullgate ran. Nothing was changed. Fix: look at the database; give the migration a newer version" % (cur, ", ".join(done))}
+        # On the first apply, an approved ID at or below the current
+        # version is applied already: it is not in ran.
+        if not pending:
+            return {"result": "ok", "ran": [], "report": []}
+    # Never more files than were approved.
+    rc, _ = tool(req, work, folder, ["migrate", "apply"], amount=len(ok))
+    if rc != 0:
+        raise kit.Fail("atlas migrate apply failed (exit %d, see above)" % rc)
+    return {"result": "ok", "ran": ok if pending is None else pending, "report": report}
+
+
+def status(req, work):
+    folder = kit.path_in(req, "migrations")
+    rc, text = tool(req, work, folder, ["migrate", "status"], capture=True)
+    sys.stderr.write(text)
+    st, cur = read_status(text)
+    if rc != 0:
+        return {"status": "unknown", "pending": [], "reason": "atlas migrate status failed (see above)."}
+    if re.search(r"(?i)\berror", text):
+        return {"status": "failed", "pending": [], "reason": "atlas migrate status shows an error: the last migration failed (see above)."}
+    if st == "OK":
+        return {"status": "clean", "pending": []}
+    if st == "PENDING":
+        files = kit.listing(folder)
+        pending = [n for n in ordered(files) if cur is not None and version_of(n) > cur]
+        return {"status": "pending", "pending": pending, "reason": "atlas migrate status is not OK: a migration is pending."}
+    return {"status": "unknown", "pending": [], "reason": "atlas migrate status is not OK: a migration is pending or failed."}
+
+
+if __name__ == "__main__":
+    sys.exit(kit.main(sys.modules[__name__]))

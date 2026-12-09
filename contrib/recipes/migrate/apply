@@ -35,31 +35,33 @@ if [ "$mode" = auto ] || [ "$mode" = "?" ]; then
 	pg_die "apply: $cfg sets mode to \"$mode\". A migration needs a tap. Fix: write mode = \"ask\" there. Nothing was changed."
 fi
 
-# 3. The rules of check again, as root.
-mg_rules "$PULLGATE_TREE" "${PULLGATE_OLD_TREE:-}" || pg_die "apply: the tree fails the rules of check. Nothing was changed."
-mg_py new --tool "$TOOL" --dir "$DIR" --tree "$PULLGATE_TREE" --old "${PULLGATE_OLD_TREE:-}" >"$MG_TMP/new" || pg_die "apply: could not list the new migrations."
+# 3. The rules of check again, as root, and the IDs to run.
+mg_rules approved "$PULLGATE_TREE" "${PULLGATE_OLD_TREE:-}" >"$MG_TMP/approved" || pg_die "apply: the tree fails the rules of check. Nothing was changed."
 mg_url
 mg_copy
 
-# 4. The backup. A failed backup migrates nothing.
+# 4. The folder of this instance (root, 0700): the backups. The mark that
+# up ran once is next to it.
+bdir=$(pg_setting backup_dir)
+[ -n "$bdir" ] || bdir=/var/backups/pullgate/$NAME
+case $bdir in
+/*) ;;
+*) pg_die "backup_dir in $PG_SETTINGS is not an absolute path. Fix: use an absolute path." ;;
+esac
+case $bdir in
+*"'"* | *'"'*) pg_die "backup_dir in $PG_SETTINGS holds a quote. Fix: use a path with no quote." ;;
+esac
+if [ ! -d "$bdir" ]; then
+	mkdir -p -- "$bdir"
+	chmod 0700 -- "$bdir"
+fi
+pg_safe_parents "$bdir"
+m=$(stat -c '%a' -- "$bdir")
+[ $((0$m & 077)) -eq 0 ] || pg_die "apply: $bdir can be read by group or others (mode $m). Fix: chmod 0700 $bdir, and use a folder of its own for each instance. Nothing was changed."
+
+# The backup. A failed backup migrates nothing.
 out=
 if [ "$BACKUP" != none ]; then
-	bdir=$(pg_setting backup_dir)
-	[ -n "$bdir" ] || bdir=/var/backups/pullgate/$NAME
-	case $bdir in
-	/*) ;;
-	*) pg_die "backup_dir in $PG_SETTINGS is not an absolute path. Fix: use an absolute path." ;;
-	esac
-	case $bdir in
-	*"'"* | *'"'*) pg_die "backup_dir in $PG_SETTINGS holds a quote. Fix: use a path with no quote." ;;
-	esac
-	if [ ! -d "$bdir" ]; then
-		mkdir -p -- "$bdir"
-		chmod 0700 -- "$bdir"
-	fi
-	pg_safe_parents "$bdir"
-	m=$(stat -c '%a' -- "$bdir")
-	[ $((0$m & 077)) -eq 0 ] || pg_die "apply: $bdir can be read by group or others (mode $m). Fix: chmod 0700 $bdir, and use a folder of its own for each instance. Nothing was changed."
 	need=$(pg_setting min_free_mib)
 	free=$(df -Pk -- "$bdir" | awk 'NR == 2 { print $4 }')
 	case $free in
@@ -168,13 +170,51 @@ if [ "$BACKUP" != none ]; then
 	done <"$MG_TMP/old-backups"
 fi
 
-# 5. Migrate, from the private copy of the migrations.
-mg_tool up || pg_die "apply: $TOOL up failed (see above). The SHA is held. Fix it forward with a new migration, or restore the backup ${out:-(none)} by hand."
+# 5. Migrate, from the private copy of the migrations, only the approved
+# IDs. Anything but a clean success or a clean refusal is uncertain: the
+# tool may have changed the database already.
+cd -- "$MG_TMP"
+# The first apply may meet a database that has some of the migrations
+# already; every migration of the folder is approved then. It is the first
+# only with no applied commit and no mark of an earlier up: a first apply
+# that failed and is held leaves no applied commit, but the database may
+# have moved.
+# The mark is next to the backup folder, in its parent of root.
+mark=$bdir.up-ran
+[ ! -L "$mark" ] || pg_die "apply: $mark is a symlink. Fix: remove it (it is the mark that up ran once). Nothing was changed."
+set -- --plan "$MG_TMP/plan.json" --approved "$MG_TMP/approved" --migrations "$MG_DIR" --url-file "$MG_URL_FILE"
+new_mark=
+if [ -z "${PULLGATE_OLD_TREE:-}" ] && [ ! -e "$mark" ] && [ ! -L "$mark" ]; then
+	set -- "$@" --first-apply
+	new_mark=1
+fi
+if [ ! -e "$mark" ]; then
+	: >"$mark" || pg_die "apply: cannot write $mark. Nothing was changed."
+fi
+rc=0
+mg_py up "$@" >"$MG_TMP/ran" 2>"$MG_TMP/up.err" || rc=$?
+if [ "$rc" = 4 ] && [ -n "$new_mark" ]; then
+	# A clean refusal changed nothing: the next apply is still the first.
+	rm -f -- "$mark"
+fi
+head -c 65536 "$MG_TMP/up.err" >&2
+why=$(tail -n 1 "$MG_TMP/up.err")
+case $rc in
+0) ;;
+4)
+	pg_report "not migrated: $why"
+	pg_die "apply: $why. The SHA is held. Fix it forward with a new migration, or restore the backup ${out:-(none)} by hand."
+	;;
+*)
+	pg_report "the database may have changed: $ADAPTER up did not end cleanly ($why). Run the status of the migration tool and look at the database before pullgate status $NAME --resume."
+	pg_die "apply: $ADAPTER up failed ($why). The database may have changed: run the status of the migration tool and look at the database before a resume. The SHA is held. Fix it forward with a new migration, or restore the backup ${out:-(none)} by hand."
+	;;
+esac
 
 # 6. The report.
 while IFS= read -r m; do
-	pg_report "migrated $m"
-done <"$MG_TMP/new"
+	pg_report "$m"
+done <"$MG_TMP/ran"
 if [ -n "$out" ]; then
 	pg_report "backup: $out"
 else

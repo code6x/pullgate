@@ -1230,13 +1230,58 @@ backup". The database URL is in a file of root (0600) that only `apply`
 and `health` read; the recipe passes it by environment where the tool
 allows it.
 
+*The adapters.* Each tool is an adapter behind a fixed contract. A commit
+can never choose or change one (rule 1): the adapter is a name in the host
+settings (a lookup of `adapters/NAME` in the recipe tarball, which
+`recipe fetch` checked) or an absolute path there, checked like every
+program (root's, not writable by others, safe folders) once per command,
+and against `adapter_sha256` before each call. For a shipped adapter,
+`adapter_sha256` covers only `adapters/NAME`; the tarball pins the
+`kit.py` and `lib/` files that it imports. The programs in `[adapter_settings]`
+get the same check. `inspect` runs as the check user before the tap
+(rule 3): it gets no database URL (the recipe removes
+`PULLGATE_DB_URL` from its environment), and the conformance suite checks
+that it does not connect, does not change the tree, and does not print
+the URL. The recipe does not trust the result of `inspect` for its rules:
+it checks every file and SHA-256 that `inspect` names against the folder
+itself. An `inspect` that crashes, takes too long or prints bad JSON
+fails `check` and `summary`, and with `summary_required = true` (set by
+the template) no question is sent, so the owner never approves without
+the fixed lines. `up` runs as root after the tap with only the approved
+IDs and the URL in `PULLGATE_DB_URL`, never in argv; it must refuse
+before any change when the tool would also run another ID, and when the
+database has an approved ID already (or is at a version that is not a
+file of the commit): else a commit could get a migration approved that
+never runs, for example after a held failure moved the database ahead of
+the applied commit. Only the first apply, when every migration of the
+folder is approved, counts such IDs as "already applied". The first apply
+means no applied commit **and** no earlier `up` of the instance: `apply`
+writes a root-only mark next to `backup_dir` before the first `up`, and removes
+it only after a clean refusal. So a first apply that failed and is held
+(no applied commit yet, but the database moved) is not first again. A result of
+`up` that is not a clean success or a clean refusal, or that names an ID
+that was not approved, is uncertain: the SHA is held (`on_failure =
+"pause"`), and the report says the database may have changed. An adapter
+runs as the user of the command (root for `apply` and `health`): it is
+trusted like the tool itself, so the owner pins an outside one by its
+SHA-256 and reads it first.
+
 *Left.* The warnings are text matches; they also fire on words in
 comments and strings, so they are hard to hide, but SQL built at run time
 can still miss them. A migration runs as the database user of the URL,
 with all its rights; with SQLite it runs as root on a file, and `ATTACH`
 or `VACUUM INTO` can write any file (the summary warns). golang-migrate
 takes the URL only in argv (for Postgres the password goes by
-`PGPASSWORD`). The backups stay on the host.
+`PGPASSWORD`). The backups stay on the host. An adapter can only refuse
+when the database is behind as far as the tool's status shows it: dbmate
+gets a folder with only the approved files, so it cannot run another
+one; an `atlas migrate status` that prints nothing is refused, except on
+the first apply, when every migration is approved (the report says that
+the check was not possible, and `atlas migrate apply` gets the number of
+approved files). An instance set up before
+the adapters keeps its config, so it may lack `summary_required = true`
+until `pullgate recipe update`; `setup` says so. A `code` migration can do anything as the database
+user; the question says that pullgate does not check it.
 
 ### T31. A drift command that changes the host (`pullgate drift`)
 

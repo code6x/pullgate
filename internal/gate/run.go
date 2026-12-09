@@ -549,6 +549,14 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	}
 	if argv := e.Cfg.Commands.Summary; len(argv) > 0 {
 		out, err := e.runSandboxed(ctx, argv, p.env)
+		if err != nil && e.Cfg.Commands.SummaryRequired {
+			// The owner must never approve without the lines that only
+			// the summary gives (summary_required, DESIGN.md section 7).
+			st.SetMark(tip, state.MarkCheckFailed, now)
+			e.Log.Warn("summary failed and summary_required is set; not asking", "sha", tip, "err", err)
+			e.notice("⚠ The summary of " + code(tip) + " failed, and summary_required is set, so it is not asked and not checked again: " + message.Code(err.Error()) + "\n" + message.Output(shortTrees(out, p.env.Tree, p.env.OldTree), 10))
+			return CheckFailed, nil
+		}
 		if err != nil {
 			q.SummaryFailed = err.Error()
 		} else {

@@ -52,32 +52,33 @@ func TestDefaults(t *testing.T) {
 
 func TestRefused(t *testing.T) {
 	cases := map[string]string{
-		"unknown key":         good + "\n[limits]\nquestions = 3\n",
-		"bad mode":            `mode = "yes"` + good,
-		"bad on_failure":      `on_failure = "retry"` + good,
-		"relative program":    strings.Replace(good, "/usr/local/sbin/install-config", "install-config", 1),
-		"no apply":            strings.Replace(good, `apply = ["/usr/local/sbin/install-config"]`, "", 1),
-		"check_user root":     good + "check_user = \"root\"\n",
-		"https url":           strings.Replace(good, "ssh://", "https://", 1),
-		"url as option":       strings.Replace(good, "ssh://git@git.example.com/owner/config-repo.git", "--upload-pack=x", 1),
-		"branch option":       good + "[repo]\n",
-		"ttl too long":        good + "[limits]\napproval_ttl = \"200h\"\n",
-		"settle too long":     good + "[limits]\nsettle = \"200h\"\n",
-		"settle below 0":      good + "[limits]\nsettle = \"-1m\"\n",
-		"reask below 0":       good + "[limits]\nreask_after = \"-1h\"\n",
-		"absolute watch path": good + "[watch]\npaths = [\"/etc/x\"]\n",
-		"host html":           `host = "<b>"` + good,
-		"key in upper case":   `Mode = "auto"` + "\n" + good,
-		"table in upper case": good + "[Limits]\nsettle = \"0\"\n",
-		"dir absolute":        strings.Replace(good, "[commands]", "dir = \"/srv/app\"\n[commands]", 1),
-		"dir with ..":         strings.Replace(good, "[commands]", "dir = \"app/../etc\"\n[commands]", 1),
-		"dir with .git":       strings.Replace(good, "[commands]", "dir = \"app/.git\"\n[commands]", 1),
-		"dir with .GIT":       strings.Replace(good, "[commands]", "dir = \".GIT\"\n[commands]", 1),
-		"dir empty part":      strings.Replace(good, "[commands]", "dir = \"app//x\"\n[commands]", 1),
-		"dir ends in /":       strings.Replace(good, "[commands]", "dir = \"app/\"\n[commands]", 1),
-		"dir is .":            strings.Replace(good, "[commands]", "dir = \".\"\n[commands]", 1),
-		"dir as option":       strings.Replace(good, "[commands]", "dir = \"-x\"\n[commands]", 1),
-		"dir pathspec magic":  strings.Replace(good, "[commands]", "dir = \":(glob)*\"\n[commands]", 1),
+		"unknown key":                      good + "\n[limits]\nquestions = 3\n",
+		"bad mode":                         `mode = "yes"` + good,
+		"bad on_failure":                   `on_failure = "retry"` + good,
+		"relative program":                 strings.Replace(good, "/usr/local/sbin/install-config", "install-config", 1),
+		"no apply":                         strings.Replace(good, `apply = ["/usr/local/sbin/install-config"]`, "", 1),
+		"check_user root":                  good + "check_user = \"root\"\n",
+		"summary_required with no summary": good + "summary_required = true\n",
+		"https url":                        strings.Replace(good, "ssh://", "https://", 1),
+		"url as option":                    strings.Replace(good, "ssh://git@git.example.com/owner/config-repo.git", "--upload-pack=x", 1),
+		"branch option":                    good + "[repo]\n",
+		"ttl too long":                     good + "[limits]\napproval_ttl = \"200h\"\n",
+		"settle too long":                  good + "[limits]\nsettle = \"200h\"\n",
+		"settle below 0":                   good + "[limits]\nsettle = \"-1m\"\n",
+		"reask below 0":                    good + "[limits]\nreask_after = \"-1h\"\n",
+		"absolute watch path":              good + "[watch]\npaths = [\"/etc/x\"]\n",
+		"host html":                        `host = "<b>"` + good,
+		"key in upper case":                `Mode = "auto"` + "\n" + good,
+		"table in upper case":              good + "[Limits]\nsettle = \"0\"\n",
+		"dir absolute":                     strings.Replace(good, "[commands]", "dir = \"/srv/app\"\n[commands]", 1),
+		"dir with ..":                      strings.Replace(good, "[commands]", "dir = \"app/../etc\"\n[commands]", 1),
+		"dir with .git":                    strings.Replace(good, "[commands]", "dir = \"app/.git\"\n[commands]", 1),
+		"dir with .GIT":                    strings.Replace(good, "[commands]", "dir = \".GIT\"\n[commands]", 1),
+		"dir empty part":                   strings.Replace(good, "[commands]", "dir = \"app//x\"\n[commands]", 1),
+		"dir ends in /":                    strings.Replace(good, "[commands]", "dir = \"app/\"\n[commands]", 1),
+		"dir is .":                         strings.Replace(good, "[commands]", "dir = \".\"\n[commands]", 1),
+		"dir as option":                    strings.Replace(good, "[commands]", "dir = \"-x\"\n[commands]", 1),
+		"dir pathspec magic":               strings.Replace(good, "[commands]", "dir = \":(glob)*\"\n[commands]", 1),
 	}
 	for n, body := range cases {
 		t.Run(n, func(t *testing.T) {
@@ -85,6 +86,20 @@ func TestRefused(t *testing.T) {
 				t.Fatal("must be refused")
 			}
 		})
+	}
+}
+
+func TestSummaryRequiredKey(t *testing.T) {
+	c, err := Load(write(t, good+"summary = [\"/usr/local/bin/x\"]\nsummary_required = true\n", 0o600), "x", uid())
+	if err != nil || !c.Commands.SummaryRequired {
+		t.Fatalf("summary_required: %+v %v", c.Commands, err)
+	}
+	if c, err := Load(write(t, good, 0o600), "x", uid()); err != nil || c.Commands.SummaryRequired {
+		t.Fatalf("the default is false: %v", err)
+	}
+	_, err = Load(write(t, good+"summary_required = true\n", 0o600), "x", uid())
+	if err == nil || !strings.Contains(err.Error(), "summary_required") || !strings.Contains(err.Error(), "Fix:") {
+		t.Fatalf("the error names the key and the fix: %v", err)
 	}
 }
 

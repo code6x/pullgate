@@ -98,6 +98,43 @@ built in a function). Read the migration itself in the commit.
 migrations are history: add a new file), a file name that the tool does
 not take, and a migration that would run out of order.
 
+The first lines of the question are fixed, and no adapter can remove
+them: "no backup before this migration" (with `backup = "none"`), "N code
+migrations: pullgate does not check what they do" (for migrations in
+JavaScript, Java, Python, Go …), and a line for each changed repeatable
+migration (only with `allow_repeatable_changes = true`). The template
+sets `summary_required = true`: when the summary fails, no question is
+sent.
+
+## Tools are adapters
+
+The recipe knows no migration tool. Each tool is an **adapter**: a small
+program with four operations, each one JSON request on stdin and one JSON
+result on stdout (contract `pullgate-migrate-adapter/1`):
+
+- `describe`: its name, version, settings and what it can do (out of
+  order, repeatable migrations, transactions, what `status` proves);
+- `inspect` (the check user, before the question, no database URL, no
+  network, never runs code from the tree): the ordered migrations with an
+  ID, the SHA-256 of each file, a kind (`sql`, `data` or `code`) and
+  `once` or `repeatable`; refusals; and the text of the question;
+- `up` (root, after the tap): runs only the approved IDs, with the URL in
+  `PULLGATE_DB_URL`; refuses before any change when the database is behind;
+- `status` (root): `clean`, `pending`, `running`, `dirty`, `failed` or
+  `unknown`, never `clean` when the tool cannot tell.
+
+dbmate, golang-migrate and Atlas are adapters shipped in the recipe
+(`adapter = "dbmate"`). An outside adapter is an absolute path with its
+SHA-256 (`adapter_sha256`), checked before each call. Every adapter passes
+the conformance suite (`conformance/suite.py`). The full contract, the
+settings and how to run the suite are in
+[the recipe's README](../contrib/recipes/migrate/README.md#the-adapter-contract).
+
+When `up` ends in a way that is not a clean success (a crash, a timeout,
+bad output), the database may have changed already. The SHA is held and
+the report says so: run the status of the migration tool and look at the
+database before `pullgate status NAME --resume`.
+
 ## When a migration fails
 
 - The SHA is held. The question for the next commit says that the last

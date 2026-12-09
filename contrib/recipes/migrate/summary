@@ -1,6 +1,8 @@
 #!/bin/sh
-# summary: the new migrations, the kinds of their statements, and WARN
-# lines first for destructive SQL, contract steps and "no backup".
+# summary: the fixed lines of the recipe first ("no backup", code
+# migrations, changed repeatable migrations), then the adapter's text: its
+# WARN lines, the new migrations and what they do. The template sets
+# summary_required, so a failed summary sends no question.
 set -eu
 umask 022
 RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
@@ -11,4 +13,4 @@ RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
 pg_init "$@"
 mg_load
 [ -n "${PULLGATE_TREE:-}" ] || pg_die "PULLGATE_TREE is empty. Fix: run this script from pullgate."
-mg_py summary --tool "$TOOL" --dir "$DIR" --tree "$PULLGATE_TREE" --old "${PULLGATE_OLD_TREE:-}" --backup "$BACKUP"
+mg_rules summary "$PULLGATE_TREE" "${PULLGATE_OLD_TREE:-}" --backup "$BACKUP"

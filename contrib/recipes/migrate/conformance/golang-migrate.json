@@ -1,0 +1,104 @@
+{
+ "settings": {
+  "tool_path": "@FAKE@"
+ },
+ "env": {
+  "FAKEDB_KIND": "golang-migrate",
+  "FAKEDB": "@STATE@"
+ },
+ "cases": {
+  "numeric_order": {
+   "files": {
+    "10_b.up.sql": "CREATE TABLE a (id int);\n",
+    "10_b.down.sql": "DROP TABLE a;\n",
+    "2_a.up.sql": "CREATE TABLE a (id int);\n",
+    "2_a.down.sql": "DROP TABLE a;\n"
+   },
+   "order": [
+    "2_a.up.sql",
+    "10_b.up.sql"
+   ]
+  },
+  "up_down_one_file": {
+   "skip": "golang-migrate keeps up and down in two files"
+  },
+  "up_down_two_files": {
+   "files": {
+    "1_a.up.sql": "CREATE TABLE a (id int);\n",
+    "1_a.down.sql": "DROP TABLE a;\n"
+   }
+  },
+  "changed_applied": {
+   "old": {
+    "1_a.up.sql": "CREATE TABLE a (id int);\n",
+    "1_a.down.sql": "DROP TABLE a;\n"
+   },
+   "new": {
+    "1_a.up.sql": "CREATE TABLE a (id bigint);\n",
+    "1_a.down.sql": "DROP TABLE a;\n"
+   }
+  },
+  "repeatable_change": {
+   "skip": "golang-migrate has no repeatable migrations"
+  },
+  "code_migration": {
+   "skip": "the adapter runs only SQL files"
+  },
+  "missing_pair": {
+   "files": {
+    "1_a.up.sql": "CREATE TABLE a (id int);\n"
+   }
+  },
+  "up_approved": {
+   "files": {
+    "1_a.up.sql": "CREATE TABLE a (id int);\n",
+    "1_a.down.sql": "DROP TABLE a;\n",
+    "2_b.up.sql": "CREATE TABLE a (id int);\n",
+    "2_b.down.sql": "DROP TABLE a;\n"
+   }
+  },
+  "behind": {
+   "old": {
+    "1_a.up.sql": "CREATE TABLE a (id int);\n",
+    "1_a.down.sql": "DROP TABLE a;\n"
+   },
+   "new": {
+    "1_a.up.sql": "CREATE TABLE a (id int);\n",
+    "1_a.down.sql": "DROP TABLE a;\n",
+    "2_b.up.sql": "CREATE TABLE a (id int);\n",
+    "2_b.down.sql": "DROP TABLE a;\n"
+   }
+  },
+  "dirty": {
+   "files": {
+    "1_a.up.sql": "CREATE TABLE a (id int);\n",
+    "1_a.down.sql": "DROP TABLE a;\n",
+    "2_b.up.sql": "CREATE TABLE a (id int);\n",
+    "2_b.down.sql": "DROP TABLE a;\n"
+   },
+   "env": {
+    "FAKEDB_INIT": "dirty:1"
+   }
+  },
+  "lost_connection": {
+   "files": {
+    "1_a.up.sql": "CREATE TABLE a (id int);\n",
+    "1_a.down.sql": "DROP TABLE a;\n",
+    "2_b.up.sql": "CREATE TABLE a (id int);\n",
+    "2_b.down.sql": "DROP TABLE a;\n"
+   },
+   "env": {
+    "FAKEDB_FAIL_AFTER": "1"
+   }
+  },
+  "tool_fails": {
+   "files": {
+    "1_a.up.sql": "CREATE TABLE a (id int);\n",
+    "1_a.down.sql": "DROP TABLE a;\n"
+   },
+   "env": {
+    "FAKEDB_BROKEN": "1"
+   }
+  }
+ }
+}

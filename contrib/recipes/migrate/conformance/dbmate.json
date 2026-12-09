@@ -1,0 +1,84 @@
+{
+ "settings": {
+  "tool_path": "@FAKE@"
+ },
+ "env": {
+  "FAKEDB_KIND": "dbmate",
+  "FAKEDB": "@STATE@"
+ },
+ "cases": {
+  "numeric_order": {
+   "files": {
+    "20260101000010_b.sql": "CREATE TABLE a (id int);\n",
+    "20260101000002_a.sql": "CREATE TABLE a (id int);\n"
+   },
+   "order": [
+    "20260101000002_a.sql",
+    "20260101000010_b.sql"
+   ]
+  },
+  "up_down_one_file": {
+   "files": {
+    "20260101000001_a.sql": "-- migrate:up\nCREATE TABLE a (id int);\n-- migrate:down\nDROP TABLE a;\n"
+   },
+   "not_in_question": [
+    "DROP"
+   ]
+  },
+  "up_down_two_files": {
+   "skip": "dbmate keeps up and down in one file"
+  },
+  "changed_applied": {
+   "old": {
+    "20260101000001_a.sql": "CREATE TABLE a (id int);\n"
+   },
+   "new": {
+    "20260101000001_a.sql": "CREATE TABLE a (id bigint);\n"
+   }
+  },
+  "repeatable_change": {
+   "skip": "dbmate has no repeatable migrations"
+  },
+  "code_migration": {
+   "skip": "dbmate runs only SQL"
+  },
+  "missing_pair": {
+   "skip": "dbmate keeps up and down in one file"
+  },
+  "up_approved": {
+   "files": {
+    "20260101000001_a.sql": "CREATE TABLE a (id int);\n",
+    "20260101000002_b.sql": "CREATE TABLE a (id int);\n"
+   }
+  },
+  "behind": {
+   "old": {
+    "20260101000001_a.sql": "CREATE TABLE a (id int);\n"
+   },
+   "new": {
+    "20260101000001_a.sql": "CREATE TABLE a (id int);\n",
+    "20260101000002_b.sql": "CREATE TABLE a (id int);\n"
+   }
+  },
+  "dirty": {
+   "skip": "dbmate has no dirty state: each migration runs in a transaction"
+  },
+  "lost_connection": {
+   "files": {
+    "20260101000001_a.sql": "CREATE TABLE a (id int);\n",
+    "20260101000002_b.sql": "CREATE TABLE a (id int);\n"
+   },
+   "env": {
+    "FAKEDB_FAIL_AFTER": "1"
+   }
+  },
+  "tool_fails": {
+   "files": {
+    "20260101000001_a.sql": "CREATE TABLE a (id int);\n"
+   },
+   "env": {
+    "FAKEDB_BROKEN": "1"
+   }
+  }
+ }
+}

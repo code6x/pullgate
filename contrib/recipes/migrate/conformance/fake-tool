@@ -1,0 +1,138 @@
+#!/usr/bin/env python3
+"""A fake migration tool for the conformance suite of the migrate adapters
+(README.md of the recipe, "The conformance suite"). It acts like dbmate,
+golang-migrate or atlas (FAKEDB_KIND) on a fake database: a JSON file
+(FAKEDB) with the applied versions and a dirty version. It never connects
+anywhere.
+
+  FAKEDB_KIND    dbmate, golang-migrate or atlas
+  FAKEDB         the database file ({"applied": [...], "dirty": null})
+  FAKEDB_INIT    "dirty:N" makes a new database dirty at version N
+  FAKEDB_FAIL_AFTER  up applies this many migrations, then loses the connection
+  FAKEDB_BROKEN  every call fails with an unclear error
+"""
+
+import json
+import os
+import re
+import sys
+
+
+def load():
+    p = os.environ["FAKEDB"]
+    if os.path.exists(p):
+        with open(p) as f:
+            return json.load(f)
+    db = {"applied": [], "dirty": None}
+    init = os.environ.get("FAKEDB_INIT", "")
+    if init.startswith("dirty:"):
+        db["applied"] = [int(init[6:])]
+        db["dirty"] = int(init[6:])
+    return db
+
+
+def save(db):
+    with open(os.environ["FAKEDB"], "w") as f:
+        json.dump(db, f)
+
+
+def files(folder, rx):
+    out = []
+    for n in os.listdir(folder):
+        m = re.match(rx, n)
+        if m:
+            out.append((int(m.group(1)), n))
+    return sorted(out)
+
+
+def apply(db, todo):
+    """Apply (version, name) in order; FAKEDB_FAIL_AFTER loses the
+    connection after that many. Returns the version of the loss, or None."""
+    left = int(os.environ.get("FAKEDB_FAIL_AFTER", "-1"))
+    for v, n in todo:
+        if left == 0:
+            if os.environ["FAKEDB_KIND"] == "golang-migrate":
+                db["dirty"] = v
+                db["applied"].append(v)
+                save(db)
+            print("error: connection lost during %s" % n, file=sys.stderr)
+            return v
+        db["applied"].append(v)
+        save(db)
+        print("Applying: %s" % n)
+        left -= 1
+    return None
+
+
+def dbmate(args):
+    folder = args[args.index("--migrations-dir") + 1]
+    cmd = [a for a in args if a in ("status", "up")][0]
+    db = load()
+    fs = files(folder, r"^(\d{14})_.*\.sql$")
+    pending = [(v, n) for v, n in fs if v not in db["applied"]]
+    if cmd == "status":
+        for v, n in fs:
+            print("[%s] %s" % ("X" if v in db["applied"] else " ", n))
+        print("\nApplied: %d\nPending: %d" % (len(fs) - len(pending), len(pending)))
+        return 1 if pending and "--exit-code" in args else 0
+    return 0 if apply(db, pending) is None else 1
+
+
+def golang_migrate(args):
+    folder = args[args.index("-path") + 1]
+    url = args[args.index("-database") + 1]
+    if ":" in url.split("//", 1)[-1].split("@", 1)[0] and "@" in url:
+        print("error: the fake wants no password in argv", file=sys.stderr)
+        return 3
+    cmd = args[-1]
+    db = load()
+    fs = files(folder, r"^(\d+)_.*\.up\.sql$")
+    have = max(db["applied"]) if db["applied"] else None
+    if cmd == "version":
+        if have is None:
+            print("error: no migration", file=sys.stderr)
+            return 1
+        print("%d%s" % (have, " (dirty)" if db["dirty"] is not None else ""), file=sys.stderr)
+        return 0
+    if db["dirty"] is not None:
+        print("error: Dirty database version %d. Fix and force version." % db["dirty"], file=sys.stderr)
+        return 1
+    return 0 if apply(db, [(v, n) for v, n in fs if have is None or v > have]) is None else 1
+
+
+def atlas(args):
+    with open(args[args.index("--config") + 1][len("file://"):]) as f:
+        folder = re.search(r'dir = "file://([^"]+)"', f.read()).group(1)
+    db = load()
+    fs = files(folder, r"^(\d+)(?:_.*)?\.sql$")
+    have = max(db["applied"]) if db["applied"] else None
+    pending = [(v, n) for v, n in fs if have is None or v > have]
+    if args[1] == "status":
+        print("Migration Status: %s" % ("PENDING" if pending or db["dirty"] is not None else "OK"))
+        print("  -- Current Version: %s" % ("No migration applied yet" if have is None else have))
+        print("  -- Executed Files:  %d" % len(db["applied"]))
+        print("  -- Pending Files:   %d" % len(pending))
+        if db["dirty"] is not None:
+            print("\nLast migration attempt had errors:\n  -- SQL: (hidden)\n  -- ERROR: connection lost")
+        return 0
+    if db["dirty"] is not None:
+        print("Error: the last migration attempt had errors", file=sys.stderr)
+        return 1
+    lost = apply(db, pending)
+    if lost is not None:
+        db["dirty"] = lost
+        save(db)
+        return 1
+    return 0
+
+
+def main():
+    if os.environ.get("FAKEDB_BROKEN"):
+        print("panic: something unclear", file=sys.stderr)
+        return 2
+    kind = os.environ["FAKEDB_KIND"]
+    return {"dbmate": dbmate, "golang-migrate": golang_migrate, "atlas": atlas}[kind](sys.argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

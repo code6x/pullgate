@@ -837,3 +837,48 @@ func TestStopDuringApplyLeavesInProgress(t *testing.T) {
 		t.Fatalf("the next start must pause: %s", r)
 	}
 }
+
+// TestSummaryRequired: with summary_required, a summary that fails after
+// the check passed sends no question, and the commit is not checked again.
+// Without it, the question says that the summary failed (as before).
+func TestSummaryRequired(t *testing.T) {
+	for _, required := range []bool{true, false} {
+		t.Run("required="+strconv.FormatBool(required), func(t *testing.T) {
+			f := newFixture(t, ``, "")
+			f.script("summary.sh", `id -u > `+f.ctrl+`/summary-uid
+echo "half a summary <b>"
+if [ -e "$PULLGATE_TREE/fail-summary" ]; then exit 1; fi
+`)
+			f.env.Cfg.Commands.SummaryRequired = required
+			f.commit("first", "one", map[string]string{"fail-summary": "1"})
+			r := f.run()
+			ms := f.outbox()
+			if f.read("check-count") == "" {
+				t.Fatal("the check did not run")
+			}
+			if required {
+				if r != CheckFailed || contains(ms, "Apply this commit?") || !contains(ms, "The summary of") || !contains(ms, "summary_required is set") {
+					t.Fatalf("run %s: want no question and a notice: %v", r, ms)
+				}
+				if st := f.state(); st.Open() != nil {
+					t.Fatal("an open question after a failed summary")
+				}
+				if r := f.run(); r != Nothing {
+					t.Fatalf("second run: %s", r)
+				}
+				return
+			}
+			if r != Sent || !contains(ms, "Apply this commit?") || !contains(ms, "The summary command failed") {
+				t.Fatalf("run %s: want the question with the failed summary note: %v", r, ms)
+			}
+		})
+	}
+	t.Run("a passing summary asks as before", func(t *testing.T) {
+		f := newFixture(t, ``, "")
+		f.env.Cfg.Commands.SummaryRequired = true
+		f.commit("first", "one", nil)
+		if r := f.run(); r != Sent || !contains(f.outbox(), "value one") {
+			t.Fatalf("run: %s", r)
+		}
+	})
+}
