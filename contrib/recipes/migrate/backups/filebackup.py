@@ -130,7 +130,11 @@ def prune(a, req, work):
     if not os.path.isdir(d):
         return {"result": "ok", "removed": []}
     names = sorted((n for n in os.listdir(d) if NAME_RX.match(n) and os.path.isfile(os.path.join(d, n)) and not os.path.islink(os.path.join(d, n))), reverse=True)
-    gone = names[max(1, req["settings"]["keep"]):]
+    r = req.get("receipt")
+    if not isinstance(r, dict) or not isinstance(r.get("location"), str):
+        raise kit.Fail("prune needs the receipt of the new backup")
+    mine = os.path.basename(r["location"]) if os.path.dirname(r["location"]) == d else ""
+    gone = [n for n in names[max(1, req["settings"]["keep"]):] if n != mine]
     for n in gone:
         os.unlink(os.path.join(d, n))
     return {"result": "ok", "removed": gone}

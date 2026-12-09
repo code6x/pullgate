@@ -210,12 +210,14 @@ class Suite:
             if r is None:
                 raise Failed("create failed: %s" % err.strip()[-300:])
             rs.append((r, since))
-        rc, doc, err = self.call("prune", {"sha": SHA}, c, url=self.url(), settings=settings)
+        # The receipt of the oldest: prune never removes the backup it names,
+        # even when its name sorts first (a clock that went back).
+        rc, doc, err = self.call("prune", {"sha": SHA, "receipt": rs[0][0]}, c, settings=settings)
         if rc != 0 or (doc or {}).get("result") != "ok":
             raise Failed("prune failed (exit %d): %s" % (rc, err.strip()[-300:]))
         alive = [r for r, s in rs if self.verify(r, s, case=c, settings=settings)]
-        if len(alive) != keep or alive != [r for r, _ in rs[-keep:]]:
-            raise Failed("after prune, %d backups verify, want the %d newest" % (len(alive), keep))
+        if alive != [rs[0][0]] + [r for r, _ in rs[-keep:]]:
+            raise Failed("after prune, %d backups verify, want the %d newest and the one of the receipt" % (len(alive), keep))
         if keep_me and not os.path.exists(keep_me):
             raise Failed("prune removed a file that is not a backup")
 

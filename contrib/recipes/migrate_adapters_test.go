@@ -653,8 +653,25 @@ func TestMigrateHeldFirstApply(t *testing.T) {
 	if out, code := h2.run("apply", map[string]string{"PULLGATE_TREE": h2.tree(a), "PULLGATE_SHA": sha1}); code != 1 || !strings.Contains(out, "which is not a migration in this commit") {
 		t.Fatalf("refused first apply: code %d:\n%s", code, out)
 	}
-	if _, err := os.Stat(h2.backups + ".up-ran"); err == nil {
+	if _, err := os.Stat(filepath.Join(h2.backups+".state", "up-ran")); err == nil {
 		t.Fatal("a clean refusal left the mark")
+	}
+	// The mark of an earlier version of the recipe, next to backup_dir,
+	// still counts: the apply is not first, so 1 and 2 are not counted as
+	// already applied.
+	write(t, db2, `{"applied": [1, 2], "dirty": null}`, 0o600)
+	write(t, h2.backups+".up-ran", "", 0o600)
+	if out, code := h2.run("apply", map[string]string{"PULLGATE_TREE": h2.tree(a), "PULLGATE_SHA": sha1}); code != 1 {
+		t.Fatalf("an old mark: code %d:\n%s", code, out)
+	}
+	if _, err := os.Stat(filepath.Join(h2.backups+".state", "up-ran")); err != nil {
+		t.Fatalf("the old mark was not carried over: %v", err)
+	}
+	if err := os.Remove(h2.backups + ".up-ran"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(h2.backups+".state", "up-ran")); err != nil {
+		t.Fatal(err)
 	}
 	write(t, db2, `{"applied": [1, 2], "dirty": null}`, 0o600)
 	if out, code := h2.run("apply", map[string]string{"PULLGATE_TREE": h2.tree(a), "PULLGATE_SHA": sha1}); code != 0 || strings.Contains(out, "refused") {

@@ -30,6 +30,7 @@ import re
 import stat
 import subprocess
 import sys
+import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
 import dburl  # noqa: E402
@@ -404,6 +405,10 @@ def secret_in(doc, url):
         pw = dburl.part(url, "password")
     except ValueError:
         pw = ""
+    try:
+        raw = urllib.parse.urlsplit(url).password or ""
+    except ValueError:
+        raw = ""
     text = json.dumps(doc, ensure_ascii=False)
     plain = []
 
@@ -421,7 +426,7 @@ def secret_in(doc, url):
     for s in plain + [text]:
         if url and url in s:
             return True
-        if len(pw) >= 3 and pw in s:
+        if any(len(p) >= 3 and p in s for p in (pw, raw)):
             return True
         if SECRET_RX.search(s):
             return True
@@ -457,7 +462,7 @@ def backup(a):
     for x in r["restore"][:5]:
         print("restore: %s" % clean(x))
     try:
-        rc, p = call(bplan, "prune", base, url=url)
+        rc, p = call(bplan, "prune", dict(base, receipt=r))
         if rc != 0 or p is None or p.get("result") != "ok":
             print("WARN: prune of the old backups failed (exit %d); the backup above is fine" % rc)
     except AdapterError as e:

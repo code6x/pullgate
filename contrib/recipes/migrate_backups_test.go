@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,14 +145,31 @@ func TestMigrateOutsideBackupAdapter(t *testing.T) {
 			t.Fatalf("no up:\n%s", h.dockerLog())
 		}
 	})
-	for _, c := range []struct{ bug, want, secret string }{
-		{"create-fail", "create of the backup adapter test-remote failed", ""},
-		{"verify-fail", "the backup is not complete or does not cover the database", ""},
-		{"receipt-password", "the receipt of the backup holds a secret", "pa55word"},
-		{"receipt-token", "the receipt of the backup holds a secret", "X-Amz-Signature"},
+	t.Run("a failed up still has the restore lines in the report", func(t *testing.T) {
+		h, _ := backupHost(t)
+		h.env["FAKE_UP_FAIL"] = "1"
+		out, rep, code := apply(t, h, "")
+		if code != 1 {
+			t.Fatalf("code %d:\n%s", code, out)
+		}
+		for _, w := range []string{"the database may have changed", "backup: snapshot snap-0", "restore: restore the snapshot snap-0 with the test tool"} {
+			if !strings.Contains(rep, w) {
+				t.Errorf("no %q in the report:\n%s", w, rep)
+			}
+		}
+	})
+	for i, c := range []struct{ bug, want, secret, url string }{
+		{"create-fail", "create of the backup adapter test-remote failed", "", ""},
+		{"verify-fail", "the backup is not complete or does not cover the database", "", ""},
+		{"receipt-password", "the receipt of the backup holds a secret", "pa55word", ""},
+		{"receipt-password", "the receipt of the backup holds a secret", "pa%40ss", "postgres://app:pa%40ss@db.example.com:5432/appdb"},
+		{"receipt-token", "the receipt of the backup holds a secret", "X-Amz-Signature", ""},
 	} {
-		t.Run(c.bug+" migrates nothing", func(t *testing.T) {
+		t.Run(fmt.Sprintf("%s %d migrates nothing", c.bug, i), func(t *testing.T) {
 			h, _ := backupHost(t)
+			if c.url != "" {
+				write(t, h.urlFile, c.url+"\n", 0o600)
+			}
 			out, rep, code := apply(t, h, c.bug)
 			if code != 1 || !strings.Contains(out, c.want) || !strings.Contains(out, "Nothing was migrated") {
 				t.Fatalf("code %d:\n%s", code, out)

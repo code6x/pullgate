@@ -24,6 +24,8 @@ def covers(req):
 
 
 def q(s):
+    if any(ord(c) < 32 or ord(c) == 127 for c in s):
+        raise fb.kit.Fail("the database URL has a control character in its host, user or password. Fix: remove it from the URL file")
     return '"%s"' % s.replace("\\", "\\\\").replace('"', '\\"')
 
 

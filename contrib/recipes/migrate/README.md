@@ -286,7 +286,9 @@ the defaults of `describe`) and `instance` (the instance name).
   complete and covers the database of the URL. A backup that was started
   but not finished, a partial one, an old one or one of another database
   fails.
-- **`prune`** (root): keeps the last `keep` backups of this instance and
+- **`prune`** (root, with the `receipt` of the new backup and no URL):
+  never removes the backup of that receipt, keeps the last `keep` backups
+  of this instance besides it, and
   touches nothing else.
 
 The shipped ones and how to restore:

@@ -56,8 +56,10 @@ mg_backup() {
 # backup_dir, BACKUP_DIR.state.
 mg_state() {
 	MG_STATE=$(pg_setting state_dir)
+	_b=$(pg_setting backup_dir)
+	# The mark of an earlier version of the recipe, next to the backup folder.
+	MG_OLD_MARK=${_b:-/var/backups/pullgate/$NAME}.up-ran
 	if [ -z "$MG_STATE" ]; then
-		_b=$(pg_setting backup_dir)
 		if [ -n "$_b" ]; then
 			MG_STATE=$_b.state
 		else
