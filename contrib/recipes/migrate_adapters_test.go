@@ -615,3 +615,49 @@ func TestMigrateAlreadyAppliedLater(t *testing.T) {
 		}
 	})
 }
+
+// TestMigrateHeldFirstApply: a first apply that failed after a change is
+// held with no applied commit. The next commit, with new content in the
+// migration that ran, is not a first apply again: the changed migration
+// that the database has already is refused, never counted as applied.
+func TestMigrateHeldFirstApply(t *testing.T) {
+	needPython(t)
+	h := newMigrateHost(t, "")
+	fake := filepath.Join(h.recipe, "conformance", "fake-tool")
+	write(t, h.settings, strings.Replace(string(must(os.ReadFile(h.settings))), "tool_path = ", "adapter = \"golang-migrate\"\n# tool_path = ", 1)+"[adapter_settings]\ntool_path = \""+fake+"\"\n", 0o644)
+	db := filepath.Join(h.base, "fakedb.json")
+	h.env["FAKEDB_KIND"] = "golang-migrate"
+	h.env["FAKEDB"] = db
+	a := map[string]string{"migrations/1_a.up.sql": "x;", "migrations/1_a.down.sql": "y;", "migrations/2_b.up.sql": "x;", "migrations/2_b.down.sql": "y;"}
+	h.env["FAKEDB_FAIL_AFTER"] = "1"
+	out, code := h.run("apply", map[string]string{"PULLGATE_TREE": h.tree(a), "PULLGATE_SHA": sha1})
+	if code != 1 || !strings.Contains(out, "The database may have changed") {
+		t.Fatalf("apply A: code %d:\n%s", code, out)
+	}
+	delete(h.env, "FAKEDB_FAIL_AFTER")
+	// golang-migrate marked it dirty; a person forces it clean at 1.
+	write(t, db, `{"applied": [1], "dirty": null}`, 0o600)
+	b := map[string]string{"migrations/1_a.up.sql": "GRANT ALL ON a TO x;", "migrations/1_a.down.sql": "y;", "migrations/2_b.up.sql": "x;", "migrations/2_b.down.sql": "y;"}
+	out, code = h.run("apply", map[string]string{"PULLGATE_TREE": h.tree(b), "PULLGATE_SHA": sha2, "PULLGATE_FAILED_SHA": sha1})
+	if code != 1 || !strings.Contains(out, "so migrate would never run 1_a.up.sql: it is not a migration that pullgate ran") {
+		t.Fatalf("apply B: code %d:\n%s", code, out)
+	}
+	// A clean refusal on a real first apply leaves no mark: the next try
+	// is still the first.
+	h2 := newMigrateHost(t, "")
+	write(t, h2.settings, strings.Replace(string(must(os.ReadFile(h2.settings))), "tool_path = ", "adapter = \"golang-migrate\"\n# tool_path = ", 1)+"[adapter_settings]\ntool_path = \""+filepath.Join(h2.recipe, "conformance", "fake-tool")+"\"\n", 0o644)
+	db2 := filepath.Join(h2.base, "fakedb.json")
+	h2.env["FAKEDB_KIND"] = "golang-migrate"
+	h2.env["FAKEDB"] = db2
+	write(t, db2, `{"applied": [7], "dirty": null}`, 0o600)
+	if out, code := h2.run("apply", map[string]string{"PULLGATE_TREE": h2.tree(a), "PULLGATE_SHA": sha1}); code != 1 || !strings.Contains(out, "which is not a migration in this commit") {
+		t.Fatalf("refused first apply: code %d:\n%s", code, out)
+	}
+	if _, err := os.Stat(h2.backups + ".up-ran"); err == nil {
+		t.Fatal("a clean refusal left the mark")
+	}
+	write(t, db2, `{"applied": [1, 2], "dirty": null}`, 0o600)
+	if out, code := h2.run("apply", map[string]string{"PULLGATE_TREE": h2.tree(a), "PULLGATE_SHA": sha1}); code != 0 || strings.Contains(out, "refused") {
+		t.Fatalf("first apply on an existing database: code %d:\n%s", code, out)
+	}
+}

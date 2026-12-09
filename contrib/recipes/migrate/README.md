@@ -31,8 +31,11 @@ adapters check the status of the database before `up` (dbmate no longer
 creates it on its own here).
 
 You can start on a database that already has the migrations of the repo:
-on the first apply (no applied commit yet), `up` counts a migration that
+on the first apply (no applied commit yet, and no earlier `up` of this
+instance: `apply` keeps the mark `BACKUP_DIR.up-ran`, a file of root
+next to `backup_dir`, also with `backup = "none"`), `up` counts a migration that
 the database has already as "already applied", and runs nothing for it.
+If you point an instance at a new, empty database, remove that mark.
 On a later apply, an approved migration that the database has already is
 refused before any change: pullgate did not run it, so it might never run.
 

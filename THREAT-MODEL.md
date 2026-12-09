@@ -1254,7 +1254,11 @@ database has an approved ID already (or is at a version that is not a
 file of the commit): else a commit could get a migration approved that
 never runs, for example after a held failure moved the database ahead of
 the applied commit. Only the first apply, when every migration of the
-folder is approved, counts such IDs as "already applied". A result of
+folder is approved, counts such IDs as "already applied". The first apply
+means no applied commit **and** no earlier `up` of the instance: `apply`
+writes a root-only mark next to `backup_dir` before the first `up`, and removes
+it only after a clean refusal. So a first apply that failed and is held
+(no applied commit yet, but the database moved) is not first again. A result of
 `up` that is not a clean success or a clean refusal, or that names an ID
 that was not approved, is uncertain: the SHA is held (`on_failure =
 "pause"`), and the report says the database may have changed. An adapter
