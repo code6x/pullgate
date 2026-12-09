@@ -83,6 +83,8 @@ def up(req, work):
     for a in ok:
         if a not in files or not PATTERN.match(a):
             raise kit.Fail("the approved ID %s is not a migration of the folder" % a)
+    if not ok:
+        return {"result": "ok", "ran": [], "report": []}
     rc, text = tool(req, work, folder, "status", capture=True)
     if rc != 0 or "Error:" in text:
         return {"result": "refused", "reason": "dbmate status failed (exit %d), so the adapter cannot tell what dbmate would run. Nothing was changed. Fix: run dbmate status by hand and look at the database" % rc}

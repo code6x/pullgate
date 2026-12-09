@@ -26,6 +26,13 @@ defaults if there is none, and checks the adapter, its settings, its
 programs and the database URL file.
 Put the database URL in a file of root with mode 0600 first, for example
 `/etc/pullgate/example-db.database-url`, and name it in the settings.
+Create the database before the first apply: the backup needs it, and the
+adapters check the status of the database before `up` (dbmate no longer
+creates it on its own here).
+
+You can start on a database that already has the migrations of the repo:
+`up` counts an approved migration that the database has already as
+"already applied", and runs nothing for it.
 
 The template sets `on_failure = "pause"`, `apply_timeout = "2h"` (time
 for a backup), `summary_required = true` (a failed summary sends no

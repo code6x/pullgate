@@ -524,3 +524,36 @@ func TestMigrateDbmateStatusFails(t *testing.T) {
 		t.Fatal("the fake database changed")
 	}
 }
+
+// TestMigrateExistingDatabase: the first apply on a database that has the
+// migrations already (golang-migrate and Atlas) runs nothing and passes.
+func TestMigrateExistingDatabase(t *testing.T) {
+	needPython(t)
+	for _, c := range []struct {
+		adapter string
+		files   map[string]string
+	}{
+		{"golang-migrate", map[string]string{"migrations/1_a.up.sql": "x;", "migrations/1_a.down.sql": "y;", "migrations/2_b.up.sql": "x;", "migrations/2_b.down.sql": "y;"}},
+		{"atlas", map[string]string{"migrations/1_a.sql": "x;", "migrations/2_b.sql": "x;", "migrations/atlas.sum": "h1:x=\n1_a.sql h1:y=\n2_b.sql h1:y=\n"}},
+	} {
+		t.Run(c.adapter, func(t *testing.T) {
+			h := newMigrateHost(t, "")
+			fake := filepath.Join(h.recipe, "conformance", "fake-tool")
+			write(t, h.settings, strings.Replace(string(must(os.ReadFile(h.settings))), "tool_path = ", "adapter = \""+c.adapter+"\"\n# tool_path = ", 1)+"[adapter_settings]\ntool_path = \""+fake+"\"\n", 0o644)
+			db := filepath.Join(h.base, "fakedb.json")
+			h.env["FAKEDB_KIND"] = c.adapter
+			h.env["FAKEDB"] = db
+			write(t, db, `{"applied": [1, 2], "dirty": null}`, 0o600)
+			report := filepath.Join(h.base, "report")
+			write(t, report, "", 0o600)
+			out, code := h.run("apply", map[string]string{"PULLGATE_TREE": h.tree(c.files), "PULLGATE_SHA": sha1, "PULLGATE_REPORT_FILE": report})
+			rep := string(must(os.ReadFile(report)))
+			if code != 0 || !strings.Contains(rep, "already applied: ") || strings.Contains(rep, "migrated ") {
+				t.Fatalf("code %d:\n%s\nreport:\n%s", code, out, rep)
+			}
+			if got := string(must(os.ReadFile(db))); got != `{"applied": [1, 2], "dirty": null}` {
+				t.Fatalf("the fake database changed: %s", got)
+			}
+		})
+	}
+}

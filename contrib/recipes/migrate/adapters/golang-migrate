@@ -112,9 +112,10 @@ def up(req, work):
     extra = [p for p in pending if p not in ok]
     if extra:
         return {"result": "refused", "reason": "the database is behind (version %d): migrate would also run %s, which this commit did not approve. Nothing was changed. Fix: look at the database; apply the missing migrations of an older commit first" % (have, ", ".join(extra))}
-    old = [a for a in ok if a not in pending]
-    if old:
-        return {"result": "refused", "reason": "the database is at version %d, so migrate would never run %s. Nothing was changed. Fix: give it a newer version" % (have, ", ".join(old))}
+    # An approved ID at or below the version of the database is applied
+    # already (check refuses one out of order): it is not in ran.
+    if not pending:
+        return {"result": "ok", "ran": [], "report": []}
     rc, _ = tool(req, work, folder, "up")
     if rc != 0:
         raise kit.Fail("migrate up failed (exit %d, see above)" % rc)
