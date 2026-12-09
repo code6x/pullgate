@@ -19,7 +19,7 @@ type hostHook struct {
 	states []*state.State
 }
 
-func (h *hostHook) run(ctx context.Context) string {
+func (h *hostHook) run(ctx context.Context, _ int) string {
 	h.calls++
 	h.states = append(h.states, h.f.state())
 	return h.lines

@@ -172,7 +172,7 @@ func TestFirstRunOKSendsNothing(t *testing.T) {
 		t.Fatalf("run: %s", r)
 	}
 	rec := f.rec()
-	if rec.Result != state.HostOK || rec.Trigger != TriggerBoot || rec.BootID != "boot-1" || rec.Exit != 0 {
+	if rec.Result != state.HostOK || rec.Trigger != TriggerFirst || rec.BootID != "boot-1" || rec.Exit != 0 {
 		t.Fatalf("record %+v", rec)
 	}
 	if n := f.notices(); len(n) != 0 {
@@ -199,7 +199,7 @@ func TestProblemsOnceThenOKAgain(t *testing.T) {
 	}
 	n := f.notices()
 	if len(n) != 1 || !strings.Contains(n[0], "PROBLEMS (2)") || !strings.Contains(n[0], "disk /var 96% full") ||
-		!strings.Contains(n[0], "&lt;b&gt;") || !strings.Contains(n[0], "<b>example-host</b>") || !strings.Contains(n[0], "first run after a boot") {
+		!strings.Contains(n[0], "&lt;b&gt;") || !strings.Contains(n[0], "<b>example-host</b>") || strings.Contains(n[0], "after a boot") {
 		t.Fatalf("notices %q", n)
 	}
 	f.later()
@@ -307,8 +307,12 @@ func TestIntervalOffRunsOnlyAfterABoot(t *testing.T) {
 		t.Fatalf("run: %s", r)
 	}
 	f.write("boot_id", "boot-2")
-	if r := f.run(); r != OK || f.runs() != 2 || f.rec().Trigger != TriggerBoot {
+	f.set(1, "a problem\n")
+	if r := f.run(); r != Problems || f.runs() != 2 || f.rec().Trigger != TriggerBoot {
 		t.Fatalf("run after a boot: %s, %d runs", r, f.runs())
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "(the first run after a boot)") {
+		t.Fatalf("notices %q", n)
 	}
 }
 
@@ -339,7 +343,7 @@ func TestTimerSkipsABusyInstance(t *testing.T) {
 	if err := sd.Save(&state.State{Version: 1}); err != nil {
 		t.Fatal(err)
 	}
-	if r := f.run(); r != OK || f.rec().Trigger != TriggerBoot {
+	if r := f.run(); r != OK || f.rec().Trigger != TriggerFirst {
 		t.Fatalf("run: %s, %+v", r, f.rec())
 	}
 }
@@ -456,7 +460,7 @@ func TestLinesShowFirstFive(t *testing.T) {
 func TestMessage(t *testing.T) {
 	f := newFx(t, "")
 	f.set(0, "")
-	got := Message(context.Background(), f.r, "config-repo", func(ctx context.Context, unit string) error {
+	got := Message(context.Background(), f.r, "config-repo", 3000, func(ctx context.Context, unit string) error {
 		if unit != "pullgate-host-check@config-repo.service" {
 			t.Errorf("unit %q", unit)
 		}
@@ -467,14 +471,29 @@ func TestMessage(t *testing.T) {
 		t.Fatalf("message %q", got)
 	}
 	f.set(1, "a problem\n")
-	got = Message(context.Background(), f.r, "config-repo", func(ctx context.Context, _ string) error {
+	got = Message(context.Background(), f.r, "config-repo", 3000, func(ctx context.Context, _ string) error {
 		_, err := f.r.AfterApply(ctx, "config-repo")
 		return err
 	})
 	if rec := f.rec(); !strings.Contains(got, "PROBLEMS (1)") || rec.SentKey != rec.Key {
 		t.Fatalf("message %q, record %+v: the shown result must count as seen", got, rec)
 	}
-	got = Message(context.Background(), f.r, "other", func(context.Context, string) error { return fmt.Errorf("unit failed") })
+	// No room for the lines: only the first line, and not seen, so the
+	// timer sends the lines.
+	f.set(1, "a problem\nanother problem\n")
+	got = Message(context.Background(), f.r, "config-repo", 20, func(ctx context.Context, _ string) error {
+		_, err := f.r.AfterApply(ctx, "config-repo")
+		return err
+	})
+	if rec := f.rec(); got != "⚠ host check: PROBLEMS (2) (the lines: pullgate status --host)" || rec.SentKey == rec.Key {
+		t.Fatalf("message %q, record %+v", got, rec)
+	}
+	f.later()
+	f.run()
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "another problem") {
+		t.Fatalf("notices %q", n)
+	}
+	got = Message(context.Background(), f.r, "other", 3000, func(context.Context, string) error { return fmt.Errorf("unit failed") })
 	if !strings.Contains(got, "no result after this apply") {
 		t.Fatalf("message %q", got)
 	}

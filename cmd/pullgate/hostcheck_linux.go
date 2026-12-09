@@ -55,6 +55,9 @@ func hostCheckCmd(ctx context.Context, log *slog.Logger, args []string, configDi
 		return 78
 	}
 	if *prepare {
+		if r.Cfg == nil {
+			return 0 // no [host_check]: the run does nothing, so no folders
+		}
 		if err := r.Prepare(); err != nil {
 			log.Error("prepare", "err", err)
 			return 1
@@ -98,8 +101,8 @@ func hostStatus(log *slog.Logger, configDir, stateDir string, euid uint32, stdou
 // rollback it starts pullgate-host-check@NAME.service, waits for it, and
 // returns the lines of its result for the message. It never fails the
 // apply: a missing result is a line that says so.
-func hostCheckHook(log *slog.Logger, configDir, stateDir, name string, euid uint32) func(ctx context.Context) string {
-	return func(ctx context.Context) string {
+func hostCheckHook(log *slog.Logger, configDir, stateDir, name string, euid uint32) func(ctx context.Context, room int) string {
+	return func(ctx context.Context, room int) string {
 		r, err := hostRunner(log, configDir, stateDir, euid)
 		if errors.Is(err, fs.ErrNotExist) {
 			return ""
@@ -111,7 +114,7 @@ func hostCheckHook(log *slog.Logger, configDir, stateDir, name string, euid uint
 		if r.Cfg == nil {
 			return ""
 		}
-		return hostcheck.Message(ctx, r, name, startUnit)
+		return hostcheck.Message(ctx, r, name, room, startUnit)
 	}
 }
 

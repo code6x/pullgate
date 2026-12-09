@@ -46,6 +46,8 @@ const (
 const (
 	TriggerTimer = "timer"
 	TriggerBoot  = "boot"
+	// TriggerFirst is the first run ever (no record yet).
+	TriggerFirst = "first"
 	// TriggerApply is followed by a space and the instance name.
 	TriggerApply = "apply"
 )
@@ -163,6 +165,8 @@ func (r *Runner) Run(ctx context.Context) (Result, error) {
 	boot := r.bootID()
 	trigger := ""
 	switch {
+	case rec.RunAt.IsZero():
+		trigger = TriggerFirst
 	case boot != "" && rec.BootID != boot:
 		trigger = TriggerBoot
 	case r.Cfg.Every > 0 && due(now, rec.RunAt, r.Cfg.Every):
@@ -558,7 +562,12 @@ func AfterApplyUnit(name string) string { return "pullgate-host-check@" + name +
 // and waits for its end. It waits at most the timeout of the check plus
 // two minutes. With no fresh result in the record, the line says so: the
 // apply's own result never depends on it.
-func Message(ctx context.Context, r *Runner, name string, start func(ctx context.Context, unit string) error) string {
+//
+// room is the most characters that the lines may take in the message
+// (message.Len). Longer lines are cut to their first line and a pointer
+// to pullgate status --host; then the result is not marked as seen, so
+// the timer sends it in full.
+func Message(ctx context.Context, r *Runner, name string, room int, start func(ctx context.Context, unit string) error) string {
 	unit := AfterApplyUnit(name)
 	begin := time.Now()
 	cctx, cancel := context.WithTimeout(ctx, r.Cfg.Timeout.Duration+2*time.Minute)
@@ -566,8 +575,13 @@ func Message(ctx context.Context, r *Runner, name string, start func(ctx context
 	cancel()
 	rec, lerr := r.Dir().LoadHostCheck()
 	if lerr == nil && rec.Trigger == TriggerApply+" "+name && !rec.RunAt.Before(begin.Add(-time.Second)) && rec.Result != state.HostStarted && rec.Result != "" {
+		l := Lines(rec, MessageLines)
+		if message.Len(l) > room {
+			first, _, _ := strings.Cut(l, "\n")
+			return first + " (the lines: pullgate status --host)"
+		}
 		r.MarkShown(ctx, rec)
-		return Lines(rec, MessageLines)
+		return l
 	}
 	r.Log.Warn("host check: no result after this apply", "unit", unit, "start_failed", err != nil, "record_err", lerr)
 	return "⚠ host check: no result after this apply. Fix: see journalctl -u " + unit

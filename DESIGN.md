@@ -4247,7 +4247,8 @@ As the drift command (section 25):
    or `⚠ host check: no result after this apply` when the unit wrote no
    fresh result. When the lines would make the message longer than one
    Telegram message (section 12), only the first line is added, with
-   "(the lines: pullgate status --host)". None of these changes the
+   "(the lines: pullgate status --host)", and the result is not marked as
+   seen, so the timer sends its lines. None of these changes the
    result of the apply, its state, its events or its rollback.
 2. **Once after each boot**: the first timer run after a boot (3 minutes
    after it) whose kernel boot ID differs from the one of the last run.
@@ -4365,7 +4366,11 @@ and alerts on silence.
   try fails.
 - A fixed first step, `ExecStartPre=+/usr/local/bin/pullgate host-check
   --prepare`, makes `/var/lib/pullgate/_host` (root, 0700) and the spool
-  `_host` outside the sandbox. It runs no command of the owner.
+  `_host` outside the sandbox, only when `[host_check]` is set. It runs
+  no command of the owner.
+- `TimeoutStartSec=60min`: a run after an apply may wait for the lock of
+  the host check (`timeout` plus a minute), then run the check
+  (`timeout`, at most 25 minutes).
 - As root, `pullgate host-check` runs the check only with
   `PULLGATE_HOST_CHECK_UNIT=1`, which the units set; a run by hand is
   refused with the fix `systemctl start pullgate-host-check.service`.
@@ -4376,8 +4381,8 @@ and alerts on silence.
 ### The record, status and doctor
 
 `/var/lib/pullgate/_host/host-check.json` (root, 0600, read with unknown
-fields refused): the time, boot ID and trigger (`timer`, `boot`, `apply
-NAME`) of the last run, its result (`started` while it runs, so a killed
+fields refused): the time, boot ID and trigger (`first` for the first run ever, `timer`,
+`boot`, `apply NAME`) of the last run, its result (`started` while it runs, so a killed
 run never reads as OK; then `ok`, `problems`, `failed`), its exit, the
 number of problems, the kept lines, the key and since when it holds, the
 key that the owner saw and when, the times of the notices of the last

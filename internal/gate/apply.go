@@ -488,14 +488,15 @@ func (e *Env) withHost(ctx context.Context, text string) string {
 	if e.HostCheck == nil {
 		return text
 	}
-	l := e.HostCheck(ctx)
-	if l == "" {
-		return text
-	}
 	// The whole message must stay within one Telegram message
 	// (message.Limit, with the head line): else only the first line of
 	// the host check, which says where the rest is.
-	if message.Len(e.head())+message.Len(text)+message.Len(l)+2 > message.Limit {
+	room := message.Limit - message.Len(e.head()) - message.Len(text) - 2
+	l := e.HostCheck(ctx, room)
+	if l == "" {
+		return text
+	}
+	if message.Len(l) > room {
 		first, _, _ := strings.Cut(l, "\n")
 		l = first + " (the lines: pullgate status --host)"
 	}

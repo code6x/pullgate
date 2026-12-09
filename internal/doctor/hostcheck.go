@@ -26,24 +26,28 @@ func (d *doc) hostCheck(ctx context.Context, lc *config.Listener) {
 		d.ok(what, "none ([host_check] is not set in "+lc.Path+")")
 		return
 	}
-	if err := config.CheckProgram(h.Command[0], d.o.UID); err != nil {
-		d.problem(what, "host_check.command: "+err.Error())
-	}
-	for key, f := range map[string]string{"heartbeat_url_file": h.HeartbeatURLFile, "heartbeat_fail_url_file": h.HeartbeatFailURLFile} {
-		if f == "" {
-			continue
+	if !d.o.Public {
+		// The program and both URL files, as root uses them; the errors
+		// name the file, never the URL.
+		if err := h.CheckFiles(d.o.UID); err != nil {
+			d.problem(what, err.Error())
 		}
-		var err error
-		if d.o.Public {
-			if err = safedir.CheckParents(filepath.Dir(f), d.o.UID); err == nil {
+	} else {
+		// /doctor reads no secret: only the owner and mode of the files.
+		if err := config.CheckProgram(h.Command[0], d.o.UID); err != nil {
+			d.problem(what, "host_check.command: "+err.Error())
+		}
+		for key, f := range map[string]string{"heartbeat_url_file": h.HeartbeatURLFile, "heartbeat_fail_url_file": h.HeartbeatFailURLFile} {
+			if f == "" {
+				continue
+			}
+			err := safedir.CheckParents(filepath.Dir(f), d.o.UID)
+			if err == nil {
 				err = safedir.CheckFile(f, d.o.UID, true)
 			}
-		} else {
-			_, err = config.ReadHeartbeatURL(f, d.o.UID)
-		}
-		if err != nil {
-			// The error names the file, never the URL.
-			d.problem(what, "host_check."+key+": "+err.Error())
+			if err != nil {
+				d.problem(what, "host_check."+key+": "+err.Error())
+			}
 		}
 	}
 	if h.HeartbeatURLFile != "" && h.Every == 0 {

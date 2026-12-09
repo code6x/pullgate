@@ -22,7 +22,9 @@ ExecStart=/usr/local/bin/pullgate host-check
 Environment=PULLGATE_HOST_CHECK_UNIT=1
 SyslogIdentifier=pullgate
 UMask=0077
-TimeoutStartSec=30min
+# A run after an apply may wait for the lock of the host check (timeout
+# plus a minute), then run the check (timeout, at most 25 minutes).
+TimeoutStartSec=60min
 # When the run ends, systemd stops every process left in its cgroup.
 KillMode=control-group
 
