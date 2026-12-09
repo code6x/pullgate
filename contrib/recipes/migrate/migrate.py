@@ -160,10 +160,15 @@ def call(plan, op, payload, url=None, timeout=CALL_TIMEOUT):
         raise AdapterError("the adapter did not finish %s in %d seconds" % (op, timeout))
     # The adapter's own lines go on to stderr (the log of the apply); the
     # last one is kept as the reason of a failure.
-    sys.stderr.write(stderr[:65536].decode("utf-8", "replace"))
+    # The end is kept, where the reason is; it always ends with a newline,
+    # so the next line of migrate.py is a line of its own.
+    text = stderr[-65536:].decode("utf-8", "replace")
+    if text and not text.endswith("\n"):
+        text += "\n"
+    sys.stderr.write(text)
     sys.stderr.flush()
-    lines = [x for x in stderr.decode("utf-8", "replace").splitlines() if x.strip()]
-    LAST_ERR[0] = clean(lines[-1].strip()) if lines else ""
+    lines = [x for x in text.splitlines() if x.strip()]
+    LAST_ERR[0] = lines[-1].strip() if lines else ""
     if len(stdout) > MAX_RESULT:
         raise AdapterError("the result of %s is larger than 4 MiB" % op)
     try:
@@ -435,7 +440,7 @@ def secret_in(doc, url, public=()):
     for s in plain + [text]:
         if url and url in s:
             return True
-        if any(len(p) >= 3 and p not in public and re.search(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(p), s) for p in (pw, raw)):
+        if any(len(p) >= 3 and p not in public and p in s for p in (pw, raw)):
             return True
         if SECRET_RX.search(s):
             return True
@@ -443,14 +448,14 @@ def secret_in(doc, url, public=()):
 
 
 def reason(url, plan, instance):
-    """The last line of the adapter, for the failure notice: only when it
-    holds no secret, as that notice goes to the owner's chat."""
+    """The last line of the adapter, for the error of the apply: only when
+    the whole line holds no secret."""
     x = LAST_ERR[0]
     if not x:
         return "see the log of the apply"
     if secret_in(x, url, public(url, plan, instance)):
         return "see the log of the apply (the last line of the adapter is not shown: it may hold a secret)"
-    return x
+    return clean(x)
 
 
 def public(url, plan, instance):

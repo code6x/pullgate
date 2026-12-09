@@ -18,7 +18,8 @@ import (
 // snapshot, kept as a file in the folder of its setting dir.
 // TESTBACKUP_BUG makes it go wrong on purpose: create-fail, verify-fail,
 // receipt-password (the password of the URL in the receipt), receipt-token
-// (a signed URL in the receipt).
+// (a signed URL in the receipt), create-noeol (more than 64 KiB on stderr,
+// with no newline at the end).
 const testBackup = `#!/usr/bin/python3 -I
 import json, os, sys, time, urllib.parse
 C = "pullgate-migrate-backup/1"
@@ -47,6 +48,9 @@ covers = "database %s" % u.path.lstrip("/")
 if op == "create":
     if BUG == "create-fail":
         sys.exit("the snapshot service said no")
+    if BUG == "create-noeol":
+        sys.stderr.write("x" * 70000 + "\nthe snapshot service said no")
+        sys.exit(1)
     sid = "snap-%d" % len(os.listdir(d))
     open(os.path.join(d, sid), "w").write(covers)
     loc = "snapshot " + sid
@@ -160,6 +164,7 @@ func TestMigrateOutsideBackupAdapter(t *testing.T) {
 	})
 	for i, c := range []struct{ bug, want, secret, url string }{
 		{"create-fail", "Nothing was migrated: migrate.py backup: create of the backup adapter test-remote failed (exit 1): the snapshot service said no", "", ""},
+		{"create-noeol", "Nothing was migrated: migrate.py backup: create of the backup adapter test-remote failed (exit 1): the snapshot service said no", "", ""},
 		{"verify-fail", "the backup is not complete or does not cover the database", "", ""},
 		{"receipt-password", "the receipt of the backup holds a secret", "pa55word", ""},
 		{"receipt-password", "the receipt of the backup holds a secret", "pa%40ss", "postgres://app:pa%40ss@db.example.com:5432/appdb"},

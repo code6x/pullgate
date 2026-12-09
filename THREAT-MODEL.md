@@ -1279,8 +1279,10 @@ something like a token or a signed URL (a text match: it can miss a
 secret in another form, so an outside adapter must leave secrets out; a
 weak password that is also a name of the URL, the instance or the
 settings, such as `postgres`, is not told apart from that name). When
-`create` or `verify` fails, the failure notice holds the adapter's last
-line only when the same check finds no secret in it.
+`create` or `verify` fails, the error of the apply (in the log of the
+apply, not the chat) holds the adapter's last line only when the same
+check finds no secret in it; the adapter's stderr itself goes to the log
+of the apply, as the output of the migration tool does.
 `prune` of the shipped adapters removes only files with the exact backup
 name in the folder of the instance.
 
