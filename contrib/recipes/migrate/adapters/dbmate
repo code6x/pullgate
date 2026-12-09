@@ -44,6 +44,12 @@ def inspect(req, work):
     new_f = kit.listing(kit.migrations_folder(req))
     old_f = kit.listing(kit.migrations_folder(req, "old_tree"))
     refusals = ["%s/%s does not match the names of dbmate (YYYYMMDDHHMMSS_name.sql)" % (d, n) for n in new_f if not PATTERN.match(n)]
+    seen = {}
+    for n in ordered(new_f):
+        v = PATTERN.match(n).group(1)
+        if v in seen:
+            refusals.append("%s/%s and %s have the same version %s; dbmate keeps only one of them as applied" % (d, seen[v], n, v))
+        seen[v] = n
     added = [n for n in ordered(new_f) if n not in old_f]
     warn, lines = [], []
     for n in added:
@@ -78,7 +84,9 @@ def up(req, work):
         if a not in files or not PATTERN.match(a):
             raise kit.Fail("the approved ID %s is not a migration of the folder" % a)
     rc, text = tool(req, work, folder, "status", capture=True)
-    pending = pending_of(text) if rc in (0, 1) else None
+    if rc != 0 or "Error:" in text:
+        return {"result": "refused", "reason": "dbmate status failed (exit %d), so the adapter cannot tell what dbmate would run. Nothing was changed. Fix: run dbmate status by hand and look at the database" % rc}
+    pending = pending_of(text)
     if pending is not None:
         extra = [p for p in pending if p not in ok]
         if extra:

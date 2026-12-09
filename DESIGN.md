@@ -2841,8 +2841,10 @@ a fixed contract (`pullgate-migrate-adapter/1`: `describe`, `inspect`,
 `up`, `status`; one JSON request on stdin, one JSON result on stdout).
 dbmate, golang-migrate and Atlas are shipped adapters (`adapters/NAME`,
 pinned with the tarball); an outside adapter is an absolute path in the
-host settings, checked like any program and against `adapter_sha256`
-before each call, so a commit can never choose or change it. `inspect`
+host settings, checked like any program once per command, and against
+`adapter_sha256` before each call, so a commit can never choose or change
+it. (For a shipped adapter, `adapter_sha256` covers only `adapters/NAME`,
+not the `kit.py` and `lib/` files it imports; the tarball pins those.) `inspect`
 runs as the check user, with no database URL, and reads the trees as
 data only. The recipe keeps the rules that are the same for every tool:
 an applied migration may not change or go (it compares the IDs and the

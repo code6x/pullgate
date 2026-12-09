@@ -279,6 +279,12 @@ def rules(plan, a):
     need(len(question) <= MAX_LINES and len(refusals) <= MAX_LINES, "too many lines")
     if refusals:
         raise Refuse("\n".join(clean(r) for r in refusals))
+    seen = {}
+    for m in new:
+        if m["run"] == "once":
+            if m["version"] in seen:
+                raise Refuse("%s/%s and %s have the same version %s; give each migration its own version" % (d, seen[m["version"]], m["files"][0]["path"], clean(m["version"])))
+            seen[m["version"]] = m["files"][0]["path"]
     can = plan["can"]
     if a.allow_out_of_order and not can["out_of_order"]:
         raise Refuse("allow_out_of_order = true, but the adapter %s cannot run an older migration (its describe says out_of_order = false). Fix: set allow_out_of_order = false" % plan["name"])

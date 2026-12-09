@@ -1234,8 +1234,10 @@ allows it.
 can never choose or change one (rule 1): the adapter is a name in the host
 settings (a lookup of `adapters/NAME` in the recipe tarball, which
 `recipe fetch` checked) or an absolute path there, checked like every
-program (root's, not writable by others, safe folders) and against
-`adapter_sha256` before each call. The programs in `[adapter_settings]`
+program (root's, not writable by others, safe folders) once per command,
+and against `adapter_sha256` before each call. For a shipped adapter,
+`adapter_sha256` covers only `adapters/NAME`; the tarball pins the
+`kit.py` and `lib/` files that it imports. The programs in `[adapter_settings]`
 get the same check. `inspect` runs as the check user before the tap
 (rule 3): it gets no database URL (the recipe removes
 `PULLGATE_DB_URL` from its environment), and the conformance suite checks
@@ -1265,7 +1267,10 @@ takes the URL only in argv (for Postgres the password goes by
 when the database is behind as far as the tool's status shows it: dbmate
 gets a folder with only the approved files, so it cannot run another
 one; an `atlas migrate status` that prints nothing is not a check (the
-report says so). A `code` migration can do anything as the database
+report says so), and then `atlas migrate apply` gets the number of
+approved files, so it runs no more than that. An instance set up before
+the adapters keeps its config, so it may lack `summary_required = true`
+until `pullgate recipe update`; `setup` says so. A `code` migration can do anything as the database
 user; the question says that pullgate does not check it.
 
 ### T31. A drift command that changes the host (`pullgate drift`)

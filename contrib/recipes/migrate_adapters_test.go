@@ -487,3 +487,40 @@ func TestMigrateNewSettingsForm(t *testing.T) {
 		})
 	}
 }
+
+// TestMigrateSameVersion: a new migration with the version of an applied
+// one never runs in dbmate (it tracks versions), so it is refused.
+func TestMigrateSameVersion(t *testing.T) {
+	needPython(t)
+	h := newMigrateHost(t, "")
+	old := h.tree(map[string]string{"migrations/20240101000000_a.sql": "x;"})
+	tr := h.tree(map[string]string{"migrations/20240101000000_a.sql": "x;", "migrations/20240101000000_b.sql": "DROP TABLE users;"})
+	for _, s := range []string{"check", "summary"} {
+		out, code := h.run(s, map[string]string{"PULLGATE_TREE": tr, "PULLGATE_OLD_TREE": old})
+		if code != 1 || !strings.Contains(out, "20240101000000_a.sql and 20240101000000_b.sql have the same version 20240101000000") {
+			t.Fatalf("%s: code %d:\n%s", s, code, out)
+		}
+	}
+}
+
+// TestMigrateDbmateStatusFails: when dbmate status fails before up, the
+// adapter cannot tell what dbmate would run, so it refuses before any
+// change.
+func TestMigrateDbmateStatusFails(t *testing.T) {
+	needPython(t)
+	h := newMigrateHost(t, "")
+	fake := filepath.Join(h.recipe, "conformance", "fake-tool")
+	write(t, h.settings, strings.Replace(string(must(os.ReadFile(h.settings))), "tool_path = \""+filepath.Join(h.bin, "dbmate")+"\"", "tool_path = \""+fake+"\"", 1), 0o644)
+	h.env["FAKEDB_KIND"] = "dbmate"
+	h.env["FAKEDB"] = filepath.Join(h.base, "fakedb.json")
+	h.env["FAKEDB_BROKEN"] = "1"
+	report := filepath.Join(h.base, "report")
+	write(t, report, "", 0o600)
+	out, code := h.run("apply", map[string]string{"PULLGATE_TREE": h.tree(map[string]string{"migrations/20240101000000_a.sql": "x;"}), "PULLGATE_SHA": sha1, "PULLGATE_REPORT_FILE": report})
+	if code != 1 || !strings.Contains(out, "dbmate status failed (exit 2), so the adapter cannot tell what dbmate would run") || !strings.Contains(string(must(os.ReadFile(report))), "not migrated") {
+		t.Fatalf("code %d:\n%s", code, out)
+	}
+	if _, err := os.Stat(h.env["FAKEDB"]); err == nil {
+		t.Fatal("the fake database changed")
+	}
+}

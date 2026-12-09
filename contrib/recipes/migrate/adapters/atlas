@@ -44,6 +44,12 @@ def inspect(req, work):
     if req.get("allow_out_of_order") is True:
         refusals.append("allow_out_of_order = true works only with dbmate; atlas would never run an older migration. Fix: set allow_out_of_order = false")
     refusals += ["%s/%s does not match the names of atlas (N_name.sql, listed in atlas.sum)" % (d, n) for n in new_f if n != SUM and not PATTERN.match(n)]
+    seen = {}
+    for n in ordered(new_f):
+        v = version_of(n)
+        if v in seen:
+            refusals.append("%s/%s and %s have the same version %d; atlas cannot tell their order" % (d, seen[v], n, v))
+        seen[v] = n
     if new_f:
         if SUM not in new_f:
             refusals.append("%s has no atlas.sum. Fix: run atlas migrate hash" % d)
@@ -64,12 +70,14 @@ def inspect(req, work):
             "refusals": refusals, "question": question}
 
 
-def tool(req, work, folder, args, capture=False):
+def tool(req, work, folder, args, capture=False, amount=None):
     url = kit.db_url()
     hcl = os.path.join(work.dir, "atlas.hcl")
     with open(hcl, "w") as f:
         f.write('env "pullgate" {\n  url = getenv("DATABASE_URL")\n  migration {\n    dir = "file://%s"\n  }\n}\n' % folder)
-    return work.run([req["settings"]["tool_path"]] + args + ["--config", "file://" + hcl, "--env", "pullgate"],
+    # The amount (atlas migrate apply [amount]) goes between the flags.
+    tail = [str(amount)] if amount is not None else []
+    return work.run([req["settings"]["tool_path"]] + args + ["--config", "file://" + hcl] + tail + ["--env", "pullgate"],
                     {"DATABASE_URL": url}, capture=capture)
 
 
@@ -97,7 +105,7 @@ def up(req, work):
     st, cur = read_status(text)
     if rc == 0 and not text.strip():
         # atlas always prints its status; this is not a check, so say so.
-        report.append("atlas migrate status printed nothing: the adapter could not check that the database is not behind")
+        report.append("atlas migrate status printed nothing: the adapter could not check that the database is not behind, or which of the approved migrations ran (atlas ran at most %d)" % len(ok))
         pending = None
     elif rc != 0 or cur is None or re.search(r"(?i)\berror", text):
         return {"result": "refused", "reason": "atlas migrate status failed or is not clear (see the tool's output by hand). Nothing was changed"}
@@ -109,7 +117,8 @@ def up(req, work):
         old = [a for a in ok if a not in pending]
         if old:
             return {"result": "refused", "reason": "the database is at version %d, so atlas would never run %s. Nothing was changed. Fix: give it a newer version" % (cur, ", ".join(old))}
-    rc, _ = tool(req, work, folder, ["migrate", "apply"])
+    # Never more files than were approved.
+    rc, _ = tool(req, work, folder, ["migrate", "apply"], amount=len(ok))
     if rc != 0:
         raise kit.Fail("atlas migrate apply failed (exit %d, see above)" % rc)
     return {"result": "ok", "ran": ok if pending is None else pending, "report": report}

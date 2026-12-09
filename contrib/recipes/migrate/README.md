@@ -173,8 +173,8 @@ template.
      it and gives it by `PGPASSWORD`. For other databases the password is
      in argv;
    - Atlas: `atlas migrate status` first, then `atlas migrate apply
-     --config file://CONFIG --env pullgate`, with a config that reads the
-     URL with `getenv`.
+     --config file://CONFIG N --env pullgate` (N: the number of approved
+     files), with a config that reads the URL with `getenv`.
 
    A clean refusal holds the SHA with "not migrated". Any other result
    that is not a clean success (a crash, bad JSON, an ID that was not

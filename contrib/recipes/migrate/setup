@@ -30,4 +30,8 @@ if [ -n "$(pg_setting tool)$(pg_setting tool_path)" ]; then
 	echo "migrate: $settings uses the old keys tool and tool_path. They still work. The new form: adapter = \"$ADAPTER\", and tool_path under [adapter_settings] at the end of the file."
 fi
 mg_url
+cfg=$(pg_setting config_dir)/$NAME.toml
+if [ -f "$cfg" ] && ! grep -Eq '^[[:space:]]*summary_required[[:space:]]*=[[:space:]]*true' "$cfg"; then
+	echo "migrate: $cfg has no summary_required = true in [commands]: a failed summary would still send a question, without the fixed warnings. Fix: run pullgate recipe update $NAME, or add summary_required = true under [commands]."
+fi
 echo "migrate: setup of $NAME is done."
