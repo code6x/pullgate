@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""The dbmate adapter of the migrate recipe of pullgate (README.md of the
+recipe, "The adapter contract"). Migrations are YYYYMMDDHHMMSS_name.sql;
+the recipe never runs the "-- migrate:down" part."""
+
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit  # noqa: E402
+
+kit.load_lib()
+import sqlwarn  # noqa: E402
+
+NAME = "dbmate"
+VERSION = "1.0.0"
+TOOL_TESTED = "dbmate 2"
+SETTINGS = {"tool_path": ("program", "/usr/local/bin/dbmate")}
+CAN = {"out_of_order": True, "repeatable": False, "transactions": "each migration in its own transaction, unless it says transaction:false",
+       "status": "clean only when dbmate status --exit-code exits 0; pending with the names of its [ ] lines"}
+PATTERN = re.compile(r"^(\d{14})_[A-Za-z0-9_-]+\.sql$")
+STATUS_LINE = re.compile(r"^\[( |X)\] (\S+)$")
+
+
+def up_part(sql):
+    """dbmate keeps up and down in one file; only the up part runs. The
+    same pattern as dbmate itself: at the start of a line, in lower case."""
+    m = re.search(r"^--\s*migrate:down(?:[ \t]*$|\s+\S+)", sql, re.M)
+    return sql[: m.start()] if m else sql
+
+
+def ordered(files):
+    names = [n for n in files if PATTERN.match(n)]
+    return sorted(names, key=lambda n: (int(PATTERN.match(n).group(1)), n))
+
+
+def listed(files):
+    return [kit.migration(n, int(PATTERN.match(n).group(1)), files, [n]) for n in ordered(files)]
+
+
+def inspect(req, work):
+    d = req.get("dir", "")
+    new_f = kit.listing(kit.migrations_folder(req))
+    old_f = kit.listing(kit.migrations_folder(req, "old_tree"))
+    refusals = ["%s/%s does not match the names of dbmate (YYYYMMDDHHMMSS_name.sql)" % (d, n) for n in new_f if not PATTERN.match(n)]
+    added = [n for n in ordered(new_f) if n not in old_f]
+    warn, lines = [], []
+    for n in added:
+        w, s = sqlwarn.lines(n, up_part(new_f[n].decode("utf-8", "replace")))
+        warn += w
+        lines.append(s)
+    question = warn + ["migrations: %d new in %s (dbmate)" % (len(added), d)] + lines
+    return {"migrations": listed(new_f), "old_migrations": listed(old_f), "refusals": refusals, "question": question}
+
+
+def tool(req, work, folder, *args, capture=False):
+    url = kit.db_url()
+    return work.run([req["settings"]["tool_path"], "--migrations-dir", folder, "--no-dump-schema"] + list(args),
+                    {"DATABASE_URL": url}, capture=capture)
+
+
+def pending_of(text):
+    """The names that dbmate status lists as pending, or None when its
+    output has no status lines."""
+    rows = [STATUS_LINE.match(ln.strip()) for ln in text.splitlines()]
+    rows = [m for m in rows if m]
+    if not rows:
+        return None
+    return [m.group(2) for m in rows if m.group(1) == " "]
+
+
+def up(req, work):
+    folder = kit.path_in(req, "migrations")
+    ok = kit.approved(req)
+    files = kit.listing(folder)
+    for a in ok:
+        if a not in files or not PATTERN.match(a):
+            raise kit.Fail("the approved ID %s is not a migration of the folder" % a)
+    rc, text = tool(req, work, folder, "status", capture=True)
+    pending = pending_of(text) if rc in (0, 1) else None
+    if pending is not None:
+        extra = [p for p in pending if p not in ok]
+        if extra:
+            return {"result": "refused", "reason": "the database is behind: dbmate would also run %s, which this commit did not approve. Nothing was changed. Fix: look at the database; apply the missing migrations of an older commit first" % ", ".join(extra)}
+    # dbmate runs every file of its folder that the database does not
+    # have: give it only the approved ones.
+    rc, _ = tool(req, work, work.copy_only(folder, ok), "up")
+    if rc != 0:
+        raise kit.Fail("dbmate up failed (exit %d, see above)" % rc)
+    ran = ok if pending is None else [a for a in ok if a in pending]
+    return {"result": "ok", "ran": ran, "report": []}
+
+
+def status(req, work):
+    folder = kit.path_in(req, "migrations")
+    rc, text = tool(req, work, folder, "status", "--exit-code", capture=True)
+    sys.stderr.write(text)
+    if rc == 0:
+        return {"status": "clean", "pending": []}
+    if rc == 1 and "Error:" not in text:
+        return {"status": "pending", "pending": pending_of(text) or [], "reason": "dbmate status shows a pending migration (see above)"}
+    return {"status": "unknown", "pending": [], "reason": "dbmate status failed (exit %d, see above)" % rc}
+
+
+if __name__ == "__main__":
+    sys.exit(kit.main(sys.modules[__name__]))

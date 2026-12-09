@@ -68,13 +68,17 @@ const MaxDriftTimeout = 25 * time.Minute
 
 // Commands is the [commands] section.
 type Commands struct {
-	Check        []string `toml:"check"`
-	Summary      []string `toml:"summary"`
-	Apply        []string `toml:"apply"`
-	Health       []string `toml:"health"`
-	CheckUser    string   `toml:"check_user"`
-	CheckTimeout Duration `toml:"check_timeout"`
-	ApplyTimeout Duration `toml:"apply_timeout"`
+	Check   []string `toml:"check"`
+	Summary []string `toml:"summary"`
+	Apply   []string `toml:"apply"`
+	Health  []string `toml:"health"`
+	// SummaryRequired: a failed summary sends no question, and the run
+	// fails as a failed check (DESIGN.md section 7). Without it, the
+	// question says that the summary failed.
+	SummaryRequired bool     `toml:"summary_required"`
+	CheckUser       string   `toml:"check_user"`
+	CheckTimeout    Duration `toml:"check_timeout"`
+	ApplyTimeout    Duration `toml:"apply_timeout"`
 	// CheckSandbox is the sandbox of check and summary (DESIGN.md
 	// section 11): "" or "default" is the sandbox of the run unit,
 	// "systemd" is a transient systemd unit for each command. The three
@@ -658,6 +662,9 @@ func (c *Instance) validate() error {
 				return c.errf("[commands] "+key, "an argument holds a NUL")
 			}
 		}
+	}
+	if c.Commands.SummaryRequired && len(c.Commands.Summary) == 0 {
+		return c.errf("[commands] summary_required", "it is true, but there is no summary command. Fix: set summary = [\"/absolute/path\", ...], or remove summary_required")
 	}
 	if c.Commands.CheckUser == "root" {
 		return c.errf("[commands] check_user", "check and summary must never run as root (rule 3). Fix: use an unprivileged user, like \"pullgate-check\"")

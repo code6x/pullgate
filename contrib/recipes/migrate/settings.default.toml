@@ -3,9 +3,12 @@
 # recipe use never change it. The check user reads it: no secret here.
 # README.md of the recipe and docs/database-migrations.md say more.
 
-# "dbmate", "golang-migrate" or "atlas", and its program.
-tool = "dbmate"
-tool_path = "/usr/local/bin/dbmate"
+# The migration adapter: "dbmate", "golang-migrate" or "atlas" (shipped
+# in the recipe), or the absolute path of an outside adapter, with its
+# SHA-256 in adapter_sha256. Its settings are in [adapter_settings], at
+# the end of this file.
+adapter = "dbmate"
+# adapter_sha256 = ""
 python3 = "/usr/bin/python3"
 
 # The migrations, in the repo.
@@ -28,5 +31,14 @@ backup = "postgres"
 backup_keep = 5
 min_free_mib = 1024
 
-# Allow a new migration with an older version than the newest applied one.
+# Allow a new migration with an older version than the newest applied one
+# (only when the adapter can run one: dbmate can).
 allow_out_of_order = false
+# Allow a change to an applied repeatable migration; the question then has
+# a WARN line with the old and the new hash.
+allow_repeatable_changes = false
+
+# The settings of the adapter; its describe lists the keys it takes.
+# Only tables of this name can be here, and only after the other keys.
+[adapter_settings]
+tool_path = "/usr/local/bin/dbmate"

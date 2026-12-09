@@ -35,9 +35,8 @@ if [ "$mode" = auto ] || [ "$mode" = "?" ]; then
 	pg_die "apply: $cfg sets mode to \"$mode\". A migration needs a tap. Fix: write mode = \"ask\" there. Nothing was changed."
 fi
 
-# 3. The rules of check again, as root.
-mg_rules "$PULLGATE_TREE" "${PULLGATE_OLD_TREE:-}" || pg_die "apply: the tree fails the rules of check. Nothing was changed."
-mg_py new --tool "$TOOL" --dir "$DIR" --tree "$PULLGATE_TREE" --old "${PULLGATE_OLD_TREE:-}" >"$MG_TMP/new" || pg_die "apply: could not list the new migrations."
+# 3. The rules of check again, as root, and the IDs to run.
+mg_rules approved "$PULLGATE_TREE" "${PULLGATE_OLD_TREE:-}" >"$MG_TMP/approved" || pg_die "apply: the tree fails the rules of check. Nothing was changed."
 mg_url
 mg_copy
 
@@ -168,13 +167,30 @@ if [ "$BACKUP" != none ]; then
 	done <"$MG_TMP/old-backups"
 fi
 
-# 5. Migrate, from the private copy of the migrations.
-mg_tool up || pg_die "apply: $TOOL up failed (see above). The SHA is held. Fix it forward with a new migration, or restore the backup ${out:-(none)} by hand."
+# 5. Migrate, from the private copy of the migrations, only the approved
+# IDs. Anything but a clean success or a clean refusal is uncertain: the
+# tool may have changed the database already.
+cd -- "$MG_TMP"
+rc=0
+mg_py up --plan "$MG_TMP/plan.json" --approved "$MG_TMP/approved" --migrations "$MG_DIR" --url-file "$MG_URL_FILE" >"$MG_TMP/ran" 2>"$MG_TMP/up.err" || rc=$?
+head -c 65536 "$MG_TMP/up.err" >&2
+why=$(tail -n 1 "$MG_TMP/up.err")
+case $rc in
+0) ;;
+4)
+	pg_report "not migrated: $why"
+	pg_die "apply: $why. The SHA is held. Fix it forward with a new migration, or restore the backup ${out:-(none)} by hand."
+	;;
+*)
+	pg_report "the database may have changed: $ADAPTER up did not end cleanly ($why). Run the status of the migration tool and look at the database before pullgate status $NAME --resume."
+	pg_die "apply: $ADAPTER up failed ($why). The database may have changed: run the status of the migration tool and look at the database before a resume. The SHA is held. Fix it forward with a new migration, or restore the backup ${out:-(none)} by hand."
+	;;
+esac
 
 # 6. The report.
 while IFS= read -r m; do
-	pg_report "migrated $m"
-done <"$MG_TMP/new"
+	pg_report "$m"
+done <"$MG_TMP/ran"
 if [ -n "$out" ]; then
 	pg_report "backup: $out"
 else

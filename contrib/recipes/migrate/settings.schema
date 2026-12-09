@@ -1,7 +1,12 @@
 # The keys of settings.toml: key, type, default ("-" is empty, a list is
 # comma separated). README.md of the recipe says what each one does.
-tool string dbmate
-tool_path program /usr/local/bin/dbmate
+adapter string -
+adapter_sha256 string -
+adapter_settings table -
+# The old form (before the adapters): tool is the adapter, and tool_path
+# goes to [adapter_settings] when there is no such table.
+tool string -
+tool_path string -
 python3 program /usr/bin/python3
 migrations_dir string migrations
 database_url_file string -
@@ -14,4 +19,5 @@ backup_dir string -
 backup_keep int 5
 min_free_mib int 1024
 allow_out_of_order bool false
+allow_repeatable_changes bool false
 config_dir string /etc/pullgate

@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""The golang-migrate adapter of the migrate recipe of pullgate (README.md
+of the recipe, "The adapter contract"). Migrations are N_name.up.sql and
+N_name.down.sql; the recipe never runs a down file. golang-migrate takes
+the URL only in argv: for Postgres the password goes by PGPASSWORD."""
+
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import kit  # noqa: E402
+
+kit.load_lib()
+import dburl  # noqa: E402
+import sqlwarn  # noqa: E402
+
+NAME = "golang-migrate"
+VERSION = "1.0.0"
+TOOL_TESTED = "migrate 4"
+SETTINGS = {"tool_path": ("program", "/usr/local/bin/migrate")}
+CAN = {"out_of_order": False, "repeatable": False, "transactions": "as the database driver does; a failed migration leaves the database dirty",
+       "status": "migrate version: clean when the version is the newest and not dirty"}
+PATTERN = re.compile(r"^(\d+)_[A-Za-z0-9_-]+\.(up|down)\.sql$")
+VERSION_LINE = re.compile(r"^(\d+)( \(dirty\))?$")
+
+
+def ups(files):
+    names = [n for n in files if PATTERN.match(n) and n.endswith(".up.sql")]
+    return sorted(names, key=lambda n: (int(PATTERN.match(n).group(1)), n))
+
+
+def version_of(n):
+    return int(PATTERN.match(n).group(1))
+
+
+def listed(files):
+    out = []
+    for n in ups(files):
+        down = n[: -len(".up.sql")] + ".down.sql"
+        out.append(kit.migration(n, version_of(n), files, [n, down] if down in files else [n]))
+    return out
+
+
+def inspect(req, work):
+    d = req.get("dir", "")
+    new_f = kit.listing(kit.migrations_folder(req))
+    old_f = kit.listing(kit.migrations_folder(req, "old_tree"))
+    refusals = []
+    if req.get("allow_out_of_order") is True:
+        refusals.append("allow_out_of_order = true works only with dbmate; golang-migrate would never run an older migration. Fix: set allow_out_of_order = false")
+    refusals += ["%s/%s does not match the names of golang-migrate (N_name.up.sql and N_name.down.sql)" % (d, n) for n in new_f if not PATTERN.match(n)]
+    up_names = {n[: -len(".up.sql")] for n in new_f if PATTERN.match(n) and n.endswith(".up.sql")}
+    downs = {n[: -len(".down.sql")] for n in new_f if PATTERN.match(n) and n.endswith(".down.sql")}
+    for n in sorted(up_names ^ downs):
+        refusals.append("%s/%s has no %s file; golang-migrate needs both .up.sql and .down.sql" % (d, n, "down" if n in up_names else "up"))
+    seen = {}
+    for n in ups(new_f):
+        v = version_of(n)
+        if v in seen:
+            refusals.append("%s/%s and %s have the same version %d; golang-migrate cannot tell their order" % (d, seen[v], n, v))
+        seen[v] = n
+    added = [n for n in ups(new_f) if n not in old_f]
+    warn, lines = [], []
+    for n in added:
+        w, s = sqlwarn.lines(n, new_f[n].decode("utf-8", "replace"))
+        warn += w
+        lines.append(s)
+    question = warn + ["migrations: %d new in %s (golang-migrate)" % (len(added), d)] + lines
+    return {"migrations": listed(new_f), "old_migrations": listed(old_f), "refusals": refusals, "question": question}
+
+
+def tool(req, work, folder, *args, capture=False):
+    url = kit.db_url()
+    extra = {}
+    if dburl.parse(url)[0]["scheme"] in ("postgres", "postgresql"):
+        # The password by environment, so ps does not show it.
+        extra["PGPASSWORD"] = dburl.part(url, "password")
+        url = dburl.part(url, "nopass")
+    return work.run([req["settings"]["tool_path"], "-path", folder, "-database", url] + list(args), extra, capture=capture)
+
+
+def current(req, work, folder):
+    """(version, dirty) of the database, or None when migrate version
+    cannot tell. Its output is never shown: it can hold the URL."""
+    rc, text = tool(req, work, folder, "version", capture=True)
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    if rc != 0:
+        if lines and lines[-1] == "error: no migration":
+            return 0, False, ""
+        return None
+    m = VERSION_LINE.match(lines[-1]) if lines else None
+    if not m:
+        return None
+    return int(m.group(1)), bool(m.group(2)), lines[-1]
+
+
+def up(req, work):
+    folder = kit.path_in(req, "migrations")
+    ok = kit.approved(req)
+    files = kit.listing(folder)
+    for a in ok:
+        if a not in files or a not in ups(files):
+            raise kit.Fail("the approved ID %s is not a migration of the folder" % a)
+    cur = current(req, work, folder)
+    if cur is None:
+        return {"result": "refused", "reason": "migrate version failed (its output is not shown: it can hold the database URL). Nothing was changed"}
+    have, dirty, text = cur
+    if dirty:
+        return {"result": "refused", "reason": "the database is dirty at %s. A person must look at the database, then run migrate force VERSION (docs/database-migrations.md). Nothing was changed" % text}
+    pending = [n for n in ups(files) if version_of(n) > have]
+    extra = [p for p in pending if p not in ok]
+    if extra:
+        return {"result": "refused", "reason": "the database is behind (version %d): migrate would also run %s, which this commit did not approve. Nothing was changed. Fix: look at the database; apply the missing migrations of an older commit first" % (have, ", ".join(extra))}
+    old = [a for a in ok if a not in pending]
+    if old:
+        return {"result": "refused", "reason": "the database is at version %d, so migrate would never run %s. Nothing was changed. Fix: give it a newer version" % (have, ", ".join(old))}
+    rc, _ = tool(req, work, folder, "up")
+    if rc != 0:
+        raise kit.Fail("migrate up failed (exit %d, see above)" % rc)
+    return {"result": "ok", "ran": pending, "report": []}
+
+
+def status(req, work):
+    folder = kit.path_in(req, "migrations")
+    cur = current(req, work, folder)
+    if cur is None:
+        return {"status": "unknown", "pending": [], "reason": "migrate version failed (its output is not shown: it can hold the database URL)."}
+    have, dirty, text = cur
+    if dirty:
+        return {"status": "dirty", "pending": [], "reason": "the database is dirty at %s. A person must look at the database, then run migrate force VERSION (docs/database-migrations.md)." % text}
+    files = kit.listing(folder)
+    pending = [n for n in ups(files) if version_of(n) > have]
+    if pending:
+        want = version_of(ups(files)[-1])
+        return {"status": "pending", "pending": pending, "reason": "the database is at version %d, the newest migration is %d: a migration is pending." % (have, want)}
+    return {"status": "clean", "pending": []}
+
+
+if __name__ == "__main__":
+    sys.exit(kit.main(sys.modules[__name__]))

@@ -15,6 +15,9 @@ check = ["@RECIPE_DIR@/check"]
 summary = ["@RECIPE_DIR@/summary"]
 apply = ["@RECIPE_DIR@/apply"]
 health = ["@RECIPE_DIR@/health"]
+# A failed summary sends no question: the owner never approves without
+# the fixed lines of the recipe (no backup, code migrations).
+summary_required = true
 # Long enough for a backup.
 apply_timeout = "2h"
 
