@@ -202,6 +202,7 @@ dir = "example-app"       # optional: the folder of the repo that is the tree of
 # argv lists, no shell. The first word is an absolute path.
 check = ["/usr/local/bin/check-config", "--strict"]   # optional
 summary = ["/usr/local/bin/config-diff"]              # optional
+summary_required = false                              # true: a failed summary sends no question
 apply = ["/usr/local/sbin/install-config"]            # required
 health = ["/usr/local/sbin/health-check"]             # optional
 reboot = ["/usr/bin/systemctl", "reboot"]             # optional: apply may exit 10 (section 10)
@@ -472,6 +473,11 @@ used again.
    so the reason (most tools print it last) is shown. A line longer than
    300 characters keeps its start and its end, with `…` between.
 8. Run `summary` as `check_user`, and build the message (section 12).
+   If `summary` fails, the question says so (section 12), unless
+   `summary_required = true` in `[commands]`: then no question is sent,
+   the commit is marked "check failed" with a notice, as a failed check,
+   and it is not checked again. Use it when the summary carries lines the
+   owner must never approve without (the `migrate` recipe sets it).
 9. If a question is open, close it: root marks it superseded in its state,
    and asks the listener to edit it ("a newer commit replaced this
    question"). A tap that the listener took before the edit still counts
@@ -1240,7 +1246,8 @@ characters like any repo text. A CRLF line end is not part of the text,
 and a `WARN: ` line with no text is dropped. At most 10 such lines are shown; more give
 one line "⚠ N more warnings from the summary". A summary with only `WARN: `
 lines has no "Summary:" block. When `summary` failed, its output is not
-used, so no warning comes from it. A summary without `WARN: ` lines gives
+used, so no warning comes from it; with `summary_required = true` no
+question is sent at all (section 7). A summary without `WARN: ` lines gives
 the same message as before.
 
 The message must fit one Telegram message (4096 characters). pullgate cuts
@@ -2829,14 +2836,28 @@ active. The template sets `reboot` and `on_failure = "rollback"`.
 
 `migrate` ([contrib/recipes/migrate/](contrib/recipes/migrate/README.md),
 [docs/database-migrations.md](docs/database-migrations.md)): database
-migrations with dbmate, golang-migrate or Atlas. `check` reads only file
-names and SQL text: an applied migration may not change or go, names
-must fit the tool, no migration out of order. `apply` fails at once in a
+migrations. The recipe knows no tool: each tool is an **adapter** behind
+a fixed contract (`pullgate-migrate-adapter/1`: `describe`, `inspect`,
+`up`, `status`; one JSON request on stdin, one JSON result on stdout).
+dbmate, golang-migrate and Atlas are shipped adapters (`adapters/NAME`,
+pinned with the tarball); an outside adapter is an absolute path in the
+host settings, checked like any program and against `adapter_sha256`
+before each call, so a commit can never choose or change it. `inspect`
+runs as the check user, with no database URL, and reads the trees as
+data only. The recipe keeps the rules that are the same for every tool:
+an applied migration may not change or go (it compares the IDs and the
+SHA-256 of `inspect` for the old and the new tree; a repeatable one only
+with `allow_repeatable_changes`), no migration out of order, the fixed
+`WARN: ` lines first ("no backup", code migrations, changed repeatable
+migrations), and `summary_required`. `apply` fails at once in a
 rollback, refuses an instance config with another `on_failure` than
 `"pause"`, checks again, makes a backup (a failed backup migrates
-nothing), then runs the tool with the database URL by environment where
-the tool allows it. The URL is in a root-only file that the check user
-never reads.
+nothing), then calls `up` with only the approved IDs and the URL in
+`PULLGATE_DB_URL`. Any result of `up` that is not a clean success or a
+clean refusal is uncertain: the SHA is held, and the report says that the
+database may have changed. The URL is in a root-only file that the check
+user never reads. `conformance/suite.py` is the conformance suite that
+every adapter passes; CI runs it on the shipped ones.
 
 ## 25. The drift report (`pullgate drift`)
 

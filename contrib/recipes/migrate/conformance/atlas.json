@@ -1,0 +1,96 @@
+{
+ "settings": {
+  "tool_path": "@FAKE@"
+ },
+ "env": {
+  "FAKEDB_KIND": "atlas",
+  "FAKEDB": "@STATE@"
+ },
+ "cases": {
+  "numeric_order": {
+   "files": {
+    "10_b.sql": "CREATE TABLE a (id int);\n",
+    "2_a.sql": "CREATE TABLE a (id int);\n",
+    "atlas.sum": "h1:x=\n10_b.sql h1:y=\n2_a.sql h1:y=\n"
+   },
+   "order": [
+    "2_a.sql",
+    "10_b.sql"
+   ]
+  },
+  "up_down_one_file": {
+   "skip": "atlas runs only up"
+  },
+  "up_down_two_files": {
+   "skip": "atlas runs only up"
+  },
+  "changed_applied": {
+   "old": {
+    "1_a.sql": "CREATE TABLE a (id int);\n",
+    "atlas.sum": "h1:x=\n1_a.sql h1:y=\n"
+   },
+   "new": {
+    "1_a.sql": "CREATE TABLE a (id bigint);\n",
+    "atlas.sum": "h1:x=\n1_a.sql h1:y=\n"
+   }
+  },
+  "repeatable_change": {
+   "skip": "atlas versioned migrations are not repeatable"
+  },
+  "code_migration": {
+   "skip": "the adapter runs only SQL files"
+  },
+  "missing_pair": {
+   "files": {
+    "1_a.sql": "CREATE TABLE a (id int);\n"
+   }
+  },
+  "up_approved": {
+   "files": {
+    "1_a.sql": "CREATE TABLE a (id int);\n",
+    "2_b.sql": "CREATE TABLE a (id int);\n",
+    "atlas.sum": "h1:x=\n1_a.sql h1:y=\n2_b.sql h1:y=\n"
+   }
+  },
+  "behind": {
+   "old": {
+    "1_a.sql": "CREATE TABLE a (id int);\n",
+    "atlas.sum": "h1:x=\n1_a.sql h1:y=\n"
+   },
+   "new": {
+    "1_a.sql": "CREATE TABLE a (id int);\n",
+    "2_b.sql": "CREATE TABLE a (id int);\n",
+    "atlas.sum": "h1:x=\n1_a.sql h1:y=\n2_b.sql h1:y=\n"
+   }
+  },
+  "dirty": {
+   "files": {
+    "1_a.sql": "CREATE TABLE a (id int);\n",
+    "2_b.sql": "CREATE TABLE a (id int);\n",
+    "atlas.sum": "h1:x=\n1_a.sql h1:y=\n2_b.sql h1:y=\n"
+   },
+   "env": {
+    "FAKEDB_INIT": "dirty:1"
+   }
+  },
+  "lost_connection": {
+   "files": {
+    "1_a.sql": "CREATE TABLE a (id int);\n",
+    "2_b.sql": "CREATE TABLE a (id int);\n",
+    "atlas.sum": "h1:x=\n1_a.sql h1:y=\n2_b.sql h1:y=\n"
+   },
+   "env": {
+    "FAKEDB_FAIL_AFTER": "1"
+   }
+  },
+  "tool_fails": {
+   "files": {
+    "1_a.sql": "CREATE TABLE a (id int);\n",
+    "atlas.sum": "h1:x=\n1_a.sql h1:y=\n"
+   },
+   "env": {
+    "FAKEDB_BROKEN": "1"
+   }
+  }
+ }
+}

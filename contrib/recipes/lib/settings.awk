@@ -85,7 +85,7 @@ FNR == NR {
 			fail("a [table] that is not [name] with a name in lower case")
 		tab = substr(line, 2, index(line, "]") - 2)
 		if (type[tab] != "table")
-			fail("the table [" tab "]; the settings have one level, and only the tables of the README")
+			fail("the table [" tab "]; the settings have one level only, besides the tables that the README names")
 		if (tab in seen)
 			fail("the table [" tab "] is there twice")
 		seen[tab] = 1

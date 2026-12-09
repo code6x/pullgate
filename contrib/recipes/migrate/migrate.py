@@ -319,7 +319,7 @@ def summary(plan, a):
         out.append("WARN: no backup before this migration (backup = \"none\")")
     code = sum(1 for m in approved if m["kind"] == "code")
     if code:
-        out.append("WARN: %d code migration%s: pullgate does not check what %s do" % (code, "" if code == 1 else "s", "it" if code == 1 else "they"))
+        out.append("WARN: %d code migration%s: pullgate does not check what %s" % (code, "" if code == 1 else "s", "it does" if code == 1 else "they do"))
     out += warn
     out += [q for q in question if q.startswith("WARN: ")]
     out += [q for q in question if not q.startswith("WARN: ")]
