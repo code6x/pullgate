@@ -316,6 +316,38 @@ func TestIntervalOffRunsOnlyAfterABoot(t *testing.T) {
 	}
 }
 
+// TestUnseenApplyResultIsSentWithIntervalOff: with interval = "off", a
+// result of a run after an apply that the apply did not show makes the
+// next timer run due, so its notice goes out; a shown one does not.
+func TestUnseenApplyResultIsSentWithIntervalOff(t *testing.T) {
+	f := newFx(t, "interval = \"off\"\n")
+	f.run() // the first run
+	f.set(1, "a problem\n")
+	if _, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.run(); r != Problems {
+		t.Fatalf("run: %s, want a run for the unseen result", r)
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "a problem") {
+		t.Fatalf("notices %q", n)
+	}
+	if r := f.run(); r != NotDue {
+		t.Fatalf("run: %s, want not due once sent", r)
+	}
+	f.set(1, "other\n")
+	got := Message(context.Background(), f.r, "config-repo", 3000, func(ctx context.Context, _ string) error {
+		_, err := f.r.AfterApply(ctx, "config-repo")
+		return err
+	})
+	if !strings.Contains(got, "other") {
+		t.Fatalf("message %q", got)
+	}
+	if r := f.run(); r != NotDue {
+		t.Fatalf("run: %s, want not due: the apply showed it", r)
+	}
+}
+
 // TestTimerSkipsABusyInstance: a timer run never runs while an apply or
 // a run of any instance holds its lock, or while an apply is in progress
 // (also one that waits for its health after a boot). It tries again on

@@ -171,6 +171,11 @@ func (r *Runner) Run(ctx context.Context) (Result, error) {
 		trigger = TriggerBoot
 	case r.Cfg.Every > 0 && due(now, rec.RunAt, r.Cfg.Every):
 		trigger = TriggerTimer
+	case strings.HasPrefix(rec.Trigger, TriggerApply+" ") && rec.Result != state.HostStarted && rec.Key != rec.SentKey:
+		// The apply did not show this result in full (it stopped
+		// waiting, or cut the lines): the next timer run sends it, also
+		// with interval = "off".
+		trigger = TriggerTimer
 	default:
 		r.Log.Info("not due: the interval has not passed, and there was no boot since the last run", "last", rec.RunAt, "interval", r.Cfg.Interval)
 		return NotDue, nil

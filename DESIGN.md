@@ -4259,7 +4259,9 @@ As the drift command (section 25):
 3. **On the timer**: `pullgate-host-check.timer` starts
    `pullgate-host-check.service` every 5 minutes. It runs the check only
    when `interval` has passed since the last run of any kind (with one
-   minute of slack), or after a boot. With `interval = "off"`, only point 1
+   minute of slack), after a boot, or when the last run was after an
+   apply and the apply did not show its result in full (also with
+   `interval = "off"`). With `interval = "off"`, only point 1
    and 2 run. So the owner sets the interval in `listener.toml` and never
    edits the timer.
 
