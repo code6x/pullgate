@@ -41,16 +41,36 @@ type Message struct {
 	Code     string    `json:"code,omitempty"`
 	Expires  time.Time `json:"expires,omitzero"`
 	Text     string    `json:"text"`
+	// Approvers are the IDs of the approvers of the channel that root
+	// accepts for a question (DESIGN.md section 30). The listener only
+	// uses them to leave a question open for them when someone else taps
+	// it; root checks every decision itself.
+	Approvers []string `json:"approvers,omitempty"`
 }
 
-// Approval is one inbox file.
+// Approval is one decision in the inbox (DESIGN.md sections 8 and 30).
+// It holds no level, no channel name, no SHA, no version and no path:
+// root takes the channel from the inbox folder and its owner, and the SHA
+// from its own question record.
 type Approval struct {
-	Code   string `json:"code"`
-	Action string `json:"action"` // "apply" or "skip"
+	// QuestionID is the question_id of root's question record (today's
+	// code).
+	QuestionID string `json:"question_id"`
+	Action     string `json:"action"` // "apply" or "skip"
+	// Approver is the person's ID inside the channel, such as the
+	// Telegram user ID that tapped.
+	Approver string `json:"approver"`
+	// Evidence is the optional proof of the level "signed" (a passkey
+	// signature). This pullgate cannot check one yet, so root refuses
+	// every decision that carries it.
+	Evidence json.RawMessage `json:"evidence,omitempty"`
 }
 
 // MaxApproval is the largest inbox file.
-const MaxApproval = 1024
+const MaxApproval = 4096
+
+// MaxApproverID is the longest approver ID of a decision.
+const MaxApproverID = 128
 
 // MaxMessage is the largest outbox file.
 const MaxMessage = 64 << 10
@@ -589,10 +609,23 @@ func ParseApproval(b []byte) (Approval, error) {
 	if a.Action != "apply" && a.Action != "skip" {
 		return Approval{}, errors.New("bad approval: unknown action")
 	}
-	if len(a.Code) != 22 {
-		return Approval{}, errors.New("bad approval: bad code")
+	if len(a.QuestionID) != 22 {
+		return Approval{}, errors.New("bad approval: bad question_id")
+	}
+	if a.Approver == "" || len(a.Approver) > MaxApproverID || !printableASCII(a.Approver) {
+		return Approval{}, errors.New("bad approval: bad approver")
 	}
 	return a, nil
+}
+
+// printableASCII is true when s has only the printable ASCII characters.
+func printableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // OutboxFile is one message read by the listener.

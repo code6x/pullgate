@@ -64,6 +64,43 @@ type Question struct {
 	// after a drift (DESIGN.md section 25). It is the only question for
 	// the applied SHA.
 	Reapply bool `json:"reapply,omitempty"`
+
+	// The rest of the question record (DESIGN.md section 30). Code is
+	// its question_id and Base its old_sha. A question is removed at its
+	// first valid decision, so the decision is used once.
+
+	// Host is the host label and Instance the instance name.
+	Host     string `json:"host,omitempty"`
+	Instance string `json:"instance,omitempty"`
+	// RepoSHA256 is the SHA-256 of the url of the repo, so a private url
+	// never goes into a link.
+	RepoSHA256 string `json:"repo_sha256,omitempty"`
+	// Actions is what may be decided. Empty in a state of an older
+	// pullgate: then apply and skip (QuestionActions).
+	Actions []string `json:"actions,omitempty"`
+	// TextSHA256 is the SHA-256 of the text of the question.
+	TextSHA256 string `json:"text_sha256,omitempty"`
+	// Channels are the channels that root sent the question to. Empty
+	// in a state of an older pullgate: then the one channel of the host.
+	Channels []string `json:"channels,omitempty"`
+}
+
+// QuestionActions are the actions of a commit question and of a re-apply
+// question.
+var QuestionActions = []string{"apply", "skip"}
+
+// Allows reports whether action is one of the actions of q.
+func (q Question) Allows(action string) bool {
+	acts := q.Actions
+	if len(acts) == 0 {
+		acts = QuestionActions
+	}
+	for _, a := range acts {
+		if a == action {
+			return true
+		}
+	}
+	return false
 }
 
 // The values of Question.Delivery.

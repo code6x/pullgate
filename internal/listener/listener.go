@@ -18,6 +18,7 @@ import (
 	"log/slog"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -40,6 +41,9 @@ type Question struct {
 	Text     string    `json:"text"`      // the HTML that was sent
 	TextHash string    `json:"text_hash"` // SHA-256 of the text Telegram gave back
 	Expires  time.Time `json:"expires"`
+	// Approvers are the IDs that root accepts for this question; none
+	// in a question of an older pullgate.
+	Approvers []string `json:"approvers,omitempty"`
 }
 
 // DriftNotice is a drift notice with the re-apply button that the
@@ -339,6 +343,7 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 		l.st.Questions = append(l.st.Questions, Question{
 			Instance: inst, ID: m.Question, Code: m.Code, MsgID: msg.MessageID,
 			Text: m.Text, TextHash: hash(msg.Text), Expires: m.Expires,
+			Approvers: m.Approvers,
 		})
 		l.Log.Info("question sent", "instance", inst, "question", m.Question)
 		return nil
@@ -434,7 +439,7 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 		l.Log.Info("tap ignored", "reason", why, "from", cq.From.ID)
 		return
 	}
-	if err := l.dirs(q.Instance).WriteApproval(spool.Approval{Code: q.Code, Action: action}); err != nil {
+	if err := l.dirs(q.Instance).WriteApproval(spool.Approval{QuestionID: q.Code, Action: action, Approver: strconv.FormatInt(cq.From.ID, 10)}); err != nil {
 		l.Log.Error("write the approval", "instance", q.Instance, "err", err)
 		answer = "Error: the approval was not saved. Tap again."
 		return
@@ -460,8 +465,8 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 	var d *DriftNotice
 	why := ""
 	switch {
-	case cq.From.ID != l.Cfg.OwnerID:
-		why = "not the owner"
+	case !l.commander(cq.From.ID):
+		why = "not an approver with update = true"
 	case cq.Message == nil || cq.Message.Chat.ID != l.Cfg.ChatID:
 		why = "not the configured chat"
 	default:
@@ -505,8 +510,8 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 
 // check returns the question that a tap is for, or nil and why not.
 func (l *Listener) check(cq *telegram.CallbackQuery) (*Question, string, string) {
-	if cq.From.ID != l.Cfg.OwnerID {
-		return nil, "", "not the owner"
+	if !l.approver(cq.From.ID) {
+		return nil, "", "not an approver of this channel"
 	}
 	if cq.Message == nil || cq.Message.Chat.ID != l.Cfg.ChatID {
 		return nil, "", "not the configured chat"
@@ -541,6 +546,15 @@ func (l *Listener) check(cq *telegram.CallbackQuery) (*Question, string, string)
 	case !l.now().Before(q.Expires):
 		q.Code = ""
 		return nil, "", "expired"
+	}
+	// A tap of an approver that root will refuse does not use up the
+	// question: it stays open for the approvers that root accepts.
+	from := strconv.FormatInt(cq.From.ID, 10)
+	switch {
+	case q.Instance == spool.SelfName && !l.commander(cq.From.ID):
+		return nil, "", "an update needs an approver with update = true"
+	case q.Instance != spool.SelfName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
+		return nil, "", "not an approver of this instance"
 	}
 	return q, action, ""
 }
@@ -729,8 +743,8 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 // other than /check, why is its Do and the command is returned too.
 func (l *Listener) checkNames(m *telegram.Message) ([]string, string, bool, *botCommand) {
 	switch {
-	case m.From == nil || m.From.ID != l.Cfg.OwnerID:
-		return nil, "not the owner", false, nil
+	case m.From == nil || !l.commander(m.From.ID):
+		return nil, "not an approver with update = true", false, nil
 	case m.Chat.ID != l.Cfg.ChatID:
 		return nil, "not the configured chat", false, nil
 	case m.EditDate != 0:
@@ -755,6 +769,31 @@ func (l *Listener) checkNames(m *telegram.Message) ([]string, string, bool, *bot
 		return nil, "not /check or /check NAME of a known instance", true, c
 	}
 	return []string{name}, "", false, c
+}
+
+// channel is the name of the channel that this listener serves.
+func (l *Listener) channel() string {
+	if len(l.Cfg.Channels) == 0 {
+		return ""
+	}
+	return l.Cfg.Channels[0].Name
+}
+
+// approver is true for a Telegram user who is an [[approver]] of this
+// channel. Root checks again that the approver is in the subset of the
+// instance (DESIGN.md section 30); the listener only drops the taps of
+// strangers early.
+func (l *Listener) approver(id int64) bool {
+	_, ok := l.Cfg.ApproverFor(l.channel(), strconv.FormatInt(id, 10))
+	return ok && id > 0
+}
+
+// commander is true for an approver with update = true. Until commands
+// name their approver (code6x/pullgate#137), only such an approver may
+// send a command or tap a drift button: as the owner_id of the old form.
+func (l *Listener) commander(id int64) bool {
+	_, ok := l.Cfg.UpdateApprover(l.channel(), strconv.FormatInt(id, 10))
+	return ok && id > 0
 }
 
 func fromID(m *telegram.Message) int64 {

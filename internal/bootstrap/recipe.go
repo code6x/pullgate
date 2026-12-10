@@ -249,6 +249,9 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 		return nil, bad("it sets [listener]; the listener user is pullgate's")
 	case t["instances"] != nil:
 		return nil, bad("it sets [instances]; a manager instance is host config, made only by pullgate bootstrap --manager")
+	case t["approvers"] != nil, t["approval_level"] != nil, t["channels"] != nil, t["channel"] != nil, t["approver"] != nil:
+		// Who may approve is host config (DESIGN.md sections 20 and 30).
+		return nil, bad("it sets approvers, approval_level or the channels; who may approve is host config, written by the owner")
 	case repo["url"] != nil && repo["url"] != l.url, repo["branch"] != nil && repo["branch"] != l.branch:
 		return nil, bad("it sets [repo] url or branch to another value than @REPO_URL@ and @BRANCH@")
 	}
@@ -267,6 +270,16 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 		repo["dir"] = l.dir
 	}
 	cmds["check_user"] = l.checkUser
+	if l.kept != nil {
+		// A rewrite from the recipe keeps who may approve, as the owner
+		// set it: it never widens the approvers or lowers the level.
+		if l.kept.Approvers != nil {
+			t["approvers"] = *l.kept.Approvers
+		}
+		if l.kept.ApprovalLevel != "" {
+			t["approval_level"] = l.kept.ApprovalLevel
+		}
+	}
 	if l.kept != nil && l.kept.Commands.Systemd() {
 		// The owner chose the systemd sandbox of check and summary: a
 		// rewrite from the recipe never makes it weaker. A recipe may set

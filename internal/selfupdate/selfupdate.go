@@ -419,7 +419,31 @@ func (u *Updater) cutOff(ctx context.Context, st *State) {
 // approval handles one approval from the inbox.
 func (u *Updater) approval(ctx context.Context, st *State, a spool.Approval) (Result, error) {
 	q := st.Question
-	if q == nil || subtle.ConstantTimeCompare([]byte(q.Code), []byte(a.Code)) != 1 {
+	if q != nil && subtle.ConstantTimeCompare([]byte(q.Code), []byte(a.QuestionID)) == 1 {
+		// Only an approver of listener.toml with update = true may approve
+		// an update, never one of an instance subset (DESIGN.md section
+		// 30). A refused decision writes nothing: the question stays open.
+		why := ""
+		switch {
+		case len(a.Evidence) > 0:
+			why = "it carries evidence (a passkey signature), and this pullgate cannot check one"
+		case a.Action != "apply" && a.Action != "skip":
+			why = "the action is not one of the question's"
+		case u.Cfg == nil || len(u.Cfg.Channels) == 0:
+			why = "no approvers are loaded (listener.toml)"
+		default:
+			if who, ok := u.Cfg.UpdateApprover(u.Cfg.Channels[0].Name, a.Approver); ok {
+				u.Log.Info("decision", "question", q.ID, "action", a.Action, "approver", who.Name)
+			} else {
+				why = "the approver is not an [[approver]] of the channel " + u.Cfg.Channels[0].Name + " with update = true"
+			}
+		}
+		if why != "" {
+			u.Log.Warn("decision refused", "question", q.ID, "reason", why)
+			return ResNothing, nil
+		}
+	}
+	if q == nil || subtle.ConstantTimeCompare([]byte(q.Code), []byte(a.QuestionID)) != 1 {
 		u.Log.Info("an approval for no open update question, ignored")
 		u.notice("A tap came for an update question that is closed. Nothing was installed. Send <code>/update</code> to ask again.")
 		return ResNothing, nil

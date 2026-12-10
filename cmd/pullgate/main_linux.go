@@ -343,6 +343,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 			log.Error("setup", "err", err)
 			return 78
 		}
+		// Who may approve comes from root's listener.toml (DESIGN.md
+		// section 30). A config that cannot approve is an error for run
+		// and apply, which ask and decide. status (the pause, the
+		// resume), drift and the apply after a boot do not need it: they
+		// go on with no approvers, so every decision stays refused.
+		lc, err := config.LoadListenerForUpdate(filepath.Join(*configDir, "listener.toml"), euid)
+		if err == nil {
+			env.Approval, err = config.ApprovalFor(cfg, lc)
+		}
+		if err != nil {
+			env.Approval = nil
+			if cmd == "run" || (cmd == "apply" && !afterBoot) {
+				log.Error("config: nobody can approve this instance", "err", err)
+				return 78
+			}
+			log.Warn("config: nobody can approve this instance; going on without approvers", "err", err)
+		}
 		switch cmd {
 		case "run":
 			// /doctor from Telegram: root runs the checks that need no

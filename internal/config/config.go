@@ -274,6 +274,12 @@ type Instance struct {
 	// Sinks are the optional [[sink]] blocks: the plugins that get the
 	// lifecycle events of this instance (DESIGN.md section 28).
 	Sinks []Sink `toml:"sink"`
+	// Approvers is the optional subset of the [[approver]] names of
+	// listener.toml who may approve this instance (DESIGN.md section 30).
+	// nil: every approver. An empty list is an error.
+	Approvers *[]string `toml:"approvers"`
+	// ApprovalLevel is "chat" (the default) or "signed".
+	ApprovalLevel string `toml:"approval_level"`
 }
 
 // Sink is one [[sink]] block: one plugin of the catalog that gets the
@@ -719,7 +725,34 @@ func (c *Instance) validate() error {
 	if err := c.validateSinks(); err != nil {
 		return err
 	}
+	if err := c.validateApproval(); err != nil {
+		return err
+	}
 	return validatePlatform(c)
+}
+
+func (c *Instance) validateApproval() error {
+	if c.Approvers != nil {
+		if len(*c.Approvers) == 0 {
+			return c.errf("approvers", "the list is empty, so nobody can approve. Fix: name the approvers of listener.toml who may approve, or remove the key for all of them")
+		}
+		seen := map[string]bool{}
+		for _, n := range *c.Approvers {
+			if !ValidName(n) {
+				return c.errf("approvers", "%q is not an approver name. Fix: use the name of an [[approver]] of listener.toml", n)
+			}
+			if seen[n] {
+				return c.errf("approvers", "%q is listed twice. Fix: list each name once", n)
+			}
+			seen[n] = true
+		}
+	}
+	switch c.ApprovalLevel {
+	case "", LevelChat, LevelSigned:
+	default:
+		return c.errf("approval_level", "%q is not a level. Fix: use \"chat\" or \"signed\", or remove the key", c.ApprovalLevel)
+	}
+	return nil
 }
 
 // Load reads the instance config NAME from dir. The file must be owned by
@@ -837,6 +870,16 @@ type Listener struct {
 	StateFile string   `toml:"state_file"`
 	APIURL    string   `toml:"api_url"`
 	Updates   Updates  `toml:"updates"`
+	// Channels and Approvers are the [[channel]] and [[approver]] tables
+	// (DESIGN.md section 30). The old keys owner_id, chat_id, api_url
+	// and token_file map to one of each (Legacy); then TokenFile,
+	// ChatID and APIURL hold the values of the Telegram channel.
+	Channels  []Channel  `toml:"channel"`
+	Approvers []Approver `toml:"approver"`
+	// ApprovalLevel is the floor of every instance: "chat" (default).
+	ApprovalLevel string `toml:"approval_level"`
+	// Legacy is set when the file uses the old keys.
+	Legacy bool `toml:"-"`
 }
 
 // Updates is the [updates] table of the listener config: the updates of
@@ -883,22 +926,23 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 	if err := decodeFile(path, c); err != nil {
 		return nil, err
 	}
+	// The old keys are told apart from the new tables before the
+	// defaults fill api_url and token_file.
+	if err := c.normalizeChannels(); err != nil {
+		return nil, err
+	}
 	listenerDefaults(c)
 	if c.Updates.ListenerUser == "" {
 		c.Updates.ListenerUser = "pullgate"
 	}
-	switch {
-	case c.TokenFile == "" && needToken:
-		return nil, fmt.Errorf("%s: token_file: it is missing. Fix: set token_file, or give a systemd credential named bot-token", path)
-	case c.OwnerID <= 0:
-		return nil, fmt.Errorf("%s: owner_id: it is missing. Fix: set the Telegram user ID of the owner", path)
-	case c.ChatID == 0:
-		return nil, fmt.Errorf("%s: chat_id: it is missing. Fix: set the chat ID (the private chat with the owner)", path)
-	case len(c.Instances) == 0:
-		return nil, fmt.Errorf("%s: instances: the list is empty. Fix: list the instance names", path)
-	}
 	if err := CheckAPIURL(c.APIURL, "https://api.telegram.org"); err != nil {
 		return nil, fmt.Errorf("%s: api_url: %w", path, err)
+	}
+	switch {
+	case c.TokenFile == "" && needToken:
+		return nil, fmt.Errorf("%s: secret_file of the channel %s: it is missing. Fix: set secret_file (or token_file in the old form), or give a systemd credential named bot-token", path, c.Channels[0].Name)
+	case len(c.Instances) == 0:
+		return nil, fmt.Errorf("%s: instances: the list is empty. Fix: list the instance names", path)
 	}
 	for _, n := range c.Instances {
 		if !ValidName(n) {

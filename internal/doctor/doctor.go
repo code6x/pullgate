@@ -113,6 +113,7 @@ type doc struct {
 	problems int
 	keys     map[string][]string // deploy key path -> the instances that use it
 	managers []string            // the manager instances ([instances]) checked
+	lc       *config.Listener    // the listener config, when it is valid
 }
 
 func (d *doc) ok(what, text string) { _, _ = fmt.Fprintf(d.o.Out, "ok       %s: %s\n", what, text) }
@@ -147,6 +148,11 @@ func Run(ctx context.Context, o *Options) int {
 		d.problem("listener config", err.Error())
 	default:
 		d.ok("listener config", o.Listener+" is valid, with the instances "+strings.Join(lc.Instances, ", "))
+		d.lc = lc
+		d.legacyListener(lc)
+		if !slices.ContainsFunc(lc.Approvers, func(a config.Approver) bool { return a.Update }) {
+			d.note("listener config", "no [[approver]] has update = true, so nobody can send a command (/check, /pause, /status) or approve an update of pullgate. Fix: set update = true for the owner's [[approver]]")
+		}
 	}
 	names := []string{}
 	only := o.Names
@@ -391,6 +397,16 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 		// gate.New refuses this as root already; said here in its own words.
 		d.problem(what, "check_user "+cfg.Commands.CheckUser+" is the listener user or has its group: a check that is taken over could write approvals (THREAT-MODEL.md T2). Fix: set [commands] check_user to its own user, such as pullgate-check-"+name)
 		return
+	}
+	if d.lc != nil {
+		// Root refuses to run an instance that nobody can approve
+		// (DESIGN.md section 30).
+		a, err := config.ApprovalFor(cfg, d.lc)
+		if err != nil {
+			d.problem(what, err.Error())
+			return
+		}
+		d.ok(what, "approvals: level "+a.Level+", on the channels "+strings.Join(a.Channels, ", "))
 	}
 	d.ok(what, cfg.Path+" is valid; its files, its programs and check_user "+cfg.Commands.CheckUser+" pass the checks")
 	d.checkSandbox(ctx, cfg, env)
@@ -666,6 +682,24 @@ func (d *doc) github(env *gate.Env) {
 		d.note(what, "  "+l)
 	}
 	d.note(what, "after that, this instance does not use the old token file "+g.TokenFile+": remove it when no other instance names it")
+}
+
+// legacyListener names the old keys of listener.toml and prints the
+// [[channel]] and [[approver]] that replace them (DESIGN.md section 30).
+func (d *doc) legacyListener(lc *config.Listener) {
+	if !lc.Legacy {
+		return
+	}
+	const what = "listener config"
+	if d.o.Public {
+		// The new form holds the chat and the user ID: only where it is.
+		d.note(what, "owner_id, chat_id, api_url and token_file are the old form of [[channel]] and [[approver]]. They keep working until at least "+config.LegacyUntil+". Run pullgate doctor as root to see the new form")
+		return
+	}
+	d.note(what, lc.Path+": owner_id, chat_id, api_url and token_file are the old form of [[channel]] and [[approver]]. They keep working until at least "+config.LegacyUntil+" and for six releases after 0.12.0. Fix: in one edit, remove these four keys and add these lines at the end of the file (the same channel, and the owner as an approver with update = true):")
+	for _, l := range strings.Split(strings.TrimRight(lc.NewForm(), "\n"), "\n") {
+		d.note(what, "  "+l)
+	}
 }
 
 // migrationTokenFile is the token file that the migration of the old

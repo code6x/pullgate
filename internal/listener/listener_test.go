@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -20,10 +21,13 @@ import (
 
 const (
 	owner = 111
-	chat  = 222
-	inst  = "config-repo"
-	token = "123:test-token-made-by-the-test"
-	code  = "abcdefghijklmnopqrstuv"
+	// helper is an approver without update = true: it may tap a
+	// question, but not send a command.
+	helper = 333
+	chat   = 222
+	inst   = "config-repo"
+	token  = "123:test-token-made-by-the-test"
+	code   = "abcdefghijklmnopqrstuv"
 )
 
 func TestMain(m *testing.M) {
@@ -47,7 +51,9 @@ func newL(t *testing.T) *lfix {
 	if err := f.d.Ensure(uid, spool.Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
 		t.Fatal(err)
 	}
-	cfg := &config.Listener{OwnerID: owner, ChatID: chat, Instances: []string{inst}, SpoolDir: f.d.Base, StateFile: filepath.Join(base, "listener.json")}
+	cfg := &config.Listener{ChatID: chat, Instances: []string{inst}, SpoolDir: f.d.Base, StateFile: filepath.Join(base, "listener.json"),
+		Channels:  []config.Channel{{Name: "telegram", Plugin: config.ChannelTelegram}},
+		Approvers: []config.Approver{{Name: "owner", Channel: "telegram", ID: strconv.Itoa(owner), Update: true}, {Name: "helper", Channel: "telegram", ID: strconv.Itoa(helper)}}}
 	f.l = &Listener{Cfg: cfg, TG: telegram.New(f.tg.URL, token), Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return f.now }}
 	return f
 }
@@ -96,7 +102,7 @@ func TestValidTapWritesOnlyTheCode(t *testing.T) {
 	msg := f.ask(1, code)
 	f.tap(owner, chat, msg, "a:"+code)
 	es := f.approvals()
-	if len(es) != 1 || es[0].Err != nil || es[0].Approval != (spool.Approval{Code: code, Action: "apply"}) {
+	if len(es) != 1 || es[0].Err != nil || !sameApproval(es[0].Approval, spool.Approval{QuestionID: code, Action: "apply", Approver: strconv.Itoa(owner)}) {
 		t.Fatalf("approvals %+v", es)
 	}
 	// A second tap does nothing.
@@ -613,7 +619,7 @@ func TestUpdateQuestionsAreTheirOwn(t *testing.T) {
 	}
 	f.tap(owner, chat, m.ID, "a:"+c)
 	es, err := self.TakeApprovals(os.Geteuid(), 0)
-	if err != nil || len(es) != 1 || es[0].Approval.Code != c {
+	if err != nil || len(es) != 1 || es[0].Approval.QuestionID != c || es[0].Approval.Approver != strconv.Itoa(owner) {
 		t.Fatalf("the tap must write the approval to the updates inbox: %+v %v", es, err)
 	}
 	if es, _ := pg.TakeApprovals(os.Geteuid(), 0); len(es) != 0 {
@@ -780,5 +786,93 @@ func TestOldDriftNoticeHasNoButton(t *testing.T) {
 	}
 	if len(f.l.st.Drift) != 0 {
 		t.Fatal("nothing kept")
+	}
+}
+
+func sameApproval(a, b spool.Approval) bool {
+	return a.QuestionID == b.QuestionID && a.Action == b.Action && a.Approver == b.Approver && string(a.Evidence) == string(b.Evidence)
+}
+
+// TestApproversOfTheChannel: any [[approver]] of the channel may tap a
+// question, and the decision names the approver, so root can check the
+// subset of the instance. Only an approver with update = true may send
+// a command until commands name their approver (DESIGN.md section 30).
+func TestApproversOfTheChannel(t *testing.T) {
+	f := newL(t)
+	msg := f.ask(1, code)
+	f.tap(helper, chat, msg, "s:"+code)
+	es := f.approvals()
+	if len(es) != 1 || !sameApproval(es[0].Approval, spool.Approval{QuestionID: code, Action: "skip", Approver: strconv.Itoa(helper)}) {
+		t.Fatalf("the helper's tap must name the helper: %+v", es)
+	}
+	f.say(helper, chat, "/check", false)
+	if f.d.HasCheck() {
+		t.Fatal("an approver without update = true must not send /check")
+	}
+	f.say(owner, chat, "/check", false)
+	if !f.d.HasCheck() {
+		t.Fatal("the approver with update = true sends /check")
+	}
+}
+
+// TestTapOutsideTheSubsetLeavesTheQuestionOpen: root lists the approvers
+// it accepts for a question. A tap of another approver of the channel
+// writes nothing and does not use up the question: the allowed approver
+// can still tap it (DESIGN.md section 30).
+func TestTapOutsideTheSubsetLeavesTheQuestionOpen(t *testing.T) {
+	f := newL(t)
+	if _, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindAsk, Question: 1, Code: code, Expires: f.now.Add(time.Hour), Text: "pullgate on <b>example-host</b>\nApply this commit?", Approvers: []string{strconv.Itoa(owner)}}); err != nil {
+		t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	ms := f.tg.Messages()
+	msg := ms[len(ms)-1].ID
+	f.tap(helper, chat, msg, "a:"+code)
+	if es := f.approvals(); len(es) != 0 {
+		t.Fatalf("a tap outside the subset must write nothing: %+v", es)
+	}
+	f.tap(owner, chat, msg, "a:"+code)
+	if es := f.approvals(); len(es) != 1 || es[0].Approval.Approver != strconv.Itoa(owner) {
+		t.Fatalf("the allowed approver's tap must still count: %+v", es)
+	}
+}
+
+// TestUpdateQuestionNeedsAnUpdateApprover: on a question about an update
+// of pullgate, only an approver with update = true counts; another tap
+// leaves it open.
+func TestUpdateQuestionNeedsAnUpdateApprover(t *testing.T) {
+	f := newL(t)
+	self := spool.Dirs{Base: f.d.Base, Name: spool.SelfName}
+	if err := self.Ensure(uint32(os.Geteuid()), spool.Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := self.Send(os.Getegid(), spool.Message{Kind: spool.KindAsk, Question: 1, Code: code, Expires: f.now.Add(time.Hour), Text: "Update pullgate?"}); err != nil {
+		t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	ms := f.tg.Messages()
+	msg := ms[len(ms)-1].ID
+	f.tap(helper, chat, msg, "a:"+code)
+	if es, _ := self.TakeApprovals(os.Geteuid(), 0); len(es) != 0 {
+		t.Fatal("an approver without update = true must not approve an update")
+	}
+	f.tap(owner, chat, msg, "a:"+code)
+	if es, _ := self.TakeApprovals(os.Geteuid(), 0); len(es) != 1 {
+		t.Fatal("the owner's tap must still count")
+	}
+}
+
+// TestReapplyTapNeedsAnUpdateApprover: the drift button is a command, so
+// only an approver with update = true may tap it.
+func TestReapplyTapNeedsAnUpdateApprover(t *testing.T) {
+	f := newL(t)
+	msg := f.driftNotice(f.now.Add(24 * time.Hour))
+	f.tap(helper, chat, msg, ReapplyData)
+	if got := f.checkFiles(); len(got) != 0 {
+		t.Fatalf("a helper's tap must write nothing: %v", got)
+	}
+	f.tap(owner, chat, msg, ReapplyData)
+	if got := f.checkFiles(); got[spool.RequestReapply] != "reapply\n" {
+		t.Fatalf("the owner's tap still counts: %v", got)
 	}
 }
