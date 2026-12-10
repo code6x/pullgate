@@ -129,7 +129,7 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/lib/pullgate/NAME/drift/last.json` | root, 0600 | the drift record: the last drift run and the last drift notice (section 25) |
 | `/var/lib/pullgate/NAME/events/` and `events/SINK/` | root, 0700 | the events that wait for each sink, the sequence, the lost count, the delivery record; only with `[[sink]]` (section 28) |
 | `/var/lib/pullgate/NAME/events/SINK/alerted` | root, 0600 | the time of the last notice of the sink's alert (section 28) |
-| the GitHub token file (`secret_file` of sink-github) | `pullgate-sink`, 0600 (root, 0600 for an old `[github]` block) | the token of the GitHub deployments (section 22); root reads the old block's file for the promotion rule (section 26) |
+| the GitHub token file (`secret_file` of sink-github) | `pullgate-sink`, 0600 (root, 0600 for an old `[github]` block) | the token of the GitHub deployments (section 22) and of the promotion rule (section 26); only sink-github reads it |
 | `/var/lib/pullgate/NAME/promotion-refused` | root, 0600 | the time of the last "token refused" notice of the promotion rule (section 26) |
 | `/var/spool/pullgate/` and `/var/spool/pullgate/NAME/` | root, 0755 | the spool |
 | `/var/spool/pullgate/NAME/outbox` | root, group listener, 0770 (no setgid) | messages from root to the listener |
@@ -2580,12 +2580,13 @@ as they are. A template with a `[github]` block or a `[[sink]]` is
 refused, like one that sets `mode`.
 
 **Promotion** (section 26) reads the deployments of another environment
-before a question. It is not a sink: root does it in `pullgate run`, with
-the token of the old `[github]` block, as before. So an instance with
-`[promotion]` keeps the old block for now, and `pullgate doctor` prints no
-migration for it; a later change moves the promotion rule out of root's
-code too. A GitHub that cannot be read makes the tip wait; a refused
-token is a notice at most once a day.
+before a question. Root does not read GitHub for it: `pullgate run` asks
+the sink of sink-github with the optional `promotion` operation of the
+sink contract (section 28), and sink-github reads GitHub as its own user
+with its own token. So an instance with `[promotion]` migrates like any
+other: `pullgate doctor` prints the `[[sink]]` that replaces the old
+block. A GitHub that cannot be read makes the tip wait; a refused token
+is a notice at most once a day.
 
 **Windows.** Not supported yet: a `[github]` block or a `[[sink]]` is a
 config error there.
@@ -3213,8 +3214,9 @@ is.
 Many owners have a test host and a real host that follow the same config
 repo. The safe order is: the test host applies a commit first, the commit
 runs well there, and only then the real host gets it. With `[github]`
-(section 22) each host posts its applies to the repo's GitHub
-deployments, one environment per host. With `[promotion]`, the real host
+(section 22) or a `[[sink]]` of sink-github (section 28) each host
+posts its applies to the repo's GitHub deployments, one environment per
+host. With `[promotion]`, the real host
 reads the environment of the test host, and asks about a commit only when
 that commit has had `success` there. It makes pullgate ask **less**, never
 apply more.
@@ -3223,15 +3225,42 @@ apply more.
 [promotion]
 from = "test-host"  # required: a GitHub deployments environment of the same repo
 min_age = "0s"      # optional, default 0s: no wait after the success there
+sink = "github"     # optional: the [[sink]] that answers; default the one of sink-github
 ```
 
-**The config.** The block needs the old `[github]` block (section 22):
-it uses its `repository`, `api_url` and `token_file`, and root reads the
-token file for each check (owned by root, mode 0600, as the old block
-needs). This is why an instance with `[promotion]` keeps the old block for
-now, in place of a `[[sink]]` of sink-github. Deployments: read, which the token of section
-22 has already, is enough. `from` has the rules of `[github]
-environment`, and must not be this instance's own `environment`.
+**The config.** The block needs a sink that answers the optional
+`promotion` operation of the sink contract (section 28). sink-github
+does. `sink` names that `[[sink]]`. Without `sink`, it is the one
+`[[sink]]` of `code6x.pullgate/sink-github`, or the old `[github]` block
+(it maps to that sink, section 22); none, or two of them, is a config
+error. The sink uses its own `repository`, `api_url` and `secret_file`:
+the rule reads the same repo with the same token as the posts.
+Deployments: read, which the token of section 22 has already, is enough.
+`from` has the rules of `[github] environment`, and must not be the
+`environment` of the sink's settings (this instance's own).
+
+**The call.** In each check, root calls the plugin of the sink with the
+operation `promotion`, as the sink's user (section 27; the old `[github]`
+block runs as root, as its posts do). Root sends the sink's settings and
+`secret_file`, `from`, the full SHA of the commit and root's clock
+(`now`); never the commit, a file of it, or a secret. The plugin answers
+one verdict: `ok` with `since` (S, rule 1), `no-success`, `failure` with
+`failure` (the time, rule 3), or `unreachable` with a short reason, and
+an optional `alert`. Root checks the answer: an `ok` without `since`, or
+with a `since` more than 5 minutes after `now` (rule 1), a `failure` without its time, any other
+verdict, a failed call, a timeout (the catalog's, at most 2 minutes), or
+output that is not one JSON object are all a wait. Root runs rule 2
+(`min_age`) itself. The `reason` is cleaned (one line, printable, at
+most 200 characters) before `pullgate status` shows it; `alert` is
+cleaned the same and escaped as HTML before the notice. A sink without
+the operation answers with an error, so the tip waits; `pullgate doctor`
+reports a problem when `[promotion]` names a sink whose plugin has no
+`promotion` in `describe`, or when the catalog sets another user for
+`promotion` than for `publish`. The call has the checks of every plugin
+call (section 27): when root cannot load the catalog or the users of the
+host's instances, the tip waits ("no sink to ask"), and the journal
+says why. The rules below are what sink-github does; another sink that answers
+`promotion` must keep them.
 `min_age` is a time from `0s` to `720h` (the limit keeps a typo from
 making a wait of years). A recipe template cannot set `[promotion]`, like
 `[github]`; every command that writes `NAME.toml` from a recipe keeps the
@@ -3292,8 +3321,8 @@ answer that pullgate cannot read: the tip **waits** (fail closed). A
 refused token (`401`, a `403` that is not a rate limit, `404`) gives the
 once-a-day log line and notice (the time of the last one is in
 `/var/lib/pullgate/NAME/promotion-refused`); sink-github's own alert for
-the posts is separate. A token file that cannot be read is a wait too, with
-a line in the journal. A run makes at most one check for each
+the posts is separate. A token file that cannot be read is a wait too,
+and `pullgate status` names the file. A run makes at most one check for each
 commit: the tip, and each question that can still be applied (open or
 replaced), each with the calls above; GitHub's rate limit of the token counts them all.
 
@@ -3305,7 +3334,7 @@ block):
 - `waiting: no success of SHA in FROM yet`;
 - `waiting: success of SHA in FROM since TIME; asks after TIME`;
 - `waiting: FROM had a failure at TIME after the success of SHA`;
-- `waiting: GitHub not reachable (HTTP code or reason, fixed text)`;
+- `waiting: GitHub not reachable (REASON)`: the reason of the sink, cleaned;
 - `promoted at TIME: SHA, success in FROM since TIME`.
 
 The question has one more head line: "Promoted from FROM: success since
@@ -3357,9 +3386,9 @@ as any other commit. In an emergency, root removes the block from
   (section 28). An event that it loses (a full queue, a crash between the
   state save and the queue write, a rejected post, 24 hours of failed
   tries) never reaches GitHub, so rule 3 cannot see that failure.
-- **Two notices for one refused token.** With the old `[github]` block,
-  a refused token gives the notice of the promotion rule and the alert of
-  the sink github, each at most once a day.
+- **Two notices for one refused token.** A refused token gives the
+  notice of the promotion rule and the alert of the posts of the same
+  sink, each at most once a day.
 - **A busy `from` costs calls.** Rule 3 reads the statuses of each
   deployment of `from` back to 24 hours before S, in every run, also
   while a question is open. With many deployments there (more than 500,
@@ -3582,7 +3611,9 @@ cleaned reason. `/doctor` does not call it.
 **The sink contract** (version 1). `describe` lists in `can` what the
 sink records: `deployment` (a deployment record, like the APIs of
 GitHub, GitLab and Bitbucket Data Center), `commit_status` (a status on
-the commit) or `event` (the event itself). `publish` gets one event and
+the commit) or `event` (the event itself), and `promotion` when it has
+the optional operation `promotion`: it reads only, gets a SHA, an
+environment and root's clock, and answers the verdict of section 26. `publish` gets one event and
 answers `{"result": "accepted" | "retry" | "rejected", "remote_id": "…",
 "reason": "…", "alert": "…"}`; `remote_id` is opaque, at most 256
 printable characters (a longer one is a retry), and may come with `retry`

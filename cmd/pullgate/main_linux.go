@@ -102,6 +102,27 @@ commands:
                  pullgate apply start them
   version`
 
+// sinkCaller is the caller of the sinks of cfg: deliver hands them the
+// events, and pullgate run asks the promotion sink (DESIGN.md sections
+// 26 and 28).
+func sinkCaller(cfg *config.Instance, configDir string, euid uint32) (*plugin.Caller, error) {
+	cat, err := plugin.Load(filepath.Join(configDir, plugin.File), euid, plugin.Builtins)
+	if err != nil {
+		return nil, err
+	}
+	// The old [github] block runs as root, as before (DESIGN.md section 22).
+	sink.Legacy(cat, cfg, euid)
+	// No plugin runs as the listener user or a check user of any
+	// instance of the host. Fail closed: without the list, no call.
+	others, err := plugin.HostUsers(configDir, euid)
+	if err != nil {
+		return nil, err
+	}
+	others = append(others, cfg.Commands.CheckUser)
+	return &plugin.Caller{Catalog: cat, UID: euid, Version: version,
+		Rules: plugin.Rules{ListenerUser: cfg.Listener.User, Others: others, SameUserOK: euid != 0}}, nil
+}
+
 // deliverCmd is pullgate deliver NAME: it hands the queued events to the
 // sinks, outside the instance lock (DESIGN.md section 28).
 func deliverCmd(ctx context.Context, log *slog.Logger, name, configDir, stateDir string, euid uint32) int {
@@ -113,23 +134,11 @@ func deliverCmd(ctx context.Context, log *slog.Logger, name, configDir, stateDir
 	if len(cfg.Sinks) == 0 {
 		return 0
 	}
-	cat, err := plugin.Load(filepath.Join(configDir, plugin.File), euid, plugin.Builtins)
-	if err != nil {
-		log.Error("plugins", "err", err)
-		return 78
-	}
-	// The old [github] block runs as root, as before (DESIGN.md section 22).
-	sink.Legacy(cat, cfg, euid)
-	// No plugin runs as the listener user or a check user of any
-	// instance of the host. Fail closed: without the list, no delivery.
-	others, err := plugin.HostUsers(configDir, euid)
+	c, err := sinkCaller(cfg, configDir, euid)
 	if err != nil {
 		log.Error("no delivery", "err", err)
 		return 78
 	}
-	others = append(others, cfg.Commands.CheckUser)
-	c := &plugin.Caller{Catalog: cat, UID: euid, Version: version,
-		Rules: plugin.Rules{ListenerUser: cfg.Listener.User, Others: others, SameUserOK: euid != 0}}
 	d := &sink.Deliverer{Cfg: cfg, Dir: sink.Dir(filepath.Join(stateDir, name)), UID: euid, Plugin: c, Log: log}
 	if err := d.Run(ctx); err != nil {
 		log.Error("deliver", "err", err)
@@ -371,6 +380,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 					Units: pullgate.Units(), Enable: pullgate.Enable,
 					Systemctl: doctor.Systemctl, ReadAs: doctor.ReadAs,
 				})
+			}
+			// The promotion rule asks a sink (DESIGN.md section 26). A
+			// catalog that cannot be loaded is no stop: the rule waits.
+			if cfg.Promotion != nil {
+				c, err := sinkCaller(cfg, *configDir, euid)
+				if err != nil {
+					log.Error("promotion: the plugin catalog; the promotion rule waits", "err", err)
+				} else {
+					env.Plugins = c
+				}
 			}
 			res, err := env.Run(ctx)
 			return done(log, string(res), err)

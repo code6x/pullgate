@@ -8,14 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
-	"github.com/code6x/pullgate/internal/ghpromo"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
@@ -53,16 +51,16 @@ type Env struct {
 	// listener.toml (DESIGN.md section 30). nil: every decision of a
 	// channel is refused.
 	Approval *config.Approval
-	// GitHubHTTP is the HTTP client of the reads of the promotion rule
-	// (section 26); nil is ghpromo.NewHTTPClient (tests give one for
-	// their fake server).
-	GitHubHTTP *http.Client
+	// Plugins calls the sink that answers the promotion rule (section
+	// 26), as the sink's user; *plugin.Caller is one. nil: the rule
+	// waits.
+	Plugins PluginCaller
 	// BootIDFile is where the kernel's boot ID is read; "" is
 	// DefaultBootIDFile. Only tests set it.
 	BootIDFile string
 
 	// promoSeen is what the promotion rule found in this process, by SHA.
-	promoSeen map[string]ghpromo.Verdict
+	promoSeen map[string]sink.PromotionOut
 
 	// events writes the lifecycle events to the queue of each sink
 	// (DESIGN.md section 28); nil without [[sink]].

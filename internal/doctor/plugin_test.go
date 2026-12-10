@@ -282,3 +282,37 @@ func TestBuiltinSourceGitHub(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+// [promotion] that names a sink whose plugin has no operation promotion
+// is a problem: every commit would wait (code6x/pullgate#131).
+func TestPromotionSinkWithoutTheOperation(t *testing.T) {
+	f := newFix(t)
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := filepath.Join(f.base, "ops")
+	f.write("ops", `"describe","publish"`, 0o600)
+	body := "#!/bin/sh\necho '{\"id\":\"example.tools/sink-one\",\"version\":\"1.0.0\",\"contract\":\"sink\",\"contract_version\":1,\"operations\":['\"$(cat " + ops + ")\"'],\"can\":[\"event\"]}'\n"
+	f.write("etc/sink-one", body, 0o755)
+	sum := sha256.Sum256([]byte(body))
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.tools/sink-one\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "sink-one")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n", 0o644)
+	cfgPath := filepath.Join(f.base, "etc", name+".toml")
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/"+name+".toml", string(b)+"\n[promotion]\nfrom = \"test-host\"\nsink = \"hooks\"\n\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-one\"\n", 0o600)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "[promotion] asks this sink, but the plugin example.tools/sink-one has no operation promotion") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	f.write("ops", `"describe","publish","promotion"`, 0o600)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	// promotion as another user than publish cannot read the secret.
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.tools/sink-one\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "sink-one")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n[plugin.users]\npromotion = \"nobody\"\n", 0o644)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "another user for promotion than for publish") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+}

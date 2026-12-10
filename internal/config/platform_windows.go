@@ -96,8 +96,3 @@ func (c *Listener) ReadToken(uid uint32) (string, error) {
 	}
 	return token, nil
 }
-
-// ReadGitHubToken is not used on Windows: validatePlatform refuses [github].
-func (c *Instance) ReadGitHubToken(_ uint32) (string, error) {
-	return "", errors.New("GitHub deployment reports work only on Linux")
-}

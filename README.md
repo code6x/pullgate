@@ -1053,8 +1053,8 @@ replaces it, with the steps (make `pullgate-sink`, copy the token to a
 file of its own, then in one edit remove the `[github]` block and add the
 `[[sink]]`). The GitHub posts are the same before and
 after. Posts that waited in the old queue when you updated pullgate are
-not sent. With `[promotion]`, keep the old block for now: the promotion
-rule reads GitHub with its token, and doctor prints no `[[sink]]` for it.
+not sent. With `[promotion]` the same steps hold: the promotion rule
+asks the sink of sink-github, the old block or the `[[sink]]`.
 
 ## Promotion (optional)
 
@@ -1062,27 +1062,32 @@ Many owners have a test host and a real host that follow the same config
 repo. With `[promotion]`, the real host asks about a commit only when the
 test host has applied it with `success`, as GitHub deployments show
 (section "GitHub deployments" above). It makes pullgate ask **less**,
-never apply more. The test host posts with sink-github (a `[[sink]]` or
-the old `[github]` block). The real host needs the **old `[github]` block**
-for now, with its own `environment` and a token file owned by root, mode
-0600: root reads GitHub with that token for the promotion rule. A later
-pullgate moves the rule to a plugin.
+never apply more. Both hosts post with sink-github (a `[[sink]]`, or the
+old `[github]` block), each with its own `environment`. The real host
+asks its sink of sink-github: the plugin reads GitHub as its own user,
+with its own token. Root never reads the token.
 
-On the real host, in `/etc/pullgate/NAME.toml`, after `[github]`:
+On the real host, in `/etc/pullgate/NAME.toml`:
 
 ```toml
 [promotion]
-from = "test-host"  # the [github] environment of the test host
+from = "test-host"  # the environment of the test host
 min_age = "0s"      # optional, default 0s: ask at once after the success there
+# sink = "github"   # optional: the [[sink]] that answers; default the one of sink-github
 ```
+
+Without `sink`, the instance must have exactly one sink of
+`code6x.pullgate/sink-github`. With two, name one. Another sink can answer
+too, when its plugin has the operation `promotion`; trust it as you trust
+the test host, because it decides when a commit is asked.
 
 - A run asks about the tip only when the environment `from` has a
   deployment of **this exact commit** with `success`, and **no `failure`
   and no `error`** of any deployment there since that success. Until then
   the run logs "waiting for promotion" and does nothing else: no check, no
   summary, no question. The next run looks again.
-- **GitHub not reachable**, a rate limit or an answer that pullgate
-  cannot read: the commit waits. A refused token gives a notice once a
+- **GitHub not reachable**, a rate limit, an answer that pullgate
+  cannot read, or a sink plugin that fails: the commit waits. A refused token gives a notice once a
   day.
 - A failure in `from` while the question is open **closes the
   question** at the next run: a tap on it applies nothing, and the same
