@@ -615,7 +615,10 @@ older curl), and
 `--proto-redir '=https'` keeps a redirect on HTTPS. Through a proxy, the
 header is inside the TLS connection to `api.github.com`. The script never
 prints it, and refuses a value with a character that a GitHub token does
-not have, so it cannot add a line to the config of curl. No program of
+not have, so it cannot add a line to the config of curl: it takes only
+`A-Z`, `a-z`, `0-9`, `_`, `.` and `-` (at most 2048), with no `"`, `\`,
+space, tab, new line or `#`, so the value cannot end the quoted string,
+start an escape or add an option. `.` and `-` mean nothing inside it. No program of
 the script gets it in its environment: not gh, not the new pullgate.
 What is left: a user who can read the environment of root's process (root
 itself) can read it, as before the script ran. Give it a token with no

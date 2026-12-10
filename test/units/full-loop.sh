@@ -453,9 +453,17 @@ wait "$boot_pid" || {
 	die "pullgate bootstrap failed"
 }
 cat "$boot_out"
-grep -Eq '^[[:space:]]*id = "4242"$' /etc/pullgate/listener.toml || die "bootstrap did not take the approver id from the pairing"
 grep -Eq '^[[:space:]]*chat_id = 4242$' /etc/pullgate/listener.toml || die "bootstrap did not take chat_id from the pairing"
-grep -q '^owner_id' /etc/pullgate/listener.toml && die "bootstrap wrote the old key owner_id"
+if grep -q '^owner_id = 4242$' /etc/pullgate/listener.toml; then
+	# The old keys: only a release before the approvers writes them
+	# (DESIGN.md section 30); this pullgate reads them until the window
+	# ends.
+	[ -n "$installed" ] || die "bootstrap wrote the old key owner_id"
+	grep -q '^\[\[approver\]\]' /etc/pullgate/listener.toml && die "bootstrap wrote the old keys and [[approver]]"
+else
+	grep -Eq '^[[:space:]]*id = "4242"$' /etc/pullgate/listener.toml || die "bootstrap did not take the approver id from the pairing"
+	grep -q '^owner_id' /etc/pullgate/listener.toml && die "bootstrap wrote the old key owner_id"
+fi
 want /etc/pullgate/listener.toml "root pullgate 640"
 want /etc/pullgate/bot-token "root root 600"
 if grep -q loop-test-token "$boot_out"; then
@@ -993,8 +1001,17 @@ fi
 # that Telegram was not checked (no --telegram), and the note that check
 # and summary use the default sandbox (check_sandbox, issue #86), and
 # the note of [updates] test_server (the fake release server of this
-# test), are expected.
-if printf '%s\n' "$doctor_out" | grep '^note' | grep -v -e '^note *telegram: not checked' -e '^note *check sandbox: default ' -e '^note *updates: \[updates\] test_server is set'; then
+# test), are expected. A published release before the approvers wrote
+# the old keys of listener.toml: then the notes that print the new form
+# are expected too (DESIGN.md section 30).
+legacy_note='^note *telegram: not checked'
+if [ -n "$installed" ] && grep -q '^owner_id = ' /etc/pullgate/listener.toml; then
+	printf '%s\n' "$doctor_out" | grep -q '^note *listener config: .*owner_id, chat_id, api_url and token_file are the old form' ||
+		err "pullgate doctor did not name the old keys of listener.toml"
+	# Only the note of the old form and the lines of the new form.
+	legacy_note='^note *listener config: \(.*owner_id, chat_id, api_url and token_file are the old form\|  \)'
+fi
+if printf '%s\n' "$doctor_out" | grep '^note' | grep -v -e '^note *telegram: not checked' -e '^note *check sandbox: default ' -e '^note *updates: \[updates\] test_server is set' -e "$legacy_note"; then
 	err "pullgate doctor printed a note (above); on this host every check must be ok"
 fi
 

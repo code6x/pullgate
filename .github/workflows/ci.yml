@@ -207,9 +207,9 @@ jobs:
           # The job's own token (contents: read). install.sh sends it only
           # to https://api.github.com/, so the GitHub API does not refuse
           # the call for the shared address of the runner (issue #127). An
-          # install.sh older than this change does not use it, but the
-          # programs it runs (the checked release among them) can see it;
-          # the token is read-only. run_installer below passes on only
+          # install.sh from before #127 does not use it, but the programs
+          # it runs (the checked release among them) can see it; the
+          # token is read-only. run_installer below passes on only
           # this variable of the job, never on a command line.
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -228,6 +228,31 @@ jobs:
             printf '%s\n' "$GITHUB_TOKEN" | sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
               sh -c 'IFS= read -r GITHUB_TOKEN && export GITHUB_TOKEN && exec "$@"' sh "$@"
           }
+          # The form of the token, never the token (issue #166): its
+          # length, its prefix form, and the characters other than
+          # A-Z, a-z, 0-9 and _ (bash builtins only, no command line).
+          rest="${GITHUB_TOKEN//[A-Za-z0-9_]/}"
+          seen=""
+          while [ -n "$rest" ]; do
+            c="${rest:0:1}"
+            case "$seen" in *"$c"*) ;; *) seen="$seen$c" ;; esac
+            rest="${rest:1}"
+          done
+          case "$GITHUB_TOKEN" in ghs_*) prefix="ghs_" ;; *) prefix="another" ;; esac
+          printf 'The token: %d characters, prefix %s, other characters: [%s]\n' "${#GITHUB_TOKEN}" "$prefix" "$seen"
+          # An installer of 0.12.0 or older takes only A-Z, a-z, 0-9 and _
+          # in the token, at most 255 of them, and the job token now has
+          # dots and is longer (issue #166). With no token, the API
+          # refuses the shared address of the runner (#127). So the
+          # published release is installed with the install.sh of this
+          # commit, until a release has the fix; its files and checks are
+          # the same.
+          installer=./install.sh
+          if [ "$(printf '%s\n' "$VERSION" 0.12.0 | sort -V | tail -n 1)" = 0.12.0 ] &&
+            grep -qF '*[!A-Za-z0-9_]*)' install.sh; then
+            echo "::notice::The installer of $VERSION refuses the form of the job token (issue #166): $VERSION is installed with the install.sh of this commit."
+            installer=../install.sh
+          fi
           # Show that it is clean: the names only, never a value.
           names="$(run_installer sh -c 'env | cut -d= -f1 | sort' | tr '\n' ' ')"
           echo "The environment of install.sh:" $names
@@ -243,11 +268,11 @@ jobs:
             *) echo "::error::install.sh would not get $n; check run_installer"; exit 1 ;;
             esac
           done
-          # The installer of a release before this change asks the API
-          # with no token, so it gets up to three tries, 60 seconds apart.
-          # install.sh installs nothing when a check fails.
+          # Up to three tries, 60 seconds apart: the API can still refuse
+          # a call now and then. install.sh installs nothing when a check
+          # fails.
           for try in 1 2 3; do
-            if run_installer sh ./install.sh --version "$VERSION"; then
+            if run_installer sh "$installer" --version "$VERSION"; then
               exit 0
             fi
             if [ "$try" -lt 3 ]; then
