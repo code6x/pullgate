@@ -456,9 +456,13 @@ type GitHub struct {
 // Promotion is the [promotion] block of an instance (DESIGN.md section
 // 26).
 type Promotion struct {
-	// From is the GitHub deployments environment, of the repo of
-	// [github], where a commit must have had success first.
+	// From is the GitHub deployments environment, of the repo of the
+	// sink, where a commit must have had success first.
 	From string `toml:"from"`
+	// Sink is the name of the [[sink]] that answers the promotion rule
+	// (its plugin has the promotion operation). "" is the one sink of
+	// sink-github: a [[sink]], or the old [github] block.
+	Sink string `toml:"sink,omitempty"`
 	// MinAgeText is min_age as the owner wrote it ("" when not set), so a
 	// recipe rewrite keeps the block as it is. MinAge is its value.
 	MinAgeText string        `toml:"min_age,omitempty"`
@@ -475,14 +479,19 @@ func (c *Instance) validatePromotion() error {
 		return nil
 	}
 	switch {
-	case c.GitHub == nil:
-		return c.errf("[promotion]", "it needs the [github] block: promotion reads the GitHub deployments of the repo with its token. Fix: add [github], or remove [promotion]")
 	case p.From == "":
 		return c.errf("[promotion] from", "it is missing. Fix: set the GitHub deployments environment of the host that applies a commit first, like \"test-host\"")
 	case !ValidName(p.From):
 		return c.errf("[promotion] from", "%q is not a valid name. Fix: use [a-z0-9][a-z0-9-]{0,31}, the environment of another host", p.From)
-	case p.From == c.GitHub.Environment:
-		return c.errf("[promotion] from", "%q is the environment of this instance ([github] environment). Fix: set the environment of the host that applies a commit first", p.From)
+	}
+	s, err := c.promotionSink()
+	if err != nil {
+		return err
+	}
+	// The settings of sink-github name this instance's environment;
+	// another plugin's settings mean what that plugin says.
+	if env, _ := s.Settings["environment"].(string); s.Plugin == LegacyGitHubPlugin && env != "" && p.From == env {
+		return c.errf("[promotion] from", "%q is the environment of this instance (the settings of sink %s). Fix: set the environment of the host that applies a commit first", p.From, s.Name)
 	}
 	p.MinAge = 0
 	if p.MinAgeText != "" {
@@ -495,9 +504,44 @@ func (c *Instance) validatePromotion() error {
 	return nil
 }
 
-// MaxGitHubToken is the largest GitHub token file that root reads (for
-// the promotion rule).
-const MaxGitHubToken = 1024
+// PromotionSink is the [[sink]] that answers the promotion rule, or nil
+// without [promotion]. validate has checked that it exists.
+func (c *Instance) PromotionSink() *Sink {
+	if c.Promotion == nil {
+		return nil
+	}
+	s, err := c.promotionSink()
+	if err != nil {
+		return nil
+	}
+	return s
+}
+
+func (c *Instance) promotionSink() (*Sink, error) {
+	p := c.Promotion
+	if p.Sink != "" {
+		for i := range c.Sinks {
+			if c.Sinks[i].Name == p.Sink {
+				return &c.Sinks[i], nil
+			}
+		}
+		return nil, c.errf("[promotion] sink", "%q is not the name of a [[sink]]. Fix: name the [[sink]] whose plugin answers promotion, like the sink of %s", p.Sink, LegacyGitHubPlugin)
+	}
+	var found *Sink
+	for i := range c.Sinks {
+		if c.Sinks[i].Plugin != LegacyGitHubPlugin {
+			continue
+		}
+		if found != nil {
+			return nil, c.errf("[promotion] sink", "it is not set, and there are two sinks of %s (%s and %s). Fix: set sink to the name of the one whose repository and token the rule reads", LegacyGitHubPlugin, found.Name, c.Sinks[i].Name)
+		}
+		found = &c.Sinks[i]
+	}
+	if found == nil {
+		return nil, c.errf("[promotion]", "it needs a sink that reads the GitHub deployments of the repo: a [[sink]] of %s, or the old [github] block. Fix: add that [[sink]], or remove [promotion]", LegacyGitHubPlugin)
+	}
+	return found, nil
+}
 
 // DefaultGitHubAPI is the GitHub API that [github] api_url defaults to.
 const DefaultGitHubAPI = "https://api.github.com"
@@ -713,9 +757,6 @@ func (c *Instance) validate() error {
 	if err := c.validateGitHub(); err != nil {
 		return err
 	}
-	if err := c.validatePromotion(); err != nil {
-		return err
-	}
 	if err := c.legacyGitHub(); err != nil {
 		return err
 	}
@@ -723,6 +764,9 @@ func (c *Instance) validate() error {
 		return err
 	}
 	if err := c.validateSinks(); err != nil {
+		return err
+	}
+	if err := c.validatePromotion(); err != nil {
 		return err
 	}
 	if err := c.validateApproval(); err != nil {

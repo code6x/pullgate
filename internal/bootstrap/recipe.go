@@ -305,7 +305,7 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 		t["github"] = l.kept.GitHub
 	}
 	if l.kept != nil && l.kept.Promotion != nil {
-		// Host config too, like [github], which it needs.
+		// Host config too, like [github] and the sinks it asks.
 		t["promotion"] = l.kept.Promotion
 	}
 	if l.kept != nil {

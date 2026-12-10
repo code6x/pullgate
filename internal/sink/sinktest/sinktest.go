@@ -165,8 +165,30 @@ func (s *suite) describe(t *testing.T) {
 		t.Fatal("describe says nothing in can")
 	}
 	for _, c := range d.Can {
-		if !slices.Contains([]string{sink.CanDeployment, sink.CanCommitStatus, sink.CanEvent}, c) {
+		if !slices.Contains([]string{sink.CanDeployment, sink.CanCommitStatus, sink.CanEvent, sink.CanPromotion}, c) {
 			t.Fatalf("describe: %q is not a word of the sink contract", c)
+		}
+	}
+	if slices.Contains(d.Can, sink.CanPromotion) != d.Has(sink.OpPromotion) {
+		t.Fatal("describe: can promotion and the operation promotion go together")
+	}
+	if d.Has(sink.OpPromotion) {
+		// A request that is not whole is a wait, never a verdict, and
+		// reaches nothing (DESIGN.md section 26).
+		settings, _ := jsonOf(s.h.Settings)
+		before := len(s.h.Remote.Accepted())
+		for _, in := range []sink.PromotionIn{
+			{Settings: settings, SecretFile: s.h.SecretFile, SHA: s.h.Data.SHA, Now: time.Now()},
+			{Settings: settings, SecretFile: s.h.SecretFile, From: "test-host", SHA: "abc", Now: time.Now()},
+			{Settings: settings, SecretFile: s.h.SecretFile, From: "test-host", SHA: s.h.Data.SHA},
+		} {
+			var out sink.PromotionOut
+			if err := s.caller.Call(context.Background(), s.h.ID, sink.OpPromotion, in, &out); err != nil || out.Verdict != sink.PromoWait {
+				t.Fatalf("promotion of a bad request: %v %+v", err, out)
+			}
+		}
+		if len(s.h.Remote.Accepted()) != before {
+			t.Fatal("promotion changed the remote")
 		}
 	}
 	if d.Has(sink.OpCheck) {

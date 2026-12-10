@@ -2,15 +2,18 @@ package gate
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/code6x/pullgate/internal/ghpromo"
+	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/sink/sinkgithub"
 	"github.com/code6x/pullgate/internal/sink/sinkgithub/fakegh"
+	"github.com/code6x/pullgate/internal/sink/sinkgithub/promo"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -126,7 +129,7 @@ func TestPromotionMinAge(t *testing.T) {
 }
 
 // A success that GitHub dates more than 5 minutes in the future does not
-// count; the rule tests of internal/ghpromo have the other cases.
+// count; the rule tests of sinkgithub/promo have the other cases.
 func TestPromotionFutureSuccess(t *testing.T) {
 	f := newPromo(t, "", "")
 	a := f.commit("one", "one", nil)
@@ -179,7 +182,7 @@ func TestPromotionRefusedTokenNoticeOnceADay(t *testing.T) {
 		t.Fatalf("run: %s", r)
 	}
 	out := f.outbox()
-	if len(out) != 1 || !strings.Contains(out[0].Text, ghpromo.RefusedText(f.name, "owner/config-repo")) || strings.Contains(out[0].Text, f.token) {
+	if len(out) != 1 || !strings.Contains(out[0].Text, promo.RefusedText("owner/config-repo")) || strings.Contains(out[0].Text, f.token) {
 		t.Fatalf("one token-refused notice: %+v", out)
 	}
 	f.now = f.now.Add(time.Hour)
@@ -489,10 +492,10 @@ func TestPromotionBadTokenFileWaits(t *testing.T) {
 	if r := f.run(); r != Promoting {
 		t.Fatalf("run: %s", r)
 	}
-	if !strings.Contains(f.log.String(), "promotion: the GitHub token cannot be read") || strings.Contains(f.log.String(), f.token) {
+	if strings.Contains(f.log.String(), f.token) {
 		t.Fatal(f.log.String())
 	}
-	if s := f.status(); !strings.Contains(s, "the token file of [github] cannot be read") {
+	if s := f.status(); !strings.Contains(s, "GitHub not reachable (the secret_file ") {
 		t.Fatalf("status:\n%s", s)
 	}
 	if err := os.Chmod(f.env.Cfg.GitHub.TokenFile, 0o600); err != nil {
@@ -500,5 +503,184 @@ func TestPromotionBadTokenFileWaits(t *testing.T) {
 	}
 	if r := f.run(); r != Sent {
 		t.Fatalf("run with a good token file: %s", r)
+	}
+}
+
+// fakeSink answers promotion with what the test gives (code6x/pullgate#131).
+type fakeSink struct {
+	out   sink.PromotionOut
+	err   error
+	calls *int
+	in    *sink.PromotionIn
+}
+
+func (p fakeSink) Call(_ context.Context, id, op string, in, out any) error {
+	*p.calls++
+	if id != "code6x.pullgate/sink-github" || op != sink.OpPromotion {
+		return fmt.Errorf("plugin %s op %s", id, op)
+	}
+	*p.in = in.(sink.PromotionIn)
+	if p.err != nil {
+		return p.err
+	}
+	*out.(*sink.PromotionOut) = p.out
+	return nil
+}
+
+// Root asks the sink with the SHA and its settings, and every failure of
+// the call or bad answer is a wait: nothing is asked.
+func TestPromotionSinkAnswersThatWait(t *testing.T) {
+	cases := map[string]struct {
+		out  sink.PromotionOut
+		err  error
+		line string
+	}{
+		"call failed":      {err: errors.New("plugin x: timed out"), line: "GitHub not reachable (sink github failed; see the journal)"},
+		"unknown verdict":  {out: sink.PromotionOut{Verdict: "yes"}, line: "gave an unknown verdict"},
+		"empty verdict":    {out: sink.PromotionOut{}, line: "gave an unknown verdict"},
+		"ok, no time":      {out: sink.PromotionOut{Verdict: sink.PromoOK}, line: "a success with no time"},
+		"ok, future":       {out: sink.PromotionOut{Verdict: sink.PromoOK, Since: time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC)}, line: "more than 5 minutes in the future"},
+		"failure no time":  {out: sink.PromotionOut{Verdict: sink.PromoFailure}, line: "a failure with no time"},
+		"failure, no S":    {out: sink.PromotionOut{Verdict: sink.PromoFailure, Failure: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, line: "one before the success"},
+		"failure before S": {out: sink.PromotionOut{Verdict: sink.PromoFailure, Since: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), Failure: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, line: "one before the success"},
+		"no success":       {out: sink.PromotionOut{Verdict: sink.PromoNoSuccess, Since: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)}, line: "waiting: no success of"},
+		"unreachable":      {out: sink.PromotionOut{Verdict: sink.PromoWait, Reason: "down\nsecond line `x`"}, line: "GitHub not reachable (down)"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newPromo(t, "", "")
+			a := f.commit("one", "one", nil)
+			n := 0
+			var in sink.PromotionIn
+			fs := fakeSink{out: c.out, err: c.err, calls: &n, in: &in}
+			f.also(func(e *Env) { e.Plugins = fs })
+			f.load()
+			f.waits()
+			if n != 1 || in.SHA != a || in.From != "test-host" || in.SecretFile != f.env.Cfg.GitHub.TokenFile || !strings.Contains(string(in.Settings), "owner/config-repo") || !in.Now.Equal(f.now) {
+				t.Fatalf("%d calls, in %+v", n, in)
+			}
+			if s := f.status(); !strings.Contains(s, c.line) || strings.Contains(s, "second line") {
+				t.Fatalf("status:\n%s", s)
+			}
+		})
+	}
+	t.Run("ok", func(t *testing.T) {
+		f := newPromo(t, "", "")
+		f.commit("one", "one", nil)
+		n := 0
+		var in sink.PromotionIn
+		fs := fakeSink{out: sink.PromotionOut{Verdict: sink.PromoOK, Since: f.now.Add(-time.Hour)}, calls: &n, in: &in}
+		f.also(func(e *Env) { e.Plugins = fs })
+		f.load()
+		if r := f.run(); r != Sent {
+			t.Fatalf("run: %s", r)
+		}
+	})
+	// The clocks of two hosts differ a little: a success up to 5 minutes
+	// after root's clock counts, as in rule 1; 6 minutes does not.
+	for _, ahead := range []time.Duration{3 * time.Minute, 6 * time.Minute} {
+		t.Run("ok, ahead "+ahead.String(), func(t *testing.T) {
+			f := newPromo(t, "", "")
+			f.commit("one", "one", nil)
+			n := 0
+			var in sink.PromotionIn
+			fs := fakeSink{out: sink.PromotionOut{Verdict: sink.PromoOK, Since: f.now.Add(ahead)}, calls: &n, in: &in}
+			f.also(func(e *Env) { e.Plugins = fs })
+			f.load()
+			want := Sent
+			if ahead > sink.PromoFuture {
+				want = Promoting
+			}
+			if r := f.run(); r != want {
+				t.Fatalf("run: %s, want %s", r, want)
+			}
+		})
+	}
+	t.Run("no caller", func(t *testing.T) {
+		f := newPromo(t, "", "")
+		f.commit("one", "one", nil)
+		f.also(func(e *Env) { e.Plugins = nil })
+		f.load()
+		f.waits()
+		if s := f.status(); !strings.Contains(s, "no sink to ask") {
+			t.Fatalf("status:\n%s", s)
+		}
+	})
+}
+
+// An alert of the sink is a notice; the text is cleaned.
+func TestPromotionSinkAlert(t *testing.T) {
+	f := newPromo(t, "", "")
+	f.commit("one", "one", nil)
+	n := 0
+	var in sink.PromotionIn
+	fs := fakeSink{out: sink.PromotionOut{Verdict: sink.PromoWait, Alert: "the token is refused <a href=\"https://x.example\">here</a> & more\nsecond"}, calls: &n, in: &in}
+	f.also(func(e *Env) { e.Plugins = fs })
+	f.load()
+	if r := f.run(); r != Promoting {
+		t.Fatalf("run: %s", r)
+	}
+	out := f.outbox()
+	if len(out) != 1 || !strings.Contains(out[0].Text, "the token is refused &lt;a href=") || !strings.Contains(out[0].Text, "&amp; more") || strings.Contains(out[0].Text, "<a ") || strings.Contains(out[0].Text, "second") {
+		t.Fatalf("%+v", out)
+	}
+}
+
+// A bad answer with an alert still sends the notice.
+func TestPromotionBadAnswerKeepsItsAlert(t *testing.T) {
+	f := newPromo(t, "", "")
+	f.commit("one", "one", nil)
+	n := 0
+	var in sink.PromotionIn
+	fs := fakeSink{out: sink.PromotionOut{Verdict: sink.PromoOK, Alert: "the token is refused"}, calls: &n, in: &in}
+	f.also(func(e *Env) { e.Plugins = fs })
+	f.load()
+	if r := f.run(); r != Promoting {
+		t.Fatalf("run: %s", r)
+	}
+	if out := f.outbox(); len(out) != 1 || !strings.Contains(out[0].Text, "the token is refused") {
+		t.Fatalf("%+v", out)
+	}
+}
+
+// A [[sink]] of sink-github with no [github] block answers the rule.
+func TestPromotionThroughASinkBlock(t *testing.T) {
+	f := newPromo(t, "", "")
+	a := f.commit("one", "one", nil)
+	f.promote(a, time.Hour)
+	g := f.env.Cfg.GitHub
+	p := filepath.Join(f.cfg, f.name+".toml")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(b)
+	i := strings.Index(text, "\n[github]")
+	j := strings.Index(text, "\n[promotion]")
+	if i < 0 || j < 0 {
+		t.Fatal(text)
+	}
+	i = min(i, j)
+	block := fmt.Sprintf("\n[[sink]]\nname = \"deploys\"\nplugin = \"code6x.pullgate/sink-github\"\nsecret_file = %q\n[sink.settings]\nrepository = \"owner/config-repo\"\nenvironment = \"example-host\"\napi_url = %q\n", g.TokenFile, g.APIURL)
+	if err := os.WriteFile(p, []byte(text[:i]+"\n[promotion]\nfrom = \"test-host\"\n"+block), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.load()
+	if f.env.Cfg.GitHub != nil || f.env.Cfg.PromotionSink() == nil || f.env.Cfg.PromotionSink().Name != "deploys" {
+		t.Fatalf("%+v", f.env.Cfg)
+	}
+	if r := f.run(); r != Sent {
+		t.Fatalf("run: %s\n%s", r, f.log.String())
+	}
+}
+
+// also adds a change to each new Env, after the fixture's own.
+func (f *ghFix) also(more func(*Env)) {
+	old := f.setup
+	f.setup = func(e *Env) {
+		if old != nil {
+			old(e)
+		}
+		more(e)
 	}
 }

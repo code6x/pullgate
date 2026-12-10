@@ -987,9 +987,9 @@ install script.
 With the sink `code6x.pullgate/sink-github` (DESIGN.md section 22), a
 plugin holds a GitHub token and calls the GitHub API. For the posts, root
 holds no GitHub code and no token: it only queues the events (T33). The
-one exception is the read-only client of the promotion rule (T34): with
-`[promotion]`, `pullgate run` reads the token of the old `[github]` block
-and makes GETs.
+promotion rule (T34) is the plugin's too: with `[promotion]`, `pullgate
+run` calls the operation `promotion` of the sink, which makes GETs as the
+sink's user with the sink's token. Root never reads the token.
 
 *What the token can do.* It should be a fine-grained token for one repo
 with only Deployments: read and write (GitHub adds Metadata: read). It
@@ -1031,9 +1031,8 @@ folders only root can write); and it reads nothing of the commit. A
 `[github]` may have no other `[[sink]]` of sink-github, so a new sink of
 it never runs as root. `pullgate doctor`
 names the old block and prints the `[[sink]]` that moves the token to
-`pullgate-sink`, except for an instance with `[promotion]`: the promotion
-rule (T34) reads GitHub in `pullgate run`, as root, with the token of the
-old block, so that instance keeps the block for now.
+`pullgate-sink`, also for an instance with `[promotion]`: the promotion
+rule (T34) asks the same sink, so it moves with it.
 
 *GitHub cannot change a deploy.* An event is a report in a root-only
 queue, delivered outside the instance lock (T33). GitHub down, slow, or
@@ -1908,11 +1907,18 @@ waits (fail closed). The rule uses the exact full SHA, `task = deploy`
 and the environment `from`, and checks these again on each item of the
 answer. pullgate counts the pages itself and never follows a url from
 GitHub (no `Link` header, no redirect), so the token goes only to
-`api_url`. Only root reads the token (`pullgate run` for the promotion
-reads, and the old block's sink-github, which `pullgate deliver` runs as
-root, T24); GitHub's answer text is never logged
-or shown (fixed text with the HTTP code only), and the tests look for the
-fake token everywhere, also after the promotion calls. A `failure` or an
+`api_url`. Root never reads the token: `pullgate run` calls the operation
+`promotion` of the sink (DESIGN.md sections 26 and 28), which runs as the
+sink's user (`pullgate-sink`; root only for the old `[github]` block, as
+its posts, T24). Root sends the settings, `from`, the SHA and its clock,
+never the commit or a secret. Root does not trust the answer more than
+GitHub's: a failed call, a timeout, output that is not one JSON object,
+an unknown verdict, an `ok` without a time or with one more than 5
+minutes after root's clock, and a `failure` without a time are all a
+wait; root runs `min_age` itself, and cleans the reason and the alert
+(and escapes the alert as HTML) before it shows them. sink-github shows GitHub's answer text nowhere (fixed text with the
+HTTP code only), and the tests look for the fake token everywhere, also
+after the promotion calls. A `failure` or an
 `error` in `from` after the success removes the question from root's
 state (the open one, and one that a newer commit replaced), so a tap on
 it applies nothing. `pullgate apply` makes no promotion
@@ -1940,6 +1946,12 @@ the block.
   cannot see the failure, and the real host may promote the commit; in
   `auto` mode it may apply it. The `from` host's `pullgate status` shows
   lost and dropped events.
+- **The plugin of the sink decides when a commit is asked.** A plugin
+  that lies can answer `ok` for any SHA, as a stolen token can on
+  GitHub. Root installs the plugins and the catalog pins each one
+  (DESIGN.md section 27), so a plugin is as trusted as the owner made
+  it. Name in `[promotion] sink` only a sink whose plugin you trust with
+  that, and use `auto` mode with `[promotion]` only then.
 - **GitHub, or anyone with a token, can hold promotion back** by posting
   a `failure` in `from`, or by being down. That is a denial: the owner
   sees it in `pullgate status` (`promotion: waiting: …`). In an emergency,

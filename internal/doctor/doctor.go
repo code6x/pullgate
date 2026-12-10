@@ -658,12 +658,6 @@ func (d *doc) github(env *gate.Env) {
 		d.problem(what, "[github] is the old form of the GitHub deployments, and its token file fails its checks: "+why+". Fix: write the token to a new regular file in /etc/pullgate, owned by root, mode 0600, set token_file to it, then run pullgate doctor again")
 		return
 	}
-	if env.Cfg.Promotion != nil {
-		// The promotion rule reads GitHub with this token, as root: a
-		// [[sink]] in its place would break it. No migration yet.
-		d.note(what, "[github] is the old form of the GitHub deployments. It still works, as the sink github of plugin "+config.LegacyGitHubPlugin+", run as root. Keep it: [promotion] reads GitHub with its token. A later pullgate moves the promotion rule out of root's code; then doctor prints the [[sink]] that replaces the block")
-		return
-	}
 	// A copy for pullgate-sink: the old file stays root's, so the old
 	// block works until the edit.
 	nf := migrationTokenFile(env.Cfg.Name, g.TokenFile)
@@ -1256,6 +1250,21 @@ func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, 
 			return
 		case st == nil || int(st.Uid) != cred.UID || fi.Mode().Perm()&0o177 != 0:
 			d.problem(what, fmt.Sprintf("the secret_file %s must be a regular file owned by %s (the user of the sink), mode 0600. Fix: chown %s %s; chmod 0600 %s", s.SecretFile, cred.Name, cred.Name, s.SecretFile, s.SecretFile))
+			return
+		}
+	}
+	if ps := cfg.PromotionSink(); !d.o.Public && ps != nil && ps.Name == s.Name && s.Plugin != sink.GitHub {
+		// The promotion rule asks this sink (DESIGN.md section 26): a
+		// plugin without the operation makes every tip wait.
+		if desc, err := sc.DescribeCheck(ctx, s.Plugin); err == nil && !desc.Has(sink.OpPromotion) {
+			d.problem(what, "[promotion] asks this sink, but the plugin "+s.Plugin+" has no operation promotion (describe), so every commit waits. Fix: set [promotion] sink to a sink of "+sink.GitHub+", or install a plugin that answers promotion")
+			return
+		}
+	}
+	if ps := cfg.PromotionSink(); ps != nil && ps.Name == s.Name {
+		// promotion reads the secret_file that publish reads.
+		if pcred, perr := p.UserFor(sink.OpPromotion, rules); perr != nil || pcred.UID != cred.UID {
+			d.problem(what, "[promotion] asks this sink, but the catalog sets another user for promotion than for publish, so it cannot read the secret_file and every commit waits. Fix: set the same user for both in "+plugin.File)
 			return
 		}
 	}
