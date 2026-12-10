@@ -561,6 +561,7 @@ type record struct {
 	URL      string            `json:"url,omitempty"`    // the URL it was fetched from
 	Source   string            `json:"source,omitempty"` // the release source, when not source-github
 	Base     string            `json:"base,omitempty"`   // its base URL, when not source-github
+	File     string            `json:"file,omitempty"`   // FILE.tar.gz, for a recipe with no URL
 	Bundle   string            `json:"bundle,omitempty"`
 	Workflow string            `json:"signer_workflow,omitempty"`
 	SHA256   string            `json:"sha256"`
@@ -595,6 +596,9 @@ func (f *Fetcher) unpack(src Source, tarball []byte, sum string) (string, *Manif
 	rec := record{URL: src.URL, Bundle: f.Bundle, Workflow: f.Workflow, SHA256: sum, Files: map[string]string{}}
 	if src.URL == "" || src.SourceID() != source.GitHub {
 		rec.Source, rec.Base = src.SourceID(), src.Base
+	}
+	if src.URL == "" {
+		rec.File = src.File // the URL names it otherwise
 	}
 	if err := extract(tarball, tmp, rec.Files); err != nil {
 		return "", nil, err
@@ -654,7 +658,7 @@ func (f *Fetcher) useExisting(src Source, repoDir, final, sum string) (string, *
 		if src.URL == "" || src.SourceID() != source.GitHub {
 			wantSource, wantBase = src.SourceID(), src.Base
 		}
-		if rerr != nil || (rec.URL == "") != (src.URL == "") || rec.Source != wantSource || rec.Base != wantBase {
+		if rerr != nil || (rec.URL == "") != (src.URL == "") || rec.Source != wantSource || rec.Base != wantBase || (src.URL == "" && rec.File != src.File) {
 			err = fmt.Errorf("%s is there already, fetched in another way (source %q, url %q). Fix: move %s away, then run this again", final, rec.Source, rec.URL, final)
 		}
 	}
@@ -710,9 +714,9 @@ func (f *Fetcher) Open(want Source) (*Result, error) {
 		if err != nil || src.Owner != owner || src.Repo != repo || src.Version != version {
 			return nil, fmt.Errorf("the record of %s names another recipe (%s). Fix: move the folder away, then fetch it again", final, rec.URL)
 		}
-	} else if rec.URL != "" || rec.Source != want.SourceID() || rec.Base != want.Base {
+	} else if rec.URL != "" || rec.Source != want.SourceID() || rec.Base != want.Base || rec.File != want.File {
 		// A folder of another source, or of a URL, is not this recipe.
-		return nil, fmt.Errorf("%s was fetched in another way (source %q, base %q, url %q), not from the release source %s (%s) of the instance. Fix: move the folder away, then fetch it with pullgate recipe fetch %s --source %s --base %s --project %s --version %s", final, rec.Source, rec.Base, rec.URL, want.SourceID(), want.Base, want.File, want.SourceID(), want.Base, want.Slug(), want.Version)
+		return nil, fmt.Errorf("%s was fetched in another way (source %q, base %q, file %q, url %q), not as the file %s of the release source %s (%s) of the instance. Fix: move the folder away, then fetch it with pullgate recipe fetch %s --source %s --base %s --project %s --version %s", final, rec.Source, rec.Base, rec.File, rec.URL, want.File, want.SourceID(), want.Base, want.File, want.SourceID(), want.Base, want.Slug(), want.Version)
 	}
 	m, err := f.checkExisting(final, rec.SHA256)
 	if err == nil {

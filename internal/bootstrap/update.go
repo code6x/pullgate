@@ -150,6 +150,9 @@ func (u *Update) fromSource(rp string, rec *recipe.InstanceRecord) (recipe.Sourc
 	if u.URL != "" {
 		return recipe.Source{}, nil, fmt.Errorf("%s: the recipe of instance %s came from the release source %s, not from a URL, so --url does not fit it. Nothing was changed. Fix: give --version X.Y.Z", rp, u.Name, rec.Source)
 	}
+	if !recipe.ValidVersion(u.Version) {
+		return recipe.Source{}, nil, fmt.Errorf("%q is not a version X.Y.Z. Nothing was changed. Fix: give the version as X.Y.Z, such as 1.2.4", u.Version)
+	}
 	plugin := rec.Source
 	if plugin == source.GitHub {
 		plugin = ""

@@ -497,6 +497,14 @@ func TestUpdateThroughASourceDeny(t *testing.T) {
 		"a url": {func(f *srcFx) (string, func(string) (source.Caller, error)) {
 			return "https://github.com/example-org/example-recipe/releases/download/v1.2.4/example_1.2.4_recipe.tar.gz", f.sourceFor
 		}, "--url does not fit"},
+		"a file without its version": {func(f *srcFx) (string, func(string) (source.Caller, error)) {
+			r := f.rec()
+			r.File = "example_recipe.tar.gz"
+			if err := os.WriteFile(recipe.RecordPath(f.etc, "config-repo"), r.Encode(), 0o644); err != nil {
+				f.t.Fatal(err)
+			}
+			return "", f.sourceFor
+		}, "does not hold its version"},
 		"a changed release": {func(f *srcFx) (string, func(string) (source.Caller, error)) {
 			f.srv.Set("1.2.4", "example_1.2.4_recipe.tar.gz", recipetest.Tarball(f.t, version("1.2.5")))
 			return "", f.sourceFor
@@ -522,5 +530,55 @@ func TestUpdateThroughASourceDeny(t *testing.T) {
 				t.Fatal("the new version was unpacked")
 			}
 		})
+	}
+}
+
+// TestUseAndUpdateThroughASourceDeny: recipe use needs the catalog too,
+// and a folder of the same source, base and file; a bad or an older
+// version is refused by both. Nothing is written.
+func TestUseAndUpdateThroughASourceDeny(t *testing.T) {
+	f := newSrcFx(t)
+	fe := *f.o.Fetcher
+	fetch := func(base, file, v string) {
+		t.Helper()
+		src, err := recipe.NewSource(sourcetest.FolderID, base, recipetest.Owner+"/"+recipetest.Repo, v, file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fe.FetchSource(context.Background(), src); err != nil {
+			t.Fatalf("fetch: %v", err)
+		}
+	}
+	fetch(f.srv.Ref().Base, "example_1.2.4_recipe.tar.gz", "1.2.4")
+	before := f.text()
+	for _, c := range []struct {
+		v    string
+		use  bool
+		sf   func(string) (source.Caller, error)
+		want string
+	}{
+		{"1.2.4", true, func(string) (source.Caller, error) { return nil, errors.New("not in the catalog") }, "cannot be used"},
+		{"1.2.4", true, nil, "not available here"},
+		{"1.2", false, f.sourceFor, "not a version X.Y.Z"},
+		{"1.2", true, f.sourceFor, "not a version X.Y.Z"},
+		{"latest", false, f.sourceFor, "not a version X.Y.Z"},
+		{"1.2.2", false, f.sourceFor, "older"},
+		{"1.2.2", true, f.sourceFor, "older"},
+	} {
+		if err := f.update(c.v, c.use, "", c.sf); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("%s use=%v: want %q, got %v", c.v, c.use, c.want, err)
+		}
+		if f.text() != before || f.rec().Version != "1.2.3" {
+			t.Fatalf("%s use=%v: the config or the record changed", c.v, c.use)
+		}
+	}
+	// A folder of the same source with another file of the release.
+	f.srv.Publish("1.2.5", map[string][]byte{"other_1.2.5.tar.gz": recipetest.Tarball(t, version("1.2.5")), "example_1.2.5_recipe.tar.gz": recipetest.Tarball(t, version("1.2.5"))})
+	fetch(f.srv.Ref().Base, "other_1.2.5.tar.gz", "1.2.5")
+	if err := f.update("1.2.5", true, "", f.sourceFor); err == nil || !strings.Contains(err.Error(), "fetched in another way") {
+		t.Fatalf("a folder of another file must be refused: %v", err)
+	}
+	if f.text() != before || f.rec().Version != "1.2.3" {
+		t.Fatal("the config or the record changed")
 	}
 }

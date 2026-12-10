@@ -2365,8 +2365,11 @@ Both run as root, on an instance that has a record `NAME.recipe`
   that the owner removed is never used again; source-github runs in this
   process, as for the manager. `update` fetches the new version through
   that source, with every check of section 19. `use` takes only a folder
-  whose record of the unpack names the same source and base, and no URL.
-  `--url` is refused for such an instance.
+  whose record of the unpack names the same source, base and file, and
+  no URL (an unpack of an older pullgate has no file: fetch it again).
+  `--url` is refused for such an instance. The record keeps the source
+  and base of the add: a later edit of the manager's allow entry does not
+  change them; to move the instance to another source, set it up again.
 - **Forward only.** A version older than the record's is refused, by
   both commands and by `bootstrap --recipe`. The same version is refused
   by `update` unless `--reinstall`; for `use` it is nothing to do (exit

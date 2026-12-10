@@ -966,6 +966,15 @@ root folder that matches its own record of the unpack, with the same
 template checks. Both keep the repo, folder (`[repo] dir`), key, host
 keys, check user, mode and `[github]` block of `NAME.toml`, and only for a recipe of the same `OWNER/REPO` as the
 record. A rollback does not undo a `recipe use` (forward only).
+For an instance that a manager added through another release source
+(its record has `source` and `base`, no URL), both take the source, the
+base, the project and the file name from root's own record; the command
+gives only the version. The source must pass `source.CheckCatalog`
+before it runs as root, for `use` too, and `use` takes only a folder
+whose record of the unpack names the same source, base and file. A
+commit cannot change any of them: the manager wrote the record as root,
+from root's allow entry. Later edits of the allow entry do not change
+the record; to move the instance to another source, set it up again.
 
 *Left.* The recipe's `apply`, `check`, `health` and `setup` are its own
 code, and `setup` runs as root once, at the setup. A template may still
@@ -1704,7 +1713,9 @@ signer of the entry. The source of
   before. A hostile source of the catalog therefore has root's power on
   the host: it is inside the trust boundary, like a verifier (T35) and
   the catalog itself (T32). Only the owner on the command line names one
-  (`recipe fetch --source`); a commit, a recipe or `instances.toml`
+  (`recipe fetch --source`), the allow entry of a manager, or the
+  record `NAME.recipe` that root wrote from that entry (`recipe update`,
+  `recipe use`, T23); a commit, a recipe or `instances.toml`
   cannot. A plugin of pullgate itself is pinned to the running binary.
 - **The GitHub API.** source-github asks the API for the files of a
   release. It sends no token, so nothing secret leaves the host; the API
