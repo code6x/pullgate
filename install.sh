@@ -583,9 +583,11 @@ download() {
 }
 
 # read_token checks the token that main read from GITHUB_TOKEN into
-# api_token. Only the letters A-Z and a-z, the digits and _ may be in it,
-# as in every GitHub token, at most 255 of them: so it cannot break the
-# config line of download. printf must be a builtin of the shell, so the
+# api_token. Only the letters A-Z and a-z, the digits, _, . and - may be
+# in it, at most 2048 of them: so it cannot break the config line of
+# download. A personal token has only letters, digits and _; the token of
+# a GitHub Actions job (ghs_) is longer than 255 characters and has dots
+# too. printf must be a builtin of the shell, so the
 # token is never on the command line of a program. curl must be 7.83.0 or
 # newer, so that the header never follows a redirect to another host or
 # port. The error never shows the token.
@@ -594,10 +596,10 @@ read_token() {
 		return 0
 	fi
 	case $api_token in
-	*[!A-Za-z0-9_]*) die "GITHUB_TOKEN has a character that a GitHub token does not have (only A-Z, a-z, 0-9 and _); set it to a GitHub token, or unset it to ask GitHub with no token" ;;
+	*[!A-Za-z0-9_.-]*) die "GITHUB_TOKEN has a character that a GitHub token does not have (only A-Z, a-z, 0-9, _, . and -); set it to a GitHub token, or unset it to ask GitHub with no token" ;;
 	esac
-	if [ "${#api_token}" -gt 255 ]; then
-		die "GITHUB_TOKEN is longer than 255 characters, so it is not a GitHub token; set it to a GitHub token, or unset it to ask GitHub with no token"
+	if [ "${#api_token}" -gt 2048 ]; then
+		die "GITHUB_TOKEN is longer than 2048 characters, so it is not a GitHub token; set it to a GitHub token, or unset it to ask GitHub with no token"
 	fi
 	if [ "$(command -v printf)" != printf ]; then
 		die "printf is not a builtin of this sh, so GITHUB_TOKEN would be on a command line that every user can see; run the script with dash or bash, or unset GITHUB_TOKEN"

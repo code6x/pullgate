@@ -1790,7 +1790,9 @@ download that stops in the middle runs nothing. The steps:
    attestation (step 11). curl has its own limit.
 2. Read the arguments. `--version` must be `X.Y.Z`. A wrong argument
    exits with 64. After the checks of step 4, when `GITHUB_TOKEN` was set:
-   it must have only `A-Z`, `a-z`, `0-9` and `_`, at most 255 of them,
+   it must have only `A-Z`, `a-z`, `0-9`, `_`, `.` and `-`, at most 2048
+   of them (the token of a GitHub Actions job has dots and is longer
+   than 255),
    `printf` must be a builtin of `sh`, and `curl --version` must say
    7.83.0 or newer; else the script stops.
 3. Check the platform: Linux on amd64 or arm64 only.

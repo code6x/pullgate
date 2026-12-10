@@ -240,6 +240,14 @@ jobs:
           done
           case "$GITHUB_TOKEN" in ghs_*) prefix="ghs_" ;; *) prefix="another" ;; esac
           printf 'The token: %d characters, prefix %s, other characters: [%s]\n' "${#GITHUB_TOKEN}" "$prefix" "$seen"
+          # An installer of 0.12.0 or older takes only A-Z, a-z, 0-9 and _
+          # in the token, at most 255 of them, and the job token now has
+          # dots and is longer (issue #166). Such an installer gets no
+          # token: it asks the API with none, as before #127.
+          if grep -qF '*[!A-Za-z0-9_]*)' install.sh; then
+            echo "This installer refuses the form of the job token: it runs with no token."
+            GITHUB_TOKEN=""
+          fi
           # Show that it is clean: the names only, never a value.
           names="$(run_installer sh -c 'env | cut -d= -f1 | sort' | tr '\n' ' ')"
           echo "The environment of install.sh:" $names

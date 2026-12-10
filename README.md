@@ -95,7 +95,8 @@ and never to another host after a redirect. Any GitHub token works; it
 needs no permissions for a public repository. The script reads it once,
 removes it from the environment of every program it runs (gh and the new
 pullgate get no token), and gives it to curl on its standard input, never
-on a command line. It must have only `A-Z`, `a-z`, `0-9` and `_`, `sh` must
+on a command line. It must have only `A-Z`, `a-z`, `0-9`, `_`, `.` and
+`-`, at most 2048 of them (the token of a GitHub Actions job has dots), `sh` must
 have `printf` as a builtin (dash and bash have), and curl must be 7.83.0
 or newer; else the script stops. The token changes no check. Never put
 the token on a command line (`env -i ... GITHUB_TOKEN=...`): a command
