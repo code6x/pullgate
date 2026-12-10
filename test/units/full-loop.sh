@@ -453,9 +453,16 @@ wait "$boot_pid" || {
 	die "pullgate bootstrap failed"
 }
 cat "$boot_out"
-grep -Eq '^[[:space:]]*id = "4242"$' /etc/pullgate/listener.toml || die "bootstrap did not take the approver id from the pairing"
 grep -Eq '^[[:space:]]*chat_id = 4242$' /etc/pullgate/listener.toml || die "bootstrap did not take chat_id from the pairing"
-grep -q '^owner_id' /etc/pullgate/listener.toml && die "bootstrap wrote the old key owner_id"
+if grep -q '^owner_id = 4242$' /etc/pullgate/listener.toml; then
+	# The old keys: only a release before the approvers writes them
+	# (DESIGN.md section 30); this pullgate reads them until the window
+	# ends.
+	[ -n "$installed" ] || die "bootstrap wrote the old key owner_id"
+	grep -q '^\[\[approver\]\]' /etc/pullgate/listener.toml && die "bootstrap wrote the old keys and [[approver]]"
+else
+	grep -Eq '^[[:space:]]*id = "4242"$' /etc/pullgate/listener.toml || die "bootstrap did not take the approver id from the pairing"
+fi
 want /etc/pullgate/listener.toml "root pullgate 640"
 want /etc/pullgate/bot-token "root root 600"
 if grep -q loop-test-token "$boot_out"; then
