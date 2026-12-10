@@ -79,6 +79,17 @@ EOF
 chown root:root "/etc/pullgate/$name.toml"
 chmod 0600 "/etc/pullgate/$name.toml"
 
+# listener.toml, in the old form (DESIGN.md section 30): root reads who
+# may approve from it, so a run needs it before it asks.
+cat >/etc/pullgate/listener.toml <<EOF
+owner_id = 4242
+chat_id = 4242
+instances = ["$name"]
+api_url = "http://127.0.0.1:$port"
+EOF
+chown root:pullgate /etc/pullgate/listener.toml
+chmod 0640 /etc/pullgate/listener.toml
+
 # The first run, under the real unit. A oneshot unit: start waits for it.
 systemctl daemon-reload
 if ! systemctl start "pullgate-run@$name.service"; then
@@ -132,14 +143,6 @@ fi
 printf '123:units-test-token-made-by-the-script\n' >/etc/pullgate/bot-token
 chown root:root /etc/pullgate/bot-token
 chmod 0600 /etc/pullgate/bot-token
-cat >/etc/pullgate/listener.toml <<EOF
-owner_id = 4242
-chat_id = 4242
-instances = ["$name"]
-api_url = "http://127.0.0.1:$port"
-EOF
-chown root:pullgate /etc/pullgate/listener.toml
-chmod 0640 /etc/pullgate/listener.toml
 tglog="$(mktemp)"
 python3 -I "$here/faketg.py" "$port" "$tglog" &
 tgpid=$!
