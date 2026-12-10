@@ -2353,6 +2353,25 @@ Both run as root, on an instance that has a record `NAME.recipe`
   old version replaced by the new one. `--url URL` gives it whole. It
   must be a recipe URL (section 19) of the same `OWNER/REPO` as the
   record; another project needs `bootstrap --recipe --replace-config`.
+- **A recipe of another release source.** When the record has no URL
+  but `source` and `base` (an instance that a manager added through the
+  source of its allow entry, section 23), both commands take the
+  source, the base, the project and the file name from the record, and
+  only the new version from the command: the file name is the record's
+  with the old version replaced, as for a URL (a file name without the
+  version is refused). The base, the project and the file are checked as
+  for `recipe fetch --base` (section 31). The source must be in the
+  catalog and pass `source.CheckCatalog`, for `use` too, so a source
+  that the owner removed is never used again; source-github runs in this
+  process, as for the manager. `update` fetches the new version through
+  that source, with every check of section 19. `use` takes only a folder
+  whose record of the unpack names the same source, base and file, and
+  no URL (an unpack of an older pullgate has no file: move that version
+  folder away and fetch it again; a fetch or an add uses such a folder
+  as before, as the SHA-256 of the tarball binds it).
+  `--url` is refused for such an instance. The record keeps the source
+  and base of the add: a later edit of the manager's allow entry does not
+  change them; to move the instance to another source, set it up again.
 - **Forward only.** A version older than the record's is refused, by
   both commands and by `bootstrap --recipe`. The same version is refused
   by `update` unless `--reinstall`; for `use` it is nothing to do (exit
@@ -2710,8 +2729,8 @@ checks the plugin file (its owner, mode and SHA-256) before each call
 (section 27). A source that is not in the catalog adds nothing. The recipe is then checked as `recipe fetch` checks it, with
 the pinned SHA-256. The record `NAME.recipe` of an instance added
 through another source has no URL but `source` and `base`. `pullgate
-recipe update` of such an instance is refused for now (it takes a URL):
-set the instance up again (code6x/pullgate#147). So the name form is
+recipe update` and `recipe use` of such an instance go through that
+source again (section 21). So the name form is
 only for a project whose entry names a `source` other than
 source-github; with source-github (any `base`) an entry gives the URL. The question shows the source
 and base from root's allow list at the time of the question; on Apply,
@@ -4232,11 +4251,13 @@ code6x.pullgate/source-github` is the one in this process, unless the
 catalog has its own entry with that ID). A version folder is used again
 only for a fetch of the same kind (a URL, or the same source and
 `--base`); else the error says to move it away. A recipe fetched with the
-second form (`--base`, `--project`) is only checked and unpacked for
-now: bootstrap `--recipe`, `recipe use` and `recipe update` take a
-recipe URL, and refuse its folder (its record has no URL). The add of a
-manager is the exception: it sets up an instance from a recipe that the
-source of root's allow entry names (section 23). `pullgate doctor` shows each
+second form (`--base`, `--project`) is checked and unpacked: bootstrap
+`--recipe` takes a recipe URL and refuses its folder (its record has no
+URL). The add of a manager sets up an instance from a recipe that the
+source of root's allow entry names (section 23), and `recipe update`
+and `recipe use` of such an instance go through the source of its
+record (section 21); `recipe use` takes the folder of a fetch with the
+second form when its source, base and file are those of the record. `pullgate doctor` shows each
 shipped source and its version (section 18). `pullgate update` finds
 each release of pullgate and gets its files through source-github in
 this process, and the built-in `install.sh --from-dir` checks them
