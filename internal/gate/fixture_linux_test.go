@@ -133,6 +133,7 @@ func (f *fixture) load() {
 	if f.setup != nil {
 		f.setup(env)
 	}
+	env.Approval = config.NewApproval(config.LevelChat, []string{"telegram"}, map[string]map[string]string{"telegram": {fixtureApprover: "owner"}})
 	f.env = env
 }
 
@@ -222,7 +223,7 @@ func (f *fixture) ask() spool.Message {
 
 func (f *fixture) tap(code, action string) {
 	f.t.Helper()
-	if err := f.env.Spool.WriteApproval(spool.Approval{Code: code, Action: action}); err != nil {
+	if err := f.env.Spool.WriteApproval(spool.Approval{QuestionID: code, Action: action, Approver: fixtureApprover}); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -271,3 +272,6 @@ func contains(ms []spool.Message, s string) bool {
 	}
 	return false
 }
+
+// fixtureApprover is the Telegram ID of the approver of the fixture.
+const fixtureApprover = "111"

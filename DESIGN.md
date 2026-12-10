@@ -53,17 +53,22 @@ These rules come from issue #1. Each one has tests (section 14).
    unprivileged user (`check_user`), never as root, on a read-only tree.
 4. **Only one process holds the bot token**: the listener. It runs as its own
    unprivileged user. It only connects out (`getUpdates` long-poll), it opens
-   no port. It accepts a tap only from the configured owner user ID, in the
-   configured chat, on an open question. All it can do is write an approval
-   for that open question. The approval carries only the code. Root looks
-   up the SHA in its own state. The only other thing it can write is a
-   check request for `/check` of the owner. That request holds no data, and
+   no port. It accepts a tap only from an `[[approver]]` of its channel in
+   `listener.toml` (the old form: `owner_id`), in the configured chat, on
+   an open question. All it can do is write a decision for that open
+   question. The decision carries only the code (the `question_id`), the
+   action and the approver's ID. Root looks up the SHA in its own state,
+   and checks the approver itself against `listener.toml` and the
+   `approvers` of the instance (section 30). The only other thing it can
+   write is a check request for `/check` of an approver with
+   `update = true` (the owner). That request holds no data, and
    it only starts a normal run sooner (sections 8 and 9). The re-apply
    request of a drift notice (section 25) is such a check request too: it
    holds no data, and root asks the normal question about the applied
    commit only when its own drift record shows a drift on it.
 5. **Root does the apply.** It acts only on an approval whose code matches a
-   question that root recorded itself, and only within the time limit of that
+   question that root recorded itself, from an approver that root's own
+   config allows for that instance, and only within the time limit of that
    question. By default it moves forward only: the new SHA must descend from
    the applied SHA. Going to an older or unrelated commit needs the explicit
    setting `allow_older = true`. Before the first apply there is no applied
@@ -497,7 +502,8 @@ written to a random `.tmp-*` name and renamed. The listener handles them in
 name order and skips names that start with `.`. Kinds:
 
 - `ask`: `question` (an id, unique per instance), `code`, `expires`
-  (time), `text` (HTML, ready to send);
+  (time), `text` (HTML, ready to send), `approvers` (the IDs of the
+  approvers that root accepts for it, section 30);
 - `edit`: `question`, `text`: replace the text of that question and remove
   its buttons. The listener forgets the code of the question;
 - `notice`: `text`: a new message;
@@ -550,10 +556,16 @@ A receipt only changes log lines and the status. It is never an approval,
 and root never acts on a commit because of it.
 
 **Inbox** (the listener writes, root reads and removes). One file per tap,
-`SEQ.json`, written to a `.tmp-*` name and renamed, at most 1 KiB, with
-`{"code": "...", "action": "apply" | "skip"}`. Unknown fields are an error.
-Root opens each file through `os.OpenRoot` with `O_NOFOLLOW`, needs a
-regular file owned by the listener user, reads at most 1 KiB, and removes the
+`SEQ.json`, written to a `.tmp-*` name and renamed, at most 4 KiB, with
+`{"question_id": "...", "action": "apply" | "skip", "approver": "...",
+"evidence": {…}}` (section 30). `question_id` is the code of the question,
+`approver` the ID of the person inside the channel (for Telegram the user
+ID that tapped, as digits), and `evidence` is optional. Unknown fields are
+an error, and so are a level, a channel name or a SHA: root takes the
+channel from the inbox folder and the SHA from its own state. An inbox
+file of the old form `{"code", "action"}` is refused. Root opens each
+file through `os.OpenRoot` with `O_NOFOLLOW`, needs a
+regular file owned by the listener user, reads at most 4 KiB, and removes the
 file before it acts. A bad file is logged and removed. Root removes `.tmp-*`
 files older than one minute.
 
@@ -623,8 +635,15 @@ Root keeps its questions in `state.json`:
 
 ```
 { "id": 7, "code": "…", "sha": "…", "base": "…", "asked": time,
-  "expires": time, "open": true, "outbox": "…", "delivery": "sent" }
+  "expires": time, "open": true, "outbox": "…", "delivery": "sent",
+  "host": "…", "instance": "…", "repo_sha256": "…", "actions": ["apply", "skip"],
+  "text_sha256": "…", "channels": ["telegram"] }
 ```
+
+This is the question record of section 30: `code` is its `question_id`
+and `base` its `old_sha`. A question of an older pullgate has no
+`actions` and no `channels`: then they are `apply` and `skip`, and the one
+channel of the host.
 
 `outbox` is the name of the outbox file of the question, `delivery` what
 its receipt said (`sent`, `failed`, or none yet; section 8).
@@ -644,7 +663,8 @@ that is not in the list still counts, because Telegram may start the IDs
 again at a random number after a quiet week. It accepts a tap only when all of
 these hold, else it answers "This question is closed." and writes nothing:
 
-- `from.id` is `owner_id`, and `message.chat.id` is `chat_id`;
+- `from.id` is the `id` of an `[[approver]]` of its channel (the old
+  form: `owner_id`), and `message.chat.id` is `chat_id`;
 - the data is `a:CODE` or `s:CODE`, and CODE is a code that it holds;
 - the message ID is the message ID of that question;
 - the message was not edited (no `edit_date`), and its text is the text
@@ -653,14 +673,25 @@ these hold, else it answers "This question is closed." and writes nothing:
   tap counted (THREAT-MODEL.md T1);
 - the question has not expired by the listener's clock;
 - the question has no tap yet. After the first tap the listener forgets the
-  code, so a second tap does nothing.
+  code, so a second tap does nothing;
+- the sender is one of the `approvers` that root put into the question
+  (the IDs of the instance's approvers on this channel; section 30), and
+  for a question about an update of pullgate, an approver with
+  `update = true`. A tap that fails only this check writes nothing and
+  does not use up the question, so an approver who may not approve the
+  instance cannot block it. Root checks every decision again.
 
-Then it writes the approval, edits the question ("Apply tapped. Waiting for
-the host." or "Skipped."), and answers the tap.
+Then it writes the decision with `from.id` as `approver`, edits the
+question ("Apply tapped. Waiting for the host." or "Skipped."), and
+answers the tap. Root checks every decision again (section 30, "Root
+checks every decision"): a decision of an approver outside the
+`approvers` of the instance is refused, logged, and writes nothing; the
+question stays open in root's state.
 
 **A tap on a drift notice** (section 25). The data of the button is the
 fixed `reapply`. The listener accepts it with the checks of a question
-tap: `from.id` is `owner_id`, `message.chat.id` is `chat_id`, the message
+tap, but `from.id` must be an approver with `update = true` (as for
+every command, below), `message.chat.id` is `chat_id`, the message
 ID is that of a drift notice with a button that it sent, the message was
 not edited and has the same text hash, and its `expires` has not passed
 (24 hours). Then it writes the request file `check/reapply` with the fixed
@@ -741,7 +772,10 @@ that they cannot undo a safety stop:
 **`/check`.** The listener writes a check request (section 8) only when all
 of these hold, else it writes nothing:
 
-- `from.id` is `owner_id`, and `chat.id` is `chat_id`;
+- `from.id` is the `id` of an `[[approver]]` of its channel with
+  `update = true` (the old form: `owner_id`), and `chat.id` is `chat_id`.
+  Until commands name their approver (code6x/pullgate#137), only such an
+  approver may send a command;
 - it is a new message, not an edited one (no `edited_message`, no
   `edit_date`);
 - the text is exactly `/check` (a request for every instance in
@@ -759,7 +793,8 @@ does not exist), it replies that the request was not saved. To the owner in
 the chat, a text that starts with `/check` but does not match gets the
 usage text, which lists the instances and never repeats the message.
 
-**`/help`.** When the text is exactly `/help`, from `owner_id`, in
+**`/help`.** When the text is exactly `/help`, from an approver with
+`update = true`, in
 `chat_id`, not edited, the listener replies with a fixed list: the
 commands (every entry of the command table, below), the instance names from
 `instances`, what Apply and Skip do, and the root commands for the host
@@ -1324,14 +1359,29 @@ with what the last run found (section 26). Flags:
 The listener (`pullgate listen --config /etc/pullgate/listener.toml`):
 
 ```toml
-token_file = "/etc/pullgate/bot-token"   # or $CREDENTIALS_DIRECTORY/bot-token
-owner_id = 123456789                     # the Telegram user ID of the owner
-chat_id = 123456789                      # the chat (the private chat with the owner)
 instances = ["config-repo", "playbooks"]
 spool_dir = "/var/spool/pullgate"        # default
 state_file = "/var/lib/pullgate-listener/state.json"
+approval_level = "chat"                  # default; the floor of every instance
+
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+secret_file = "/etc/pullgate/bot-token"  # or $CREDENTIALS_DIRECTORY/bot-token
+[channel.settings]
+chat_id = 123456789                      # the chat (the private chat with the owner)
 api_url = "https://api.telegram.org"     # only tests change it
+
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "123456789"                         # the Telegram user ID, as a string
+update = true                            # may send commands and approve /update
 ```
+
+The old keys `token_file`, `owner_id`, `chat_id` and `api_url` at the top
+still work (section 30, "The move from today's Telegram code"); they mean
+the channel `telegram` and the approver `owner` with `update = true`.
 
 Several instances share one listener when they share one bot: two
 `getUpdates` loops on one token conflict.
@@ -1918,8 +1968,9 @@ of `--apply` (section 20).
    type `private`, the sender is not a bot, and the sender ID is the chat
    ID. The right code from a group or a channel stops it: the code is used
    up. Then it writes `bot-token` (root, 0600) and `listener.toml` (root,
-   group of the listener, 0640; written first) with `owner_id` and `chat_id` from that
-   message, replacing any file that was there. A wrong code, a group, a
+   group of the listener, 0640; written first) with the channel `telegram`
+   (`chat_id` from that message) and the approver `owner` (the sender's
+   ID, `update = true`; section 30), replacing any file that was there. A wrong code, a group, a
    timeout or an error writes nothing; an old `listener.toml` stays, and
    bootstrap says that it did not write it. It confirms the updates, so
    the listener does not see the code, and sends "paired" to the chat.
@@ -2054,6 +2105,13 @@ The checks:
 - **Telegram**, only with `--telegram`: `getMe` (the token works) and
   `getChat` with `chat_id` (the bot can reach the chat). No message is
   sent. The token is never printed.
+- **Approvers** (section 30): for each instance, the line `approvals:
+  level chat, on the channels …`, or a problem when nobody can approve it
+  (root refuses to run it). For the old keys `owner_id`, `chat_id`,
+  `api_url` and `token_file` of `listener.toml`, a note that names them,
+  the date until which they keep working, and the exact `[[channel]]` and
+  `[[approver]]` that replace them. From `/doctor`, the note only names
+  the old keys: the new form holds the IDs.
 - **GitHub**, for each sink of sink-github (section 22): the checks of a
   sink (section 28). For an old `[github]` block, a note that names it and
   prints the exact `[[sink]]` that replaces it, with the steps. Only with
@@ -2226,7 +2284,8 @@ template. The order:
    so `Mode` would set `mode`; every config of pullgate refuses such a
    key). It must not set `mode`, `[repo] deploy_key`, `[repo]
    known_hosts`, `[repo] dir`, `[commands] check_user`, `[listener]`,
-   `[github]` or `[instances]` (section 23); it may set
+   `[github]`, `[instances]` (section 23), `approvers`, `approval_level`
+   or the channels (section 30: who may approve is host config); it may set
    `[repo] url` and `branch` only to `@REPO_URL@` and `@BRANCH@`. pullgate
    then sets `mode = "ask"`, the repo URL and branch, `[repo] dir` (from
    `--repo-dir`, or that of a kept config), the deploy key and
@@ -2234,14 +2293,15 @@ template. The order:
    `NAME.known_hosts` for an ssh URL, or
    those of a kept config), and `check_user` (`pullgate-check-NAME`, or
    that of a kept config). A kept config keeps its `[github]` block as it
-   is (section 22). The result must pass the checks of section 5,
+   is (section 22), and its `approvers` and `approval_level`, so a
+   rewrite never widens who may approve. The result must pass the checks of section 5,
    without the file checks. It is written with a header that names the
    recipe; comments of the template are not kept.
 4. **Users, directories, units**, then the token and the pairing, as
    section 17. With `--add`, no token is read and no pairing is done:
    `listener.toml` must pass the checks of the listener (owner, mode,
-   keys) and `bot-token` must be there. It prints the owner ID, the chat
-   ID and the instances it keeps. `--add` takes no `--token-stdin` and no
+   keys) and `bot-token` must be there. It prints the number of
+   approvers, the chat ID and the instances it keeps. `--add` takes no `--token-stdin` and no
    `--api-url`.
 5. **Each instance**: the deploy key and the host keys for a new config
    (section 17 step 4), and the wait for `git ls-remote`.
@@ -3704,13 +3764,38 @@ download until its use. On Windows: a file of the current user, SYSTEM
 or Administrators that no other user can change, in folders that no
 other user can change, with no reparse point.
 
-## 30. Approval channels (spec; not built yet)
+## 30. Approval channels (spec; built in steps)
 
-This section is a spec (code6x/pullgate#115). Today Telegram is the only
+This section is a spec (code6x/pullgate#115), built in steps
+(code6x/pullgate#137). Today Telegram is the only
 way to approve, and its code is part of the core (sections 8 and 9). The
 spec below makes Telegram the first **approval channel**, a plugin
-(section 27), so that an owner can use another channel later. Until it is
-built, sections 8 and 9 are what runs.
+(section 27), so that an owner can use another channel later.
+
+**What is built (the first step, 2026-12-10).** `[[channel]]` and
+`[[approver]]` in `listener.toml`, with the old keys mapped to them (and
+doctor's note); `approvers` and `approval_level` of an instance, and the
+error for a config that cannot approve; the question record in root's
+state; the new inbox format, and root's checks of every decision: the
+question is open and not expired, the action is one of its `actions`, the
+channel is one root asked on, the approver is an `[[approver]]` of that
+channel and in the subset, and the level. Root puts the IDs of the
+instance's approvers into the question in the outbox, so the listener
+leaves a question open when someone else taps it. `run` and `apply` refuse
+an instance that nobody can approve (exit 78); `status` (so `--pause` and
+`--resume`), `drift` and the apply after a boot go on, with every
+decision refused. A `listener.toml` that moved from the old keys to the
+form that doctor prints still matches the baseline of bootstrap. Root refuses a decision with
+`evidence`, and the level `signed` is an error, until passkeys are built.
+An update needs an approver with `update = true`. A recipe template
+cannot set who approves. Still to build: the plugin type `channel`
+with its conformance suite, `pullgate channel-exec` and
+`pullgate-channel@NAME.service` (until then the one channel is
+channel-telegram, run by `pullgate-listen.service` as today, and a host
+has at most one `[[channel]]`), commands that name their approver (until
+then only an approver with `update = true` may send a command or tap a
+drift button), the level `signed`, and more than one channel. Until each
+part is built, sections 8 and 9 are what runs.
 
 A channel is the most sensitive plugin: it is where "who may approve"
 reaches the host. So the core keeps every decision that matters, and a

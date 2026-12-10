@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
@@ -73,15 +74,22 @@ func (e *Env) Apply(ctx context.Context) (Result, error) {
 // badFile is a bad approval file; it was removed already.
 type badFile struct{ error }
 
+// decision is one approval: root's own auto approval, or a decision of
+// a channel from the inbox.
+type decision struct {
+	spool.Approval
+	auto bool // root's own file (mode = "auto"), not from a channel
+}
+
 // next returns the next approval: the auto approval first, then the inbox
 // in name order. It returns nil when there is none. A bad file comes back
 // as a badFile error; other errors mean the inbox cannot be read.
-func (e *Env) next() (*spool.Approval, error) {
+func (e *Env) next() (*decision, error) {
 	if a, err := e.takeAuto(); a != nil || err != nil {
 		if err != nil {
 			return nil, badFile{err}
 		}
-		return a, nil
+		return &decision{Approval: *a, auto: true}, nil
 	}
 	es, err := e.Spool.TakeApprovals(e.Owners.ListenerUID, 1)
 	if err != nil {
@@ -93,7 +101,43 @@ func (e *Env) next() (*spool.Approval, error) {
 	if es[0].Err != nil {
 		return nil, badFile{fmt.Errorf("inbox file %s: %w", es[0].Name, es[0].Err)}
 	}
-	return &es[0].Approval, nil
+	return &decision{Approval: es[0].Approval}, nil
+}
+
+// refused checks a decision of a channel against root's own record
+// (DESIGN.md section 30, "Root checks every decision"): the channel is
+// one that root sent the question to, the approver is an [[approver]] of
+// that channel and in the subset of the instance, the action is one of
+// the question's, and the level is the host's. It returns the name of
+// the approver, or why the decision is refused. Root's auto approval
+// needs no approver.
+func (e *Env) refused(q state.Question, d decision) (string, string) {
+	if d.auto {
+		if !q.Auto {
+			return "", "the auto approval is for a question that was asked"
+		}
+		return "", ""
+	}
+	a := e.Approval
+	switch {
+	case a == nil:
+		return "", "no approvers are loaded for this instance (listener.toml)"
+	case len(d.Evidence) > 0:
+		return "", "it carries evidence (a passkey signature), and this pullgate cannot check one"
+	case a.Level != config.LevelChat:
+		return "", "the instance needs the level " + a.Level + ", and the decision is chat"
+	case !q.Allows(d.Action):
+		return "", "the action is not one of the question's"
+	}
+	ch := a.Inbox()
+	if len(q.Channels) > 0 && !slices.Contains(q.Channels, ch) {
+		return "", "root did not send the question to the channel " + ch
+	}
+	name, ok := a.Approver(ch, d.Approver)
+	if !ok {
+		return "", "the approver is not an [[approver]] of the channel " + ch + " in the approvers of this instance"
+	}
+	return name, ""
 }
 
 // ignoreAll removes every approval while the instance is paused or off.
@@ -122,7 +166,11 @@ func (e *Env) ignoreWith(st *state.State, why string, res Result) (Result, error
 		if a == nil {
 			break
 		}
-		if i := st.FindCode(a.Code); i >= 0 {
+		if i := st.FindCode(a.QuestionID); i >= 0 {
+			if _, why := e.refused(st.Questions[i], *a); why != "" {
+				e.Log.Warn("decision refused", "question", st.Questions[i].ID, "reason", why)
+				continue
+			}
 			q := st.Remove(i)
 			if q.Reapply {
 				e.resendDrift() // the next drift run sends the button again
@@ -138,11 +186,20 @@ func (e *Env) ignoreWith(st *state.State, why string, res Result) (Result, error
 }
 
 // handle acts on one approval. done is true after an apply.
-func (e *Env) handle(ctx context.Context, st *state.State, a spool.Approval) (Result, bool, error) {
-	i := st.FindCode(a.Code)
+func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, bool, error) {
+	i := st.FindCode(a.QuestionID)
 	if i < 0 {
 		e.Log.Warn("approval with an unknown code ignored")
 		return Ignored, false, nil
+	}
+	who, why := e.refused(st.Questions[i], a)
+	if why != "" {
+		// A refused decision writes nothing: the question stays open.
+		e.Log.Warn("decision refused", "question", st.Questions[i].ID, "sha", st.Questions[i].SHA, "reason", why)
+		return Ignored, false, nil
+	}
+	if who != "" {
+		e.Log.Info("decision", "question", st.Questions[i].ID, "action", a.Action, "approver", who)
 	}
 	now := e.now()
 	q := st.Remove(i) // the code works once

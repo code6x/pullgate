@@ -3,6 +3,8 @@ package spool
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -26,12 +28,12 @@ func dirs(t *testing.T) Dirs {
 
 func TestApprovalRoundTrip(t *testing.T) {
 	d := dirs(t)
-	a := Approval{Code: "abcdefghijklmnopqrstuv", Action: "apply"}
+	a := Approval{QuestionID: "abcdefghijklmnopqrstuv", Action: "apply", Approver: "111"}
 	if err := d.WriteApproval(a); err != nil {
 		t.Fatal(err)
 	}
 	es, err := d.TakeApprovals(os.Geteuid(), 0)
-	if err != nil || len(es) != 1 || es[0].Err != nil || es[0].Approval != a {
+	if err != nil || len(es) != 1 || es[0].Err != nil || !reflect.DeepEqual(es[0].Approval, a) {
 		t.Fatalf("%+v %v", es, err)
 	}
 	if es, _ := d.TakeApprovals(os.Geteuid(), 0); len(es) != 0 {
@@ -42,13 +44,31 @@ func TestApprovalRoundTrip(t *testing.T) {
 func TestBadApprovals(t *testing.T) {
 	cases := map[string]func(t *testing.T, d Dirs){
 		"unknown field": func(t *testing.T, d Dirs) {
-			put(t, d, `{"code":"abcdefghijklmnopqrstuv","action":"apply","sha":"x"}`)
+			put(t, d, `{"question_id":"abcdefghijklmnopqrstuv","action":"apply","approver":"111","sha":"x"}`)
 		},
-		"bad action": func(t *testing.T, d Dirs) { put(t, d, `{"code":"abcdefghijklmnopqrstuv","action":"run"}`) },
-		"bad code":   func(t *testing.T, d Dirs) { put(t, d, `{"code":"x","action":"apply"}`) },
-		"too big":    func(t *testing.T, d Dirs) { put(t, d, string(make([]byte, 2000))) },
+		"a level": func(t *testing.T, d Dirs) {
+			put(t, d, `{"question_id":"abcdefghijklmnopqrstuv","action":"apply","approver":"111","level":"signed"}`)
+		},
+		"a channel": func(t *testing.T, d Dirs) {
+			put(t, d, `{"question_id":"abcdefghijklmnopqrstuv","action":"apply","approver":"111","channel":"x"}`)
+		},
+		"the old form": func(t *testing.T, d Dirs) { put(t, d, `{"code":"abcdefghijklmnopqrstuv","action":"apply"}`) },
+		"bad action": func(t *testing.T, d Dirs) {
+			put(t, d, `{"question_id":"abcdefghijklmnopqrstuv","action":"run","approver":"111"}`)
+		},
+		"bad code":    func(t *testing.T, d Dirs) { put(t, d, `{"question_id":"x","action":"apply","approver":"111"}`) },
+		"no approver": func(t *testing.T, d Dirs) { put(t, d, `{"question_id":"abcdefghijklmnopqrstuv","action":"apply"}`) },
+		"bad approver": func(t *testing.T, d Dirs) {
+			put(t, d, `{"question_id":"abcdefghijklmnopqrstuv","action":"apply","approver":"1 1"}`)
+		},
+		"long approver": func(t *testing.T, d Dirs) {
+			put(t, d, `{"question_id":"abcdefghijklmnopqrstuv","action":"apply","approver":"`+strings.Repeat("1", 129)+`"}`)
+		},
+		"too big": func(t *testing.T, d Dirs) {
+			put(t, d, `{"question_id":"abcdefghijklmnopqrstuv","action":"apply","approver":"111","evidence":"`+strings.Repeat("x", 4100)+`"}`)
+		},
 		"two objects": func(t *testing.T, d Dirs) {
-			put(t, d, `{"code":"abcdefghijklmnopqrstuv","action":"apply"}{}`)
+			put(t, d, `{"question_id":"abcdefghijklmnopqrstuv","action":"apply","approver":"111"}{}`)
 		},
 		"symlink": func(t *testing.T, d Dirs) {
 			if err := os.Symlink("/etc/hostname", filepath.Join(d.Inbox(), "1.json")); err != nil {
@@ -83,11 +103,22 @@ func TestBadApprovals(t *testing.T) {
 		})
 	}
 	d := dirs(t)
-	if err := d.WriteApproval(Approval{Code: "abcdefghijklmnopqrstuv", Action: "apply"}); err != nil {
+	if err := d.WriteApproval(Approval{QuestionID: "abcdefghijklmnopqrstuv", Action: "apply", Approver: "111"}); err != nil {
 		t.Fatal(err)
 	}
 	if es, _ := d.TakeApprovals(os.Geteuid()+1, 0); len(es) != 1 || es[0].Err == nil {
 		t.Fatal("a file of another owner must be refused")
+	}
+}
+
+// TestApprovalWithEvidence: a decision may carry evidence of at most
+// 4 KiB in all; spool only reads it, root refuses it (DESIGN.md section 30).
+func TestApprovalWithEvidence(t *testing.T) {
+	d := dirs(t)
+	put(t, d, `{"question_id":"abcdefghijklmnopqrstuv","action":"skip","approver":"111","evidence":{"sig":"x"}}`)
+	es, err := d.TakeApprovals(os.Geteuid(), 0)
+	if err != nil || len(es) != 1 || es[0].Err != nil || string(es[0].Approval.Evidence) != `{"sig":"x"}` {
+		t.Fatalf("%+v %v", es, err)
 	}
 }
 

@@ -68,7 +68,11 @@ read updates, send messages, edit them.
 
 *Defense.* A token cannot make a tap from the owner's user ID; Telegram signs
 nothing, but it reports the real sender of a `callback_query`, and the
-listener checks `from.id` and `chat.id`. A thief who runs their own
+listener checks `from.id` (an `[[approver]]` of its channel) and
+`chat.id`. The decision names that approver, and root checks it again
+against `listener.toml` and the `approvers` of the instance (DESIGN.md
+section 30), so a tap of a known person who may not approve this
+instance is refused. A thief who runs their own
 `getUpdates` steals the updates from the listener (two pollers conflict),
 so taps can get lost: lost taps deny, they do not approve. The thief can
 send a fake question to the owner, with buttons whose codes the listener
@@ -99,9 +103,14 @@ Change it with BotFather when in doubt.
 *Attack.* An attacker runs code as the listener user.
 
 *Defense.* The listener user can write only to the inboxes and the outboxes.
-An approval holds a code; root looks the code up in its own state, so the
+An approval holds a code, an action and an approver ID; root looks the
+code up in its own state, so the
 listener cannot name a SHA, cannot approve a commit that root did not ask
-about, cannot pass the time limit, and cannot replay a used code. Root reads
+about, cannot pass the time limit, and cannot replay a used code. It can name
+any approver ID of its channel: at the level `chat` root believes the
+listener about who tapped (DESIGN.md section 30); it still refuses an ID
+that is not an approver of the instance, and an update from an approver
+without `update = true`. Root reads
 inbox files with `O_NOFOLLOW`, caps their size, needs the listener as owner,
 and rejects unknown fields. The forward-only rule still holds. The listener
 user can write in the outbox and the inbox. Root never follows a path there:
@@ -426,8 +435,10 @@ question valid longer than `approval_ttl`. The code still works only once.
 *Attack.* A local user, or the listener, puts files in the inbox.
 
 *Defense.* Only the listener user can write the inbox. Root needs the
-listener as the file owner, a regular file, at most 1 KiB, valid JSON
-without unknown fields, and a code that matches its state. A bad file is
+listener as the file owner, a regular file, at most 4 KiB, valid JSON
+without unknown fields, a code that matches its state, and an approver of
+the instance (DESIGN.md section 30). A refused decision writes nothing:
+the question stays open. A bad file is
 removed and logged. The path unit then has nothing left and stops.
 
 *The check directory.* A check request has no code, so a code cannot
@@ -847,7 +858,11 @@ else sends the pairing code first, or guesses it.
 
 - The IDs come only from the Telegram message that carries the one-time
   code. No flag, config key or variable sets them; a planted
-  `listener.toml` is replaced at the pairing. Bootstrap refuses unknown
+  `listener.toml` is replaced at the pairing. Bootstrap writes them as
+  the `[[approver]]` `owner` (with `update = true`) and the `chat_id` of
+  the `[[channel]]` (DESIGN.md section 30). A recipe template cannot set
+  `approvers`, `approval_level` or the channels of an instance, and a
+  rewrite from a recipe keeps those that the owner set. Bootstrap refuses unknown
   options, such as `--owner-id`. `--api-url` takes only the real Bot API
   or a test server on `127.0.0.1`: a pasted script cannot send the
   pairing through a server that changes the sender ID. The listener's
@@ -1521,10 +1536,15 @@ release may be used. The risks:
 Add only verifiers that you trust as much as root. The trust root of
 Sigstore that gh uses is gh's own; pullgate does not check it.
 
-### T36. Approval channels (spec; not built yet)
+### T36. Approval channels (spec; built in steps)
 
 DESIGN.md section 30 makes Telegram the first approval channel, a plugin.
-These are the threats that the build must close, and how.
+These are the threats that the build must close, and how. The first step
+is built: the approvers, the subsets, root's checks of every decision,
+and the error for a config that cannot approve (DESIGN.md section 30,
+"What is built"). Until passkeys are built, root refuses every decision
+with evidence and every `signed` config, so a host never falls back to
+`chat` silently.
 
 - **A channel says "approved" for a question that the owner did not
   approve.** At the level `chat` root believes the channel, as it believes

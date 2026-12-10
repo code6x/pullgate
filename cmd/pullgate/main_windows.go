@@ -102,7 +102,7 @@ func runWindows(ctx context.Context, args []string, out, errOut io.Writer) error
 		if err := fs.Parse(args[2:]); err != nil || fs.NArg() != 0 {
 			return errors.New("invalid status flags. Fix: run pullgate --help")
 		}
-		e, err := loadGate(root, args[1], "", log, errOut)
+		e, err := loadGate(root, args[1], "", false, log, errOut)
 		if err != nil {
 			return err
 		}
@@ -124,7 +124,7 @@ func initialize(root string) error {
 	return nil
 }
 
-func loadGate(root, name, git string, log *slog.Logger, out io.Writer) (*gate.Env, error) {
+func loadGate(root, name, git string, needApproval bool, log *slog.Logger, out io.Writer) (*gate.Env, error) {
 	if err := winsecure.Check(root, true); err != nil {
 		return nil, err
 	}
@@ -132,7 +132,21 @@ func loadGate(root, name, git string, log *slog.Logger, out io.Writer) (*gate.En
 	if err != nil {
 		return nil, err
 	}
-	return gate.NewWindows(c, root, git, log.With("instance", name), out)
+	e, err := gate.NewWindows(c, root, git, log.With("instance", name), out)
+	if err != nil {
+		return nil, err
+	}
+	// Who may approve comes from listener.toml (DESIGN.md section 30).
+	// The agent and doctor need it; status (the pause, the resume) goes
+	// on without, so every decision stays refused.
+	lc, err := loadListener(root)
+	if err == nil {
+		e.Approval, err = config.ApprovalFor(c, lc)
+	}
+	if err != nil && needApproval {
+		return nil, err
+	}
+	return e, nil
 }
 
 func gitExecutable() (string, error) {
@@ -179,7 +193,7 @@ func doctorWindows(root string, names []string, out io.Writer) error {
 		return err
 	}
 	for _, name := range names {
-		if _, err := loadGate(root, name, "", slog.New(slog.NewTextHandler(io.Discard, nil)), io.Discard); err != nil {
+		if _, err := loadGate(root, name, "", true, slog.New(slog.NewTextHandler(io.Discard, nil)), io.Discard); err != nil {
 			return err
 		}
 		_, _ = fmt.Fprintln(out, "OK", name, "config and PowerShell script ACL")

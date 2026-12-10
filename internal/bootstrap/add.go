@@ -49,7 +49,7 @@ func (o *Options) writeAddedInstances(gid int, entries map[string]string) error 
 		return err
 	}
 	if want, ok := entries["listener.toml"]; ok {
-		if got, err := owned.ListenerHash(b); err != nil || got != want {
+		if got, err := owned.ListenerHashes(b); err != nil || !slices.Contains(got, want) {
 			return fmt.Errorf("%s differs from what bootstrap recorded. Fix: find the tool that wrote it or run bootstrap without --add to pair again", p)
 		}
 	}

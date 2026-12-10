@@ -180,6 +180,11 @@ func TestRecipeDeny(t *testing.T) {
 		{"sink", tpl(recipeTemplate + "[[sink]]\nname = \"hooks\"\nplugin = \"code6x.pullgate/sink-http\"\n"), nil, "", "it sets [[sink]]"},
 		{"github", tpl(recipeTemplate + "[github]\nrepository = \"owner/config-repo\"\nenvironment = \"example-host\"\ntoken_file = \"/etc/pullgate/x\"\n"), nil, "", "it sets [github]"},
 		{"promotion", tpl(recipeTemplate + "[promotion]\nfrom = \"test-host\"\n"), nil, "", "it sets [promotion]"},
+		{"approvers", tpl("approvers = [\"owner\"]\n" + recipeTemplate), nil, "", "who may approve is host config"},
+		{"approval_level", tpl("approval_level = \"chat\"\n" + recipeTemplate), nil, "", "who may approve is host config"},
+		{"channels", tpl("channels = [\"telegram\"]\n" + recipeTemplate), nil, "", "who may approve is host config"},
+		{"[[approver]]", tpl(recipeTemplate + "[[approver]]\nname = \"x\"\nchannel = \"telegram\"\nid = \"1\"\n"), nil, "", "who may approve is host config"},
+		{"[[channel]]", tpl(recipeTemplate + "[[channel]]\nname = \"x\"\nplugin = \"code6x.pullgate/channel-telegram\"\n"), nil, "", "who may approve is host config"},
 		{"GitHub", tpl(recipeTemplate + "[GitHub]\nrepository = \"owner/config-repo\"\n"), nil, "", "lower case"},
 		{"Mode", tpl("Mode = \"auto\"\n" + recipeTemplate), nil, "", "lower case"},
 		{"Repo URL", tpl(recipeTemplate + "[Repo]\nURL = \"/srv/other.git\"\n"), nil, "", "lower case"},
@@ -414,7 +419,7 @@ func TestAddKeepsTheIDsAndTheOtherInstances(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(f.etc, "bot-token")); string(b) != token+"\n" {
 		t.Fatal("the token changed")
 	}
-	if !strings.Contains(f.out.String(), "Kept from "+filepath.Join(f.etc, "listener.toml")+": owner_id 4242, chat_id 4343, the instances other") || strings.Contains(f.out.String(), "Pairing") {
+	if !strings.Contains(f.out.String(), "Kept from "+filepath.Join(f.etc, "listener.toml")+": the channels, 1 approvers, chat_id 4343, the instances other") || strings.Contains(f.out.String(), "Pairing") {
 		t.Fatalf("output:\n%s", f.out.String())
 	}
 	if _, err := os.Lstat(f.o.instanceConfig("config-repo")); err != nil || !f.enabled() {
@@ -650,5 +655,24 @@ func TestRecipeReplaceConfigKeepsTheSystemdSandbox(t *testing.T) {
 	cmds, _ := f.config()["commands"].(map[string]any)
 	if cmds["check_sandbox"] != "systemd" || cmds["check_memory"] != "256M" || cmds["check_tasks"] != nil || cmds["check_network"] != nil {
 		t.Fatalf("commands: %v", cmds)
+	}
+}
+
+// TestRecipeRewriteKeepsTheApprovers: a rewrite from a recipe keeps the
+// approvers and the level that the owner set (DESIGN.md sections 20 and
+// 30): it never widens who may approve.
+func TestRecipeRewriteKeepsTheApprovers(t *testing.T) {
+	f := newRecipeFx(t, recipeFiles(), "--replace-config")
+	text := "approvers = [\"owner\"]\napproval_level = \"chat\"\nmode = \"auto\"\n\n[repo]\nurl = \"" + f.r.Bare + "\"\nbranch = \"main\"\n\n[commands]\napply = [\"/usr/local/lib/old/apply.sh\"]\ncheck_user = \"pullgate-check-old\"\n"
+	if err := os.WriteFile(f.o.instanceConfig("config-repo"), []byte(text), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.pair(); err != nil {
+		t.Fatalf("bootstrap: %v\n%s", err, f.out.String())
+	}
+	m := f.config()
+	ap, _ := m["approvers"].([]any)
+	if len(ap) != 1 || ap[0] != "owner" || m["approval_level"] != "chat" {
+		t.Fatalf("the approvers must be kept: %v", m)
 	}
 }

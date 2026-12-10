@@ -168,7 +168,9 @@ func newRig(t *testing.T) *rig {
 		r.enabled[u] = true
 	}
 	yes := true
-	cfg := &config.Listener{Instances: []string{"config-repo"}, SpoolDir: filepath.Join(base, "spool"), Updates: config.Updates{Check: &yes, ListenerUser: "pullgate", GH: gh}}
+	cfg := &config.Listener{Instances: []string{"config-repo"}, SpoolDir: filepath.Join(base, "spool"), Updates: config.Updates{Check: &yes, ListenerUser: "pullgate", GH: gh},
+		Channels:  []config.Channel{{Name: "telegram", Plugin: config.ChannelTelegram}},
+		Approvers: []config.Approver{{Name: "owner", Channel: "telegram", ID: testOwner, Update: true}, {Name: "helper", Channel: "telegram", ID: testHelper}}}
 	r.spool = spool.Dirs{Base: cfg.SpoolDir, Name: spool.SelfName}
 	r.u = &Updater{
 		Cfg: cfg, StateDir: filepath.Join(base, "state", spool.SelfName), Spool: r.spool,
@@ -357,7 +359,7 @@ func (r *rig) update() (Result, []spool.Message) {
 // tap answers the open question as the listener does, and runs root.
 func (r *rig) tap(code, action string) (Result, []spool.Message) {
 	r.t.Helper()
-	if err := r.spool.WriteApproval(spool.Approval{Code: code, Action: action}); err != nil {
+	if err := r.spool.WriteApproval(spool.Approval{QuestionID: code, Action: action, Approver: testOwner}); err != nil {
 		r.t.Fatal(err)
 	}
 	res := r.run()
@@ -696,7 +698,7 @@ func TestCrashInTheSwap(t *testing.T) {
 			r := newRig(t)
 			q := r.ask(release{version: "0.3.0"})
 			r.u.Crash = func(s string) bool { return s == step }
-			if err := r.spool.WriteApproval(spool.Approval{Code: q.Code, Action: "apply"}); err != nil {
+			if err := r.spool.WriteApproval(spool.Approval{QuestionID: q.Code, Action: "apply", Approver: testOwner}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := r.u.Run(context.Background()); !errors.Is(err, errCrash) {
@@ -1117,4 +1119,37 @@ func TestUpdateWithoutUpdatesGH(t *testing.T) {
 			t.Error("verify-release ran without a gh")
 		}
 	})
+}
+
+// testOwner is the Telegram ID of the approver with update = true;
+// testHelper is an approver without it.
+const (
+	testOwner  = "111"
+	testHelper = "333"
+)
+
+// TestUpdateNeedsAnUpdateApprover: only an [[approver]] with update =
+// true may approve an update (DESIGN.md section 30). Any other decision
+// is refused, installs nothing and leaves the question open.
+func TestUpdateNeedsAnUpdateApprover(t *testing.T) {
+	r := newRig(t)
+	q := r.ask(release{version: "0.3.0"})
+	for _, bad := range []spool.Approval{
+		{QuestionID: q.Code, Action: "apply", Approver: testHelper}, // an approver without update = true
+		{QuestionID: q.Code, Action: "apply", Approver: "999"},      // not an approver
+		{QuestionID: q.Code, Action: "apply", Approver: testOwner, Evidence: []byte(`{"sig":"x"}`)},
+	} {
+		if err := r.spool.WriteApproval(bad); err != nil {
+			t.Fatal(err)
+		}
+		if res := r.run(); res != ResNothing {
+			t.Fatalf("%+v: got %q, want nothing", bad, res)
+		}
+		if r.binSays() != "pullgate "+installed || len(r.calls) != 0 {
+			t.Fatalf("%+v must install nothing", bad)
+		}
+	}
+	if res, ms := r.tap(q.Code, "apply"); res != ResInstalled {
+		t.Fatalf("the owner's tap must still install: %q %+v", res, ms)
+	}
 }

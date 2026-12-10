@@ -3,8 +3,12 @@ package main
 import (
 	"bytes"
 	"os"
+	"os/user"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/code6x/pullgate/internal/testgit"
 )
 
 func runArgs(t *testing.T, args ...string) (int, string, string) {
@@ -133,5 +137,42 @@ func TestVerifyReleaseArgs(t *testing.T) {
 		"--sha256", strings.Repeat("0", 64), "--gh", "/nonexistent/gh")
 	if code != 1 || out != "" || !strings.Contains(errOut, "not the name of a Linux tarball") {
 		t.Errorf("verify-release of another file: exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+}
+
+// TestPauseWithoutApprovers: a config that nobody can approve stops run
+// and apply (exit 78), but the brake, status --pause, still works
+// (DESIGN.md section 30).
+func TestPauseWithoutApprovers(t *testing.T) {
+	u, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	base := testgit.PrivateDir(t)
+	etc, st, sp := filepath.Join(base, "etc"), filepath.Join(base, "state"), filepath.Join(base, "spool")
+	for _, d := range []string{etc, st, sp} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply := filepath.Join(base, "apply.sh")
+	if err := os.WriteFile(apply, []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "[repo]\nurl = \"/srv/git/config-repo.git\"\n\n[commands]\napply = [\"" + apply + "\"]\ncheck_user = \"" + u.Username + "\"\n\n[listener]\nuser = \"" + u.Username + "\"\n"
+	if err := os.WriteFile(filepath.Join(etc, "x.toml"), []byte("approvers = [\"nobody\"]\n"+cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(etc, "listener.toml"), []byte("owner_id = 1\nchat_id = 1\ninstances = [\"x\"]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	flags := []string{"--config-dir", etc, "--state-dir", st, "--spool-dir", sp}
+	if code, _, errOut := runArgs(t, append(flags, "status", "x", "--pause")...); code != 0 {
+		t.Fatalf("status --pause must work without approvers: %d %s", code, errOut)
+	}
+	for _, cmd := range []string{"run", "apply"} {
+		if code, _, errOut := runArgs(t, append(flags, cmd, "x")...); code != 78 || !strings.Contains(errOut, "nobody can approve") {
+			t.Fatalf("%s must refuse an instance that nobody can approve: %d %s", cmd, code, errOut)
+		}
 	}
 }

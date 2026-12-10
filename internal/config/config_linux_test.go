@@ -232,9 +232,12 @@ func TestExamples(t *testing.T) {
 			t.Errorf("%s: on_failure %q", file, c.OnFailure)
 		}
 	}
-	l := &Listener{}
+	l := &Listener{Path: "listener.toml"}
 	if err := decodeFile("../../contrib/examples/listener.toml", l); err != nil {
 		t.Fatal(err)
+	}
+	if err := l.normalizeChannels(); err != nil || l.Legacy || l.ChatID != 123456789 {
+		t.Fatalf("the example listener.toml must be the new form and valid: %v", err)
 	}
 }
 

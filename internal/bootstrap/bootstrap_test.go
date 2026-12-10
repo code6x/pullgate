@@ -13,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/BurntSushi/toml"
-
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/telegram/faketg"
 	"github.com/code6x/pullgate/internal/testgit"
@@ -103,13 +101,20 @@ func wait(t *testing.T, done <-chan error) error {
 	}
 }
 
-func (f *fx) listener() config.Listener {
+func (f *fx) listener() *config.Listener {
 	f.t.Helper()
-	var l config.Listener
-	if _, err := toml.DecodeFile(filepath.Join(f.etc, "listener.toml"), &l); err != nil {
+	l, err := config.LoadListenerForUpdate(filepath.Join(f.etc, "listener.toml"), uint32(os.Geteuid()))
+	if err != nil {
 		f.t.Fatal(err)
 	}
 	return l
+}
+
+// ownerIs is true when id is the approver "owner" with update = true,
+// as bootstrap writes it (DESIGN.md section 30).
+func ownerIs(l *config.Listener, id int64) bool {
+	a, ok := l.UpdateApprover(config.LegacyChannel, strconv.FormatInt(id, 10))
+	return ok && a.Name == config.LegacyApprover
 }
 
 func (f *fx) nothingWritten() {
@@ -130,7 +135,7 @@ func TestPairRightCode(t *testing.T) {
 		t.Fatalf("bootstrap: %v\n%s", err, f.out.String())
 	}
 	l := f.listener()
-	if l.OwnerID != owner || l.ChatID != owner || len(l.Instances) != 1 || l.Instances[0] != "config-repo" || l.APIURL != f.tg.URL {
+	if !ownerIs(l, owner) || l.Legacy || l.ChatID != owner || len(l.Instances) != 1 || l.Instances[0] != "config-repo" || l.APIURL != f.tg.URL {
 		t.Fatalf("listener.toml: %+v", l)
 	}
 	t.Setenv("CREDENTIALS_DIRECTORY", f.etc) // as the unit gives it
@@ -217,7 +222,7 @@ func TestPlantedIDsAreNotUsed(t *testing.T) {
 	if err := wait(t, done); err != nil {
 		t.Fatal(err)
 	}
-	if l := f.listener(); l.OwnerID != owner || l.ChatID != owner {
+	if l := f.listener(); !ownerIs(l, owner) || ownerIs(l, 666) || l.ChatID != owner {
 		t.Fatalf("the planted IDs stayed: %+v", l)
 	}
 }

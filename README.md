@@ -922,6 +922,51 @@ for the tip is still open (for example its Telegram message was lost), it
 closes that question too: the next run sends a new question, and the Apply
 button of the old one no longer works.
 
+### Who may approve
+
+`/etc/pullgate/listener.toml` lists the channel and the people who may
+approve (DESIGN.md section 30). `pullgate bootstrap` writes it, with you
+as the approver `owner`:
+
+```toml
+instances = ["config-repo"]
+
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+[channel.settings]
+chat_id = 123456789          # the private chat with you, or a group
+
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "123456789"             # the Telegram user ID, as a string
+update = true                # may send commands and approve /update
+```
+
+Add an `[[approver]]` for each other person who may tap Apply or Skip in
+that chat. Only an approver with `update = true` may send commands
+(`/check`, `/status`, `/pause`, …) and approve an update of pullgate.
+
+An instance config may allow only some of them, by name:
+
+```toml
+approvers = ["owner"]        # default: every [[approver]]
+```
+
+A tap of anyone else is refused and logged, and the question stays open.
+A config that nobody can approve (an empty list, a name that is not an
+`[[approver]]`) is an error: the instance does not run, and
+`pullgate doctor` names it. A recipe cannot set `approvers`.
+
+The old keys `owner_id`, `chat_id`, `api_url` and `token_file` at the top
+of `listener.toml` still work until at least 2027-06-30 (and for six
+releases after 0.12.0). `pullgate doctor` prints the exact
+`[[channel]]` and `[[approver]]` that replace them.
+
+`approval_level = "signed"` (a passkey signature) is not built yet: it is
+an error for now.
+
 ## GitHub deployments (optional)
 
 If the config repo is on GitHub, pullgate can post each apply to it as a

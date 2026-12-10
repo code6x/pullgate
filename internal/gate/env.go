@@ -48,6 +48,11 @@ type Env struct {
 	// this instance, and returns the redacted text (doctor.RunPublic,
 	// code6x/pullgate#50). nil: /doctor answers that it is not available.
 	Doctor func(ctx context.Context) string
+	// Approval is what root checks for each decision of a channel: the
+	// level, the channels and the approvers of this instance, from
+	// listener.toml (DESIGN.md section 30). nil: every decision of a
+	// channel is refused.
+	Approval *config.Approval
 	// GitHubHTTP is the HTTP client of the reads of the promotion rule
 	// (section 26); nil is ghpromo.NewHTTPClient (tests give one for
 	// their fake server).

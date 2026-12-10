@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"path/filepath"
+	"slices"
 
 	"github.com/code6x/pullgate/internal/owned"
 )
@@ -38,12 +39,15 @@ func (d *doc) checkOwnedFile(name string, critical bool, fix string) {
 		return
 	}
 	path := filepath.Join(d.o.ConfigDir, name)
-	hash := owned.FileHash
-	if name == "listener.toml" {
-		hash = owned.ListenerFileHash
+	hashes := func(p string, uid uint32) ([]string, error) {
+		h, err := owned.FileHash(p, uid)
+		return []string{h}, err
 	}
-	got, err := hash(path, d.o.UID)
-	if err == nil && got == want {
+	if name == "listener.toml" {
+		hashes = owned.ListenerFileHashes
+	}
+	got, err := hashes(path, d.o.UID)
+	if err == nil && slices.Contains(got, want) {
 		return
 	}
 	if critical {

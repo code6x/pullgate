@@ -185,7 +185,7 @@ func (e *Env) takeAuto() (*spool.Approval, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &spool.Approval{Code: strings.TrimSpace(string(b)), Action: "apply"}, nil
+	return &spool.Approval{QuestionID: strings.TrimSpace(string(b)), Action: "apply"}, nil
 }
 
 // writeView writes the view of the host for the check and the summary of

@@ -1,11 +1,29 @@
 # /etc/pullgate/listener.toml (owner root, mode 0640, group pullgate).
 # The bot token comes from the systemd credential "bot-token" of
 # pullgate-listen.service (/etc/pullgate/bot-token, owner root, mode 0600).
-owner_id = 123456789   # your Telegram user ID
-chat_id = 123456789    # the private chat of the bot with you
 instances = ["config-repo", "playbooks"]
 
 # If bootstrap wrote this file, local doctor checks it against its baseline.
+
+# The channel of the questions (DESIGN.md section 30). One for now.
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+# secret_file = "/etc/pullgate/bot-token"  # default: the systemd credential
+[channel.settings]
+chat_id = 123456789    # the private chat of the bot with you
+# api_url = "https://api.telegram.org"     # only tests change it
+
+# The people who may approve. An instance config may allow only some of
+# them: approvers = ["owner"].
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "123456789"       # your Telegram user ID, as a string
+update = true          # may send commands and approve /update
+
+# The old keys owner_id, chat_id, api_url and token_file at the top still
+# work until at least 2027-06-30; pullgate doctor prints this form for them.
 
 # Updates of pullgate itself (DESIGN.md section 15). All keys are optional.
 # [updates]
