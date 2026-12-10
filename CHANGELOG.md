@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.13.0](https://github.com/code6x/pullgate/compare/v0.12.0...v0.13.0) (2026-12-10)
+
+
+### Features
+
+* approvers in listener.toml; root checks who made each decision ([#170](https://github.com/code6x/pullgate/issues/170)) ([fe03654](https://github.com/code6x/pullgate/commit/fe03654dfb2db7ba34ed047d6d0023a92d19e033))
+* recipe update and recipe use for an instance whose recipe came from another release source ([#172](https://github.com/code6x/pullgate/issues/172)) ([6cc72d0](https://github.com/code6x/pullgate/commit/6cc72d0e54105fdf2e341b1acd3f7281bbc7311c))
+* the promotion rule asks sink-github; root no longer reads the GitHub token ([#173](https://github.com/code6x/pullgate/issues/173)) ([a842f8c](https://github.com/code6x/pullgate/commit/a842f8c27f68e69ab53258fd87ee2eb508e4936c))
+
+
+### Bug Fixes
+
+* install.sh accepts the token form of GitHub Actions ([#174](https://github.com/code6x/pullgate/issues/174)) ([2d73a2c](https://github.com/code6x/pullgate/commit/2d73a2c7ce6adb12b8bf78e3efc7a605ce0acc34))
+
 ## [0.12.0](https://github.com/code6x/pullgate/compare/v0.11.0...v0.12.0) (2026-12-09)
 
 
