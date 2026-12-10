@@ -686,7 +686,8 @@ question ("Apply tapped. Waiting for the host." or "Skipped."), and
 answers the tap. Root checks every decision again (section 30, "Root
 checks every decision"): a decision of an approver outside the
 `approvers` of the instance is refused, logged, and writes nothing; the
-question stays open in root's state.
+question stays open in root's state, and root replies to it with the
+reason and the command that asks again.
 
 **A tap on a drift notice** (section 25). The data of the button is the
 fixed `reapply`. The listener accepts it with the checks of a question

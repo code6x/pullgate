@@ -195,7 +195,10 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 	who, why := e.refused(st.Questions[i], a)
 	if why != "" {
 		// A refused decision writes nothing: the question stays open.
-		e.Log.Warn("decision refused", "question", st.Questions[i].ID, "sha", st.Questions[i].SHA, "reason", why)
+		// The owner is told, as the channel may have closed its buttons.
+		q := st.Questions[i]
+		e.Log.Warn("decision refused", "question", q.ID, "sha", q.SHA, "reason", why)
+		e.reply(q.ID, "A decision for "+code(q.SHA)+" was refused: "+message.Code(why)+". Nothing was applied. The question stays open until it expires; to ask again, run as root: <code>pullgate status "+e.Cfg.Name+" --ask-again</code>")
 		return Ignored, false, nil
 	}
 	if who != "" {

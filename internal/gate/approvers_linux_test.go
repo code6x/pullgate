@@ -24,8 +24,16 @@ func TestRootChecksEveryDecision(t *testing.T) {
 		"an approver outside the subset": {
 			a: func(c string) spool.Approval { return spool.Approval{QuestionID: c, Action: "apply", Approver: "333"} },
 			setup: func(f *fixture) {
-				// 333 is an approver of the channel, but not of this instance.
-				f.env.Approval = config.NewApproval(config.LevelChat, []string{"telegram"}, map[string]map[string]string{"telegram": {fixtureApprover: "owner"}, "other": {"333": "helper"}})
+				// 333 is an approver of the channel, but the instance
+				// allows only the owner.
+				l := &config.Listener{Path: "listener.toml", Channels: []config.Channel{{Name: "telegram", Plugin: config.ChannelTelegram}},
+					Approvers: []config.Approver{{Name: "owner", Channel: "telegram", ID: fixtureApprover, Update: true}, {Name: "helper", Channel: "telegram", ID: "333"}}}
+				f.env.Cfg.Approvers = &[]string{"owner"}
+				a, err := config.ApprovalFor(f.env.Cfg, l)
+				if err != nil {
+					f.t.Fatal(err)
+				}
+				f.env.Approval = a
 			},
 		},
 		"an approver of another channel": {
@@ -98,8 +106,8 @@ func TestRootChecksEveryDecision(t *testing.T) {
 			if st.Applied != "" || len(st.Questions) != 1 || st.Marks[tip] == nil || st.Marks[tip].Mark != state.MarkAsked {
 				t.Fatalf("a refused decision must write nothing: %+v", st)
 			}
-			if len(f.outbox()) != 0 {
-				t.Fatal("a refused decision gets no reply")
+			if ms := f.outbox(); len(ms) != 1 || ms[0].Kind != spool.KindReply || !contains(ms, "was refused") || !contains(ms, "--ask-again") {
+				t.Fatalf("a refused decision gets one reply that says how to ask again: %+v", ms)
 			}
 			// The question is still open for the right approver.
 			f.load()
