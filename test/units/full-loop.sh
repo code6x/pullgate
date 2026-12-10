@@ -462,6 +462,7 @@ if grep -q '^owner_id = 4242$' /etc/pullgate/listener.toml; then
 	grep -q '^\[\[approver\]\]' /etc/pullgate/listener.toml && die "bootstrap wrote the old keys and [[approver]]"
 else
 	grep -Eq '^[[:space:]]*id = "4242"$' /etc/pullgate/listener.toml || die "bootstrap did not take the approver id from the pairing"
+	grep -q '^owner_id' /etc/pullgate/listener.toml && die "bootstrap wrote the old key owner_id"
 fi
 want /etc/pullgate/listener.toml "root pullgate 640"
 want /etc/pullgate/bot-token "root root 600"
@@ -1005,7 +1006,10 @@ fi
 # are expected too (DESIGN.md section 30).
 legacy_note='^note *telegram: not checked'
 if [ -n "$installed" ] && grep -q '^owner_id = ' /etc/pullgate/listener.toml; then
-	legacy_note='^note *listener config: '
+	printf '%s\n' "$doctor_out" | grep -q '^note *listener config: .*owner_id, chat_id, api_url and token_file are the old form' ||
+		err "pullgate doctor did not name the old keys of listener.toml"
+	# Only the note of the old form and the lines of the new form.
+	legacy_note='^note *listener config: \(.*owner_id, chat_id, api_url and token_file are the old form\|  \)'
 fi
 if printf '%s\n' "$doctor_out" | grep '^note' | grep -v -e '^note *telegram: not checked' -e '^note *check sandbox: default ' -e '^note *updates: \[updates\] test_server is set' -e "$legacy_note"; then
 	err "pullgate doctor printed a note (above); on this host every check must be ok"

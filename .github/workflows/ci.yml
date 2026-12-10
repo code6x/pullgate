@@ -207,9 +207,9 @@ jobs:
           # The job's own token (contents: read). install.sh sends it only
           # to https://api.github.com/, so the GitHub API does not refuse
           # the call for the shared address of the runner (issue #127). An
-          # install.sh older than this change does not use it, but the
-          # programs it runs (the checked release among them) can see it;
-          # the token is read-only. run_installer below passes on only
+          # install.sh from before #127 does not use it, but the programs
+          # it runs (the checked release among them) can see it; the
+          # token is read-only. run_installer below passes on only
           # this variable of the job, never on a command line.
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -248,7 +248,8 @@ jobs:
           # commit, until a release has the fix; its files and checks are
           # the same.
           installer=./install.sh
-          if grep -qF '*[!A-Za-z0-9_]*)' install.sh; then
+          if [ "$(printf '%s\n' "$VERSION" 0.12.0 | sort -V | tail -n 1)" = 0.12.0 ] &&
+            grep -qF '*[!A-Za-z0-9_]*)' install.sh; then
             echo "::notice::The installer of $VERSION refuses the form of the job token (issue #166): $VERSION is installed with the install.sh of this commit."
             installer=../install.sh
           fi
@@ -267,9 +268,9 @@ jobs:
             *) echo "::error::install.sh would not get $n; check run_installer"; exit 1 ;;
             esac
           done
-          # The installer of a release before this change asks the API
-          # with no token, so it gets up to three tries, 60 seconds apart.
-          # install.sh installs nothing when a check fails.
+          # Up to three tries, 60 seconds apart: the API can still refuse
+          # a call now and then. install.sh installs nothing when a check
+          # fails.
           for try in 1 2 3; do
             if run_installer sh "$installer" --version "$VERSION"; then
               exit 0
