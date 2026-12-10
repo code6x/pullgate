@@ -654,11 +654,13 @@ func (f *Fetcher) useExisting(src Source, repoDir, final, sum string) (string, *
 		if rerr == nil {
 			rerr = json.Unmarshal(b, &rec)
 		}
+		// An unpack of an older pullgate has no file; the SHA-256 of the
+		// tarball (checkExisting) binds the folder to the file anyway.
 		wantSource, wantBase := "", ""
 		if src.URL == "" || src.SourceID() != source.GitHub {
 			wantSource, wantBase = src.SourceID(), src.Base
 		}
-		if rerr != nil || (rec.URL == "") != (src.URL == "") || rec.Source != wantSource || rec.Base != wantBase || (src.URL == "" && rec.File != src.File) {
+		if rerr != nil || (rec.URL == "") != (src.URL == "") || rec.Source != wantSource || rec.Base != wantBase || (src.URL == "" && rec.File != "" && rec.File != src.File) {
 			err = fmt.Errorf("%s is there already, fetched in another way (source %q, url %q). Fix: move %s away, then run this again", final, rec.Source, rec.URL, final)
 		}
 	}
@@ -688,6 +690,9 @@ func (f *Fetcher) Open(want Source) (*Result, error) {
 	repoDir := filepath.Join(f.Dir, owner, repo)
 	final := filepath.Join(repoDir, version)
 	fix := ". Fix: fetch it first with pullgate recipe fetch URL"
+	if want.URL == "" {
+		fix = fmt.Sprintf(". Fix: fetch it first with pullgate recipe fetch %s --source %s --base %s --project %s --version %s", want.File, want.SourceID(), want.Base, want.Slug(), want.Version)
+	}
 	if _, err := os.Lstat(final); err != nil {
 		return nil, fmt.Errorf("%s is not there: version %s of %s/%s was not fetched%s", final, version, owner, repo, fix)
 	}
