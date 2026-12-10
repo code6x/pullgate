@@ -1000,8 +1000,14 @@ fi
 # that Telegram was not checked (no --telegram), and the note that check
 # and summary use the default sandbox (check_sandbox, issue #86), and
 # the note of [updates] test_server (the fake release server of this
-# test), are expected.
-if printf '%s\n' "$doctor_out" | grep '^note' | grep -v -e '^note *telegram: not checked' -e '^note *check sandbox: default ' -e '^note *updates: \[updates\] test_server is set'; then
+# test), are expected. A published release before the approvers wrote
+# the old keys of listener.toml: then the notes that print the new form
+# are expected too (DESIGN.md section 30).
+legacy_note='^note *telegram: not checked'
+if [ -n "$installed" ] && grep -q '^owner_id = ' /etc/pullgate/listener.toml; then
+	legacy_note='^note *listener config: '
+fi
+if printf '%s\n' "$doctor_out" | grep '^note' | grep -v -e '^note *telegram: not checked' -e '^note *check sandbox: default ' -e '^note *updates: \[updates\] test_server is set' -e "$legacy_note"; then
 	err "pullgate doctor printed a note (above); on this host every check must be ok"
 fi
 
