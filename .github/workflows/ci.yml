@@ -228,6 +228,18 @@ jobs:
             printf '%s\n' "$GITHUB_TOKEN" | sudo env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin \
               sh -c 'IFS= read -r GITHUB_TOKEN && export GITHUB_TOKEN && exec "$@"' sh "$@"
           }
+          # The form of the token, never the token (issue #166): its
+          # length, its prefix form, and the characters other than
+          # A-Z, a-z, 0-9 and _ (bash builtins only, no command line).
+          rest="${GITHUB_TOKEN//[A-Za-z0-9_]/}"
+          seen=""
+          while [ -n "$rest" ]; do
+            c="${rest:0:1}"
+            case "$seen" in *"$c"*) ;; *) seen="$seen$c" ;; esac
+            rest="${rest:1}"
+          done
+          case "$GITHUB_TOKEN" in ghs_*) prefix="ghs_" ;; *) prefix="another" ;; esac
+          printf 'The token: %d characters, prefix %s, other characters: [%s]\n' "${#GITHUB_TOKEN}" "$prefix" "$seen"
           # Show that it is clean: the names only, never a value.
           names="$(run_installer sh -c 'env | cut -d= -f1 | sort' | tr '\n' ' ')"
           echo "The environment of install.sh:" $names
