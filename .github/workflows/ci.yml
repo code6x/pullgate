@@ -242,11 +242,15 @@ jobs:
           printf 'The token: %d characters, prefix %s, other characters: [%s]\n' "${#GITHUB_TOKEN}" "$prefix" "$seen"
           # An installer of 0.12.0 or older takes only A-Z, a-z, 0-9 and _
           # in the token, at most 255 of them, and the job token now has
-          # dots and is longer (issue #166). Such an installer gets no
-          # token: it asks the API with none, as before #127.
+          # dots and is longer (issue #166). With no token, the API
+          # refuses the shared address of the runner (#127). So the
+          # published release is installed with the install.sh of this
+          # commit, until a release has the fix; its files and checks are
+          # the same.
+          installer=./install.sh
           if grep -qF '*[!A-Za-z0-9_]*)' install.sh; then
-            echo "This installer refuses the form of the job token: it runs with no token."
-            GITHUB_TOKEN=""
+            echo "::notice::The installer of $VERSION refuses the form of the job token (issue #166): $VERSION is installed with the install.sh of this commit."
+            installer=../install.sh
           fi
           # Show that it is clean: the names only, never a value.
           names="$(run_installer sh -c 'env | cut -d= -f1 | sort' | tr '\n' ' ')"
@@ -267,7 +271,7 @@ jobs:
           # with no token, so it gets up to three tries, 60 seconds apart.
           # install.sh installs nothing when a check fails.
           for try in 1 2 3; do
-            if run_installer sh ./install.sh --version "$VERSION"; then
+            if run_installer sh "$installer" --version "$VERSION"; then
               exit 0
             fi
             if [ "$try" -lt 3 ]; then
