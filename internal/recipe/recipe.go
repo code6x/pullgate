@@ -673,8 +673,11 @@ func (f *Fetcher) useExisting(src Source, repoDir, final, sum string) (string, *
 // Open uses a version folder that "recipe fetch" unpacked before, with no
 // download: the folder of OWNER/REPO at version must pass the checks of a
 // folder that is there already (section 19 step 7), against its own
-// record, and the Check hook.
-func (f *Fetcher) Open(owner, repo, version string) (*Result, error) {
+// record, and the Check hook. The record must name the recipe want: its
+// URL, or for a recipe of a release source with no URL, the same source
+// and base (DESIGN.md section 21).
+func (f *Fetcher) Open(want Source) (*Result, error) {
+	owner, repo, version := want.Owner, want.Repo, want.Version
 	if !versionRE.MatchString(version) {
 		return nil, fmt.Errorf("%q is not a version X.Y.Z", version)
 	}
@@ -695,15 +698,21 @@ func (f *Fetcher) Open(owner, repo, version string) (*Result, error) {
 	if err == nil {
 		err = json.Unmarshal(b, &rec)
 	}
-	if err != nil || rec.URL == "" {
+	if err != nil || (rec.URL == "" && want.URL != "") {
 		return nil, fmt.Errorf("%s has no good record of its unpack. Fix: move it away, then fetch it again with pullgate recipe fetch URL", final)
 	}
 	if rec.Bundle != f.Bundle || rec.Workflow != f.Workflow {
 		return nil, fmt.Errorf("%s was fetched with --bundle %q and --signer-workflow %q, but the instance uses %q and %q. Fix: fetch it with the flags of the instance (move the folder away first)", final, rec.Bundle, rec.Workflow, f.Bundle, f.Workflow)
 	}
-	src, err := ParseURL(rec.URL)
-	if err != nil || src.Owner != owner || src.Repo != repo || src.Version != version {
-		return nil, fmt.Errorf("the record of %s names another recipe (%s). Fix: move the folder away, then fetch it again", final, rec.URL)
+	src := want
+	if want.URL != "" {
+		src, err = ParseURL(rec.URL)
+		if err != nil || src.Owner != owner || src.Repo != repo || src.Version != version {
+			return nil, fmt.Errorf("the record of %s names another recipe (%s). Fix: move the folder away, then fetch it again", final, rec.URL)
+		}
+	} else if rec.URL != "" || rec.Source != want.SourceID() || rec.Base != want.Base {
+		// A folder of another source, or of a URL, is not this recipe.
+		return nil, fmt.Errorf("%s was fetched in another way (source %q, base %q, url %q), not from the release source %s (%s) of the instance. Fix: move the folder away, then fetch it with pullgate recipe fetch %s --source %s --base %s --project %s --version %s", final, rec.Source, rec.Base, rec.URL, want.SourceID(), want.Base, want.File, want.SourceID(), want.Base, want.Slug(), want.Version)
 	}
 	m, err := f.checkExisting(final, rec.SHA256)
 	if err == nil {

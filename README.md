@@ -471,8 +471,9 @@ prints is the folder of the recipe.
   `--source ID` names a source of `/etc/pullgate/plugins.toml` instead;
   it must have `user = "root"` there. With the second form, a source
   that is not GitHub names the recipe by its base URL, its project, its
-  version and its file name; for now such a recipe is only checked and
-  unpacked (bootstrap and `recipe update` take a URL). A source is never
+  version and its file name; bootstrap takes a URL, so such a folder
+  serves `recipe use` of an instance that a manager added through that
+  source (below). A source is never
   trusted on its own: the checks below are the same for every source.
 - From the same release it gets `SHA256SUMS` (exactly one line for
   `FILE.tar.gz`, and the SHA-256 must match) and the attestation bundle:
@@ -733,8 +734,10 @@ entry, for example `{ repo = "example-org/example-recipe", source =
 Its build must still be attested by the signer workflow of `repo` on
 GitHub. Its entries in `instances.toml` then name `project`, `version`
 and `file` instead of `recipe` (see below), and the manager gets the
-recipe from that source only. `pullgate recipe update` of such an
-instance is not supported yet (#147).
+recipe from that source only. `pullgate recipe update NAME --version
+X.Y.Z` and `pullgate recipe use NAME X.Y.Z` of such an instance get the
+new version through the same source and base (its record names them),
+after the checks of the catalog; `--url` does not fit it.
 
 **Then, from your phone:** add an entry to `manager/instances.toml`, and
 the data folder of the new instance, in one pull request:

@@ -2,8 +2,10 @@ package bootstrap
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +13,8 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/recipe/recipetest"
+	"github.com/code6x/pullgate/internal/source"
+	"github.com/code6x/pullgate/internal/source/sourcetest"
 )
 
 // version is the recipe at version v: its template watches a file named
@@ -330,21 +334,193 @@ func TestUpdateAndUseKeepManagedBy(t *testing.T) {
 	}
 }
 
-// An instance whose recipe came from another release source (its record
-// has source and base, no URL) is not updated yet: refused, nothing
-// changed (code6x/pullgate#147).
-func TestUpdateRefusesARecipeOfAnotherSource(t *testing.T) {
-	f := newUpdateFx(t)
-	r := f.record()
-	r.URL, r.Source, r.Base = "", "example.tools/source-folder", "https://files.example.com/releases"
-	if err := os.WriteFile(recipe.RecordPath(f.etc, "config-repo"), r.Encode(), 0o644); err != nil {
+// srcFx is an instance set up from version 1.2.3 of a recipe of another
+// release source (a plain folder with SHA256SUMS, sourcetest), as a
+// manager adds it: its record has source and base, no URL.
+type srcFx struct {
+	*recipeFx
+	srv   *sourcetest.Server
+	asked []string
+}
+
+func folderCaller() source.Caller {
+	return source.Local{ID: sourcetest.FolderID, Impl: &sourcetest.FolderImpl{}}
+}
+
+func newSrcFx(t *testing.T) *srcFx {
+	t.Helper()
+	f := &srcFx{recipeFx: newRecipeFx(t, version("1.2.3"))}
+	f.srv = sourcetest.NewServer(t, sourcetest.Folder, recipetest.Owner+"/"+recipetest.Repo)
+	for _, v := range []string{"1.2.2", "1.2.3", "1.2.4", "1.2.5", "1.2.6"} {
+		f.srv.Publish(v, map[string][]byte{"example_" + v + "_recipe.tar.gz": recipetest.Tarball(t, version(v))})
+	}
+	src, err := recipe.NewSource(sourcetest.FolderID, f.srv.Ref().Base, recipetest.Owner+"/"+recipetest.Repo, "1.2.3", "example_1.2.3_recipe.tar.gz")
+	if err != nil {
 		t.Fatal(err)
 	}
-	before := f.text()
-	if err := f.update("1.2.4", false, false); err == nil || !strings.Contains(err.Error(), "example.tools/source-folder") || !strings.Contains(err.Error(), "Fix") {
-		t.Fatalf("err = %v", err)
+	f.o.RecipeSource = &src
+	f.o.Fetcher.Source = folderCaller()
+	if err := f.pair(); err != nil {
+		t.Fatalf("bootstrap: %v\n%s", err, f.out.String())
 	}
-	if f.text() != before || f.record().Version != "1.2.3" {
+	if r := f.rec(); r.URL != "" || r.Source != sourcetest.FolderID || r.Base != f.srv.Ref().Base || r.Version != "1.2.3" {
+		t.Fatalf("record: %+v", r)
+	}
+	return f
+}
+
+func (f *srcFx) rec() *recipe.InstanceRecord {
+	f.t.Helper()
+	r, err := recipe.ReadInstanceRecord(recipe.RecordPath(f.etc, "config-repo"))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return r
+}
+
+func (f *srcFx) text() string {
+	b, _ := os.ReadFile(f.o.instanceConfig("config-repo"))
+	return string(b)
+}
+
+// sourceFor is the catalog of the test: the folder source only.
+func (f *srcFx) sourceFor(id string) (source.Caller, error) {
+	f.asked = append(f.asked, id)
+	if id != sourcetest.FolderID {
+		return nil, errors.New("not in the catalog")
+	}
+	return folderCaller(), nil
+}
+
+func (f *srcFx) update(v string, use bool, url string, sf func(string) (source.Caller, error)) error {
+	fe := *f.o.Fetcher
+	fe.Source = nil // the source comes only through SourceFor
+	u := &Update{EtcDir: f.etc, Name: "config-repo", Version: v, URL: url, Use: use, Fetcher: &fe, Out: f.out, SourceFor: sf,
+		Now: func() time.Time { return time.Now().Add(time.Second) }}
+	return u.Run(context.Background())
+}
+
+func (f *srcFx) dir(v string) string {
+	return filepath.Join(f.o.Fetcher.Dir, recipetest.Owner, recipetest.Repo, v)
+}
+
+// TestUpdateThroughTheRecordsSource: recipe update of an instance whose
+// recipe came from another release source fetches the new version
+// through that source of the catalog, with the file name of the record
+// (code6x/pullgate#147).
+func TestUpdateThroughTheRecordsSource(t *testing.T) {
+	f := newSrcFx(t)
+	if err := f.update("1.2.4", false, "", f.sourceFor); err != nil {
+		t.Fatalf("update: %v\n%s", err, f.out.String())
+	}
+	r := f.rec()
+	if r.Version != "1.2.4" || r.URL != "" || r.Source != sourcetest.FolderID || r.Base != f.srv.Ref().Base || r.File != "example_1.2.4_recipe.tar.gz" || r.Dir != f.dir("1.2.4") {
+		t.Fatalf("record: %+v", r)
+	}
+	if len(f.asked) != 1 || f.asked[0] != sourcetest.FolderID {
+		t.Fatalf("the source of the record must be asked from the catalog: %v", f.asked)
+	}
+	if !strings.Contains(f.text(), "v1.2.4") {
+		t.Fatal("the config was not written from the new template")
+	}
+	if !slices.ContainsFunc(f.srv.Hits(), func(h string) bool { return strings.Contains(h, "example_1.2.4_recipe.tar.gz") }) {
+		t.Fatalf("the new version was not fetched through the source: %v", f.srv.Hits())
+	}
+}
+
+// TestUseThroughTheRecordsSource: recipe use takes a folder that was
+// fetched through the same source and base, and refuses one that was
+// fetched in another way.
+func TestUseThroughTheRecordsSource(t *testing.T) {
+	f := newSrcFx(t)
+	fe := *f.o.Fetcher
+	src, err := recipe.NewSource(sourcetest.FolderID, f.srv.Ref().Base, recipetest.Owner+"/"+recipetest.Repo, "1.2.5", "example_1.2.5_recipe.tar.gz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fe.FetchSource(context.Background(), src); err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	if err := f.update("1.2.5", true, "", f.sourceFor); err != nil {
+		t.Fatalf("use: %v\n%s", err, f.out.String())
+	}
+	if r := f.rec(); r.Version != "1.2.5" || r.Source != sourcetest.FolderID || r.Base != f.srv.Ref().Base || r.URL != "" {
+		t.Fatalf("record: %+v", r)
+	}
+	// 1.2.6 fetched from a URL of another server: not this recipe.
+	url := f.rel.Publish("1.2.6", "example_1.2.6_recipe.tar.gz", recipetest.Tarball(t, version("1.2.6")))
+	byURL, err := recipe.ParseURL(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fe.Source = nil
+	if _, err := fe.FetchSource(context.Background(), byURL); err != nil {
+		t.Fatalf("fetch by URL: %v", err)
+	}
+	before := f.text()
+	if err := f.update("1.2.6", true, "", f.sourceFor); err == nil || !strings.Contains(err.Error(), "fetched in another way") {
+		t.Fatalf("a folder of a URL must be refused: %v", err)
+	}
+	if f.text() != before || f.rec().Version != "1.2.5" {
 		t.Fatal("the config or the record changed")
+	}
+}
+
+// TestUpdateThroughASourceDeny: a source missing from the catalog, no
+// catalog, a record with a bad base, --url, and a changed release are
+// refused, and nothing is written.
+func TestUpdateThroughASourceDeny(t *testing.T) {
+	cases := map[string]struct {
+		set  func(f *srcFx) (string, func(string) (source.Caller, error))
+		want string
+	}{
+		"missing from the catalog": {func(f *srcFx) (string, func(string) (source.Caller, error)) {
+			return "", func(string) (source.Caller, error) { return nil, errors.New("not in the catalog") }
+		}, "cannot be used"},
+		"no catalog": {func(f *srcFx) (string, func(string) (source.Caller, error)) { return "", nil }, "not available here"},
+		"a bad base": {func(f *srcFx) (string, func(string) (source.Caller, error)) {
+			r := f.rec()
+			r.Base = "ftp://files.example.com/releases"
+			if err := os.WriteFile(recipe.RecordPath(f.etc, "config-repo"), r.Encode(), 0o644); err != nil {
+				f.t.Fatal(err)
+			}
+			return "", f.sourceFor
+		}, "not a good recipe of a release source"},
+		"another source in the record": {func(f *srcFx) (string, func(string) (source.Caller, error)) {
+			r := f.rec()
+			r.Source = "example.tools/source-other"
+			if err := os.WriteFile(recipe.RecordPath(f.etc, "config-repo"), r.Encode(), 0o644); err != nil {
+				f.t.Fatal(err)
+			}
+			return "", f.sourceFor
+		}, "cannot be used"},
+		"a url": {func(f *srcFx) (string, func(string) (source.Caller, error)) {
+			return "https://github.com/example-org/example-recipe/releases/download/v1.2.4/example_1.2.4_recipe.tar.gz", f.sourceFor
+		}, "--url does not fit"},
+		"a changed release": {func(f *srcFx) (string, func(string) (source.Caller, error)) {
+			f.srv.Set("1.2.4", "example_1.2.4_recipe.tar.gz", recipetest.Tarball(f.t, version("1.2.5")))
+			return "", f.sourceFor
+		}, "SHA-256"},
+	}
+	for n, c := range cases {
+		t.Run(n, func(t *testing.T) {
+			f := newSrcFx(t)
+			before := f.text()
+			url, sf := c.set(f)
+			v := "1.2.4"
+			if url != "" {
+				v = ""
+			}
+			err := f.update(v, false, url, sf)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("want %q, got %v", c.want, err)
+			}
+			if f.text() != before || f.rec().Version != "1.2.3" {
+				t.Fatal("the config or the record changed")
+			}
+			if _, err := os.Lstat(f.dir("1.2.4")); err == nil {
+				t.Fatal("the new version was unpacked")
+			}
+		})
 	}
 }

@@ -607,6 +607,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 func recipeUpdate(ctx context.Context, log *slog.Logger, args []string, configDir string, euid uint32, stdout, stderr io.Writer) int {
 	u := &bootstrap.Update{EtcDir: configDir, Name: args[1], Use: args[0] == "use", Out: stdout, Now: time.Now,
 		Fetcher: &recipe.Fetcher{Dir: recipe.DefaultDir, UID: 0, Out: stdout}}
+	// A recipe of another release source than a GitHub URL goes through
+	// that source of the catalog, after its checks (DESIGN.md sections
+	// 21 and 31). source-github of the binary runs in this process.
+	u.SourceFor = func(id string) (source.Caller, error) {
+		cv, err := catalogVerifier(configDir, euid)
+		if err == nil {
+			err = source.CheckCatalog(cv.Catalog, cv.Rules, id)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if e := cv.Catalog.Find(id); e != nil && e.Builtin {
+			return nil, nil
+		}
+		return cv, nil
+	}
 	flags := args[2:]
 	if u.Use {
 		if len(args) < 3 {
