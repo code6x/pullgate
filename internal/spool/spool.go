@@ -415,8 +415,9 @@ func (d Dirs) writeCommand(file, cmd, approver string) error {
 // many as a host may have (config.MaxApprovers).
 const MaxCommandApprovers = 32
 
-// takenPrefix starts the name of a request file that root took.
-const takenPrefix = ".taken-"
+// takenName is the name of a request file that root took, while it reads
+// it. It starts with ".", so it is never a request.
+const takenName = ".taken"
 
 // HasCheck reports whether the check directory holds a file whose name
 // does not start with ".". It reads and removes nothing. It opens the
@@ -550,20 +551,21 @@ func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, err
 	}
 	var bad []error
 	for _, name := range names {
-		// Take the file first: rename it to a name of root's, then read
+		// Take the file first: rename it to root's one name, then read
 		// and remove that. A request that the channel writes meanwhile
 		// is a new file under the old name, for the next run; it is never
-		// removed unread.
-		taken := takenPrefix + name
-		if rerr := root.RemoveAll(taken); rerr != nil {
-			return r, bad, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), taken, rerr)
+		// removed unread. A file that cannot be taken is a bad file; the
+		// others are still taken.
+		if rerr := root.RemoveAll(takenName); rerr != nil {
+			return r, bad, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), takenName, rerr)
 		}
-		if rerr := root.Rename(name, taken); rerr != nil {
-			return r, bad, fmt.Errorf("take %s/%s: %w. Fix: remove it as root", d.CheckDir(), name, rerr)
+		if rerr := root.Rename(name, takenName); rerr != nil {
+			bad = append(bad, fmt.Errorf("check file %s: cannot take it: %w. Fix: remove it as root", name, rerr))
+			continue
 		}
-		b, err := readOne(root, taken, MaxCheck, listenerUID)
-		if rerr := root.RemoveAll(taken); rerr != nil {
-			return r, bad, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), taken, rerr)
+		b, err := readOne(root, takenName, MaxCheck, listenerUID)
+		if rerr := root.RemoveAll(takenName); rerr != nil {
+			bad = append(bad, fmt.Errorf("check file %s: cannot remove it after the take: %w. Fix: remove %s/%s as root", name, rerr, d.CheckDir(), takenName))
 		}
 		count, want := counts[name], commandOf[name]
 		if name == CheckFile && d.Name == SelfName {
@@ -584,17 +586,18 @@ func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, err
 		case allow == nil:
 			err = errors.New("refused: root has no approvers to check it against")
 		default:
-			var whys []string
-			for _, a := range c.Approvers {
-				why := allow(c.Command, a)
-				if why == "" {
-					whys = nil
-					break
+			// Every approver is checked, so each refused one is logged,
+			// also next to one that root takes.
+			taken := false
+			for i, a := range c.Approvers {
+				if why := allow(c.Command, a); why != "" {
+					bad = append(bad, fmt.Errorf("check file %s: refused for its approver %d of %d: %s", name, i+1, len(c.Approvers), why))
+				} else {
+					taken = true
 				}
-				whys = append(whys, why)
 			}
-			if len(whys) > 0 {
-				err = errors.New("refused: " + strings.Join(slices.Compact(whys), "; "))
+			if !taken {
+				continue
 			}
 		}
 		if err != nil {

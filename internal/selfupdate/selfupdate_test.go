@@ -1170,7 +1170,7 @@ func TestUpdateRequestNeedsAnUpdateApprover(t *testing.T) {
 			t.Fatalf("%s: got %q", who, res)
 		}
 		if ms := r.outbox(); len(ms) != 0 {
-			t.Fatalf("%s: a refused /update must get no answer: %+v", who, ms)
+			t.Fatalf("%s: a refused /update must get no answer: %d messages", who, len(ms))
 		}
 		if r.spool.HasCheck() {
 			t.Fatalf("%s: the refused request must be removed", who)
@@ -1179,7 +1179,7 @@ func TestUpdateRequestNeedsAnUpdateApprover(t *testing.T) {
 	r := newRig(t)
 	r.u.Version = "dev"
 	if _, ms := r.update(); len(ms) != 1 {
-		t.Fatalf("the owner's /update gets the answer: %+v", ms)
+		t.Fatalf("the owner's /update gets the answer: %d messages", len(ms))
 	}
 }
 
@@ -1199,6 +1199,24 @@ func TestRefusedUpdateRequestLooksForNothing(t *testing.T) {
 		t.Fatal("a refused /update must not look for a release")
 	}
 	if ms := r.outbox(); len(ms) != 0 {
-		t.Fatalf("no notice: %+v", ms)
+		t.Fatalf("no notice: %d messages", len(ms))
+	}
+}
+
+// TestUpdateSpoolTakesOnlyUpdate: in the spool of the updates only the
+// command update counts; a status file there, also of an update
+// approver, is refused and makes root look for nothing.
+func TestUpdateSpoolTakesOnlyUpdate(t *testing.T) {
+	r := newRig(t)
+	r.publish(release{version: "0.3.0"})
+	if err := os.WriteFile(filepath.Join(r.spool.CheckDir(), spool.RequestStatus), []byte(`{"command":"status","approvers":["`+testOwner+`"]}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.now = r.now.Add(CheckInterval)
+	if res := r.run(); res != ResNothing {
+		t.Fatalf("got %q", res)
+	}
+	if _, err := os.Stat(filepath.Join(r.web, "gh-calls")); err == nil {
+		t.Fatal("a status file in the spool of the updates must not look for a release")
 	}
 }

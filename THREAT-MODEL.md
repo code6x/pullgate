@@ -134,7 +134,9 @@ own command, and an approver of the channel in the instance's
 `approvers` (`update = true` for `/update`). A later request adds its
 approver to a file that root has not read yet, so a refused request
 cannot replace one that root takes. A run that the path unit started
-only for refused or bad files stops before it fetches, and a refused `/update` makes root look for nothing. As for a decision, root
+only for refused or bad files is a normal (timer) run, with no reply and
+no mark against the limit; a refused `/update` makes root look for
+nothing. As for a decision, root
 believes the listener about who sent it. It cannot name a SHA, an
 instance other than its own directory, or an action. It can only start
 the normal run sooner, with the same sandbox, lock and rules. Root keeps
@@ -699,6 +701,17 @@ approver account, not a compromised listener. So the most they can do:
   each sender on its own, so such an approver cannot hold back the
   requests of the others either. Root believes the listener about who
   sent a command, as for a decision (T1).
+
+  *Left.* Two or more approvers outside an instance's subset can
+  together use its 8 request writes of a minute (4 each), so a command
+  for it waits up to a minute; root still refuses theirs. And when root
+  takes a request file while the listener adds an approver to it, the
+  approvers that root took can go into the new file once more: their
+  command runs a second time, a second later. That is harmless for every
+  command but `/resume`: a `/resume` run twice can lift a `/pause` from
+  Telegram that came in between, never a pause by root or pullgate. The
+  window is the time between the listener's read and its write of one
+  small file.
 
 *`/doctor`* (code6x/pullgate#50). A token holder or a compromised
 listener can make root run the checks of `pullgate doctor` that need no

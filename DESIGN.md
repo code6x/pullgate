@@ -607,14 +607,18 @@ no request, stops: another run took the request):
    JSON that the listener writes, with the command of that name and at
    least one approver of the channel in the instance's `approvers`
    (section 30).
-   Root takes each file before it acts: it renames it to `.taken-NAME`,
-   then reads and removes that, so a request that the listener writes
-   meanwhile stays for the next run. A bad file is logged and removed; it
-   is not a request. An error of the directory stops the run before it
-   fetches. A run that finds only bad or refused files stops before it
-   fetches (`request-refused`), with no reply, so a person whom root
-   refuses cannot make the host fetch or ask; the next timer run goes on
-   as usual.
+   Root takes each file before it acts: it renames it to `.taken`, then
+   reads and removes that, so a request that the listener writes
+   meanwhile stays for the next run. A file that cannot be taken, a bad
+   file, and each refused approver of a file are logged; the file is
+   removed and is not a request. An error of the directory stops the run
+   before it fetches. A run that finds only bad or refused files goes on
+   as a normal (timer) run, with no reply and no mark against the limit.
+   It does not stop: the timer counts from the end of the last run
+   (`OnUnitInactiveSec`), so a run that stopped would put off the
+   timer's fetch. So a person whom root refuses can make the host do a
+   timer run sooner, at most as often as the listener writes requests,
+   and nothing more.
 2. **The limit**, kept by root in its own `state.json` (`check_at`), not
    by the listener: at most one run per minute (`CheckInterval`) starts
    from a check request. When the last one is less than a minute away

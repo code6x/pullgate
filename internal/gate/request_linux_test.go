@@ -427,35 +427,34 @@ func TestCommandsNeedAnApproverOfTheSubset(t *testing.T) {
 	}
 }
 
-// TestRefusedRequestsStopTheRun: a run that the path unit started only
-// for refused requests stops before it fetches, with no reply, so a
-// person whom root refuses cannot make the host fetch or ask (DESIGN.md
-// section 8). A timer run goes on.
-func TestRefusedRequestsStopTheRun(t *testing.T) {
-	for _, mode := range []string{"ask", "auto"} {
-		t.Run(mode, func(t *testing.T) {
-			f := newFixture(t, ``, "")
-			a := f.applyNew("one")
-			f.env.Cfg.Mode = mode
-			if err := f.env.Spool.Ensure(f.env.UID, f.env.Owners); err != nil {
-				t.Fatal(err)
-			}
-			f.commit("second", "two", nil)
-			if err := f.env.Spool.WriteCheck("999"); err != nil {
-				t.Fatal(err)
-			}
-			if r := f.run(); r != RequestRefused {
-				t.Fatalf("a run started only by a refused request must stop: %s", r)
-			}
-			if ms := f.outbox(); len(ms) != 0 {
-				t.Fatalf("no reply and no question: %+v", ms)
-			}
-			if st := f.state(); st.LastTip != a || st.Applied != a || !st.CheckAt.IsZero() {
-				t.Fatalf("nothing fetched, applied or counted: %+v", st)
-			}
-			if r := f.run(); r == RequestRefused || r == CheckLimited {
-				t.Fatalf("a timer run goes on: %s", r)
-			}
-		})
+// TestRefusedRequestIsATimerRun: a run that the path unit started only
+// for a refused request goes on as a normal (timer) run: no reply, no
+// mark against the limit, so an approver whom root takes can /check at
+// once after it. It must not stop, because the timer counts from the end
+// of the last run (DESIGN.md section 8).
+func TestRefusedRequestIsATimerRun(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.applyNew("one")
+	if err := f.env.Spool.Ensure(f.env.UID, f.env.Owners); err != nil {
+		t.Fatal(err)
+	}
+	b := f.commit("second", "two", nil)
+	if err := f.env.Spool.WriteCheck("999"); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.run(); r != Sent || f.state().LastTip != b {
+		t.Fatalf("the run goes on as a normal run: %s", r)
+	}
+	ms := f.outbox()
+	if len(ms) != 1 || ms[0].Kind != spool.KindAsk {
+		t.Fatalf("only the question of the normal run, no reply: %d messages", len(ms))
+	}
+	if st := f.state(); !st.CheckAt.IsZero() {
+		t.Fatal("a refused request must not count against the limit")
+	}
+	f.now = f.now.Add(time.Second)
+	f.request()
+	if r := f.run(); r == CheckLimited {
+		t.Fatal("the /check of an approver right after must not be limited")
 	}
 }

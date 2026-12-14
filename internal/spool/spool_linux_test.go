@@ -338,7 +338,7 @@ func TestBadCheckRequests(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got != 0 || len(bad) != 1 {
+			if got != 0 || len(bad) == 0 {
 				t.Fatalf("must be refused: n=%d bad=%v", got, bad)
 			}
 			if left, _ := os.ReadDir(d.CheckDir()); len(left) != 0 {
@@ -551,11 +551,11 @@ func TestRequestKeepsEveryApprover(t *testing.T) {
 		}
 		return ""
 	})
-	if err != nil || len(bad) != 0 || r.Pause != 1 {
-		t.Fatalf("the request of 111 must count: %+v %v %v", r, bad, err)
+	if err != nil || len(bad) != 1 || r.Pause != 1 {
+		t.Fatalf("the request of 111 must count, and the refusal of 333 is logged: %+v %v %v", r, bad, err)
 	}
-	if !slices.Equal(asked, []string{"111"}) {
-		t.Fatalf("root stops at the first approver it takes: %v", asked)
+	if !slices.Equal(asked, []string{"111", "333"}) {
+		t.Fatalf("root checks every approver: %v", asked)
 	}
 	// The other order: the refused one first.
 	for _, a := range []string{"333", "111"} {
@@ -569,7 +569,7 @@ func TestRequestKeepsEveryApprover(t *testing.T) {
 		}
 		return ""
 	})
-	if len(bad) != 0 || r.Pause != 1 {
+	if len(bad) != 1 || r.Pause != 1 {
 		t.Fatalf("the request of 111 must count after one of 333: %+v %v", r, bad)
 	}
 	// A file that is not a request of this command is replaced.
@@ -601,7 +601,7 @@ func TestRequestKeepsEveryApprover(t *testing.T) {
 // not stop the take.
 func TestTakeRenamesFirst(t *testing.T) {
 	d := dirs(t)
-	if err := os.MkdirAll(filepath.Join(d.CheckDir(), takenPrefix+RequestPause, "x"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(d.CheckDir(), takenName, "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := d.WriteRequest(RequestPause, "111"); err != nil {

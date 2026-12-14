@@ -428,7 +428,10 @@ func (u *Updater) cutOff(ctx context.Context, st *State) {
 // allow checks the approver of an /update request: only an approver of
 // listener.toml with update = true may ask for an update (DESIGN.md
 // section 30).
-func (u *Updater) allow(_, approver string) string {
+func (u *Updater) allow(cmd, approver string) string {
+	if cmd != spool.CommandUpdate {
+		return "only /update is a request of the updates"
+	}
 	if u.Cfg == nil || len(u.Cfg.Channels) == 0 {
 		return "no approvers are loaded (listener.toml)"
 	}
