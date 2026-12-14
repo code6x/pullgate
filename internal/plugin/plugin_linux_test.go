@@ -497,7 +497,7 @@ func TestChannelUserRules(t *testing.T) {
 		"pullgate-sink": {997, 997}, "root": {0, 0}, "rootgroup": {990, 0}, "checkgroup": {994, 998},
 		"listenergroup": {993, 998},
 	}
-	r := Rules{ListenerUser: "pullgate", Others: []string{"pullgate", "pullgate-alias", "pullgate-check"}, CheckUsers: []string{"pullgate-check"}, Lookup: func(n string) (int, int, error) {
+	r := Rules{ListenerUser: "pullgate", Others: []string{"pullgate", "pullgate-alias", "pullgate-check"}, CheckUsers: []string{"pullgate-check"}, Channel: "example.tools/channel-one", Lookup: func(n string) (int, int, error) {
 		u, ok := users[n]
 		if !ok {
 			return 0, 0, errors.New("unknown user")
@@ -535,6 +535,16 @@ func TestChannelUserRules(t *testing.T) {
 		if _, err := ch.UserFor("serve", r2); err == nil || !strings.Contains(err.Error(), "check user") {
 			t.Errorf("a channel with the check user %s: %v", cu, err)
 		}
+	}
+	// Only the channel of listener.toml runs as the listener user.
+	other := &Entry{ID: "example.tools/channel-two", Type: ChannelType, User: "pullgate"}
+	if _, err := other.UserFor(Describe, r); err == nil || !strings.Contains(err.Error(), "not the channel of listener.toml") {
+		t.Fatalf("another channel of the catalog: %v", err)
+	}
+	r5 := r
+	r5.Channel = ""
+	if _, err := ch.UserFor("serve", r5); err == nil {
+		t.Fatal("a channel ran with no channel in listener.toml")
 	}
 	// Without the check users, no channel runs.
 	r4 := r

@@ -3488,10 +3488,12 @@ be changed by its user, and the unit sets no new privileges.
 
 - No operation runs as the listener user, or as a user that shares its
   group: that user holds the bot token (rule 4). The one exception is a
-  `channel` plugin (section 30): it runs only as the listener user
+  `channel` plugin (section 30), and only the one that the `[[channel]]`
+  of `listener.toml` names: it runs only as the listener user
   (`updates.listener_user` of `listener.toml`, because root takes
   decisions only from inbox files of that user), never as uid 0 or gid
-  0, and never as a user that shares its uid or group with a check user.
+  0, and never as a user that is a check user or shares its uid or group
+  with one. Any other catalog entry of the type `channel` is refused.
   So no other plugin runs as a channel's user or in its group.
 - No operation runs as the `check_user` of any instance of the host (each
   `NAME.toml` of the config folder), or a user that shares its group: a check runs code of a commit before the tap, and

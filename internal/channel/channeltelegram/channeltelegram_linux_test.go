@@ -117,8 +117,7 @@ func TestConformance(t *testing.T) {
 				msg, code, _ := strings.Cut(ref, " ")
 				n, _ := strconv.ParseInt(msg, 10, 64)
 				from, _ := strconv.ParseInt(id, 10, 64)
-				tg.EditByThief(n, "Apply the other commit?")
-				tg.Tap(from, chat, n, "a:"+code)
+				tg.Replay(from, chat, n, "Apply the other commit?", "a:"+code)
 			},
 			"an edited message": func(ref, id string) {
 				msg, code, _ := strings.Cut(ref, " ")
@@ -130,7 +129,8 @@ func TestConformance(t *testing.T) {
 			"another message": func(ref, id string) {
 				msg, code, _ := strings.Cut(ref, " ")
 				n, _ := strconv.ParseInt(msg, 10, 64)
-				c.Choose(strconv.FormatInt(n+1000, 10)+" "+code, "apply", id)
+				from, _ := strconv.ParseInt(id, 10, 64)
+				tg.Replay(from, chat, n+1000, c.sent(n), "a:"+code)
 			},
 			"another code": func(ref, id string) {
 				msg, _, _ := strings.Cut(ref, " ")

@@ -137,6 +137,10 @@ type Rules struct {
 	// section 30). Others may hold them too; this list keeps them apart
 	// from the other names of the listener user.
 	CheckUsers []string
+	// Channel is the plugin ID of the channel of listener.toml. Only
+	// that plugin may run as the listener user (DESIGN.md section 30);
+	// any other catalog entry of the type channel is refused.
+	Channel string
 	// SameUserOK lets an operation run as the listener user. Only for
 	// tests not run as root, where every user is the test user.
 	SameUserOK bool
@@ -380,6 +384,9 @@ func channelUser(p *Entry, op, name string, uid, gid int, r Rules) error {
 	}
 	if r.SameUserOK {
 		return nil
+	}
+	if r.Channel == "" || p.ID != r.Channel {
+		return fmt.Errorf("plugin %s, operation %s: it is not the channel of listener.toml, so it may not run as the listener user. Fix: name it in the [[channel]] of listener.toml, or remove its [[plugin]]", p.ID, op)
 	}
 	if r.ListenerUser == "" {
 		return fmt.Errorf("plugin %s, operation %s: the listener user of listener.toml is not known, so pullgate cannot check the channel's user %q. Fix: run pullgate doctor", p.ID, op, name)
