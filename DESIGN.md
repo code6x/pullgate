@@ -4025,9 +4025,10 @@ narrowly than root:
   and a capability bounding set of only what channel-exec needs). The
   unit hides no path that channel-exec reads. Inside that sandbox,
   channel-exec adds its own namespace (the hidden folders below), a
-  private `/tmp` and `/var/tmp`, `/` read-only (only the channel's spool
-  folders and its state folder are writable, with no setuid, no devices
-  and no programs), `no_new_privs`, an empty capability bounding set, and
+  private `/tmp` and `/var/tmp`, every mount read-only and without setuid
+  (`mount_setattr`, recursive; on a kernel before 5.12, `/` and the
+  hidden folders; only the channel's spool folders and its state folder
+  are writable, with no setuid, no devices and no programs), `no_new_privs`, an empty capability bounding set, and
   no other groups. The state file and the secret file of the channel must
   not show a hidden folder: a state file inside one, or a state folder or
   secret path that is `/`, a hidden folder or a parent of one, is an

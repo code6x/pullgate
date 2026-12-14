@@ -218,6 +218,11 @@ func DescribeHidden(ctx context.Context, c *plugin.Caller, id string, hidden []s
 			ch <- result{err: fmt.Errorf("plugin %s: the namespace for describe: %w", id, err)}
 			return
 		}
+		// Per thread, and inherited by the process of describe.
+		if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+			ch <- result{err: fmt.Errorf("plugin %s: no new privileges for describe: %w", id, err)}
+			return
+		}
 		d, err := c.DescribeCheck(ctx, id)
 		ch <- result{d, err}
 	}()
@@ -305,6 +310,9 @@ func isolate(hidden []string, p *Prepared) error {
 			return fmt.Errorf("%s is a folder, not a file. Fix: give the path of the secret file", path)
 		}
 	}
+	// Mount points are made with mode 0755 (the unit's UMask is 0077);
+	// execChannel sets the umask of the channel back to 0077.
+	unix.Umask(0o022)
 	var tmpfs []string
 	for _, h := range hidden {
 		if _, err := os.Lstat(h); errors.Is(err, fs.ErrNotExist) {
@@ -315,15 +323,22 @@ func isolate(hidden []string, p *Prepared) error {
 		}
 		tmpfs = append(tmpfs, h)
 	}
-	// Bind back what the channel keeps. A path under a hidden folder
-	// gets an empty mount point in its tmpfs first.
+	// A path to keep under a hidden folder gets an empty mount point in
+	// its tmpfs.
 	for _, k := range keep {
-		hiddenBy := slices.IndexFunc(tmpfs, func(h string) bool { return under(k.path, h) && k.path != h })
-		if hiddenBy >= 0 {
+		if slices.ContainsFunc(tmpfs, func(h string) bool { return under(k.path, h) && k.path != h }) {
 			if err := mountPoint(k.path, k.dir); err != nil {
 				return err
 			}
 		}
+	}
+	// Every mount read-only and without setuid (also /var or /home when
+	// they are file systems of their own), before the paths that the
+	// channel may write are bound back.
+	if err := readOnly(tmpfs); err != nil {
+		return err
+	}
+	for _, k := range keep {
 		if err := unix.Mount("/proc/self/fd/"+strconv.Itoa(k.fd), k.path, "", unix.MS_BIND, ""); err != nil {
 			return fmt.Errorf("bind %s: %w", k.path, err)
 		}
@@ -335,19 +350,32 @@ func isolate(hidden []string, p *Prepared) error {
 			return fmt.Errorf("set the flags of %s: %w", k.path, err)
 		}
 	}
-	for _, h := range tmpfs {
-		if err := unix.Mount("", h, "", unix.MS_REMOUNT|unix.MS_RDONLY|hideFlags, ""); err != nil {
-			return fmt.Errorf("make %s read-only: %w", h, err)
-		}
-	}
-	// A private /tmp, and the root file system read-only, also inside
-	// the sandbox of the unit (ProtectSystem=strict, PrivateTmp=yes).
+	// A private /tmp and /var/tmp (inside the unit, PrivateTmp=yes too).
 	for _, t := range []string{"/tmp", "/var/tmp"} {
 		if _, err := os.Lstat(t); err != nil {
 			continue
 		}
 		if err := unix.Mount("tmpfs", t, "tmpfs", hideFlags, "mode=1777,size=16m"); err != nil {
 			return fmt.Errorf("a private %s: %w", t, err)
+		}
+	}
+	return nil
+}
+
+// readOnly makes every mount of this namespace read-only and without
+// setuid. On a kernel without mount_setattr (before Linux 5.12) it makes
+// / and the hidden folders read-only, one mount each.
+func readOnly(tmpfs []string) error {
+	err := unix.MountSetattr(-1, "/", unix.AT_RECURSIVE, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY | unix.MOUNT_ATTR_NOSUID})
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, unix.ENOSYS) {
+		return fmt.Errorf("make the mounts read-only: %w", err)
+	}
+	for _, h := range tmpfs {
+		if err := unix.Mount("", h, "", unix.MS_REMOUNT|unix.MS_RDONLY|hideFlags, ""); err != nil {
+			return fmt.Errorf("make %s read-only: %w", h, err)
 		}
 	}
 	if err := unix.Mount("", "/", "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY|unix.MS_NOSUID, ""); err != nil {
@@ -428,7 +456,11 @@ func execChannel(p *Prepared) error {
 	if err := os.Chdir("/"); err != nil {
 		return err
 	}
+	unix.Umask(0o077)
 	// The kernel lets a process read its own /proc/self/fd, also after
 	// it dropped its rights.
-	return syscall.Exec("/proc/self/fd/"+strconv.Itoa(fd), p.Argv, p.Env) //nolint:gosec // the checked plugin file, held open
+	err = syscall.Exec("/proc/self/fd/"+strconv.Itoa(fd), p.Argv, p.Env) //nolint:gosec // the checked plugin file, held open
+	// The file must stay open (not closed by its finalizer) up to exec.
+	runtime.KeepAlive(p.File)
+	return fmt.Errorf("run the channel: %w", err)
 }
