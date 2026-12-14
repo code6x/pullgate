@@ -44,6 +44,20 @@ func TestHostCheckOutbox(t *testing.T) {
 	}
 }
 
+// TestAliveFileNeverIsTheStateFile: a state file named "alive" keeps its
+// state; the alive file goes next to it under another name.
+func TestAliveFileNeverIsTheStateFile(t *testing.T) {
+	for st, want := range map[string]string{
+		"/var/lib/pullgate-listener/state.json": "/var/lib/pullgate-listener/alive",
+		"/var/lib/pullgate-listener/alive":      "/var/lib/pullgate-listener/alive.alive",
+		"/var/lib/pullgate-listener/./alive":    "/var/lib/pullgate-listener/alive.alive",
+	} {
+		if got := AliveFile(st); got != want {
+			t.Errorf("AliveFile(%s) = %s, want %s", st, got, want)
+		}
+	}
+}
+
 // TestAliveFile: after a good poll of Telegram the listener writes its
 // alive file (0600), at most once a minute; a failed poll writes none.
 func TestAliveFile(t *testing.T) {

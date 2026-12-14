@@ -171,10 +171,11 @@ func (r *Runner) Run(ctx context.Context) (Result, error) {
 		trigger = TriggerBoot
 	case r.Cfg.Every > 0 && due(now, rec.RunAt, r.Cfg.Every):
 		trigger = TriggerTimer
-	case strings.HasPrefix(rec.Trigger, TriggerApply+" ") && rec.Result != state.HostStarted && rec.Key != rec.SentKey:
-		// The apply did not show this result in full (it stopped
-		// waiting, or cut the lines): the next timer run sends it, also
-		// with interval = "off".
+	case (strings.HasPrefix(rec.Trigger, TriggerApply+" ") || r.Cfg.Every == 0) && rec.Result != state.HostStarted && rec.Key != rec.SentKey && r.noticeRoom(rec, now):
+		// The owner has not seen this result: the apply did not show it
+		// in full (it stopped waiting, or cut the lines), or, with
+		// interval = "off", notices_per_day held its notice back. The
+		// next timer run with room for a notice sends it.
 		trigger = TriggerTimer
 	default:
 		r.Log.Info("not due: the interval has not passed, and there was no boot since the last run", "last", rec.RunAt, "interval", r.Cfg.Interval)
@@ -433,15 +434,26 @@ func exitText(exit int) string {
 	return "exit " + strconv.Itoa(exit)
 }
 
-// notice sends one notice of a timer or boot run, within
-// notices_per_day. It reports whether it went to the outbox.
-func (r *Runner) notice(rec *state.HostCheck, now time.Time, trigger string) bool {
+// recentNotices are the notices of rec in the 24 hours around now.
+func recentNotices(rec *state.HostCheck, now time.Time) []time.Time {
 	var recent []time.Time
 	for _, t := range rec.Notices {
 		if d := now.Sub(t); d < 24*time.Hour && d > -24*time.Hour {
 			recent = append(recent, t)
 		}
 	}
+	return recent
+}
+
+// noticeRoom says whether notices_per_day allows one more notice now.
+func (r *Runner) noticeRoom(rec *state.HostCheck, now time.Time) bool {
+	return len(recentNotices(rec, now)) < r.Cfg.NoticesPerDay
+}
+
+// notice sends one notice of a timer or boot run, within
+// notices_per_day. It reports whether it went to the outbox.
+func (r *Runner) notice(rec *state.HostCheck, now time.Time, trigger string) bool {
+	recent := recentNotices(rec, now)
 	rec.Notices = recent
 	if len(recent) >= r.Cfg.NoticesPerDay {
 		r.Log.Warn("notices_per_day of [host_check] reached; no notice now, a later run sends it", "limit", r.Cfg.NoticesPerDay)

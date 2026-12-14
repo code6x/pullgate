@@ -297,6 +297,46 @@ func TestNoticesPerDay(t *testing.T) {
 	}
 }
 
+// TestIntervalOffHeldNoticeIsSentLater: with interval = "off", a notice
+// that notices_per_day held back is sent by the first timer run with room
+// for it, and the timer does not run the check while there is none.
+func TestIntervalOffHeldNoticeIsSentLater(t *testing.T) {
+	f := newFx(t, "interval = \"off\"\nnotices_per_day = 1\n")
+	f.run() // the first run: OK, no notice
+	f.write("boot_id", "boot-2")
+	f.set(1, "a problem\n")
+	if r := f.run(); r != Problems {
+		t.Fatalf("run after a boot: %s", r)
+	}
+	if n := f.notices(); len(n) != 1 {
+		t.Fatalf("notices %q", n)
+	}
+	f.now = f.now.Add(time.Hour)
+	f.write("boot_id", "boot-3")
+	f.set(0, "")
+	if r := f.run(); r != OK {
+		t.Fatalf("run after a boot: %s", r)
+	}
+	if n := f.notices(); len(n) != 0 {
+		t.Fatalf("over the limit: %q", n)
+	}
+	runs := f.runs()
+	f.now = f.now.Add(time.Hour)
+	if r := f.run(); r != NotDue || f.runs() != runs {
+		t.Fatalf("run: %s, %d runs; want not due while the limit holds", r, f.runs()-runs)
+	}
+	f.now = f.now.Add(23 * time.Hour)
+	if r := f.run(); r != OK {
+		t.Fatalf("run: %s, want a run once there is room", r)
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "OK again") {
+		t.Fatalf("the held notice: %q", n)
+	}
+	if r := f.run(); r != NotDue {
+		t.Fatalf("run: %s, want not due once sent", r)
+	}
+}
+
 // TestIntervalOffRunsOnlyAfterABoot: with interval = "off", the timer
 // runs the check only once after each boot.
 func TestIntervalOffRunsOnlyAfterABoot(t *testing.T) {

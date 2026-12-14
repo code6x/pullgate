@@ -230,9 +230,15 @@ func (l *Listener) Run(ctx context.Context) error {
 // AliveFile is the file whose time says when the listener last polled
 // Telegram with success: AliveName next to its state file. Root reads
 // only its time, for the heartbeat of the host check (DESIGN.md section
-// 32).
+// 32). When the state file is itself named AliveName, the alive file is
+// the state file's path with ".alive" added, so it never overwrites the
+// state.
 func AliveFile(stateFile string) string {
-	return filepath.Join(filepath.Dir(stateFile), AliveName)
+	p := filepath.Join(filepath.Dir(stateFile), AliveName)
+	if p == filepath.Clean(stateFile) {
+		return p + "." + AliveName
+	}
+	return p
 }
 
 // AliveName is the name of the alive file.

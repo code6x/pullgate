@@ -4696,7 +4696,9 @@ As the drift command (section 25):
    minute of slack), after a boot, or when the last run was after an
    apply and the apply did not show its result in full (also with
    `interval = "off"`). With `interval = "off"`, only point 1
-   and 2 run. So the owner sets the interval in `listener.toml` and never
+   and 2 run, and a timer run only sends a result that the owner has not
+   seen yet (a notice that `notices_per_day` held back), once the limit
+   allows it. So the owner sets the interval in `listener.toml` and never
    edits the timer.
 
 **Never during an apply.** A timer or boot run takes the lock of the host
@@ -4773,7 +4775,9 @@ and alerts on silence.
   run with exit 0, **and** only while the listener is alive:
   `systemctl is-active pullgate-listen.service`, and the listener's alive
   file is less than 10 minutes old. The listener writes this file
-  (`alive`, next to its state file, mode 0600) after a good poll of
+  (`alive`, next to its state file, or the state file's name with
+  `.alive` added when the state file is itself named `alive`; mode 0600)
+  after a good poll of
   Telegram, at most once a minute; root reads only its time, and its owner
   must be the listener user.
 - **No ping** after problems, a failed check, or a dead listener: the
