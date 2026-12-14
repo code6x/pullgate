@@ -997,6 +997,8 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 		d.problem("plugins", err.Error())
 		return
 	}
+	// channel-exec runs a builtin channel from the running binary.
+	channel.UseRunningBinary(cat)
 	// The channel of listener.toml must be a channel plugin of the
 	// catalog, or pullgate channel-exec refuses to start it.
 	if lc != nil {

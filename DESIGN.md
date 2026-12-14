@@ -4010,7 +4010,8 @@ narrowly than root:
   the file) on a file it holds open, then makes its own mount namespace,
   drops to the catalog user, with no other groups, and runs `PATH ARGS…
   serve` from that open file. As built: NAME is optional (the one
-  channel); the catalog entry must be of the type `channel`, its user
+  channel); a builtin channel (sha256 = "pullgate") runs from the running
+  pullgate binary, wherever `install.sh --bin-dir` put it; the catalog entry must be of the type `channel`, its user
   passes the rules of section 27 ("Users"), and its describe must give
   `question` and `decision`; root makes the channel's spool folders
   first (`_update` too); the request of serve goes on stdin from a

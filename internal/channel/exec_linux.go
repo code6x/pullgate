@@ -76,6 +76,7 @@ func (e *Exec) Prepare(ctx context.Context) (*Prepared, error) {
 	if err != nil {
 		return nil, err
 	}
+	UseRunningBinary(cat)
 	ent := cat.Find(ch.Plugin)
 	switch {
 	case ent == nil:
@@ -228,6 +229,25 @@ func DescribeHidden(ctx context.Context, c *plugin.Caller, id string, hidden []s
 	}()
 	r := <-ch
 	return r.d, r.err
+}
+
+// UseRunningBinary points the builtin channel entries (pinned with
+// sha256 = "pullgate") at the running pullgate binary, wherever it is
+// installed (install.sh --bin-dir): their pin is the running binary
+// anyway. An entry of the catalog file is left as it is.
+func UseRunningBinary(cat *plugin.Catalog) {
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
+	}
+	for i := range cat.Plugins {
+		if e := &cat.Plugins[i]; e.Builtin && e.Type == Type && e.SHA256 == plugin.SelfSHA {
+			e.Path = exe
+		}
+	}
 }
 
 // Hidden are the folders that channel-exec hides from the channel: root's

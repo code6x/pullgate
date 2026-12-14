@@ -260,3 +260,21 @@ func TestExecNeedsRoot(t *testing.T) {
 		t.Fatalf("err %v", err)
 	}
 }
+
+// A builtin channel runs from the running binary, wherever it is; an
+// entry of the catalog file keeps its path.
+func TestUseRunningBinary(t *testing.T) {
+	cat := &plugin.Catalog{Plugins: []plugin.Entry{
+		{ID: Telegram, Type: Type, Path: "/usr/local/bin/pullgate", SHA256: plugin.SelfSHA, Builtin: true},
+		{ID: "example.tools/channel-two", Type: Type, Path: "/opt/channel-two", SHA256: plugin.SelfSHA},
+		{ID: "example.tools/sink-one", Type: "sink", Path: "/usr/local/bin/pullgate", SHA256: plugin.SelfSHA, Builtin: true},
+	}}
+	UseRunningBinary(cat)
+	exe, _ := os.Executable()
+	if real, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = real
+	}
+	if cat.Plugins[0].Path != exe || cat.Plugins[1].Path != "/opt/channel-two" || cat.Plugins[2].Path != "/usr/local/bin/pullgate" {
+		t.Fatalf("%+v", cat.Plugins)
+	}
+}
