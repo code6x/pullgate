@@ -87,6 +87,11 @@ type ServeIn struct {
 	// NoUpdate is true when this host updates pullgate outside the
 	// channel (no /update).
 	NoUpdate bool `json:"no_update,omitempty"`
+	// HostCheck is true when listener.toml has a [host_check] table: the
+	// channel also sends the notices of the host check, from the spool
+	// folder _host (DESIGN.md section 32). Root makes that folder and
+	// lets the channel see it only then.
+	HostCheck bool `json:"host_check,omitempty"`
 }
 
 // MaxServeIn is the largest request of serve on stdin.
@@ -100,6 +105,9 @@ func ServeInFor(l *config.Listener, name string) (ServeIn, error) {
 	}
 	ch := l.Channels[i]
 	in := ServeIn{Channel: ch.Name, SecretFile: l.TokenFile, SpoolDir: config.ChannelSpool(l.SpoolDir, i), StateFile: l.ChannelStateFile(i)}
+	// The notices of the host check go to the first channel only
+	// (DESIGN.md section 32).
+	in.HostCheck = i == 0 && l.HostCheck != nil
 	if i > 0 {
 		// Never the secret of the first channel: its own secret_file,
 		// else the credential bot-token of its own unit.

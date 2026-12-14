@@ -181,6 +181,36 @@ func TestExecPrepare(t *testing.T) {
 	}
 }
 
+// With a [host_check] table, the channel is told so and gets the spool
+// folder _host of the host check's notices (DESIGN.md section 32);
+// without one, it gets neither.
+func TestExecPrepareHostCheck(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		f := newExec(t)
+		if on {
+			b, err := os.ReadFile(filepath.Join(f.dir, "etc", "listener.toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.write("etc/listener.toml", string(b)+"\n[host_check]\ncommand = [\"/usr/local/sbin/host-check\"]\n", 0o600)
+		}
+		p, err := f.e.Prepare(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = p.File.Close()
+		in, err := ReadServeIn(bytes.NewReader(p.Request))
+		if err != nil {
+			t.Fatal(err)
+		}
+		host := filepath.Join(f.dir, "spool", spool.HostName)
+		_, statErr := os.Stat(filepath.Join(host, "outbox"))
+		if in.HostCheck != on || slices.Contains(p.Spool, host) != on || slices.Contains(p.Writable, host) != on || (statErr == nil) != on {
+			t.Fatalf("host_check %v: serve data %v, spool %v, writable %v, outbox %v", on, in.HostCheck, p.Spool, p.Writable, statErr)
+		}
+	}
+}
+
 // Every check of channel-exec refuses before the channel runs.
 func TestExecRefuses(t *testing.T) {
 	cases := map[string]struct {

@@ -61,6 +61,10 @@ commands:
   status NAME [--ask-again] [--pause] [--resume]
                  --ask-again: ask about the last tip again; it also closes
                  an open question for it, so the next run sends a new one
+  status --host  the last result of the host check, and its heartbeat
+  host-check [--after-apply NAME]   run the host check of [host_check]
+                 in listener.toml, and report a change once; it changes
+                 nothing (its timer and the apply start it, as root)
   channel-wake             as root, from its timer: start the units that
                            take the files of the channels after the first
   channel-exec [NAME]      as root, from its unit: check the approval
@@ -309,7 +313,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		return usageErr(stderr, "give a command: run, apply, drift, status, listen, update, units, bootstrap, doctor or version")
+		return usageErr(stderr, "give a command: run, apply, drift, host-check, status, listen, update, units, bootstrap, doctor or version")
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -333,7 +337,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return usageErr(stderr, "give the instance name: pullgate deliver NAME")
 		}
 		return deliverCmd(ctx, log.With("instance", rest[1], "step", "deliver"), rest[1], *configDir, *stateDir, euid)
+	case "host-check":
+		return hostCheckCmd(ctx, log, rest[1:], *configDir, *stateDir, euid, stderr)
 	case "run", "apply", "status", "drift":
+		if cmd == "status" && len(rest) == 2 && rest[1] == "--host" {
+			return hostStatus(log.With("step", "status"), *configDir, *stateDir, euid, stdout)
+		}
 		sf := flag.NewFlagSet(cmd, flag.ContinueOnError)
 		sf.SetOutput(io.Discard)
 		var flags gate.StatusFlags
@@ -384,6 +393,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return 78
 			}
 			log.Warn("config: nobody can approve this instance; going on without approvers", "err", err)
+		}
+		if cmd == "run" || cmd == "apply" {
+			// After each apply and rollback (DESIGN.md section 32).
+			env.HostCheck = hostCheckHook(log, *configDir, *stateDir, name, euid)
 		}
 		switch cmd {
 		case "run":

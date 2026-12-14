@@ -92,6 +92,13 @@ func TestServeInFor(t *testing.T) {
 	if err != nil || len(in.Approvers) != 1 || in.Approvers[0].ID != "1" || string(in.Settings) != `{"chat_id":5}` || in.SecretFile != l.TokenFile || len(in.Instances) != 2 {
 		t.Fatalf("%+v %v", in, err)
 	}
+	if in.HostCheck {
+		t.Fatal("host_check is set with no [host_check] table")
+	}
+	l.HostCheck = &config.HostCheck{Command: []string{"/usr/local/sbin/host-check"}}
+	if in, err := ServeInFor(l, "telegram"); err != nil || !in.HostCheck {
+		t.Fatalf("a [host_check] table: %+v %v", in, err)
+	}
 	if _, err := ServeInFor(l, "missing"); err == nil {
 		t.Fatal("an unknown channel")
 	}
