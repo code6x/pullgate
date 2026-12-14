@@ -1952,6 +1952,12 @@ optional heartbeat URL. The risks:
   the pings, and the outside watcher alerts.
 - **A failed ping.** It is only logged; the watcher alerts on the
   silence anyway. It never changes a run or an apply.
+- **The channel and the folder `_host`.** `pullgate channel-exec` lets the
+  channel see the spool folder `_host` only when `listener.toml` has a
+  `[host_check]` table (the `host_check` field of the serve data). Root
+  only writes notices there and reads nothing back from it: no inbox, no
+  check request and no receipt of `_host` is ever read. `_host` is not an
+  instance name, so nothing can be approved through it.
 
 **What is left.** An approved apply can change or remove `[host_check]`,
 its program, its URL files or its units (T5). The host check makes
