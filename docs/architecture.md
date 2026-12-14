@@ -88,7 +88,10 @@ same way:
 - the frame of the drift report
   ([#84](https://github.com/code6x/pullgate/issues/84));
 - promotion between environments
-  ([#85](https://github.com/code6x/pullgate/issues/85));
+  ([#85](https://github.com/code6x/pullgate/issues/85)): the rule is in
+  core; the read of the deployments is the optional `promotion`
+  operation of a sink plugin
+  ([#131](https://github.com/code6x/pullgate/issues/131));
 - an apply that ends with a reboot: the part of
   [#88](https://github.com/code6x/pullgate/issues/88) that is in core.
 

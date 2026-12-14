@@ -1,13 +1,16 @@
 package gate
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -17,7 +20,7 @@ func (f *fixture) requestKind(kind string) {
 	if err := f.env.Spool.Ensure(f.env.UID, f.env.Owners); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := f.env.Spool.WriteRequest(kind); err != nil {
+	if err := f.env.Spool.WriteRequest(kind, fixtureApprover); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -357,5 +360,144 @@ func TestDoctorRequestNeedsTheRightFile(t *testing.T) {
 	f.run()
 	if calls != 0 {
 		t.Fatal("a doctor file with other content must run nothing")
+	}
+}
+
+// TestCommandsNeedAnApproverOfTheSubset: root checks the approver that a
+// command names (DESIGN.md section 30). A command of a person who is not
+// an [[approver]] of the channel, of an approver outside the instance's
+// subset, of an approver of another channel, or an "update" in the spool
+// of an instance, is refused and does nothing. A command without an
+// instance name was written to every instance: an instance whose subset
+// does not hold the approver leaves it out in the same way.
+func TestCommandsNeedAnApproverOfTheSubset(t *testing.T) {
+	cases := map[string]func(f *fixture){
+		"a stranger": func(f *fixture) {
+			if err := f.env.Spool.WriteRequest(spool.RequestPause, "999"); err != nil {
+				f.t.Fatal(err)
+			}
+		},
+		"an approver outside the subset": func(f *fixture) {
+			f.env.Approval = config.NewApproval(config.LevelChat, []string{"telegram"}, map[string]map[string]string{"telegram": {"333": "helper"}})
+			f.requestKind(spool.RequestPause)
+		},
+		"an approver of another channel": func(f *fixture) {
+			f.env.Approval = config.NewApproval(config.LevelChat, []string{"telegram", "other"}, map[string]map[string]string{"telegram": {"333": "helper"}, "other": {fixtureApprover: "owner"}})
+			f.requestKind(spool.RequestPause)
+		},
+		"no approvers loaded": func(f *fixture) {
+			f.env.Approval = nil
+			f.requestKind(spool.RequestPause)
+		},
+		"update in the spool of an instance": func(f *fixture) {
+			if err := os.WriteFile(filepath.Join(f.env.Spool.CheckDir(), spool.CheckFile), []byte(`{"command":"update","approvers":["`+fixtureApprover+`"]}`), 0o600); err != nil {
+				f.t.Fatal(err)
+			}
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, ``, "")
+			f.applyNew("one")
+			if err := f.env.Spool.Ensure(f.env.UID, f.env.Owners); err != nil {
+				t.Fatal(err)
+			}
+			var log bytes.Buffer
+			f.env.Log = slog.New(slog.NewTextHandler(&log, nil))
+			c(f)
+			f.run()
+			if f.env.Dir.Paused() {
+				t.Fatal("a refused /pause must not pause the instance")
+			}
+			if f.env.Spool.HasCheck() {
+				t.Fatal("a refused request must be removed")
+			}
+			if !strings.Contains(log.String(), "bad check request, removed") || strings.Contains(log.String(), "requests taken") {
+				t.Fatalf("a refused request is logged and does not count: %s", log.String())
+			}
+		})
+	}
+	// The approver of the subset pauses it.
+	f := newFixture(t, ``, "")
+	f.applyNew("one")
+	f.requestKind(spool.RequestPause)
+	f.run()
+	if !f.env.Dir.Paused() {
+		t.Fatal("the approver of the subset must pause the instance")
+	}
+}
+
+// TestRefusedRequestIsATimerRun: a run that the path unit started only
+// for refused requests goes on as a normal (timer) run, with no reply,
+// at most once a minute (DESIGN.md section 8): a person whom root refuses
+// cannot make the host fetch more often than /check can, and cannot put
+// off the timer's fetch by more than a minute either.
+func TestRefusedRequestIsATimerRun(t *testing.T) {
+	f := newFixture(t, ``, "")
+	a := f.applyNew("one")
+	if err := f.env.Spool.Ensure(f.env.UID, f.env.Owners); err != nil {
+		t.Fatal(err)
+	}
+	refused := func() {
+		t.Helper()
+		if err := f.env.Spool.WriteCheck("999"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused()
+	if r := f.run(); r != Nothing || !f.state().CheckAt.Equal(f.now) {
+		t.Fatalf("the first one goes on as a normal run, and counts: %s", r)
+	}
+	b := f.commit("second", "two", nil)
+	f.now = f.now.Add(10 * time.Second)
+	refused()
+	if r := f.run(); r != CheckLimited || f.state().LastTip != a {
+		t.Fatalf("a second one within a minute stops before the fetch: %s", r)
+	}
+	if ms := f.outbox(); len(ms) != 0 {
+		t.Fatalf("no reply: %d messages", len(ms))
+	}
+	f.now = f.now.Add(CheckInterval)
+	refused()
+	if r := f.run(); r != Sent || f.state().LastTip != b {
+		t.Fatalf("a minute later it fetches again: %s", r)
+	}
+	if ms := f.outbox(); len(ms) != 1 || ms[0].Kind != spool.KindAsk {
+		t.Fatalf("only the question of the normal run, no reply: %d messages", len(ms))
+	}
+}
+
+// TestTakeErrorStopsTheRun: when root cannot take the requests, the run
+// stops before it fetches (fail closed), and a /pause it did not take
+// stays for the next run.
+func TestTakeErrorStopsTheRun(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.applyNew("one")
+	f.requestKind(spool.RequestPause)
+	// The leftover name of a take is a folder root cannot remove: a
+	// file in it that the test makes read-only by its folder.
+	stuck := filepath.Join(f.env.Spool.CheckDir(), ".taken", "x")
+	if err := os.MkdirAll(stuck, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stuck, "f"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stuck, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stuck, 0o700) })
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove the folder")
+	}
+	b := f.commit("second", "two", nil)
+	if _, err := f.env.Run(context.Background()); err == nil {
+		t.Fatal("the run must fail")
+	}
+	if f.state().LastTip == b {
+		t.Fatal("the run must stop before it fetches")
+	}
+	if !f.env.Spool.Pending(spool.RequestPause) {
+		t.Fatal("the /pause must stay for the next run")
 	}
 }

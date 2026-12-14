@@ -17,7 +17,7 @@ func TestWindowsApprovalSpool(t *testing.T) {
 	if err := d.Ensure(0, Owners{}); err != nil {
 		t.Fatal(err)
 	}
-	a := Approval{Code: "AAAAAAAAAAAAAAAAAAAAAA", Action: "apply"}
+	a := Approval{QuestionID: "AAAAAAAAAAAAAAAAAAAAAA", Action: "apply", Approver: "111"}
 	if err := d.WriteApproval(a); err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestWindowsApprovalSpool(t *testing.T) {
 	if err := d.WriteApproval(a); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := d.TakeApprovals(0, 0); err != nil || len(got) != 1 || got[0].Err != nil || got[0].Approval != a {
+	if got, err := d.TakeApprovals(0, 0); err != nil || len(got) != 1 || got[0].Err != nil || got[0].Approval.QuestionID != a.QuestionID || got[0].Approval.Approver != a.Approver {
 		t.Fatalf("protected approval was not delivered: %v", err)
 	}
 }

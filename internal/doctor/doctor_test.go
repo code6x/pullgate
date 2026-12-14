@@ -2,6 +2,8 @@ package doctor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe/recipetest"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -36,6 +40,10 @@ type fix struct {
 	enabled map[string]string // systemctl is-enabled answers
 	active  string
 	readErr error
+	// channelScript replaces the fake channel-telegram; noChannel
+	// leaves it out of the catalog.
+	channelScript string
+	noChannel     bool
 }
 
 func TestMain(m *testing.M) {
@@ -74,6 +82,7 @@ func newFix(t *testing.T) *fix {
 	}
 	_ = os.Chmod(filepath.Join(b, "state"), 0o711)
 	f.write("bin/apply.sh", "#!/bin/sh\nexit 0\n", 0o700)
+	f.write("etc/"+plugin.File, "", 0o644)
 	f.write("etc/bot-token", token+"\n", 0o600)
 	f.write("etc/listener.toml", fmt.Sprintf(`token_file = %q
 owner_id = 42
@@ -153,8 +162,36 @@ user = %q
 	return f
 }
 
+// channelDescribe is what the fake channel-telegram of the tests says.
+const channelDescribe = `{"id":"code6x.pullgate/channel-telegram","version":"1.0.0","contract":"channel","contract_version":1,"operations":["describe","serve"],"can":["question","decision","command","notice"]}`
+
+// channelEntry writes the fake channel-telegram and returns its catalog
+// entry: the builtin one is the pullgate binary in /usr/local/bin, which
+// the tests do not have.
+func (f *fix) channelEntry() string {
+	f.t.Helper()
+	p := filepath.Join(f.base, "etc", "channel-telegram")
+	body := "#!/bin/sh\ncat >/dev/null\necho '" + channelDescribe + "'\n"
+	if f.channelScript != "" {
+		body = f.channelScript
+	}
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(body))
+	u, err := user.Current()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return fmt.Sprintf("[[plugin]]\nid = \"code6x.pullgate/channel-telegram\"\ntype = \"channel\"\npath = %q\nversion = \"1.0.0\"\nsha256 = %q\nuser = %q\n\n", p, hex.EncodeToString(sum[:]), u.Username)
+}
+
 func (f *fix) write(p, body string, mode os.FileMode) {
 	f.t.Helper()
+	if p == "etc/"+plugin.File && !strings.Contains(body, "channel-telegram") && !f.noChannel {
+		// Every catalog of the tests has the channel of listener.toml.
+		body = f.channelEntry() + body
+	}
 	p = filepath.Join(f.base, p)
 	if err := os.WriteFile(p, []byte(body), mode); err != nil {
 		f.t.Fatal(err)
@@ -346,7 +383,9 @@ func TestNamesChecksOnlyThoseInstances(t *testing.T) {
 		t.Fatalf("every instance: %d problems, want some for broken:\n%s", n, f.out.String())
 	}
 	f.o.Names = []string{name}
-	if n := f.run(); n != 0 || strings.Contains(f.out.String(), "instance broken") {
+	// The channel is the host's: with an instance of listener.toml that
+	// cannot be read, it cannot run (its check users are not known).
+	if n := f.run(); n != 1 || strings.Contains(f.out.String(), "instance broken") || !strings.Contains(f.out.String(), "plugin code6x.pullgate/channel-telegram: not run") {
 		t.Fatalf("Names: %d problems:\n%s", n, f.out.String())
 	}
 	f.o.Names = []string{name, "missing"}
@@ -573,5 +612,60 @@ func TestUpdatesGH(t *testing.T) {
 	f.write("gh", "#!/bin/sh\necho 'gh version 2.0.0 (2020-01-01)'\n", 0o755)
 	if n := f.run(); n != 1 || !strings.Contains(line(), "PROBLEM  updates gh: /update checks each release with [updates] gh "+gh+", but it cannot use it") {
 		t.Fatalf("an old [updates] gh: %d problems, line %q", n, line())
+	}
+}
+
+// TestOldListenerKeysPrintTheNewForm: the old keys of listener.toml
+// keep working, and doctor prints the [[channel]] and [[approver]] that
+// replace them, with the date (DESIGN.md section 30). The printed form
+// works as it is.
+func TestOldListenerKeysPrintTheNewForm(t *testing.T) {
+	f := newFix(t)
+	if n := f.run(); n != 0 {
+		t.Fatalf("the old keys keep working: %d problems:\n%s", n, f.out.String())
+	}
+	out := f.out.String()
+	for _, w := range []string{"old form of [[channel]] and [[approver]]", config.LegacyUntil, `plugin = "code6x.pullgate/channel-telegram"`, `id = "42"`, "update = true", "chat_id = 42"} {
+		if !strings.Contains(out, w) {
+			t.Fatalf("no %q:\n%s", w, out)
+		}
+	}
+	var lines []string
+	for _, l := range strings.Split(out, "\n") {
+		if s, ok := strings.CutPrefix(l, "note     listener config:   "); ok {
+			lines = append(lines, s)
+		}
+	}
+	b, err := os.ReadFile(f.o.Listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keep []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if k, _, _ := strings.Cut(l, " ="); k == "owner_id" || k == "chat_id" || k == "api_url" || k == "token_file" {
+			continue
+		}
+		keep = append(keep, l)
+	}
+	f.write("etc/listener.toml", strings.Join(keep, "\n")+"\n"+strings.Join(lines, "\n")+"\n", 0o600)
+	f.o.Telegram = false
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	n := f.run()
+	if strings.Contains(f.out.String(), "old form") || strings.Contains(f.out.String(), "listener config is not valid") || !strings.Contains(f.out.String(), "approvals: level chat, on the channels telegram") {
+		t.Fatalf("the printed form must be valid (%d problems):\n%s", n, f.out.String())
+	}
+}
+
+// TestInstanceThatNobodyCanApprove: an instance whose approvers name no
+// [[approver]] is a problem, as root refuses to run it.
+func TestInstanceThatNobodyCanApprove(t *testing.T) {
+	f := newFix(t)
+	b, err := os.ReadFile(filepath.Join(f.base, "etc", name+".toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/"+name+".toml", "approvers = [\"nobody\"]\n"+string(b), 0o600)
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "\"nobody\" is not the name of an [[approver]]") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
 	}
 }

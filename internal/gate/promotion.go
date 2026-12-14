@@ -2,9 +2,12 @@ package gate
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
-	"github.com/code6x/pullgate/internal/ghpromo"
+	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/plugin"
+	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -12,37 +15,83 @@ import (
 // (DESIGN.md section 26).
 const Promoting Result = "waiting-for-promotion"
 
+// PluginCaller calls one operation of a plugin; *plugin.Caller is one.
+type PluginCaller interface {
+	Call(ctx context.Context, id, op string, in, out any) error
+}
+
+// PromotionTimeout bounds one promotion call, on top of the timeout of
+// the catalog.
+const PromotionTimeout = 2 * time.Minute
+
 // promoVerdict runs the promotion rule for sha once per process: a run
-// that checks the open question and the tip asks GitHub only once.
-func (e *Env) promoVerdict(ctx context.Context, sha string) ghpromo.Verdict {
+// that checks the open question and the tip asks the sink only once.
+// The sink reads GitHub, as its own user with its own token (DESIGN.md
+// section 26); root sends it the SHA and reads only its verdict. Every
+// failure of the call, and every answer that is not one of the four
+// verdicts, is a wait (fail closed).
+func (e *Env) promoVerdict(ctx context.Context, sha string) sink.PromotionOut {
 	if v, ok := e.promoSeen[sha]; ok {
 		return v
 	}
-	h := e.GitHubHTTP
-	if h == nil {
-		h = ghpromo.NewHTTPClient(nil)
-	}
-	g := e.Cfg.GitHub
-	// The token is read for each check, as root, and only here: the posts
-	// of section 22 are sink-github's. A bad token file is a wait (fail
-	// closed), not a stop of the instance.
-	tok, err := e.Cfg.ReadGitHubToken(e.UID)
-	var v ghpromo.Verdict
-	if err != nil {
-		e.Log.Error("promotion: the GitHub token cannot be read", "err", err)
-		v = ghpromo.Verdict{Kind: ghpromo.PromoWait, Reason: "the token file of [github] cannot be read; see the journal"}
-	} else {
-		c := &ghpromo.Client{API: g.API(), Repository: g.Repository, Environment: g.Environment, Token: tok, HTTP: h}
-		v = c.Promotion(ctx, e.Cfg.Promotion.From, sha, e.now())
-	}
-	if v.Refused {
-		e.promoRefused(ghpromo.RefusedText(e.Cfg.Name, g.Repository))
+	v := e.askPromotion(ctx, sha)
+	if v.Alert != "" {
+		e.promoRefused(plugin.CleanReason(v.Alert))
 	}
 	if e.promoSeen == nil {
-		e.promoSeen = map[string]ghpromo.Verdict{}
+		e.promoSeen = map[string]sink.PromotionOut{}
 	}
 	e.promoSeen[sha] = v
 	return v
+}
+
+func (e *Env) askPromotion(ctx context.Context, sha string) sink.PromotionOut {
+	wait := func(reason string) sink.PromotionOut {
+		return sink.PromotionOut{Verdict: sink.PromoWait, Reason: reason}
+	}
+	// A bad answer still carries its alert (a refused token).
+	bad := func(reason, alert string) sink.PromotionOut {
+		return sink.PromotionOut{Verdict: sink.PromoWait, Reason: reason, Alert: alert}
+	}
+	s := e.Cfg.PromotionSink()
+	if s == nil || e.Plugins == nil {
+		e.Log.Error("promotion: no sink to ask")
+		return wait("no sink to ask; see the journal")
+	}
+	settings, err := json.Marshal(s.Settings)
+	if err != nil {
+		e.Log.Error("promotion: the settings of the sink", "sink", s.Name, "err", err)
+		return wait("the settings of sink " + s.Name + "; see the journal")
+	}
+	in := sink.PromotionIn{Settings: settings, SecretFile: s.SecretFile, From: e.Cfg.Promotion.From, SHA: sha, Now: e.now().UTC()}
+	ctx, cancel := context.WithTimeout(ctx, PromotionTimeout)
+	defer cancel()
+	var out sink.PromotionOut
+	if err := e.Plugins.Call(ctx, s.Plugin, sink.OpPromotion, in, &out); err != nil {
+		e.Log.Error("promotion: the sink failed", "sink", s.Name, "plugin", s.Plugin, "err", err)
+		return wait("sink " + s.Name + " failed; see the journal")
+	}
+	out.Reason = plugin.CleanReason(out.Reason)
+	switch out.Verdict {
+	case sink.PromoOK:
+		if out.Since.IsZero() || out.Since.After(in.Now.Add(sink.PromoFuture)) {
+			return bad("sink "+s.Name+" gave a success with no time, or one more than 5 minutes in the future", out.Alert)
+		}
+		out.Failure = time.Time{}
+	case sink.PromoFailure:
+		// The failure comes after the success S (rule 3): it removes
+		// questions, so a half answer is a wait too.
+		if out.Failure.IsZero() || out.Since.IsZero() || out.Failure.Before(out.Since) {
+			return bad("sink "+s.Name+" gave a failure with no time, or one before the success", out.Alert)
+		}
+	case sink.PromoNoSuccess:
+		out.Since, out.Failure = time.Time{}, time.Time{}
+	case sink.PromoWait:
+		out.Since, out.Failure = time.Time{}, time.Time{}
+	default:
+		return bad("sink "+s.Name+" gave an unknown verdict", out.Alert)
+	}
+	return out
 }
 
 // promoted runs the promotion rule for the tip, keeps what it found in
@@ -57,8 +106,8 @@ func (e *Env) promoted(ctx context.Context, st *state.State, tip string) bool {
 	v := e.promoVerdict(ctx, tip)
 	now := e.now()
 	rec := &state.Promotion{SHA: tip, Since: v.Since}
-	switch v.Kind {
-	case ghpromo.PromoOK:
+	switch v.Verdict {
+	case sink.PromoOK:
 		if p.MinAge > 0 && now.Before(v.Since.Add(p.MinAge)) {
 			rec.Status = state.PromoWaitAge
 			break
@@ -67,9 +116,9 @@ func (e *Env) promoted(ctx context.Context, st *state.State, tip string) bool {
 		if old := st.Promotion; old != nil && old.SHA == tip && old.Status == state.PromoPromoted && !old.At.IsZero() && !old.At.After(now) {
 			rec.At = old.At // the first run that found it promoted
 		}
-	case ghpromo.PromoFailure:
+	case sink.PromoFailure:
 		rec.Status, rec.At = state.PromoWaitFailure, v.Failure
-	case ghpromo.PromoNoSuccess:
+	case sink.PromoNoSuccess:
 		rec.Status, rec.Since = state.PromoWaitSuccess, time.Time{}
 	default:
 		rec.Status, rec.Reason, rec.Since = state.PromoWaitGitHub, v.Reason, time.Time{}
@@ -103,7 +152,7 @@ func (e *Env) promoRecheck(ctx context.Context, st *state.State) error {
 			continue
 		}
 		v := e.promoVerdict(ctx, q.SHA)
-		if v.Kind != ghpromo.PromoFailure {
+		if v.Verdict != sink.PromoFailure {
 			i++
 			continue
 		}
@@ -180,8 +229,8 @@ func (e *Env) promoHead(st *state.State, tip string) string {
 // the promotion rule, so the owner gets at most one a day.
 const promoRefusedFile = "promotion-refused"
 
-// promoRefused logs that GitHub refused the token of [github], and sends
-// it as a notice, both at most once a day. The time is written before
+// promoRefused logs the alert of the promotion sink (GitHub refused its
+// token), and sends it as a notice, both at most once a day. The time is written before
 // the notice, so a crash never repeats it the same day.
 func (e *Env) promoRefused(text string) {
 	now := e.now()
@@ -193,5 +242,5 @@ func (e *Env) promoRefused(text string) {
 		return
 	}
 	e.Log.Error(text)
-	e.notice("⚠ " + text + ".")
+	e.notice("⚠ " + message.Reason(text) + ".")
 }

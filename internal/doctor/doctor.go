@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/code6x/pullgate/internal/channel"
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/gitx"
@@ -113,6 +114,7 @@ type doc struct {
 	problems int
 	keys     map[string][]string // deploy key path -> the instances that use it
 	managers []string            // the manager instances ([instances]) checked
+	lc       *config.Listener    // the listener config, when it is valid
 }
 
 func (d *doc) ok(what, text string) { _, _ = fmt.Fprintf(d.o.Out, "ok       %s: %s\n", what, text) }
@@ -147,6 +149,11 @@ func Run(ctx context.Context, o *Options) int {
 		d.problem("listener config", err.Error())
 	default:
 		d.ok("listener config", o.Listener+" is valid, with the instances "+strings.Join(lc.Instances, ", "))
+		d.lc = lc
+		d.legacyListener(lc)
+		if !slices.ContainsFunc(lc.Approvers, func(a config.Approver) bool { return a.Update }) {
+			d.note("listener config", "no [[approver]] has update = true, so nobody can send /update or approve an update of pullgate (the other commands work for every approver). Fix: to update from the chat, set update = true for the owner's [[approver]]")
+		}
 	}
 	names := []string{}
 	only := o.Names
@@ -391,6 +398,16 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 		// gate.New refuses this as root already; said here in its own words.
 		d.problem(what, "check_user "+cfg.Commands.CheckUser+" is the listener user or has its group: a check that is taken over could write approvals (THREAT-MODEL.md T2). Fix: set [commands] check_user to its own user, such as pullgate-check-"+name)
 		return
+	}
+	if d.lc != nil {
+		// Root refuses to run an instance that nobody can approve
+		// (DESIGN.md section 30).
+		a, err := config.ApprovalFor(cfg, d.lc)
+		if err != nil {
+			d.problem(what, err.Error())
+			return
+		}
+		d.ok(what, "approvals: level "+a.Level+", on the channels "+strings.Join(a.Channels, ", "))
 	}
 	d.ok(what, cfg.Path+" is valid; its files, its programs and check_user "+cfg.Commands.CheckUser+" pass the checks")
 	d.checkSandbox(ctx, cfg, env)
@@ -642,12 +659,6 @@ func (d *doc) github(env *gate.Env) {
 		d.problem(what, "[github] is the old form of the GitHub deployments, and its token file fails its checks: "+why+". Fix: write the token to a new regular file in /etc/pullgate, owned by root, mode 0600, set token_file to it, then run pullgate doctor again")
 		return
 	}
-	if env.Cfg.Promotion != nil {
-		// The promotion rule reads GitHub with this token, as root: a
-		// [[sink]] in its place would break it. No migration yet.
-		d.note(what, "[github] is the old form of the GitHub deployments. It still works, as the sink github of plugin "+config.LegacyGitHubPlugin+", run as root. Keep it: [promotion] reads GitHub with its token. A later pullgate moves the promotion rule out of root's code; then doctor prints the [[sink]] that replaces the block")
-		return
-	}
 	// A copy for pullgate-sink: the old file stays root's, so the old
 	// block works until the edit.
 	nf := migrationTokenFile(env.Cfg.Name, g.TokenFile)
@@ -666,6 +677,24 @@ func (d *doc) github(env *gate.Env) {
 		d.note(what, "  "+l)
 	}
 	d.note(what, "after that, this instance does not use the old token file "+g.TokenFile+": remove it when no other instance names it")
+}
+
+// legacyListener names the old keys of listener.toml and prints the
+// [[channel]] and [[approver]] that replace them (DESIGN.md section 30).
+func (d *doc) legacyListener(lc *config.Listener) {
+	if !lc.Legacy {
+		return
+	}
+	const what = "listener config"
+	if d.o.Public {
+		// The new form holds the chat and the user ID: only where it is.
+		d.note(what, "owner_id, chat_id, api_url and token_file are the old form of [[channel]] and [[approver]]. They keep working until at least "+config.LegacyUntil+". Run pullgate doctor as root to see the new form")
+		return
+	}
+	d.note(what, lc.Path+": owner_id, chat_id, api_url and token_file are the old form of [[channel]] and [[approver]]. They keep working until at least "+config.LegacyUntil+" and for six releases after 0.12.0. Fix: in one edit, remove these four keys and add these lines at the end of the file (the same channel, and the owner as an approver with update = true):")
+	for _, l := range strings.Split(strings.TrimRight(lc.NewForm(), "\n"), "\n") {
+		d.note(what, "  "+l)
+	}
 }
 
 // migrationTokenFile is the token file that the migration of the old
@@ -923,6 +952,13 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 			}
 		}
 	}
+	// The channel of listener.toml (DESIGN.md section 30): pullgate
+	// channel-exec runs it, so it is checked like a used plugin.
+	if lc != nil {
+		for _, ch := range lc.Channels {
+			used[ch.Plugin], usedNew[ch.Plugin] = true, true
+		}
+	}
 	// The users that no plugin runs as come from every instance of the
 	// host, as in pullgate deliver. Without them, no plugin runs here.
 	all := slices.Clone(names)
@@ -931,7 +967,7 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	}
 	host, err := config.InstanceNames(d.o.ConfigDir)
 	all = append(all, host...)
-	var others []string
+	var others, checks []string
 	known := lc != nil && err == nil
 	for _, n := range all {
 		cfg, err := config.Load(d.o.ConfigDir, n, d.o.UID)
@@ -940,6 +976,7 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 			continue
 		}
 		others = append(others, cfg.Listener.User, cfg.Commands.CheckUser)
+		checks = append(checks, cfg.Commands.CheckUser)
 	}
 	// The verifiers of the binary: recipe fetch uses verify-gh in its own
 	// process, whatever the catalog says.
@@ -960,12 +997,27 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 		d.problem("plugins", err.Error())
 		return
 	}
+	// channel-exec runs a builtin channel from the running binary.
+	channel.UseRunningBinary(cat)
+	// The channel of listener.toml must be a channel plugin of the
+	// catalog, or pullgate channel-exec refuses to start it.
+	if lc != nil {
+		for _, ch := range lc.Channels {
+			switch e := cat.Find(ch.Plugin); {
+			case e == nil:
+				d.problem("plugin "+ch.Plugin, "the channel "+ch.Name+" of "+lc.Path+" names it, but it is not in the catalog "+path+", so pullgate channel-exec does not start it. Fix: add a [[plugin]] with this id and type = \"channel\", or name "+config.ChannelTelegram)
+			case e.Type != channel.Type:
+				d.problem("plugin "+ch.Plugin, "the channel "+ch.Name+" of "+lc.Path+" names it, but its type is "+strconv.Quote(e.Type)+", not \"channel\", so pullgate channel-exec does not start it. Fix: name a channel plugin in listener.toml")
+			}
+		}
+	}
 	// Not as root (tests), every user is the test user.
 	rules := plugin.Rules{SameUserOK: d.o.UID != 0}
 	if lc != nil {
 		rules.ListenerUser = lc.Updates.ListenerUser
+		rules.Channel = lc.Channels[0].Plugin
 	}
-	rules.Others = others
+	rules.Others, rules.CheckUsers = others, checks
 	c := &plugin.Caller{Catalog: cat, UID: d.o.UID, Rules: rules, Version: d.o.Version}
 	bad := map[string]bool{}
 	for _, p := range cat.Plugins {
@@ -1136,9 +1188,27 @@ func (d *doc) plugin(ctx context.Context, c *plugin.Caller, p plugin.Entry, rule
 		d.ok("plugin "+p.ID, "the file passes its checks")
 		return nil
 	}
-	desc, err := c.DescribeCheck(ctx, p.ID)
+	describe := c.DescribeCheck
+	if p.Type == channel.Type && d.o.UID == 0 {
+		// The channel's user never runs outside a namespace that hides
+		// root's files (DESIGN.md section 30), also for describe.
+		describe = func(ctx context.Context, id string) (*plugin.Description, error) {
+			return channel.DescribeHidden(ctx, c, id, []string{d.o.ConfigDir, d.o.StateDir, d.o.SpoolDir})
+		}
+	}
+	desc, err := describe(ctx, p.ID)
 	if err != nil {
 		return err
+	}
+	if p.Type == channel.Type {
+		if err := channel.CheckCan(desc); err != nil {
+			return err
+		}
+		if !channel.CanApprove(desc) {
+			return fmt.Errorf("plugin %s: describe says it cannot show a question and bring back a decision, so nobody can approve through it. Fix: name a channel plugin that can approve in listener.toml", p.ID)
+		}
+		d.ok("plugin "+p.ID, fmt.Sprintf("%s, version %s, %s contract %d, the approval channel: pullgate channel-exec runs it as %s", where, desc.Version, desc.Contract, desc.ContractVersion, p.UserOf(channel.OpServe)))
+		return nil
 	}
 	d.ok("plugin "+p.ID, fmt.Sprintf("%s, version %s, %s contract %d", where, desc.Version, desc.Contract, desc.ContractVersion))
 	return nil
@@ -1222,6 +1292,21 @@ func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, 
 			return
 		case st == nil || int(st.Uid) != cred.UID || fi.Mode().Perm()&0o177 != 0:
 			d.problem(what, fmt.Sprintf("the secret_file %s must be a regular file owned by %s (the user of the sink), mode 0600. Fix: chown %s %s; chmod 0600 %s", s.SecretFile, cred.Name, cred.Name, s.SecretFile, s.SecretFile))
+			return
+		}
+	}
+	if ps := cfg.PromotionSink(); !d.o.Public && ps != nil && ps.Name == s.Name && s.Plugin != sink.GitHub {
+		// The promotion rule asks this sink (DESIGN.md section 26): a
+		// plugin without the operation makes every tip wait.
+		if desc, err := sc.DescribeCheck(ctx, s.Plugin); err == nil && !desc.Has(sink.OpPromotion) {
+			d.problem(what, "[promotion] asks this sink, but the plugin "+s.Plugin+" has no operation promotion (describe), so every commit waits. Fix: set [promotion] sink to a sink of "+sink.GitHub+", or install a plugin that answers promotion")
+			return
+		}
+	}
+	if ps := cfg.PromotionSink(); ps != nil && ps.Name == s.Name {
+		// promotion reads the secret_file that publish reads.
+		if pcred, perr := p.UserFor(sink.OpPromotion, rules); perr != nil || pcred.UID != cred.UID {
+			d.problem(what, "[promotion] asks this sink, but the catalog sets another user for promotion than for publish, so it cannot read the secret_file and every commit waits. Fix: set the same user for both in "+plugin.File)
 			return
 		}
 	}

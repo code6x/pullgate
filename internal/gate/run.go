@@ -2,9 +2,12 @@ package gate
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"time"
 
@@ -164,12 +167,42 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	if err := e.Spool.Ensure(e.UID, e.Owners); err != nil {
 		return "", err
 	}
-	// A bad file is removed and is not a request: the run goes on as a
-	// normal run, with no reply and no mark against the limit.
-	requests := e.takeChecks()
+	// Bad or refused files are removed and logged, and are no request.
+	requests, refused, terr := e.takeChecks()
 	st, err := e.Dir.Load()
 	if err != nil {
+		if requests.Pause > 0 {
+			// A /pause that was taken still pauses.
+			e.pauseRequest(&state.State{})
+		}
 		return "", err
+	}
+	if terr != nil {
+		// The run stops before it fetches (fail closed), but a /pause
+		// that was taken already still pauses.
+		if requests.Pause > 0 {
+			e.pauseRequest(st)
+			_ = e.Dir.Save(st)
+		}
+		return "", terr
+	}
+	// Only bad or refused files: the path unit started this run for
+	// them. It goes on as a normal (timer) run, with no reply, at most
+	// once a minute: it counts against the limit of check requests, so a
+	// person whom root refuses cannot make the host fetch more often
+	// than /check can. It never waits longer: the timer counts from the
+	// end of the last run (OnUnitInactiveSec), so such runs must not put
+	// off the timer's fetch by more than a minute.
+	if refused > 0 && !requests.Any() {
+		now := e.now()
+		if d := now.Sub(st.CheckAt); d < CheckInterval && d > -CheckInterval {
+			e.Log.Warn("run stopped: it was started only by bad or refused requests, and a check ran less than a minute ago")
+			return CheckLimited, nil
+		}
+		st.CheckAt = now
+		if err := e.Dir.Save(st); err != nil {
+			return "", err
+		}
 	}
 	// Saved at once: a paused or off run below may end without a save,
 	// and the receipts are gone.
@@ -580,6 +613,15 @@ func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, 
 		ID: st.NextID, Code: c, SHA: tip, Base: st.Applied, Asked: now,
 		Expires: now.Add(e.Cfg.Limits.ApprovalTTL.Duration), Open: true,
 		Auto: !ask, Reapply: reapply,
+		Host: e.Cfg.Host, Instance: e.Cfg.Name, RepoSHA256: hexSHA256(e.Cfg.Repo.URL),
+		Actions: slices.Clone(state.QuestionActions), TextSHA256: hexSHA256(text),
+	}
+	if ask {
+		if e.Approval == nil {
+			// Nobody could approve it: never ask (DESIGN.md section 30).
+			return "", errors.New("no approvers are loaded for this instance, so it does not ask. Fix: run pullgate doctor, and check listener.toml and approvers")
+		}
+		nq.Channels = slices.Clone(e.Approval.Channels)
 	}
 	if ask {
 		// Saved with the question before the file exists, so a receipt
@@ -612,7 +654,7 @@ func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, 
 		e.Log.Info("auto mode: apply queued", "sha", tip)
 		return AutoQueued, nil
 	}
-	if _, err := e.Spool.SendAs(e.Owners.ListenerGID, nq.Outbox, spool.Message{Kind: spool.KindAsk, Question: nq.ID, Code: c, Expires: nq.Expires, Text: text}); err != nil {
+	if _, err := e.Spool.SendAs(e.Owners.ListenerGID, nq.Outbox, spool.Message{Kind: spool.KindAsk, Question: nq.ID, Code: c, Expires: nq.Expires, Text: text, Approvers: e.Approval.IDs(e.Approval.Inbox())}); err != nil {
 		return undo(err)
 	}
 	e.emit(sink.QuestionSent, sink.Data{SHA: tip, OldSHA: st.Applied})
@@ -626,6 +668,12 @@ func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, 
 	}
 	e.Log.Info("sent: the question is in the outbox; no receipt from the listener yet. The next run checks it", "sha", tip, "question", nq.ID)
 	return Sent, nil
+}
+
+// hexSHA256 is the SHA-256 of s, in hex.
+func hexSHA256(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
 }
 
 // CheckExitNothing is the exit status of check that means "this commit

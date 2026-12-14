@@ -282,3 +282,84 @@ func TestBuiltinSourceGitHub(t *testing.T) {
 		t.Fatal(out)
 	}
 }
+
+// [promotion] that names a sink whose plugin has no operation promotion
+// is a problem: every commit would wait (code6x/pullgate#131).
+func TestPromotionSinkWithoutTheOperation(t *testing.T) {
+	f := newFix(t)
+	me, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops := filepath.Join(f.base, "ops")
+	f.write("ops", `"describe","publish"`, 0o600)
+	body := "#!/bin/sh\necho '{\"id\":\"example.tools/sink-one\",\"version\":\"1.0.0\",\"contract\":\"sink\",\"contract_version\":1,\"operations\":['\"$(cat " + ops + ")\"'],\"can\":[\"event\"]}'\n"
+	f.write("etc/sink-one", body, 0o755)
+	sum := sha256.Sum256([]byte(body))
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.tools/sink-one\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "sink-one")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n", 0o644)
+	cfgPath := filepath.Join(f.base, "etc", name+".toml")
+	b, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/"+name+".toml", string(b)+"\n[promotion]\nfrom = \"test-host\"\nsink = \"hooks\"\n\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-one\"\n", 0o600)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "[promotion] asks this sink, but the plugin example.tools/sink-one has no operation promotion") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	f.write("ops", `"describe","publish","promotion"`, 0o600)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	// promotion as another user than publish cannot read the secret.
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.tools/sink-one\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "sink-one")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n[plugin.users]\npromotion = \"nobody\"\n", 0o644)
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "another user for promotion than for publish") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+}
+
+// Doctor checks the approval channel of listener.toml like a used
+// plugin: its file, its pin, its user and describe (DESIGN.md section
+// 30).
+func TestChannelPlugin(t *testing.T) {
+	f := newFix(t)
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "plugin code6x.pullgate/channel-telegram: ") || !strings.Contains(f.out.String(), "the approval channel: pullgate channel-exec runs it as") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	for name, tc := range map[string]struct{ script, want string }{
+		"cannot approve": {"#!/bin/sh\ncat >/dev/null\necho '" + strings.Replace(channelDescribe, `"question","decision",`, "", 1) + "'\n", "cannot show a question"},
+		"question alone": {"#!/bin/sh\ncat >/dev/null\necho '" + strings.Replace(channelDescribe, `"decision",`, "", 1) + "'\n", "go together"},
+		"another word":   {"#!/bin/sh\ncat >/dev/null\necho '" + strings.Replace(channelDescribe, `"notice"`, `"approve"`, 1) + "'\n", "not a word of the channel contract"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFix(t)
+			f.channelScript = tc.script
+			f.write("etc/"+plugin.File, "", 0o644)
+			if n := f.run(); n == 0 || !strings.Contains(f.out.String(), tc.want) {
+				t.Fatalf("%d problems:\n%s", n, f.out.String())
+			}
+		})
+	}
+	// A channel file that changed after the catalog pinned it.
+	f = newFix(t)
+	if err := os.WriteFile(filepath.Join(f.base, "etc", "channel-telegram"), []byte("#!/bin/sh\necho changed\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "plugin code6x.pullgate/channel-telegram: ") || !strings.Contains(f.out.String(), "SHA-256") {
+		t.Fatalf("a changed channel: %d problems:\n%s", n, f.out.String())
+	}
+	// A channel plugin that is not in the catalog, or of another type.
+	f = newFix(t)
+	f.noChannel = true
+	f.write("etc/"+plugin.File, "", 0o644)
+	// The builtin entry is the binary in /usr/local/bin: replace it by a
+	// sink of the same id.
+	me, _ := user.Current()
+	sum := sha256.Sum256([]byte("#!/bin/sh\n"))
+	if err := os.WriteFile(filepath.Join(f.base, "etc", "not-a-channel"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"code6x.pullgate/channel-telegram\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "not-a-channel")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n", 0o644)
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "its type is \"sink\", not \"channel\"") {
+		t.Fatalf("a channel of another type: %d problems:\n%s", n, f.out.String())
+	}
+}

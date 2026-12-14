@@ -168,7 +168,9 @@ func newRig(t *testing.T) *rig {
 		r.enabled[u] = true
 	}
 	yes := true
-	cfg := &config.Listener{Instances: []string{"config-repo"}, SpoolDir: filepath.Join(base, "spool"), Updates: config.Updates{Check: &yes, ListenerUser: "pullgate", GH: gh}}
+	cfg := &config.Listener{Instances: []string{"config-repo"}, SpoolDir: filepath.Join(base, "spool"), Updates: config.Updates{Check: &yes, ListenerUser: "pullgate", GH: gh},
+		Channels:  []config.Channel{{Name: "telegram", Plugin: config.ChannelTelegram}},
+		Approvers: []config.Approver{{Name: "owner", Channel: "telegram", ID: testOwner, Update: true}, {Name: "helper", Channel: "telegram", ID: testHelper}}}
 	r.spool = spool.Dirs{Base: cfg.SpoolDir, Name: spool.SelfName}
 	r.u = &Updater{
 		Cfg: cfg, StateDir: filepath.Join(base, "state", spool.SelfName), Spool: r.spool,
@@ -346,7 +348,7 @@ func (r *rig) outbox() []spool.Message {
 // update sends /update and runs root.
 func (r *rig) update() (Result, []spool.Message) {
 	r.t.Helper()
-	if err := r.spool.WriteCheck(); err != nil {
+	if err := r.spool.WriteCheck(testOwner); err != nil {
 		r.t.Fatal(err)
 	}
 	r.now = r.now.Add(CheckInterval)
@@ -357,7 +359,7 @@ func (r *rig) update() (Result, []spool.Message) {
 // tap answers the open question as the listener does, and runs root.
 func (r *rig) tap(code, action string) (Result, []spool.Message) {
 	r.t.Helper()
-	if err := r.spool.WriteApproval(spool.Approval{Code: code, Action: action}); err != nil {
+	if err := r.spool.WriteApproval(spool.Approval{QuestionID: code, Action: action, Approver: testOwner}); err != nil {
 		r.t.Fatal(err)
 	}
 	res := r.run()
@@ -696,7 +698,7 @@ func TestCrashInTheSwap(t *testing.T) {
 			r := newRig(t)
 			q := r.ask(release{version: "0.3.0"})
 			r.u.Crash = func(s string) bool { return s == step }
-			if err := r.spool.WriteApproval(spool.Approval{Code: q.Code, Action: "apply"}); err != nil {
+			if err := r.spool.WriteApproval(spool.Approval{QuestionID: q.Code, Action: "apply", Approver: testOwner}); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := r.u.Run(context.Background()); !errors.Is(err, errCrash) {
@@ -773,7 +775,7 @@ func TestUpdateRequestLimit(t *testing.T) {
 	r := newRig(t)
 	r.publish(release{version: installed})
 	r.update()
-	if err := r.spool.WriteCheck(); err != nil {
+	if err := r.spool.WriteCheck(testOwner); err != nil {
 		t.Fatal(err)
 	}
 	r.now = r.now.Add(time.Second)
@@ -1117,4 +1119,104 @@ func TestUpdateWithoutUpdatesGH(t *testing.T) {
 			t.Error("verify-release ran without a gh")
 		}
 	})
+}
+
+// testOwner is the Telegram ID of the approver with update = true;
+// testHelper is an approver without it.
+const (
+	testOwner  = "111"
+	testHelper = "333"
+)
+
+// TestUpdateNeedsAnUpdateApprover: only an [[approver]] with update =
+// true may approve an update (DESIGN.md section 30). Any other decision
+// is refused, installs nothing and leaves the question open.
+func TestUpdateNeedsAnUpdateApprover(t *testing.T) {
+	r := newRig(t)
+	q := r.ask(release{version: "0.3.0"})
+	for _, bad := range []spool.Approval{
+		{QuestionID: q.Code, Action: "apply", Approver: testHelper}, // an approver without update = true
+		{QuestionID: q.Code, Action: "apply", Approver: "999"},      // not an approver
+		{QuestionID: q.Code, Action: "apply", Approver: testOwner, Evidence: []byte(`{"sig":"x"}`)},
+	} {
+		if err := r.spool.WriteApproval(bad); err != nil {
+			t.Fatal(err)
+		}
+		if res := r.run(); res != ResNothing {
+			t.Fatalf("%+v: got %q, want nothing", bad, res)
+		}
+		if r.binSays() != "pullgate "+installed || len(r.calls) != 0 {
+			t.Fatalf("%+v must install nothing", bad)
+		}
+	}
+	if res, ms := r.tap(q.Code, "apply"); res != ResInstalled {
+		t.Fatalf("the owner's tap must still install: %q %+v", res, ms)
+	}
+}
+
+// TestUpdateRequestNeedsAnUpdateApprover: /update names its approver, and
+// root takes it only from an approver with update = true (DESIGN.md
+// section 30). Another approver's request, or a stranger's, is removed
+// and does nothing.
+func TestUpdateRequestNeedsAnUpdateApprover(t *testing.T) {
+	for _, who := range []string{testHelper, "999"} {
+		r := newRig(t)
+		r.u.Version = "dev"
+		if err := r.spool.WriteCheck(who); err != nil {
+			t.Fatal(err)
+		}
+		r.now = r.now.Add(CheckInterval)
+		if res := r.run(); res != ResDev {
+			t.Fatalf("%s: got %q", who, res)
+		}
+		if ms := r.outbox(); len(ms) != 0 {
+			t.Fatalf("%s: a refused /update must get no answer: %d messages", who, len(ms))
+		}
+		if r.spool.HasCheck() {
+			t.Fatalf("%s: the refused request must be removed", who)
+		}
+	}
+	r := newRig(t)
+	r.u.Version = "dev"
+	if _, ms := r.update(); len(ms) != 1 {
+		t.Fatalf("the owner's /update gets the answer: %d messages", len(ms))
+	}
+}
+
+// TestRefusedUpdateRequestLooksForNothing: a refused /update ends the run
+// that the path unit started for it: root does not look for a release.
+func TestRefusedUpdateRequestLooksForNothing(t *testing.T) {
+	r := newRig(t)
+	r.publish(release{version: "0.3.0"})
+	if err := r.spool.WriteCheck(testHelper); err != nil {
+		t.Fatal(err)
+	}
+	r.now = r.now.Add(CheckInterval)
+	if res := r.run(); res != ResNothing {
+		t.Fatalf("got %q", res)
+	}
+	if _, err := os.Stat(filepath.Join(r.web, "gh-calls")); err == nil {
+		t.Fatal("a refused /update must not look for a release")
+	}
+	if ms := r.outbox(); len(ms) != 0 {
+		t.Fatalf("no notice: %d messages", len(ms))
+	}
+}
+
+// TestUpdateSpoolTakesOnlyUpdate: in the spool of the updates only the
+// command update counts; a status file there, also of an update
+// approver, is refused and makes root look for nothing.
+func TestUpdateSpoolTakesOnlyUpdate(t *testing.T) {
+	r := newRig(t)
+	r.publish(release{version: "0.3.0"})
+	if err := os.WriteFile(filepath.Join(r.spool.CheckDir(), spool.RequestStatus), []byte(`{"command":"status","approvers":["`+testOwner+`"]}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.now = r.now.Add(CheckInterval)
+	if res := r.run(); res != ResNothing {
+		t.Fatalf("got %q", res)
+	}
+	if _, err := os.Stat(filepath.Join(r.web, "gh-calls")); err == nil {
+		t.Fatal("a status file in the spool of the updates must not look for a release")
+	}
 }

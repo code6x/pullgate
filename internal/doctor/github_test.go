@@ -228,9 +228,10 @@ func TestGitHubTokenUnderRootGetsNoMigration(t *testing.T) {
 	}
 }
 
-// With [promotion], the old block stays: the promotion rule reads GitHub
-// with its token, so doctor prints no [[sink]] in its place.
-func TestGitHubOldBlockStaysWithPromotion(t *testing.T) {
+// With [promotion], doctor prints the migration too: the promotion rule
+// asks the sink of sink-github, also the [[sink]] that replaces the block
+// (code6x/pullgate#131).
+func TestGitHubOldBlockMigratesWithPromotion(t *testing.T) {
 	f := newFix(t)
 	withGitHub(f, "http://127.0.0.1:9")
 	p := filepath.Join(f.base, "etc", name+".toml")
@@ -238,13 +239,27 @@ func TestGitHubOldBlockStaysWithPromotion(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.write("etc/"+name+".toml", string(b)+"\n[promotion]\nfrom = \"test-host\"\n", 0o600)
+	old := string(b)
+	f.write("etc/"+name+".toml", old+"\n[promotion]\nfrom = \"test-host\"\n", 0o600)
 	if n := f.run(); n != 0 {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
 	}
 	out := f.out.String()
-	if !strings.Contains(out, "Keep it: [promotion] reads GitHub with its token") || strings.Contains(out, "  [[sink]]") || strings.Contains(out, "useradd") {
+	if strings.Contains(out, "Keep it") || !strings.Contains(out, "  [[sink]]") || !strings.Contains(out, "useradd") {
 		t.Fatal(out)
+	}
+	var lines []string
+	for _, l := range strings.Split(out, "\n") {
+		if _, rest, ok := strings.Cut(l, "github "+name+":   "); ok {
+			lines = append(lines, rest)
+		}
+	}
+	i := strings.Index(old, "\n[github]")
+	text := strings.ReplaceAll(strings.Join(lines, "\n"), NewGitHubTokenFile(name), filepath.Join(f.base, "etc", name+".github-token"))
+	f.write("etc/"+name+".toml", old[:i]+"\n[promotion]\nfrom = \"test-host\"\n"+text+"\n", 0o600)
+	cfg, err := config.Load(filepath.Join(f.base, "etc"), name, f.o.UID)
+	if err != nil || cfg.GitHub != nil || cfg.PromotionSink() == nil || cfg.PromotionSink().Legacy {
+		t.Fatalf("the printed lines with [promotion]: %v", err)
 	}
 }
 

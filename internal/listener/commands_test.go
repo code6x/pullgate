@@ -164,7 +164,7 @@ func TestAskAgainNewAndOldName(t *testing.T) {
 	for _, name := range []string{"/ask_again", "/ask-again"} {
 		f := newL(t)
 		f.say(owner, chat, name+" "+inst, false)
-		r, bad, err := f.d.TakeRequests(os.Geteuid())
+		r, bad, err := f.d.TakeRequests(os.Geteuid(), allowAll)
 		if r != (spool.Requests{AskAgain: 1}) || len(bad) != 0 || err != nil {
 			t.Fatalf("%s: requests %+v %v %v", name, r, bad, err)
 		}
@@ -215,15 +215,15 @@ func TestNoOldAskAgainInTexts(t *testing.T) {
 func TestDoctorCommand(t *testing.T) {
 	f, d2 := newL2(t)
 	f.say(owner, chat, "/doctor", false)
-	r1, _, _ := f.d.TakeRequests(os.Geteuid())
-	r2, _, _ := d2.TakeRequests(os.Geteuid())
+	r1, _, _ := f.d.TakeRequests(os.Geteuid(), allowAll)
+	r2, _, _ := d2.TakeRequests(os.Geteuid(), allowAll)
 	if r1 != (spool.Requests{Doctor: 1}) || r2 != (spool.Requests{Doctor: 1}) {
 		t.Fatalf("/doctor: %+v %+v", r1, r2)
 	}
 	f.now = f.now.Add(2 * RequestGap)
 	f.say(owner, chat, "/doctor "+inst2, false)
-	r1, _, _ = f.d.TakeRequests(os.Geteuid())
-	r2, _, _ = d2.TakeRequests(os.Geteuid())
+	r1, _, _ = f.d.TakeRequests(os.Geteuid(), allowAll)
+	r2, _, _ = d2.TakeRequests(os.Geteuid(), allowAll)
 	if r1.Any() || r2 != (spool.Requests{Doctor: 1}) {
 		t.Fatalf("/doctor NAME: %+v %+v", r1, r2)
 	}

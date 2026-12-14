@@ -21,6 +21,7 @@ import (
 
 	"github.com/code6x/pullgate"
 	"github.com/code6x/pullgate/internal/bootstrap"
+	"github.com/code6x/pullgate/internal/channel"
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/doctor"
 	"github.com/code6x/pullgate/internal/gate"
@@ -58,7 +59,10 @@ commands:
   status NAME [--ask-again] [--pause] [--resume]
                  --ask-again: ask about the last tip again; it also closes
                  an open question for it, so the next run sends a new one
-  listen [--config FILE]   the Telegram listener (its own user)
+  channel-exec [NAME]      as root, from its unit: check the approval
+                           channel of listener.toml, hide root's files,
+                           and run it as its own user
+  listen [--config FILE]   the Telegram listener of older units (its own user)
   update [--config FILE]   look for a new release of pullgate, and install
                  one after a tap (pullgate-update.service runs it, as root)
   units          print the units this binary carries, as JSON
@@ -102,6 +106,27 @@ commands:
                  pullgate apply start them
   version`
 
+// sinkCaller is the caller of the sinks of cfg: deliver hands them the
+// events, and pullgate run asks the promotion sink (DESIGN.md sections
+// 26 and 28).
+func sinkCaller(cfg *config.Instance, configDir string, euid uint32) (*plugin.Caller, error) {
+	cat, err := plugin.Load(filepath.Join(configDir, plugin.File), euid, plugin.Builtins)
+	if err != nil {
+		return nil, err
+	}
+	// The old [github] block runs as root, as before (DESIGN.md section 22).
+	sink.Legacy(cat, cfg, euid)
+	// No plugin runs as the listener user or a check user of any
+	// instance of the host. Fail closed: without the list, no call.
+	others, err := plugin.HostUsers(configDir, euid)
+	if err != nil {
+		return nil, err
+	}
+	others = append(others, cfg.Commands.CheckUser)
+	return &plugin.Caller{Catalog: cat, UID: euid, Version: version,
+		Rules: plugin.Rules{ListenerUser: cfg.Listener.User, Others: others, SameUserOK: euid != 0}}, nil
+}
+
 // deliverCmd is pullgate deliver NAME: it hands the queued events to the
 // sinks, outside the instance lock (DESIGN.md section 28).
 func deliverCmd(ctx context.Context, log *slog.Logger, name, configDir, stateDir string, euid uint32) int {
@@ -113,23 +138,11 @@ func deliverCmd(ctx context.Context, log *slog.Logger, name, configDir, stateDir
 	if len(cfg.Sinks) == 0 {
 		return 0
 	}
-	cat, err := plugin.Load(filepath.Join(configDir, plugin.File), euid, plugin.Builtins)
-	if err != nil {
-		log.Error("plugins", "err", err)
-		return 78
-	}
-	// The old [github] block runs as root, as before (DESIGN.md section 22).
-	sink.Legacy(cat, cfg, euid)
-	// No plugin runs as the listener user or a check user of any
-	// instance of the host. Fail closed: without the list, no delivery.
-	others, err := plugin.HostUsers(configDir, euid)
+	c, err := sinkCaller(cfg, configDir, euid)
 	if err != nil {
 		log.Error("no delivery", "err", err)
 		return 78
 	}
-	others = append(others, cfg.Commands.CheckUser)
-	c := &plugin.Caller{Catalog: cat, UID: euid, Version: version,
-		Rules: plugin.Rules{ListenerUser: cfg.Listener.User, Others: others, SameUserOK: euid != 0}}
 	d := &sink.Deliverer{Cfg: cfg, Dir: sink.Dir(filepath.Join(stateDir, name)), UID: euid, Plugin: c, Log: log}
 	if err := d.Run(ctx); err != nil {
 		log.Error("deliver", "err", err)
@@ -343,6 +356,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 			log.Error("setup", "err", err)
 			return 78
 		}
+		// Who may approve comes from root's listener.toml (DESIGN.md
+		// section 30). A config that cannot approve is an error for run
+		// and apply, which ask and decide. status (the pause, the
+		// resume), drift and the apply after a boot do not need it: they
+		// go on with no approvers, so every decision stays refused.
+		lc, err := config.LoadListenerForUpdate(filepath.Join(*configDir, "listener.toml"), euid)
+		if err == nil {
+			env.Approval, err = config.ApprovalFor(cfg, lc)
+		}
+		if err != nil {
+			env.Approval = nil
+			if cmd == "run" || (cmd == "apply" && !afterBoot) {
+				log.Error("config: nobody can approve this instance", "err", err)
+				return 78
+			}
+			log.Warn("config: nobody can approve this instance; going on without approvers", "err", err)
+		}
 		switch cmd {
 		case "run":
 			// /doctor from Telegram: root runs the checks that need no
@@ -354,6 +384,16 @@ func run(args []string, stdout, stderr io.Writer) int {
 					Units: pullgate.Units(), Enable: pullgate.Enable,
 					Systemctl: doctor.Systemctl, ReadAs: doctor.ReadAs,
 				})
+			}
+			// The promotion rule asks a sink (DESIGN.md section 26). A
+			// catalog that cannot be loaded is no stop: the rule waits.
+			if cfg.Promotion != nil {
+				c, err := sinkCaller(cfg, *configDir, euid)
+				if err != nil {
+					log.Error("promotion: the plugin catalog; the promotion rule waits", "err", err)
+				} else {
+					env.Plugins = c
+				}
 			}
 			res, err := env.Run(ctx)
 			return done(log, string(res), err)
@@ -397,6 +437,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "instances":
 		return instancesCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
+	case "channel-exec":
+		// The approval channel of listener.toml, checked and isolated by
+		// root, then run as its own user (DESIGN.md section 30). The
+		// unit pullgate-listen.service starts it (ExecStart=!…).
+		if len(rest) > 2 || (len(rest) == 2 && !config.ValidName(rest[1])) {
+			return usageErr(stderr, "give pullgate channel-exec [NAME]: NAME is the name of a [[channel]] of listener.toml")
+		}
+		e := &channel.Exec{ConfigDir: *configDir, StateDir: *stateDir, SpoolDir: *spoolDir, Version: version, Log: log.With("step", "channel-exec")}
+		if len(rest) == 2 {
+			e.Name = rest[1]
+		}
+		err := e.Run(ctx)
+		log.Error("channel-exec", "err", err)
+		return 78
 	case "listen":
 		lf := flag.NewFlagSet("listen", flag.ContinueOnError)
 		lf.SetOutput(io.Discard)
@@ -590,6 +644,22 @@ func run(args []string, stdout, stderr io.Writer) int {
 func recipeUpdate(ctx context.Context, log *slog.Logger, args []string, configDir string, euid uint32, stdout, stderr io.Writer) int {
 	u := &bootstrap.Update{EtcDir: configDir, Name: args[1], Use: args[0] == "use", Out: stdout, Now: time.Now,
 		Fetcher: &recipe.Fetcher{Dir: recipe.DefaultDir, UID: 0, Out: stdout}}
+	// A recipe of another release source than a GitHub URL goes through
+	// that source of the catalog, after its checks (DESIGN.md sections
+	// 21 and 31). source-github of the binary runs in this process.
+	u.SourceFor = func(id string) (source.Caller, error) {
+		cv, err := catalogVerifier(configDir, euid)
+		if err == nil {
+			err = source.CheckCatalog(cv.Catalog, cv.Rules, id)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if e := cv.Catalog.Find(id); e != nil && e.Builtin {
+			return nil, nil
+		}
+		return cv, nil
+	}
 	flags := args[2:]
 	if u.Use {
 		if len(args) < 3 {

@@ -5,9 +5,11 @@
 package sink
 
 import (
+	"context"
 	"encoding/json"
 	"os/user"
 	"strconv"
+	"time"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/plugin"
@@ -20,10 +22,13 @@ const Type = "sink"
 const ContractVersion = 1
 
 // The operations of a sink. check is optional: pullgate doctor --sinks
-// runs it; it must change nothing.
+// runs it; it must change nothing. promotion is optional: the promotion
+// rule asks it (DESIGN.md section 26); it reads only, and gets only a
+// SHA, never the commit.
 const (
-	OpPublish = "publish"
-	OpCheck   = "check"
+	OpPublish   = "publish"
+	OpCheck     = "check"
+	OpPromotion = "promotion"
 )
 
 // The answers of publish.
@@ -38,6 +43,7 @@ const (
 	CanDeployment   = "deployment"
 	CanCommitStatus = "commit_status"
 	CanEvent        = "event"
+	CanPromotion    = "promotion"
 )
 
 // DefaultUser is the user of the sinks that pullgate ships, unless the
@@ -55,8 +61,9 @@ const GitHub = Owner + "sink-github"
 
 func init() {
 	plugin.Register(Type, plugin.Contract{Version: ContractVersion, Ops: map[string]plugin.Op{
-		OpPublish: {},
-		OpCheck:   {Optional: true},
+		OpPublish:   {},
+		OpCheck:     {Optional: true},
+		OpPromotion: {Optional: true},
 	}})
 	plugin.Builtins = append(plugin.Builtins, Builtin("sink-http"), Builtin("sink-github"))
 }
@@ -114,6 +121,48 @@ type PublishOut struct {
 	// Alert is a fixed text for the owner, such as "the token is
 	// refused". pullgate run sends it as a notice, at most once a day.
 	Alert string `json:"alert,omitempty"`
+}
+
+// PromotionIn is the data of promotion: has SHA had success in the
+// environment From, and nothing failed there since; by root's clock Now.
+type PromotionIn struct {
+	Settings   json.RawMessage `json:"settings"`
+	SecretFile string          `json:"secret_file,omitempty"`
+	From       string          `json:"from"`
+	SHA        string          `json:"sha"`
+	Now        time.Time       `json:"now"`
+}
+
+// The verdicts of promotion. Anything else, and every failure of the
+// call, is a wait (fail closed).
+const (
+	PromoOK        = "ok"          // a success of SHA in From, and nothing failed since
+	PromoNoSuccess = "no-success"  // no success of SHA in From yet
+	PromoFailure   = "failure"     // a failure or an error in From after the success
+	PromoWait      = "unreachable" // the answer is not known
+)
+
+// PromoFuture is how far after root's clock a success may be dated and
+// still count (DESIGN.md section 26, rule 1): the clocks of two hosts
+// differ a little.
+const PromoFuture = 5 * time.Minute
+
+// PromotionOut is the answer of promotion.
+type PromotionOut struct {
+	Verdict string `json:"verdict"`
+	// Since is the first success of SHA in From (ok, failure).
+	Since time.Time `json:"since,omitzero"`
+	// Failure is the newest failure or error after Since (failure).
+	Failure time.Time `json:"failure,omitzero"`
+	Reason  string    `json:"reason,omitempty"`
+	// Alert is a fixed text for the owner, such as "the token is
+	// refused". pullgate run sends it as a notice, at most once a day.
+	Alert string `json:"alert,omitempty"`
+}
+
+// Promoter is a sink that answers promotion; sink-github is one.
+type Promoter interface {
+	Promotion(ctx context.Context, in PromotionIn) PromotionOut
 }
 
 // CheckIn is the data of check.

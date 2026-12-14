@@ -1,8 +1,8 @@
-// Package ghpromo reads the GitHub deployments of another environment for
-// the promotion rule (DESIGN.md section 26). Every call is a GET. The
-// posts of section 22 are the sink plugin sink-github's, not this
-// package's.
-package ghpromo
+// Package promo reads the GitHub deployments of another environment for
+// the promotion rule (DESIGN.md section 26), for the operation promotion
+// of sink-github. Every call is a GET. It runs in the sink plugin, as the
+// sink's user, never in root's run (code6x/pullgate#131).
+package promo
 
 import (
 	"bytes"
@@ -60,9 +60,9 @@ type Client struct {
 
 func (c *Client) repoURL() string { return c.API + "/repos/" + c.Repository }
 
-// RefusedText is the notice when GitHub refuses the token.
-func RefusedText(instance, repo string) string {
-	return "the GitHub token of instance " + instance + " is refused: make a new one for " + repo + " with Deployments: read and write"
+// RefusedText is the alert when GitHub refuses the token.
+func RefusedText(repo string) string {
+	return "GitHub refused the token of sink-github: make a new one for " + repo + " with Deployments: read and write"
 }
 
 func rateLimited(hdr http.Header, ans []byte) bool {

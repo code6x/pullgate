@@ -274,6 +274,12 @@ type Instance struct {
 	// Sinks are the optional [[sink]] blocks: the plugins that get the
 	// lifecycle events of this instance (DESIGN.md section 28).
 	Sinks []Sink `toml:"sink"`
+	// Approvers is the optional subset of the [[approver]] names of
+	// listener.toml who may approve this instance (DESIGN.md section 30).
+	// nil: every approver. An empty list is an error.
+	Approvers *[]string `toml:"approvers"`
+	// ApprovalLevel is "chat" (the default) or "signed".
+	ApprovalLevel string `toml:"approval_level"`
 }
 
 // Sink is one [[sink]] block: one plugin of the catalog that gets the
@@ -450,9 +456,13 @@ type GitHub struct {
 // Promotion is the [promotion] block of an instance (DESIGN.md section
 // 26).
 type Promotion struct {
-	// From is the GitHub deployments environment, of the repo of
-	// [github], where a commit must have had success first.
+	// From is the GitHub deployments environment, of the repo of the
+	// sink, where a commit must have had success first.
 	From string `toml:"from"`
+	// Sink is the name of the [[sink]] that answers the promotion rule
+	// (its plugin has the promotion operation). "" is the one sink of
+	// sink-github: a [[sink]], or the old [github] block.
+	Sink string `toml:"sink,omitempty"`
 	// MinAgeText is min_age as the owner wrote it ("" when not set), so a
 	// recipe rewrite keeps the block as it is. MinAge is its value.
 	MinAgeText string        `toml:"min_age,omitempty"`
@@ -469,14 +479,19 @@ func (c *Instance) validatePromotion() error {
 		return nil
 	}
 	switch {
-	case c.GitHub == nil:
-		return c.errf("[promotion]", "it needs the [github] block: promotion reads the GitHub deployments of the repo with its token. Fix: add [github], or remove [promotion]")
 	case p.From == "":
 		return c.errf("[promotion] from", "it is missing. Fix: set the GitHub deployments environment of the host that applies a commit first, like \"test-host\"")
 	case !ValidName(p.From):
 		return c.errf("[promotion] from", "%q is not a valid name. Fix: use [a-z0-9][a-z0-9-]{0,31}, the environment of another host", p.From)
-	case p.From == c.GitHub.Environment:
-		return c.errf("[promotion] from", "%q is the environment of this instance ([github] environment). Fix: set the environment of the host that applies a commit first", p.From)
+	}
+	s, err := c.promotionSink()
+	if err != nil {
+		return err
+	}
+	// The settings of sink-github name this instance's environment;
+	// another plugin's settings mean what that plugin says.
+	if env, _ := s.Settings["environment"].(string); s.Plugin == LegacyGitHubPlugin && env != "" && p.From == env {
+		return c.errf("[promotion] from", "%q is the environment of this instance (the settings of sink %s). Fix: set the environment of the host that applies a commit first", p.From, s.Name)
 	}
 	p.MinAge = 0
 	if p.MinAgeText != "" {
@@ -489,9 +504,44 @@ func (c *Instance) validatePromotion() error {
 	return nil
 }
 
-// MaxGitHubToken is the largest GitHub token file that root reads (for
-// the promotion rule).
-const MaxGitHubToken = 1024
+// PromotionSink is the [[sink]] that answers the promotion rule, or nil
+// without [promotion]. validate has checked that it exists.
+func (c *Instance) PromotionSink() *Sink {
+	if c.Promotion == nil {
+		return nil
+	}
+	s, err := c.promotionSink()
+	if err != nil {
+		return nil
+	}
+	return s
+}
+
+func (c *Instance) promotionSink() (*Sink, error) {
+	p := c.Promotion
+	if p.Sink != "" {
+		for i := range c.Sinks {
+			if c.Sinks[i].Name == p.Sink {
+				return &c.Sinks[i], nil
+			}
+		}
+		return nil, c.errf("[promotion] sink", "%q is not the name of a [[sink]]. Fix: name the [[sink]] whose plugin answers promotion, like the sink of %s", p.Sink, LegacyGitHubPlugin)
+	}
+	var found *Sink
+	for i := range c.Sinks {
+		if c.Sinks[i].Plugin != LegacyGitHubPlugin {
+			continue
+		}
+		if found != nil {
+			return nil, c.errf("[promotion] sink", "it is not set, and there are two sinks of %s (%s and %s). Fix: set sink to the name of the one whose repository and token the rule reads", LegacyGitHubPlugin, found.Name, c.Sinks[i].Name)
+		}
+		found = &c.Sinks[i]
+	}
+	if found == nil {
+		return nil, c.errf("[promotion]", "it needs a sink that reads the GitHub deployments of the repo: a [[sink]] of %s, or the old [github] block. Fix: add that [[sink]], or remove [promotion]", LegacyGitHubPlugin)
+	}
+	return found, nil
+}
 
 // DefaultGitHubAPI is the GitHub API that [github] api_url defaults to.
 const DefaultGitHubAPI = "https://api.github.com"
@@ -707,9 +757,6 @@ func (c *Instance) validate() error {
 	if err := c.validateGitHub(); err != nil {
 		return err
 	}
-	if err := c.validatePromotion(); err != nil {
-		return err
-	}
 	if err := c.legacyGitHub(); err != nil {
 		return err
 	}
@@ -719,7 +766,37 @@ func (c *Instance) validate() error {
 	if err := c.validateSinks(); err != nil {
 		return err
 	}
+	if err := c.validatePromotion(); err != nil {
+		return err
+	}
+	if err := c.validateApproval(); err != nil {
+		return err
+	}
 	return validatePlatform(c)
+}
+
+func (c *Instance) validateApproval() error {
+	if c.Approvers != nil {
+		if len(*c.Approvers) == 0 {
+			return c.errf("approvers", "the list is empty, so nobody can approve. Fix: name the approvers of listener.toml who may approve, or remove the key for all of them")
+		}
+		seen := map[string]bool{}
+		for _, n := range *c.Approvers {
+			if !ValidName(n) {
+				return c.errf("approvers", "%q is not an approver name. Fix: use the name of an [[approver]] of listener.toml", n)
+			}
+			if seen[n] {
+				return c.errf("approvers", "%q is listed twice. Fix: list each name once", n)
+			}
+			seen[n] = true
+		}
+	}
+	switch c.ApprovalLevel {
+	case "", LevelChat, LevelSigned:
+	default:
+		return c.errf("approval_level", "%q is not a level. Fix: use \"chat\" or \"signed\", or remove the key", c.ApprovalLevel)
+	}
+	return nil
 }
 
 // Load reads the instance config NAME from dir. The file must be owned by
@@ -837,6 +914,16 @@ type Listener struct {
 	StateFile string   `toml:"state_file"`
 	APIURL    string   `toml:"api_url"`
 	Updates   Updates  `toml:"updates"`
+	// Channels and Approvers are the [[channel]] and [[approver]] tables
+	// (DESIGN.md section 30). The old keys owner_id, chat_id, api_url
+	// and token_file map to one of each (Legacy); then TokenFile,
+	// ChatID and APIURL hold the values of the Telegram channel.
+	Channels  []Channel  `toml:"channel"`
+	Approvers []Approver `toml:"approver"`
+	// ApprovalLevel is the floor of every instance: "chat" (default).
+	ApprovalLevel string `toml:"approval_level"`
+	// Legacy is set when the file uses the old keys.
+	Legacy bool `toml:"-"`
 }
 
 // Updates is the [updates] table of the listener config: the updates of
@@ -883,22 +970,23 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 	if err := decodeFile(path, c); err != nil {
 		return nil, err
 	}
+	// The old keys are told apart from the new tables before the
+	// defaults fill api_url and token_file.
+	if err := c.normalizeChannels(); err != nil {
+		return nil, err
+	}
 	listenerDefaults(c)
 	if c.Updates.ListenerUser == "" {
 		c.Updates.ListenerUser = "pullgate"
 	}
-	switch {
-	case c.TokenFile == "" && needToken:
-		return nil, fmt.Errorf("%s: token_file: it is missing. Fix: set token_file, or give a systemd credential named bot-token", path)
-	case c.OwnerID <= 0:
-		return nil, fmt.Errorf("%s: owner_id: it is missing. Fix: set the Telegram user ID of the owner", path)
-	case c.ChatID == 0:
-		return nil, fmt.Errorf("%s: chat_id: it is missing. Fix: set the chat ID (the private chat with the owner)", path)
-	case len(c.Instances) == 0:
-		return nil, fmt.Errorf("%s: instances: the list is empty. Fix: list the instance names", path)
-	}
 	if err := CheckAPIURL(c.APIURL, "https://api.telegram.org"); err != nil {
 		return nil, fmt.Errorf("%s: api_url: %w", path, err)
+	}
+	switch {
+	case c.TokenFile == "" && needToken:
+		return nil, fmt.Errorf("%s: secret_file of the channel %s: it is missing. Fix: set secret_file (or token_file in the old form), or give a systemd credential named bot-token", path, c.Channels[0].Name)
+	case len(c.Instances) == 0:
+		return nil, fmt.Errorf("%s: instances: the list is empty. Fix: list the instance names", path)
 	}
 	for _, n := range c.Instances {
 		if !ValidName(n) {

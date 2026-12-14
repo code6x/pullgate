@@ -13,8 +13,10 @@ the host applies it, with a health check and a rollback or a hold.
   when a newer commit arrives in between.
 - **No code from the new commit runs before Apply.** Optional `check` and
   `summary` commands read the commit as data, as an unprivileged user.
-- **The listener opens no port.** On Linux it runs as its own user and
-  holds the bot token. On Windows it runs inside the SYSTEM agent.
+- **The listener opens no port.** On Linux it is the approval channel
+  channel-telegram: root checks it and hides its own files from it, then
+  it runs as its own user and holds the bot token. On Windows it runs
+  inside the SYSTEM agent.
 - **Forward only** by default. A force push or an older commit is refused.
 - **Root never runs git in a directory another user can write.**
 
@@ -33,7 +35,7 @@ timer ──> pullgate run NAME (root)
             fetch ─> read the commit ─> check, summary (check_user)
             ─> question into the outbox
                      │
-pullgate listen (own user, holds the token) ─> Telegram ─> owner taps Apply
+channel-telegram (own user, holds the token) ─> Telegram ─> owner taps Apply
                      │
             approval (only a one-time code) into the inbox
                      │
@@ -95,7 +97,8 @@ and never to another host after a redirect. Any GitHub token works; it
 needs no permissions for a public repository. The script reads it once,
 removes it from the environment of every program it runs (gh and the new
 pullgate get no token), and gives it to curl on its standard input, never
-on a command line. It must have only `A-Z`, `a-z`, `0-9` and `_`, `sh` must
+on a command line. It must have only `A-Z`, `a-z`, `0-9`, `_`, `.` and
+`-`, at most 2048 of them (the token of a GitHub Actions job has dots), `sh` must
 have `printf` as a builtin (dash and bash have), and curl must be 7.83.0
 or newer; else the script stops. The token changes no check. Never put
 the token on a command line (`env -i ... GITHUB_TOKEN=...`): a command
@@ -292,7 +295,7 @@ BotFather for other chats is not changed. If Telegram refuses (for example
 "chat not found" when you never wrote to the bot), the listener logs it
 once and goes on; send `/help` once and restart `pullgate-listen.service`
 to get the menu. If `chat_id` is a group, every member of the group sees
-the menu, but only your taps and commands count. A tap on a menu entry sends the bare command: a command
+the menu, but only the taps and commands of an `[[approver]]` count. A tap on a menu entry sends the bare command: a command
 that needs NAME, such as `/pause`, then answers with the list of
 instances.
 
@@ -308,7 +311,8 @@ listener answers "Checking NAME…" and writes a check request.
 usual Apply question, or "No new commit (the applied commit is …)", or
 "NAME is paused" / "NAME is off" (then nothing is fetched).
 
-- Only your user ID in your chat counts. The text must be exactly
+- Only an approver of the instance (its `approvers`, below), in your
+  chat, counts. The text must be exactly
   `/check` or `/check NAME`. Other messages get no request. Edited messages
   do not count.
 - `/check` never applies anything in `ask` mode: it only fetches and asks.
@@ -316,7 +320,9 @@ usual Apply question, or "No new commit (the applied commit is …)", or
   as the timer would a few minutes later.
 - Root allows at most one run per minute from `/check`. More requests in
   that minute are dropped, with one reply. The listener also takes at most
-  one `/check` per instance in 10 seconds.
+  one `/check` per instance and sender in 10 seconds, and at most 6
+  commands per instance in a minute, 3 of them from one sender, plus 4
+  `/pause`.
 - `pullgate-check@NAME.path` stops after 10 starts in a minute. Then
   `/check` waits for the timer until you run
   `systemctl reset-failed pullgate-check@NAME.path` and
@@ -343,8 +349,9 @@ usual Apply question, or "No new commit (the applied commit is …)", or
   refused is not asked again from Telegram; root can, with
   `pullgate status NAME --ask-again`.
 
-As with `/check`, only your user ID in your chat counts, and the listener
-only writes a small request file; root does the work.
+As with `/check`, only an approver of the instance, in your chat, counts,
+and the listener only writes a small request file; root checks who sent
+it and does the work.
 
 ## Check the setup from Telegram: `/doctor`
 
@@ -471,8 +478,9 @@ prints is the folder of the recipe.
   `--source ID` names a source of `/etc/pullgate/plugins.toml` instead;
   it must have `user = "root"` there. With the second form, a source
   that is not GitHub names the recipe by its base URL, its project, its
-  version and its file name; for now such a recipe is only checked and
-  unpacked (bootstrap and `recipe update` take a URL). A source is never
+  version and its file name; bootstrap takes a URL, so such a folder
+  serves `recipe use` of an instance that a manager added through that
+  source (below). A source is never
   trusted on its own: the checks below are the same for every source.
 - From the same release it gets `SHA256SUMS` (exactly one line for
   `FILE.tar.gz`, and the SHA-256 must match) and the attestation bundle:
@@ -733,8 +741,10 @@ entry, for example `{ repo = "example-org/example-recipe", source =
 Its build must still be attested by the signer workflow of `repo` on
 GitHub. Its entries in `instances.toml` then name `project`, `version`
 and `file` instead of `recipe` (see below), and the manager gets the
-recipe from that source only. `pullgate recipe update` of such an
-instance is not supported yet (#147).
+recipe from that source only. `pullgate recipe update NAME --version
+X.Y.Z` and `pullgate recipe use NAME X.Y.Z` of such an instance get the
+new version through the same source and base (its record names them),
+after the checks of the catalog; `--url` does not fit it.
 
 **Then, from your phone:** add an entry to `manager/instances.toml`, and
 the data folder of the new instance, in one pull request:
@@ -922,6 +932,68 @@ for the tip is still open (for example its Telegram message was lost), it
 closes that question too: the next run sends a new question, and the Apply
 button of the old one no longer works.
 
+### Who may approve
+
+`/etc/pullgate/listener.toml` lists the channel and the people who may
+approve (DESIGN.md section 30). `pullgate bootstrap` writes it, with you
+as the approver `owner`:
+
+```toml
+instances = ["config-repo"]
+
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+[channel.settings]
+chat_id = 123456789          # the private chat with you, or a group
+
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "123456789"             # the Telegram user ID, as a string
+update = true                # may send /update and approve an update
+```
+
+Add an `[[approver]]` for each other person who may tap Apply or Skip,
+or send commands (`/check`, `/status`, `/pause`, …), in that chat. Each
+command names who sent it, and an instance takes it only from one of its
+`approvers` (below). Only an approver with `update = true` may send
+`/update` and approve an update of pullgate.
+
+An instance config may allow only some of them, by name:
+
+```toml
+approvers = ["owner"]        # default: every [[approver]]
+```
+
+A tap of anyone else is refused and logged, and the question stays open.
+A command of anyone else (`/pause NAME`, `/check`, …) is dropped for that
+instance and logged on the host.
+A config that nobody can approve (an empty list, a name that is not an
+`[[approver]]`) is an error: the instance does not run, and
+`pullgate doctor` names it. A recipe cannot set `approvers`.
+
+The old keys `owner_id`, `chat_id`, `api_url` and `token_file` at the top
+of `listener.toml` still work until at least 2027-06-30 (and for six
+releases after 0.12.0). `pullgate doctor` prints the exact
+`[[channel]]` and `[[approver]]` that replace them.
+
+`approval_level = "signed"` (a passkey signature) is not built yet: it is
+an error for now.
+
+**How the channel runs.** `pullgate-listen.service` starts
+`pullgate channel-exec` as root, inside the sandbox of the unit. It checks the channel plugin of
+`listener.toml` (for Telegram, the pullgate binary itself) and its SHA-256
+on the file it holds open, and that its user is the listener user
+(`updates.listener_user`, default `pullgate`). Then, in its own mount
+namespace, it hides `/etc/pullgate`, `/var/lib/pullgate` and the spool
+(but for the channel's own folders), makes `/tmp` private and `/`
+read-only, drops to that user with no other groups and no new
+privileges, and runs the channel. So the channel cannot read an instance
+config or root's state, whatever their modes. The journal of the unit
+shows "the channel passed its checks" at each start; `pullgate doctor`
+checks the same plugin.
+
 ## GitHub deployments (optional)
 
 If the config repo is on GitHub, pullgate can post each apply to it as a
@@ -1005,8 +1077,8 @@ replaces it, with the steps (make `pullgate-sink`, copy the token to a
 file of its own, then in one edit remove the `[github]` block and add the
 `[[sink]]`). The GitHub posts are the same before and
 after. Posts that waited in the old queue when you updated pullgate are
-not sent. With `[promotion]`, keep the old block for now: the promotion
-rule reads GitHub with its token, and doctor prints no `[[sink]]` for it.
+not sent. With `[promotion]` the same steps hold: the promotion rule
+asks the sink of sink-github, the old block or the `[[sink]]`.
 
 ## Promotion (optional)
 
@@ -1014,27 +1086,32 @@ Many owners have a test host and a real host that follow the same config
 repo. With `[promotion]`, the real host asks about a commit only when the
 test host has applied it with `success`, as GitHub deployments show
 (section "GitHub deployments" above). It makes pullgate ask **less**,
-never apply more. The test host posts with sink-github (a `[[sink]]` or
-the old `[github]` block). The real host needs the **old `[github]` block**
-for now, with its own `environment` and a token file owned by root, mode
-0600: root reads GitHub with that token for the promotion rule. A later
-pullgate moves the rule to a plugin.
+never apply more. Both hosts post with sink-github (a `[[sink]]`, or the
+old `[github]` block), each with its own `environment`. The real host
+asks its sink of sink-github: the plugin reads GitHub as its own user,
+with its own token. Root never reads the token.
 
-On the real host, in `/etc/pullgate/NAME.toml`, after `[github]`:
+On the real host, in `/etc/pullgate/NAME.toml`:
 
 ```toml
 [promotion]
-from = "test-host"  # the [github] environment of the test host
+from = "test-host"  # the environment of the test host
 min_age = "0s"      # optional, default 0s: ask at once after the success there
+# sink = "github"   # optional: the [[sink]] that answers; default the one of sink-github
 ```
+
+Without `sink`, the instance must have exactly one sink of
+`code6x.pullgate/sink-github`. With two, name one. Another sink can answer
+too, when its plugin has the operation `promotion`; trust it as you trust
+the test host, because it decides when a commit is asked.
 
 - A run asks about the tip only when the environment `from` has a
   deployment of **this exact commit** with `success`, and **no `failure`
   and no `error`** of any deployment there since that success. Until then
   the run logs "waiting for promotion" and does nothing else: no check, no
   summary, no question. The next run looks again.
-- **GitHub not reachable**, a rate limit or an answer that pullgate
-  cannot read: the commit waits. A refused token gives a notice once a
+- **GitHub not reachable**, a rate limit, an answer that pullgate
+  cannot read, or a sink plugin that fails: the commit waits. A refused token gives a notice once a
   day.
 - A failure in `from` while the question is open **closes the
   question** at the next run: a tap on it applies nothing, and the same
@@ -1322,8 +1399,12 @@ also for each shipped verifier, with its version (and for verify-gh, a
 note when `/usr/bin/gh` is missing or too old).
 The rules: [DESIGN.md section 27](DESIGN.md#27-plugins-etcpullgatepluginstoml).
 
-The shipped plugins are the sinks `sink-http` and `sink-github`, and the
-verifiers `verify-gh` and `verify-sigstore`. A verifier checks the evidence of a download (a
+The shipped plugins are the sinks `sink-http` and `sink-github`, the
+verifiers `verify-gh` and `verify-sigstore`, the release source
+`source-github`, and the approval channel `channel-telegram` (the
+Telegram listener as a plugin, DESIGN.md section 30). A channel runs as
+the listener user (`updates.listener_user` of `listener.toml`, default
+`pullgate`), and no other plugin may run as that user. A verifier checks the evidence of a download (a
 recipe or a release), for example a Sigstore bundle, against a policy of
 the host; pullgate then checks the claims of the answer again. verify-gh
 runs `gh attestation verify`; its one setting is `gh`, the path of gh.

@@ -2092,7 +2092,17 @@ func TestInstallGitHubTokenDenies(t *testing.T) {
 		{"a new line", "made_up\ntoken", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
 		{"a space", "made up", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
 		{"a backslash", `made_up\token`, "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
-		{"too long", strings.Repeat("a", 256), "", "GITHUB_TOKEN is longer than 255 characters"},
+		{"too long", strings.Repeat("a", 2049), "", "GITHUB_TOKEN is longer than 2048 characters"},
+		{"a slash", "made_up/token", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"a hash", "made_up#token", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"a tab", "made_up\ttoken", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"a carriage return", "made_up_token\r", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"a letter not in ASCII", "made_upétoken", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"a line separator", "made_up\u2028token", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"a no-break space", "made_up\u00a0token", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"a single quote", "made_up'token", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"an equals sign", "made_up=token", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
+		{"a colon", "made_up:token", "", "GITHUB_TOKEN has a character that a GitHub token does not have"},
 		{"an old curl", "made_up_token", "7.82.0", "curl 7.82.0 is older than 7.83.0"},
 		{"a curl with no version", "made_up_token", "unknown", "cannot read the version of curl"},
 	} {
@@ -2115,12 +2125,41 @@ func TestInstallGitHubTokenDenies(t *testing.T) {
 			}
 		})
 	}
-	// The longest token that passes: 255 characters.
+	// The longest token that passes: 2048 characters.
 	in := newInstaller(t)
 	in.latest("v0.2.0")
 	in.release("0.2.0", says("pullgate 0.2.0"))
-	in.env = append(in.env, "GITHUB_TOKEN="+strings.Repeat("a", 255), "FAKE_CURL_VERSION=7.83.0")
+	in.env = append(in.env, "GITHUB_TOKEN="+strings.Repeat("a", 2048), "FAKE_CURL_VERSION=7.83.0")
 	if r := in.run("--gh", in.gh); r.code != 0 {
-		t.Errorf("a token of 255 characters and curl 7.83.0: exit code %d\nstderr:\n%s", r.code, r.stderr)
+		t.Errorf("a token of 2048 characters and curl 7.83.0: exit code %d\nstderr:\n%s", r.code, r.stderr)
+	}
+}
+
+// TestInstallJobToken: the token of a GitHub Actions job is longer than
+// 255 characters and has dots (issue #166). install.sh takes it, and only
+// the API call gets it, whole.
+func TestInstallJobToken(t *testing.T) {
+	part := func(n int) string { return strings.Repeat("aZ9_-", n/5+1)[:n] }
+	token := "ghs_" + part(36) + "." + part(200) + "." + part(135)
+	if len(token) != 377 {
+		t.Fatalf("the made-up token has %d characters", len(token))
+	}
+	in := newInstaller(t)
+	in.latest("v0.2.0")
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	in.env = append(in.env, "GITHUB_TOKEN="+token)
+	r := in.run("--gh", in.gh)
+	if r.code != 0 {
+		t.Fatalf("exit code %d\nstderr:\n%s", r.code, r.stderr)
+	}
+	if strings.Contains(r.stdout+r.stderr, token) {
+		t.Error("the output of the script shows the token")
+	}
+	want := []string{latestURL + " Bearer " + token}
+	for _, u := range releaseURLs("0.2.0") {
+		want = append(want, u+" none")
+	}
+	if got := in.log("curl-auth"); !slices.Equal(got, want) {
+		t.Errorf("curl got the headers\n%q\nwant only the API call with the whole token", got)
 	}
 }

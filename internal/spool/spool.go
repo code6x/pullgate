@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -41,16 +42,36 @@ type Message struct {
 	Code     string    `json:"code,omitempty"`
 	Expires  time.Time `json:"expires,omitzero"`
 	Text     string    `json:"text"`
+	// Approvers are the IDs of the approvers of the channel that root
+	// accepts for a question (DESIGN.md section 30). The listener only
+	// uses them to leave a question open for them when someone else taps
+	// it; root checks every decision itself.
+	Approvers []string `json:"approvers,omitempty"`
 }
 
-// Approval is one inbox file.
+// Approval is one decision in the inbox (DESIGN.md sections 8 and 30).
+// It holds no level, no channel name, no SHA, no version and no path:
+// root takes the channel from the inbox folder and its owner, and the SHA
+// from its own question record.
 type Approval struct {
-	Code   string `json:"code"`
-	Action string `json:"action"` // "apply" or "skip"
+	// QuestionID is the question_id of root's question record (today's
+	// code).
+	QuestionID string `json:"question_id"`
+	Action     string `json:"action"` // "apply" or "skip"
+	// Approver is the person's ID inside the channel, such as the
+	// Telegram user ID that tapped.
+	Approver string `json:"approver"`
+	// Evidence is the optional proof of the level "signed" (a passkey
+	// signature). This pullgate cannot check one yet, so root refuses
+	// every decision that carries it.
+	Evidence json.RawMessage `json:"evidence,omitempty"`
 }
 
 // MaxApproval is the largest inbox file.
-const MaxApproval = 1024
+const MaxApproval = 4096
+
+// MaxApproverID is the longest approver ID of a decision.
+const MaxApproverID = 128
 
 // MaxMessage is the largest outbox file.
 const MaxMessage = 64 << 10
@@ -106,12 +127,9 @@ const SelfName = "_update"
 // CheckFile is the one name a check request has in the check directory.
 const CheckFile = "request"
 
-// CheckContent is the whole content of a check request. It holds no data
-// from the message (DESIGN.md section 8).
-const CheckContent = "check\n"
-
-// MaxCheck is the largest check request file root reads.
-const MaxCheck = 64
+// MaxCheck is the largest request file root reads: MaxCommandApprovers
+// IDs of MaxApproverID characters, each escaped by JSON at most six-fold.
+const MaxCheck = 32 << 10
 
 func randName() string {
 	b := make([]byte, 8)
@@ -346,11 +364,75 @@ func (d Dirs) WriteApproval(a Approval) error {
 	return err
 }
 
-// WriteCheck writes a check request (the listener). It always has the same
-// name, so many requests before root reads them are one file.
-func (d Dirs) WriteCheck() error {
-	_, err := writeIn(d.CheckDir(), []byte(CheckContent), 0o600, -1, CheckFile)
-	return err
+// WriteCheck writes a check request (the listener) of the approver: the
+// command "check", or "update" in the spool of the updates. It always has
+// the same name, so many requests before root reads them are one file.
+func (d Dirs) WriteCheck(approver string) error {
+	cmd := CommandCheck
+	if d.Name == SelfName {
+		cmd = CommandUpdate
+	}
+	return d.writeCommand(CheckFile, cmd, approver)
+}
+
+// writeCommand writes the request file of one command with the approver
+// in it. When the file is there still (root has not read it), the
+// approvers in it stay and this one is added: a later request of another
+// approver never replaces an earlier one. Only the channel writes here.
+func (d Dirs) writeCommand(file, cmd, approver string) error {
+	if !validApprover(approver) {
+		return errors.New("bad approver ID: it must be 1 to 128 printable ASCII characters")
+	}
+	c := Command{Command: cmd}
+	if root, err := openSpoolRoot(d.CheckDir()); err == nil {
+		if b, err := readOne(root, file, MaxCheck, os.Geteuid()); err == nil {
+			if old, err := ParseCommand(b); err == nil && old.Command == cmd {
+				c.Approvers = old.Approvers
+			}
+		}
+		_ = root.Close()
+	}
+	if !slices.Contains(c.Approvers, approver) {
+		c.Approvers = append(c.Approvers, approver)
+	}
+	for {
+		b, err := json.Marshal(c)
+		if err != nil {
+			return err
+		}
+		if len(c.Approvers) <= MaxCommandApprovers && len(b)+1 <= MaxCheck {
+			_, err = writeIn(d.CheckDir(), append(b, '\n'), 0o600, -1, file)
+			return err
+		}
+		if len(c.Approvers) == 1 {
+			return fmt.Errorf("the request of this approver ID is larger than %d bytes, so root would refuse it. Fix: use a shorter ID, without the characters < > & \" \\", MaxCheck)
+		}
+		c.Approvers = c.Approvers[1:] // the oldest goes; the new one stays
+	}
+}
+
+// MaxCommandApprovers is the most approvers one request file holds: as
+// many as a host may have (config.MaxApprovers).
+const MaxCommandApprovers = 32
+
+// takenName is the name of a request file that root took, while it reads
+// it. It starts with ".", so it is never a request.
+const takenName = ".taken"
+
+// Pending reports whether the request file of the kind (CheckFile for a
+// check) is there still: root has not taken it yet, so the path unit
+// started for it already. It reads nothing.
+func (d Dirs) Pending(kind string) bool {
+	if _, ok := commandOf[kind]; !ok {
+		return false
+	}
+	root, err := openSpoolRoot(d.CheckDir())
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	fi, err := root.Lstat(kind)
+	return err == nil && fi.Mode().IsRegular()
 }
 
 // HasCheck reports whether the check directory holds a file whose name
@@ -386,8 +468,8 @@ func (d Dirs) HasCheck() bool {
 }
 
 // Request kinds besides the check request (code6x/pullgate#32). Each has
-// one file name, and its content is the name and a newline: no data from
-// the message.
+// one file name, and its content is a Command: no data from the message
+// but the command and the approver who sent it (DESIGN.md section 30).
 const (
 	RequestStatus   = "status"
 	RequestPause    = "pause"
@@ -397,13 +479,47 @@ const (
 	RequestReapply  = "reapply"   // code6x/pullgate#84: the tap on a drift notice
 )
 
-// WriteRequest writes a status or pause request (the listener).
-func (d Dirs) WriteRequest(kind string) error {
-	if kind != RequestStatus && kind != RequestPause && kind != RequestResume && kind != RequestAskAgain && kind != RequestDoctor && kind != RequestReapply {
+// The fixed list of commands (DESIGN.md section 30), and "reapply", the
+// tap on a drift notice.
+const (
+	CommandCheck    = "check"
+	CommandStatus   = "status"
+	CommandPause    = "pause"
+	CommandResume   = "resume"
+	CommandAskAgain = "ask_again"
+	CommandUpdate   = "update"
+	CommandDoctor   = "doctor"
+	CommandReapply  = "reapply"
+)
+
+// Command is the content of one request file: the command, which must
+// match the file name, and the approvers who sent it since root last read
+// the file (each one a person's ID inside the channel), oldest first.
+// Root checks each approver itself.
+type Command struct {
+	Command   string   `json:"command"`
+	Approvers []string `json:"approvers"`
+}
+
+// commandOf is the command that each request file name must hold.
+var commandOf = map[string]string{
+	CheckFile:       CommandCheck,
+	RequestStatus:   CommandStatus,
+	RequestPause:    CommandPause,
+	RequestResume:   CommandResume,
+	RequestAskAgain: CommandAskAgain,
+	RequestDoctor:   CommandDoctor,
+	RequestReapply:  CommandReapply,
+}
+
+// WriteRequest writes a request of one of the kinds above (the listener),
+// with the approver who sent it.
+func (d Dirs) WriteRequest(kind, approver string) error {
+	cmd, ok := commandOf[kind]
+	if !ok || kind == CheckFile {
 		return fmt.Errorf("unknown request kind %q", kind)
 	}
-	_, err := writeIn(d.CheckDir(), []byte(kind+"\n"), 0o600, -1, kind)
-	return err
+	return d.writeCommand(kind, cmd, approver)
 }
 
 // Requests counts the valid requests that TakeRequests took.
@@ -414,18 +530,24 @@ func (r Requests) Any() bool {
 	return r.Check+r.Status+r.Pause+r.Resume+r.AskAgain+r.Doctor+r.Reapply > 0
 }
 
+// Allow says why root refuses the command of the approver, or "" when it
+// accepts it. Root decides; the spool only reads. A request counts when
+// allow accepts one of its approvers.
+type Allow func(command, approver string) string
+
 // TakeChecks is TakeRequests, for callers that know only check requests.
-func (d Dirs) TakeChecks(listenerUID int) (int, []error, error) {
-	r, bad, err := d.TakeRequests(listenerUID)
+func (d Dirs) TakeChecks(listenerUID int, allow Allow) (int, []error, error) {
+	r, bad, err := d.TakeRequests(listenerUID, allow)
 	return r.Check, bad, err
 }
 
 // TakeRequests reads and removes every file in the check directory (root).
-// It returns the valid requests, and an error for each bad file. A valid
-// request is a regular file owned by the listener user: CheckFile with
-// exactly CheckContent, or a file named RequestStatus or RequestPause with
-// exactly its name and a newline.
-func (d Dirs) TakeRequests(listenerUID int) (Requests, []error, error) {
+// It returns the valid requests, and an error for each bad or refused
+// file. A valid request is a regular file owned by the listener user,
+// with one of the names above and, as its content, a strict Command of
+// that name ("update" for CheckFile in the spool of the updates) whose
+// approver allow accepts. A nil allow refuses every request.
+func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, error) {
 	var r Requests
 	root, err := openSpoolRoot(d.CheckDir())
 	if err != nil {
@@ -439,36 +561,60 @@ func (d Dirs) TakeRequests(listenerUID int) (Requests, []error, error) {
 	if err != nil {
 		return r, nil, fmt.Errorf("read the check directory: %w", err)
 	}
+	counts := map[string]*int{
+		CheckFile: &r.Check, RequestStatus: &r.Status, RequestPause: &r.Pause, RequestResume: &r.Resume,
+		RequestAskAgain: &r.AskAgain, RequestDoctor: &r.Doctor, RequestReapply: &r.Reapply,
+	}
 	var bad []error
 	for _, name := range names {
-		b, err := readOne(root, name, MaxCheck, listenerUID)
-		if rerr := root.RemoveAll(name); rerr != nil {
-			return r, bad, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), name, rerr)
+		// Take the file first: rename it to root's one name, then read
+		// and remove that. A request that the channel writes meanwhile
+		// is a new file under the old name, for the next run; it is never
+		// removed unread. A file that cannot be taken is a bad file; the
+		// others are still taken.
+		if rerr := root.RemoveAll(takenName); rerr != nil {
+			return r, bad, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), takenName, rerr)
 		}
-		var count *int
-		want := ""
-		switch name {
-		case CheckFile:
-			count, want = &r.Check, CheckContent
-		case RequestStatus:
-			count, want = &r.Status, RequestStatus+"\n"
-		case RequestPause:
-			count, want = &r.Pause, RequestPause+"\n"
-		case RequestResume:
-			count, want = &r.Resume, RequestResume+"\n"
-		case RequestAskAgain:
-			count, want = &r.AskAgain, RequestAskAgain+"\n"
-		case RequestDoctor:
-			count, want = &r.Doctor, RequestDoctor+"\n"
-		case RequestReapply:
-			count, want = &r.Reapply, RequestReapply+"\n"
+		if rerr := root.Rename(name, takenName); rerr != nil {
+			bad = append(bad, fmt.Errorf("check file %s: cannot take it: %w. Fix: remove it as root", name, rerr))
+			continue
 		}
+		b, err := readOne(root, takenName, MaxCheck, listenerUID)
+		if rerr := root.RemoveAll(takenName); rerr != nil {
+			bad = append(bad, fmt.Errorf("check file %s: cannot remove it after the take: %w. Fix: remove %s/%s as root", name, rerr, d.CheckDir(), takenName))
+		}
+		count, want := counts[name], commandOf[name]
+		if name == CheckFile && d.Name == SelfName {
+			want = CommandUpdate
+		}
+		var c Command
 		switch {
 		case err != nil:
 		case count == nil:
 			err = errors.New("not the name of a request")
-		case string(b) != want:
-			err = errors.New("not the content of a request")
+		default:
+			c, err = ParseCommand(b)
+		}
+		switch {
+		case err != nil:
+		case c.Command != want:
+			err = fmt.Errorf("the command %q is not the one of this file name (%q)", c.Command, want)
+		case allow == nil:
+			err = errors.New("refused: root has no approvers to check it against")
+		default:
+			// Every approver is checked, so each refused one is logged,
+			// also next to one that root takes.
+			taken := false
+			for i, a := range c.Approvers {
+				if why := allow(c.Command, a); why != "" {
+					bad = append(bad, fmt.Errorf("check file %s: refused for its approver %d of %d: %s", name, i+1, len(c.Approvers), why))
+				} else {
+					taken = true
+				}
+			}
+			if !taken {
+				continue
+			}
 		}
 		if err != nil {
 			bad = append(bad, fmt.Errorf("check file %s: %w", name, err))
@@ -477,6 +623,47 @@ func (d Dirs) TakeRequests(listenerUID int) (Requests, []error, error) {
 		*count++
 	}
 	return r, bad, nil
+}
+
+// ParseCommand parses the content of a request file strictly: one JSON
+// object with the two fields, in the exact form that the listener writes,
+// and a known command, then at most a newline.
+func ParseCommand(b []byte) (Command, error) {
+	var c Command
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		// A fixed text: the error of the decoder can quote the file.
+		return Command{}, errors.New("not the content of a request: not one JSON object with the keys command and approvers")
+	}
+	if rest := b[dec.InputOffset():]; len(rest) > 0 && string(rest) != "\n" {
+		return Command{}, errors.New("not the content of a request: data after the object")
+	}
+	known := c.Command == CommandUpdate
+	for _, v := range commandOf {
+		known = known || c.Command == v
+	}
+	if !known {
+		return Command{}, errors.New("not the content of a request: not a command of the fixed list")
+	}
+	if len(c.Approvers) == 0 || len(c.Approvers) > MaxCommandApprovers {
+		return Command{}, fmt.Errorf("not the content of a request: 1 to %d approvers", MaxCommandApprovers)
+	}
+	for i, a := range c.Approvers {
+		if !validApprover(a) || slices.Contains(c.Approvers[:i], a) {
+			return Command{}, errors.New("not the content of a request: a bad approver, or one twice")
+		}
+	}
+	// Only the form that WriteCheck and WriteRequest write: no other
+	// case of a key, no key twice, no other spacing.
+	if want, err := json.Marshal(c); err != nil || string(bytes.TrimSuffix(b, []byte("\n"))) != string(want) {
+		return Command{}, errors.New("not the content of a request: not the exact form {\"command\":…,\"approvers\":[…]}")
+	}
+	return c, nil
+}
+
+func validApprover(s string) bool {
+	return s != "" && len(s) <= MaxApproverID && printableASCII(s)
 }
 
 // list returns the names in dir, sorted, without names that start with ".".
@@ -589,10 +776,23 @@ func ParseApproval(b []byte) (Approval, error) {
 	if a.Action != "apply" && a.Action != "skip" {
 		return Approval{}, errors.New("bad approval: unknown action")
 	}
-	if len(a.Code) != 22 {
-		return Approval{}, errors.New("bad approval: bad code")
+	if len(a.QuestionID) != 22 {
+		return Approval{}, errors.New("bad approval: bad question_id")
+	}
+	if !validApprover(a.Approver) {
+		return Approval{}, errors.New("bad approval: bad approver")
 	}
 	return a, nil
+}
+
+// printableASCII is true when s has only the printable ASCII characters.
+func printableASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x21 || s[i] > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // OutboxFile is one message read by the listener.

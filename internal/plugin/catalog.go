@@ -132,6 +132,15 @@ type Rules struct {
 	// (they run code of a commit before the tap, which could read the
 	// plugin's secret) and other names of the listener user.
 	Others []string
+	// CheckUsers are the check users of the host (HostCheckUsers). A
+	// channel never runs as one of them or in its group (DESIGN.md
+	// section 30). Others may hold them too; this list keeps them apart
+	// from the other names of the listener user.
+	CheckUsers []string
+	// Channel is the plugin ID of the channel of listener.toml. Only
+	// that plugin may run as the listener user (DESIGN.md section 30);
+	// any other catalog entry of the type channel is refused.
+	Channel string
 	// SameUserOK lets an operation run as the listener user. Only for
 	// tests not run as root, where every user is the test user.
 	SameUserOK bool
@@ -327,6 +336,12 @@ func (p *Entry) UserFor(op string, r Rules) (Cred, error) {
 	if err != nil {
 		return Cred{}, fmt.Errorf("plugin %s, operation %s: the user %q: %w. Fix: make the user (useradd --system %s), or change user in the catalog", p.ID, op, name, err, name)
 	}
+	if p.Type == ChannelType {
+		if err := channelUser(p, op, name, uid, gid, r); err != nil {
+			return Cred{}, err
+		}
+		return Cred{Name: name, UID: uid, GID: gid}, nil
+	}
 	if !r.SameUserOK {
 		for i, other := range append([]string{r.ListenerUser}, r.Others...) {
 			if other == "" {
@@ -351,6 +366,57 @@ func (p *Entry) UserFor(op string, r Rules) (Cred, error) {
 		return Cred{}, fmt.Errorf("plugin %s, operation %s reads the commit before the tap, so it must never run as root (rule 3), but its user %q has uid or gid 0. Fix: give it its own unprivileged user", p.ID, op, name)
 	}
 	return Cred{Name: name, UID: uid, GID: gid}, nil
+}
+
+// ChannelType is the plugin type of an approval channel (DESIGN.md
+// section 30, package channel). Its users have their own rules.
+const ChannelType = "channel"
+
+// channelUser checks the user of a channel: never uid or gid 0; the
+// listener user of listener.toml (updates.listener_user), because root
+// takes decisions only from inbox files of that user; and never a user
+// that is, or shares its group with, a check user. As one host runs one
+// channel, "no other plugin runs as a channel's user" is the rule that
+// no other plugin runs as the listener user.
+func channelUser(p *Entry, op, name string, uid, gid int, r Rules) error {
+	if uid == 0 || gid == 0 {
+		return fmt.Errorf("plugin %s, operation %s: a channel never runs as root, but its user %q has uid or gid 0. Fix: give the channel its own unprivileged user", p.ID, op, name)
+	}
+	if r.SameUserOK {
+		return nil
+	}
+	if r.Channel == "" || p.ID != r.Channel {
+		return fmt.Errorf("plugin %s, operation %s: it is not the channel of listener.toml, so it may not run as the listener user. Fix: name it in the [[channel]] of listener.toml, or remove its [[plugin]]", p.ID, op)
+	}
+	if r.ListenerUser == "" {
+		return fmt.Errorf("plugin %s, operation %s: the listener user of listener.toml is not known, so pullgate cannot check the channel's user %q. Fix: run pullgate doctor", p.ID, op, name)
+	}
+	luid, lgid, err := r.lookup(r.ListenerUser)
+	if err != nil {
+		return fmt.Errorf("plugin %s, operation %s: the listener user %q cannot be looked up: %w. Fix: make the user, or fix updates.listener_user in listener.toml", p.ID, op, r.ListenerUser, err)
+	}
+	if luid != uid || lgid != gid {
+		return fmt.Errorf("plugin %s, operation %s: a channel runs as the listener user %q of listener.toml (root takes decisions only from inbox files of that user), but the catalog says %q. Fix: set user = %q in its [[plugin]], or updates.listener_user", p.ID, op, r.ListenerUser, name, r.ListenerUser)
+	}
+	if len(r.CheckUsers) == 0 {
+		return fmt.Errorf("plugin %s, operation %s: the check users of the host are not known, so pullgate cannot check that the channel's user %q is not one of them. Fix: run pullgate doctor", p.ID, op, name)
+	}
+	for i, other := range append(slices.Clone(r.CheckUsers), r.Others...) {
+		if other == "" {
+			continue
+		}
+		ouid, ogid, err := r.lookup(other)
+		if err != nil {
+			return fmt.Errorf("plugin %s, operation %s: the user %q cannot be looked up, so pullgate cannot check that the channel's user %q is another user: %w. Fix: make the user, or fix its name in the config", p.ID, op, other, name, err)
+		}
+		if i >= len(r.CheckUsers) && ouid == uid && ogid == gid {
+			continue // another name of the listener user, such as [listener] user of an instance
+		}
+		if ouid == uid || ogid == gid {
+			return fmt.Errorf("plugin %s, operation %s: the channel's user %q is, or shares its uid or group with, %s, a check user: a check runs code of a commit before the tap, and could write decisions. Fix: give the check its own user", p.ID, op, name, other)
+		}
+	}
+	return nil
 }
 
 // Types are the plugin types of this pullgate.

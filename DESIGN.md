@@ -27,9 +27,11 @@ protects, and where it stops.
   button. It holds the code and the button (apply or skip). Nothing else.
 - **tree**: a clean, read-only copy of the files of one commit, written by
   pullgate itself from git objects.
-- **check request**: a small file that the listener writes when the owner
-  sends `/check` or `/check NAME`. It holds no data from the message. It
-  starts a normal run now, instead of at the next timer (sections 8 and 9).
+- **check request**: a small file that the listener writes when an
+  approver sends `/check` or `/check NAME`. It holds no data from the
+  message: only the command and the approver's ID, which root checks. It
+  starts a normal run now, instead of at the next timer (sections 8, 9 and
+  30).
 - **pause file**: `/var/lib/pullgate/NAME/paused`. While it exists, the
   instance does nothing: no run, no apply.
 - **update question**: a question that names one release of pullgate
@@ -53,17 +55,23 @@ These rules come from issue #1. Each one has tests (section 14).
    unprivileged user (`check_user`), never as root, on a read-only tree.
 4. **Only one process holds the bot token**: the listener. It runs as its own
    unprivileged user. It only connects out (`getUpdates` long-poll), it opens
-   no port. It accepts a tap only from the configured owner user ID, in the
-   configured chat, on an open question. All it can do is write an approval
-   for that open question. The approval carries only the code. Root looks
-   up the SHA in its own state. The only other thing it can write is a
-   check request for `/check` of the owner. That request holds no data, and
-   it only starts a normal run sooner (sections 8 and 9). The re-apply
-   request of a drift notice (section 25) is such a check request too: it
-   holds no data, and root asks the normal question about the applied
-   commit only when its own drift record shows a drift on it.
+   no port. It accepts a tap only from an `[[approver]]` of its channel in
+   `listener.toml` (the old form: `owner_id`), in the configured chat, on
+   an open question. All it can do is write a decision for that open
+   question. The decision carries only the code (the `question_id`), the
+   action and the approver's ID. Root looks up the SHA in its own state,
+   and checks the approver itself against `listener.toml` and the
+   `approvers` of the instance (section 30). The only other thing it can
+   write is a check request for a command of an approver, such as
+   `/check`. That request holds only the command and the approver's ID,
+   which root checks as it checks a decision, and it only starts a normal
+   run sooner (sections 8, 9 and 30). The re-apply request of a drift
+   notice (section 25) is such a check request too, and root asks the
+   normal question about the applied commit only when its own drift
+   record shows a drift on it.
 5. **Root does the apply.** It acts only on an approval whose code matches a
-   question that root recorded itself, and only within the time limit of that
+   question that root recorded itself, from an approver that root's own
+   config allows for that instance, and only within the time limit of that
    question. By default it moves forward only: the new SHA must descend from
    the applied SHA. Going to an older or unrelated commit needs the explicit
    setting `allow_older = true`. Before the first apply there is no applied
@@ -80,7 +88,8 @@ These rules come from issue #1. Each one has tests (section 14).
 |---|---|---|---|
 | `pullgate run NAME` | root | a timer (`pullgate-run@NAME.timer`), or a path unit (`pullgate-check@NAME.path`) when a check request exists | the clone, the state, the deploy key |
 | `pullgate apply NAME` | root | a path unit (`pullgate-apply@NAME.path`) when the inbox is not empty, or the auto approval exists | the state |
-| `pullgate listen` | `pullgate` (own user) | a service (`pullgate-listen.service`) | the bot token, its list of open questions |
+| `pullgate channel-exec` | root, briefly, in the sandbox of its unit | a service (`pullgate-listen.service`, `ExecStart=!…`) | nothing: it checks the channel plugin, makes the channel's mount namespace, drops to the channel's user and runs the channel (section 30) |
+| the channel (channel-telegram, `pullgate plugin channel-telegram serve`; `pullgate listen` in older units) | `pullgate` (own user, the listener user) | `pullgate channel-exec` | the bot token, its list of open questions |
 | `check`, `summary` | `check_user` (default `pullgate-check`) | `pullgate run` | nothing |
 | `apply`, `health` | root | `pullgate apply` | what the owner's command needs |
 | `pullgate status NAME` | root | the owner | nothing |
@@ -124,7 +133,7 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/lib/pullgate/NAME/drift/last.json` | root, 0600 | the drift record: the last drift run and the last drift notice (section 25) |
 | `/var/lib/pullgate/NAME/events/` and `events/SINK/` | root, 0700 | the events that wait for each sink, the sequence, the lost count, the delivery record; only with `[[sink]]` (section 28) |
 | `/var/lib/pullgate/NAME/events/SINK/alerted` | root, 0600 | the time of the last notice of the sink's alert (section 28) |
-| the GitHub token file (`secret_file` of sink-github) | `pullgate-sink`, 0600 (root, 0600 for an old `[github]` block) | the token of the GitHub deployments (section 22); root reads the old block's file for the promotion rule (section 26) |
+| the GitHub token file (`secret_file` of sink-github) | `pullgate-sink`, 0600 (root, 0600 for an old `[github]` block) | the token of the GitHub deployments (section 22) and of the promotion rule (section 26); only sink-github reads it |
 | `/var/lib/pullgate/NAME/promotion-refused` | root, 0600 | the time of the last "token refused" notice of the promotion rule (section 26) |
 | `/var/spool/pullgate/` and `/var/spool/pullgate/NAME/` | root, 0755 | the spool |
 | `/var/spool/pullgate/NAME/outbox` | root, group listener, 0770 (no setgid) | messages from root to the listener |
@@ -497,7 +506,8 @@ written to a random `.tmp-*` name and renamed. The listener handles them in
 name order and skips names that start with `.`. Kinds:
 
 - `ask`: `question` (an id, unique per instance), `code`, `expires`
-  (time), `text` (HTML, ready to send);
+  (time), `text` (HTML, ready to send), `approvers` (the IDs of the
+  approvers that root accepts for it, section 30);
 - `edit`: `question`, `text`: replace the text of that question and remove
   its buttons. The listener forgets the code of the question;
 - `notice`: `text`: a new message;
@@ -550,10 +560,16 @@ A receipt only changes log lines and the status. It is never an approval,
 and root never acts on a commit because of it.
 
 **Inbox** (the listener writes, root reads and removes). One file per tap,
-`SEQ.json`, written to a `.tmp-*` name and renamed, at most 1 KiB, with
-`{"code": "...", "action": "apply" | "skip"}`. Unknown fields are an error.
-Root opens each file through `os.OpenRoot` with `O_NOFOLLOW`, needs a
-regular file owned by the listener user, reads at most 1 KiB, and removes the
+`SEQ.json`, written to a `.tmp-*` name and renamed, at most 4 KiB, with
+`{"question_id": "...", "action": "apply" | "skip", "approver": "...",
+"evidence": {…}}` (section 30). `question_id` is the code of the question,
+`approver` the ID of the person inside the channel (for Telegram the user
+ID that tapped, as digits), and `evidence` is optional. Unknown fields are
+an error, and so are a level, a channel name or a SHA: root takes the
+channel from the inbox folder and the SHA from its own state. An inbox
+file of the old form `{"code", "action"}` is refused. Root opens each
+file through `os.OpenRoot` with `O_NOFOLLOW`, needs a
+regular file owned by the listener user, reads at most 4 KiB, and removes the
 file before it acts. A bad file is logged and removed. Root removes `.tmp-*`
 files older than one minute.
 
@@ -564,10 +580,17 @@ service has a start limit, so a stuck file cannot start it in a loop.
 **Check requests** (the listener writes, root reads and removes). The
 listener writes `/var/spool/pullgate/NAME/check/request` for `/check`
 (section 9): a `.tmp-*` file renamed to that one fixed name, so many
-requests before root reads them are one file. The content is always the
-six bytes `check\n`. It holds nothing from the message: not the text, not
-a SHA, not a code. A check request can only start a normal run. It is not
-an approval, and `pullgate apply` never reads this directory.
+requests before root reads them are one file. The content is one line of
+strict JSON, `{"command":"check","approvers":["ID"]}`, at most 32 KiB:
+the command, which must match the file name, and the IDs of the
+approvers who sent it since root last read the file, oldest first, each
+once, at most 32, as many as a host may have (section 30). A later request adds its approver to the
+file and never replaces one that is there, so a request that root
+refuses cannot hide one that it takes. It holds nothing else from the message: not the
+text, not a SHA, not a code. Root takes a request only from an
+`[[approver]]` of the channel in the instance's `approvers`; it removes
+and logs any other. A check request can only start a normal run. It is
+not an approval, and `pullgate apply` never reads this directory.
 
 `pullgate-check@NAME.path` watches the files `check/request`,
 `check/status`, `check/pause`, `check/doctor` and `check/reapply` (the tap
@@ -579,11 +602,24 @@ no request, stops: another run took the request):
 
 1. Reads and removes every file in the directory, with the checks of an
    approval: through `os.OpenRoot` with `O_NOFOLLOW`, a regular file owned
-   by the listener user, at most 64 bytes. It must also have the name
-   `request` and exactly the content `check\n`. Root removes each file
-   before it acts. A bad file is logged and removed; it is not a request.
-   A run that finds only bad files goes on as a normal (timer) run, with
-   no reply and no mark against the limit.
+   by the listener user, at most 32 KiB. It must also have a known
+   name (`request` for `/check`), and as its content exactly the strict
+   JSON that the listener writes, with the command of that name and at
+   least one approver of the channel in the instance's `approvers`
+   (section 30).
+   Root takes each file before it acts: it renames it to `.taken`, then
+   reads and removes that, so a request that the listener writes
+   meanwhile stays for the next run. A file that cannot be taken, a bad
+   file, and each refused approver of a file are logged; the file is
+   removed and is not a request. An error of the directory stops the run
+   before it fetches; a `/pause` taken before the error still pauses. A
+   run that finds only bad or refused files goes on as a normal (timer)
+   run, with no reply, and counts against the limit of step 2: when a
+   check ran less than a minute ago, it stops (`check-limited`). So a
+   person whom root refuses cannot make the host fetch more often than
+   `/check` can, and cannot put off the timer's fetch (the timer counts
+   from the end of the last run, `OnUnitInactiveSec`) by more than a
+   minute.
 2. **The limit**, kept by root in its own `state.json` (`check_at`), not
    by the listener: at most one run per minute (`CheckInterval`) starts
    from a check request. When the last one is less than a minute away
@@ -613,9 +649,13 @@ loop when a run fails before it removes the request. If the limit is hit,
 systemd stops the path unit until the owner runs `systemctl reset-failed
 pullgate-check@NAME.path` and starts it again. The run unit has no start
 limit (`StartLimitIntervalSec=0`), so many requests never stop the timer.
-So that `/check` alone never hits the limit, the listener also writes at
-most one request per instance in 10 seconds (`CheckGap`, kept in
-memory). Root does not trust this: its own limit is the one above.
+So that commands never hit the limit, the listener writes at most one
+`/check` per instance and sender in 10 seconds (`CheckGap`), and at most
+6 request files per instance in a minute, 3 of them from one sender,
+and `/pause`, the safety stop, has its own 4 new files a minute (kept in
+memory), so together they stay at the trigger limit. A request added to
+a file that root has not read yet starts nothing new and does not count.
+So one approver cannot use up the minute of the others. Root does not trust this: its own limit is the one above.
 
 ## 9. Questions and approvals
 
@@ -623,8 +663,15 @@ Root keeps its questions in `state.json`:
 
 ```
 { "id": 7, "code": "…", "sha": "…", "base": "…", "asked": time,
-  "expires": time, "open": true, "outbox": "…", "delivery": "sent" }
+  "expires": time, "open": true, "outbox": "…", "delivery": "sent",
+  "host": "…", "instance": "…", "repo_sha256": "…", "actions": ["apply", "skip"],
+  "text_sha256": "…", "channels": ["telegram"] }
 ```
+
+This is the question record of section 30: `code` is its `question_id`
+and `base` its `old_sha`. A question of an older pullgate has no
+`actions` and no `channels`: then they are `apply` and `skip`, and the one
+channel of the host.
 
 `outbox` is the name of the outbox file of the question, `delivery` what
 its receipt said (`sent`, `failed`, or none yet; section 8).
@@ -644,7 +691,8 @@ that is not in the list still counts, because Telegram may start the IDs
 again at a random number after a quiet week. It accepts a tap only when all of
 these hold, else it answers "This question is closed." and writes nothing:
 
-- `from.id` is `owner_id`, and `message.chat.id` is `chat_id`;
+- `from.id` is the `id` of an `[[approver]]` of its channel (the old
+  form: `owner_id`), and `message.chat.id` is `chat_id`;
 - the data is `a:CODE` or `s:CODE`, and CODE is a code that it holds;
 - the message ID is the message ID of that question;
 - the message was not edited (no `edit_date`), and its text is the text
@@ -653,18 +701,31 @@ these hold, else it answers "This question is closed." and writes nothing:
   tap counted (THREAT-MODEL.md T1);
 - the question has not expired by the listener's clock;
 - the question has no tap yet. After the first tap the listener forgets the
-  code, so a second tap does nothing.
+  code, so a second tap does nothing;
+- the sender is one of the `approvers` that root put into the question
+  (the IDs of the instance's approvers on this channel; section 30), and
+  for a question about an update of pullgate, an approver with
+  `update = true`. A tap that fails only this check writes nothing and
+  does not use up the question, so an approver who may not approve the
+  instance cannot block it. Root checks every decision again.
 
-Then it writes the approval, edits the question ("Apply tapped. Waiting for
-the host." or "Skipped."), and answers the tap.
+Then it writes the decision with `from.id` as `approver`, edits the
+question ("Apply tapped. Waiting for the host." or "Skipped."), and
+answers the tap. Root checks every decision again (section 30, "Root
+checks every decision"): a decision of an approver outside the
+`approvers` of the instance is refused, logged, and writes nothing; the
+question stays open in root's state, and root replies to it with the
+reason and the command that asks again.
 
 **A tap on a drift notice** (section 25). The data of the button is the
 fixed `reapply`. The listener accepts it with the checks of a question
-tap: `from.id` is `owner_id`, `message.chat.id` is `chat_id`, the message
+tap, but `from.id` must be an `[[approver]]` of the channel (as for
+every command, below), `message.chat.id` is `chat_id`, the message
 ID is that of a drift notice with a button that it sent, the message was
 not edited and has the same text hash, and its `expires` has not passed
-(24 hours). Then it writes the request file `check/reapply` with the fixed
-content `reapply\n` and nothing from the message, edits the notice
+(24 hours). Then it writes the request file `check/reapply` with the
+command `reapply` and the approver's ID, and nothing else from the
+message (root checks the approver, as for `/check`), edits the notice
 ("Re-apply asked …", no button), and forgets it, so a second tap does
 nothing. Any other tap gets "This question is closed." and writes
 nothing.
@@ -674,12 +735,14 @@ sender, the chat and the edit hold, as for `/check`. The text is `/status`
 (every instance), `/status NAME`, or `/pause NAME` (more words after NAME
 are allowed and dropped: the reason never reaches root). The listener
 writes a request file in the check directory: `status` or `pause`, with
-exactly its name and a newline in it, and nothing from the message. The
-same command for the same instance within a minute writes nothing, and
-gets "asked less than a minute ago". Root
+the command and the approver's ID in it (as `check/request`), and nothing
+else from the message. The
+same command for the same instance from the same sender within a minute
+writes nothing, and gets "asked less than a minute ago" (as does a
+request over the limit of section 8). Root
 takes the requests in its run, as check requests (owned by the listener,
-a regular file, the exact content; any other file is removed and does
-nothing):
+a regular file, the exact form, an approver of the instance; any other
+file is removed and does nothing):
 
 - `pause`: if there is no pause file, root writes one with the reason
   `paused from Telegram at TIME` (the prefix `state.TelegramPause`; no
@@ -741,7 +804,12 @@ that they cannot undo a safety stop:
 **`/check`.** The listener writes a check request (section 8) only when all
 of these hold, else it writes nothing:
 
-- `from.id` is `owner_id`, and `chat.id` is `chat_id`;
+- `from.id` is the `id` of an `[[approver]]` of its channel (the old
+  form: `owner_id`), and `chat.id` is `chat_id`. The request names that
+  approver, and root takes it only when the approver is in the instance's
+  `approvers` (section 30). `/check` without a name writes a request for
+  every instance, and each instance whose `approvers` do not hold the
+  sender drops its request;
 - it is a new message, not an edited one (no `edited_message`, no
   `edit_date`);
 - the text is exactly `/check` (a request for every instance in
@@ -752,14 +820,15 @@ of these hold, else it writes nothing:
   private chat Telegram sends `/check` without it).
 
 Then it replies "Checking NAME…" to the message. A second `/check` for the
-same instance within 10 seconds writes nothing and gets "a check was asked
+same instance from the same sender within 10 seconds writes nothing and gets "a check was asked
 a few seconds ago" (section 8, the start limit). When a request cannot be
 written (for example the host never ran pullgate for NAME, so the directory
 does not exist), it replies that the request was not saved. To the owner in
 the chat, a text that starts with `/check` but does not match gets the
 usage text, which lists the instances and never repeats the message.
 
-**`/help`.** When the text is exactly `/help`, from `owner_id`, in
+**`/help`.** When the text is exactly `/help`, from an approver of the
+channel, in
 `chat_id`, not edited, the listener replies with a fixed list: the
 commands (every entry of the command table, below), the instance names from
 `instances`, what Apply and Skip do, and the root commands for the host
@@ -786,7 +855,8 @@ to 256 characters, and that there are at most 100. At start, after
 `{"type": "chat", "chat_id": chat_id}` and, only when the list differs,
 `setMyCommands` with the same scope. It sets no menu for any other scope,
 so a menu set by hand in BotFather for other chats stays. In a group
-chat, every member sees the menu; only the owner's commands count. Both calls have
+chat, every member sees the menu; only the commands of an `[[approver]]`
+count, for the instances whose `approvers` hold that approver. Both calls have
 a 30 second limit. A failure (also "chat not found") is logged once and
 never stops the listener; the next start tries again. The menu shows only
 names and fixed texts; it holds no instance name and nothing of the host.
@@ -1324,14 +1394,29 @@ with what the last run found (section 26). Flags:
 The listener (`pullgate listen --config /etc/pullgate/listener.toml`):
 
 ```toml
-token_file = "/etc/pullgate/bot-token"   # or $CREDENTIALS_DIRECTORY/bot-token
-owner_id = 123456789                     # the Telegram user ID of the owner
-chat_id = 123456789                      # the chat (the private chat with the owner)
 instances = ["config-repo", "playbooks"]
 spool_dir = "/var/spool/pullgate"        # default
 state_file = "/var/lib/pullgate-listener/state.json"
+approval_level = "chat"                  # default; the floor of every instance
+
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+secret_file = "/etc/pullgate/bot-token"  # or $CREDENTIALS_DIRECTORY/bot-token
+[channel.settings]
+chat_id = 123456789                      # the chat (the private chat with the owner)
 api_url = "https://api.telegram.org"     # only tests change it
+
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "123456789"                         # the Telegram user ID, as a string
+update = true                            # may send /update and approve an update
 ```
+
+The old keys `token_file`, `owner_id`, `chat_id` and `api_url` at the top
+still work (section 30, "The move from today's Telegram code"); they mean
+the channel `telegram` and the approver `owner` with `update = true`.
 
 Several instances share one listener when they share one bot: two
 `getUpdates` loops on one token conflict.
@@ -1454,10 +1539,12 @@ units of `contrib/systemd/` (`pullgate units` prints them as JSON, with the
 list of units that the README enables).
 
 **The listener** handles `/update` as `/check`: only exactly `/update`,
-from `owner_id`, in `chat_id`, not edited. It writes the check request
-`_update/check/request` (the six bytes `check\n`, nothing from the
-message), at most one in 10 seconds, and replies "Looking for a new release
-of pullgate…". A tap on an update question writes an approval to
+from an approver with `update = true` (the old form: `owner_id`), in
+`chat_id`, not edited. It writes the check request
+`_update/check/request` with the command `update` and the approver's ID
+(nothing else from the message), at most one in 10 seconds, and replies
+"Looking for a new release of pullgate…". Root takes the request only
+from an approver with `update = true`; it removes and logs any other. A tap on an update question writes an approval to
 `_update/inbox`, as for an instance (section 9). It sends what root puts
 in `_update/outbox`.
 
@@ -1739,7 +1826,9 @@ download that stops in the middle runs nothing. The steps:
    attestation (step 11). curl has its own limit.
 2. Read the arguments. `--version` must be `X.Y.Z`. A wrong argument
    exits with 64. After the checks of step 4, when `GITHUB_TOKEN` was set:
-   it must have only `A-Z`, `a-z`, `0-9` and `_`, at most 255 of them,
+   it must have only `A-Z`, `a-z`, `0-9`, `_`, `.` and `-`, at most 2048
+   of them (the token of a GitHub Actions job has dots and is longer
+   than 255),
    `printf` must be a builtin of `sh`, and `curl --version` must say
    7.83.0 or newer; else the script stops.
 3. Check the platform: Linux on amd64 or arm64 only.
@@ -1918,8 +2007,9 @@ of `--apply` (section 20).
    type `private`, the sender is not a bot, and the sender ID is the chat
    ID. The right code from a group or a channel stops it: the code is used
    up. Then it writes `bot-token` (root, 0600) and `listener.toml` (root,
-   group of the listener, 0640; written first) with `owner_id` and `chat_id` from that
-   message, replacing any file that was there. A wrong code, a group, a
+   group of the listener, 0640; written first) with the channel `telegram`
+   (`chat_id` from that message) and the approver `owner` (the sender's
+   ID, `update = true`; section 30), replacing any file that was there. A wrong code, a group, a
    timeout or an error writes nothing; an old `listener.toml` stays, and
    bootstrap says that it did not write it. It confirms the updates, so
    the listener does not see the code, and sends "paired" to the chat.
@@ -2054,6 +2144,13 @@ The checks:
 - **Telegram**, only with `--telegram`: `getMe` (the token works) and
   `getChat` with `chat_id` (the bot can reach the chat). No message is
   sent. The token is never printed.
+- **Approvers** (section 30): for each instance, the line `approvals:
+  level chat, on the channels …`, or a problem when nobody can approve it
+  (root refuses to run it). For the old keys `owner_id`, `chat_id`,
+  `api_url` and `token_file` of `listener.toml`, a note that names them,
+  the date until which they keep working, and the exact `[[channel]]` and
+  `[[approver]]` that replace them. From `/doctor`, the note only names
+  the old keys: the new form holds the IDs.
 - **GitHub**, for each sink of sink-github (section 22): the checks of a
   sink (section 28). For an old `[github]` block, a note that names it and
   prints the exact `[[sink]]` that replaces it, with the steps. Only with
@@ -2226,7 +2323,8 @@ template. The order:
    so `Mode` would set `mode`; every config of pullgate refuses such a
    key). It must not set `mode`, `[repo] deploy_key`, `[repo]
    known_hosts`, `[repo] dir`, `[commands] check_user`, `[listener]`,
-   `[github]` or `[instances]` (section 23); it may set
+   `[github]`, `[instances]` (section 23), `approvers`, `approval_level`
+   or the channels (section 30: who may approve is host config); it may set
    `[repo] url` and `branch` only to `@REPO_URL@` and `@BRANCH@`. pullgate
    then sets `mode = "ask"`, the repo URL and branch, `[repo] dir` (from
    `--repo-dir`, or that of a kept config), the deploy key and
@@ -2234,14 +2332,15 @@ template. The order:
    `NAME.known_hosts` for an ssh URL, or
    those of a kept config), and `check_user` (`pullgate-check-NAME`, or
    that of a kept config). A kept config keeps its `[github]` block as it
-   is (section 22). The result must pass the checks of section 5,
+   is (section 22), and its `approvers` and `approval_level`, so a
+   rewrite never widens who may approve. The result must pass the checks of section 5,
    without the file checks. It is written with a header that names the
    recipe; comments of the template are not kept.
 4. **Users, directories, units**, then the token and the pairing, as
    section 17. With `--add`, no token is read and no pairing is done:
    `listener.toml` must pass the checks of the listener (owner, mode,
-   keys) and `bot-token` must be there. It prints the owner ID, the chat
-   ID and the instances it keeps. `--add` takes no `--token-stdin` and no
+   keys) and `bot-token` must be there. It prints the number of
+   approvers, the chat ID and the instances it keeps. `--add` takes no `--token-stdin` and no
    `--api-url`.
 5. **Each instance**: the deploy key and the host keys for a new config
    (section 17 step 4), and the wait for `git ls-remote`.
@@ -2292,6 +2391,25 @@ Both run as root, on an instance that has a record `NAME.recipe`
   old version replaced by the new one. `--url URL` gives it whole. It
   must be a recipe URL (section 19) of the same `OWNER/REPO` as the
   record; another project needs `bootstrap --recipe --replace-config`.
+- **A recipe of another release source.** When the record has no URL
+  but `source` and `base` (an instance that a manager added through the
+  source of its allow entry, section 23), both commands take the
+  source, the base, the project and the file name from the record, and
+  only the new version from the command: the file name is the record's
+  with the old version replaced, as for a URL (a file name without the
+  version is refused). The base, the project and the file are checked as
+  for `recipe fetch --base` (section 31). The source must be in the
+  catalog and pass `source.CheckCatalog`, for `use` too, so a source
+  that the owner removed is never used again; source-github runs in this
+  process, as for the manager. `update` fetches the new version through
+  that source, with every check of section 19. `use` takes only a folder
+  whose record of the unpack names the same source, base and file, and
+  no URL (an unpack of an older pullgate has no file: move that version
+  folder away and fetch it again; a fetch or an add uses such a folder
+  as before, as the SHA-256 of the tarball binds it).
+  `--url` is refused for such an instance. The record keeps the source
+  and base of the add: a later edit of the manager's allow entry does not
+  change them; to move the instance to another source, set it up again.
 - **Forward only.** A version older than the record's is refused, by
   both commands and by `bootstrap --recipe`. The same version is refused
   by `update` unless `--reinstall`; for `use` it is nothing to do (exit
@@ -2500,12 +2618,13 @@ as they are. A template with a `[github]` block or a `[[sink]]` is
 refused, like one that sets `mode`.
 
 **Promotion** (section 26) reads the deployments of another environment
-before a question. It is not a sink: root does it in `pullgate run`, with
-the token of the old `[github]` block, as before. So an instance with
-`[promotion]` keeps the old block for now, and `pullgate doctor` prints no
-migration for it; a later change moves the promotion rule out of root's
-code too. A GitHub that cannot be read makes the tip wait; a refused
-token is a notice at most once a day.
+before a question. Root does not read GitHub for it: `pullgate run` asks
+the sink of sink-github with the optional `promotion` operation of the
+sink contract (section 28), and sink-github reads GitHub as its own user
+with its own token. So an instance with `[promotion]` migrates like any
+other: `pullgate doctor` prints the `[[sink]]` that replaces the old
+block. A GitHub that cannot be read makes the tip wait; a refused token
+is a notice at most once a day.
 
 **Windows.** Not supported yet: a `[github]` block or a `[[sink]]` is a
 config error there.
@@ -2649,8 +2768,8 @@ checks the plugin file (its owner, mode and SHA-256) before each call
 (section 27). A source that is not in the catalog adds nothing. The recipe is then checked as `recipe fetch` checks it, with
 the pinned SHA-256. The record `NAME.recipe` of an instance added
 through another source has no URL but `source` and `base`. `pullgate
-recipe update` of such an instance is refused for now (it takes a URL):
-set the instance up again (code6x/pullgate#147). So the name form is
+recipe update` and `recipe use` of such an instance go through that
+source again (section 21). So the name form is
 only for a project whose entry names a `source` other than
 source-github; with source-github (any `base`) an entry gives the URL. The question shows the source
 and base from root's allow list at the time of the question; on Apply,
@@ -3051,8 +3170,8 @@ for a new drift, not "drift is gone" or a failed command) is an outbox
 message of kind `drift` (section 8), whose button works for 24 hours.
 
 - **The button is a request, not an approval.** A tap makes the listener
-  write the fixed request file `check/reapply` (section 9), as `/check`
-  does. The listener keeps no code.
+  write the request file `check/reapply` with the approver who tapped
+  (section 9), as `/check` does. The listener keeps no code.
 - **Root then asks the normal question.** `pullgate run` (started by the
   path unit) takes the request with the checks of a check request, after
   the normal run, so a new commit comes first. It asks only when **all**
@@ -3133,8 +3252,9 @@ is.
 Many owners have a test host and a real host that follow the same config
 repo. The safe order is: the test host applies a commit first, the commit
 runs well there, and only then the real host gets it. With `[github]`
-(section 22) each host posts its applies to the repo's GitHub
-deployments, one environment per host. With `[promotion]`, the real host
+(section 22) or a `[[sink]]` of sink-github (section 28) each host
+posts its applies to the repo's GitHub deployments, one environment per
+host. With `[promotion]`, the real host
 reads the environment of the test host, and asks about a commit only when
 that commit has had `success` there. It makes pullgate ask **less**, never
 apply more.
@@ -3143,15 +3263,42 @@ apply more.
 [promotion]
 from = "test-host"  # required: a GitHub deployments environment of the same repo
 min_age = "0s"      # optional, default 0s: no wait after the success there
+sink = "github"     # optional: the [[sink]] that answers; default the one of sink-github
 ```
 
-**The config.** The block needs the old `[github]` block (section 22):
-it uses its `repository`, `api_url` and `token_file`, and root reads the
-token file for each check (owned by root, mode 0600, as the old block
-needs). This is why an instance with `[promotion]` keeps the old block for
-now, in place of a `[[sink]]` of sink-github. Deployments: read, which the token of section
-22 has already, is enough. `from` has the rules of `[github]
-environment`, and must not be this instance's own `environment`.
+**The config.** The block needs a sink that answers the optional
+`promotion` operation of the sink contract (section 28). sink-github
+does. `sink` names that `[[sink]]`. Without `sink`, it is the one
+`[[sink]]` of `code6x.pullgate/sink-github`, or the old `[github]` block
+(it maps to that sink, section 22); none, or two of them, is a config
+error. The sink uses its own `repository`, `api_url` and `secret_file`:
+the rule reads the same repo with the same token as the posts.
+Deployments: read, which the token of section 22 has already, is enough.
+`from` has the rules of `[github] environment`, and must not be the
+`environment` of the sink's settings (this instance's own).
+
+**The call.** In each check, root calls the plugin of the sink with the
+operation `promotion`, as the sink's user (section 27; the old `[github]`
+block runs as root, as its posts do). Root sends the sink's settings and
+`secret_file`, `from`, the full SHA of the commit and root's clock
+(`now`); never the commit, a file of it, or a secret. The plugin answers
+one verdict: `ok` with `since` (S, rule 1), `no-success`, `failure` with
+`failure` (the time, rule 3), or `unreachable` with a short reason, and
+an optional `alert`. Root checks the answer: an `ok` without `since`, or
+with a `since` more than 5 minutes after `now` (rule 1), a `failure` without its time, any other
+verdict, a failed call, a timeout (the catalog's, at most 2 minutes), or
+output that is not one JSON object are all a wait. Root runs rule 2
+(`min_age`) itself. The `reason` is cleaned (one line, printable, at
+most 200 characters) before `pullgate status` shows it; `alert` is
+cleaned the same and escaped as HTML before the notice. A sink without
+the operation answers with an error, so the tip waits; `pullgate doctor`
+reports a problem when `[promotion]` names a sink whose plugin has no
+`promotion` in `describe`, or when the catalog sets another user for
+`promotion` than for `publish`. The call has the checks of every plugin
+call (section 27): when root cannot load the catalog or the users of the
+host's instances, the tip waits ("no sink to ask"), and the journal
+says why. The rules below are what sink-github does; another sink that answers
+`promotion` must keep them.
 `min_age` is a time from `0s` to `720h` (the limit keeps a typo from
 making a wait of years). A recipe template cannot set `[promotion]`, like
 `[github]`; every command that writes `NAME.toml` from a recipe keeps the
@@ -3212,8 +3359,8 @@ answer that pullgate cannot read: the tip **waits** (fail closed). A
 refused token (`401`, a `403` that is not a rate limit, `404`) gives the
 once-a-day log line and notice (the time of the last one is in
 `/var/lib/pullgate/NAME/promotion-refused`); sink-github's own alert for
-the posts is separate. A token file that cannot be read is a wait too, with
-a line in the journal. A run makes at most one check for each
+the posts is separate. A token file that cannot be read is a wait too,
+and `pullgate status` names the file. A run makes at most one check for each
 commit: the tip, and each question that can still be applied (open or
 replaced), each with the calls above; GitHub's rate limit of the token counts them all.
 
@@ -3225,7 +3372,7 @@ block):
 - `waiting: no success of SHA in FROM yet`;
 - `waiting: success of SHA in FROM since TIME; asks after TIME`;
 - `waiting: FROM had a failure at TIME after the success of SHA`;
-- `waiting: GitHub not reachable (HTTP code or reason, fixed text)`;
+- `waiting: GitHub not reachable (REASON)`: the reason of the sink, cleaned;
 - `promoted at TIME: SHA, success in FROM since TIME`.
 
 The question has one more head line: "Promoted from FROM: success since
@@ -3277,9 +3424,9 @@ as any other commit. In an emergency, root removes the block from
   (section 28). An event that it loses (a full queue, a crash between the
   state save and the queue write, a rejected post, 24 hours of failed
   tries) never reaches GitHub, so rule 3 cannot see that failure.
-- **Two notices for one refused token.** With the old `[github]` block,
-  a refused token gives the notice of the promotion rule and the alert of
-  the sink github, each at most once a day.
+- **Two notices for one refused token.** A refused token gives the
+  notice of the promotion rule and the alert of the posts of the same
+  sink, each at most once a day.
 - **A busy `from` costs calls.** Rule 3 reads the statuses of each
   deployment of `from` back to 24 hours before S, in every run, also
   while a question is open. With many deployments there (more than 500,
@@ -3328,7 +3475,8 @@ catalog has a `[[plugin]]` with the same `id`. So `pullgate update`
 changes them in the same step as the binary, and they go through the same
 catalog, checks and tests as any other plugin. Today they are
 `sink-http`, `sink-github` (sections 28 and 22), `verify-gh` and
-`verify-sigstore` (section 29), and `source-github` (section 31).
+`verify-sigstore` (section 29), `source-github` (section 31), and
+`channel-telegram` (section 30).
 
 **Before each call** root checks again:
 
@@ -3375,7 +3523,14 @@ A plugin cannot give itself root: its file is owned by root and cannot
 be changed by its user, and the unit sets no new privileges.
 
 - No operation runs as the listener user, or as a user that shares its
-  group: that user holds the bot token (rule 4).
+  group: that user holds the bot token (rule 4). The one exception is a
+  `channel` plugin (section 30), and only the one that the `[[channel]]`
+  of `listener.toml` names: it runs only as the listener user
+  (`updates.listener_user` of `listener.toml`, because root takes
+  decisions only from inbox files of that user), never as uid 0 or gid
+  0, and never as a user that is a check user or shares its uid or group
+  with one. Any other catalog entry of the type `channel` is refused.
+  So no other plugin runs as a channel's user or in its group.
 - No operation runs as the `check_user` of any instance of the host (each
   `NAME.toml` of the config folder), or a user that shares its group: a check runs code of a commit before the tap, and
   could read the plugin's secret. A user that cannot be looked up is a
@@ -3502,7 +3657,9 @@ cleaned reason. `/doctor` does not call it.
 **The sink contract** (version 1). `describe` lists in `can` what the
 sink records: `deployment` (a deployment record, like the APIs of
 GitHub, GitLab and Bitbucket Data Center), `commit_status` (a status on
-the commit) or `event` (the event itself). `publish` gets one event and
+the commit) or `event` (the event itself), and `promotion` when it has
+the optional operation `promotion`: it reads only, gets a SHA, an
+environment and root's clock, and answers the verdict of section 26. `publish` gets one event and
 answers `{"result": "accepted" | "retry" | "rejected", "remote_id": "…",
 "reason": "…", "alert": "…"}`; `remote_id` is opaque, at most 256
 printable characters (a longer one is a retry), and may come with `retry`
@@ -3704,13 +3861,60 @@ download until its use. On Windows: a file of the current user, SYSTEM
 or Administrators that no other user can change, in folders that no
 other user can change, with no reparse point.
 
-## 30. Approval channels (spec; not built yet)
+## 30. Approval channels (spec; built in steps)
 
-This section is a spec (code6x/pullgate#115). Today Telegram is the only
+This section is a spec (code6x/pullgate#115), built in steps
+(code6x/pullgate#137). Today Telegram is the only
 way to approve, and its code is part of the core (sections 8 and 9). The
 spec below makes Telegram the first **approval channel**, a plugin
-(section 27), so that an owner can use another channel later. Until it is
-built, sections 8 and 9 are what runs.
+(section 27), so that an owner can use another channel later.
+
+**What is built (the first step, 2026-12-10).** `[[channel]]` and
+`[[approver]]` in `listener.toml`, with the old keys mapped to them (and
+doctor's note); `approvers` and `approval_level` of an instance, and the
+error for a config that cannot approve; the question record in root's
+state; the new inbox format, and root's checks of every decision: the
+question is open and not expired, the action is one of its `actions`, the
+channel is one root asked on, the approver is an `[[approver]]` of that
+channel and in the subset, and the level. Root puts the IDs of the
+instance's approvers into the question in the outbox, so the listener
+leaves a question open when someone else taps it. `run` and `apply` refuse
+an instance that nobody can approve (exit 78); `status` (so `--pause` and
+`--resume`), `drift` and the apply after a boot go on, with every
+decision refused. A `listener.toml` that moved from the old keys to the
+form that doctor prints still matches the baseline of bootstrap. Root refuses a decision with
+`evidence`, and the level `signed` is an error, until passkeys are built.
+An update needs an approver with `update = true`. A recipe template
+cannot set who approves.
+
+**What is built (the second step).** The plugin type `channel` (contract
+version 1, operations `describe` and `serve`, below), its conformance
+suite (`internal/channel/channeltest`), and `channel-telegram` as a
+builtin plugin (`pullgate plugin channel-telegram`, pinned with sha256 =
+"pullgate", user `pullgate`) that passes it, with the checks of a tap of
+section 9 as the choices it must refuse. A channel runs only as the
+listener user (`updates.listener_user`), never as uid 0 or gid 0, and
+never in the group of a check user (section 27, "Users").
+
+**What is built (the third step).** `pullgate channel-exec`, below in
+"Trust". `pullgate-listen.service` runs it (`ExecStart=!/usr/local/bin/pullgate
+channel-exec`) for the one channel of the host. The unit keeps its name:
+every host has it enabled, and `pullgate update` restarts it. The unit
+`pullgate-channel@NAME.service` comes with more than one channel, when a
+host needs one unit for each. `pullgate doctor` checks the channel
+plugin as it checks a used plugin, with describe and its `can`.
+
+**What is built (the fourth step).** Commands name their approver, as
+below in "A command": any `[[approver]]` of the channel may send a
+command or tap a drift button, and root checks the approver against the
+instance's `approvers` (`update = true` for `update`). A request file
+that names no approver, or another command than its file name, is
+removed and logged.
+
+Still to build: `pullgate-channel@NAME.service` (until then a host has
+at most one `[[channel]]`, run by `pullgate-listen.service`), the level
+`signed`, and more than one channel. Until each
+part is built, sections 8 and 9 are what runs.
 
 A channel is the most sensitive plugin: it is where "who may approve"
 reaches the host. So the core keeps every decision that matters, and a
@@ -3774,11 +3978,21 @@ Root and the channel talk only through files of the spool (section 8),
 as root and the listener do today: an outbox that root writes and the
 channel reads, and an inbox that the channel writes and root reads.
 
+- `serve` is the long-running operation. Its data on stdin (the request
+  of section 27, at most 64 KiB, strict JSON) is: `channel` (the name of
+  the `[[channel]]`), `settings` (its settings, as they are),
+  `secret_file`, `approvers` (the `[[approver]]` entries of this channel
+  only: `name`, `id`, `update`), `instances`, `spool_dir`, `state_file`
+  (the channel's own state), and `no_update`. A request of another
+  contract, version or operation, or with an unknown field, ends serve at
+  once with a non-zero exit. A channel refuses to run as root.
 - `describe` (one call, as in section 27) says what the channel can do,
   in `can`: `question` (show a question with its actions), `decision`
   (bring back a decision), `command` (bring back commands) and `notice`
   (show a notice). A channel without one of these does not offer it; a
-  channel without `question` and `decision` cannot approve.
+  channel without `question` and `decision` cannot approve. `question`
+  and `decision` go together: describe is refused when it lists one
+  without the other.
 - **A question** in the outbox holds the question record and the text.
   The channel shows the text with one button or choice for each action.
 - **A decision** in the inbox holds only: the `question_id`, the
@@ -3800,6 +4014,18 @@ channel reads, and an inbox that the channel writes and root reads.
   need `signed`: they only start, show or stop work, and an update still
   needs its own question. Root keeps its checks for each, as today
   (sections 9 and 15). No other text reaches root.
+
+  As built: a command is a request file in the check folder of each
+  instance it names (section 8), so the instance name is the folder, as
+  for a decision, and `update` is `_update/check/request`. The file holds
+  strict JSON, `{"command":"…","approvers":["…"]}`, and `reapply` (the tap on
+  a drift notice, section 25) is one more command of the list. A command
+  without a name is a file in every instance's folder; root checks the
+  approvers in each run and drops the file where none of them is in the
+  subset. A later request of the same command adds its approver to the
+  file that root has not read yet; it never replaces the ones there. The channel may leave out an approver it knows root will
+  refuse, but root never relies on it. channel-telegram still lets only
+  an approver with `update = true` send `/update`.
 - **A notice** in the outbox is a short text from root (below).
 
 **Root checks every decision**, in its run, under the instance lock: the
@@ -3830,13 +4056,43 @@ narrowly than root:
   that channel's user in it, so no other plugin can write a question into
   its outbox;
 - its long-running process is pinned too: the unit runs `pullgate
-  channel-exec NAME` as root with full rights (`ExecStart=+…`, so no
-  hidden path of the unit applies to it). It reads the catalog and the
+  channel-exec NAME` as root (the spec said `ExecStart=+…`; as built it
+  is `!…`, below, and the unit hides no path that channel-exec reads). It reads the catalog and the
   channel's settings, makes the checks of section 27 ("Before each
   call": the catalog, the owner, the mode, the folders and the SHA-256 of
   the file) on a file it holds open, then makes its own mount namespace,
   drops to the catalog user, with no other groups, and runs `PATH ARGS…
-  serve` from that open file;
+  serve` from that open file. As built: NAME is optional (the one
+  channel); a builtin channel (sha256 = "pullgate") runs from the running
+  pullgate binary, wherever `install.sh --bin-dir` put it; the catalog entry must be of the type `channel`, its user
+  passes the rules of section 27 ("Users"), and its describe must give
+  `question` and `decision`; root makes the channel's spool folders
+  first (`_update` too); the request of serve goes on stdin from a
+  memory file; the channel's environment is only `PATH`, `LC_ALL`,
+  `PULLGATE_PLUGIN_ID`, `PULLGATE_PLUGIN_OP`, the `env` of the catalog,
+  and `CREDENTIALS_DIRECTORY` when the secret is a systemd credential of
+  the unit. The unit runs it with `ExecStart=!…`, not `+`: `!` only
+  keeps `User=` and `Group=` from applying, so every sandbox option of
+  the unit still holds channel-exec and the channel (`ProtectSystem=strict`,
+  `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ProtectProc=invisible`,
+  the system call filter, the address families, `RestrictNamespaces=mnt`,
+  and a capability bounding set of only what channel-exec needs). The
+  unit hides no path that channel-exec reads. Inside that sandbox,
+  channel-exec adds its own namespace (the hidden folders below), a
+  private `/tmp` and `/var/tmp`, every mount read-only and without setuid
+  (`mount_setattr`, recursive; on a kernel before 5.12, `/` and the
+  hidden folders; only the channel's spool folders and its state folder
+  are writable, with no setuid, no devices and no programs), `no_new_privs`, an empty capability bounding set, and
+  no other groups. The state file and the secret file of the channel must
+  not show a hidden folder: a state file inside one, or a state folder or
+  secret path that is `/`, a hidden folder or a parent of one, is an
+  error (a secret file inside `/etc/pullgate` is fine: it is bound back
+  alone, read-only). `spool_dir` of `listener.toml` must be root's spool.
+  Describe of the channel also runs as the channel's user in such a
+  namespace (on a thread of its own), in channel-exec and in doctor, so
+  the channel's user never runs where root's files show. Any failure
+  stops channel-exec before the channel runs, and the unit starts it
+  again after 10 seconds;
 - it can write only into its own inbox: decisions for open questions, and
   commands of the fixed list. It cannot read root's state, the trees, the
   config of an instance, or another channel's files. File modes alone do
@@ -4146,11 +4402,13 @@ code6x.pullgate/source-github` is the one in this process, unless the
 catalog has its own entry with that ID). A version folder is used again
 only for a fetch of the same kind (a URL, or the same source and
 `--base`); else the error says to move it away. A recipe fetched with the
-second form (`--base`, `--project`) is only checked and unpacked for
-now: bootstrap `--recipe`, `recipe use` and `recipe update` take a
-recipe URL, and refuse its folder (its record has no URL). The add of a
-manager is the exception: it sets up an instance from a recipe that the
-source of root's allow entry names (section 23). `pullgate doctor` shows each
+second form (`--base`, `--project`) is checked and unpacked: bootstrap
+`--recipe` takes a recipe URL and refuses its folder (its record has no
+URL). The add of a manager sets up an instance from a recipe that the
+source of root's allow entry names (section 23), and `recipe update`
+and `recipe use` of such an instance go through the source of its
+record (section 21); `recipe use` takes the folder of a fetch with the
+second form when its source, base and file are those of the record. `pullgate doctor` shows each
 shipped source and its version (section 18). `pullgate update` finds
 each release of pullgate and gets its files through source-github in
 this process, and the built-in `install.sh --from-dir` checks them

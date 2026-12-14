@@ -68,7 +68,11 @@ read updates, send messages, edit them.
 
 *Defense.* A token cannot make a tap from the owner's user ID; Telegram signs
 nothing, but it reports the real sender of a `callback_query`, and the
-listener checks `from.id` and `chat.id`. A thief who runs their own
+listener checks `from.id` (an `[[approver]]` of its channel) and
+`chat.id`. The decision names that approver, and root checks it again
+against `listener.toml` and the `approvers` of the instance (DESIGN.md
+section 30), so a tap of a known person who may not approve this
+instance is refused. A thief who runs their own
 `getUpdates` steals the updates from the listener (two pollers conflict),
 so taps can get lost: lost taps deny, they do not approve. The thief can
 send a fake question to the owner, with buttons whose codes the listener
@@ -79,7 +83,11 @@ but a code alone is useless without write access to the inbox.
 The thief can also edit the text of a real question, so that harmless text
 sits above real buttons for a hostile SHA. The listener counts a tap only on
 a message that was never edited, whose text is the text Telegram gave back
-when the listener sent it (DESIGN.md section 9).
+when the listener sent it (DESIGN.md section 9). These checks are the
+code of channel-telegram, the approval channel plugin (DESIGN.md section
+30); the conformance suite of channels tests each of them through the
+plugin (another chat, changed text, an edited message, another message,
+another code).
 
 *`/check`.* A token cannot send a message as the owner either. A message
 that the thief sends to the bot, or in another chat, comes with the
@@ -99,9 +107,14 @@ Change it with BotFather when in doubt.
 *Attack.* An attacker runs code as the listener user.
 
 *Defense.* The listener user can write only to the inboxes and the outboxes.
-An approval holds a code; root looks the code up in its own state, so the
+An approval holds a code, an action and an approver ID; root looks the
+code up in its own state, so the
 listener cannot name a SHA, cannot approve a commit that root did not ask
-about, cannot pass the time limit, and cannot replay a used code. Root reads
+about, cannot pass the time limit, and cannot replay a used code. It can name
+any approver ID of its channel: at the level `chat` root believes the
+listener about who tapped (DESIGN.md section 30); it still refuses an ID
+that is not an approver of the instance, and an update from an approver
+without `update = true`. Root reads
 inbox files with `O_NOFOLLOW`, caps their size, needs the listener as owner,
 and rejects unknown fields. The forward-only rule still holds. The listener
 user can write in the outbox and the inbox. Root never follows a path there:
@@ -114,10 +127,18 @@ directory has the setgid bit. So the run unit keeps `RestrictSUIDSGID=yes`
 (DESIGN.md section 4).
 
 *Check requests.* The listener can also write check requests at any time,
-without the owner. A request holds no data: root checks it like an
-approval (`O_NOFOLLOW`, regular file, owned by the listener, at most 64
-bytes) and also needs the fixed name and content. It cannot name a SHA,
-an instance other than its own directory, or an action. It can only start
+without the owner. A request holds only a command and an approver ID:
+root checks it like an approval (`O_NOFOLLOW`, regular file, owned by the
+listener, at most 32 KiB, strict JSON), needs a known name with its
+own command, and an approver of the channel in the instance's
+`approvers` (`update = true` for `/update`). A later request adds its
+approver to a file that root has not read yet, so a refused request
+cannot replace one that root takes. A run that the path unit started
+only for refused or bad files is a normal (timer) run, with no reply, at
+most once a minute (it counts against the limit of T18); a refused
+`/update` makes root look for nothing. As for a decision, root
+believes the listener about who sent it. It cannot name a SHA, an
+instance other than its own directory, or an action. It can only start
 the normal run sooner, with the same sandbox, lock and rules. Root keeps
 the limit (one run per minute from requests) in its own state, so the
 listener cannot make root fetch more often by writing files; a bad file
@@ -125,7 +146,8 @@ is not a request (T18).
 
 *Re-apply requests.* With `[drift] reapply = "ask"` (DESIGN.md section
 25), the listener can also write the request `check/reapply`, a check
-request with the fixed content `reapply\n`. Root asks the normal question
+request with the command `reapply` and the approver who tapped, which
+root checks against the instance's `approvers`. Root asks the normal question
 about the **applied** SHA only when its own drift record says that the
 last drift run found a drift on that SHA, not older than 24 hours, and the
 instance is not paused, off, broken or held, has no open question, and is
@@ -426,20 +448,23 @@ question valid longer than `approval_ttl`. The code still works only once.
 *Attack.* A local user, or the listener, puts files in the inbox.
 
 *Defense.* Only the listener user can write the inbox. Root needs the
-listener as the file owner, a regular file, at most 1 KiB, valid JSON
-without unknown fields, and a code that matches its state. A bad file is
+listener as the file owner, a regular file, at most 4 KiB, valid JSON
+without unknown fields, a code that matches its state, and an approver of
+the instance (DESIGN.md section 30). A refused decision writes nothing:
+the question stays open. A bad file is
 removed and logged. The path unit then has nothing left and stops.
 
 *The check directory.* A check request has no code, so a code cannot
 protect it. It needs none, because it cannot cause an apply: it only
 starts the normal run, which asks (or, in `auto` mode, does what the timer
 does). Only the listener user can write the directory. Root needs the
-listener as owner, a regular file through `O_NOFOLLOW`, at most 64 bytes,
-the name `request` and the content `check\n`. Root removes every file in
+listener as owner, a regular file through `O_NOFOLLOW`, at most 32 KiB,
+the name `request` and the command `check` with an approver of the
+instance. Root removes every file in
 the directory before it acts, and a bad file is not a request.
 `pullgate apply` never reads this directory, and a check request put in
 the inbox is a bad approval. A run that finds only bad files removes them
-and goes on as a normal run, without a reply. The limit of T18 holds for
+and goes on as a normal run, without a reply, at most once a minute. The limit of T18 holds for
 every valid request; the trigger limit of the path unit holds for every
 file.
 
@@ -604,7 +629,10 @@ older curl), and
 `--proto-redir '=https'` keeps a redirect on HTTPS. Through a proxy, the
 header is inside the TLS connection to `api.github.com`. The script never
 prints it, and refuses a value with a character that a GitHub token does
-not have, so it cannot add a line to the config of curl. No program of
+not have, so it cannot add a line to the config of curl: it takes only
+`A-Z`, `a-z`, `0-9`, `_`, `.` and `-` (at most 2048), with no `"`, `\`,
+space, tab, new line or `#`, so the value cannot end the quoted string,
+start an escape or add an option. `.` and `-` mean nothing inside it. No program of
 the script gets it in its environment: not gh, not the new pullgate.
 What is left: a user who can read the environment of root's process (root
 itself) can read it, as before the script ran. Give it a token with no
@@ -630,9 +658,11 @@ pass the limit. Many `/check` messages before root reads them are one
 file (a fixed name). The path unit starts the same run unit as the timer,
 and systemd never starts it twice at once; the lock keeps a run and an
 apply apart. A run that sees a request while the lock is held waits for
-it, instead of starting again and again. The listener writes at most one
-request per instance in 10 seconds, so a burst of `/check` from the owner
-does not reach the trigger limit of the path unit.
+it, instead of starting again and again. The listener writes at most 6
+request files per instance in a minute, 3 of them from one sender, and 4
+new `/pause` files, so a
+burst of commands from the approvers does not reach the trigger limit of
+the path unit, and one approver cannot use up the minute of the others.
 
 *Left.* One fetch per minute, and one reply per minute. A taken-over
 listener can write requests fast enough to hit the trigger limit of the
@@ -646,8 +676,11 @@ a minute allows one more run.
 *Attack.* Someone with the bot token, or a compromised listener, sends
 `/status` or `/pause`, or writes the request files directly.
 
-*Defense and what is left.* The request files hold only their kind; root
-reads its own state and acts. So the most they can do:
+*Defense and what is left.* The request files hold only their kind and
+the approver who sent it; root checks that approver against the
+instance's `approvers`, reads its own state and acts. A listener can name
+any approver of its channel, so the instance subset limits a stolen
+approver account, not a compromised listener. So the most they can do:
 
 - **See a status**: the mode, the SHAs, the open question, the pause and
   broken reasons. With the token they can read the questions anyway, which
@@ -661,6 +694,31 @@ reads its own state and acts. So the most they can do:
   the file with a hard link, which fails if the name exists), so a
   `/pause` cannot replace the reason of a safety pause, and a later
   limited `/resume` (code6x/pullgate#33) cannot use it to lift one.
+- **Commands of other approvers.** Any approver of an instance may send
+  its commands, not only one with `update = true`: `/check`, `/status`,
+  `/pause`, `/resume` (which lifts a `/pause` that another approver
+  sent), `/ask_again`, `/doctor` and the drift button. An approver
+  outside the instance's `approvers` cannot; and the listener limits
+  each sender on its own, so such an approver cannot hold back the
+  requests of the others either. Root believes the listener about who
+  sent a command, as for a decision (T1).
+
+  *Left.* The listener does not know the subsets, so approvers outside
+  an instance's subset count toward its limits too. Two of them can keep
+  its 6 request writes of a minute in use (3 each), so the other commands
+  for it get "not sent" for as long as they go on; four of them, each
+  with one `/pause` a minute, can do the same to `/pause`. One of them
+  can also send a refused `/check` each minute: root then fetches (as
+  the timer would) and drops an approved `/check` in the same minute with
+  "a check ran less than a minute ago". Root still refuses all of theirs.
+  The owner can always pause as root (`pullgate status NAME --pause`). And when root
+  takes a request file while the listener adds an approver to it, the
+  approvers that root took can go into the new file once more: their
+  command runs a second time, a second later. That is harmless for every
+  command but `/resume`: a `/resume` run twice can lift a `/pause` from
+  Telegram that came in between, never a pause by root or pullgate. The
+  window is the time between the listener's read and its write of one
+  small file.
 
 *`/doctor`* (code6x/pullgate#50). A token holder or a compromised
 listener can make root run the checks of `pullgate doctor` that need no
@@ -713,8 +771,8 @@ listener, so a refused menu cannot be used to stop the questions.
 *Attack or accident.* Someone sends the bot messages to learn what it runs,
 or the owner's client sends many messages.
 
-*Defense.* Only the owner, in the owner's chat, gets an answer: `/help`, the
-usage text of `/check`, or "Not a command". Others get nothing, so the bot
+*Defense.* Only an `[[approver]]` of the channel, in the owner's chat,
+gets an answer: `/help`, the usage text of `/check`, or "Not a command". Others get nothing, so the bot
 does not tell strangers that it exists. The `/help` text is fixed: the
 commands, the instance names and the `pullgate status` commands. It holds
 no secret, no path and nothing about the host beyond the instance names,
@@ -773,8 +831,10 @@ test uses fake download and attestation tools on the throwaway runner
 (DESIGN.md section 14).
 
 *Attack: a stolen bot token.* The thief can send `/update` as a message,
-but only the owner's user ID in the owner's chat counts (rule 4), and a
-message holds nothing: the listener writes the six bytes `check\n`. A
+but only an approver with `update = true`, in the owner's chat, counts
+(rule 4), and a message holds nothing: the listener writes only the
+command `update` and the approver's ID, and root checks that approver
+again. A
 forged request only makes root look for a release and ask. The thief
 cannot tap as the owner (T1). Root takes the version and the SHA-256 from
 its own state, never from the approval.
@@ -847,7 +907,11 @@ else sends the pairing code first, or guesses it.
 
 - The IDs come only from the Telegram message that carries the one-time
   code. No flag, config key or variable sets them; a planted
-  `listener.toml` is replaced at the pairing. Bootstrap refuses unknown
+  `listener.toml` is replaced at the pairing. Bootstrap writes them as
+  the `[[approver]]` `owner` (with `update = true`) and the `chat_id` of
+  the `[[channel]]` (DESIGN.md section 30). A recipe template cannot set
+  `approvers`, `approval_level` or the channels of an instance, and a
+  rewrite from a recipe keeps those that the owner set. Bootstrap refuses unknown
   options, such as `--owner-id`. `--api-url` takes only the real Bot API
   or a test server on `127.0.0.1`: a pasted script cannot send the
   pairing through a server that changes the sender ID. The listener's
@@ -951,6 +1015,15 @@ root folder that matches its own record of the unpack, with the same
 template checks. Both keep the repo, folder (`[repo] dir`), key, host
 keys, check user, mode and `[github]` block of `NAME.toml`, and only for a recipe of the same `OWNER/REPO` as the
 record. A rollback does not undo a `recipe use` (forward only).
+For an instance that a manager added through another release source
+(its record has `source` and `base`, no URL), both take the source, the
+base, the project and the file name from root's own record; the command
+gives only the version. The source must pass `source.CheckCatalog`
+before it runs as root, for `use` too, and `use` takes only a folder
+whose record of the unpack names the same source, base and file. A
+commit cannot change any of them: the manager wrote the record as root,
+from root's allow entry. Later edits of the allow entry do not change
+the record; to move the instance to another source, set it up again.
 
 *Left.* The recipe's `apply`, `check`, `health` and `setup` are its own
 code, and `setup` runs as root once, at the setup. A template may still
@@ -963,9 +1036,9 @@ install script.
 With the sink `code6x.pullgate/sink-github` (DESIGN.md section 22), a
 plugin holds a GitHub token and calls the GitHub API. For the posts, root
 holds no GitHub code and no token: it only queues the events (T33). The
-one exception is the read-only client of the promotion rule (T34): with
-`[promotion]`, `pullgate run` reads the token of the old `[github]` block
-and makes GETs.
+promotion rule (T34) is the plugin's too: with `[promotion]`, `pullgate
+run` calls the operation `promotion` of the sink, which makes GETs as the
+sink's user with the sink's token. Root never reads the token.
 
 *What the token can do.* It should be a fine-grained token for one repo
 with only Deployments: read and write (GitHub adds Metadata: read). It
@@ -1007,9 +1080,8 @@ folders only root can write); and it reads nothing of the commit. A
 `[github]` may have no other `[[sink]]` of sink-github, so a new sink of
 it never runs as root. `pullgate doctor`
 names the old block and prints the `[[sink]]` that moves the token to
-`pullgate-sink`, except for an instance with `[promotion]`: the promotion
-rule (T34) reads GitHub in `pullgate run`, as root, with the token of the
-old block, so that instance keeps the block for now.
+`pullgate-sink`, also for an instance with `[promotion]`: the promotion
+rule (T34) asks the same sink, so it moves with it.
 
 *GitHub cannot change a deploy.* An event is a report in a root-only
 queue, delivered outside the instance lock (T33). GitHub down, slow, or
@@ -1521,10 +1593,48 @@ release may be used. The risks:
 Add only verifiers that you trust as much as root. The trust root of
 Sigstore that gh uses is gh's own; pullgate does not check it.
 
-### T36. Approval channels (spec; not built yet)
+### T36. Approval channels (spec; built in steps)
 
 DESIGN.md section 30 makes Telegram the first approval channel, a plugin.
-These are the threats that the build must close, and how.
+These are the threats that the build must close, and how. The first step
+is built: the approvers, the subsets, root's checks of every decision,
+and the error for a config that cannot approve (DESIGN.md section 30,
+"What is built"). The second step is built too: the plugin type
+`channel`, its conformance suite, and `channel-telegram` as a builtin
+plugin. The suite runs the channel as a program and checks what root
+relies on: a decision holds only the question ID, the action and the
+approver; a stranger, an approver outside the question's approvers, an
+expired or closed question, a second choice, and (for channel-telegram)
+each check of a tap of T1 decide nothing; an update needs an approver
+with `update = true`; and the channel writes only its inbox, its check
+requests and its receipts. A channel runs only as the listener user,
+never as root, and never in a check user's group; no other plugin runs
+as the listener user. The third step is built: `pullgate channel-exec`
+runs the channel from `pullgate-listen.service`. It checks the plugin
+file and its SHA-256 on the file it holds open, the channel's user and
+describe, then hides `/etc/pullgate`, `/var/lib/pullgate` and the spool
+(but for the channel's own folders) in its own mount namespace, makes `/`
+read-only, and drops to the channel's user with no other groups, no new
+privileges and no capabilities. So a channel that is taken over cannot
+read an instance config (also one of mode 0644), root's state or the
+folder of another channel, and cannot write outside its spool folders and
+its state folder (`test/units/first-run.sh` checks each of these under
+the real unit). The fourth step is built too: a command (and a tap on a
+drift button) names its approver, and root checks it against the
+channel's approvers and the instance subset (`update = true` for an
+update). So an approver without `update = true` may send `/check`, and
+an approver outside an instance's subset cannot pause it. The unit runs channel-exec with `ExecStart=!`, so the
+whole sandbox of the old listener unit still holds it and the channel
+(`ProtectSystem=strict`, `ProtectHome`, private `/tmp` and `/dev`,
+`ProtectProc=invisible`, the system call filter, the address families),
+with two changes that channel-exec needs as root: the filter allows the
+mount and the user calls, and `RestrictNamespaces=mnt` allows a mount
+namespace. The channel has no capability to use either. Describe of the
+channel runs in the same kind of namespace, so the channel's user never
+runs where root's files show: a channel that is taken over cannot read
+them through `/proc/PID/root` of another process of its user. Until passkeys are built, root refuses every decision
+with evidence and every `signed` config, so a host never falls back to
+`chat` silently.
 
 - **A channel says "approved" for a question that the owner did not
   approve.** At the level `chat` root believes the channel, as it believes
@@ -1684,7 +1794,9 @@ signer of the entry. The source of
   before. A hostile source of the catalog therefore has root's power on
   the host: it is inside the trust boundary, like a verifier (T35) and
   the catalog itself (T32). Only the owner on the command line names one
-  (`recipe fetch --source`); a commit, a recipe or `instances.toml`
+  (`recipe fetch --source`), the allow entry of a manager, or the
+  record `NAME.recipe` that root wrote from that entry (`recipe update`,
+  `recipe use`, T23); a commit, a recipe or `instances.toml`
   cannot. A plugin of pullgate itself is pinned to the running binary.
 - **The GitHub API.** source-github asks the API for the files of a
   release. It sends no token, so nothing secret leaves the host; the API
@@ -1877,11 +1989,18 @@ waits (fail closed). The rule uses the exact full SHA, `task = deploy`
 and the environment `from`, and checks these again on each item of the
 answer. pullgate counts the pages itself and never follows a url from
 GitHub (no `Link` header, no redirect), so the token goes only to
-`api_url`. Only root reads the token (`pullgate run` for the promotion
-reads, and the old block's sink-github, which `pullgate deliver` runs as
-root, T24); GitHub's answer text is never logged
-or shown (fixed text with the HTTP code only), and the tests look for the
-fake token everywhere, also after the promotion calls. A `failure` or an
+`api_url`. Root never reads the token: `pullgate run` calls the operation
+`promotion` of the sink (DESIGN.md sections 26 and 28), which runs as the
+sink's user (`pullgate-sink`; root only for the old `[github]` block, as
+its posts, T24). Root sends the settings, `from`, the SHA and its clock,
+never the commit or a secret. Root does not trust the answer more than
+GitHub's: a failed call, a timeout, output that is not one JSON object,
+an unknown verdict, an `ok` without a time or with one more than 5
+minutes after root's clock, and a `failure` without a time are all a
+wait; root runs `min_age` itself, and cleans the reason and the alert
+(and escapes the alert as HTML) before it shows them. sink-github shows GitHub's answer text nowhere (fixed text with the
+HTTP code only), and the tests look for the fake token everywhere, also
+after the promotion calls. A `failure` or an
 `error` in `from` after the success removes the question from root's
 state (the open one, and one that a newer commit replaced), so a tap on
 it applies nothing. `pullgate apply` makes no promotion
@@ -1909,6 +2028,12 @@ the block.
   cannot see the failure, and the real host may promote the commit; in
   `auto` mode it may apply it. The `from` host's `pullgate status` shows
   lost and dropped events.
+- **The plugin of the sink decides when a commit is asked.** A plugin
+  that lies can answer `ok` for any SHA, as a stolen token can on
+  GitHub. Root installs the plugins and the catalog pins each one
+  (DESIGN.md section 27), so a plugin is as trusted as the owner made
+  it. Name in `[promotion] sink` only a sink whose plugin you trust with
+  that, and use `auto` mode with `[promotion]` only then.
 - **GitHub, or anyone with a token, can hold promotion back** by posting
   a `failure` in `from`, or by being down. That is a denial: the owner
   sees it in `pullgate status` (`promotion: waiting: …`). In an emergency,

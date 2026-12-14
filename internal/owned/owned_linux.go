@@ -11,10 +11,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -51,6 +53,81 @@ func ListenerHash(data []byte) (string, error) {
 		return "", err
 	}
 	return Hash(b.Bytes()), nil
+}
+
+// ListenerHashes are the hashes that match listener.toml: ListenerHash,
+// and for the new form that bootstrap and pullgate doctor write for one
+// Telegram channel and the owner, also the hash of the old keys
+// owner_id, chat_id, api_url and token_file that it replaces (DESIGN.md
+// section 30). So the owner's move to the new form is not drift of a
+// baseline that bootstrap recorded before; another ID still is.
+func ListenerHashes(data []byte) ([]string, error) {
+	h, err := ListenerHash(data)
+	if err != nil {
+		return nil, err
+	}
+	var t map[string]any
+	if _, err := toml.Decode(string(data), &t); err != nil {
+		return nil, errors.New("not valid TOML")
+	}
+	delete(t, "updates")
+	if !oldForm(t) {
+		return []string{h}, nil
+	}
+	var b bytes.Buffer
+	if err := toml.NewEncoder(&b).Encode(t); err != nil {
+		return nil, err
+	}
+	return []string{h, Hash(b.Bytes())}, nil
+}
+
+// oldForm turns one channel-telegram [[channel]] named telegram and one
+// [[approver]] owner with update = true into the old keys. It returns
+// false, and t may be changed, when t is not exactly that.
+func oldForm(t map[string]any) bool {
+	chs, ok1 := t["channel"].([]map[string]any)
+	aps, ok2 := t["approver"].([]map[string]any)
+	if !ok1 || !ok2 || len(chs) != 1 || len(aps) != 1 {
+		return false
+	}
+	ch, ap := chs[0], aps[0]
+	settings, _ := ch["settings"].(map[string]any)
+	chat, okChat := settings["chat_id"].(int64)
+	id, _ := ap["id"].(string)
+	owner, err := strconv.ParseInt(id, 10, 64)
+	if ch["name"] != config.LegacyChannel || ch["plugin"] != config.ChannelTelegram || !okChat || err != nil || owner <= 0 ||
+		strconv.FormatInt(owner, 10) != id || ap["name"] != config.LegacyApprover || ap["channel"] != config.LegacyChannel || ap["update"] != true || len(ap) != 4 {
+		return false
+	}
+	for k := range ch {
+		if k != "name" && k != "plugin" && k != "settings" && k != "secret_file" {
+			return false
+		}
+	}
+	for k := range settings {
+		if k != "chat_id" && k != "api_url" {
+			return false
+		}
+	}
+	delete(t, "channel")
+	delete(t, "approver")
+	t["owner_id"], t["chat_id"] = owner, chat
+	if u, ok := settings["api_url"].(string); ok {
+		t["api_url"] = u
+	}
+	if f, ok := ch["secret_file"].(string); ok {
+		t["token_file"] = f
+	}
+	return true
+}
+
+// ListenerFileHashes is ListenerHashes of a file, read as FileHash reads.
+func ListenerFileHashes(path string, uid uint32) ([]string, error) {
+	data, err := read(path, uid, false)
+	if err != nil {
+		return nil, err
+	}
+	return ListenerHashes(data)
 }
 
 // ListenerFileHash is FileHash for listener.toml (see ListenerHash).

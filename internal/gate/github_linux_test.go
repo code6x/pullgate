@@ -73,6 +73,12 @@ func (p inproc) Call(ctx context.Context, _, op string, in, out any) error {
 			return err
 		}
 		res = p.impl.Publish(ctx, pin)
+	case sink.OpPromotion:
+		var pin sink.PromotionIn
+		if err := json.Unmarshal(b, &pin); err != nil {
+			return err
+		}
+		res = p.impl.Promotion(ctx, pin)
 	default:
 		return fmt.Errorf("op %s", op)
 	}
@@ -99,6 +105,7 @@ func newGH(t *testing.T, top, sections string) *ghFix {
 	f := &ghFix{fixture: newFixture(t, top, sections+block), srv: srv, token: tok, log: &syncBuf{}}
 	f.setup = func(e *Env) {
 		e.Log = slog.New(slog.NewTextHandler(f.log, nil))
+		e.Plugins = inproc{impl: &sinkgithub.Impl{HTTP: sinkgithub.NewHTTPClient(nil)}}
 	}
 	f.load()
 	return f

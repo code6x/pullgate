@@ -61,6 +61,16 @@ func Serve(ctx context.Context, impl Impl, op string, stdin io.Reader, stdout, s
 			return fail("bad request: the event of publish: %s", err.Error())
 		}
 		out = impl.Publish(ctx, in)
+	case OpPromotion:
+		p, ok := impl.(Promoter)
+		if !ok {
+			return fail("unknown operation %q", plugin.CleanReason(op))
+		}
+		var in PromotionIn
+		if err := json.Unmarshal(req.Data, &in); err != nil {
+			return fail("bad request: the data of promotion: %s", plugin.CleanReason(err.Error()))
+		}
+		out = p.Promotion(ctx, in)
 	case OpCheck:
 		var in CheckIn
 		if err := json.Unmarshal(req.Data, &in); err != nil {

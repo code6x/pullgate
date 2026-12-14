@@ -377,7 +377,7 @@ var _ sink.Impl = (*Impl)(nil)
 func (i *Impl) Describe() plugin.Description {
 	return plugin.Description{
 		ID: ID, Version: Version, Contract: sink.Type, ContractVersion: sink.ContractVersion,
-		Operations: []string{plugin.Describe, sink.OpPublish, sink.OpCheck}, Can: []string{sink.CanDeployment},
+		Operations: []string{plugin.Describe, sink.OpPublish, sink.OpCheck, sink.OpPromotion}, Can: []string{sink.CanDeployment, sink.CanPromotion},
 	}
 }
 

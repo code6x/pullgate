@@ -1,13 +1,9 @@
 package config
 
 import (
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/code6x/pullgate/internal/testgit"
 )
 
 func ghConfig(url, block string) string {
@@ -143,79 +139,39 @@ const promoBlock = `
 from = "test-host"
 `
 
-// The token file of [github] is read only for the promotion rule now.
-func tokenConfig(t *testing.T, dir string) *Instance {
-	t.Helper()
-	return &Instance{Name: "x", Path: "x.toml", GitHub: &GitHub{Repository: "owner/config-repo", Environment: "example-host", TokenFile: filepath.Join(dir, "x.github-token")}}
+// ghSink is a [[sink]] of sink-github with no [github] block.
+func ghSink(name, env string) string {
+	return "\n[[sink]]\nname = \"" + name + "\"\nplugin = \"code6x.pullgate/sink-github\"\nsecret_file = \"/etc/pullgate/x." + name + "-token\"\n[sink.settings]\nrepository = \"owner/config-repo\"\nenvironment = \"" + env + "\"\n"
 }
 
-func TestGitHubToken(t *testing.T) {
-	d := testgit.PrivateDir(t)
-	c := tokenConfig(t, d)
-	p := c.GitHub.TokenFile
-	put := func(body string, mode os.FileMode) {
-		t.Helper()
-		_ = os.Remove(p)
-		if err := os.WriteFile(p, []byte(body), mode); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.Chmod(p, mode); err != nil {
-			t.Fatal(err)
-		}
+// The promotion rule asks a sink: the one of sink-github by default, or
+// the one that [promotion] sink names (code6x/pullgate#131).
+func TestPromotionSink(t *testing.T) {
+	c, err := Load(write(t, good+ghBlock+promoBlock, 0o600), "x", uid())
+	if err != nil || c.PromotionSink() == nil || c.PromotionSink().Name != LegacyGitHubSink || !c.PromotionSink().Legacy {
+		t.Fatalf("[github]: %+v %v", c.PromotionSink(), err)
 	}
-	const tok = "github_pat_TESTONLY0123456789"
-	for _, body := range []string{tok, tok + "\n"} {
-		put(body, 0o600)
-		got, err := c.ReadGitHubToken(uid())
-		if err != nil || got != tok {
-			t.Fatalf("%q: %v", body, err)
-		}
+	c, err = Load(write(t, good+ghSink("deploys", "example-host")+promoBlock, 0o600), "x", uid())
+	if err != nil || c.PromotionSink() == nil || c.PromotionSink().Name != "deploys" {
+		t.Fatalf("a [[sink]] of sink-github: %+v %v", c.PromotionSink(), err)
 	}
-	bad := map[string]func(){
-		"two newlines":   func() { put(tok+"\n\n", 0o600) },
-		"a space":        func() { put("github_pat_ TESTONLY", 0o600) },
-		"a tab":          func() { put(tok+"\t", 0o600) },
-		"cr":             func() { put(tok+"\r\n", 0o600) },
-		"two lines":      func() { put(tok+"\nsecond", 0o600) },
-		"empty":          func() { put("", 0o600) },
-		"only a newline": func() { put("\n", 0o600) },
-		"too big":        func() { put(strings.Repeat("a", MaxGitHubToken+1), 0o600) },
-		"group can read": func() { put(tok, 0o640) },
-		"others read":    func() { put(tok, 0o604) },
-		"group write":    func() { put(tok, 0o620) },
-		"others write":   func() { put(tok, 0o602) },
-		"a symlink": func() {
-			put(tok, 0o600)
-			_ = os.Rename(p, p+".real")
-			if err := os.Symlink(p+".real", p); err != nil {
-				t.Fatal(err)
-			}
-		},
-		"missing": func() { _ = os.Remove(p) },
+	c, err = Load(write(t, good+ghSink("a", "example-host")+ghSink("b", "example-host")+promoBlock+"sink = \"b\"\n", 0o600), "x", uid())
+	if err != nil || c.PromotionSink() == nil || c.PromotionSink().Name != "b" {
+		t.Fatalf("sink named: %+v %v", c.PromotionSink(), err)
 	}
-	for n, setup := range bad {
-		setup()
-		_, err := c.ReadGitHubToken(uid())
-		if err == nil {
-			t.Errorf("%s: no error", n)
-			continue
-		}
-		if strings.Contains(err.Error(), "TESTONLY") || !strings.Contains(err.Error(), "[github] token_file") {
-			t.Errorf("%s: the error must name the key and never show the token: %v", n, err)
-		}
-		_ = os.Remove(p + ".real")
+	other := "\n[[sink]]\nname = \"mine\"\nplugin = \"example.org/sink-mine\"\n"
+	c, err = Load(write(t, good+other+promoBlock+"sink = \"mine\"\n", 0o600), "x", uid())
+	if err != nil || c.PromotionSink() == nil || c.PromotionSink().Plugin != "example.org/sink-mine" {
+		t.Fatalf("another plugin, named: %+v %v", c.PromotionSink(), err)
 	}
-	put(tok, 0o600)
-	if _, err := c.ReadGitHubToken(uid() + 1); err == nil {
-		t.Error("a token file of another owner (not root) must be refused")
+	// Another plugin's settings mean what that plugin says.
+	mine := "\n[[sink]]\nname = \"mine\"\nplugin = \"example.org/sink-mine\"\n[sink.settings]\nenvironment = \"test-host\"\n"
+	if _, err := Load(write(t, good+mine+promoBlock+"sink = \"mine\"\n", 0o600), "x", uid()); err != nil {
+		t.Fatalf("the environment of another plugin: %v", err)
 	}
-	// A folder that others can write is not safe.
-	if err := os.Chmod(d, 0o777); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.Chmod(d, 0o700) }()
-	if _, err := c.ReadGitHubToken(uid()); err == nil {
-		t.Error("a token file in a folder that others can write must be refused")
+	c, err = Load(write(t, good+ghBlock, 0o600), "x", uid())
+	if err != nil || c.PromotionSink() != nil {
+		t.Fatalf("no [promotion]: %+v %v", c.PromotionSink(), err)
 	}
 }
 
@@ -238,7 +194,12 @@ func TestPromotionBlock(t *testing.T) {
 
 func TestPromotionBlockRefused(t *testing.T) {
 	cases := map[string]struct{ body, key string }{
-		"no [github]":       {good + promoBlock, "[promotion]: it needs the [github] block"},
+		"no [github]":       {good + promoBlock, "[promotion]: it needs a sink that reads the GitHub deployments"},
+		"only another sink": {good + "\n[[sink]]\nname = \"mine\"\nplugin = \"example.org/sink-mine\"\n" + promoBlock, "it needs a sink that reads"},
+		"unknown sink":      {good + ghBlock + promoBlock + "sink = \"nope\"\n", "[promotion] sink: \"nope\" is not the name of a [[sink]]"},
+		"two github sinks":  {good + ghSink("a", "example-host") + ghSink("b", "example-host") + promoBlock, "two sinks of code6x.pullgate/sink-github (a and b)"},
+		"own env of a sink": {good + ghSink("deploys", "test-host") + promoBlock, "is the environment of this instance (the settings of sink deploys)"},
+		"own env, named":    {good + ghSink("a", "example-host") + ghSink("b", "test-host") + promoBlock + "sink = \"b\"\n", "settings of sink b"},
 		"no from":           {good + ghBlock + "\n[promotion]\nmin_age = \"1h\"\n", "[promotion] from"},
 		"bad from":          {good + ghBlock + "\n[promotion]\nfrom = \"Test Host\"\n", "[promotion] from"},
 		"the own env":       {good + ghBlock + "\n[promotion]\nfrom = \"example-host\"\n", "is the environment of this instance"},

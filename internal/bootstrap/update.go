@@ -12,6 +12,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/recipe"
+	"github.com/code6x/pullgate/internal/source"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -28,6 +29,11 @@ type Update struct {
 	Fetcher   *recipe.Fetcher
 	Out       io.Writer
 	Now       func() time.Time
+	// SourceFor gives the caller of a release source of the catalog,
+	// after source.CheckCatalog (DESIGN.md section 31), for an instance
+	// whose recipe came from another source than a GitHub URL. nil: such
+	// an instance is refused.
+	SourceFor func(id string) (source.Caller, error)
 }
 
 // UpdateUsage is the help text of the two commands.
@@ -47,24 +53,32 @@ func (u *Update) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("instance %s has no good recipe record (%w). Fix: set it up with pullgate bootstrap --recipe URL first", u.Name, err)
 	}
-	if rec.URL == "" && rec.Source != "" {
-		return fmt.Errorf("%s: the recipe of instance %s came from the release source %s, and pullgate recipe update and recipe use take only a recipe URL for now (code6x/pullgate#147). Nothing was changed. Fix: wait for that issue, or add the new version as a new instance through the manager, under another name", rp, u.Name, rec.Source)
-	}
-	cur, err := recipe.ParseURL(rec.URL)
-	if err != nil || cur.Slug() != rec.Repo {
-		return fmt.Errorf("%s: the url %q is not the recipe of the record. Fix: set the instance up again with pullgate bootstrap --recipe URL", rp, rec.URL)
-	}
+	var src recipe.Source
+	var sc source.Caller
 	newURL := u.URL
-	if u.Use || newURL == "" {
-		if u.URL != "" && u.Use {
-			return errors.New("recipe use takes a version, not --url")
+	if rec.URL == "" && rec.Source != "" {
+		// A recipe of another release source (DESIGN.md sections 21
+		// and 31): the source, its base, the project and the file name
+		// come from the record; only the version is new.
+		if src, sc, err = u.fromSource(rp, rec); err != nil {
+			return err
 		}
-		// The same release file name, with the new version in it.
-		newURL = cur.WithVersion(u.Version).URL
-	}
-	src, err := recipe.ParseURL(newURL)
-	if err != nil {
-		return err
+		newURL = src.SourceID() + " " + src.Base + " " + src.Slug() + " " + src.Tag() + " " + src.File
+	} else {
+		cur, err := recipe.ParseURL(rec.URL)
+		if err != nil || cur.Slug() != rec.Repo {
+			return fmt.Errorf("%s: the url %q is not the recipe of the record. Fix: set the instance up again with pullgate bootstrap --recipe URL", rp, rec.URL)
+		}
+		if u.Use || newURL == "" {
+			if u.URL != "" && u.Use {
+				return errors.New("recipe use takes a version, not --url")
+			}
+			// The same release file name, with the new version in it.
+			newURL = cur.WithVersion(u.Version).URL
+		}
+		if src, err = recipe.ParseURL(newURL); err != nil {
+			return err
+		}
 	}
 	if src.Slug() != rec.Repo {
 		return fmt.Errorf("%s is a recipe of %s, but instance %s runs one of %s. Fix: to change the project, set it up again with pullgate bootstrap --recipe URL --replace-config", newURL, src.Slug(), u.Name, rec.Repo)
@@ -84,10 +98,16 @@ func (u *Update) Run(ctx context.Context) error {
 	}
 	f := *u.Fetcher
 	f.Bundle, f.Workflow = rec.Bundle, rec.SignerWorkflow
+	if sc != nil {
+		f.Source = sc
+	}
 	o := &Options{
 		EtcDir: u.EtcDir, Out: u.Out, Now: u.Now, Fetcher: &f, Host: rec.Host, Recipe: newURL,
 		ReplaceConfig: true, keepMode: true, ManagedBy: rec.ManagedBy,
 		Instances: []Instance{{Name: u.Name, URL: c.Repo.URL, Branch: c.Repo.Branch, From: rec.Instance}},
+	}
+	if src.URL == "" {
+		o.RecipeSource = &src
 	}
 	if err := o.locals(); err != nil {
 		return err
@@ -120,6 +140,47 @@ func (u *Update) Run(ctx context.Context) error {
 	return nil
 }
 
+// fromSource is the new version of a recipe that came from a release
+// source (the record has source and base, no URL). The source must be
+// in the catalog and pass its checks (source.CheckCatalog), also for
+// recipe use, so a source that the owner removed is never used again.
+// The base, the project and the file are checked as when the manager
+// added the instance.
+func (u *Update) fromSource(rp string, rec *recipe.InstanceRecord) (recipe.Source, source.Caller, error) {
+	if u.URL != "" {
+		return recipe.Source{}, nil, fmt.Errorf("%s: the recipe of instance %s came from the release source %s, not from a URL, so --url does not fit it. Nothing was changed. Fix: give --version X.Y.Z", rp, u.Name, rec.Source)
+	}
+	if !recipe.ValidVersion(u.Version) {
+		return recipe.Source{}, nil, fmt.Errorf("%q is not a version X.Y.Z. Nothing was changed. Fix: give the version as X.Y.Z, such as 1.2.4", u.Version)
+	}
+	plugin := rec.Source
+	if plugin == source.GitHub {
+		plugin = ""
+	}
+	cur, err := recipe.NewSource(plugin, rec.Base, rec.Repo, rec.Version, rec.File)
+	if err != nil {
+		return recipe.Source{}, nil, fmt.Errorf("%s: the record of instance %s is not a good recipe of a release source: %w. Nothing was changed. Fix: set the instance up again", rp, u.Name, err)
+	}
+	src := cur.WithVersion(u.Version)
+	if src.File == cur.File && src.Version != cur.Version {
+		return recipe.Source{}, nil, fmt.Errorf("%s: the file %s of instance %s does not hold its version %s, so the file of version %s is not known. Nothing was changed. Fix: add the new version as a new instance through the manager", rp, rec.File, u.Name, rec.Version, u.Version)
+	}
+	if !recipe.ValidFile(src.File) {
+		return recipe.Source{}, nil, fmt.Errorf("the file of version %s, %q, is not a recipe file name. Nothing was changed", u.Version, src.File)
+	}
+	if src.SourceID() == source.GitHub {
+		return src, nil, nil // source-github of this binary, as for the manager
+	}
+	if u.SourceFor == nil {
+		return recipe.Source{}, nil, fmt.Errorf("the release source %s of instance %s is not available here. Nothing was changed. Fix: add it to /etc/pullgate/plugins.toml", src.SourceID(), u.Name)
+	}
+	sc, err := u.SourceFor(src.SourceID())
+	if err != nil {
+		return recipe.Source{}, nil, fmt.Errorf("the release source %s of instance %s cannot be used: %w. Nothing was changed", src.SourceID(), u.Name, err)
+	}
+	return src, sc, nil
+}
+
 func say(w io.Writer, format string, a ...any) { _, _ = fmt.Fprintf(w, format+"\n", a...) }
 
 // openRecipe is fetchRecipe for "recipe use": the version folder that
@@ -131,7 +192,7 @@ func (o *Options) openRecipe(src recipe.Source) (*recipeRun, error) {
 	}
 	f := *o.Fetcher
 	f.Check = o.checkTemplates(rr)
-	res, err := f.Open(src.Owner, src.Repo, src.Version)
+	res, err := f.Open(src)
 	if err != nil {
 		return nil, err
 	}

@@ -302,7 +302,7 @@ func (o *Options) check() error {
 		if err != nil {
 			return err
 		}
-		o.say("--add: the host is paired. Kept from %s: owner_id %d, chat_id %d, the instances %s.", o.listenerPath(), l.OwnerID, l.ChatID, strings.Join(l.Instances, ", "))
+		o.say("--add: the host is paired. Kept from %s: the channels, %d approvers, chat_id %d, the instances %s.", o.listenerPath(), len(l.Approvers), l.ChatID, strings.Join(l.Instances, ", "))
 	}
 	if err := o.checkSetup(); err != nil {
 		return err
@@ -570,23 +570,42 @@ func (o *Options) pair(ctx context.Context, tg *telegram.Client, bot string) (in
 	}
 }
 
-// listenerFile is listener.toml as bootstrap writes it.
+// listenerFile is listener.toml as bootstrap writes it: the new form of
+// DESIGN.md section 30, with one channel and the owner as its approver.
 type listenerFile struct {
-	OwnerID   int64    `toml:"owner_id"`
-	ChatID    int64    `toml:"chat_id"`
-	Instances []string `toml:"instances"`
-	APIURL    string   `toml:"api_url,omitempty"`
+	Instances []string           `toml:"instances"`
+	Channels  []listenerChannel  `toml:"channel"`
+	Approvers []listenerApprover `toml:"approver"`
+}
+
+type listenerChannel struct {
+	Name     string         `toml:"name"`
+	Plugin   string         `toml:"plugin"`
+	Settings map[string]any `toml:"settings"`
+}
+
+type listenerApprover struct {
+	Name    string `toml:"name"`
+	Channel string `toml:"channel"`
+	ID      string `toml:"id"`
+	Update  bool   `toml:"update"`
 }
 
 const header = "# Written by pullgate bootstrap on %s. pullgate owns this file:\n# no other config tool may write it (DESIGN.md section 17).\n"
 
 func (o *Options) writeListener(token string, owner, chat int64, gid int, entries map[string]string) error {
-	lf := listenerFile{OwnerID: owner, ChatID: chat}
+	// The bot token is the systemd credential bot-token of the unit, so
+	// the channel has no secret_file.
+	settings := map[string]any{"chat_id": chat}
+	if o.APIURL != DefaultAPI {
+		settings["api_url"] = o.APIURL
+	}
+	lf := listenerFile{
+		Channels:  []listenerChannel{{Name: config.LegacyChannel, Plugin: config.ChannelTelegram, Settings: settings}},
+		Approvers: []listenerApprover{{Name: config.LegacyApprover, Channel: config.LegacyChannel, ID: strconv.FormatInt(owner, 10), Update: true}},
+	}
 	for _, in := range o.Instances {
 		lf.Instances = append(lf.Instances, in.Name)
-	}
-	if o.APIURL != DefaultAPI {
-		lf.APIURL = o.APIURL
 	}
 	var b bytes.Buffer
 	fmt.Fprintf(&b, header, o.Now().Format("2006-01-02"))

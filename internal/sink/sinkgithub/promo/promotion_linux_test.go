@@ -1,4 +1,4 @@
-package ghpromo
+package promo
 
 import (
 	"context"

@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"time"
 
@@ -19,20 +20,42 @@ import (
 const CheckInterval = time.Minute
 
 // takeChecks reads and removes the files in the check directory, and
-// returns the valid requests. A bad file is logged and removed. An error
-// of the directory counts as no request (fail closed).
-func (e *Env) takeChecks() spool.Requests {
-	r, bad, err := e.Spool.TakeRequests(e.Owners.ListenerUID)
+// returns the valid requests and the number of bad or refused files. A
+// bad or refused file is logged and removed. An error of the directory
+// is returned with the requests taken before it.
+func (e *Env) takeChecks() (spool.Requests, int, error) {
+	r, bad, err := e.Spool.TakeRequests(e.Owners.ListenerUID, e.allowCommand)
 	for _, b := range bad {
 		e.Log.Warn("bad check request, removed", "err", b)
 	}
 	if err != nil {
-		e.Log.Error("read the check requests", "err", err)
+		return r, len(bad), fmt.Errorf("read the check requests: %w", err)
 	}
 	if r.Any() {
 		e.Log.Info("requests taken", "check", r.Check, "status", r.Status, "pause", r.Pause, "resume", r.Resume, "ask-again", r.AskAgain, "doctor", r.Doctor)
 	}
-	return r
+	return r, len(bad), nil
+}
+
+// allowCommand checks the approver of a command (DESIGN.md section 30):
+// an [[approver]] of the channel whose inbox this is, in the subset of
+// this instance. A command without an instance name was written to each
+// instance by the channel; here the instances whose subset does not hold
+// the approver leave it out. Commands never need "signed".
+func (e *Env) allowCommand(cmd, approver string) string {
+	a := e.Approval
+	if a == nil {
+		return "no approvers are loaded for this instance (listener.toml)"
+	}
+	if cmd == spool.CommandUpdate {
+		return "an update is not a command of an instance"
+	}
+	name, ok := a.Approver(a.Inbox(), approver)
+	if !ok {
+		return "the approver is not an [[approver]] of the channel " + a.Inbox() + " in the approvers of this instance"
+	}
+	e.Log.Info("command", "command", cmd, "approver", name)
+	return ""
 }
 
 // resumeHint says how to go on after a pause: /resume for a /pause, else

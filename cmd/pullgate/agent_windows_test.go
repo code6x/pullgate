@@ -150,7 +150,7 @@ $policy = [System.IO.File]::ReadAllText((Join-Path $Env:PULLGATE_TREE 'policy.tx
 		return err == nil && string(b) == second+" second"
 	})
 	wait("the applied status", func() bool {
-		e, err := loadGate(root, name, git, log, io.Discard)
+		e, err := loadGate(root, name, git, true, log, io.Discard)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -73,7 +73,7 @@ func runAgent(ctx context.Context, root, git string, log *slog.Logger, out io.Wr
 			return fmt.Errorf("duplicate instance %q. Fix: list each instance once in listener.toml", name)
 		}
 		seen[name] = true
-		e, err := loadGate(root, name, git, log, out)
+		e, err := loadGate(root, name, git, true, log, out)
 		if err != nil {
 			return err
 		}
@@ -81,7 +81,7 @@ func runAgent(ctx context.Context, root, git string, log *slog.Logger, out io.Wr
 			return err
 		}
 		e.Doctor = func(_ context.Context) string {
-			if _, err := loadGate(root, name, git, log, io.Discard); err != nil {
+			if _, err := loadGate(root, name, git, true, log, io.Discard); err != nil {
 				return "FAIL: check the protected instance config and script on the host with pullgate doctor."
 			}
 			return "OK: the instance config and PowerShell scripts pass the ACL checks."
