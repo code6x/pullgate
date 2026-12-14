@@ -1182,3 +1182,23 @@ func TestUpdateRequestNeedsAnUpdateApprover(t *testing.T) {
 		t.Fatalf("the owner's /update gets the answer: %+v", ms)
 	}
 }
+
+// TestRefusedUpdateRequestLooksForNothing: a refused /update ends the run
+// that the path unit started for it: root does not look for a release.
+func TestRefusedUpdateRequestLooksForNothing(t *testing.T) {
+	r := newRig(t)
+	r.publish(release{version: "0.3.0"})
+	if err := r.spool.WriteCheck(testHelper); err != nil {
+		t.Fatal(err)
+	}
+	r.now = r.now.Add(CheckInterval)
+	if res := r.run(); res != ResNothing {
+		t.Fatalf("got %q", res)
+	}
+	if _, err := os.Stat(filepath.Join(r.web, "gh-calls")); err == nil {
+		t.Fatal("a refused /update must not look for a release")
+	}
+	if ms := r.outbox(); len(ms) != 0 {
+		t.Fatalf("no notice: %+v", ms)
+	}
+}

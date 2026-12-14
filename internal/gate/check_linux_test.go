@@ -74,7 +74,7 @@ func TestCheckRequestNeverAppliesWithoutTap(t *testing.T) {
 		t.Fatal("the apply command must not run without a tap")
 	}
 	// A check request put in the inbox is a bad approval, not a tap.
-	if err := os.WriteFile(filepath.Join(f.env.Spool.Inbox(), "1.json"), []byte(`{"command":"check","approver":"`+fixtureApprover+`"}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(f.env.Spool.Inbox(), "1.json"), []byte(`{"command":"check","approvers":["`+fixtureApprover+`"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if r := f.apply(); r == Applied || f.state().Applied != "" {
@@ -133,7 +133,7 @@ func TestCheckBadRequestFiles(t *testing.T) {
 			}
 		},
 		"too big": func(f *fixture) {
-			if err := os.WriteFile(filepath.Join(f.env.Spool.CheckDir(), spool.CheckFile), make([]byte, 100), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(f.env.Spool.CheckDir(), spool.CheckFile), make([]byte, spool.MaxCheck+1), 0o600); err != nil {
 				f.t.Fatal(err)
 			}
 		},
@@ -146,16 +146,16 @@ func TestCheckBadRequestFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			c(f)
-			// A timer run that finds only bad files removes them and
-			// goes on as a normal run, with no reply.
+			// A run that finds only bad files removes them and goes on
+			// as a normal run, with no reply, at most once a minute.
 			if r := f.run(); r != Sent {
 				t.Fatalf("the run must go on as a normal run: %s", r)
 			}
 			if left, _ := os.ReadDir(f.env.Spool.CheckDir()); len(left) != 0 {
 				t.Fatal("a bad request must be removed")
 			}
-			if st := f.state(); !st.CheckAt.IsZero() {
-				t.Fatal("a bad request must not count as a request")
+			if st := f.state(); !st.CheckAt.Equal(f.now) {
+				t.Fatal("a run started only by bad files counts against the limit of check requests")
 			}
 			for _, m := range f.outbox() {
 				if m.Kind != spool.KindAsk {

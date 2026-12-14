@@ -581,9 +581,12 @@ service has a start limit, so a stuck file cannot start it in a loop.
 listener writes `/var/spool/pullgate/NAME/check/request` for `/check`
 (section 9): a `.tmp-*` file renamed to that one fixed name, so many
 requests before root reads them are one file. The content is one line of
-strict JSON, `{"command":"check","approver":"ID"}`, at most 256 bytes: the
-command, which must match the file name, and the ID of the approver who
-sent it (section 30). It holds nothing else from the message: not the
+strict JSON, `{"command":"check","approvers":["ID"]}`, at most 4096
+bytes: the command, which must match the file name, and the IDs of the
+approvers who sent it since root last read the file, oldest first, each
+once, at most 16 (section 30). A later request adds its approver to the
+file and never replaces one that is there, so a request that root
+refuses cannot hide one that it takes. It holds nothing else from the message: not the
 text, not a SHA, not a code. Root takes a request only from an
 `[[approver]]` of the channel in the instance's `approvers`; it removes
 and logs any other. A check request can only start a normal run. It is
@@ -599,13 +602,17 @@ no request, stops: another run took the request):
 
 1. Reads and removes every file in the directory, with the checks of an
    approval: through `os.OpenRoot` with `O_NOFOLLOW`, a regular file owned
-   by the listener user, at most 256 bytes. It must also have a known
+   by the listener user, at most 4096 bytes. It must also have a known
    name (`request` for `/check`), and as its content exactly the strict
-   JSON that the listener writes, with the command of that name and an
-   approver of the channel in the instance's `approvers` (section 30).
+   JSON that the listener writes, with the command of that name and at
+   least one approver of the channel in the instance's `approvers`
+   (section 30).
    Root removes each file before it acts. A bad file is logged and removed; it is not a request.
    A run that finds only bad files goes on as a normal (timer) run, with
-   no reply and no mark against the limit.
+   no reply. It counts against the limit of check requests: when a check
+   ran less than a minute ago, it stops (`check-limited`), so a person
+   whom root refuses cannot make the host fetch more often than `/check`
+   can.
 2. **The limit**, kept by root in its own `state.json` (`check_at`), not
    by the listener: at most one run per minute (`CheckInterval`) starts
    from a check request. When the last one is less than a minute away
@@ -635,9 +642,11 @@ loop when a run fails before it removes the request. If the limit is hit,
 systemd stops the path unit until the owner runs `systemctl reset-failed
 pullgate-check@NAME.path` and starts it again. The run unit has no start
 limit (`StartLimitIntervalSec=0`), so many requests never stop the timer.
-So that `/check` alone never hits the limit, the listener also writes at
-most one request per instance in 10 seconds (`CheckGap`, kept in
-memory). Root does not trust this: its own limit is the one above.
+So that commands never hit the limit, the listener writes at most one
+`/check` per instance and sender in 10 seconds (`CheckGap`), and at most
+8 request files per instance in a minute, 4 of them from one sender
+(kept in memory). So one approver cannot use up the minute of the
+others. Root does not trust this: its own limit is the one above.
 
 ## 9. Questions and approvals
 
@@ -719,8 +728,9 @@ are allowed and dropped: the reason never reaches root). The listener
 writes a request file in the check directory: `status` or `pause`, with
 the command and the approver's ID in it (as `check/request`), and nothing
 else from the message. The
-same command for the same instance within a minute writes nothing, and
-gets "asked less than a minute ago". Root
+same command for the same instance from the same sender within a minute
+writes nothing, and gets "asked less than a minute ago" (as does a
+request over the limit of section 8). Root
 takes the requests in its run, as check requests (owned by the listener,
 a regular file, the exact form, an approver of the instance; any other
 file is removed and does nothing):
@@ -801,7 +811,7 @@ of these hold, else it writes nothing:
   private chat Telegram sends `/check` without it).
 
 Then it replies "Checking NAME…" to the message. A second `/check` for the
-same instance within 10 seconds writes nothing and gets "a check was asked
+same instance from the same sender within 10 seconds writes nothing and gets "a check was asked
 a few seconds ago" (section 8, the start limit). When a request cannot be
 written (for example the host never ran pullgate for NAME, so the directory
 does not exist), it replies that the request was not saved. To the owner in
@@ -836,7 +846,8 @@ to 256 characters, and that there are at most 100. At start, after
 `{"type": "chat", "chat_id": chat_id}` and, only when the list differs,
 `setMyCommands` with the same scope. It sets no menu for any other scope,
 so a menu set by hand in BotFather for other chats stays. In a group
-chat, every member sees the menu; only the owner's commands count. Both calls have
+chat, every member sees the menu; only the commands of an `[[approver]]`
+count, for the instances whose `approvers` hold that approver. Both calls have
 a 30 second limit. A failure (also "chat not found") is logged once and
 never stops the listener; the next start tries again. The menu shows only
 names and fixed texts; it holds no instance name and nothing of the host.
@@ -3998,11 +4009,12 @@ channel reads, and an inbox that the channel writes and root reads.
   As built: a command is a request file in the check folder of each
   instance it names (section 8), so the instance name is the folder, as
   for a decision, and `update` is `_update/check/request`. The file holds
-  strict JSON, `{"command":"…","approver":"…"}`, and `reapply` (the tap on
+  strict JSON, `{"command":"…","approvers":["…"]}`, and `reapply` (the tap on
   a drift notice, section 25) is one more command of the list. A command
   without a name is a file in every instance's folder; root checks the
-  approver in each run and drops the file where the approver is not in
-  the subset. The channel may leave out an approver it knows root will
+  approvers in each run and drops the file where none of them is in the
+  subset. A later request of the same command adds its approver to the
+  file that root has not read yet; it never replaces the ones there. The channel may leave out an approver it knows root will
   refuse, but root never relies on it. channel-telegram still lets only
   an approver with `update = true` send `/update`.
 - **A notice** in the outbox is a short text from root (below).

@@ -390,7 +390,7 @@ func TestCommandsNeedAnApproverOfTheSubset(t *testing.T) {
 			f.requestKind(spool.RequestPause)
 		},
 		"update in the spool of an instance": func(f *fixture) {
-			if err := os.WriteFile(filepath.Join(f.env.Spool.CheckDir(), spool.CheckFile), []byte(`{"command":"update","approver":"`+fixtureApprover+`"}`), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(f.env.Spool.CheckDir(), spool.CheckFile), []byte(`{"command":"update","approvers":["`+fixtureApprover+`"]}`), 0o600); err != nil {
 				f.t.Fatal(err)
 			}
 		},
@@ -424,5 +424,40 @@ func TestCommandsNeedAnApproverOfTheSubset(t *testing.T) {
 	f.run()
 	if !f.env.Dir.Paused() {
 		t.Fatal("the approver of the subset must pause the instance")
+	}
+}
+
+// TestRefusedRequestsCountAgainstTheLimit: a run that the path unit
+// started only for refused requests counts against the limit of check
+// requests, so a person whom root refuses cannot make the host fetch
+// more often than /check can.
+func TestRefusedRequestsCountAgainstTheLimit(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.applyNew("one")
+	if err := f.env.Spool.Ensure(f.env.UID, f.env.Owners); err != nil {
+		t.Fatal(err)
+	}
+	refused := func() {
+		t.Helper()
+		if err := f.env.Spool.WriteCheck("999"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused()
+	if r := f.run(); r == CheckLimited || r == "" {
+		t.Fatalf("the first run goes on as a normal run: %s", r)
+	}
+	f.commit("second", "two", nil)
+	f.now = f.now.Add(10 * time.Second)
+	refused()
+	if r := f.run(); r != CheckLimited {
+		t.Fatalf("a second one within a minute must stop: %s", r)
+	}
+	if ms := f.outbox(); len(ms) != 0 {
+		t.Fatalf("no reply and no question: %+v", ms)
+	}
+	// A timer run (no request) is not limited.
+	if r := f.run(); r != Sent {
+		t.Fatalf("a timer run: %s", r)
 	}
 }

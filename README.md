@@ -346,8 +346,9 @@ usual Apply question, or "No new commit (the applied commit is …)", or
   refused is not asked again from Telegram; root can, with
   `pullgate status NAME --ask-again`.
 
-As with `/check`, only your user ID in your chat counts, and the listener
-only writes a small request file; root does the work.
+As with `/check`, only an approver of the instance, in your chat, counts,
+and the listener only writes a small request file; root checks who sent
+it and does the work.
 
 ## Check the setup from Telegram: `/doctor`
 

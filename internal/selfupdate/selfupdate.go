@@ -310,7 +310,14 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 	if err != nil {
 		// Remove the request, so the path unit does not start this again
 		// and again, and tell the owner.
-		if n, _, _ := u.Spool.TakeChecks(u.Owners.ListenerUID, u.allow); n > 0 {
+		n, bad, terr := u.Spool.TakeChecks(u.Owners.ListenerUID, u.allow)
+		for _, b := range bad {
+			u.Log.Warn("a bad file in the update requests, removed", "err", b)
+		}
+		if terr != nil {
+			u.Log.Error("read the update requests", "err", terr)
+		}
+		if n > 0 {
 			u.notice("Error: " + message.Code(err.Error()))
 		}
 		return "", err
@@ -380,9 +387,11 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		}
 		return u.look(ctx, st, true)
 	}
-	if len(approvals) > 0 || u.Spool.HasCheck() {
-		// Started for a tap, or a request came in the meantime (the path
-		// unit starts again for it): not the daily look.
+	if len(approvals) > 0 || len(bad) > 0 || u.Spool.HasCheck() {
+		// Started for a tap or for a bad or refused request, or a request
+		// came in the meantime (the path unit starts again for it): not
+		// the daily look. So a refused /update makes root look for
+		// nothing.
 		return ResNothing, nil
 	}
 	return u.look(ctx, st, false)

@@ -1,6 +1,8 @@
 package spool
 
 import (
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -234,31 +236,56 @@ func TestBadCheckRequests(t *testing.T) {
 			return os.Geteuid()
 		},
 		"an empty approver": func(t *testing.T, d Dirs) int {
-			putCheck(t, d, CheckFile, `{"command":"check","approver":""}`)
+			putCheck(t, d, CheckFile, `{"command":"check","approvers":[""]}`)
 			return os.Geteuid()
 		},
 		"an approver with a space": func(t *testing.T, d Dirs) int {
-			putCheck(t, d, CheckFile, `{"command":"check","approver":"1 1"}`)
+			putCheck(t, d, CheckFile, `{"command":"check","approvers":["1 1"]}`)
 			return os.Geteuid()
 		},
 		"an approver too long": func(t *testing.T, d Dirs) int {
-			putCheck(t, d, CheckFile, `{"command":"check","approver":"`+strings.Repeat("1", MaxApproverID+1)+`"}`)
+			putCheck(t, d, CheckFile, `{"command":"check","approvers":["`+strings.Repeat("1", MaxApproverID+1)+`"]}`)
 			return os.Geteuid()
 		},
 		"an unknown field": func(t *testing.T, d Dirs) int {
-			putCheck(t, d, CheckFile, `{"command":"check","approver":"111","instance":"other"}`)
+			putCheck(t, d, CheckFile, `{"command":"check","approvers":["111"],"instance":"other"}`)
 			return os.Geteuid()
 		},
 		"a key in another case": func(t *testing.T, d Dirs) int {
-			putCheck(t, d, CheckFile, `{"Command":"check","approver":"111"}`)
+			putCheck(t, d, CheckFile, `{"Command":"check","approvers":["111"]}`)
+			return os.Geteuid()
+		},
+		"the old key approver": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"command":"check","approver":"111"}`)
+			return os.Geteuid()
+		},
+		"no approvers in the list": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"command":"check","approvers":[]}`)
+			return os.Geteuid()
+		},
+		"an approver twice": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"command":"check","approvers":["111","111"]}`)
+			return os.Geteuid()
+		},
+		"too many approvers": func(t *testing.T, d Dirs) int {
+			ids := []string{"111"}
+			for i := range MaxCommandApprovers {
+				ids = append(ids, fmt.Sprint(1000+i))
+			}
+			b, _ := json.Marshal(Command{Command: CommandCheck, Approvers: ids})
+			putCheck(t, d, CheckFile, string(b))
+			return os.Geteuid()
+		},
+		"only approvers that root refuses": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"command":"check","approvers":["222","333"]}`)
 			return os.Geteuid()
 		},
 		"a key twice": func(t *testing.T, d Dirs) int {
-			putCheck(t, d, CheckFile, `{"command":"check","approver":"222","approver":"111"}`)
+			putCheck(t, d, CheckFile, `{"command":"check","approvers":["222"],"approvers":["111"]}`)
 			return os.Geteuid()
 		},
 		"other spacing": func(t *testing.T, d Dirs) int {
-			putCheck(t, d, CheckFile, `{"command": "check", "approver": "111"}`)
+			putCheck(t, d, CheckFile, `{"command": "check", "approvers": ["111"]}`)
 			return os.Geteuid()
 		},
 		"data after the object": func(t *testing.T, d Dirs) int {
@@ -266,19 +293,19 @@ func TestBadCheckRequests(t *testing.T) {
 			return os.Geteuid()
 		},
 		"a command not of the list": func(t *testing.T, d Dirs) int {
-			putCheck(t, d, CheckFile, `{"command":"apply","approver":"111"}`)
+			putCheck(t, d, CheckFile, `{"command":"apply","approvers":["111"]}`)
 			return os.Geteuid()
 		},
 		"the command of another file name": func(t *testing.T, d Dirs) int {
-			putCheck(t, d, RequestPause, `{"command":"resume","approver":"111"}`)
+			putCheck(t, d, RequestPause, `{"command":"resume","approvers":["111"]}`)
 			return os.Geteuid()
 		},
 		"update outside the spool of the updates": func(t *testing.T, d Dirs) int {
-			putCheck(t, d, CheckFile, `{"command":"update","approver":"111"}`)
+			putCheck(t, d, CheckFile, `{"command":"update","approvers":["111"]}`)
 			return os.Geteuid()
 		},
 		"an approver that root refuses": func(t *testing.T, d Dirs) int {
-			putCheck(t, d, CheckFile, `{"command":"check","approver":"222"}`)
+			putCheck(t, d, CheckFile, `{"command":"check","approvers":["222"]}`)
 			return os.Geteuid()
 		},
 		"other name": func(t *testing.T, d Dirs) int {
@@ -433,7 +460,7 @@ func TestReapplyRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(filepath.Join(d.CheckDir(), "reapply"))
-	if err != nil || string(b) != `{"command":"reapply","approver":"111"}`+"\n" {
+	if err != nil || string(b) != `{"command":"reapply","approvers":["111"]}`+"\n" {
 		t.Fatalf("file %q, %v", b, err)
 	}
 	r, bad, err := d.TakeRequests(os.Geteuid(), allowAll)
@@ -460,9 +487,6 @@ func TestRequestsNeedAnApprover(t *testing.T) {
 		if err := d.WriteRequest(RequestStatus, bad); err == nil {
 			t.Errorf("WriteRequest(status, %q) must fail", bad)
 		}
-	}
-	if err := d.WriteCheck(strings.Repeat("<", MaxApproverID)); err == nil {
-		t.Error("a request that root would refuse as too large must not be written")
 	}
 	if err := d.WriteRequest(CheckFile, "111"); err == nil {
 		t.Error("WriteRequest of the check file must fail: it is WriteCheck")
@@ -504,7 +528,85 @@ func TestRequestsNeedAnApprover(t *testing.T) {
 	}
 }
 
+// TestRequestKeepsEveryApprover: a request of a second approver, before
+// root reads the file, adds to it and never replaces the first: a /pause
+// that root takes cannot be overwritten by one that it refuses. Root takes
+// the request when it accepts one of them.
+func TestRequestKeepsEveryApprover(t *testing.T) {
+	d := dirs(t)
+	for _, a := range []string{"111", "333", "111"} {
+		if err := d.WriteRequest(RequestPause, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(filepath.Join(d.CheckDir(), RequestPause))
+	if err != nil || string(b) != `{"command":"pause","approvers":["111","333"]}`+"\n" {
+		t.Fatalf("file %q, %v", b, err)
+	}
+	var asked []string
+	r, bad, err := d.TakeRequests(os.Geteuid(), func(_, a string) string {
+		asked = append(asked, a)
+		if a != "111" {
+			return "not an approver of this instance"
+		}
+		return ""
+	})
+	if err != nil || len(bad) != 0 || r.Pause != 1 {
+		t.Fatalf("the request of 111 must count: %+v %v %v", r, bad, err)
+	}
+	if !slices.Equal(asked, []string{"111"}) {
+		t.Fatalf("root stops at the first approver it takes: %v", asked)
+	}
+	// The other order: the refused one first.
+	for _, a := range []string{"333", "111"} {
+		if err := d.WriteRequest(RequestPause, a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, bad, _ = d.TakeRequests(os.Geteuid(), func(_, a string) string {
+		if a != "111" {
+			return "not an approver of this instance"
+		}
+		return ""
+	})
+	if len(bad) != 0 || r.Pause != 1 {
+		t.Fatalf("the request of 111 must count after one of 333: %+v %v", r, bad)
+	}
+	// A file that is not a request of this command is replaced.
+	if err := os.WriteFile(filepath.Join(d.CheckDir(), RequestPause), []byte("junk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteRequest(RequestPause, "333"); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(filepath.Join(d.CheckDir(), RequestPause)); string(b) != `{"command":"pause","approvers":["333"]}`+"\n" {
+		t.Fatalf("file %q", b)
+	}
+	// At most MaxCommandApprovers: the oldest goes.
+	for i := range MaxCommandApprovers + 1 {
+		if err := d.WriteRequest(RequestPause, fmt.Sprint(1000+i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ = os.ReadFile(filepath.Join(d.CheckDir(), RequestPause))
+	c, err := ParseCommand(b)
+	if err != nil || len(c.Approvers) != MaxCommandApprovers || c.Approvers[len(c.Approvers)-1] != fmt.Sprint(1000+MaxCommandApprovers) || slices.Contains(c.Approvers, "333") {
+		t.Fatalf("the newest %d approvers: %v %v", MaxCommandApprovers, c.Approvers, err)
+	}
+}
+
+// TestParseCommandQuotesNothing: the error of a bad request never quotes
+// the file, so nothing in it reaches the journal.
+func TestParseCommandQuotesNothing(t *testing.T) {
+	for _, b := range []string{`{"command":"check","approvers":["111"],"secret-marker-1":1}`, `{"secret-marker-1"`, `{"command":"secret-marker-1","approvers":["111"]}`} {
+		_, err := ParseCommand([]byte(b))
+		if err == nil || strings.Contains(err.Error(), "secret-marker") {
+			t.Fatalf("%s: %v", b, err)
+		}
+	}
+}
+
 // checkContent is a valid check request of the approver 111.
-const checkContent = `{"command":"check","approver":"111"}` + "\n"
+const checkContent = `{"command":"check","approvers":["111"]}` + "\n"
 
 func allowAll(string, string) string { return "" }

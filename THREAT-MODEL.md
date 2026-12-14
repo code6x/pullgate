@@ -129,9 +129,13 @@ directory has the setgid bit. So the run unit keeps `RestrictSUIDSGID=yes`
 *Check requests.* The listener can also write check requests at any time,
 without the owner. A request holds only a command and an approver ID:
 root checks it like an approval (`O_NOFOLLOW`, regular file, owned by the
-listener, at most 256 bytes, strict JSON), needs a known name with its
+listener, at most 4096 bytes, strict JSON), needs a known name with its
 own command, and an approver of the channel in the instance's
-`approvers` (`update = true` for `/update`). As for a decision, root
+`approvers` (`update = true` for `/update`). A later request adds its
+approver to a file that root has not read yet, so a refused request
+cannot replace one that root takes. A run that the path unit started
+only for refused or bad files counts against the one-minute limit of
+check requests, and a refused `/update` makes root look for nothing. As for a decision, root
 believes the listener about who sent it. It cannot name a SHA, an
 instance other than its own directory, or an action. It can only start
 the normal run sooner, with the same sandbox, lock and rules. Root keeps
@@ -453,7 +457,7 @@ removed and logged. The path unit then has nothing left and stops.
 protect it. It needs none, because it cannot cause an apply: it only
 starts the normal run, which asks (or, in `auto` mode, does what the timer
 does). Only the listener user can write the directory. Root needs the
-listener as owner, a regular file through `O_NOFOLLOW`, at most 256
+listener as owner, a regular file through `O_NOFOLLOW`, at most 4096
 bytes, the name `request` and the command `check` with an approver of the
 instance. Root removes every file in
 the directory before it acts, and a bad file is not a request.
@@ -653,9 +657,10 @@ pass the limit. Many `/check` messages before root reads them are one
 file (a fixed name). The path unit starts the same run unit as the timer,
 and systemd never starts it twice at once; the lock keeps a run and an
 apply apart. A run that sees a request while the lock is held waits for
-it, instead of starting again and again. The listener writes at most one
-request per instance in 10 seconds, so a burst of `/check` from the owner
-does not reach the trigger limit of the path unit.
+it, instead of starting again and again. The listener writes at most 8
+request files per instance in a minute, 4 of them from one sender, so a
+burst of commands from the approvers does not reach the trigger limit of
+the path unit, and one approver cannot use up the minute of the others.
 
 *Left.* One fetch per minute, and one reply per minute. A taken-over
 listener can write requests fast enough to hit the trigger limit of the
@@ -747,8 +752,8 @@ listener, so a refused menu cannot be used to stop the questions.
 *Attack or accident.* Someone sends the bot messages to learn what it runs,
 or the owner's client sends many messages.
 
-*Defense.* Only the owner, in the owner's chat, gets an answer: `/help`, the
-usage text of `/check`, or "Not a command". Others get nothing, so the bot
+*Defense.* Only an `[[approver]]` of the channel, in the owner's chat,
+gets an answer: `/help`, the usage text of `/check`, or "Not a command". Others get nothing, so the bot
 does not tell strangers that it exists. The `/help` text is fixed: the
 commands, the instance names and the `pullgate status` commands. It holds
 no secret, no path and nothing about the host beyond the instance names,

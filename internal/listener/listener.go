@@ -95,9 +95,10 @@ type Listener struct {
 
 	mu        sync.Mutex
 	st        State
-	lastCheck map[string]time.Time // in memory: the last check request per instance
-	lastHint  time.Time            // in memory: the last "Not a command" reply
-	lastHelp  time.Time            // in memory: the last /help reply
+	lastCheck map[string]time.Time   // in memory: the last check request per instance
+	wakes     map[string][]time.Time // in memory: the request writes of the last minute, per instance and per instance and sender
+	lastHint  time.Time              // in memory: the last "Not a command" reply
+	lastHelp  time.Time              // in memory: the last /help reply
 }
 
 func hash(s string) string {
@@ -488,6 +489,10 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 		case len(d.Approvers) > 0 && !slices.Contains(d.Approvers, strconv.FormatInt(cq.From.ID, 10)):
 			// Root would refuse it: the button stays for the others.
 			why, d = "not an approver of this instance", nil
+		case d.Approvers == nil && !l.commander(cq.From.ID):
+			// A notice of an older pullgate names no approvers: its
+			// button keeps the old rule, update = true.
+			why, d = "a drift notice without its approvers needs an approver with update = true", nil
 		}
 	}
 	if d == nil {
@@ -607,7 +612,7 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 		// for each sender: an approver whom root refuses for an instance
 		// must not hold back the approvers whom it takes.
 		key := kind + ":" + n + ":" + strconv.FormatInt(m.From.ID, 10)
-		if d := now.Sub(l.lastCheck[key]); d < RequestGap && d > -RequestGap {
+		if d := now.Sub(l.lastCheck[key]); d < RequestGap && d > -RequestGap || !l.wake(n, m.From.ID) {
 			soon = append(soon, n)
 			continue
 		}
@@ -638,6 +643,41 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 		text = append(text, "Error: the request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check the journal of the listener, and that the host ran pullgate once for it.")
 	}
 	l.sendReply(ctx, m, strings.Join(text, "\n"))
+}
+
+// The most request writes in one minute for an instance, and for one
+// sender on it. Each write can start pullgate-check@NAME.path, which stops
+// after TriggerLimitBurst=10 starts in 60 seconds; so all approvers
+// together stay below it, and one sender can use only half of it.
+const (
+	MaxWakesPerMinute       = 8
+	MaxSenderWakesPerMinute = 4
+)
+
+// wake reports whether a request for the instance from the sender may be
+// written now, and counts it when it may.
+func (l *Listener) wake(inst string, from int64) bool {
+	if l.wakes == nil {
+		l.wakes = map[string][]time.Time{}
+	}
+	now := l.now()
+	recent := func(key string) []time.Time {
+		var keep []time.Time
+		for _, t := range l.wakes[key] {
+			if d := now.Sub(t); d < time.Minute && d > -time.Minute {
+				keep = append(keep, t)
+			}
+		}
+		l.wakes[key] = keep
+		return keep
+	}
+	sender := inst + ":" + strconv.FormatInt(from, 10)
+	if len(recent(inst)) >= MaxWakesPerMinute || len(recent(sender)) >= MaxSenderWakesPerMinute {
+		return false
+	}
+	l.wakes[inst] = append(l.wakes[inst], now)
+	l.wakes[sender] = append(l.wakes[sender], now)
+	return true
 }
 
 // HintGap is the least time between two "Not a command" replies, so that a
@@ -729,7 +769,7 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	now := l.now()
 	for _, n := range names {
 		key := n + ":" + strconv.FormatInt(m.From.ID, 10) // per sender, as in request
-		if d := now.Sub(l.lastCheck[key]); d < CheckGap && d > -CheckGap {
+		if d := now.Sub(l.lastCheck[key]); d < CheckGap && d > -CheckGap || !l.wake(n, m.From.ID) {
 			soon = append(soon, n)
 			continue
 		}

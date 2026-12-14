@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -127,7 +128,7 @@ const SelfName = "_update"
 const CheckFile = "request"
 
 // MaxCheck is the largest request file root reads.
-const MaxCheck = 256
+const MaxCheck = 4096
 
 func randName() string {
 	b := make([]byte, 8)
@@ -373,20 +374,44 @@ func (d Dirs) WriteCheck(approver string) error {
 	return d.writeCommand(CheckFile, cmd, approver)
 }
 
+// writeCommand writes the request file of one command with the approver
+// in it. When the file is there still (root has not read it), the
+// approvers in it stay and this one is added: a later request of another
+// approver never replaces an earlier one. Only the channel writes here.
 func (d Dirs) writeCommand(file, cmd, approver string) error {
 	if !validApprover(approver) {
 		return errors.New("bad approver ID: it must be 1 to 128 printable ASCII characters")
 	}
-	b, err := json.Marshal(Command{Command: cmd, Approver: approver})
-	if err != nil {
-		return err
+	c := Command{Command: cmd}
+	if root, err := openSpoolRoot(d.CheckDir()); err == nil {
+		if b, err := readOne(root, file, MaxCheck, os.Geteuid()); err == nil {
+			if old, err := ParseCommand(b); err == nil && old.Command == cmd {
+				c.Approvers = old.Approvers
+			}
+		}
+		_ = root.Close()
 	}
-	if len(b)+1 > MaxCheck {
-		return fmt.Errorf("the request of this approver ID is larger than %d bytes, so root would refuse it. Fix: use a shorter ID, without the characters < > & \" \\", MaxCheck)
+	if !slices.Contains(c.Approvers, approver) {
+		c.Approvers = append(c.Approvers, approver)
 	}
-	_, err = writeIn(d.CheckDir(), append(b, '\n'), 0o600, -1, file)
-	return err
+	for {
+		b, err := json.Marshal(c)
+		if err != nil {
+			return err
+		}
+		if len(c.Approvers) <= MaxCommandApprovers && len(b)+1 <= MaxCheck {
+			_, err = writeIn(d.CheckDir(), append(b, '\n'), 0o600, -1, file)
+			return err
+		}
+		if len(c.Approvers) == 1 {
+			return fmt.Errorf("the request of this approver ID is larger than %d bytes, so root would refuse it. Fix: use a shorter ID, without the characters < > & \" \\", MaxCheck)
+		}
+		c.Approvers = c.Approvers[1:] // the oldest goes; the new one stays
+	}
 }
+
+// MaxCommandApprovers is the most approvers one request file holds.
+const MaxCommandApprovers = 16
 
 // HasCheck reports whether the check directory holds a file whose name
 // does not start with ".". It reads and removes nothing. It opens the
@@ -446,11 +471,12 @@ const (
 )
 
 // Command is the content of one request file: the command, which must
-// match the file name, and the approver who sent it (the person's ID
-// inside the channel). Root checks the approver itself.
+// match the file name, and the approvers who sent it since root last read
+// the file (each one a person's ID inside the channel), oldest first.
+// Root checks each approver itself.
 type Command struct {
-	Command  string `json:"command"`
-	Approver string `json:"approver"`
+	Command   string   `json:"command"`
+	Approvers []string `json:"approvers"`
 }
 
 // commandOf is the command that each request file name must hold.
@@ -483,7 +509,8 @@ func (r Requests) Any() bool {
 }
 
 // Allow says why root refuses the command of the approver, or "" when it
-// accepts it. Root decides; the spool only reads.
+// accepts it. Root decides; the spool only reads. A request counts when
+// allow accepts one of its approvers.
 type Allow func(command, approver string) string
 
 // TakeChecks is TakeRequests, for callers that know only check requests.
@@ -541,8 +568,17 @@ func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, err
 		case allow == nil:
 			err = errors.New("refused: root has no approvers to check it against")
 		default:
-			if why := allow(c.Command, c.Approver); why != "" {
-				err = errors.New("refused: " + why)
+			var whys []string
+			for _, a := range c.Approvers {
+				why := allow(c.Command, a)
+				if why == "" {
+					whys = nil
+					break
+				}
+				whys = append(whys, why)
+			}
+			if len(whys) > 0 {
+				err = errors.New("refused: " + strings.Join(slices.Compact(whys), "; "))
 			}
 		}
 		if err != nil {
@@ -562,7 +598,8 @@ func ParseCommand(b []byte) (Command, error) {
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&c); err != nil {
-		return Command{}, fmt.Errorf("not the content of a request: %w", err)
+		// A fixed text: the error of the decoder can quote the file.
+		return Command{}, errors.New("not the content of a request: not one JSON object with the keys command and approvers")
 	}
 	if rest := b[dec.InputOffset():]; len(rest) > 0 && string(rest) != "\n" {
 		return Command{}, errors.New("not the content of a request: data after the object")
@@ -574,13 +611,18 @@ func ParseCommand(b []byte) (Command, error) {
 	if !known {
 		return Command{}, errors.New("not the content of a request: not a command of the fixed list")
 	}
-	if !validApprover(c.Approver) {
-		return Command{}, errors.New("not the content of a request: bad approver")
+	if len(c.Approvers) == 0 || len(c.Approvers) > MaxCommandApprovers {
+		return Command{}, fmt.Errorf("not the content of a request: 1 to %d approvers", MaxCommandApprovers)
+	}
+	for i, a := range c.Approvers {
+		if !validApprover(a) || slices.Contains(c.Approvers[:i], a) {
+			return Command{}, errors.New("not the content of a request: a bad approver, or one twice")
+		}
 	}
 	// Only the form that WriteCheck and WriteRequest write: no other
 	// case of a key, no key twice, no other spacing.
 	if want, err := json.Marshal(c); err != nil || string(bytes.TrimSuffix(b, []byte("\n"))) != string(want) {
-		return Command{}, errors.New("not the content of a request: not the exact form {\"command\":…,\"approver\":…}")
+		return Command{}, errors.New("not the content of a request: not the exact form {\"command\":…,\"approvers\":[…]}")
 	}
 	return c, nil
 }

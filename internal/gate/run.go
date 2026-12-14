@@ -169,10 +169,25 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	}
 	// A bad file is removed and is not a request: the run goes on as a
 	// normal run, with no reply and no mark against the limit.
-	requests := e.takeChecks()
+	requests, refused := e.takeChecks()
 	st, err := e.Dir.Load()
 	if err != nil {
 		return "", err
+	}
+	// Only bad or refused files: the path unit started this run for
+	// them. It goes on as a normal run, with no reply, but it counts
+	// against the limit of check requests, so a person whom root refuses
+	// cannot make the host fetch more often than /check can.
+	if refused > 0 && !requests.Any() {
+		now := e.now()
+		if d := now.Sub(st.CheckAt); d < CheckInterval && d > -CheckInterval {
+			e.Log.Warn("run stopped: it was started only by refused requests, and a check ran less than a minute ago")
+			return CheckLimited, nil
+		}
+		st.CheckAt = now
+		if err := e.Dir.Save(st); err != nil {
+			return "", err
+		}
 	}
 	// Saved at once: a paused or off run below may end without a save,
 	// and the receipts are gone.
