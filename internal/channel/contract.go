@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"slices"
 
 	"github.com/code6x/pullgate/internal/config"
@@ -162,10 +163,17 @@ func ReadServeIn(stdin io.Reader) (ServeIn, error) {
 	case len(in.Approvers) == 0:
 		return in, errors.New("bad request: the data of serve lists no approver of the channel")
 	}
-	for _, n := range in.Instances {
-		if !config.ValidName(n) {
-			return in, errors.New("bad request: the data of serve lists a bad instance name")
+	for _, p := range []string{in.SpoolDir, in.StateFile, in.SecretFile} {
+		if p != "" && (!filepath.IsAbs(p) || filepath.Clean(p) != p) {
+			return in, errors.New("bad request: a path of the data of serve is not a clean absolute path")
 		}
+	}
+	seen := map[string]bool{}
+	for _, n := range in.Instances {
+		if !config.ValidName(n) || seen[n] {
+			return in, errors.New("bad request: the data of serve lists a bad instance name, or one twice")
+		}
+		seen[n] = true
 	}
 	for _, a := range in.Approvers {
 		if !config.ValidName(a.Name) || a.ID == "" || len(a.ID) > 128 {

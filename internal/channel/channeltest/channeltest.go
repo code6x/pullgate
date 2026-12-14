@@ -162,13 +162,17 @@ func (s *suite) describe(t *testing.T) {
 func (s *suite) badRequest(t *testing.T) {
 	good := s.serveIn()
 	for name, req := range map[string]plugin.Request{
-		"another contract": {Contract: "sink", ContractVersion: 1, Op: channel.OpServe, Data: mustJSON(t, good)},
-		"another version":  {Contract: channel.Type, ContractVersion: 2, Op: channel.OpServe, Data: mustJSON(t, good)},
-		"another op":       {Contract: channel.Type, ContractVersion: 1, Op: "publish", Data: mustJSON(t, good)},
-		"no approver":      {Contract: channel.Type, ContractVersion: 1, Op: channel.OpServe, Data: mustJSON(t, func() channel.ServeIn { g := good; g.Approvers = nil; return g }())},
-		"unknown field":    {Contract: channel.Type, ContractVersion: 1, Op: channel.OpServe, Data: json.RawMessage(`{"channel":"test","evil":1}`)},
+		"another contract":             {Contract: "sink", ContractVersion: 1, Op: channel.OpServe, Data: mustJSON(t, good)},
+		"another version":              {Contract: channel.Type, ContractVersion: 2, Op: channel.OpServe, Data: mustJSON(t, good)},
+		"another op":                   {Contract: channel.Type, ContractVersion: 1, Op: "publish", Data: mustJSON(t, good)},
+		"no approver":                  {Contract: channel.Type, ContractVersion: 1, Op: channel.OpServe, Data: mustJSON(t, func() channel.ServeIn { g := good; g.Approvers = nil; return g }())},
+		"unknown field":                {Contract: channel.Type, ContractVersion: 1, Op: channel.OpServe, Data: withField(t, mustJSON(t, good))},
+		"unknown field of the request": {Contract: channel.Type, ContractVersion: 1, Op: channel.OpServe, Data: mustJSON(t, good)},
 	} {
 		in, _ := json.Marshal(req)
+		if name == "unknown field of the request" {
+			in = withField(t, in)
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		cmd := exec.CommandContext(ctx, s.path, append(slices.Clone(s.h.Args), channel.OpServe)...) //nolint:gosec // the test's plugin
 		cmd.Stdin = bytes.NewReader(in)
@@ -181,6 +185,17 @@ func (s *suite) badRequest(t *testing.T) {
 			t.Errorf("%s: serve did not end at once with an error (err %v, %v)", name, err, late)
 		}
 	}
+}
+
+// withField adds an unknown field to a JSON object.
+func withField(t *testing.T, b []byte) json.RawMessage {
+	t.Helper()
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	m["evil"] = 1
+	return mustJSON(t, m)
 }
 
 func mustJSON(t *testing.T, v any) json.RawMessage {

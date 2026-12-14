@@ -132,6 +132,11 @@ type Rules struct {
 	// (they run code of a commit before the tap, which could read the
 	// plugin's secret) and other names of the listener user.
 	Others []string
+	// CheckUsers are the check users of the host (HostCheckUsers). A
+	// channel never runs as one of them or in its group (DESIGN.md
+	// section 30). Others may hold them too; this list keeps them apart
+	// from the other names of the listener user.
+	CheckUsers []string
 	// SameUserOK lets an operation run as the listener user. Only for
 	// tests not run as root, where every user is the test user.
 	SameUserOK bool
@@ -386,7 +391,10 @@ func channelUser(p *Entry, op, name string, uid, gid int, r Rules) error {
 	if luid != uid || lgid != gid {
 		return fmt.Errorf("plugin %s, operation %s: a channel runs as the listener user %q of listener.toml (root takes decisions only from inbox files of that user), but the catalog says %q. Fix: set user = %q in its [[plugin]], or updates.listener_user", p.ID, op, r.ListenerUser, name, r.ListenerUser)
 	}
-	for _, other := range r.Others {
+	if len(r.CheckUsers) == 0 {
+		return fmt.Errorf("plugin %s, operation %s: the check users of the host are not known, so pullgate cannot check that the channel's user %q is not one of them. Fix: run pullgate doctor", p.ID, op, name)
+	}
+	for i, other := range append(slices.Clone(r.CheckUsers), r.Others...) {
 		if other == "" {
 			continue
 		}
@@ -394,11 +402,11 @@ func channelUser(p *Entry, op, name string, uid, gid int, r Rules) error {
 		if err != nil {
 			return fmt.Errorf("plugin %s, operation %s: the user %q cannot be looked up, so pullgate cannot check that the channel's user %q is another user: %w. Fix: make the user, or fix its name in the config", p.ID, op, other, name, err)
 		}
-		if ouid == uid && ogid == gid {
+		if i >= len(r.CheckUsers) && ouid == uid && ogid == gid {
 			continue // another name of the listener user, such as [listener] user of an instance
 		}
 		if ouid == uid || ogid == gid {
-			return fmt.Errorf("plugin %s, operation %s: the channel's user %q shares its uid or group with %s, a check user: a check runs code of a commit before the tap, and could write decisions. Fix: give the check its own user", p.ID, op, name, other)
+			return fmt.Errorf("plugin %s, operation %s: the channel's user %q is, or shares its uid or group with, %s, a check user: a check runs code of a commit before the tap, and could write decisions. Fix: give the check its own user", p.ID, op, name, other)
 		}
 	}
 	return nil

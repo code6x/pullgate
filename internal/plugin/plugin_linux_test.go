@@ -478,6 +478,12 @@ func TestHostUsersFailClosed(t *testing.T) {
 	if _, err := HostUsers(f.dir, f.uid); err == nil || !strings.Contains(err.Error(), "instance example-app") {
 		t.Fatalf("a broken instance config: %v", err)
 	}
+	if _, err := HostCheckUsers(f.dir, f.uid); err == nil || !strings.Contains(err.Error(), "instance example-app") {
+		t.Fatalf("a broken instance config: %v", err)
+	}
+	if _, err := HostCheckUsers(t.TempDir(), f.uid); err == nil {
+		t.Fatal("no listener.toml, but no error")
+	}
 }
 
 // A channel runs as the listener user of listener.toml and never as
@@ -491,7 +497,7 @@ func TestChannelUserRules(t *testing.T) {
 		"pullgate-sink": {997, 997}, "root": {0, 0}, "rootgroup": {990, 0}, "checkgroup": {994, 998},
 		"listenergroup": {993, 998},
 	}
-	r := Rules{ListenerUser: "pullgate", Others: []string{"pullgate", "pullgate-alias", "pullgate-check"}, Lookup: func(n string) (int, int, error) {
+	r := Rules{ListenerUser: "pullgate", Others: []string{"pullgate", "pullgate-alias", "pullgate-check"}, CheckUsers: []string{"pullgate-check"}, Lookup: func(n string) (int, int, error) {
 		u, ok := users[n]
 		if !ok {
 			return 0, 0, errors.New("unknown user")
@@ -510,6 +516,7 @@ func TestChannelUserRules(t *testing.T) {
 		{"pullgate-sink", false, "runs as the listener user"},
 		{"listenergroup", false, "runs as the listener user"},
 		{"pullgate-check", false, "runs as the listener user"},
+		{"pullgate-alias", true, ""},
 		{"no-such-user", false, "no-such-user"},
 	} {
 		ch.User = tc.user
@@ -518,12 +525,22 @@ func TestChannelUserRules(t *testing.T) {
 			t.Errorf("a channel as %s: err %v, want ok=%v", tc.user, err, tc.ok)
 		}
 	}
-	// A check user that shares the listener user's group.
+	// A check user that shares the listener user's group, or that is
+	// the listener user (under its own name or another one).
 	ch.User = "pullgate"
-	r2 := r
-	r2.Others = append(slices.Clone(r.Others), "checkgroup")
-	if _, err := ch.UserFor("serve", r2); err == nil || !strings.Contains(err.Error(), "check user") {
-		t.Fatalf("a channel whose group a check user shares: %v", err)
+	for _, cu := range []string{"checkgroup", "pullgate", "pullgate-alias"} {
+		r2 := r
+		r2.CheckUsers = []string{"pullgate-check", cu}
+		r2.Others = append(slices.Clone(r.Others), cu)
+		if _, err := ch.UserFor("serve", r2); err == nil || !strings.Contains(err.Error(), "check user") {
+			t.Errorf("a channel with the check user %s: %v", cu, err)
+		}
+	}
+	// Without the check users, no channel runs.
+	r4 := r
+	r4.CheckUsers = nil
+	if _, err := ch.UserFor("serve", r4); err == nil {
+		t.Fatal("a channel ran with no known check users")
 	}
 	// Without the listener user, no channel runs.
 	r3 := r
