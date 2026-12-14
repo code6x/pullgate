@@ -427,37 +427,35 @@ func TestCommandsNeedAnApproverOfTheSubset(t *testing.T) {
 	}
 }
 
-// TestRefusedRequestsCountAgainstTheLimit: a run that the path unit
-// started only for refused requests counts against the limit of check
-// requests, so a person whom root refuses cannot make the host fetch
-// more often than /check can.
-func TestRefusedRequestsCountAgainstTheLimit(t *testing.T) {
-	f := newFixture(t, ``, "")
-	f.applyNew("one")
-	if err := f.env.Spool.Ensure(f.env.UID, f.env.Owners); err != nil {
-		t.Fatal(err)
-	}
-	refused := func() {
-		t.Helper()
-		if err := f.env.Spool.WriteCheck("999"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	refused()
-	if r := f.run(); r == CheckLimited || r == "" {
-		t.Fatalf("the first run goes on as a normal run: %s", r)
-	}
-	f.commit("second", "two", nil)
-	f.now = f.now.Add(10 * time.Second)
-	refused()
-	if r := f.run(); r != CheckLimited {
-		t.Fatalf("a second one within a minute must stop: %s", r)
-	}
-	if ms := f.outbox(); len(ms) != 0 {
-		t.Fatalf("no reply and no question: %+v", ms)
-	}
-	// A timer run (no request) is not limited.
-	if r := f.run(); r != Sent {
-		t.Fatalf("a timer run: %s", r)
+// TestRefusedRequestsStopTheRun: a run that the path unit started only
+// for refused requests stops before it fetches, with no reply, so a
+// person whom root refuses cannot make the host fetch or ask (DESIGN.md
+// section 8). A timer run goes on.
+func TestRefusedRequestsStopTheRun(t *testing.T) {
+	for _, mode := range []string{"ask", "auto"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newFixture(t, ``, "")
+			a := f.applyNew("one")
+			f.env.Cfg.Mode = mode
+			if err := f.env.Spool.Ensure(f.env.UID, f.env.Owners); err != nil {
+				t.Fatal(err)
+			}
+			f.commit("second", "two", nil)
+			if err := f.env.Spool.WriteCheck("999"); err != nil {
+				t.Fatal(err)
+			}
+			if r := f.run(); r != RequestRefused {
+				t.Fatalf("a run started only by a refused request must stop: %s", r)
+			}
+			if ms := f.outbox(); len(ms) != 0 {
+				t.Fatalf("no reply and no question: %+v", ms)
+			}
+			if st := f.state(); st.LastTip != a || st.Applied != a || !st.CheckAt.IsZero() {
+				t.Fatalf("nothing fetched, applied or counted: %+v", st)
+			}
+			if r := f.run(); r == RequestRefused || r == CheckLimited {
+				t.Fatalf("a timer run goes on: %s", r)
+			}
+		})
 	}
 }

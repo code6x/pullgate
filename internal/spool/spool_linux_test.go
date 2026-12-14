@@ -595,6 +595,27 @@ func TestRequestKeepsEveryApprover(t *testing.T) {
 	}
 }
 
+// TestTakeRenamesFirst: root takes a request by renaming it to a name of
+// its own, so a file that the channel writes under the old name later is
+// a new request; a leftover taken name of a crash is no request and does
+// not stop the take.
+func TestTakeRenamesFirst(t *testing.T) {
+	d := dirs(t)
+	if err := os.MkdirAll(filepath.Join(d.CheckDir(), takenPrefix+RequestPause, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteRequest(RequestPause, "111"); err != nil {
+		t.Fatal(err)
+	}
+	r, bad, err := d.TakeRequests(os.Geteuid(), allowAll)
+	if err != nil || len(bad) != 0 || r.Pause != 1 {
+		t.Fatalf("%+v %v %v", r, bad, err)
+	}
+	if left, _ := os.ReadDir(d.CheckDir()); len(left) != 0 {
+		t.Fatalf("the taken file must be gone: %v", left)
+	}
+}
+
 // TestParseCommandQuotesNothing: the error of a bad request never quotes
 // the file, so nothing in it reaches the journal.
 func TestParseCommandQuotesNothing(t *testing.T) {

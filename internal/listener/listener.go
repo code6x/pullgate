@@ -500,6 +500,11 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 		return Closed
 	}
 	inst := d.Instance
+	if !l.wake(inst, cq.From.ID) {
+		// The button stays: the limit of the path unit (section 8).
+		l.Log.Info("tap ignored", "reason", "too many requests for the instance in the last minute", "from", cq.From.ID)
+		return "Too many requests for " + inst + " in the last minute. Tap again in a minute."
+	}
 	if err := l.dirs(inst).WriteRequest(spool.RequestReapply, strconv.FormatInt(cq.From.ID, 10)); err != nil {
 		l.Log.Error("write the re-apply request", "instance", inst, "err", err)
 		return "Error: the request was not saved. Tap again."
@@ -606,14 +611,18 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 		l.lastCheck = map[string]time.Time{}
 	}
 	now := l.now()
-	var ok, soon, failed []string
+	var ok, soon, full, failed []string
 	for _, n := range names {
 		// Root answers each at most once a minute; so does the listener,
 		// for each sender: an approver whom root refuses for an instance
 		// must not hold back the approvers whom it takes.
 		key := kind + ":" + n + ":" + strconv.FormatInt(m.From.ID, 10)
-		if d := now.Sub(l.lastCheck[key]); d < RequestGap && d > -RequestGap || !l.wake(n, m.From.ID) {
+		if d := now.Sub(l.lastCheck[key]); d < RequestGap && d > -RequestGap {
 			soon = append(soon, n)
+			continue
+		}
+		if !l.wake(n, m.From.ID) {
+			full = append(full, n)
 			continue
 		}
 		if err := l.dirs(n).WriteRequest(kind, strconv.FormatInt(m.From.ID, 10)); err != nil {
@@ -639,6 +648,9 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 	if len(soon) > 0 {
 		text = append(text, "<b>"+html.EscapeString(strings.Join(soon, ", "))+"</b>: this was asked a few seconds ago. Wait for its answer.")
 	}
+	if len(full) > 0 {
+		text = append(text, fullText(full))
+	}
 	if len(failed) > 0 {
 		text = append(text, "Error: the request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check the journal of the listener, and that the host ran pullgate once for it.")
 	}
@@ -653,6 +665,12 @@ const (
 	MaxWakesPerMinute       = 8
 	MaxSenderWakesPerMinute = 4
 )
+
+// fullText is the reply for the instances whose requests of the last
+// minute are at the limit: nothing was sent to them.
+func fullText(names []string) string {
+	return "<b>" + html.EscapeString(strings.Join(names, ", ")) + "</b>: not sent. There were too many requests in the last minute. Send it again in a minute."
+}
 
 // wake reports whether a request for the instance from the sender may be
 // written now, and counts it when it may.
@@ -762,15 +780,19 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 		}
 		return
 	}
-	var ok, failed, soon []string
+	var ok, failed, soon, full []string
 	if l.lastCheck == nil {
 		l.lastCheck = map[string]time.Time{}
 	}
 	now := l.now()
 	for _, n := range names {
 		key := n + ":" + strconv.FormatInt(m.From.ID, 10) // per sender, as in request
-		if d := now.Sub(l.lastCheck[key]); d < CheckGap && d > -CheckGap || !l.wake(n, m.From.ID) {
+		if d := now.Sub(l.lastCheck[key]); d < CheckGap && d > -CheckGap {
 			soon = append(soon, n)
+			continue
+		}
+		if !l.wake(n, m.From.ID) {
+			full = append(full, n)
 			continue
 		}
 		if err := l.dirs(n).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
@@ -788,6 +810,9 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	}
 	if len(soon) > 0 {
 		text = append(text, "<b>"+html.EscapeString(strings.Join(soon, ", "))+"</b>: a check was asked a few seconds ago. Wait for its answer.")
+	}
+	if len(full) > 0 {
+		text = append(text, fullText(full))
 	}
 	if len(failed) > 0 {
 		text = append(text, "Error: the check request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check the journal of the listener, and that the host ran pullgate once for it.")

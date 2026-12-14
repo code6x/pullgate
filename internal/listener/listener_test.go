@@ -1002,6 +1002,21 @@ func TestWakesStayBelowTheTriggerLimit(t *testing.T) {
 	if n := count(owner); n != MaxWakesPerMinute-MaxSenderWakesPerMinute {
 		t.Fatalf("the owner wrote %d requests in the same minute, want %d", n, MaxWakesPerMinute-MaxSenderWakesPerMinute)
 	}
+	// Over the limit, the reply says that nothing was sent.
+	if last := f.tg.Messages()[len(f.tg.Messages())-1]; !strings.Contains(last.Text, "not sent") {
+		t.Fatalf("the reply must say that nothing was sent: %q", last.Text)
+	}
+	// A drift tap counts too, and over the limit the button stays.
+	if _, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindDrift, Expires: f.now.Add(24 * time.Hour), Text: "drift on <b>example-host</b>", Approvers: []string{strconv.Itoa(owner)}}); err != nil {
+		t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	ms := f.tg.Messages()
+	drift := ms[len(ms)-1].ID
+	f.tap(owner, chat, drift, ReapplyData)
+	if got := f.checkFiles(); len(got) != 0 || len(f.l.st.Drift) != 1 {
+		t.Fatalf("over the limit a drift tap writes nothing and keeps the button: %v %+v", got, f.l.st.Drift)
+	}
 	// A minute later the owner may write again.
 	f.now = f.now.Add(time.Minute)
 	if !send(owner, "/pause "+inst) {

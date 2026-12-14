@@ -129,13 +129,12 @@ directory has the setgid bit. So the run unit keeps `RestrictSUIDSGID=yes`
 *Check requests.* The listener can also write check requests at any time,
 without the owner. A request holds only a command and an approver ID:
 root checks it like an approval (`O_NOFOLLOW`, regular file, owned by the
-listener, at most 4096 bytes, strict JSON), needs a known name with its
+listener, at most 32 KiB, strict JSON), needs a known name with its
 own command, and an approver of the channel in the instance's
 `approvers` (`update = true` for `/update`). A later request adds its
 approver to a file that root has not read yet, so a refused request
 cannot replace one that root takes. A run that the path unit started
-only for refused or bad files counts against the one-minute limit of
-check requests, and a refused `/update` makes root look for nothing. As for a decision, root
+only for refused or bad files stops before it fetches, and a refused `/update` makes root look for nothing. As for a decision, root
 believes the listener about who sent it. It cannot name a SHA, an
 instance other than its own directory, or an action. It can only start
 the normal run sooner, with the same sandbox, lock and rules. Root keeps
@@ -457,8 +456,8 @@ removed and logged. The path unit then has nothing left and stops.
 protect it. It needs none, because it cannot cause an apply: it only
 starts the normal run, which asks (or, in `auto` mode, does what the timer
 does). Only the listener user can write the directory. Root needs the
-listener as owner, a regular file through `O_NOFOLLOW`, at most 4096
-bytes, the name `request` and the command `check` with an approver of the
+listener as owner, a regular file through `O_NOFOLLOW`, at most 32 KiB,
+the name `request` and the command `check` with an approver of the
 instance. Root removes every file in
 the directory before it acts, and a bad file is not a request.
 `pullgate apply` never reads this directory, and a check request put in

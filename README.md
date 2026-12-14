@@ -295,7 +295,7 @@ BotFather for other chats is not changed. If Telegram refuses (for example
 "chat not found" when you never wrote to the bot), the listener logs it
 once and goes on; send `/help` once and restart `pullgate-listen.service`
 to get the menu. If `chat_id` is a group, every member of the group sees
-the menu, but only your taps and commands count. A tap on a menu entry sends the bare command: a command
+the menu, but only the taps and commands of an `[[approver]]` count. A tap on a menu entry sends the bare command: a command
 that needs NAME, such as `/pause`, then answers with the list of
 instances.
 
@@ -311,7 +311,8 @@ listener answers "Checking NAME…" and writes a check request.
 usual Apply question, or "No new commit (the applied commit is …)", or
 "NAME is paused" / "NAME is off" (then nothing is fetched).
 
-- Only your user ID in your chat counts. The text must be exactly
+- Only an approver of the instance (its `approvers`, below), in your
+  chat, counts. The text must be exactly
   `/check` or `/check NAME`. Other messages get no request. Edited messages
   do not count.
 - `/check` never applies anything in `ask` mode: it only fetches and asks.
@@ -319,7 +320,8 @@ usual Apply question, or "No new commit (the applied commit is …)", or
   as the timer would a few minutes later.
 - Root allows at most one run per minute from `/check`. More requests in
   that minute are dropped, with one reply. The listener also takes at most
-  one `/check` per instance in 10 seconds.
+  one `/check` per instance and sender in 10 seconds, and at most 8
+  commands per instance in a minute, 4 of them from one sender.
 - `pullgate-check@NAME.path` stops after 10 starts in a minute. Then
   `/check` waits for the timer until you run
   `systemctl reset-failed pullgate-check@NAME.path` and

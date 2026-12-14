@@ -581,10 +581,10 @@ service has a start limit, so a stuck file cannot start it in a loop.
 listener writes `/var/spool/pullgate/NAME/check/request` for `/check`
 (section 9): a `.tmp-*` file renamed to that one fixed name, so many
 requests before root reads them are one file. The content is one line of
-strict JSON, `{"command":"check","approvers":["ID"]}`, at most 4096
-bytes: the command, which must match the file name, and the IDs of the
+strict JSON, `{"command":"check","approvers":["ID"]}`, at most 32 KiB:
+the command, which must match the file name, and the IDs of the
 approvers who sent it since root last read the file, oldest first, each
-once, at most 16 (section 30). A later request adds its approver to the
+once, at most 32, as many as a host may have (section 30). A later request adds its approver to the
 file and never replaces one that is there, so a request that root
 refuses cannot hide one that it takes. It holds nothing else from the message: not the
 text, not a SHA, not a code. Root takes a request only from an
@@ -602,17 +602,19 @@ no request, stops: another run took the request):
 
 1. Reads and removes every file in the directory, with the checks of an
    approval: through `os.OpenRoot` with `O_NOFOLLOW`, a regular file owned
-   by the listener user, at most 4096 bytes. It must also have a known
+   by the listener user, at most 32 KiB. It must also have a known
    name (`request` for `/check`), and as its content exactly the strict
    JSON that the listener writes, with the command of that name and at
    least one approver of the channel in the instance's `approvers`
    (section 30).
-   Root removes each file before it acts. A bad file is logged and removed; it is not a request.
-   A run that finds only bad files goes on as a normal (timer) run, with
-   no reply. It counts against the limit of check requests: when a check
-   ran less than a minute ago, it stops (`check-limited`), so a person
-   whom root refuses cannot make the host fetch more often than `/check`
-   can.
+   Root takes each file before it acts: it renames it to `.taken-NAME`,
+   then reads and removes that, so a request that the listener writes
+   meanwhile stays for the next run. A bad file is logged and removed; it
+   is not a request. An error of the directory stops the run before it
+   fetches. A run that finds only bad or refused files stops before it
+   fetches (`request-refused`), with no reply, so a person whom root
+   refuses cannot make the host fetch or ask; the next timer run goes on
+   as usual.
 2. **The limit**, kept by root in its own `state.json` (`check_at`), not
    by the listener: at most one run per minute (`CheckInterval`) starts
    from a check request. When the last one is less than a minute away

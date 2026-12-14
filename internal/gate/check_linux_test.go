@@ -146,21 +146,22 @@ func TestCheckBadRequestFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			c(f)
-			// A run that finds only bad files removes them and goes on
-			// as a normal run, with no reply, at most once a minute.
-			if r := f.run(); r != Sent {
-				t.Fatalf("the run must go on as a normal run: %s", r)
+			// A run that finds only bad files removes them and stops,
+			// with no reply; the next timer run goes on.
+			if r := f.run(); r != RequestRefused {
+				t.Fatalf("the run must stop: %s", r)
 			}
 			if left, _ := os.ReadDir(f.env.Spool.CheckDir()); len(left) != 0 {
 				t.Fatal("a bad request must be removed")
 			}
-			if st := f.state(); !st.CheckAt.Equal(f.now) {
-				t.Fatal("a run started only by bad files counts against the limit of check requests")
+			if st := f.state(); !st.CheckAt.IsZero() {
+				t.Fatal("a bad request must not count as a request")
 			}
-			for _, m := range f.outbox() {
-				if m.Kind != spool.KindAsk {
-					t.Fatalf("a bad request gets no reply: %+v", m)
-				}
+			if ms := f.outbox(); len(ms) != 0 {
+				t.Fatalf("a bad request gets no reply: %+v", ms)
+			}
+			if r := f.run(); r != Sent {
+				t.Fatalf("the timer run goes on: %s", r)
 			}
 		})
 	}

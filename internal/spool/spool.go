@@ -127,8 +127,9 @@ const SelfName = "_update"
 // CheckFile is the one name a check request has in the check directory.
 const CheckFile = "request"
 
-// MaxCheck is the largest request file root reads.
-const MaxCheck = 4096
+// MaxCheck is the largest request file root reads: MaxCommandApprovers
+// IDs of MaxApproverID characters, each escaped by JSON at most six-fold.
+const MaxCheck = 32 << 10
 
 func randName() string {
 	b := make([]byte, 8)
@@ -410,8 +411,12 @@ func (d Dirs) writeCommand(file, cmd, approver string) error {
 	}
 }
 
-// MaxCommandApprovers is the most approvers one request file holds.
-const MaxCommandApprovers = 16
+// MaxCommandApprovers is the most approvers one request file holds: as
+// many as a host may have (config.MaxApprovers).
+const MaxCommandApprovers = 32
+
+// takenPrefix starts the name of a request file that root took.
+const takenPrefix = ".taken-"
 
 // HasCheck reports whether the check directory holds a file whose name
 // does not start with ".". It reads and removes nothing. It opens the
@@ -545,9 +550,20 @@ func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, err
 	}
 	var bad []error
 	for _, name := range names {
-		b, err := readOne(root, name, MaxCheck, listenerUID)
-		if rerr := root.RemoveAll(name); rerr != nil {
-			return r, bad, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), name, rerr)
+		// Take the file first: rename it to a name of root's, then read
+		// and remove that. A request that the channel writes meanwhile
+		// is a new file under the old name, for the next run; it is never
+		// removed unread.
+		taken := takenPrefix + name
+		if rerr := root.RemoveAll(taken); rerr != nil {
+			return r, bad, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), taken, rerr)
+		}
+		if rerr := root.Rename(name, taken); rerr != nil {
+			return r, bad, fmt.Errorf("take %s/%s: %w. Fix: remove it as root", d.CheckDir(), name, rerr)
+		}
+		b, err := readOne(root, taken, MaxCheck, listenerUID)
+		if rerr := root.RemoveAll(taken); rerr != nil {
+			return r, bad, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), taken, rerr)
 		}
 		count, want := counts[name], commandOf[name]
 		if name == CheckFile && d.Name == SelfName {

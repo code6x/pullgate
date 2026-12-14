@@ -24,29 +24,31 @@ type Result string
 
 // Results.
 const (
-	Busy          Result = "busy"
-	Paused        Result = "paused"
-	Off           Result = "off"
-	CutOff        Result = "cut-off"
-	Nothing       Result = "nothing"
-	NoFolder      Result = "no-folder" // [repo] dir: the folder is not in the tip yet, before the first apply
-	Settling      Result = "settling"
-	NothingToDo   Result = "nothing-to-apply"
-	Refused       Result = "refused"
-	LimitReached  Result = "limit"
-	CheckLimited  Result = "check-limited"
-	CheckFailed   Result = "check-failed"
-	Asked         Result = "asked"
-	Sent          Result = "sent"          // in the outbox; no receipt from the listener yet
-	NotDelivered  Result = "not-delivered" // the receipt says the listener could not send it
-	AutoQueued    Result = "auto"
-	Applied       Result = "applied"
-	Skipped       Result = "skipped"
-	Ignored       Result = "ignored"
-	RolledBack    Result = "rolled-back"
-	RollbackError Result = "rollback-failed"
-	Held          Result = "held"
-	StillBroken   Result = "still-broken"
+	Busy Result = "busy"
+	// RequestRefused: the run found only bad or refused request files.
+	RequestRefused Result = "request-refused"
+	Paused         Result = "paused"
+	Off            Result = "off"
+	CutOff         Result = "cut-off"
+	Nothing        Result = "nothing"
+	NoFolder       Result = "no-folder" // [repo] dir: the folder is not in the tip yet, before the first apply
+	Settling       Result = "settling"
+	NothingToDo    Result = "nothing-to-apply"
+	Refused        Result = "refused"
+	LimitReached   Result = "limit"
+	CheckLimited   Result = "check-limited"
+	CheckFailed    Result = "check-failed"
+	Asked          Result = "asked"
+	Sent           Result = "sent"          // in the outbox; no receipt from the listener yet
+	NotDelivered   Result = "not-delivered" // the receipt says the listener could not send it
+	AutoQueued     Result = "auto"
+	Applied        Result = "applied"
+	Skipped        Result = "skipped"
+	Ignored        Result = "ignored"
+	RolledBack     Result = "rolled-back"
+	RollbackError  Result = "rollback-failed"
+	Held           Result = "held"
+	StillBroken    Result = "still-broken"
 )
 
 func (e *Env) head() string { return message.Head(e.Cfg.Host, e.Cfg.Name) }
@@ -169,25 +171,20 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	}
 	// A bad file is removed and is not a request: the run goes on as a
 	// normal run, with no reply and no mark against the limit.
-	requests, refused := e.takeChecks()
-	st, err := e.Dir.Load()
+	requests, refused, err := e.takeChecks()
 	if err != nil {
 		return "", err
 	}
 	// Only bad or refused files: the path unit started this run for
-	// them. It goes on as a normal run, with no reply, but it counts
-	// against the limit of check requests, so a person whom root refuses
-	// cannot make the host fetch more often than /check can.
+	// them, so it stops before it fetches, with no reply. A person whom
+	// root refuses cannot make the host fetch; the timer goes on.
 	if refused > 0 && !requests.Any() {
-		now := e.now()
-		if d := now.Sub(st.CheckAt); d < CheckInterval && d > -CheckInterval {
-			e.Log.Warn("run stopped: it was started only by refused requests, and a check ran less than a minute ago")
-			return CheckLimited, nil
-		}
-		st.CheckAt = now
-		if err := e.Dir.Save(st); err != nil {
-			return "", err
-		}
+		e.Log.Warn("run stopped: it was started only by bad or refused requests")
+		return RequestRefused, nil
+	}
+	st, err := e.Dir.Load()
+	if err != nil {
+		return "", err
 	}
 	// Saved at once: a paused or off run below may end without a save,
 	// and the receipts are gone.
