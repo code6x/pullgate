@@ -1,55 +1,40 @@
-# pullgate listen: the only process with the bot token (rule 4). It runs as
-# its own user, connects out only, and opens no port.
+# The approval channel of listener.toml (DESIGN.md section 30): today
+# channel-telegram, the only process with the bot token (rule 4). It
+# connects out only, and opens no port.
+#
+# pullgate channel-exec runs as root ("+": the sandbox options of a unit
+# do not apply to it). It checks the channel plugin and its SHA-256 on a
+# file it holds open, and the channel's user (the listener user, never
+# root). Then it makes its own mount namespace: /etc/pullgate,
+# /var/lib/pullgate and the spool are hidden (but for the channel's own
+# folders), /tmp is private and / is read-only. It drops to the
+# channel's user with no other groups and no new privileges, and runs
+# the channel from the checked file.
 # Make the user first: useradd --system --no-create-home pullgate
 [Unit]
-Description=pullgate Telegram listener
+Description=pullgate approval channel (Telegram)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
+# User and Group own the credential and the state folder below; the
+# channel runs as the user of its catalog entry, which must be this one.
 User=pullgate
 Group=pullgate
-ExecStart=/usr/local/bin/pullgate listen --config /etc/pullgate/listener.toml
+ExecStart=+/usr/local/bin/pullgate channel-exec
 SyslogIdentifier=pullgate
 Restart=always
 RestartSec=10s
 UMask=0077
-# The bot token: a root-only file, given to the service as a credential.
+# The bot token: a root-only file, given to the channel as a credential.
+# Root never reads it.
 LoadCredential=bot-token:/etc/pullgate/bot-token
 StateDirectory=pullgate-listener
 StateDirectoryMode=0700
-ReadWritePaths=/var/spool/pullgate
-
-CapabilityBoundingSet=
-AmbientCapabilities=
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-PrivateDevices=yes
-ProtectKernelTunables=yes
-ProtectKernelModules=yes
-ProtectKernelLogs=yes
-ProtectControlGroups=yes
-ProtectClock=yes
-ProtectHostname=yes
-ProtectProc=invisible
-ProcSubset=pid
-RestrictNamespaces=yes
-RestrictRealtime=yes
-RestrictSUIDSGID=yes
-LockPersonality=yes
-MemoryDenyWriteExecute=yes
-RemoveIPC=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
-SystemCallArchitectures=native
-SystemCallFilter=@system-service
-SystemCallFilter=~@privileged @resources
-SystemCallErrorNumber=EPERM
+# This applies to the whole control group, also to channel-exec.
 DevicePolicy=closed
-PrivateIPC=yes
 
 [Install]
-# systemctl enable starts the listener at boot. Without it, no question
+# systemctl enable starts the channel at boot. Without it, no question
 # gets an answer after a reboot.
 WantedBy=multi-user.target

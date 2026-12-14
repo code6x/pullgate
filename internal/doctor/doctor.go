@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/code6x/pullgate/internal/channel"
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/gitx"
@@ -951,6 +952,13 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 			}
 		}
 	}
+	// The channel of listener.toml (DESIGN.md section 30): pullgate
+	// channel-exec runs it, so it is checked like a used plugin.
+	if lc != nil {
+		for _, ch := range lc.Channels {
+			used[ch.Plugin], usedNew[ch.Plugin] = true, true
+		}
+	}
 	// The users that no plugin runs as come from every instance of the
 	// host, as in pullgate deliver. Without them, no plugin runs here.
 	all := slices.Clone(names)
@@ -993,6 +1001,7 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	rules := plugin.Rules{SameUserOK: d.o.UID != 0}
 	if lc != nil {
 		rules.ListenerUser = lc.Updates.ListenerUser
+		rules.Channel = lc.Channels[0].Plugin
 	}
 	rules.Others, rules.CheckUsers = others, checks
 	c := &plugin.Caller{Catalog: cat, UID: d.o.UID, Rules: rules, Version: d.o.Version}
@@ -1168,6 +1177,16 @@ func (d *doc) plugin(ctx context.Context, c *plugin.Caller, p plugin.Entry, rule
 	desc, err := c.DescribeCheck(ctx, p.ID)
 	if err != nil {
 		return err
+	}
+	if p.Type == channel.Type {
+		if err := channel.CheckCan(desc); err != nil {
+			return err
+		}
+		if !channel.CanApprove(desc) {
+			return fmt.Errorf("plugin %s: describe says it cannot show a question and bring back a decision, so nobody can approve through it. Fix: name a channel plugin that can approve in listener.toml", p.ID)
+		}
+		d.ok("plugin "+p.ID, fmt.Sprintf("%s, version %s, %s contract %d, the approval channel: pullgate channel-exec runs it as %s", where, desc.Version, desc.Contract, desc.ContractVersion, p.UserOf(channel.OpServe)))
+		return nil
 	}
 	d.ok("plugin "+p.ID, fmt.Sprintf("%s, version %s, %s contract %d", where, desc.Version, desc.Contract, desc.ContractVersion))
 	return nil

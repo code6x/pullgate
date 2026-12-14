@@ -1,0 +1,357 @@
+package channel
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/plugin"
+	"github.com/code6x/pullgate/internal/spool"
+)
+
+// Exec is "pullgate channel-exec [NAME]" (DESIGN.md section 30): it
+// runs the channel NAME of listener.toml (the one channel when NAME is
+// empty). As root it checks the catalog entry, the plugin file and its
+// pin on a file it holds open, the channel's user, and describe. Then it
+// makes its own mount namespace that hides root's config, root's state
+// and the spool but for the channel's own folders, drops to the
+// channel's user with no other groups, and runs "PATH ARGS… serve" from
+// the open file, with the data of serve on stdin.
+type Exec struct {
+	ConfigDir, StateDir, SpoolDir string
+	Name                          string
+	Version                       string // the version of this pullgate (a plugin pinned with sha256 = "pullgate")
+	Log                           *slog.Logger
+	// UID owns the config files: root. Tests set the test user; then
+	// every user is the test user (plugin.Rules.SameUserOK).
+	UID uint32
+}
+
+// Prepared is a channel that passed every check and is ready to run.
+type Prepared struct {
+	Entry   *plugin.Entry
+	File    *os.File // the checked plugin file, held open
+	Cred    plugin.Cred
+	Request []byte   // the request of serve, for stdin
+	Env     []string // the environment of the channel
+	Argv    []string
+	// Spool are the channel's own folders of the spool (Base/NAME);
+	// Keep are other paths that stay visible under a hidden folder (the
+	// state folder, the secret file); Writable are the paths that the
+	// channel may write (its spool folders and its state folder).
+	Spool    []string
+	Keep     []string
+	Writable []string
+}
+
+// Prepare makes every check of channel-exec that needs no namespace. It
+// runs as root.
+func (e *Exec) Prepare(ctx context.Context) (*Prepared, error) {
+	lc, err := config.LoadListenerForUpdate(filepath.Join(e.ConfigDir, "listener.toml"), e.UID)
+	if err != nil {
+		return nil, err
+	}
+	name := e.Name
+	if name == "" {
+		name = lc.Channels[0].Name
+	}
+	i := slices.IndexFunc(lc.Channels, func(c config.Channel) bool { return c.Name == name })
+	if i < 0 {
+		return nil, fmt.Errorf("%s: there is no [[channel]] named %q. Fix: use the name of a [[channel]] of that file", lc.Path, name)
+	}
+	ch := lc.Channels[i]
+	cat, err := plugin.Load(filepath.Join(e.ConfigDir, plugin.File), e.UID, plugin.Builtins)
+	if err != nil {
+		return nil, err
+	}
+	ent := cat.Find(ch.Plugin)
+	switch {
+	case ent == nil:
+		return nil, fmt.Errorf("the channel %s names the plugin %s, which is not in the catalog %s. Fix: add a [[plugin]] with this id and type = %q", name, ch.Plugin, cat.Path, Type)
+	case ent.Type != Type:
+		return nil, fmt.Errorf("the channel %s names the plugin %s, which is of the type %q, not %q. Fix: name a channel plugin in listener.toml", name, ch.Plugin, ent.Type, Type)
+	}
+	others, err := plugin.HostUsers(e.ConfigDir, e.UID)
+	if err != nil {
+		return nil, fmt.Errorf("the channel does not run: %w", err)
+	}
+	checks, err := plugin.HostCheckUsers(e.ConfigDir, e.UID)
+	if err != nil {
+		return nil, fmt.Errorf("the channel does not run: %w", err)
+	}
+	rules := plugin.Rules{ListenerUser: lc.Updates.ListenerUser, Others: others, CheckUsers: checks, Channel: ch.Plugin, SameUserOK: e.UID != 0}
+	c := &plugin.Caller{Catalog: cat, UID: e.UID, Rules: rules, Version: e.Version}
+	cred, err := ent.UserFor(OpServe, rules)
+	if err != nil {
+		return nil, err
+	}
+	desc, err := c.DescribeCheck(ctx, ch.Plugin)
+	if err != nil {
+		return nil, err
+	}
+	if err := CheckCan(desc); err != nil {
+		return nil, err
+	}
+	if !CanApprove(desc) {
+		return nil, fmt.Errorf("plugin %s: describe says it cannot show a question and bring back a decision (can %v), so nobody could approve through the channel %s. Fix: name a channel plugin that can approve", ch.Plugin, desc.Can, name)
+	}
+	in, err := ServeInFor(lc, name)
+	if err != nil {
+		return nil, err
+	}
+	req, err := Request(OpServe, in)
+	if err != nil {
+		return nil, err
+	}
+	if len(req) > MaxServeIn {
+		return nil, fmt.Errorf("%s: the data of the channel %s is %d bytes, at most %d. Fix: make its settings smaller", lc.Path, name, len(req), MaxServeIn)
+	}
+	p := &Prepared{Cred: cred, Request: req}
+	for _, n := range append(slices.Clone(in.Instances), spool.SelfName) {
+		// Root makes the folders of the channel now, so that they are in
+		// its namespace also before the first run of an instance.
+		d := spool.Dirs{Base: e.SpoolDir, Name: n}
+		if err := d.Ensure(e.UID, spool.Owners{ListenerUID: cred.UID, ListenerGID: cred.GID}); err != nil {
+			return nil, fmt.Errorf("the spool folder of %s: %w. Fix: run pullgate doctor", n, err)
+		}
+		p.Spool = append(p.Spool, filepath.Join(e.SpoolDir, n))
+	}
+	stateDir := filepath.Dir(in.StateFile)
+	p.Writable = append(slices.Clone(p.Spool), stateDir)
+	p.Keep = []string{stateDir}
+	if in.SecretFile != "" {
+		p.Keep = append(p.Keep, in.SecretFile)
+	}
+	env := []string{
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+		"LC_ALL=C.UTF-8",
+		"PULLGATE_PLUGIN_ID=" + ch.Plugin,
+		"PULLGATE_PLUGIN_OP=" + OpServe,
+	}
+	if d := os.Getenv("CREDENTIALS_DIRECTORY"); d != "" && filepath.IsAbs(d) && strings.HasPrefix(in.SecretFile, d+"/") {
+		// The systemd credential of the unit (LoadCredential=bot-token):
+		// the channel reads it; root does not.
+		env = append(env, "CREDENTIALS_DIRECTORY="+d)
+	}
+	p.Env = append(env, ent.Env...)
+	_, f, err := c.Open(ch.Plugin)
+	if err != nil {
+		return nil, err
+	}
+	p.Entry, p.File = ent, f
+	p.Argv = append(append([]string{ent.Path}, ent.Args...), OpServe)
+	return p, nil
+}
+
+// Hidden are the folders that channel-exec hides from the channel: root's
+// config, root's state and the spool.
+func (e *Exec) Hidden() []string { return []string{e.ConfigDir, e.StateDir, e.SpoolDir} }
+
+// Run makes the checks of Prepare, then isolates and runs the channel.
+// It returns only on an error: on success the process becomes the
+// channel.
+func (e *Exec) Run(ctx context.Context) error {
+	if os.Geteuid() != 0 || e.UID != 0 {
+		return errors.New("pullgate channel-exec must run as root, to check the channel and to make its namespace. Fix: run it from its unit (ExecStart=+…)")
+	}
+	p, err := e.Prepare(ctx)
+	if err != nil {
+		return err
+	}
+	e.Log.Info("the channel passed its checks", "plugin", p.Entry.ID, "user", p.Cred.Name)
+	// The namespace, the drop of rights and the exec are on one thread:
+	// a mount namespace made by unshare belongs to the thread that made
+	// it, and execve keeps only the thread that calls it. The thread is
+	// never unlocked.
+	runtime.LockOSThread()
+	if err := isolate(e.Hidden(), p); err != nil {
+		return fmt.Errorf("the namespace of the channel: %w. The channel does not run", err)
+	}
+	return execChannel(p)
+}
+
+const (
+	hideFlags = unix.MS_NOSUID | unix.MS_NODEV | unix.MS_NOEXEC
+)
+
+// under reports whether p is dir or inside it.
+func under(p, dir string) bool {
+	return p == dir || strings.HasPrefix(p, dir+"/")
+}
+
+// isolate makes the mount namespace of the channel, on this thread.
+func isolate(hidden []string, p *Prepared) error {
+	if err := unix.Unshare(unix.CLONE_NEWNS); err != nil {
+		return fmt.Errorf("unshare: %w", err)
+	}
+	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+		return fmt.Errorf("make / private: %w", err)
+	}
+	// Open the paths to keep before they are hidden.
+	type kept struct {
+		path    string
+		fd      int
+		dir, rw bool
+	}
+	var keep []kept
+	defer func() {
+		for _, k := range keep {
+			_ = unix.Close(k.fd)
+		}
+	}()
+	for _, path := range slices.Concat(p.Spool, p.Keep) {
+		var st unix.Stat_t
+		if err := unix.Lstat(path, &st); err != nil {
+			if errors.Is(err, fs.ErrNotExist) && !slices.Contains(p.Spool, path) {
+				continue // a state folder that systemd has not made, or no secret
+			}
+			return fmt.Errorf("%s: %w", path, err)
+		}
+		if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+			return fmt.Errorf("%s is a symlink. Fix: give the real path", path)
+		}
+		fd, err := unix.Open(path, unix.O_PATH|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if err != nil {
+			return fmt.Errorf("open %s: %w", path, err)
+		}
+		keep = append(keep, kept{path: path, fd: fd, dir: st.Mode&unix.S_IFMT == unix.S_IFDIR, rw: slices.Contains(p.Writable, path)})
+	}
+	var tmpfs []string
+	for _, h := range hidden {
+		if _, err := os.Lstat(h); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err := unix.Mount("tmpfs", h, "tmpfs", hideFlags, "mode=0755,size=1m,nr_inodes=1024"); err != nil {
+			return fmt.Errorf("hide %s: %w", h, err)
+		}
+		tmpfs = append(tmpfs, h)
+	}
+	// Bind back what the channel keeps. A path under a hidden folder
+	// gets an empty mount point in its tmpfs first.
+	for _, k := range keep {
+		hiddenBy := slices.IndexFunc(tmpfs, func(h string) bool { return under(k.path, h) && k.path != h })
+		if hiddenBy >= 0 {
+			if err := mountPoint(k.path, k.dir); err != nil {
+				return err
+			}
+		}
+		if err := unix.Mount("/proc/self/fd/"+strconv.Itoa(k.fd), k.path, "", unix.MS_BIND, ""); err != nil {
+			return fmt.Errorf("bind %s: %w", k.path, err)
+		}
+		flags := uintptr(unix.MS_REMOUNT | unix.MS_BIND | hideFlags)
+		if !k.rw {
+			flags |= unix.MS_RDONLY
+		}
+		if err := unix.Mount("", k.path, "", flags, ""); err != nil {
+			return fmt.Errorf("set the flags of %s: %w", k.path, err)
+		}
+	}
+	for _, h := range tmpfs {
+		if err := unix.Mount("", h, "", unix.MS_REMOUNT|unix.MS_RDONLY|hideFlags, ""); err != nil {
+			return fmt.Errorf("make %s read-only: %w", h, err)
+		}
+	}
+	// A private /tmp, and the root file system read-only: the systemd
+	// sandbox of the unit does not apply to channel-exec (ExecStart=+).
+	for _, t := range []string{"/tmp", "/var/tmp"} {
+		if _, err := os.Lstat(t); err != nil {
+			continue
+		}
+		if err := unix.Mount("tmpfs", t, "tmpfs", hideFlags, "mode=1777,size=16m"); err != nil {
+			return fmt.Errorf("a private %s: %w", t, err)
+		}
+	}
+	if err := unix.Mount("", "/", "", unix.MS_REMOUNT|unix.MS_BIND|unix.MS_RDONLY|unix.MS_NOSUID, ""); err != nil {
+		return fmt.Errorf("make / read-only: %w", err)
+	}
+	return nil
+}
+
+// mountPoint makes an empty folder or file at path, with its parents, in
+// a tmpfs that channel-exec just mounted.
+func mountPoint(path string, dir bool) error {
+	if dir {
+		if err := os.MkdirAll(path, 0o755); err != nil {
+			return fmt.Errorf("a mount point for %s: %w", path, err)
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("a mount point for %s: %w", path, err)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // a mount point in channel-exec's own tmpfs
+	if err != nil {
+		return fmt.Errorf("a mount point for %s: %w", path, err)
+	}
+	return f.Close()
+}
+
+// execChannel drops to the channel's user and runs it from its open
+// file, with the request on stdin. It returns only on an error.
+func execChannel(p *Prepared) error {
+	in, err := unix.MemfdCreate("pullgate-channel-request", 0)
+	if err != nil {
+		return fmt.Errorf("the request of serve: %w", err)
+	}
+	if _, err := unix.Write(in, p.Request); err != nil {
+		return fmt.Errorf("the request of serve: %w", err)
+	}
+	if _, err := unix.Seek(in, 0, 0); err != nil {
+		return fmt.Errorf("the request of serve: %w", err)
+	}
+	if err := unix.Dup3(in, 0, 0); err != nil {
+		return fmt.Errorf("the request of serve on stdin: %w", err)
+	}
+	_ = unix.Close(in)
+	fd := int(p.File.Fd())
+	// Keep the plugin file open across exec, so that a script plugin
+	// can read its own file through /dev/fd.
+	if _, err := unix.FcntlInt(uintptr(fd), unix.F_SETFD, 0); err != nil {
+		return err
+	}
+	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
+		return fmt.Errorf("no new privileges: %w", err)
+	}
+	for c := 0; c <= 63; c++ {
+		if err := unix.Prctl(unix.PR_CAPBSET_DROP, uintptr(c), 0, 0, 0); err != nil {
+			if errors.Is(err, unix.EINVAL) {
+				break // past the last capability of this kernel
+			}
+			return fmt.Errorf("drop the capability %d: %w", c, err)
+		}
+	}
+	// The syscall package changes the ids of every thread of the process.
+	if err := syscall.Setgroups([]int{}); err != nil {
+		return fmt.Errorf("drop the groups: %w", err)
+	}
+	if err := syscall.Setresgid(p.Cred.GID, p.Cred.GID, p.Cred.GID); err != nil {
+		return fmt.Errorf("switch to the group %d: %w", p.Cred.GID, err)
+	}
+	if err := syscall.Setresuid(p.Cred.UID, p.Cred.UID, p.Cred.UID); err != nil {
+		return fmt.Errorf("switch to the user %s: %w", p.Cred.Name, err)
+	}
+	if os.Getuid() != p.Cred.UID || os.Geteuid() != p.Cred.UID || os.Getgid() != p.Cred.GID || os.Getegid() != p.Cred.GID {
+		return errors.New("the switch to the channel's user did not hold")
+	}
+	if gs, err := os.Getgroups(); err != nil || len(gs) > 1 || (len(gs) == 1 && gs[0] != p.Cred.GID) {
+		return errors.New("the channel's process still has other groups")
+	}
+	if err := os.Chdir("/"); err != nil {
+		return err
+	}
+	// The kernel lets a process read its own /proc/self/fd, also after
+	// it dropped its rights.
+	return syscall.Exec("/proc/self/fd/"+strconv.Itoa(fd), p.Argv, p.Env) //nolint:gosec // the checked plugin file, held open
+}

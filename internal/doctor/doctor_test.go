@@ -2,6 +2,8 @@ package doctor
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe/recipetest"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -37,6 +40,10 @@ type fix struct {
 	enabled map[string]string // systemctl is-enabled answers
 	active  string
 	readErr error
+	// channelScript replaces the fake channel-telegram; noChannel
+	// leaves it out of the catalog.
+	channelScript string
+	noChannel     bool
 }
 
 func TestMain(m *testing.M) {
@@ -75,6 +82,7 @@ func newFix(t *testing.T) *fix {
 	}
 	_ = os.Chmod(filepath.Join(b, "state"), 0o711)
 	f.write("bin/apply.sh", "#!/bin/sh\nexit 0\n", 0o700)
+	f.write("etc/"+plugin.File, "", 0o644)
 	f.write("etc/bot-token", token+"\n", 0o600)
 	f.write("etc/listener.toml", fmt.Sprintf(`token_file = %q
 owner_id = 42
@@ -154,8 +162,36 @@ user = %q
 	return f
 }
 
+// channelDescribe is what the fake channel-telegram of the tests says.
+const channelDescribe = `{"id":"code6x.pullgate/channel-telegram","version":"1.0.0","contract":"channel","contract_version":1,"operations":["describe","serve"],"can":["question","decision","command","notice"]}`
+
+// channelEntry writes the fake channel-telegram and returns its catalog
+// entry: the builtin one is the pullgate binary in /usr/local/bin, which
+// the tests do not have.
+func (f *fix) channelEntry() string {
+	f.t.Helper()
+	p := filepath.Join(f.base, "etc", "channel-telegram")
+	body := "#!/bin/sh\ncat >/dev/null\necho '" + channelDescribe + "'\n"
+	if f.channelScript != "" {
+		body = f.channelScript
+	}
+	if err := os.WriteFile(p, []byte(body), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(body))
+	u, err := user.Current()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return fmt.Sprintf("[[plugin]]\nid = \"code6x.pullgate/channel-telegram\"\ntype = \"channel\"\npath = %q\nversion = \"1.0.0\"\nsha256 = %q\nuser = %q\n\n", p, hex.EncodeToString(sum[:]), u.Username)
+}
+
 func (f *fix) write(p, body string, mode os.FileMode) {
 	f.t.Helper()
+	if p == "etc/"+plugin.File && !strings.Contains(body, "channel-telegram") && !f.noChannel {
+		// Every catalog of the tests has the channel of listener.toml.
+		body = f.channelEntry() + body
+	}
 	p = filepath.Join(f.base, p)
 	if err := os.WriteFile(p, []byte(body), mode); err != nil {
 		f.t.Fatal(err)
@@ -347,7 +383,9 @@ func TestNamesChecksOnlyThoseInstances(t *testing.T) {
 		t.Fatalf("every instance: %d problems, want some for broken:\n%s", n, f.out.String())
 	}
 	f.o.Names = []string{name}
-	if n := f.run(); n != 0 || strings.Contains(f.out.String(), "instance broken") {
+	// The channel is the host's: with an instance of listener.toml that
+	// cannot be read, it cannot run (its check users are not known).
+	if n := f.run(); n != 1 || strings.Contains(f.out.String(), "instance broken") || !strings.Contains(f.out.String(), "plugin code6x.pullgate/channel-telegram: not run") {
 		t.Fatalf("Names: %d problems:\n%s", n, f.out.String())
 	}
 	f.o.Names = []string{name, "missing"}

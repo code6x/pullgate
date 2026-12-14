@@ -1,0 +1,225 @@
+package channel
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/user"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/code6x/pullgate/internal/plugin"
+	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/testgit"
+)
+
+type execFix struct {
+	t    *testing.T
+	dir  string
+	e    *Exec
+	plug string
+	user string
+}
+
+const describeOK = `{"id":"code6x.pullgate/channel-telegram","version":"1.0.0","contract":"channel","contract_version":1,"operations":["describe","serve"],"can":["question","decision","command","notice"]}`
+
+func (f *execFix) write(rel, body string, mode os.FileMode) string {
+	f.t.Helper()
+	p := filepath.Join(f.dir, rel)
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), mode); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.Chmod(p, mode); err != nil {
+		f.t.Fatal(err)
+	}
+	return p
+}
+
+// plugin writes the channel plugin (a script whose describe prints
+// describe) and the catalog that pins it.
+func (f *execFix) plugin(describe string) {
+	f.t.Helper()
+	f.plug = f.write("lib/channel", "#!/bin/sh\ncat >/dev/null\necho '"+describe+"'\n", 0o755)
+	f.catalog(f.plug, f.sum(f.plug), "channel", Telegram, f.user)
+}
+
+func (f *execFix) sum(p string) string {
+	b, err := os.ReadFile(p)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+func (f *execFix) catalog(path, sum, typ, id, u string) {
+	f.t.Helper()
+	f.write("etc/plugins.toml", fmt.Sprintf("[[plugin]]\nid = %q\ntype = %q\npath = %q\nversion = \"1.0.0\"\nsha256 = %q\nuser = %q\n", id, typ, path, sum, u), 0o600)
+}
+
+func newExec(t *testing.T) *execFix {
+	t.Helper()
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &execFix{t: t, dir: testgit.PrivateDir(t), user: u.Username}
+	for _, d := range []string{"etc", "state", "lib"} {
+		if err := os.Mkdir(filepath.Join(f.dir, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.write("etc/listener.toml", fmt.Sprintf(`instances = ["config-repo"]
+spool_dir = %q
+state_file = %q
+
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+[channel.settings]
+chat_id = 222
+
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "111"
+update = true
+
+[updates]
+listener_user = %q
+`, filepath.Join(f.dir, "spool"), filepath.Join(f.dir, "listener-state", "state.json"), f.user), 0o600)
+	f.write("etc/config-repo.toml", fmt.Sprintf(`[repo]
+url = "ssh://git@git.example.com/owner/config-repo.git"
+branch = "main"
+
+[commands]
+apply = ["/bin/true"]
+check_user = %q
+
+[listener]
+user = %q
+`, f.user, f.user), 0o600)
+	f.plugin(describeOK)
+	f.e = &Exec{ConfigDir: filepath.Join(f.dir, "etc"), StateDir: filepath.Join(f.dir, "state"), SpoolDir: filepath.Join(f.dir, "spool"),
+		Version: "test", Log: slog.New(slog.DiscardHandler), UID: uint32(os.Geteuid())}
+	return f
+}
+
+func TestExecPrepare(t *testing.T) {
+	f := newExec(t)
+	p, err := f.e.Prepare(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = p.File.Close() }()
+	if !slices.Equal(p.Argv, []string{f.plug, OpServe}) {
+		t.Fatalf("argv %v", p.Argv)
+	}
+	in, err := ReadServeIn(bytes.NewReader(p.Request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if in.Channel != "telegram" || len(in.Approvers) != 1 || in.Approvers[0].ID != "111" || !slices.Equal(in.Instances, []string{"config-repo"}) || string(in.Settings) != `{"chat_id":222}` {
+		t.Fatalf("serve data %+v", in)
+	}
+	for _, e := range p.Env {
+		k, _, _ := strings.Cut(e, "=")
+		if !slices.Contains([]string{"PATH", "LC_ALL", "PULLGATE_PLUGIN_ID", "PULLGATE_PLUGIN_OP"}, k) {
+			t.Errorf("the channel gets %s from root's environment", k)
+		}
+	}
+	// The open file is the checked plugin.
+	if _, err := p.File.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(p.File)
+	if s := sha256.Sum256(b); hex.EncodeToString(s[:]) != f.sum(f.plug) {
+		t.Fatal("the open file is not the plugin")
+	}
+	// Root made the channel's spool folders, also of the updates.
+	for _, n := range []string{"config-repo", spool.SelfName} {
+		if _, err := os.Stat(filepath.Join(f.dir, "spool", n, "inbox")); err != nil {
+			t.Errorf("the spool of %s: %v", n, err)
+		}
+	}
+	if !slices.Contains(p.Writable, filepath.Join(f.dir, "listener-state")) || slices.Contains(p.Writable, f.e.ConfigDir) {
+		t.Fatalf("writable %v", p.Writable)
+	}
+	if !slices.Contains(f.e.Hidden(), f.e.ConfigDir) || !slices.Contains(f.e.Hidden(), f.e.StateDir) || !slices.Contains(f.e.Hidden(), f.e.SpoolDir) {
+		t.Fatalf("hidden %v", f.e.Hidden())
+	}
+}
+
+// Every check of channel-exec refuses before the channel runs.
+func TestExecRefuses(t *testing.T) {
+	cases := map[string]struct {
+		change func(f *execFix)
+		want   string
+	}{
+		"a changed plugin file": {func(f *execFix) {
+			f.write("lib/channel", "#!/bin/sh\necho changed\n", 0o755)
+		}, "SHA-256"},
+		"a plugin file others can write": {func(f *execFix) {
+			if err := os.Chmod(f.plug, 0o757); err != nil {
+				t.Fatal(err)
+			}
+		}, "writable"},
+		"no catalog entry": {func(f *execFix) {
+			f.catalog(f.plug, f.sum(f.plug), "channel", "example.tools/channel-other", f.user)
+			// The builtin entry is there, but its file is not the
+			// running test binary.
+		}, "channel-telegram"},
+		"a plugin of another type": {func(f *execFix) {
+			plugin.Register("testsink", plugin.Contract{Version: 1})
+			f.catalog(f.plug, f.sum(f.plug), "testsink", Telegram, f.user)
+		}, "not \"channel\""},
+		"describe of another id": {func(f *execFix) {
+			f.plugin(strings.Replace(describeOK, "channel-telegram", "channel-evil", 1))
+		}, "describe says its id"},
+		"describe of a channel that cannot approve": {func(f *execFix) {
+			f.plugin(strings.Replace(describeOK, `"question","decision",`, "", 1))
+		}, "cannot show a question"},
+		"describe with question but no decision": {func(f *execFix) {
+			f.plugin(strings.Replace(describeOK, `"decision",`, "", 1))
+		}, "go together"},
+		"an unknown channel name": {func(f *execFix) { f.e.Name = "matrix" }, "no [[channel]] named"},
+		"a broken instance config": {func(f *execFix) {
+			f.write("etc/config-repo.toml", "not toml [", 0o600)
+		}, "config-repo"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newExec(t)
+			tc.change(f)
+			p, err := f.e.Prepare(context.Background())
+			if err == nil {
+				_ = p.File.Close()
+				t.Fatal("prepared")
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// Run refuses at once when it is not root.
+func TestExecNeedsRoot(t *testing.T) {
+	f := newExec(t)
+	if os.Geteuid() == 0 {
+		t.Skip("runs as root")
+	}
+	if err := f.e.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "must run as root") {
+		t.Fatalf("err %v", err)
+	}
+}
