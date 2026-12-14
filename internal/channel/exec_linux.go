@@ -370,14 +370,18 @@ func isolate(hidden []string, p *Prepared) error {
 }
 
 // readOnly makes every mount of this namespace read-only and without
-// setuid. On a kernel without mount_setattr (before Linux 5.12) it makes
-// / and the hidden folders read-only, one mount each.
+// setuid. Without mount_setattr (a kernel before Linux 5.12, or a
+// systemd that blocks it) it makes / and the hidden folders read-only,
+// one mount each.
 func readOnly(tmpfs []string) error {
 	err := unix.MountSetattr(-1, "/", unix.AT_RECURSIVE, &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY | unix.MOUNT_ATTR_NOSUID})
 	if err == nil {
 		return nil
 	}
-	if !errors.Is(err, unix.ENOSYS) {
+	// ENOSYS: a kernel before 5.12. EPERM: a systemd that does not know
+	// the call yet blocks it (SystemCallErrorNumber=EPERM); there the
+	// unit's ProtectSystem=strict covers the other mounts.
+	if !errors.Is(err, unix.ENOSYS) && !errors.Is(err, unix.EPERM) {
 		return fmt.Errorf("make the mounts read-only: %w", err)
 	}
 	for _, h := range tmpfs {

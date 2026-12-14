@@ -252,6 +252,28 @@ if [ -n "$(ls -A "$spool/receipts")" ]; then
 fi
 systemctl stop pullgate-listen.service
 
+# A state folder that is reached through a symlink could be another name
+# of a hidden folder: channel-exec refuses it, and the channel does not
+# run (DESIGN.md section 30).
+saved_listener="$(mktemp)"
+cp -p /etc/pullgate/listener.toml "$saved_listener"
+install -d -m 0700 -o pullgate -g pullgate /var/lib/pullgate-listener/sub
+ln -s /var/lib/pullgate-listener /var/lib/pullgate-listener-link
+printf 'state_file = "/var/lib/pullgate-listener-link/sub/state.json"\n' >>/etc/pullgate/listener.toml
+since="$(date '+%Y-%m-%d %H:%M:%S')"
+systemctl start pullgate-listen.service || true
+sleep 3
+journalctl --sync || true
+journalctl --no-pager -o cat -u pullgate-listen.service --since "$since" | grep -q 'is reached through a symlink' ||
+	err "channel-exec did not refuse a state folder reached through a symlink"
+journalctl --no-pager -o cat -u pullgate-listen.service --since "$since" | grep -q 'the channel passed its checks' &&
+	journalctl --no-pager -o cat -u pullgate-listen.service --since "$since" | grep -q 'msg=listening' &&
+	err "the channel ran with a state folder reached through a symlink"
+systemctl stop pullgate-listen.service
+cp -p "$saved_listener" /etc/pullgate/listener.toml
+rm -f "$saved_listener" /var/lib/pullgate-listener-link
+rmdir /var/lib/pullgate-listener/sub
+
 # A host updated from 0.1.0 with its workaround for issue #20, as the
 # README says ("Update from 0.1.0"): the old unit (no [Install]) and
 # add-wants, then the new unit, daemon-reload and reenable.
