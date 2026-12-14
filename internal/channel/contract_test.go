@@ -84,12 +84,12 @@ func TestCheckCan(t *testing.T) {
 }
 
 func TestServeInFor(t *testing.T) {
-	l := &config.Listener{Path: "/etc/pullgate/listener.toml", TokenFile: "/run/credentials/x/bot-token", Instances: []string{"config-repo"},
+	l := &config.Listener{Path: "/etc/pullgate/listener.toml", TokenFile: "/run/credentials/x/bot-token", Instances: []string{"config-repo", "other", "config-repo"},
 		SpoolDir: "/var/spool/pullgate", StateFile: "/var/lib/pullgate-listener/state.json",
 		Channels:  []config.Channel{{Name: "telegram", Plugin: Telegram, Settings: map[string]any{"chat_id": int64(5)}}},
 		Approvers: []config.Approver{{Name: "owner", Channel: "telegram", ID: "1", Update: true}, {Name: "other", Channel: "elsewhere", ID: "2"}}}
 	in, err := ServeInFor(l, "telegram")
-	if err != nil || len(in.Approvers) != 1 || in.Approvers[0].ID != "1" || string(in.Settings) != `{"chat_id":5}` || in.SecretFile != l.TokenFile {
+	if err != nil || len(in.Approvers) != 1 || in.Approvers[0].ID != "1" || string(in.Settings) != `{"chat_id":5}` || in.SecretFile != l.TokenFile || len(in.Instances) != 2 {
 		t.Fatalf("%+v %v", in, err)
 	}
 	if _, err := ServeInFor(l, "missing"); err == nil {

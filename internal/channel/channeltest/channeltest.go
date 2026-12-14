@@ -107,7 +107,9 @@ func Run(t *testing.T, h Harness) {
 		t.Skip("the channel suite runs as an unprivileged user, not as root")
 	}
 	s := setup(t, h)
-	t.Run("describe", s.describe)
+	if !t.Run("describe", s.describe) {
+		return
+	}
 	t.Run("bad request", s.badRequest)
 	t.Run("serve", s.serve)
 }
@@ -353,8 +355,10 @@ func (s *suite) none(t *testing.T, n, why string, before int) {
 	t.Helper()
 	s.eventually(t, "take in the choice ("+why+")", func() bool { return s.h.Chat.Handled() > before })
 	time.Sleep(200 * time.Millisecond)
-	if d := s.decisions(t, n); len(d) != 0 {
-		t.Fatalf("%s: the channel wrote a decision: %+v", why, d)
+	for _, in := range []string{inst, spool.SelfName} {
+		if d := s.decisions(t, in); len(d) != 0 {
+			t.Fatalf("%s: the channel wrote a decision to the inbox of %s: %+v", why, in, d)
+		}
 	}
 }
 
@@ -368,6 +372,13 @@ func (s *suite) one(t *testing.T, n, q, action, approver string) {
 	})
 	time.Sleep(300 * time.Millisecond)
 	got = append(got, s.decisions(t, n)...)
+	other := inst
+	if n == inst {
+		other = spool.SelfName
+	}
+	if d := s.decisions(t, other); len(d) != 0 {
+		t.Fatalf("the channel wrote a decision to the inbox of %s, not %s: %+v", other, n, d)
+	}
 	want := spool.Approval{QuestionID: q, Action: action, Approver: approver}
 	if len(got) != 1 || got[0].QuestionID != want.QuestionID || got[0].Action != want.Action || got[0].Approver != want.Approver || len(got[0].Evidence) != 0 {
 		t.Fatalf("decisions %+v, want exactly %+v", got, want)
@@ -425,9 +436,10 @@ func (s *suite) approve(t *testing.T, d spool.Dirs) {
 		s.one(t, inst, q, "apply", s.h.Approver)
 	})
 	t.Run("an expired question does not decide", func(t *testing.T) {
-		s.ask(t, inst, "Question five: apply this commit?", time.Now().Add(2*time.Second), nil)
+		expires := time.Now().Add(s.h.Wait / 2)
+		s.ask(t, inst, "Question five: apply this commit?", expires, nil)
 		ref := s.shown(t, "Question five")
-		time.Sleep(2500 * time.Millisecond)
+		time.Sleep(time.Until(expires) + 500*time.Millisecond)
 		before := s.h.Chat.Handled()
 		s.h.Chat.Choose(ref, "apply", s.h.Approver)
 		s.none(t, inst, "an expired question", before)

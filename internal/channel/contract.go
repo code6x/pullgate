@@ -98,7 +98,12 @@ func ServeInFor(l *config.Listener, name string) (ServeIn, error) {
 		return ServeIn{}, fmt.Errorf("%s: there is no [[channel]] named %q. Fix: use the name of a [[channel]] of that file", l.Path, name)
 	}
 	ch := l.Channels[i]
-	in := ServeIn{Channel: ch.Name, SecretFile: l.TokenFile, Instances: slices.Clone(l.Instances), SpoolDir: l.SpoolDir, StateFile: l.StateFile}
+	in := ServeIn{Channel: ch.Name, SecretFile: l.TokenFile, SpoolDir: l.SpoolDir, StateFile: l.StateFile}
+	for _, n := range l.Instances {
+		if !slices.Contains(in.Instances, n) {
+			in.Instances = append(in.Instances, n)
+		}
+	}
 	if ch.SecretFile != "" {
 		in.SecretFile = ch.SecretFile
 	}
