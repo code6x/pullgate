@@ -301,6 +301,13 @@ func isolate(hidden []string, p *Prepared) error {
 		if err != nil {
 			return fmt.Errorf("open %s: %w", path, err)
 		}
+		// No symlink anywhere on the way: the open file must be at
+		// exactly this path, so a kept path can never be another name
+		// of a hidden folder.
+		if real, err := os.Readlink("/proc/self/fd/" + strconv.Itoa(fd)); err != nil || real != path {
+			_ = unix.Close(fd)
+			return fmt.Errorf("%s is reached through a symlink (it is %s). Fix: give the real path in listener.toml", path, real)
+		}
 		k := kept{path: path, fd: fd, dir: st.Mode&unix.S_IFMT == unix.S_IFDIR, rw: slices.Contains(p.Writable, path)}
 		keep = append(keep, k)
 		if !k.dir && (k.rw || slices.Contains(p.Spool, path)) {

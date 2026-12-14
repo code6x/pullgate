@@ -997,6 +997,18 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 		d.problem("plugins", err.Error())
 		return
 	}
+	// The channel of listener.toml must be a channel plugin of the
+	// catalog, or pullgate channel-exec refuses to start it.
+	if lc != nil {
+		for _, ch := range lc.Channels {
+			switch e := cat.Find(ch.Plugin); {
+			case e == nil:
+				d.problem("plugin "+ch.Plugin, "the channel "+ch.Name+" of "+lc.Path+" names it, but it is not in the catalog "+path+", so pullgate channel-exec does not start it. Fix: add a [[plugin]] with this id and type = \"channel\", or name "+config.ChannelTelegram)
+			case e.Type != channel.Type:
+				d.problem("plugin "+ch.Plugin, "the channel "+ch.Name+" of "+lc.Path+" names it, but its type is "+strconv.Quote(e.Type)+", not \"channel\", so pullgate channel-exec does not start it. Fix: name a channel plugin in listener.toml")
+			}
+		}
+	}
 	// Not as root (tests), every user is the test user.
 	rules := plugin.Rules{SameUserOK: d.o.UID != 0}
 	if lc != nil {
