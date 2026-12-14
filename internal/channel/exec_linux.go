@@ -97,7 +97,15 @@ func (e *Exec) Prepare(ctx context.Context) (*Prepared, error) {
 	if err != nil {
 		return nil, err
 	}
-	desc, err := c.DescribeCheck(ctx, ch.Plugin)
+	describe := c.DescribeCheck
+	if e.UID == 0 {
+		// As root: describe runs as the channel's user in a namespace
+		// that hides root's files, as serve does (DescribeHidden).
+		describe = func(ctx context.Context, id string) (*plugin.Description, error) {
+			return DescribeHidden(ctx, c, id, e.Hidden())
+		}
+	}
+	desc, err := describe(ctx, ch.Plugin)
 	if err != nil {
 		return nil, err
 	}
@@ -117,6 +125,17 @@ func (e *Exec) Prepare(ctx context.Context) (*Prepared, error) {
 	}
 	if len(req) > MaxServeIn {
 		return nil, fmt.Errorf("%s: the data of the channel %s is %d bytes, at most %d. Fix: make its settings smaller", lc.Path, name, len(req), MaxServeIn)
+	}
+	if filepath.Clean(lc.SpoolDir) != filepath.Clean(e.SpoolDir) {
+		return nil, fmt.Errorf("%s: spool_dir is %s, but root uses %s, so the channel would see no question. Fix: remove spool_dir from %s", lc.Path, lc.SpoolDir, e.SpoolDir, lc.Path)
+	}
+	if err := e.checkKept(in.StateFile, false); err != nil {
+		return nil, fmt.Errorf("%s: state_file: %w", lc.Path, err)
+	}
+	if in.SecretFile != "" {
+		if err := e.checkKept(in.SecretFile, true); err != nil {
+			return nil, fmt.Errorf("%s: the secret_file of the channel %s: %w", lc.Path, name, err)
+		}
 	}
 	p := &Prepared{Cred: cred, Request: req}
 	for _, n := range append(slices.Clone(in.Instances), spool.SelfName) {
@@ -155,6 +174,57 @@ func (e *Exec) Prepare(ctx context.Context) (*Prepared, error) {
 	return p, nil
 }
 
+// checkKept checks a path that stays visible to the channel: the state
+// file (its folder stays writable) or the secret file (read-only). It is
+// a clean absolute path; it is not /, a hidden folder or a parent of one;
+// and only the secret file may be inside a hidden folder (for example
+// /etc/pullgate/bot-token), as a file that is bound back alone.
+func (e *Exec) checkKept(p string, secret bool) error {
+	if !filepath.IsAbs(p) || filepath.Clean(p) != p {
+		return fmt.Errorf("%q is not a clean absolute path. Fix: give the full path", p)
+	}
+	dir := p
+	if !secret {
+		dir = filepath.Dir(p)
+	}
+	for _, h := range e.Hidden() {
+		switch {
+		case dir == "/" || under(h, dir):
+			return fmt.Errorf("%s would show %s, which channel-exec hides from the channel. Fix: use a path outside it, such as /var/lib/pullgate-listener/state.json", p, h)
+		case under(dir, h) && !secret:
+			return fmt.Errorf("%s is inside %s, which channel-exec hides from the channel. Fix: use a path outside it, such as /var/lib/pullgate-listener/state.json", p, h)
+		}
+	}
+	return nil
+}
+
+// DescribeHidden calls describe of the channel id on a thread of its
+// own, in a mount namespace that hides the folders hidden (root's
+// config, state and spool), with / read-only: so the channel's user never
+// runs outside such a namespace, not even for describe (a channel that
+// runs could read the files of another process of its user). The thread
+// ends with the call. It needs root.
+func DescribeHidden(ctx context.Context, c *plugin.Caller, id string, hidden []string) (*plugin.Description, error) {
+	type result struct {
+		d   *plugin.Description
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		// Never unlocked: the runtime ends the thread with this goroutine,
+		// so its namespace never runs other code.
+		runtime.LockOSThread()
+		if err := isolate(hidden, &Prepared{}); err != nil {
+			ch <- result{err: fmt.Errorf("plugin %s: the namespace for describe: %w", id, err)}
+			return
+		}
+		d, err := c.DescribeCheck(ctx, id)
+		ch <- result{d, err}
+	}()
+	r := <-ch
+	return r.d, r.err
+}
+
 // Hidden are the folders that channel-exec hides from the channel: root's
 // config, root's state and the spool.
 func (e *Exec) Hidden() []string { return []string{e.ConfigDir, e.StateDir, e.SpoolDir} }
@@ -164,7 +234,7 @@ func (e *Exec) Hidden() []string { return []string{e.ConfigDir, e.StateDir, e.Sp
 // channel.
 func (e *Exec) Run(ctx context.Context) error {
 	if os.Geteuid() != 0 || e.UID != 0 {
-		return errors.New("pullgate channel-exec must run as root, to check the channel and to make its namespace. Fix: run it from its unit (ExecStart=+…)")
+		return errors.New("pullgate channel-exec must run as root, to check the channel and to make its namespace. Fix: run it from its unit (ExecStart=!…)")
 	}
 	p, err := e.Prepare(ctx)
 	if err != nil {
@@ -226,7 +296,14 @@ func isolate(hidden []string, p *Prepared) error {
 		if err != nil {
 			return fmt.Errorf("open %s: %w", path, err)
 		}
-		keep = append(keep, kept{path: path, fd: fd, dir: st.Mode&unix.S_IFMT == unix.S_IFDIR, rw: slices.Contains(p.Writable, path)})
+		k := kept{path: path, fd: fd, dir: st.Mode&unix.S_IFMT == unix.S_IFDIR, rw: slices.Contains(p.Writable, path)}
+		keep = append(keep, k)
+		if !k.dir && (k.rw || slices.Contains(p.Spool, path)) {
+			return fmt.Errorf("%s is not a folder", path)
+		}
+		if k.dir && !k.rw {
+			return fmt.Errorf("%s is a folder, not a file. Fix: give the path of the secret file", path)
+		}
 	}
 	var tmpfs []string
 	for _, h := range hidden {
@@ -263,8 +340,8 @@ func isolate(hidden []string, p *Prepared) error {
 			return fmt.Errorf("make %s read-only: %w", h, err)
 		}
 	}
-	// A private /tmp, and the root file system read-only: the systemd
-	// sandbox of the unit does not apply to channel-exec (ExecStart=+).
+	// A private /tmp, and the root file system read-only, also inside
+	// the sandbox of the unit (ProtectSystem=strict, PrivateTmp=yes).
 	for _, t := range []string{"/tmp", "/var/tmp"} {
 		if _, err := os.Lstat(t); err != nil {
 			continue

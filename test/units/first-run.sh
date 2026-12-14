@@ -36,6 +36,13 @@ err() {
 	fail=1
 }
 
+# The channel plugin is the pullgate binary, and a plugin must be in
+# folders that only root can write (DESIGN.md section 27). Some CI
+# runners have /usr/local/bin with mode 0777; a host must not.
+for d in /usr/local/bin /usr/local /usr; do
+	chown root:root "$d"
+	chmod go-w "$d"
+done
 # The binary, the users and the directories, as in the README.
 install -m 0755 -o root -g root "$1" /usr/local/bin/pullgate
 id pullgate >/dev/null 2>&1 || useradd --system --no-create-home --user-group --shell /usr/sbin/nologin pullgate

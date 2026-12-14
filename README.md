@@ -974,7 +974,7 @@ releases after 0.12.0). `pullgate doctor` prints the exact
 an error for now.
 
 **How the channel runs.** `pullgate-listen.service` starts
-`pullgate channel-exec` as root. It checks the channel plugin of
+`pullgate channel-exec` as root, inside the sandbox of the unit. It checks the channel plugin of
 `listener.toml` (for Telegram, the pullgate binary itself) and its SHA-256
 on the file it holds open, and that its user is the listener user
 (`updates.listener_user`, default `pullgate`). Then, in its own mount

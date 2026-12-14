@@ -2,14 +2,14 @@
 # channel-telegram, the only process with the bot token (rule 4). It
 # connects out only, and opens no port.
 #
-# pullgate channel-exec runs as root ("+": the sandbox options of a unit
-# do not apply to it). It checks the channel plugin and its SHA-256 on a
-# file it holds open, and the channel's user (the listener user, never
-# root). Then it makes its own mount namespace: /etc/pullgate,
-# /var/lib/pullgate and the spool are hidden (but for the channel's own
-# folders), /tmp is private and / is read-only. It drops to the
-# channel's user with no other groups and no new privileges, and runs
-# the channel from the checked file.
+# pullgate channel-exec runs as root ("!": only User= and Group= do not
+# apply to it; every sandbox option below does). It checks the channel
+# plugin and its SHA-256 on a file it holds open, and the channel's user
+# (the listener user, never root). Then it makes its own mount namespace
+# inside the unit's: /etc/pullgate, /var/lib/pullgate and the spool are
+# hidden (but for the channel's own folders), and / is read-only. It
+# drops to the channel's user with no other groups and no capabilities,
+# and runs the channel from the checked file.
 # Make the user first: useradd --system --no-create-home pullgate
 [Unit]
 Description=pullgate approval channel (Telegram)
@@ -21,7 +21,7 @@ Wants=network-online.target
 # channel runs as the user of its catalog entry, which must be this one.
 User=pullgate
 Group=pullgate
-ExecStart=+/usr/local/bin/pullgate channel-exec
+ExecStart=!/usr/local/bin/pullgate channel-exec
 SyslogIdentifier=pullgate
 Restart=always
 RestartSec=10s
@@ -31,8 +31,44 @@ UMask=0077
 LoadCredential=bot-token:/etc/pullgate/bot-token
 StateDirectory=pullgate-listener
 StateDirectoryMode=0700
-# This applies to the whole control group, also to channel-exec.
+# channel-exec makes the channel's spool folders.
+ReadWritePaths=/var/spool/pullgate
+
+# What channel-exec needs as root: the namespace (CAP_SYS_ADMIN), the
+# drop to the channel's user, the owners and modes of the spool folders,
+# and the stop of describe after its timeout. The channel has none of
+# them: it runs as its own user with an empty bounding set.
+CapabilityBoundingSet=CAP_SYS_ADMIN CAP_SETUID CAP_SETGID CAP_SETPCAP CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE CAP_KILL
+AmbientCapabilities=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+# channel-exec makes one mount namespace; no other kind.
+RestrictNamespaces=mnt
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+# @mount and the calls that change the user are for channel-exec; the
+# channel has no capability to use them.
+SystemCallFilter=@system-service @mount
+SystemCallFilter=~@resources
+SystemCallErrorNumber=EPERM
 DevicePolicy=closed
+PrivateIPC=yes
 
 [Install]
 # systemctl enable starts the channel at boot. Without it, no question

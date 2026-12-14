@@ -53,6 +53,27 @@ func (f *execFix) plugin(describe string) {
 	f.catalog(f.plug, f.sum(f.plug), "channel", Telegram, f.user)
 }
 
+// listener changes one key of listener.toml (state_file, spool_dir) or
+// sets secret_file of the channel.
+func (f *execFix) listener(key, value string) {
+	f.t.Helper()
+	p := filepath.Join(f.dir, "etc", "listener.toml")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	lines := strings.Split(string(b), "\n")
+	for i, l := range lines {
+		switch {
+		case key != "secret_file" && strings.HasPrefix(l, key+" = "):
+			lines[i] = fmt.Sprintf("%s = %q", key, value)
+		case key == "secret_file" && l == `plugin = "code6x.pullgate/channel-telegram"`:
+			lines[i] = l + fmt.Sprintf("\nsecret_file = %q", value)
+		}
+	}
+	f.write("etc/listener.toml", strings.Join(lines, "\n"), 0o600)
+}
+
 func (f *execFix) sum(p string) string {
 	b, err := os.ReadFile(p)
 	if err != nil {
@@ -193,6 +214,22 @@ func TestExecRefuses(t *testing.T) {
 			f.plugin(strings.Replace(describeOK, `"decision",`, "", 1))
 		}, "go together"},
 		"an unknown channel name": {func(f *execFix) { f.e.Name = "matrix" }, "no [[channel]] named"},
+		"a state file in root's state": {func(f *execFix) {
+			f.listener("state_file", filepath.Join(f.dir, "state", "listener.json"))
+		}, "state_file"},
+		"a state file in the config folder": {func(f *execFix) {
+			f.listener("state_file", filepath.Join(f.dir, "etc", "sub", "listener.json"))
+		}, "inside"},
+		"a state folder above root's folders": {func(f *execFix) {
+			f.listener("state_file", filepath.Join(f.dir, "listener.json"))
+		}, "would show"},
+		"a state file at the top": {func(f *execFix) { f.listener("state_file", "/listener.json") }, "would show"},
+		"a secret folder above the config": {func(f *execFix) {
+			f.listener("secret_file", f.dir)
+		}, "would show"},
+		"another spool": {func(f *execFix) {
+			f.listener("spool_dir", filepath.Join(f.dir, "other-spool"))
+		}, "spool_dir"},
 		"a broken instance config": {func(f *execFix) {
 			f.write("etc/config-repo.toml", "not toml [", 0o600)
 		}, "config-repo"},

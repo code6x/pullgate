@@ -227,6 +227,13 @@ check_shipped_units() {
 cd "$top"
 
 step "1. The binary"
+# The channel plugin is the pullgate binary, and a plugin must be in
+# folders that only root can write (DESIGN.md section 27). Some CI
+# runners have /usr/local/bin with mode 0777; a host must not.
+for d in /usr/local/bin /usr/local /usr; do
+	chown root:root "$d"
+	chmod go-w "$d"
+done
 if [ -n "$binary" ]; then
 	bdir="$(mktemp -d)"
 	cp "$binary" "$bdir/pullgate"

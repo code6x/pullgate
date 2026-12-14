@@ -440,7 +440,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "channel-exec":
 		// The approval channel of listener.toml, checked and isolated by
 		// root, then run as its own user (DESIGN.md section 30). The
-		// unit pullgate-listen.service starts it (ExecStart=+…).
+		// unit pullgate-listen.service starts it (ExecStart=!…).
 		if len(rest) > 2 || (len(rest) == 2 && !config.ValidName(rest[1])) {
 			return usageErr(stderr, "give pullgate channel-exec [NAME]: NAME is the name of a [[channel]] of listener.toml")
 		}

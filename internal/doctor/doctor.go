@@ -1174,7 +1174,15 @@ func (d *doc) plugin(ctx context.Context, c *plugin.Caller, p plugin.Entry, rule
 		d.ok("plugin "+p.ID, "the file passes its checks")
 		return nil
 	}
-	desc, err := c.DescribeCheck(ctx, p.ID)
+	describe := c.DescribeCheck
+	if p.Type == channel.Type && d.o.UID == 0 {
+		// The channel's user never runs outside a namespace that hides
+		// root's files (DESIGN.md section 30), also for describe.
+		describe = func(ctx context.Context, id string) (*plugin.Description, error) {
+			return channel.DescribeHidden(ctx, c, id, []string{d.o.ConfigDir, d.o.StateDir, d.o.SpoolDir})
+		}
+	}
+	desc, err := describe(ctx, p.ID)
 	if err != nil {
 		return err
 	}

@@ -85,7 +85,7 @@ These rules come from issue #1. Each one has tests (section 14).
 |---|---|---|---|
 | `pullgate run NAME` | root | a timer (`pullgate-run@NAME.timer`), or a path unit (`pullgate-check@NAME.path`) when a check request exists | the clone, the state, the deploy key |
 | `pullgate apply NAME` | root | a path unit (`pullgate-apply@NAME.path`) when the inbox is not empty, or the auto approval exists | the state |
-| `pullgate channel-exec` | root, briefly | a service (`pullgate-listen.service`, `ExecStart=+…`) | nothing: it checks the channel plugin, makes the channel's mount namespace, drops to the channel's user and runs the channel (section 30) |
+| `pullgate channel-exec` | root, briefly, in the sandbox of its unit | a service (`pullgate-listen.service`, `ExecStart=!…`) | nothing: it checks the channel plugin, makes the channel's mount namespace, drops to the channel's user and runs the channel (section 30) |
 | the channel (channel-telegram, `pullgate plugin channel-telegram serve`; `pullgate listen` in older units) | `pullgate` (own user, the listener user) | `pullgate channel-exec` | the bot token, its list of open questions |
 | `check`, `summary` | `check_user` (default `pullgate-check`) | `pullgate run` | nothing |
 | `apply`, `health` | root | `pullgate apply` | what the owner's command needs |
@@ -3862,7 +3862,7 @@ listener user (`updates.listener_user`), never as uid 0 or gid 0, and
 never in the group of a check user (section 27, "Users").
 
 **What is built (the third step).** `pullgate channel-exec`, below in
-"Trust". `pullgate-listen.service` runs it (`ExecStart=+/usr/local/bin/pullgate
+"Trust". `pullgate-listen.service` runs it (`ExecStart=!/usr/local/bin/pullgate
 channel-exec`) for the one channel of the host. The unit keeps its name:
 every host has it enabled, and `pullgate update` restarts it. The unit
 `pullgate-channel@NAME.service` comes with more than one channel, when a
@@ -4003,8 +4003,8 @@ narrowly than root:
   that channel's user in it, so no other plugin can write a question into
   its outbox;
 - its long-running process is pinned too: the unit runs `pullgate
-  channel-exec NAME` as root with full rights (`ExecStart=+…`, so no
-  hidden path of the unit applies to it). It reads the catalog and the
+  channel-exec NAME` as root (the spec said `ExecStart=+…`; as built it
+  is `!…`, below, and the unit hides no path that channel-exec reads). It reads the catalog and the
   channel's settings, makes the checks of section 27 ("Before each
   call": the catalog, the owner, the mode, the folders and the SHA-256 of
   the file) on a file it holds open, then makes its own mount namespace,
@@ -4017,13 +4017,27 @@ narrowly than root:
   memory file; the channel's environment is only `PATH`, `LC_ALL`,
   `PULLGATE_PLUGIN_ID`, `PULLGATE_PLUGIN_OP`, the `env` of the catalog,
   and `CREDENTIALS_DIRECTORY` when the secret is a systemd credential of
-  the unit. As `ExecStart=+` also turns off the sandbox options of the
-  unit, channel-exec makes its own: besides the hidden folders below, a
+  the unit. The unit runs it with `ExecStart=!…`, not `+`: `!` only
+  keeps `User=` and `Group=` from applying, so every sandbox option of
+  the unit still holds channel-exec and the channel (`ProtectSystem=strict`,
+  `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ProtectProc=invisible`,
+  the system call filter, the address families, `RestrictNamespaces=mnt`,
+  and a capability bounding set of only what channel-exec needs). The
+  unit hides no path that channel-exec reads. Inside that sandbox,
+  channel-exec adds its own namespace (the hidden folders below), a
   private `/tmp` and `/var/tmp`, `/` read-only (only the channel's spool
   folders and its state folder are writable, with no setuid, no devices
   and no programs), `no_new_privs`, an empty capability bounding set, and
-  no other groups. Any failure stops it before the channel runs, and the
-  unit starts it again after 10 seconds;
+  no other groups. The state file and the secret file of the channel must
+  not show a hidden folder: a state file inside one, or a state folder or
+  secret path that is `/`, a hidden folder or a parent of one, is an
+  error (a secret file inside `/etc/pullgate` is fine: it is bound back
+  alone, read-only). `spool_dir` of `listener.toml` must be root's spool.
+  Describe of the channel also runs as the channel's user in such a
+  namespace (on a thread of its own), in channel-exec and in doctor, so
+  the channel's user never runs where root's files show. Any failure
+  stops channel-exec before the channel runs, and the unit starts it
+  again after 10 seconds;
 - it can write only into its own inbox: decisions for open questions, and
   commands of the fixed list. It cannot read root's state, the trees, the
   config of an instance, or another channel's files. File modes alone do
