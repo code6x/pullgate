@@ -310,7 +310,7 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 	if err != nil {
 		// Remove the request, so the path unit does not start this again
 		// and again, and tell the owner.
-		if n, _, _ := u.Spool.TakeChecks(u.Owners.ListenerUID); n > 0 {
+		if n, _, _ := u.Spool.TakeChecks(u.Owners.ListenerUID, u.allow); n > 0 {
 			u.notice("Error: " + message.Code(err.Error()))
 		}
 		return "", err
@@ -325,7 +325,7 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 	if err != nil {
 		return "", err
 	}
-	requests, bad, err := u.Spool.TakeChecks(u.Owners.ListenerUID)
+	requests, bad, err := u.Spool.TakeChecks(u.Owners.ListenerUID, u.allow)
 	if err != nil {
 		return "", err
 	}
@@ -414,6 +414,21 @@ func (u *Updater) cutOff(ctx context.Context, st *State) {
 		" was cut off (a crash or a reboot). " + message.Code(u.Bin+" version") + " says: " + message.Code(says) +
 		". The units may be the old ones or the new ones. Check the host: " + message.Code("systemctl status 'pullgate-*'") +
 		". Fix: run " + message.Code("install.sh --version "+ip.Version) + " as root, or send <code>/update</code>.")
+}
+
+// allow checks the approver of an /update request: only an approver of
+// listener.toml with update = true may ask for an update (DESIGN.md
+// section 30).
+func (u *Updater) allow(_, approver string) string {
+	if u.Cfg == nil || len(u.Cfg.Channels) == 0 {
+		return "no approvers are loaded (listener.toml)"
+	}
+	who, ok := u.Cfg.UpdateApprover(u.Cfg.Channels[0].Name, approver)
+	if !ok {
+		return "the approver is not an [[approver]] of the channel " + u.Cfg.Channels[0].Name + " with update = true"
+	}
+	u.Log.Info("update request", "approver", who.Name)
+	return ""
 }
 
 // approval handles one approval from the inbox.

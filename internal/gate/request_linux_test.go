@@ -1,13 +1,16 @@
 package gate
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -17,7 +20,7 @@ func (f *fixture) requestKind(kind string) {
 	if err := f.env.Spool.Ensure(f.env.UID, f.env.Owners); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := f.env.Spool.WriteRequest(kind); err != nil {
+	if err := f.env.Spool.WriteRequest(kind, fixtureApprover); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -357,5 +360,69 @@ func TestDoctorRequestNeedsTheRightFile(t *testing.T) {
 	f.run()
 	if calls != 0 {
 		t.Fatal("a doctor file with other content must run nothing")
+	}
+}
+
+// TestCommandsNeedAnApproverOfTheSubset: root checks the approver that a
+// command names (DESIGN.md section 30). A command of a person who is not
+// an [[approver]] of the channel, of an approver outside the instance's
+// subset, of an approver of another channel, or an "update" in the spool
+// of an instance, is refused and does nothing. A command without an
+// instance name was written to every instance: an instance whose subset
+// does not hold the approver leaves it out in the same way.
+func TestCommandsNeedAnApproverOfTheSubset(t *testing.T) {
+	cases := map[string]func(f *fixture){
+		"a stranger": func(f *fixture) {
+			if err := f.env.Spool.WriteRequest(spool.RequestPause, "999"); err != nil {
+				f.t.Fatal(err)
+			}
+		},
+		"an approver outside the subset": func(f *fixture) {
+			f.env.Approval = config.NewApproval(config.LevelChat, []string{"telegram"}, map[string]map[string]string{"telegram": {"333": "helper"}})
+			f.requestKind(spool.RequestPause)
+		},
+		"an approver of another channel": func(f *fixture) {
+			f.env.Approval = config.NewApproval(config.LevelChat, []string{"telegram", "other"}, map[string]map[string]string{"telegram": {"333": "helper"}, "other": {fixtureApprover: "owner"}})
+			f.requestKind(spool.RequestPause)
+		},
+		"no approvers loaded": func(f *fixture) {
+			f.env.Approval = nil
+			f.requestKind(spool.RequestPause)
+		},
+		"update in the spool of an instance": func(f *fixture) {
+			if err := os.WriteFile(filepath.Join(f.env.Spool.CheckDir(), spool.CheckFile), []byte(`{"command":"update","approver":"`+fixtureApprover+`"}`), 0o600); err != nil {
+				f.t.Fatal(err)
+			}
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, ``, "")
+			f.applyNew("one")
+			if err := f.env.Spool.Ensure(f.env.UID, f.env.Owners); err != nil {
+				t.Fatal(err)
+			}
+			var log bytes.Buffer
+			f.env.Log = slog.New(slog.NewTextHandler(&log, nil))
+			c(f)
+			f.run()
+			if f.env.Dir.Paused() {
+				t.Fatal("a refused /pause must not pause the instance")
+			}
+			if f.env.Spool.HasCheck() {
+				t.Fatal("a refused request must be removed")
+			}
+			if !strings.Contains(log.String(), "bad check request, removed") || strings.Contains(log.String(), "requests taken") {
+				t.Fatalf("a refused request is logged and does not count: %s", log.String())
+			}
+		})
+	}
+	// The approver of the subset pauses it.
+	f := newFixture(t, ``, "")
+	f.applyNew("one")
+	f.requestKind(spool.RequestPause)
+	f.run()
+	if !f.env.Dir.Paused() {
+		t.Fatal("the approver of the subset must pause the instance")
 	}
 }

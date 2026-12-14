@@ -65,7 +65,7 @@ if [ -e `+c+`/fail-apply ]; then exit 2; fi
 
 func (f *fixture) requestReapply() {
 	f.t.Helper()
-	if err := f.env.Spool.WriteRequest(spool.RequestReapply); err != nil {
+	if err := f.env.Spool.WriteRequest(spool.RequestReapply, fixtureApprover); err != nil {
 		f.t.Fatal(err)
 	}
 }

@@ -465,8 +465,8 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 	var d *DriftNotice
 	why := ""
 	switch {
-	case !l.commander(cq.From.ID):
-		why = "not an approver with update = true"
+	case !l.approver(cq.From.ID):
+		why = "not an approver of the channel"
 	case cq.Message == nil || cq.Message.Chat.ID != l.Cfg.ChatID:
 		why = "not the configured chat"
 	default:
@@ -489,7 +489,7 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 		return Closed
 	}
 	inst := d.Instance
-	if err := l.dirs(inst).WriteRequest(spool.RequestReapply); err != nil {
+	if err := l.dirs(inst).WriteRequest(spool.RequestReapply, strconv.FormatInt(cq.From.ID, 10)); err != nil {
 		l.Log.Error("write the re-apply request", "instance", inst, "err", err)
 		return "Error: the request was not saved. Tap again."
 	}
@@ -571,7 +571,8 @@ func firstWord(s string) string {
 }
 
 // request writes a status or pause request. Like /check, the file holds
-// no data from the message: root reads its own state and acts.
+// no data from the message but the command and the approver who sent it:
+// root checks the approver, reads its own state and acts.
 func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botCommand) {
 	kind := c.Do
 	f := strings.Fields(m.Text)
@@ -602,7 +603,7 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 			soon = append(soon, n)
 			continue
 		}
-		if err := l.dirs(n).WriteRequest(kind); err != nil {
+		if err := l.dirs(n).WriteRequest(kind, strconv.FormatInt(m.From.ID, 10)); err != nil {
 			l.Log.Error("write the "+kind+" request", "instance", n, "err", err)
 			failed = append(failed, n)
 			continue
@@ -661,8 +662,10 @@ func (l *Listener) helpText() string {
 	), "\n")
 }
 
-// command handles a message. Only "/check" or "/check NAME" of the owner,
-// in the chat, unedited, counts. The text of a message is never logged.
+// command handles a message. Only a command of the fixed list from an
+// approver of the channel, in the chat, unedited, counts. A command
+// without a name goes to every instance: root leaves out each instance
+// whose approvers do not hold the sender (DESIGN.md section 30). The text of a message is never logged.
 func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	names, why, help, c := l.checkNames(m)
 	if why == doHelp {
@@ -677,9 +680,14 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 		return
 	}
 	if why == doUpdate {
-		if l.NoUpdate {
+		switch {
+		case !l.commander(m.From.ID):
+			// Root checks it again: an update needs update = true.
+			l.Log.Info("message ignored", "reason", "/update needs an approver with update = true", "from", fromID(m))
+			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> may send /update.")
+		case l.NoUpdate:
 			l.sendReply(ctx, m, "Update the Windows agent on the host using the release installer.")
-		} else {
+		default:
 			l.update(ctx, m)
 		}
 		return
@@ -716,7 +724,7 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 			soon = append(soon, n)
 			continue
 		}
-		if err := l.dirs(n).WriteCheck(); err != nil {
+		if err := l.dirs(n).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
 			l.Log.Error("write the check request", "instance", n, "err", err)
 			failed = append(failed, n)
 			continue
@@ -743,8 +751,8 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 // other than /check, why is its Do and the command is returned too.
 func (l *Listener) checkNames(m *telegram.Message) ([]string, string, bool, *botCommand) {
 	switch {
-	case m.From == nil || !l.commander(m.From.ID):
-		return nil, "not an approver with update = true", false, nil
+	case m.From == nil || !l.approver(m.From.ID):
+		return nil, "not an approver of the channel", false, nil
 	case m.Chat.ID != l.Cfg.ChatID:
 		return nil, "not the configured chat", false, nil
 	case m.EditDate != 0:
@@ -788,9 +796,9 @@ func (l *Listener) approver(id int64) bool {
 	return ok && id > 0
 }
 
-// commander is true for an approver with update = true. Until commands
-// name their approver (code6x/pullgate#137), only such an approver may
-// send a command or tap a drift button: as the owner_id of the old form.
+// commander is true for an approver with update = true: only such an
+// approver may send /update or tap a question about an update. Root
+// checks it again.
 func (l *Listener) commander(id int64) bool {
 	_, ok := l.Cfg.UpdateApprover(l.channel(), strconv.FormatInt(id, 10))
 	return ok && id > 0
@@ -822,7 +830,7 @@ func (l *Listener) update(ctx context.Context, m *telegram.Message) {
 		l.sendReply(ctx, m, "A look for a new release was asked a few seconds ago. Wait for its answer.")
 		return
 	}
-	if err := l.dirs(spool.SelfName).WriteCheck(); err != nil {
+	if err := l.dirs(spool.SelfName).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
 		l.Log.Error("write the update request", "err", err)
 		l.sendReply(ctx, m, "Error: the /update request was not saved. pullgate-update.service makes its directory on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-update.timer pullgate-update.path</code> and <code>systemctl start pullgate-update.service</code>, then send /update again.")
 		return

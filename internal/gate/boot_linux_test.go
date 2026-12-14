@@ -350,7 +350,7 @@ func TestBootRunAndApplyWait(t *testing.T) {
 	if err := f.env.Spool.Ensure(f.env.UID, f.env.Owners); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.env.Spool.WriteCheck(); err != nil {
+	if err := f.env.Spool.WriteCheck(fixtureApprover); err != nil {
 		t.Fatal(err)
 	}
 	if r := f.run(); r != Waiting {

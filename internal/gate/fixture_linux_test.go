@@ -275,3 +275,6 @@ func contains(ms []spool.Message, s string) bool {
 
 // fixtureApprover is the Telegram ID of the approver of the fixture.
 const fixtureApprover = "111"
+
+// allowAll accepts every command, for tests that only count requests.
+func allowAll(string, string) string { return "" }

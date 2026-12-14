@@ -348,7 +348,7 @@ func (r *rig) outbox() []spool.Message {
 // update sends /update and runs root.
 func (r *rig) update() (Result, []spool.Message) {
 	r.t.Helper()
-	if err := r.spool.WriteCheck(); err != nil {
+	if err := r.spool.WriteCheck(testOwner); err != nil {
 		r.t.Fatal(err)
 	}
 	r.now = r.now.Add(CheckInterval)
@@ -775,7 +775,7 @@ func TestUpdateRequestLimit(t *testing.T) {
 	r := newRig(t)
 	r.publish(release{version: installed})
 	r.update()
-	if err := r.spool.WriteCheck(); err != nil {
+	if err := r.spool.WriteCheck(testOwner); err != nil {
 		t.Fatal(err)
 	}
 	r.now = r.now.Add(time.Second)
@@ -1151,5 +1151,34 @@ func TestUpdateNeedsAnUpdateApprover(t *testing.T) {
 	}
 	if res, ms := r.tap(q.Code, "apply"); res != ResInstalled {
 		t.Fatalf("the owner's tap must still install: %q %+v", res, ms)
+	}
+}
+
+// TestUpdateRequestNeedsAnUpdateApprover: /update names its approver, and
+// root takes it only from an approver with update = true (DESIGN.md
+// section 30). Another approver's request, or a stranger's, is removed
+// and does nothing.
+func TestUpdateRequestNeedsAnUpdateApprover(t *testing.T) {
+	for _, who := range []string{testHelper, "999"} {
+		r := newRig(t)
+		r.u.Version = "dev"
+		if err := r.spool.WriteCheck(who); err != nil {
+			t.Fatal(err)
+		}
+		r.now = r.now.Add(CheckInterval)
+		if res := r.run(); res != ResDev {
+			t.Fatalf("%s: got %q", who, res)
+		}
+		if ms := r.outbox(); len(ms) != 0 {
+			t.Fatalf("%s: a refused /update must get no answer: %+v", who, ms)
+		}
+		if r.spool.HasCheck() {
+			t.Fatalf("%s: the refused request must be removed", who)
+		}
+	}
+	r := newRig(t)
+	r.u.Version = "dev"
+	if _, ms := r.update(); len(ms) != 1 {
+		t.Fatalf("the owner's /update gets the answer: %+v", ms)
 	}
 }

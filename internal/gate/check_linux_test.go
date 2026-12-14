@@ -18,7 +18,7 @@ func (f *fixture) request() {
 	if err := f.env.Spool.Ensure(f.env.UID, f.env.Owners); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := f.env.Spool.WriteCheck(); err != nil {
+	if err := f.env.Spool.WriteCheck(fixtureApprover); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -74,7 +74,7 @@ func TestCheckRequestNeverAppliesWithoutTap(t *testing.T) {
 		t.Fatal("the apply command must not run without a tap")
 	}
 	// A check request put in the inbox is a bad approval, not a tap.
-	if err := os.WriteFile(filepath.Join(f.env.Spool.Inbox(), "1.json"), []byte(spool.CheckContent), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(f.env.Spool.Inbox(), "1.json"), []byte(`{"command":"check","approver":"`+fixtureApprover+`"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if r := f.apply(); r == Applied || f.state().Applied != "" {
@@ -318,7 +318,7 @@ func TestCheckWaiterStopsWhenRequestIsGone(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 	// The run that holds the lock takes the request.
-	if n, _, err := f.env.Spool.TakeChecks(os.Getuid()); err != nil || n != 1 {
+	if n, _, err := f.env.Spool.TakeChecks(os.Getuid(), allowAll); err != nil || n != 1 {
 		t.Fatalf("TakeChecks: %d, %v", n, err)
 	}
 	_ = l.Close()

@@ -27,9 +27,11 @@ protects, and where it stops.
   button. It holds the code and the button (apply or skip). Nothing else.
 - **tree**: a clean, read-only copy of the files of one commit, written by
   pullgate itself from git objects.
-- **check request**: a small file that the listener writes when the owner
-  sends `/check` or `/check NAME`. It holds no data from the message. It
-  starts a normal run now, instead of at the next timer (sections 8 and 9).
+- **check request**: a small file that the listener writes when an
+  approver sends `/check` or `/check NAME`. It holds no data from the
+  message: only the command and the approver's ID, which root checks. It
+  starts a normal run now, instead of at the next timer (sections 8, 9 and
+  30).
 - **pause file**: `/var/lib/pullgate/NAME/paused`. While it exists, the
   instance does nothing: no run, no apply.
 - **update question**: a question that names one release of pullgate
@@ -60,12 +62,13 @@ These rules come from issue #1. Each one has tests (section 14).
    action and the approver's ID. Root looks up the SHA in its own state,
    and checks the approver itself against `listener.toml` and the
    `approvers` of the instance (section 30). The only other thing it can
-   write is a check request for `/check` of an approver with
-   `update = true` (the owner). That request holds no data, and
-   it only starts a normal run sooner (sections 8 and 9). The re-apply
-   request of a drift notice (section 25) is such a check request too: it
-   holds no data, and root asks the normal question about the applied
-   commit only when its own drift record shows a drift on it.
+   write is a check request for a command of an approver, such as
+   `/check`. That request holds only the command and the approver's ID,
+   which root checks as it checks a decision, and it only starts a normal
+   run sooner (sections 8, 9 and 30). The re-apply request of a drift
+   notice (section 25) is such a check request too, and root asks the
+   normal question about the applied commit only when its own drift
+   record shows a drift on it.
 5. **Root does the apply.** It acts only on an approval whose code matches a
    question that root recorded itself, from an approver that root's own
    config allows for that instance, and only within the time limit of that
@@ -577,10 +580,14 @@ service has a start limit, so a stuck file cannot start it in a loop.
 **Check requests** (the listener writes, root reads and removes). The
 listener writes `/var/spool/pullgate/NAME/check/request` for `/check`
 (section 9): a `.tmp-*` file renamed to that one fixed name, so many
-requests before root reads them are one file. The content is always the
-six bytes `check\n`. It holds nothing from the message: not the text, not
-a SHA, not a code. A check request can only start a normal run. It is not
-an approval, and `pullgate apply` never reads this directory.
+requests before root reads them are one file. The content is one line of
+strict JSON, `{"command":"check","approver":"ID"}`, at most 256 bytes: the
+command, which must match the file name, and the ID of the approver who
+sent it (section 30). It holds nothing else from the message: not the
+text, not a SHA, not a code. Root takes a request only from an
+`[[approver]]` of the channel in the instance's `approvers`; it removes
+and logs any other. A check request can only start a normal run. It is
+not an approval, and `pullgate apply` never reads this directory.
 
 `pullgate-check@NAME.path` watches the files `check/request`,
 `check/status`, `check/pause`, `check/doctor` and `check/reapply` (the tap
@@ -692,12 +699,13 @@ reason and the command that asks again.
 
 **A tap on a drift notice** (section 25). The data of the button is the
 fixed `reapply`. The listener accepts it with the checks of a question
-tap, but `from.id` must be an approver with `update = true` (as for
+tap, but `from.id` must be an `[[approver]]` of the channel (as for
 every command, below), `message.chat.id` is `chat_id`, the message
 ID is that of a drift notice with a button that it sent, the message was
 not edited and has the same text hash, and its `expires` has not passed
-(24 hours). Then it writes the request file `check/reapply` with the fixed
-content `reapply\n` and nothing from the message, edits the notice
+(24 hours). Then it writes the request file `check/reapply` with the
+command `reapply` and the approver's ID, and nothing else from the
+message (root checks the approver, as for `/check`), edits the notice
 ("Re-apply asked …", no button), and forgets it, so a second tap does
 nothing. Any other tap gets "This question is closed." and writes
 nothing.
@@ -707,12 +715,13 @@ sender, the chat and the edit hold, as for `/check`. The text is `/status`
 (every instance), `/status NAME`, or `/pause NAME` (more words after NAME
 are allowed and dropped: the reason never reaches root). The listener
 writes a request file in the check directory: `status` or `pause`, with
-exactly its name and a newline in it, and nothing from the message. The
+the command and the approver's ID in it (as `check/request`), and nothing
+else from the message. The
 same command for the same instance within a minute writes nothing, and
 gets "asked less than a minute ago". Root
 takes the requests in its run, as check requests (owned by the listener,
-a regular file, the exact content; any other file is removed and does
-nothing):
+a regular file, the exact form, an approver of the instance; any other
+file is removed and does nothing):
 
 - `pause`: if there is no pause file, root writes one with the reason
   `paused from Telegram at TIME` (the prefix `state.TelegramPause`; no
@@ -774,10 +783,12 @@ that they cannot undo a safety stop:
 **`/check`.** The listener writes a check request (section 8) only when all
 of these hold, else it writes nothing:
 
-- `from.id` is the `id` of an `[[approver]]` of its channel with
-  `update = true` (the old form: `owner_id`), and `chat.id` is `chat_id`.
-  Until commands name their approver (code6x/pullgate#137), only such an
-  approver may send a command;
+- `from.id` is the `id` of an `[[approver]]` of its channel (the old
+  form: `owner_id`), and `chat.id` is `chat_id`. The request names that
+  approver, and root takes it only when the approver is in the instance's
+  `approvers` (section 30). `/check` without a name writes a request for
+  every instance, and each instance whose `approvers` do not hold the
+  sender drops its request;
 - it is a new message, not an edited one (no `edited_message`, no
   `edit_date`);
 - the text is exactly `/check` (a request for every instance in
@@ -1506,9 +1517,11 @@ units of `contrib/systemd/` (`pullgate units` prints them as JSON, with the
 list of units that the README enables).
 
 **The listener** handles `/update` as `/check`: only exactly `/update`,
-from `owner_id`, in `chat_id`, not edited. It writes the check request
-`_update/check/request` (the six bytes `check\n`, nothing from the
-message), at most one in 10 seconds, and replies "Looking for a new release
+from an approver with `update = true` (the old form: `owner_id`), in
+`chat_id`, not edited. It writes the check request
+`_update/check/request` with the command `update` and the approver's ID
+(nothing else from the message); root takes it only from an approver
+with `update = true`, at most one in 10 seconds, and replies "Looking for a new release
 of pullgate…". A tap on an update question writes an approval to
 `_update/inbox`, as for an instance (section 9). It sends what root puts
 in `_update/outbox`.
@@ -3135,8 +3148,8 @@ for a new drift, not "drift is gone" or a failed command) is an outbox
 message of kind `drift` (section 8), whose button works for 24 hours.
 
 - **The button is a request, not an approval.** A tap makes the listener
-  write the fixed request file `check/reapply` (section 9), as `/check`
-  does. The listener keeps no code.
+  write the request file `check/reapply` with the approver who tapped
+  (section 9), as `/check` does. The listener keeps no code.
 - **Root then asks the normal question.** `pullgate run` (started by the
   path unit) takes the request with the checks of a check request, after
   the normal run, so a new commit comes first. It asks only when **all**
@@ -3869,10 +3882,16 @@ every host has it enabled, and `pullgate update` restarts it. The unit
 host needs one unit for each. `pullgate doctor` checks the channel
 plugin as it checks a used plugin, with describe and its `can`.
 
+**What is built (the fourth step).** Commands name their approver, as
+below in "A command": any `[[approver]]` of the channel may send a
+command or tap a drift button, and root checks the approver against the
+instance's `approvers` (`update = true` for `update`). A request file
+that names no approver, or another command than its file name, is
+removed and logged.
+
 Still to build: `pullgate-channel@NAME.service` (until then a host has
-at most one `[[channel]]`, run by `pullgate-listen.service`), commands that name their approver (until
-then only an approver with `update = true` may send a command or tap a
-drift button), the level `signed`, and more than one channel. Until each
+at most one `[[channel]]`, run by `pullgate-listen.service`), the level
+`signed`, and more than one channel. Until each
 part is built, sections 8 and 9 are what runs.
 
 A channel is the most sensitive plugin: it is where "who may approve"
@@ -3973,6 +3992,17 @@ channel reads, and an inbox that the channel writes and root reads.
   need `signed`: they only start, show or stop work, and an update still
   needs its own question. Root keeps its checks for each, as today
   (sections 9 and 15). No other text reaches root.
+
+  As built: a command is a request file in the check folder of each
+  instance it names (section 8), so the instance name is the folder, as
+  for a decision, and `update` is `_update/check/request`. The file holds
+  strict JSON, `{"command":"…","approver":"…"}`, and `reapply` (the tap on
+  a drift notice, section 25) is one more command of the list. A command
+  without a name is a file in every instance's folder; root checks the
+  approver in each run and drops the file where the approver is not in
+  the subset. The channel may leave out an approver it knows root will
+  refuse, but root never relies on it. channel-telegram still lets only
+  an approver with `update = true` send `/update`.
 - **A notice** in the outbox is a short text from root (below).
 
 **Root checks every decision**, in its run, under the instance lock: the

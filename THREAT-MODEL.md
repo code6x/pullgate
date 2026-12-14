@@ -127,10 +127,13 @@ directory has the setgid bit. So the run unit keeps `RestrictSUIDSGID=yes`
 (DESIGN.md section 4).
 
 *Check requests.* The listener can also write check requests at any time,
-without the owner. A request holds no data: root checks it like an
-approval (`O_NOFOLLOW`, regular file, owned by the listener, at most 64
-bytes) and also needs the fixed name and content. It cannot name a SHA,
-an instance other than its own directory, or an action. It can only start
+without the owner. A request holds only a command and an approver ID:
+root checks it like an approval (`O_NOFOLLOW`, regular file, owned by the
+listener, at most 256 bytes, strict JSON), needs a known name with its
+own command, and an approver of the channel in the instance's
+`approvers` (`update = true` for `/update`). As for a decision, root
+believes the listener about who sent it. It cannot name a SHA, an
+instance other than its own directory, or an action. It can only start
 the normal run sooner, with the same sandbox, lock and rules. Root keeps
 the limit (one run per minute from requests) in its own state, so the
 listener cannot make root fetch more often by writing files; a bad file
@@ -449,8 +452,9 @@ removed and logged. The path unit then has nothing left and stops.
 protect it. It needs none, because it cannot cause an apply: it only
 starts the normal run, which asks (or, in `auto` mode, does what the timer
 does). Only the listener user can write the directory. Root needs the
-listener as owner, a regular file through `O_NOFOLLOW`, at most 64 bytes,
-the name `request` and the content `check\n`. Root removes every file in
+listener as owner, a regular file through `O_NOFOLLOW`, at most 256
+bytes, the name `request` and the command `check` with an approver of the
+instance. Root removes every file in
 the directory before it acts, and a bad file is not a request.
 `pullgate apply` never reads this directory, and a check request put in
 the inbox is a bad approval. A run that finds only bad files removes them
@@ -664,8 +668,11 @@ a minute allows one more run.
 *Attack.* Someone with the bot token, or a compromised listener, sends
 `/status` or `/pause`, or writes the request files directly.
 
-*Defense and what is left.* The request files hold only their kind; root
-reads its own state and acts. So the most they can do:
+*Defense and what is left.* The request files hold only their kind and
+the approver who sent it; root checks that approver against the
+instance's `approvers`, reads its own state and acts. A listener can name
+any approver of its channel, so the instance subset limits a stolen
+approver account, not a compromised listener. So the most they can do:
 
 - **See a status**: the mode, the SHAs, the open question, the pause and
   broken reasons. With the token they can read the questions anyway, which
@@ -1577,7 +1584,11 @@ privileges and no capabilities. So a channel that is taken over cannot
 read an instance config (also one of mode 0644), root's state or the
 folder of another channel, and cannot write outside its spool folders and
 its state folder (`test/units/first-run.sh` checks each of these under
-the real unit). The unit runs channel-exec with `ExecStart=!`, so the
+the real unit). The fourth step is built too: a command (and a tap on a
+drift button) names its approver, and root checks it against the
+channel's approvers and the instance subset (`update = true` for an
+update). So an approver without `update = true` may send `/check`, and
+an approver outside an instance's subset cannot pause it. The unit runs channel-exec with `ExecStart=!`, so the
 whole sandbox of the old listener unit still holds it and the channel
 (`ProtectSystem=strict`, `ProtectHome`, private `/tmp` and `/dev`,
 `ProtectProc=invisible`, the system call filter, the address families),

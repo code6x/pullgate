@@ -126,12 +126,8 @@ const SelfName = "_update"
 // CheckFile is the one name a check request has in the check directory.
 const CheckFile = "request"
 
-// CheckContent is the whole content of a check request. It holds no data
-// from the message (DESIGN.md section 8).
-const CheckContent = "check\n"
-
-// MaxCheck is the largest check request file root reads.
-const MaxCheck = 64
+// MaxCheck is the largest request file root reads.
+const MaxCheck = 256
 
 func randName() string {
 	b := make([]byte, 8)
@@ -366,10 +362,26 @@ func (d Dirs) WriteApproval(a Approval) error {
 	return err
 }
 
-// WriteCheck writes a check request (the listener). It always has the same
-// name, so many requests before root reads them are one file.
-func (d Dirs) WriteCheck() error {
-	_, err := writeIn(d.CheckDir(), []byte(CheckContent), 0o600, -1, CheckFile)
+// WriteCheck writes a check request (the listener) of the approver: the
+// command "check", or "update" in the spool of the updates. It always has
+// the same name, so many requests before root reads them are one file.
+func (d Dirs) WriteCheck(approver string) error {
+	cmd := CommandCheck
+	if d.Name == SelfName {
+		cmd = CommandUpdate
+	}
+	return d.writeCommand(CheckFile, cmd, approver)
+}
+
+func (d Dirs) writeCommand(file, cmd, approver string) error {
+	if !validApprover(approver) {
+		return errors.New("bad approver ID: it must be 1 to 128 printable ASCII characters")
+	}
+	b, err := json.Marshal(Command{Command: cmd, Approver: approver})
+	if err != nil {
+		return err
+	}
+	_, err = writeIn(d.CheckDir(), append(b, '\n'), 0o600, -1, file)
 	return err
 }
 
@@ -406,8 +418,8 @@ func (d Dirs) HasCheck() bool {
 }
 
 // Request kinds besides the check request (code6x/pullgate#32). Each has
-// one file name, and its content is the name and a newline: no data from
-// the message.
+// one file name, and its content is a Command: no data from the message
+// but the command and the approver who sent it (DESIGN.md section 30).
 const (
 	RequestStatus   = "status"
 	RequestPause    = "pause"
@@ -417,13 +429,46 @@ const (
 	RequestReapply  = "reapply"   // code6x/pullgate#84: the tap on a drift notice
 )
 
-// WriteRequest writes a status or pause request (the listener).
-func (d Dirs) WriteRequest(kind string) error {
-	if kind != RequestStatus && kind != RequestPause && kind != RequestResume && kind != RequestAskAgain && kind != RequestDoctor && kind != RequestReapply {
+// The fixed list of commands (DESIGN.md section 30), and "reapply", the
+// tap on a drift notice.
+const (
+	CommandCheck    = "check"
+	CommandStatus   = "status"
+	CommandPause    = "pause"
+	CommandResume   = "resume"
+	CommandAskAgain = "ask_again"
+	CommandUpdate   = "update"
+	CommandDoctor   = "doctor"
+	CommandReapply  = "reapply"
+)
+
+// Command is the content of one request file: the command, which must
+// match the file name, and the approver who sent it (the person's ID
+// inside the channel). Root checks the approver itself.
+type Command struct {
+	Command  string `json:"command"`
+	Approver string `json:"approver"`
+}
+
+// commandOf is the command that each request file name must hold.
+var commandOf = map[string]string{
+	CheckFile:       CommandCheck,
+	RequestStatus:   CommandStatus,
+	RequestPause:    CommandPause,
+	RequestResume:   CommandResume,
+	RequestAskAgain: CommandAskAgain,
+	RequestDoctor:   CommandDoctor,
+	RequestReapply:  CommandReapply,
+}
+
+// WriteRequest writes a request of one of the kinds above (the listener),
+// with the approver who sent it.
+func (d Dirs) WriteRequest(kind, approver string) error {
+	cmd, ok := commandOf[kind]
+	if !ok || kind == CheckFile {
 		return fmt.Errorf("unknown request kind %q", kind)
 	}
-	_, err := writeIn(d.CheckDir(), []byte(kind+"\n"), 0o600, -1, kind)
-	return err
+	return d.writeCommand(kind, cmd, approver)
 }
 
 // Requests counts the valid requests that TakeRequests took.
@@ -434,18 +479,23 @@ func (r Requests) Any() bool {
 	return r.Check+r.Status+r.Pause+r.Resume+r.AskAgain+r.Doctor+r.Reapply > 0
 }
 
+// Allow says why root refuses the command of the approver, or "" when it
+// accepts it. Root decides; the spool only reads.
+type Allow func(command, approver string) string
+
 // TakeChecks is TakeRequests, for callers that know only check requests.
-func (d Dirs) TakeChecks(listenerUID int) (int, []error, error) {
-	r, bad, err := d.TakeRequests(listenerUID)
+func (d Dirs) TakeChecks(listenerUID int, allow Allow) (int, []error, error) {
+	r, bad, err := d.TakeRequests(listenerUID, allow)
 	return r.Check, bad, err
 }
 
 // TakeRequests reads and removes every file in the check directory (root).
-// It returns the valid requests, and an error for each bad file. A valid
-// request is a regular file owned by the listener user: CheckFile with
-// exactly CheckContent, or a file named RequestStatus or RequestPause with
-// exactly its name and a newline.
-func (d Dirs) TakeRequests(listenerUID int) (Requests, []error, error) {
+// It returns the valid requests, and an error for each bad or refused
+// file. A valid request is a regular file owned by the listener user,
+// with one of the names above and, as its content, a strict Command of
+// that name ("update" for CheckFile in the spool of the updates) whose
+// approver allow accepts. A nil allow refuses every request.
+func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, error) {
 	var r Requests
 	root, err := openSpoolRoot(d.CheckDir())
 	if err != nil {
@@ -459,36 +509,38 @@ func (d Dirs) TakeRequests(listenerUID int) (Requests, []error, error) {
 	if err != nil {
 		return r, nil, fmt.Errorf("read the check directory: %w", err)
 	}
+	counts := map[string]*int{
+		CheckFile: &r.Check, RequestStatus: &r.Status, RequestPause: &r.Pause, RequestResume: &r.Resume,
+		RequestAskAgain: &r.AskAgain, RequestDoctor: &r.Doctor, RequestReapply: &r.Reapply,
+	}
 	var bad []error
 	for _, name := range names {
 		b, err := readOne(root, name, MaxCheck, listenerUID)
 		if rerr := root.RemoveAll(name); rerr != nil {
 			return r, bad, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), name, rerr)
 		}
-		var count *int
-		want := ""
-		switch name {
-		case CheckFile:
-			count, want = &r.Check, CheckContent
-		case RequestStatus:
-			count, want = &r.Status, RequestStatus+"\n"
-		case RequestPause:
-			count, want = &r.Pause, RequestPause+"\n"
-		case RequestResume:
-			count, want = &r.Resume, RequestResume+"\n"
-		case RequestAskAgain:
-			count, want = &r.AskAgain, RequestAskAgain+"\n"
-		case RequestDoctor:
-			count, want = &r.Doctor, RequestDoctor+"\n"
-		case RequestReapply:
-			count, want = &r.Reapply, RequestReapply+"\n"
+		count, want := counts[name], commandOf[name]
+		if name == CheckFile && d.Name == SelfName {
+			want = CommandUpdate
 		}
+		var c Command
 		switch {
 		case err != nil:
 		case count == nil:
 			err = errors.New("not the name of a request")
-		case string(b) != want:
-			err = errors.New("not the content of a request")
+		default:
+			c, err = ParseCommand(b)
+		}
+		switch {
+		case err != nil:
+		case c.Command != want:
+			err = fmt.Errorf("the command %q is not the one of this file name (%q)", c.Command, want)
+		case allow == nil:
+			err = errors.New("refused: root has no approvers to check it against")
+		default:
+			if why := allow(c.Command, c.Approver); why != "" {
+				err = errors.New("refused: " + why)
+			}
 		}
 		if err != nil {
 			bad = append(bad, fmt.Errorf("check file %s: %w", name, err))
@@ -497,6 +549,35 @@ func (d Dirs) TakeRequests(listenerUID int) (Requests, []error, error) {
 		*count++
 	}
 	return r, bad, nil
+}
+
+// ParseCommand parses the content of a request file strictly: one JSON
+// object with the two fields and a known command, then at most a newline.
+func ParseCommand(b []byte) (Command, error) {
+	var c Command
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&c); err != nil {
+		return Command{}, fmt.Errorf("not the content of a request: %w", err)
+	}
+	if rest := b[dec.InputOffset():]; len(rest) > 0 && string(rest) != "\n" {
+		return Command{}, errors.New("not the content of a request: data after the object")
+	}
+	known := c.Command == CommandUpdate
+	for _, v := range commandOf {
+		known = known || c.Command == v
+	}
+	if !known {
+		return Command{}, errors.New("not the content of a request: not a command of the fixed list")
+	}
+	if !validApprover(c.Approver) {
+		return Command{}, errors.New("not the content of a request: bad approver")
+	}
+	return c, nil
+}
+
+func validApprover(s string) bool {
+	return s != "" && len(s) <= MaxApproverID && printableASCII(s)
 }
 
 // list returns the names in dir, sorted, without names that start with ".".
@@ -612,7 +693,7 @@ func ParseApproval(b []byte) (Approval, error) {
 	if len(a.QuestionID) != 22 {
 		return Approval{}, errors.New("bad approval: bad question_id")
 	}
-	if a.Approver == "" || len(a.Approver) > MaxApproverID || !printableASCII(a.Approver) {
+	if !validApprover(a.Approver) {
 		return Approval{}, errors.New("bad approval: bad approver")
 	}
 	return a, nil

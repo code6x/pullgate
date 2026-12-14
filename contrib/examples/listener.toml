@@ -20,7 +20,7 @@ chat_id = 123456789    # the private chat of the bot with you
 name = "owner"
 channel = "telegram"
 id = "123456789"       # your Telegram user ID, as a string
-update = true          # may send commands and approve /update
+update = true          # may send /update and approve an update
 
 # The old keys owner_id, chat_id, api_url and token_file at the top still
 # work until at least 2027-06-30; pullgate doctor prints this form for them.

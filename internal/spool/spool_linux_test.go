@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -178,18 +179,22 @@ func TestCheckRequestRoundTrip(t *testing.T) {
 	}
 	// Many requests before root reads them are one file.
 	for range 3 {
-		if err := d.WriteCheck(); err != nil {
+		if err := d.WriteCheck("111"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if !d.HasCheck() {
 		t.Fatal("the request must be seen")
 	}
-	n, bad, err := d.TakeChecks(os.Geteuid())
-	if err != nil || n != 1 || len(bad) != 0 {
-		t.Fatalf("n=%d bad=%v err=%v", n, bad, err)
+	var who []string
+	n, bad, err := d.TakeChecks(os.Geteuid(), func(cmd, approver string) string {
+		who = append(who, cmd+":"+approver)
+		return ""
+	})
+	if err != nil || n != 1 || len(bad) != 0 || !slices.Equal(who, []string{"check:111"}) {
+		t.Fatalf("n=%d bad=%v err=%v approvers=%v", n, bad, err, who)
 	}
-	if n, _, _ := d.TakeChecks(os.Geteuid()); n != 0 {
+	if n, _, _ := d.TakeChecks(os.Geteuid(), allowAll); n != 0 {
 		t.Fatal("a request is used once")
 	}
 }
@@ -209,7 +214,7 @@ func TestBadCheckRequests(t *testing.T) {
 			return os.Geteuid()
 		},
 		"wrong owner": func(t *testing.T, d Dirs) int {
-			putCheck(t, d, CheckFile, CheckContent)
+			putCheck(t, d, CheckFile, checkContent)
 			return os.Geteuid() + 1 // the listener is another user
 		},
 		"too big": func(t *testing.T, d Dirs) int {
@@ -220,8 +225,52 @@ func TestBadCheckRequests(t *testing.T) {
 			putCheck(t, d, CheckFile, "check config-repo\n")
 			return os.Geteuid()
 		},
+		"the old content without an approver": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, "check\n")
+			return os.Geteuid()
+		},
+		"no approver": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"command":"check"}`)
+			return os.Geteuid()
+		},
+		"an empty approver": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"command":"check","approver":""}`)
+			return os.Geteuid()
+		},
+		"an approver with a space": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"command":"check","approver":"1 1"}`)
+			return os.Geteuid()
+		},
+		"an approver too long": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"command":"check","approver":"`+strings.Repeat("1", MaxApproverID+1)+`"}`)
+			return os.Geteuid()
+		},
+		"an unknown field": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"command":"check","approver":"111","instance":"other"}`)
+			return os.Geteuid()
+		},
+		"data after the object": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, checkContent+"{}")
+			return os.Geteuid()
+		},
+		"a command not of the list": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"command":"apply","approver":"111"}`)
+			return os.Geteuid()
+		},
+		"the command of another file name": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, RequestPause, `{"command":"resume","approver":"111"}`)
+			return os.Geteuid()
+		},
+		"update outside the spool of the updates": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"command":"update","approver":"111"}`)
+			return os.Geteuid()
+		},
+		"an approver that root refuses": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"command":"check","approver":"222"}`)
+			return os.Geteuid()
+		},
 		"other name": func(t *testing.T, d Dirs) int {
-			putCheck(t, d, "1.json", CheckContent)
+			putCheck(t, d, "1.json", checkContent)
 			return os.Geteuid()
 		},
 		"directory": func(t *testing.T, d Dirs) int {
@@ -241,7 +290,12 @@ func TestBadCheckRequests(t *testing.T) {
 		t.Run(n, func(t *testing.T) {
 			d := dirs(t)
 			uid := c(t, d)
-			got, bad, err := d.TakeChecks(uid)
+			got, bad, err := d.TakeChecks(uid, func(_, approver string) string {
+				if approver != "111" {
+					return "not an approver"
+				}
+				return ""
+			})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -356,28 +410,86 @@ func TestSendDeny(t *testing.T) {
 }
 
 // TestReapplyRequest: the request of a tap on the re-apply button is the
-// fixed file "reapply" with exactly "reapply\n" (DESIGN.md section 25).
+// fixed file "reapply" with the command "reapply" and the approver who
+// tapped (DESIGN.md sections 25 and 30).
 func TestReapplyRequest(t *testing.T) {
 	d := Dirs{Base: filepath.Join(t.TempDir(), "spool"), Name: "config-repo"}
 	if err := d.Ensure(uint32(os.Geteuid()), Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.WriteRequest(RequestReapply); err != nil {
+	if err := d.WriteRequest(RequestReapply, "111"); err != nil {
 		t.Fatal(err)
 	}
 	b, err := os.ReadFile(filepath.Join(d.CheckDir(), "reapply"))
-	if err != nil || string(b) != "reapply\n" {
+	if err != nil || string(b) != `{"command":"reapply","approver":"111"}`+"\n" {
 		t.Fatalf("file %q, %v", b, err)
 	}
-	r, bad, err := d.TakeRequests(os.Geteuid())
+	r, bad, err := d.TakeRequests(os.Geteuid(), allowAll)
 	if err != nil || len(bad) != 0 || r.Reapply != 1 || r.Check != 0 || !r.Any() {
 		t.Fatalf("requests %+v, bad %v, err %v", r, bad, err)
 	}
 	// Any other content is not a request.
-	if err := os.WriteFile(filepath.Join(d.CheckDir(), "reapply"), []byte("reapply now\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(d.CheckDir(), "reapply"), []byte("reapply\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if r, bad, _ := d.TakeRequests(os.Geteuid()); r.Reapply != 0 || len(bad) != 1 {
+	if r, bad, _ := d.TakeRequests(os.Geteuid(), allowAll); r.Reapply != 0 || len(bad) != 1 {
 		t.Fatalf("a bad file: %+v %v", r, bad)
 	}
 }
+
+// TestRequestsNeedAnApprover: every request names a valid approver, and
+// root refuses every request when it has nothing to check it against.
+func TestRequestsNeedAnApprover(t *testing.T) {
+	d := dirs(t)
+	for _, bad := range []string{"", "1 1", "1\n", strings.Repeat("1", MaxApproverID+1)} {
+		if err := d.WriteCheck(bad); err == nil {
+			t.Errorf("WriteCheck(%q) must fail", bad)
+		}
+		if err := d.WriteRequest(RequestStatus, bad); err == nil {
+			t.Errorf("WriteRequest(status, %q) must fail", bad)
+		}
+	}
+	if err := d.WriteRequest(CheckFile, "111"); err == nil {
+		t.Error("WriteRequest of the check file must fail: it is WriteCheck")
+	}
+	if err := d.WriteRequest("apply", "111"); err == nil {
+		t.Error("WriteRequest of an unknown kind must fail")
+	}
+	if d.HasCheck() {
+		t.Fatal("a refused write left a request")
+	}
+	if err := d.WriteRequest(RequestStatus, "111"); err != nil {
+		t.Fatal(err)
+	}
+	r, bad, err := d.TakeRequests(os.Geteuid(), nil)
+	if err != nil || r.Any() || len(bad) != 1 {
+		t.Fatalf("a nil allow must refuse: %+v %v %v", r, bad, err)
+	}
+	// In the spool of the updates, the check file holds "update".
+	up := Dirs{Base: d.Base, Name: SelfName}
+	if err := up.Ensure(uint32(os.Geteuid()), Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := up.WriteCheck("111"); err != nil {
+		t.Fatal(err)
+	}
+	var who []string
+	n, bad, err := up.TakeChecks(os.Geteuid(), func(cmd, approver string) string {
+		who = append(who, cmd+":"+approver)
+		return ""
+	})
+	if err != nil || n != 1 || len(bad) != 0 || !slices.Equal(who, []string{"update:111"}) {
+		t.Fatalf("update request: %d %v %v %v", n, bad, err, who)
+	}
+	if err := os.WriteFile(filepath.Join(up.CheckDir(), CheckFile), []byte(checkContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if n, bad, _ := up.TakeChecks(os.Geteuid(), allowAll); n != 0 || len(bad) != 1 {
+		t.Fatalf("a check in the spool of the updates: %d %v", n, bad)
+	}
+}
+
+// checkContent is a valid check request of the approver 111.
+const checkContent = `{"command":"check","approver":"111"}` + "\n"
+
+func allowAll(string, string) string { return "" }

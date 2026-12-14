@@ -947,12 +947,14 @@ chat_id = 123456789          # the private chat with you, or a group
 name = "owner"
 channel = "telegram"
 id = "123456789"             # the Telegram user ID, as a string
-update = true                # may send commands and approve /update
+update = true                # may send /update and approve an update
 ```
 
-Add an `[[approver]]` for each other person who may tap Apply or Skip in
-that chat. Only an approver with `update = true` may send commands
-(`/check`, `/status`, `/pause`, …) and approve an update of pullgate.
+Add an `[[approver]]` for each other person who may tap Apply or Skip,
+or send commands (`/check`, `/status`, `/pause`, …), in that chat. Each
+command names who sent it, and an instance takes it only from one of its
+`approvers` (below). Only an approver with `update = true` may send
+`/update` and approve an update of pullgate.
 
 An instance config may allow only some of them, by name:
 
@@ -961,6 +963,8 @@ approvers = ["owner"]        # default: every [[approver]]
 ```
 
 A tap of anyone else is refused and logged, and the question stays open.
+A command of anyone else (`/pause NAME`, `/check`, …) is dropped for that
+instance and logged on the host.
 A config that nobody can approve (an empty list, a name that is not an
 `[[approver]]`) is an error: the instance does not run, and
 `pullgate doctor` names it. A recipe cannot set `approvers`.
