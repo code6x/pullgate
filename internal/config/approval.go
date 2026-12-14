@@ -78,7 +78,8 @@ type Approver struct {
 	// ID, written as a string). The pair of channel and ID is unique.
 	ID string `toml:"id"`
 	// Update: this person may send /update and approve an update of
-	// pullgate itself, and may send the commands of the whole host.
+	// pullgate itself. Every approver may send the other commands, for
+	// the instances whose approvers hold them.
 	Update bool `toml:"update,omitempty"`
 }
 

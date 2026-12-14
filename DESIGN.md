@@ -599,9 +599,11 @@ no request, stops: another run took the request):
 
 1. Reads and removes every file in the directory, with the checks of an
    approval: through `os.OpenRoot` with `O_NOFOLLOW`, a regular file owned
-   by the listener user, at most 64 bytes. It must also have the name
-   `request` and exactly the content `check\n`. Root removes each file
-   before it acts. A bad file is logged and removed; it is not a request.
+   by the listener user, at most 256 bytes. It must also have a known
+   name (`request` for `/check`), and as its content exactly the strict
+   JSON that the listener writes, with the command of that name and an
+   approver of the channel in the instance's `approvers` (section 30).
+   Root removes each file before it acts. A bad file is logged and removed; it is not a request.
    A run that finds only bad files goes on as a normal (timer) run, with
    no reply and no mark against the limit.
 2. **The limit**, kept by root in its own `state.json` (`check_at`), not
@@ -806,8 +808,8 @@ does not exist), it replies that the request was not saved. To the owner in
 the chat, a text that starts with `/check` but does not match gets the
 usage text, which lists the instances and never repeats the message.
 
-**`/help`.** When the text is exactly `/help`, from an approver with
-`update = true`, in
+**`/help`.** When the text is exactly `/help`, from an approver of the
+channel, in
 `chat_id`, not edited, the listener replies with a fixed list: the
 commands (every entry of the command table, below), the instance names from
 `instances`, what Apply and Skip do, and the root commands for the host
@@ -1389,7 +1391,7 @@ api_url = "https://api.telegram.org"     # only tests change it
 name = "owner"
 channel = "telegram"
 id = "123456789"                         # the Telegram user ID, as a string
-update = true                            # may send commands and approve /update
+update = true                            # may send /update and approve an update
 ```
 
 The old keys `token_file`, `owner_id`, `chat_id` and `api_url` at the top
@@ -1520,9 +1522,9 @@ list of units that the README enables).
 from an approver with `update = true` (the old form: `owner_id`), in
 `chat_id`, not edited. It writes the check request
 `_update/check/request` with the command `update` and the approver's ID
-(nothing else from the message); root takes it only from an approver
-with `update = true`, at most one in 10 seconds, and replies "Looking for a new release
-of pullgate…". A tap on an update question writes an approval to
+(nothing else from the message), at most one in 10 seconds, and replies
+"Looking for a new release of pullgate…". Root takes the request only
+from an approver with `update = true`; it removes and logs any other. A tap on an update question writes an approval to
 `_update/inbox`, as for an instance (section 9). It sends what root puts
 in `_update/outbox`.
 

@@ -883,6 +883,53 @@ func TestUpdateQuestionNeedsAnUpdateApprover(t *testing.T) {
 	}
 }
 
+// TestOthersDoNotHoldBackTheApprovers: the listener's limit of one
+// request a minute is per sender, so an approver whom root refuses for an
+// instance cannot keep its approvers from sending the same command.
+func TestOthersDoNotHoldBackTheApprovers(t *testing.T) {
+	f := newL(t)
+	f.say(helper, chat, "/pause "+inst, false)
+	f.say(helper, chat, "/check "+inst, false)
+	if got := f.checkFiles(); !strings.Contains(got[spool.RequestPause], `"333"`) || !strings.Contains(got[spool.CheckFile], `"333"`) {
+		t.Fatalf("the helper's requests: %v", got)
+	}
+	f.now = f.now.Add(time.Second)
+	f.say(owner, chat, "/pause "+inst, false)
+	f.say(owner, chat, "/check "+inst, false)
+	if got := f.checkFiles(); !strings.Contains(got[spool.RequestPause], `"111"`) || !strings.Contains(got[spool.CheckFile], `"111"`) {
+		t.Fatalf("the owner's requests must be written too: %v", got)
+	}
+	// The same sender is still limited.
+	if err := os.Remove(filepath.Join(f.d.CheckDir(), spool.RequestPause)); err != nil {
+		t.Fatal(err)
+	}
+	f.say(owner, chat, "/pause "+inst, false)
+	if _, ok := f.checkFiles()[spool.RequestPause]; ok {
+		t.Fatal("a second /pause of the same sender within a minute writes nothing")
+	}
+}
+
+// TestReapplyTapOutsideTheSubsetLeavesTheButton: root lists the approvers
+// whose tap it takes. A tap of another approver of the channel writes
+// nothing and leaves the button for them (DESIGN.md section 30).
+func TestReapplyTapOutsideTheSubsetLeavesTheButton(t *testing.T) {
+	f := newL(t)
+	if _, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindDrift, Expires: f.now.Add(24 * time.Hour), Text: "drift on <b>example-host</b>", Approvers: []string{strconv.Itoa(owner)}}); err != nil {
+		t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	ms := f.tg.Messages()
+	msg := ms[len(ms)-1].ID
+	f.tap(helper, chat, msg, ReapplyData)
+	if got := f.checkFiles(); len(got) != 0 {
+		t.Fatalf("a tap outside the subset must write nothing: %v", got)
+	}
+	f.tap(owner, chat, msg, ReapplyData)
+	if got := f.checkFiles(); got[spool.RequestReapply] != `{"command":"reapply","approver":"111"}`+"\n" {
+		t.Fatalf("the owner's tap must still count: %v", got)
+	}
+}
+
 // TestReapplyTapNamesItsApprover: the drift button is a command, so any
 // approver of the channel may tap it, and the request names who tapped;
 // a person who is no approver writes nothing.

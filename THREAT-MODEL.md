@@ -141,7 +141,8 @@ is not a request (T18).
 
 *Re-apply requests.* With `[drift] reapply = "ask"` (DESIGN.md section
 25), the listener can also write the request `check/reapply`, a check
-request with the fixed content `reapply\n`. Root asks the normal question
+request with the command `reapply` and the approver who tapped, which
+root checks against the instance's `approvers`. Root asks the normal question
 about the **applied** SHA only when its own drift record says that the
 last drift run found a drift on that SHA, not older than 24 hours, and the
 instance is not paused, off, broken or held, has no open question, and is
@@ -686,6 +687,14 @@ approver account, not a compromised listener. So the most they can do:
   the file with a hard link, which fails if the name exists), so a
   `/pause` cannot replace the reason of a safety pause, and a later
   limited `/resume` (code6x/pullgate#33) cannot use it to lift one.
+- **Commands of other approvers.** Any approver of an instance may send
+  its commands, not only one with `update = true`: `/check`, `/status`,
+  `/pause`, `/resume` (which lifts a `/pause` that another approver
+  sent), `/ask_again`, `/doctor` and the drift button. An approver
+  outside the instance's `approvers` cannot; and the listener limits
+  each sender on its own, so such an approver cannot hold back the
+  requests of the others either. Root believes the listener about who
+  sent a command, as for a decision (T1).
 
 *`/doctor`* (code6x/pullgate#50). A token holder or a compromised
 listener can make root run the checks of `pullgate doctor` that need no
@@ -798,8 +807,10 @@ test uses fake download and attestation tools on the throwaway runner
 (DESIGN.md section 14).
 
 *Attack: a stolen bot token.* The thief can send `/update` as a message,
-but only the owner's user ID in the owner's chat counts (rule 4), and a
-message holds nothing: the listener writes the six bytes `check\n`. A
+but only an approver with `update = true`, in the owner's chat, counts
+(rule 4), and a message holds nothing: the listener writes only the
+command `update` and the approver's ID, and root checks that approver
+again. A
 forged request only makes root look for a release and ask. The thief
 cannot tap as the owner (T1). Root takes the version and the SHA-256 from
 its own state, never from the approval.

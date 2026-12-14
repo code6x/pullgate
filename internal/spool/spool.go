@@ -381,6 +381,9 @@ func (d Dirs) writeCommand(file, cmd, approver string) error {
 	if err != nil {
 		return err
 	}
+	if len(b)+1 > MaxCheck {
+		return fmt.Errorf("the request of this approver ID is larger than %d bytes, so root would refuse it. Fix: use a shorter ID, without the characters < > & \" \\", MaxCheck)
+	}
 	_, err = writeIn(d.CheckDir(), append(b, '\n'), 0o600, -1, file)
 	return err
 }
@@ -552,7 +555,8 @@ func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, err
 }
 
 // ParseCommand parses the content of a request file strictly: one JSON
-// object with the two fields and a known command, then at most a newline.
+// object with the two fields, in the exact form that the listener writes,
+// and a known command, then at most a newline.
 func ParseCommand(b []byte) (Command, error) {
 	var c Command
 	dec := json.NewDecoder(bytes.NewReader(b))
@@ -572,6 +576,11 @@ func ParseCommand(b []byte) (Command, error) {
 	}
 	if !validApprover(c.Approver) {
 		return Command{}, errors.New("not the content of a request: bad approver")
+	}
+	// Only the form that WriteCheck and WriteRequest write: no other
+	// case of a key, no key twice, no other spacing.
+	if want, err := json.Marshal(c); err != nil || string(bytes.TrimSuffix(b, []byte("\n"))) != string(want) {
+		return Command{}, errors.New("not the content of a request: not the exact form {\"command\":…,\"approver\":…}")
 	}
 	return c, nil
 }

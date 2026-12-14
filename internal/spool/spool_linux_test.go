@@ -249,6 +249,18 @@ func TestBadCheckRequests(t *testing.T) {
 			putCheck(t, d, CheckFile, `{"command":"check","approver":"111","instance":"other"}`)
 			return os.Geteuid()
 		},
+		"a key in another case": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"Command":"check","approver":"111"}`)
+			return os.Geteuid()
+		},
+		"a key twice": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"command":"check","approver":"222","approver":"111"}`)
+			return os.Geteuid()
+		},
+		"other spacing": func(t *testing.T, d Dirs) int {
+			putCheck(t, d, CheckFile, `{"command": "check", "approver": "111"}`)
+			return os.Geteuid()
+		},
 		"data after the object": func(t *testing.T, d Dirs) int {
 			putCheck(t, d, CheckFile, checkContent+"{}")
 			return os.Geteuid()
@@ -448,6 +460,9 @@ func TestRequestsNeedAnApprover(t *testing.T) {
 		if err := d.WriteRequest(RequestStatus, bad); err == nil {
 			t.Errorf("WriteRequest(status, %q) must fail", bad)
 		}
+	}
+	if err := d.WriteCheck(strings.Repeat("<", MaxApproverID)); err == nil {
+		t.Error("a request that root would refuse as too large must not be written")
 	}
 	if err := d.WriteRequest(CheckFile, "111"); err == nil {
 		t.Error("WriteRequest of the check file must fail: it is WriteCheck")

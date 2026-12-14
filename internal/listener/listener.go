@@ -55,6 +55,9 @@ type DriftNotice struct {
 	Text     string    `json:"text"`
 	TextHash string    `json:"text_hash"` // SHA-256 of the text Telegram gave back
 	Expires  time.Time `json:"expires"`
+	// Approvers are the IDs whose tap root takes (DESIGN.md section 30).
+	// A tap of another approver of the channel leaves the button.
+	Approvers []string `json:"approvers,omitempty"`
 }
 
 // ReapplyData is the callback data of the re-apply button.
@@ -382,7 +385,7 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 				keep = append(keep, d)
 			}
 		}
-		l.st.Drift = append(keep, DriftNotice{Instance: inst, MsgID: msg.MessageID, Text: m.Text, TextHash: hash(msg.Text), Expires: m.Expires})
+		l.st.Drift = append(keep, DriftNotice{Instance: inst, MsgID: msg.MessageID, Text: m.Text, TextHash: hash(msg.Text), Expires: m.Expires, Approvers: m.Approvers})
 		l.Log.Info("drift notice sent", "instance", inst)
 		return nil
 	default:
@@ -482,6 +485,9 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 			why, d = "the message text was changed", nil
 		case !l.now().Before(d.Expires):
 			why, d = "the drift notice is too old", nil
+		case len(d.Approvers) > 0 && !slices.Contains(d.Approvers, strconv.FormatInt(cq.From.ID, 10)):
+			// Root would refuse it: the button stays for the others.
+			why, d = "not an approver of this instance", nil
 		}
 	}
 	if d == nil {
@@ -597,8 +603,10 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 	now := l.now()
 	var ok, soon, failed []string
 	for _, n := range names {
-		key := kind + ":" + n
-		// Root answers each at most once a minute; so does the listener.
+		// Root answers each at most once a minute; so does the listener,
+		// for each sender: an approver whom root refuses for an instance
+		// must not hold back the approvers whom it takes.
+		key := kind + ":" + n + ":" + strconv.FormatInt(m.From.ID, 10)
 		if d := now.Sub(l.lastCheck[key]); d < RequestGap && d > -RequestGap {
 			soon = append(soon, n)
 			continue
@@ -720,7 +728,8 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	}
 	now := l.now()
 	for _, n := range names {
-		if d := now.Sub(l.lastCheck[n]); d < CheckGap && d > -CheckGap {
+		key := n + ":" + strconv.FormatInt(m.From.ID, 10) // per sender, as in request
+		if d := now.Sub(l.lastCheck[key]); d < CheckGap && d > -CheckGap {
 			soon = append(soon, n)
 			continue
 		}
@@ -729,7 +738,7 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 			failed = append(failed, n)
 			continue
 		}
-		l.lastCheck[n] = now
+		l.lastCheck[key] = now
 		ok = append(ok, n)
 	}
 	l.Log.Info("check request taken", "instances", ok)
