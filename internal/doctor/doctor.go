@@ -23,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/code6x/pullgate/internal/channel"
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/gitx"
@@ -951,6 +952,13 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 			}
 		}
 	}
+	// The channel of listener.toml (DESIGN.md section 30): pullgate
+	// channel-exec runs it, so it is checked like a used plugin.
+	if lc != nil {
+		for _, ch := range lc.Channels {
+			used[ch.Plugin], usedNew[ch.Plugin] = true, true
+		}
+	}
 	// The users that no plugin runs as come from every instance of the
 	// host, as in pullgate deliver. Without them, no plugin runs here.
 	all := slices.Clone(names)
@@ -989,10 +997,25 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 		d.problem("plugins", err.Error())
 		return
 	}
+	// channel-exec runs a builtin channel from the running binary.
+	channel.UseRunningBinary(cat)
+	// The channel of listener.toml must be a channel plugin of the
+	// catalog, or pullgate channel-exec refuses to start it.
+	if lc != nil {
+		for _, ch := range lc.Channels {
+			switch e := cat.Find(ch.Plugin); {
+			case e == nil:
+				d.problem("plugin "+ch.Plugin, "the channel "+ch.Name+" of "+lc.Path+" names it, but it is not in the catalog "+path+", so pullgate channel-exec does not start it. Fix: add a [[plugin]] with this id and type = \"channel\", or name "+config.ChannelTelegram)
+			case e.Type != channel.Type:
+				d.problem("plugin "+ch.Plugin, "the channel "+ch.Name+" of "+lc.Path+" names it, but its type is "+strconv.Quote(e.Type)+", not \"channel\", so pullgate channel-exec does not start it. Fix: name a channel plugin in listener.toml")
+			}
+		}
+	}
 	// Not as root (tests), every user is the test user.
 	rules := plugin.Rules{SameUserOK: d.o.UID != 0}
 	if lc != nil {
 		rules.ListenerUser = lc.Updates.ListenerUser
+		rules.Channel = lc.Channels[0].Plugin
 	}
 	rules.Others, rules.CheckUsers = others, checks
 	c := &plugin.Caller{Catalog: cat, UID: d.o.UID, Rules: rules, Version: d.o.Version}
@@ -1165,9 +1188,27 @@ func (d *doc) plugin(ctx context.Context, c *plugin.Caller, p plugin.Entry, rule
 		d.ok("plugin "+p.ID, "the file passes its checks")
 		return nil
 	}
-	desc, err := c.DescribeCheck(ctx, p.ID)
+	describe := c.DescribeCheck
+	if p.Type == channel.Type && d.o.UID == 0 {
+		// The channel's user never runs outside a namespace that hides
+		// root's files (DESIGN.md section 30), also for describe.
+		describe = func(ctx context.Context, id string) (*plugin.Description, error) {
+			return channel.DescribeHidden(ctx, c, id, []string{d.o.ConfigDir, d.o.StateDir, d.o.SpoolDir})
+		}
+	}
+	desc, err := describe(ctx, p.ID)
 	if err != nil {
 		return err
+	}
+	if p.Type == channel.Type {
+		if err := channel.CheckCan(desc); err != nil {
+			return err
+		}
+		if !channel.CanApprove(desc) {
+			return fmt.Errorf("plugin %s: describe says it cannot show a question and bring back a decision, so nobody can approve through it. Fix: name a channel plugin that can approve in listener.toml", p.ID)
+		}
+		d.ok("plugin "+p.ID, fmt.Sprintf("%s, version %s, %s contract %d, the approval channel: pullgate channel-exec runs it as %s", where, desc.Version, desc.Contract, desc.ContractVersion, p.UserOf(channel.OpServe)))
+		return nil
 	}
 	d.ok("plugin "+p.ID, fmt.Sprintf("%s, version %s, %s contract %d", where, desc.Version, desc.Contract, desc.ContractVersion))
 	return nil

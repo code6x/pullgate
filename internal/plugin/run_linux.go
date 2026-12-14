@@ -34,3 +34,22 @@ func run(ctx context.Context, argv, env []string, cred Cred, stdin io.Reader, st
 	cmd.WaitDelay = 2 * time.Second
 	return cmd.Run()
 }
+
+// checkOpen checks an open plugin file: a regular file, owned by uid,
+// not writable by group or others.
+func checkOpen(f *os.File, uid uint32) error {
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	switch {
+	case !fi.Mode().IsRegular():
+		return fmt.Errorf("not a regular file")
+	case !ok || st.Uid != uid:
+		return fmt.Errorf("not owned by uid %d", uid)
+	case fi.Mode().Perm()&0o022 != 0:
+		return fmt.Errorf("writable by group or others (mode %04o)", fi.Mode().Perm())
+	}
+	return nil
+}

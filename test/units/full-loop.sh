@@ -20,7 +20,9 @@
 #    approval, pullgate-apply@ applies it, and `pullgate status` shows it.
 #    5b. A commit that moves the recipe to a new version: the recipe's
 #    apply runs `pullgate recipe fetch` and `pullgate recipe use`.
-# 6. It restarts the listener and checks that it comes back.
+# 6. It restarts the listener and checks that it comes back, and that
+#    the binary under test runs it as channel-telegram through pullgate
+#    channel-exec (DESIGN.md section 30).
 # 7. A commit whose apply fails: the rollback, and its notice reaches the
 #    fake Telegram.
 # 8. With --update-to: /update from the installed build to a newer one,
@@ -225,6 +227,13 @@ check_shipped_units() {
 cd "$top"
 
 step "1. The binary"
+# The channel plugin is the pullgate binary, and a plugin must be in
+# folders that only root can write (DESIGN.md section 27). Some CI
+# runners have /usr/local/bin with mode 0777; a host must not.
+for d in /usr/local/bin /usr/local /usr; do
+	chown root:root "$d"
+	chmod go-w "$d"
+done
 if [ -n "$binary" ]; then
 	bdir="$(mktemp -d)"
 	cp "$binary" "$bdir/pullgate"
@@ -695,6 +704,16 @@ while [ "$i" -lt 30 ]; do
 done
 systemctl is-active --quiet pullgate-listen.service || err "the listener is not active after a restart"
 [ "$now" -gt $((before + 1)) ] || err "the listener does not poll Telegram after a restart"
+# The binary under test runs the channel through pullgate channel-exec
+# (DESIGN.md section 30): the question, the tap and the apply of step 5
+# went through channel-telegram under the real unit.
+if [ -z "$installed" ]; then
+	journalctl --sync || true
+	journalctl --no-pager -o cat -u pullgate-listen.service | grep -q -E 'msg="the channel passed its checks".* plugin=code6x.pullgate/channel-telegram user=pullgate' ||
+		err "pullgate-listen.service did not run channel-telegram through pullgate channel-exec"
+	[ "$(stat -c %U "/proc/$(systemctl show -p MainPID --value pullgate-listen.service)")" = pullgate ] ||
+		err "the channel does not run as the user pullgate"
+fi
 # The menu: set at the first start, not again after a restart (the same).
 [ "$(grep -c -x setMyCommands "$tglog" || true)" = 1 ] || err "the listener must set the command menu once, at its first start"
 [ "$(grep -c -x getMyCommands "$tglog" || true)" -ge 2 ] || err "the listener must read the command menu at each start"
@@ -768,6 +787,9 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % s
 	fi
 	journalctl --no-pager -o cat -u pullgate-update.service | grep -q 'msg=updated ' || err "pullgate-update.service did not log 'updated'"
 	systemctl is-active --quiet pullgate-listen.service || err "the listener is not active after /update"
+	# The new units run the channel through pullgate channel-exec.
+	journalctl --no-pager -o cat -u pullgate-listen.service | grep -q -E 'msg="the channel passed its checks".* plugin=code6x.pullgate/channel-telegram' ||
+		err "after /update, pullgate-listen.service did not run channel-telegram through pullgate channel-exec"
 	listener_read_all "after /update"
 fi
 

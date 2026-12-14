@@ -83,7 +83,11 @@ but a code alone is useless without write access to the inbox.
 The thief can also edit the text of a real question, so that harmless text
 sits above real buttons for a hostile SHA. The listener counts a tap only on
 a message that was never edited, whose text is the text Telegram gave back
-when the listener sent it (DESIGN.md section 9).
+when the listener sent it (DESIGN.md section 9). These checks are the
+code of channel-telegram, the approval channel plugin (DESIGN.md section
+30); the conformance suite of channels tests each of them through the
+plugin (another chat, changed text, an edited message, another message,
+another code).
 
 *`/check`.* A token cannot send a message as the owner either. A message
 that the thief sends to the bot, or in another chat, comes with the
@@ -1563,7 +1567,26 @@ each check of a tap of T1 decide nothing; an update needs an approver
 with `update = true`; and the channel writes only its inbox, its check
 requests and its receipts. A channel runs only as the listener user,
 never as root, and never in a check user's group; no other plugin runs
-as the listener user. Until passkeys are built, root refuses every decision
+as the listener user. The third step is built: `pullgate channel-exec`
+runs the channel from `pullgate-listen.service`. It checks the plugin
+file and its SHA-256 on the file it holds open, the channel's user and
+describe, then hides `/etc/pullgate`, `/var/lib/pullgate` and the spool
+(but for the channel's own folders) in its own mount namespace, makes `/`
+read-only, and drops to the channel's user with no other groups, no new
+privileges and no capabilities. So a channel that is taken over cannot
+read an instance config (also one of mode 0644), root's state or the
+folder of another channel, and cannot write outside its spool folders and
+its state folder (`test/units/first-run.sh` checks each of these under
+the real unit). The unit runs channel-exec with `ExecStart=!`, so the
+whole sandbox of the old listener unit still holds it and the channel
+(`ProtectSystem=strict`, `ProtectHome`, private `/tmp` and `/dev`,
+`ProtectProc=invisible`, the system call filter, the address families),
+with two changes that channel-exec needs as root: the filter allows the
+mount and the user calls, and `RestrictNamespaces=mnt` allows a mount
+namespace. The channel has no capability to use either. Describe of the
+channel runs in the same kind of namespace, so the channel's user never
+runs where root's files show: a channel that is taken over cannot read
+them through `/proc/PID/root` of another process of its user. Until passkeys are built, root refuses every decision
 with evidence and every `signed` config, so a host never falls back to
 `chat` silently.
 

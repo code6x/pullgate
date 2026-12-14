@@ -21,6 +21,7 @@ import (
 
 	"github.com/code6x/pullgate"
 	"github.com/code6x/pullgate/internal/bootstrap"
+	"github.com/code6x/pullgate/internal/channel"
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/doctor"
 	"github.com/code6x/pullgate/internal/gate"
@@ -58,7 +59,10 @@ commands:
   status NAME [--ask-again] [--pause] [--resume]
                  --ask-again: ask about the last tip again; it also closes
                  an open question for it, so the next run sends a new one
-  listen [--config FILE]   the Telegram listener (its own user)
+  channel-exec [NAME]      as root, from its unit: check the approval
+                           channel of listener.toml, hide root's files,
+                           and run it as its own user
+  listen [--config FILE]   the Telegram listener of older units (its own user)
   update [--config FILE]   look for a new release of pullgate, and install
                  one after a tap (pullgate-update.service runs it, as root)
   units          print the units this binary carries, as JSON
@@ -433,6 +437,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "instances":
 		return instancesCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
+	case "channel-exec":
+		// The approval channel of listener.toml, checked and isolated by
+		// root, then run as its own user (DESIGN.md section 30). The
+		// unit pullgate-listen.service starts it (ExecStart=!…).
+		if len(rest) > 2 || (len(rest) == 2 && !config.ValidName(rest[1])) {
+			return usageErr(stderr, "give pullgate channel-exec [NAME]: NAME is the name of a [[channel]] of listener.toml")
+		}
+		e := &channel.Exec{ConfigDir: *configDir, StateDir: *stateDir, SpoolDir: *spoolDir, Version: version, Log: log.With("step", "channel-exec")}
+		if len(rest) == 2 {
+			e.Name = rest[1]
+		}
+		err := e.Run(ctx)
+		log.Error("channel-exec", "err", err)
+		return 78
 	case "listen":
 		lf := flag.NewFlagSet("listen", flag.ContinueOnError)
 		lf.SetOutput(io.Discard)

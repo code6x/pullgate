@@ -13,8 +13,10 @@ the host applies it, with a health check and a rollback or a hold.
   when a newer commit arrives in between.
 - **No code from the new commit runs before Apply.** Optional `check` and
   `summary` commands read the commit as data, as an unprivileged user.
-- **The listener opens no port.** On Linux it runs as its own user and
-  holds the bot token. On Windows it runs inside the SYSTEM agent.
+- **The listener opens no port.** On Linux it is the approval channel
+  channel-telegram: root checks it and hides its own files from it, then
+  it runs as its own user and holds the bot token. On Windows it runs
+  inside the SYSTEM agent.
 - **Forward only** by default. A force push or an older commit is refused.
 - **Root never runs git in a directory another user can write.**
 
@@ -33,7 +35,7 @@ timer ──> pullgate run NAME (root)
             fetch ─> read the commit ─> check, summary (check_user)
             ─> question into the outbox
                      │
-pullgate listen (own user, holds the token) ─> Telegram ─> owner taps Apply
+channel-telegram (own user, holds the token) ─> Telegram ─> owner taps Apply
                      │
             approval (only a one-time code) into the inbox
                      │
@@ -970,6 +972,19 @@ releases after 0.12.0). `pullgate doctor` prints the exact
 
 `approval_level = "signed"` (a passkey signature) is not built yet: it is
 an error for now.
+
+**How the channel runs.** `pullgate-listen.service` starts
+`pullgate channel-exec` as root, inside the sandbox of the unit. It checks the channel plugin of
+`listener.toml` (for Telegram, the pullgate binary itself) and its SHA-256
+on the file it holds open, and that its user is the listener user
+(`updates.listener_user`, default `pullgate`). Then, in its own mount
+namespace, it hides `/etc/pullgate`, `/var/lib/pullgate` and the spool
+(but for the channel's own folders), makes `/tmp` private and `/`
+read-only, drops to that user with no other groups and no new
+privileges, and runs the channel. So the channel cannot read an instance
+config or root's state, whatever their modes. The journal of the unit
+shows "the channel passed its checks" at each start; `pullgate doctor`
+checks the same plugin.
 
 ## GitHub deployments (optional)
 

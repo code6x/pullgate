@@ -161,6 +161,44 @@ func (c *Caller) Check(id string) (*Entry, error) {
 	return p, nil
 }
 
+// Open makes the checks of Check on a file that it holds open, and
+// returns that file: the program checks of the path, then the owner (the
+// gate files' owner), the mode (not writable by group or others) and the
+// SHA-256 of the open file itself. pullgate channel-exec runs the channel
+// from this file, so the bytes that run are the bytes that were checked
+// (DESIGN.md section 30). The caller closes the file.
+func (c *Caller) Open(id string) (*Entry, *os.File, error) {
+	p, err := c.Check(id)
+	if err != nil {
+		return nil, nil, err
+	}
+	f, err := openNoFollow(p.Path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("plugin %s: open %s: %w", id, p.Path, err)
+	}
+	if err := checkOpen(f, c.UID); err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("plugin %s: %s: %w. Fix: install the plugin file owned by root, not writable by group or others", id, p.Path, err)
+	}
+	want := p.SHA256
+	if want == SelfSHA {
+		if want, err = c.self(); err != nil {
+			_ = f.Close()
+			return nil, nil, fmt.Errorf("plugin %s: the SHA-256 of the running pullgate: %w", id, err)
+		}
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("plugin %s: read %s: %w", id, p.Path, err)
+	}
+	if hex.EncodeToString(h.Sum(nil)) != want {
+		_ = f.Close()
+		return nil, nil, fmt.Errorf("plugin %s: the open file %s does not have the SHA-256 of the catalog. Fix: if you updated the plugin on purpose, write its new sha256 and version in the catalog; else reinstall it", id, p.Path)
+	}
+	return p, f, nil
+}
+
 // Call runs one operation of plugin id. in is the contract's data; the
 // one JSON result on stdout is decoded into out. A non-zero exit, a
 // timeout, too much output or bad JSON is an *Error. Every check of the
