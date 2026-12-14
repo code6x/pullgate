@@ -19,9 +19,9 @@ PathExists=/var/spool/pullgate/%i/check/doctor
 PathExists=/var/spool/pullgate/%i/check/reapply
 Unit=pullgate-run@%i.service
 # At most 10 starts a minute. This stops a loop when a run fails before it
-# removes the request. The listener writes at most 8 requests per instance
-# a minute, 4 of them from one sender (and /pause, the safety stop, once a
-# minute per sender), so commands do not reach it. When it is reached,
+# removes the request. The listener writes at most 6 requests per instance
+# a minute, 3 of them from one sender, and 4 /pause (the safety stop), so
+# commands do not pass it. When it is reached,
 # this unit stops; the timer goes on. Start it again with:
 #   systemctl reset-failed pullgate-check@NAME.path
 #   systemctl start pullgate-check@NAME.path

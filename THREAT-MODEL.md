@@ -658,8 +658,9 @@ pass the limit. Many `/check` messages before root reads them are one
 file (a fixed name). The path unit starts the same run unit as the timer,
 and systemd never starts it twice at once; the lock keeps a run and an
 apply apart. A run that sees a request while the lock is held waits for
-it, instead of starting again and again. The listener writes at most 8
-request files per instance in a minute, 4 of them from one sender, so a
+it, instead of starting again and again. The listener writes at most 6
+request files per instance in a minute, 3 of them from one sender, and 4
+new `/pause` files, so a
 burst of commands from the approvers does not reach the trigger limit of
 the path unit, and one approver cannot use up the minute of the others.
 
@@ -702,10 +703,15 @@ approver account, not a compromised listener. So the most they can do:
   requests of the others either. Root believes the listener about who
   sent a command, as for a decision (T1).
 
-  *Left.* Two or more approvers outside an instance's subset can
-  together keep its 8 request writes of a minute in use (4 each), so the
-  other commands for it get "not sent" for as long as they go on; root
-  still refuses theirs. `/pause` is never held back by this. And when root
+  *Left.* The listener does not know the subsets, so approvers outside
+  an instance's subset count toward its limits too. Two of them can keep
+  its 6 request writes of a minute in use (3 each), so the other commands
+  for it get "not sent" for as long as they go on; four of them, each
+  with one `/pause` a minute, can do the same to `/pause`. One of them
+  can also send a refused `/check` each minute: root then fetches (as
+  the timer would) and drops an approved `/check` in the same minute with
+  "a check ran less than a minute ago". Root still refuses all of theirs.
+  The owner can always pause as root (`pullgate status NAME --pause`). And when root
   takes a request file while the listener adds an approver to it, the
   approvers that root took can go into the new file once more: their
   command runs a second time, a second later. That is harmless for every

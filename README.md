@@ -320,8 +320,9 @@ usual Apply question, or "No new commit (the applied commit is …)", or
   as the timer would a few minutes later.
 - Root allows at most one run per minute from `/check`. More requests in
   that minute are dropped, with one reply. The listener also takes at most
-  one `/check` per instance and sender in 10 seconds, and at most 8
-  commands per instance in a minute, 4 of them from one sender.
+  one `/check` per instance and sender in 10 seconds, and at most 6
+  commands per instance in a minute, 3 of them from one sender, plus 4
+  `/pause`.
 - `pullgate-check@NAME.path` stops after 10 starts in a minute. Then
   `/check` waits for the timer until you run
   `systemctl reset-failed pullgate-check@NAME.path` and

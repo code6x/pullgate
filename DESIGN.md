@@ -651,9 +651,10 @@ pullgate-check@NAME.path` and starts it again. The run unit has no start
 limit (`StartLimitIntervalSec=0`), so many requests never stop the timer.
 So that commands never hit the limit, the listener writes at most one
 `/check` per instance and sender in 10 seconds (`CheckGap`), and at most
-8 request files per instance in a minute, 4 of them from one sender
-(kept in memory). `/pause`, the safety stop, and a request added to a
-file that root has not read yet (which starts nothing new) do not count.
+6 request files per instance in a minute, 3 of them from one sender,
+and `/pause`, the safety stop, has its own 4 new files a minute (kept in
+memory), so together they stay at the trigger limit. A request added to
+a file that root has not read yet starts nothing new and does not count.
 So one approver cannot use up the minute of the others. Root does not trust this: its own limit is the one above.
 
 ## 9. Questions and approvals

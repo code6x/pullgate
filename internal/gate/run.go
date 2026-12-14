@@ -171,6 +171,10 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	requests, refused, terr := e.takeChecks()
 	st, err := e.Dir.Load()
 	if err != nil {
+		if requests.Pause > 0 {
+			// A /pause that was taken still pauses.
+			e.pauseRequest(&state.State{})
+		}
 		return "", err
 	}
 	if terr != nil {

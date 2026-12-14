@@ -621,10 +621,9 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 			soon = append(soon, n)
 			continue
 		}
-		// /pause is the safety stop: only its own gap limits it. A
-		// request added to a file that root has not read yet starts
-		// nothing new.
-		if kind != spool.RequestPause && !l.dirs(n).Pending(kind) && !l.wake(n, m.From.ID) {
+		// /pause is the safety stop: it has its own count. A request
+		// added to a file that root has not read yet starts nothing new.
+		if !l.dirs(n).Pending(kind) && !l.wakeFor(kind, n, m.From.ID) {
 			full = append(full, n)
 			continue
 		}
@@ -661,18 +660,44 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 }
 
 // The most request writes in one minute for an instance, and for one
-// sender on it. Each write can start pullgate-check@NAME.path, which stops
-// after TriggerLimitBurst=10 starts in 60 seconds; so all approvers
-// together stay below it, and one sender can use only half of it.
+// sender on it, and the most new /pause files a minute for an instance.
+// Each write can start pullgate-check@NAME.path, which stops after
+// TriggerLimitBurst=10 starts in 60 seconds; so all of them together
+// stay at it (6 + 4), one sender can use only half of the 6, and /pause,
+// the safety stop, has its own 4.
 const (
-	MaxWakesPerMinute       = 8
-	MaxSenderWakesPerMinute = 4
+	MaxWakesPerMinute       = 6
+	MaxSenderWakesPerMinute = 3
+	MaxPauseWakesPerMinute  = 4
 )
 
 // fullText is the reply for the instances whose requests of the last
 // minute are at the limit: nothing was sent to them.
 func fullText(names []string) string {
 	return "<b>" + html.EscapeString(strings.Join(names, ", ")) + "</b>: not sent. There were too many requests in the last minute. Send it again in a minute."
+}
+
+// wakeFor is wake, with the own count of /pause.
+func (l *Listener) wakeFor(kind, inst string, from int64) bool {
+	if kind != spool.RequestPause {
+		return l.wake(inst, from)
+	}
+	if l.wakes == nil {
+		l.wakes = map[string][]time.Time{}
+	}
+	now, key := l.now(), "pause:"+inst
+	var keep []time.Time
+	for _, t := range l.wakes[key] {
+		if d := now.Sub(t); d < time.Minute && d > -time.Minute {
+			keep = append(keep, t)
+		}
+	}
+	if len(keep) >= MaxPauseWakesPerMinute {
+		l.wakes[key] = keep
+		return false
+	}
+	l.wakes[key] = append(keep, now)
+	return true
 }
 
 // wake reports whether a request for the instance from the sender may be

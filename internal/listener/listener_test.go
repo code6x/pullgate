@@ -1040,3 +1040,28 @@ func TestWakesStayBelowTheTriggerLimit(t *testing.T) {
 		t.Fatal("a minute later the owner's /status must be written")
 	}
 }
+
+// TestPauseHasItsOwnCount: /pause has its own count of new files a
+// minute per instance, so all writes together stay at the trigger limit
+// of the path unit (TriggerLimitBurst=10).
+func TestPauseHasItsOwnCount(t *testing.T) {
+	if MaxWakesPerMinute+MaxPauseWakesPerMinute > 10 {
+		t.Fatal("the counts must stay at the trigger limit of the path unit")
+	}
+	f := newL(t)
+	for i := range MaxPauseWakesPerMinute {
+		if !f.l.wakeFor(spool.RequestPause, inst, int64(1000+i)) {
+			t.Fatalf("pause %d must be allowed", i+1)
+		}
+	}
+	if f.l.wakeFor(spool.RequestPause, inst, 2000) {
+		t.Fatal("one more new /pause file in the minute must wait")
+	}
+	if !f.l.wakeFor(spool.RequestStatus, inst, 2000) {
+		t.Fatal("the other commands have their own count")
+	}
+	f.now = f.now.Add(time.Minute)
+	if !f.l.wakeFor(spool.RequestPause, inst, 2000) {
+		t.Fatal("a minute later /pause is allowed again")
+	}
+}
