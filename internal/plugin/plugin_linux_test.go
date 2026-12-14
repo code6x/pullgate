@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -476,5 +477,66 @@ func TestHostUsersFailClosed(t *testing.T) {
 	}
 	if _, err := HostUsers(f.dir, f.uid); err == nil || !strings.Contains(err.Error(), "instance example-app") {
 		t.Fatalf("a broken instance config: %v", err)
+	}
+}
+
+// A channel runs as the listener user of listener.toml and never as
+// root or a user that shares a group with a check user; every other
+// plugin is refused the listener user, so no other plugin runs as a
+// channel's user (DESIGN.md section 30, "Trust").
+func TestChannelUserRules(t *testing.T) {
+	Register(ChannelType, Contract{Version: 1, Ops: map[string]Op{"serve": {}}})
+	users := map[string][2]int{
+		"pullgate": {998, 998}, "pullgate-alias": {998, 998}, "pullgate-check": {995, 995},
+		"pullgate-sink": {997, 997}, "root": {0, 0}, "rootgroup": {990, 0}, "checkgroup": {994, 998},
+		"listenergroup": {993, 998},
+	}
+	r := Rules{ListenerUser: "pullgate", Others: []string{"pullgate", "pullgate-alias", "pullgate-check"}, Lookup: func(n string) (int, int, error) {
+		u, ok := users[n]
+		if !ok {
+			return 0, 0, errors.New("unknown user")
+		}
+		return u[0], u[1], nil
+	}}
+	ch := &Entry{ID: "example.tools/channel-one", Type: ChannelType}
+	for _, tc := range []struct {
+		user string
+		ok   bool
+		why  string
+	}{
+		{"pullgate", true, ""},
+		{"root", false, "never runs as root"},
+		{"rootgroup", false, "never runs as root"},
+		{"pullgate-sink", false, "runs as the listener user"},
+		{"listenergroup", false, "runs as the listener user"},
+		{"pullgate-check", false, "runs as the listener user"},
+		{"no-such-user", false, "no-such-user"},
+	} {
+		ch.User = tc.user
+		_, err := ch.UserFor(Describe, r)
+		if (err == nil) != tc.ok || (err != nil && !strings.Contains(err.Error(), tc.why)) {
+			t.Errorf("a channel as %s: err %v, want ok=%v", tc.user, err, tc.ok)
+		}
+	}
+	// A check user that shares the listener user's group.
+	ch.User = "pullgate"
+	r2 := r
+	r2.Others = append(slices.Clone(r.Others), "checkgroup")
+	if _, err := ch.UserFor("serve", r2); err == nil || !strings.Contains(err.Error(), "check user") {
+		t.Fatalf("a channel whose group a check user shares: %v", err)
+	}
+	// Without the listener user, no channel runs.
+	r3 := r
+	r3.ListenerUser = ""
+	if _, err := ch.UserFor("serve", r3); err == nil {
+		t.Fatal("a channel ran with no known listener user")
+	}
+	// No other plugin runs as the channel's user, or in its group.
+	sk := &Entry{ID: "example.tools/test-one", Type: "testkind"}
+	for _, u := range []string{"pullgate", "pullgate-alias", "listenergroup"} {
+		sk.User = u
+		if _, err := sk.UserFor("send", r); err == nil {
+			t.Errorf("a plugin of another type ran as %s, the channel's user", u)
+		}
 	}
 }

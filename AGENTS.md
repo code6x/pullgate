@@ -63,6 +63,11 @@ goes into core and what goes into a recipe.
     conformance suite every verifier passes. `verifytest/fakegh/` is a
     fake gh as a program, for the tests on Windows (`FakeGH` puts it in
     Program Files).
+  - `internal/channel/` - the approval channel contract (DESIGN.md
+    section 30): the type `channel`, its `describe` and `serve`.
+    `channeltelegram/` is channel-telegram (the Telegram listener as a
+    plugin), and `channeltest/` is the conformance suite every channel
+    passes.
   - `internal/selfupdate/` - `pullgate update`: the notice of a new release,
     `/update`, and the install with its units (DESIGN.md section 15).
 - `embed.go` - the files that the binary carries: `install.sh` and the

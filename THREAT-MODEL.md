@@ -1553,7 +1553,17 @@ DESIGN.md section 30 makes Telegram the first approval channel, a plugin.
 These are the threats that the build must close, and how. The first step
 is built: the approvers, the subsets, root's checks of every decision,
 and the error for a config that cannot approve (DESIGN.md section 30,
-"What is built"). Until passkeys are built, root refuses every decision
+"What is built"). The second step is built too: the plugin type
+`channel`, its conformance suite, and `channel-telegram` as a builtin
+plugin. The suite runs the channel as a program and checks what root
+relies on: a decision holds only the question ID, the action and the
+approver; a stranger, an approver outside the question's approvers, an
+expired or closed question, a second choice, and (for channel-telegram)
+each check of a tap of T1 decide nothing; an update needs an approver
+with `update = true`; and the channel writes only its inbox, its check
+requests and its receipts. A channel runs only as the listener user,
+never as root, and never in a check user's group; no other plugin runs
+as the listener user. Until passkeys are built, root refuses every decision
 with evidence and every `signed` config, so a host never falls back to
 `chat` silently.
 
