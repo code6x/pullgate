@@ -428,33 +428,76 @@ func TestCommandsNeedAnApproverOfTheSubset(t *testing.T) {
 }
 
 // TestRefusedRequestIsATimerRun: a run that the path unit started only
-// for a refused request goes on as a normal (timer) run: no reply, no
-// mark against the limit, so an approver whom root takes can /check at
-// once after it. It must not stop, because the timer counts from the end
-// of the last run (DESIGN.md section 8).
+// for refused requests goes on as a normal (timer) run, with no reply,
+// at most once a minute (DESIGN.md section 8): a person whom root refuses
+// cannot make the host fetch more often than /check can, and cannot put
+// off the timer's fetch by more than a minute either.
 func TestRefusedRequestIsATimerRun(t *testing.T) {
 	f := newFixture(t, ``, "")
-	f.applyNew("one")
+	a := f.applyNew("one")
 	if err := f.env.Spool.Ensure(f.env.UID, f.env.Owners); err != nil {
 		t.Fatal(err)
 	}
+	refused := func() {
+		t.Helper()
+		if err := f.env.Spool.WriteCheck("999"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused()
+	if r := f.run(); r != Nothing || !f.state().CheckAt.Equal(f.now) {
+		t.Fatalf("the first one goes on as a normal run, and counts: %s", r)
+	}
 	b := f.commit("second", "two", nil)
-	if err := f.env.Spool.WriteCheck("999"); err != nil {
-		t.Fatal(err)
+	f.now = f.now.Add(10 * time.Second)
+	refused()
+	if r := f.run(); r != CheckLimited || f.state().LastTip != a {
+		t.Fatalf("a second one within a minute stops before the fetch: %s", r)
 	}
+	if ms := f.outbox(); len(ms) != 0 {
+		t.Fatalf("no reply: %d messages", len(ms))
+	}
+	f.now = f.now.Add(CheckInterval)
+	refused()
 	if r := f.run(); r != Sent || f.state().LastTip != b {
-		t.Fatalf("the run goes on as a normal run: %s", r)
+		t.Fatalf("a minute later it fetches again: %s", r)
 	}
-	ms := f.outbox()
-	if len(ms) != 1 || ms[0].Kind != spool.KindAsk {
+	if ms := f.outbox(); len(ms) != 1 || ms[0].Kind != spool.KindAsk {
 		t.Fatalf("only the question of the normal run, no reply: %d messages", len(ms))
 	}
-	if st := f.state(); !st.CheckAt.IsZero() {
-		t.Fatal("a refused request must not count against the limit")
+}
+
+// TestTakeErrorStopsTheRun: when root cannot take the requests, the run
+// stops before it fetches (fail closed), and a /pause it did not take
+// stays for the next run.
+func TestTakeErrorStopsTheRun(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.applyNew("one")
+	f.requestKind(spool.RequestPause)
+	// The leftover name of a take is a folder root cannot remove: a
+	// file in it that the test makes read-only by its folder.
+	stuck := filepath.Join(f.env.Spool.CheckDir(), ".taken", "x")
+	if err := os.MkdirAll(stuck, 0o700); err != nil {
+		t.Fatal(err)
 	}
-	f.now = f.now.Add(time.Second)
-	f.request()
-	if r := f.run(); r == CheckLimited {
-		t.Fatal("the /check of an approver right after must not be limited")
+	if err := os.WriteFile(filepath.Join(stuck, "f"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(stuck, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(stuck, 0o700) })
+	if os.Geteuid() == 0 {
+		t.Skip("root can remove the folder")
+	}
+	b := f.commit("second", "two", nil)
+	if _, err := f.env.Run(context.Background()); err == nil {
+		t.Fatal("the run must fail")
+	}
+	if f.state().LastTip == b {
+		t.Fatal("the run must stop before it fetches")
+	}
+	if !f.env.Spool.Pending(spool.RequestPause) {
+		t.Fatal("the /pause must stay for the next run")
 	}
 }

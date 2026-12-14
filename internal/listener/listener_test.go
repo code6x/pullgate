@@ -974,6 +974,7 @@ func allowAll(string, string) string { return "" }
 // MaxWakesPerMinute requests a minute for an instance, and one sender at
 // most MaxSenderWakesPerMinute, so the path unit never reaches its
 // trigger limit and one approver cannot use up the minute of the others.
+// /pause, the safety stop, is never held back by it.
 func TestWakesStayBelowTheTriggerLimit(t *testing.T) {
 	f := newL(t)
 	send := func(from int64, text string) bool {
@@ -986,7 +987,7 @@ func TestWakesStayBelowTheTriggerLimit(t *testing.T) {
 		f.say(from, chat, text, false)
 		return len(f.checkFiles()) > 0
 	}
-	cmds := []string{"/check " + inst, "/status " + inst, "/pause " + inst, "/doctor " + inst, "/resume " + inst, "/ask_again " + inst}
+	cmds := []string{"/check " + inst, "/status " + inst, "/doctor " + inst, "/resume " + inst, "/ask_again " + inst}
 	count := func(from int64) int {
 		n := 0
 		for _, c := range cmds {
@@ -1002,9 +1003,21 @@ func TestWakesStayBelowTheTriggerLimit(t *testing.T) {
 	if n := count(owner); n != MaxWakesPerMinute-MaxSenderWakesPerMinute {
 		t.Fatalf("the owner wrote %d requests in the same minute, want %d", n, MaxWakesPerMinute-MaxSenderWakesPerMinute)
 	}
-	// Over the limit, the reply says that nothing was sent.
 	if last := f.tg.Messages()[len(f.tg.Messages())-1]; !strings.Contains(last.Text, "not sent") {
-		t.Fatalf("the reply must say that nothing was sent: %q", last.Text)
+		t.Fatalf("over the limit the reply says that nothing was sent: %q", last.Text)
+	}
+	if !send(owner, "/pause "+inst) {
+		t.Fatal("/pause must be written in a full minute")
+	}
+	// A request added to a file that root has not read yet starts
+	// nothing new, so it is written in a full minute too.
+	if err := f.d.WriteRequest(spool.RequestAskAgain, strconv.Itoa(owner)); err != nil {
+		t.Fatal(err)
+	}
+	f.l.lastCheck = nil // only the minute is full, not the gap
+	f.say(helper, chat, "/ask_again "+inst, false)
+	if got := f.checkFiles()[spool.RequestAskAgain]; got != `{"command":"ask_again","approvers":["111","333"]}`+"\n" {
+		t.Fatalf("the helper's request must be added: %q", got)
 	}
 	// A drift tap counts too, and over the limit the button stays.
 	if _, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindDrift, Expires: f.now.Add(24 * time.Hour), Text: "drift on <b>example-host</b>", Approvers: []string{strconv.Itoa(owner)}}); err != nil {
@@ -1013,13 +1026,17 @@ func TestWakesStayBelowTheTriggerLimit(t *testing.T) {
 	f.l.Outbox(context.Background())
 	ms := f.tg.Messages()
 	drift := ms[len(ms)-1].ID
+	_ = os.RemoveAll(f.d.CheckDir()) // root took them
+	if err := os.Mkdir(f.d.CheckDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	f.tap(owner, chat, drift, ReapplyData)
 	if got := f.checkFiles(); len(got) != 0 || len(f.l.st.Drift) != 1 {
-		t.Fatalf("over the limit a drift tap writes nothing and keeps the button: %v %+v", got, f.l.st.Drift)
+		t.Fatalf("over the limit a drift tap writes nothing and keeps the button: %v %d", got, len(f.l.st.Drift))
 	}
 	// A minute later the owner may write again.
 	f.now = f.now.Add(time.Minute)
-	if !send(owner, "/pause "+inst) {
-		t.Fatal("a minute later the owner's /pause must be written")
+	if !send(owner, "/status "+inst) {
+		t.Fatal("a minute later the owner's /status must be written")
 	}
 }

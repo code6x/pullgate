@@ -20,21 +20,21 @@ import (
 const CheckInterval = time.Minute
 
 // takeChecks reads and removes the files in the check directory, and
-// returns the valid requests. A bad or refused file is logged and
-// removed. An error of the directory (nothing was taken) is returned: the
-// run stops before it fetches (fail closed).
-func (e *Env) takeChecks() (spool.Requests, error) {
+// returns the valid requests and the number of bad or refused files. A
+// bad or refused file is logged and removed. An error of the directory
+// is returned with the requests taken before it.
+func (e *Env) takeChecks() (spool.Requests, int, error) {
 	r, bad, err := e.Spool.TakeRequests(e.Owners.ListenerUID, e.allowCommand)
 	for _, b := range bad {
 		e.Log.Warn("bad check request, removed", "err", b)
 	}
 	if err != nil {
-		return spool.Requests{}, fmt.Errorf("read the check requests: %w", err)
+		return r, len(bad), fmt.Errorf("read the check requests: %w", err)
 	}
 	if r.Any() {
 		e.Log.Info("requests taken", "check", r.Check, "status", r.Status, "pause", r.Pause, "resume", r.Resume, "ask-again", r.AskAgain, "doctor", r.Doctor)
 	}
-	return r, nil
+	return r, len(bad), nil
 }
 
 // allowCommand checks the approver of a command (DESIGN.md section 30):

@@ -419,6 +419,22 @@ const MaxCommandApprovers = 32
 // it. It starts with ".", so it is never a request.
 const takenName = ".taken"
 
+// Pending reports whether the request file of the kind (CheckFile for a
+// check) is there still: root has not taken it yet, so the path unit
+// started for it already. It reads nothing.
+func (d Dirs) Pending(kind string) bool {
+	if _, ok := commandOf[kind]; !ok {
+		return false
+	}
+	root, err := openSpoolRoot(d.CheckDir())
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	fi, err := root.Lstat(kind)
+	return err == nil && fi.Mode().IsRegular()
+}
+
 // HasCheck reports whether the check directory holds a file whose name
 // does not start with ".". It reads and removes nothing. It opens the
 // instance directory first and "check" inside it, so it never follows a

@@ -134,9 +134,9 @@ own command, and an approver of the channel in the instance's
 `approvers` (`update = true` for `/update`). A later request adds its
 approver to a file that root has not read yet, so a refused request
 cannot replace one that root takes. A run that the path unit started
-only for refused or bad files is a normal (timer) run, with no reply and
-no mark against the limit; a refused `/update` makes root look for
-nothing. As for a decision, root
+only for refused or bad files is a normal (timer) run, with no reply, at
+most once a minute (it counts against the limit of T18); a refused
+`/update` makes root look for nothing. As for a decision, root
 believes the listener about who sent it. It cannot name a SHA, an
 instance other than its own directory, or an action. It can only start
 the normal run sooner, with the same sandbox, lock and rules. Root keeps
@@ -464,7 +464,7 @@ instance. Root removes every file in
 the directory before it acts, and a bad file is not a request.
 `pullgate apply` never reads this directory, and a check request put in
 the inbox is a bad approval. A run that finds only bad files removes them
-and goes on as a normal run, without a reply. The limit of T18 holds for
+and goes on as a normal run, without a reply, at most once a minute. The limit of T18 holds for
 every valid request; the trigger limit of the path unit holds for every
 file.
 
@@ -703,8 +703,9 @@ approver account, not a compromised listener. So the most they can do:
   sent a command, as for a decision (T1).
 
   *Left.* Two or more approvers outside an instance's subset can
-  together use its 8 request writes of a minute (4 each), so a command
-  for it waits up to a minute; root still refuses theirs. And when root
+  together keep its 8 request writes of a minute in use (4 each), so the
+  other commands for it get "not sent" for as long as they go on; root
+  still refuses theirs. `/pause` is never held back by this. And when root
   takes a request file while the listener adds an approver to it, the
   approvers that root took can go into the new file once more: their
   command runs a second time, a second later. That is harmless for every

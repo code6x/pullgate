@@ -612,13 +612,14 @@ no request, stops: another run took the request):
    meanwhile stays for the next run. A file that cannot be taken, a bad
    file, and each refused approver of a file are logged; the file is
    removed and is not a request. An error of the directory stops the run
-   before it fetches. A run that finds only bad or refused files goes on
-   as a normal (timer) run, with no reply and no mark against the limit.
-   It does not stop: the timer counts from the end of the last run
-   (`OnUnitInactiveSec`), so a run that stopped would put off the
-   timer's fetch. So a person whom root refuses can make the host do a
-   timer run sooner, at most as often as the listener writes requests,
-   and nothing more.
+   before it fetches; a `/pause` taken before the error still pauses. A
+   run that finds only bad or refused files goes on as a normal (timer)
+   run, with no reply, and counts against the limit of step 2: when a
+   check ran less than a minute ago, it stops (`check-limited`). So a
+   person whom root refuses cannot make the host fetch more often than
+   `/check` can, and cannot put off the timer's fetch (the timer counts
+   from the end of the last run, `OnUnitInactiveSec`) by more than a
+   minute.
 2. **The limit**, kept by root in its own `state.json` (`check_at`), not
    by the listener: at most one run per minute (`CheckInterval`) starts
    from a check request. When the last one is less than a minute away
@@ -651,8 +652,9 @@ limit (`StartLimitIntervalSec=0`), so many requests never stop the timer.
 So that commands never hit the limit, the listener writes at most one
 `/check` per instance and sender in 10 seconds (`CheckGap`), and at most
 8 request files per instance in a minute, 4 of them from one sender
-(kept in memory). So one approver cannot use up the minute of the
-others. Root does not trust this: its own limit is the one above.
+(kept in memory). `/pause`, the safety stop, and a request added to a
+file that root has not read yet (which starts nothing new) do not count.
+So one approver cannot use up the minute of the others. Root does not trust this: its own limit is the one above.
 
 ## 9. Questions and approvals
 

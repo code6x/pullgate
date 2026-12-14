@@ -167,20 +167,38 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	if err := e.Spool.Ensure(e.UID, e.Owners); err != nil {
 		return "", err
 	}
-	// A bad file is removed and is not a request: the run goes on as a
-	// normal run, with no reply and no mark against the limit.
-	// Bad or refused files are removed and logged, and are no request:
-	// the run goes on as a normal (timer) run, with no reply and no mark
-	// against the limit. It must not stop: the timer counts from the end
-	// of the last run (OnUnitInactiveSec), so a run that stopped would
-	// put off the timer's fetch.
-	requests, err := e.takeChecks()
-	if err != nil {
-		return "", err
-	}
+	// Bad or refused files are removed and logged, and are no request.
+	requests, refused, terr := e.takeChecks()
 	st, err := e.Dir.Load()
 	if err != nil {
 		return "", err
+	}
+	if terr != nil {
+		// The run stops before it fetches (fail closed), but a /pause
+		// that was taken already still pauses.
+		if requests.Pause > 0 {
+			e.pauseRequest(st)
+			_ = e.Dir.Save(st)
+		}
+		return "", terr
+	}
+	// Only bad or refused files: the path unit started this run for
+	// them. It goes on as a normal (timer) run, with no reply, at most
+	// once a minute: it counts against the limit of check requests, so a
+	// person whom root refuses cannot make the host fetch more often
+	// than /check can. It never waits longer: the timer counts from the
+	// end of the last run (OnUnitInactiveSec), so such runs must not put
+	// off the timer's fetch by more than a minute.
+	if refused > 0 && !requests.Any() {
+		now := e.now()
+		if d := now.Sub(st.CheckAt); d < CheckInterval && d > -CheckInterval {
+			e.Log.Warn("run stopped: it was started only by bad or refused requests, and a check ran less than a minute ago")
+			return CheckLimited, nil
+		}
+		st.CheckAt = now
+		if err := e.Dir.Save(st); err != nil {
+			return "", err
+		}
 	}
 	// Saved at once: a paused or off run below may end without a save,
 	// and the receipts are gone.

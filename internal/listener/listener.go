@@ -489,7 +489,7 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 		case len(d.Approvers) > 0 && !slices.Contains(d.Approvers, strconv.FormatInt(cq.From.ID, 10)):
 			// Root would refuse it: the button stays for the others.
 			why, d = "not an approver of this instance", nil
-		case d.Approvers == nil && !l.commander(cq.From.ID):
+		case len(d.Approvers) == 0 && !l.commander(cq.From.ID):
 			// A notice of an older pullgate names no approvers: its
 			// button keeps the old rule, update = true.
 			why, d = "a drift notice without its approvers needs an approver with update = true", nil
@@ -500,7 +500,7 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 		return Closed
 	}
 	inst := d.Instance
-	if !l.wake(inst, cq.From.ID) {
+	if !l.dirs(inst).Pending(spool.RequestReapply) && !l.wake(inst, cq.From.ID) {
 		// The button stays: the limit of the path unit (section 8).
 		l.Log.Info("tap ignored", "reason", "too many requests for the instance in the last minute", "from", cq.From.ID)
 		return "Too many requests for " + inst + " in the last minute. Tap again in a minute."
@@ -621,7 +621,10 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 			soon = append(soon, n)
 			continue
 		}
-		if !l.wake(n, m.From.ID) {
+		// /pause is the safety stop: only its own gap limits it. A
+		// request added to a file that root has not read yet starts
+		// nothing new.
+		if kind != spool.RequestPause && !l.dirs(n).Pending(kind) && !l.wake(n, m.From.ID) {
 			full = append(full, n)
 			continue
 		}
@@ -791,7 +794,7 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 			soon = append(soon, n)
 			continue
 		}
-		if !l.wake(n, m.From.ID) {
+		if !l.dirs(n).Pending(spool.CheckFile) && !l.wake(n, m.From.ID) {
 			full = append(full, n)
 			continue
 		}
