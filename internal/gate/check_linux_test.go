@@ -18,7 +18,7 @@ func (f *fixture) request() {
 	if err := f.env.Spool.Ensure(f.env.UID, f.env.Owners); err != nil {
 		f.t.Fatal(err)
 	}
-	if err := f.env.Spool.WriteCheck(); err != nil {
+	if err := f.env.Spool.WriteCheck(fixtureApprover); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -74,7 +74,7 @@ func TestCheckRequestNeverAppliesWithoutTap(t *testing.T) {
 		t.Fatal("the apply command must not run without a tap")
 	}
 	// A check request put in the inbox is a bad approval, not a tap.
-	if err := os.WriteFile(filepath.Join(f.env.Spool.Inbox(), "1.json"), []byte(spool.CheckContent), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(f.env.Spool.Inbox(), "1.json"), []byte(`{"command":"check","approvers":["`+fixtureApprover+`"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if r := f.apply(); r == Applied || f.state().Applied != "" {
@@ -133,7 +133,7 @@ func TestCheckBadRequestFiles(t *testing.T) {
 			}
 		},
 		"too big": func(f *fixture) {
-			if err := os.WriteFile(filepath.Join(f.env.Spool.CheckDir(), spool.CheckFile), make([]byte, 100), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(f.env.Spool.CheckDir(), spool.CheckFile), make([]byte, spool.MaxCheck+1), 0o600); err != nil {
 				f.t.Fatal(err)
 			}
 		},
@@ -146,20 +146,20 @@ func TestCheckBadRequestFiles(t *testing.T) {
 				t.Fatal(err)
 			}
 			c(f)
-			// A timer run that finds only bad files removes them and
-			// goes on as a normal run, with no reply.
+			// A run that finds only bad files removes them and goes on
+			// as a normal (timer) run, with no reply, once a minute.
 			if r := f.run(); r != Sent {
 				t.Fatalf("the run must go on as a normal run: %s", r)
 			}
 			if left, _ := os.ReadDir(f.env.Spool.CheckDir()); len(left) != 0 {
 				t.Fatal("a bad request must be removed")
 			}
-			if st := f.state(); !st.CheckAt.IsZero() {
-				t.Fatal("a bad request must not count as a request")
+			if st := f.state(); !st.CheckAt.Equal(f.now) {
+				t.Fatal("a run started only by bad files counts against the limit of check requests")
 			}
 			for _, m := range f.outbox() {
 				if m.Kind != spool.KindAsk {
-					t.Fatalf("a bad request gets no reply: %+v", m)
+					t.Fatalf("a bad request gets no reply, only the question of the normal run: %s", m.Kind)
 				}
 			}
 		})
@@ -318,7 +318,7 @@ func TestCheckWaiterStopsWhenRequestIsGone(t *testing.T) {
 	case <-time.After(300 * time.Millisecond):
 	}
 	// The run that holds the lock takes the request.
-	if n, _, err := f.env.Spool.TakeChecks(os.Getuid()); err != nil || n != 1 {
+	if n, _, err := f.env.Spool.TakeChecks(os.Getuid(), allowAll); err != nil || n != 1 {
 		t.Fatalf("TakeChecks: %d, %v", n, err)
 	}
 	_ = l.Close()

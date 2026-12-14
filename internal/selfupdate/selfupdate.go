@@ -310,7 +310,14 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 	if err != nil {
 		// Remove the request, so the path unit does not start this again
 		// and again, and tell the owner.
-		if n, _, _ := u.Spool.TakeChecks(u.Owners.ListenerUID); n > 0 {
+		n, bad, terr := u.Spool.TakeChecks(u.Owners.ListenerUID, u.allow)
+		for _, b := range bad {
+			u.Log.Warn("a bad file in the update requests, removed", "err", b)
+		}
+		if terr != nil {
+			u.Log.Error("read the update requests", "err", terr)
+		}
+		if n > 0 {
 			u.notice("Error: " + message.Code(err.Error()))
 		}
 		return "", err
@@ -325,7 +332,7 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 	if err != nil {
 		return "", err
 	}
-	requests, bad, err := u.Spool.TakeChecks(u.Owners.ListenerUID)
+	requests, bad, err := u.Spool.TakeChecks(u.Owners.ListenerUID, u.allow)
 	if err != nil {
 		return "", err
 	}
@@ -380,9 +387,11 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		}
 		return u.look(ctx, st, true)
 	}
-	if len(approvals) > 0 || u.Spool.HasCheck() {
-		// Started for a tap, or a request came in the meantime (the path
-		// unit starts again for it): not the daily look.
+	if len(approvals) > 0 || len(bad) > 0 || u.Spool.HasCheck() {
+		// Started for a tap or for a bad or refused request, or a request
+		// came in the meantime (the path unit starts again for it): not
+		// the daily look. So a refused /update makes root look for
+		// nothing.
 		return ResNothing, nil
 	}
 	return u.look(ctx, st, false)
@@ -414,6 +423,24 @@ func (u *Updater) cutOff(ctx context.Context, st *State) {
 		" was cut off (a crash or a reboot). " + message.Code(u.Bin+" version") + " says: " + message.Code(says) +
 		". The units may be the old ones or the new ones. Check the host: " + message.Code("systemctl status 'pullgate-*'") +
 		". Fix: run " + message.Code("install.sh --version "+ip.Version) + " as root, or send <code>/update</code>.")
+}
+
+// allow checks the approver of an /update request: only an approver of
+// listener.toml with update = true may ask for an update (DESIGN.md
+// section 30).
+func (u *Updater) allow(cmd, approver string) string {
+	if cmd != spool.CommandUpdate {
+		return "only /update is a request of the updates"
+	}
+	if u.Cfg == nil || len(u.Cfg.Channels) == 0 {
+		return "no approvers are loaded (listener.toml)"
+	}
+	who, ok := u.Cfg.UpdateApprover(u.Cfg.Channels[0].Name, approver)
+	if !ok {
+		return "the approver is not an [[approver]] of the channel " + u.Cfg.Channels[0].Name + " with update = true"
+	}
+	u.Log.Info("update request", "approver", who.Name)
+	return ""
 }
 
 // approval handles one approval from the inbox.

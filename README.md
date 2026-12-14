@@ -295,7 +295,7 @@ BotFather for other chats is not changed. If Telegram refuses (for example
 "chat not found" when you never wrote to the bot), the listener logs it
 once and goes on; send `/help` once and restart `pullgate-listen.service`
 to get the menu. If `chat_id` is a group, every member of the group sees
-the menu, but only your taps and commands count. A tap on a menu entry sends the bare command: a command
+the menu, but only the taps and commands of an `[[approver]]` count. A tap on a menu entry sends the bare command: a command
 that needs NAME, such as `/pause`, then answers with the list of
 instances.
 
@@ -311,7 +311,8 @@ listener answers "Checking NAME…" and writes a check request.
 usual Apply question, or "No new commit (the applied commit is …)", or
 "NAME is paused" / "NAME is off" (then nothing is fetched).
 
-- Only your user ID in your chat counts. The text must be exactly
+- Only an approver of the instance (its `approvers`, below), in your
+  chat, counts. The text must be exactly
   `/check` or `/check NAME`. Other messages get no request. Edited messages
   do not count.
 - `/check` never applies anything in `ask` mode: it only fetches and asks.
@@ -319,7 +320,9 @@ usual Apply question, or "No new commit (the applied commit is …)", or
   as the timer would a few minutes later.
 - Root allows at most one run per minute from `/check`. More requests in
   that minute are dropped, with one reply. The listener also takes at most
-  one `/check` per instance in 10 seconds.
+  one `/check` per instance and sender in 10 seconds, and at most 6
+  commands per instance in a minute, 3 of them from one sender, plus 4
+  `/pause`.
 - `pullgate-check@NAME.path` stops after 10 starts in a minute. Then
   `/check` waits for the timer until you run
   `systemctl reset-failed pullgate-check@NAME.path` and
@@ -346,8 +349,9 @@ usual Apply question, or "No new commit (the applied commit is …)", or
   refused is not asked again from Telegram; root can, with
   `pullgate status NAME --ask-again`.
 
-As with `/check`, only your user ID in your chat counts, and the listener
-only writes a small request file; root does the work.
+As with `/check`, only an approver of the instance, in your chat, counts,
+and the listener only writes a small request file; root checks who sent
+it and does the work.
 
 ## Check the setup from Telegram: `/doctor`
 
@@ -947,12 +951,14 @@ chat_id = 123456789          # the private chat with you, or a group
 name = "owner"
 channel = "telegram"
 id = "123456789"             # the Telegram user ID, as a string
-update = true                # may send commands and approve /update
+update = true                # may send /update and approve an update
 ```
 
-Add an `[[approver]]` for each other person who may tap Apply or Skip in
-that chat. Only an approver with `update = true` may send commands
-(`/check`, `/status`, `/pause`, …) and approve an update of pullgate.
+Add an `[[approver]]` for each other person who may tap Apply or Skip,
+or send commands (`/check`, `/status`, `/pause`, …), in that chat. Each
+command names who sent it, and an instance takes it only from one of its
+`approvers` (below). Only an approver with `update = true` may send
+`/update` and approve an update of pullgate.
 
 An instance config may allow only some of them, by name:
 
@@ -961,6 +967,8 @@ approvers = ["owner"]        # default: every [[approver]]
 ```
 
 A tap of anyone else is refused and logged, and the question stays open.
+A command of anyone else (`/pause NAME`, `/check`, …) is dropped for that
+instance and logged on the host.
 A config that nobody can approve (an empty list, a name that is not an
 `[[approver]]`) is an error: the instance does not run, and
 `pullgate doctor` names it. A recipe cannot set `approvers`.

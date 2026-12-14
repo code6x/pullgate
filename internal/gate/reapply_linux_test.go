@@ -3,6 +3,7 @@ package gate
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -65,7 +66,7 @@ if [ -e `+c+`/fail-apply ]; then exit 2; fi
 
 func (f *fixture) requestReapply() {
 	f.t.Helper()
-	if err := f.env.Spool.WriteRequest(spool.RequestReapply); err != nil {
+	if err := f.env.Spool.WriteRequest(spool.RequestReapply, fixtureApprover); err != nil {
 		f.t.Fatal(err)
 	}
 }
@@ -102,7 +103,7 @@ func TestReapplyAskNotice(t *testing.T) {
 	f.setDrift("1", "x\n")
 	f.drift()
 	ms := f.outbox()
-	if len(ms) != 1 || ms[0].Kind != spool.KindDrift || !ms[0].Expires.Equal(f.now.Add(24*time.Hour)) || ms[0].Code != "" {
+	if len(ms) != 1 || ms[0].Kind != spool.KindDrift || !ms[0].Expires.Equal(f.now.Add(24*time.Hour)) || ms[0].Code != "" || !slices.Equal(ms[0].Approvers, []string{fixtureApprover}) {
 		t.Fatalf("a drift notice with the button: %+v", ms)
 	}
 	checkRepoText(t, ms)

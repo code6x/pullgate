@@ -278,6 +278,12 @@ func (e *Env) driftNotice(rec *state.Drift, now time.Time, text string, button b
 	m := spool.Message{Kind: spool.KindNotice, Text: e.head() + "\n" + text}
 	if button {
 		m.Kind, m.Expires = spool.KindDrift, now.Add(ReapplyMaxAge)
+		// The approvers whose tap root takes, so that the channel leaves
+		// the button for them when someone else taps it (DESIGN.md
+		// section 30). Root checks the tap itself.
+		if e.Approval != nil {
+			m.Approvers = e.Approval.IDs(e.Approval.Inbox())
+		}
 	}
 	if _, err := e.Spool.Send(e.Owners.ListenerGID, m); err != nil {
 		e.Log.Error("write a drift notice to the outbox", "err", err)

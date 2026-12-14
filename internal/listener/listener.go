@@ -55,6 +55,9 @@ type DriftNotice struct {
 	Text     string    `json:"text"`
 	TextHash string    `json:"text_hash"` // SHA-256 of the text Telegram gave back
 	Expires  time.Time `json:"expires"`
+	// Approvers are the IDs whose tap root takes (DESIGN.md section 30).
+	// A tap of another approver of the channel leaves the button.
+	Approvers []string `json:"approvers,omitempty"`
 }
 
 // ReapplyData is the callback data of the re-apply button.
@@ -92,9 +95,10 @@ type Listener struct {
 
 	mu        sync.Mutex
 	st        State
-	lastCheck map[string]time.Time // in memory: the last check request per instance
-	lastHint  time.Time            // in memory: the last "Not a command" reply
-	lastHelp  time.Time            // in memory: the last /help reply
+	lastCheck map[string]time.Time   // in memory: the last check request per instance
+	wakes     map[string][]time.Time // in memory: the request writes of the last minute, per instance and per instance and sender
+	lastHint  time.Time              // in memory: the last "Not a command" reply
+	lastHelp  time.Time              // in memory: the last /help reply
 }
 
 func hash(s string) string {
@@ -382,7 +386,7 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 				keep = append(keep, d)
 			}
 		}
-		l.st.Drift = append(keep, DriftNotice{Instance: inst, MsgID: msg.MessageID, Text: m.Text, TextHash: hash(msg.Text), Expires: m.Expires})
+		l.st.Drift = append(keep, DriftNotice{Instance: inst, MsgID: msg.MessageID, Text: m.Text, TextHash: hash(msg.Text), Expires: m.Expires, Approvers: m.Approvers})
 		l.Log.Info("drift notice sent", "instance", inst)
 		return nil
 	default:
@@ -465,8 +469,8 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 	var d *DriftNotice
 	why := ""
 	switch {
-	case !l.commander(cq.From.ID):
-		why = "not an approver with update = true"
+	case !l.approver(cq.From.ID):
+		why = "not an approver of the channel"
 	case cq.Message == nil || cq.Message.Chat.ID != l.Cfg.ChatID:
 		why = "not the configured chat"
 	default:
@@ -482,6 +486,13 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 			why, d = "the message text was changed", nil
 		case !l.now().Before(d.Expires):
 			why, d = "the drift notice is too old", nil
+		case len(d.Approvers) > 0 && !slices.Contains(d.Approvers, strconv.FormatInt(cq.From.ID, 10)):
+			// Root would refuse it: the button stays for the others.
+			why, d = "not an approver of this instance", nil
+		case len(d.Approvers) == 0 && !l.commander(cq.From.ID):
+			// A notice of an older pullgate names no approvers: its
+			// button keeps the old rule, update = true.
+			why, d = "a drift notice without its approvers needs an approver with update = true", nil
 		}
 	}
 	if d == nil {
@@ -489,7 +500,12 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 		return Closed
 	}
 	inst := d.Instance
-	if err := l.dirs(inst).WriteRequest(spool.RequestReapply); err != nil {
+	if !l.dirs(inst).Pending(spool.RequestReapply) && !l.wake(inst, cq.From.ID) {
+		// The button stays: the limit of the path unit (section 8).
+		l.Log.Info("tap ignored", "reason", "too many requests for the instance in the last minute", "from", cq.From.ID)
+		return "Too many requests for " + inst + " in the last minute. Tap again in a minute."
+	}
+	if err := l.dirs(inst).WriteRequest(spool.RequestReapply, strconv.FormatInt(cq.From.ID, 10)); err != nil {
 		l.Log.Error("write the re-apply request", "instance", inst, "err", err)
 		return "Error: the request was not saved. Tap again."
 	}
@@ -571,7 +587,8 @@ func firstWord(s string) string {
 }
 
 // request writes a status or pause request. Like /check, the file holds
-// no data from the message: root reads its own state and acts.
+// no data from the message but the command and the approver who sent it:
+// root checks the approver, reads its own state and acts.
 func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botCommand) {
 	kind := c.Do
 	f := strings.Fields(m.Text)
@@ -594,15 +611,23 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 		l.lastCheck = map[string]time.Time{}
 	}
 	now := l.now()
-	var ok, soon, failed []string
+	var ok, soon, full, failed []string
 	for _, n := range names {
-		key := kind + ":" + n
-		// Root answers each at most once a minute; so does the listener.
+		// Root answers each at most once a minute; so does the listener,
+		// for each sender: an approver whom root refuses for an instance
+		// must not hold back the approvers whom it takes.
+		key := kind + ":" + n + ":" + strconv.FormatInt(m.From.ID, 10)
 		if d := now.Sub(l.lastCheck[key]); d < RequestGap && d > -RequestGap {
 			soon = append(soon, n)
 			continue
 		}
-		if err := l.dirs(n).WriteRequest(kind); err != nil {
+		// /pause is the safety stop: it has its own count. A request
+		// added to a file that root has not read yet starts nothing new.
+		if !l.dirs(n).Pending(kind) && !l.wakeFor(kind, n, m.From.ID) {
+			full = append(full, n)
+			continue
+		}
+		if err := l.dirs(n).WriteRequest(kind, strconv.FormatInt(m.From.ID, 10)); err != nil {
 			l.Log.Error("write the "+kind+" request", "instance", n, "err", err)
 			failed = append(failed, n)
 			continue
@@ -625,10 +650,80 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 	if len(soon) > 0 {
 		text = append(text, "<b>"+html.EscapeString(strings.Join(soon, ", "))+"</b>: this was asked a few seconds ago. Wait for its answer.")
 	}
+	if len(full) > 0 {
+		text = append(text, fullText(full))
+	}
 	if len(failed) > 0 {
 		text = append(text, "Error: the request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check the journal of the listener, and that the host ran pullgate once for it.")
 	}
 	l.sendReply(ctx, m, strings.Join(text, "\n"))
+}
+
+// The most request writes in one minute for an instance, and for one
+// sender on it, and the most new /pause files a minute for an instance.
+// Each write can start pullgate-check@NAME.path, which stops after
+// TriggerLimitBurst=10 starts in 60 seconds; so all of them together
+// stay at it (6 + 4), one sender can use only half of the 6, and /pause,
+// the safety stop, has its own 4.
+const (
+	MaxWakesPerMinute       = 6
+	MaxSenderWakesPerMinute = 3
+	MaxPauseWakesPerMinute  = 4
+)
+
+// fullText is the reply for the instances whose requests of the last
+// minute are at the limit: nothing was sent to them.
+func fullText(names []string) string {
+	return "<b>" + html.EscapeString(strings.Join(names, ", ")) + "</b>: not sent. There were too many requests in the last minute. Send it again in a minute."
+}
+
+// wakeFor is wake, with the own count of /pause.
+func (l *Listener) wakeFor(kind, inst string, from int64) bool {
+	if kind != spool.RequestPause {
+		return l.wake(inst, from)
+	}
+	if l.wakes == nil {
+		l.wakes = map[string][]time.Time{}
+	}
+	now, key := l.now(), "pause:"+inst
+	var keep []time.Time
+	for _, t := range l.wakes[key] {
+		if d := now.Sub(t); d < time.Minute && d > -time.Minute {
+			keep = append(keep, t)
+		}
+	}
+	if len(keep) >= MaxPauseWakesPerMinute {
+		l.wakes[key] = keep
+		return false
+	}
+	l.wakes[key] = append(keep, now)
+	return true
+}
+
+// wake reports whether a request for the instance from the sender may be
+// written now, and counts it when it may.
+func (l *Listener) wake(inst string, from int64) bool {
+	if l.wakes == nil {
+		l.wakes = map[string][]time.Time{}
+	}
+	now := l.now()
+	recent := func(key string) []time.Time {
+		var keep []time.Time
+		for _, t := range l.wakes[key] {
+			if d := now.Sub(t); d < time.Minute && d > -time.Minute {
+				keep = append(keep, t)
+			}
+		}
+		l.wakes[key] = keep
+		return keep
+	}
+	sender := inst + ":" + strconv.FormatInt(from, 10)
+	if len(recent(inst)) >= MaxWakesPerMinute || len(recent(sender)) >= MaxSenderWakesPerMinute {
+		return false
+	}
+	l.wakes[inst] = append(l.wakes[inst], now)
+	l.wakes[sender] = append(l.wakes[sender], now)
+	return true
 }
 
 // HintGap is the least time between two "Not a command" replies, so that a
@@ -661,8 +756,10 @@ func (l *Listener) helpText() string {
 	), "\n")
 }
 
-// command handles a message. Only "/check" or "/check NAME" of the owner,
-// in the chat, unedited, counts. The text of a message is never logged.
+// command handles a message. Only a command of the fixed list from an
+// approver of the channel, in the chat, unedited, counts. A command
+// without a name goes to every instance: root leaves out each instance
+// whose approvers do not hold the sender (DESIGN.md section 30). The text of a message is never logged.
 func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	names, why, help, c := l.checkNames(m)
 	if why == doHelp {
@@ -677,9 +774,14 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 		return
 	}
 	if why == doUpdate {
-		if l.NoUpdate {
+		switch {
+		case !l.commander(m.From.ID):
+			// Root checks it again: an update needs update = true.
+			l.Log.Info("message ignored", "reason", "/update needs an approver with update = true", "from", fromID(m))
+			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> may send /update.")
+		case l.NoUpdate:
 			l.sendReply(ctx, m, "Update the Windows agent on the host using the release installer.")
-		} else {
+		default:
 			l.update(ctx, m)
 		}
 		return
@@ -706,22 +808,27 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 		}
 		return
 	}
-	var ok, failed, soon []string
+	var ok, failed, soon, full []string
 	if l.lastCheck == nil {
 		l.lastCheck = map[string]time.Time{}
 	}
 	now := l.now()
 	for _, n := range names {
-		if d := now.Sub(l.lastCheck[n]); d < CheckGap && d > -CheckGap {
+		key := n + ":" + strconv.FormatInt(m.From.ID, 10) // per sender, as in request
+		if d := now.Sub(l.lastCheck[key]); d < CheckGap && d > -CheckGap {
 			soon = append(soon, n)
 			continue
 		}
-		if err := l.dirs(n).WriteCheck(); err != nil {
+		if !l.dirs(n).Pending(spool.CheckFile) && !l.wake(n, m.From.ID) {
+			full = append(full, n)
+			continue
+		}
+		if err := l.dirs(n).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
 			l.Log.Error("write the check request", "instance", n, "err", err)
 			failed = append(failed, n)
 			continue
 		}
-		l.lastCheck[n] = now
+		l.lastCheck[key] = now
 		ok = append(ok, n)
 	}
 	l.Log.Info("check request taken", "instances", ok)
@@ -731,6 +838,9 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	}
 	if len(soon) > 0 {
 		text = append(text, "<b>"+html.EscapeString(strings.Join(soon, ", "))+"</b>: a check was asked a few seconds ago. Wait for its answer.")
+	}
+	if len(full) > 0 {
+		text = append(text, fullText(full))
 	}
 	if len(failed) > 0 {
 		text = append(text, "Error: the check request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check the journal of the listener, and that the host ran pullgate once for it.")
@@ -743,8 +853,8 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 // other than /check, why is its Do and the command is returned too.
 func (l *Listener) checkNames(m *telegram.Message) ([]string, string, bool, *botCommand) {
 	switch {
-	case m.From == nil || !l.commander(m.From.ID):
-		return nil, "not an approver with update = true", false, nil
+	case m.From == nil || !l.approver(m.From.ID):
+		return nil, "not an approver of the channel", false, nil
 	case m.Chat.ID != l.Cfg.ChatID:
 		return nil, "not the configured chat", false, nil
 	case m.EditDate != 0:
@@ -788,9 +898,9 @@ func (l *Listener) approver(id int64) bool {
 	return ok && id > 0
 }
 
-// commander is true for an approver with update = true. Until commands
-// name their approver (code6x/pullgate#137), only such an approver may
-// send a command or tap a drift button: as the owner_id of the old form.
+// commander is true for an approver with update = true: only such an
+// approver may send /update or tap a question about an update. Root
+// checks it again.
 func (l *Listener) commander(id int64) bool {
 	_, ok := l.Cfg.UpdateApprover(l.channel(), strconv.FormatInt(id, 10))
 	return ok && id > 0
@@ -822,7 +932,7 @@ func (l *Listener) update(ctx context.Context, m *telegram.Message) {
 		l.sendReply(ctx, m, "A look for a new release was asked a few seconds ago. Wait for its answer.")
 		return
 	}
-	if err := l.dirs(spool.SelfName).WriteCheck(); err != nil {
+	if err := l.dirs(spool.SelfName).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
 		l.Log.Error("write the update request", "err", err)
 		l.sendReply(ctx, m, "Error: the /update request was not saved. pullgate-update.service makes its directory on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-update.timer pullgate-update.path</code> and <code>systemctl start pullgate-update.service</code>, then send /update again.")
 		return

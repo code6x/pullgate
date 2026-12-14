@@ -22,7 +22,7 @@ import (
 const (
 	owner = 111
 	// helper is an approver without update = true: it may tap a
-	// question, but not send a command.
+	// question and send a command, but not /update.
 	helper = 333
 	chat   = 222
 	inst   = "config-repo"
@@ -333,7 +333,7 @@ func TestCheckCommandWritesRequests(t *testing.T) {
 	if len(ms) != 1 || !strings.Contains(ms[0].Text, "Checking <b>"+inst2+"</b>") || ms[0].ReplyTo == 0 {
 		t.Fatalf("the reply must say checking: %+v", ms)
 	}
-	if n, bad, err := d2.TakeChecks(os.Geteuid()); n != 1 || len(bad) != 0 || err != nil {
+	if n, bad, err := d2.TakeChecks(os.Geteuid(), allowAll); n != 1 || len(bad) != 0 || err != nil {
 		t.Fatalf("the request must be valid for root: %d %v %v", n, bad, err)
 	}
 	f.now = f.now.Add(CheckGap)
@@ -460,7 +460,7 @@ func TestHintOncePerMinute(t *testing.T) {
 func TestReplayedUpdateIsIgnored(t *testing.T) {
 	f := newL(t)
 	f.say(owner, chat, "/check", false)
-	if _, _, err := f.d.TakeChecks(os.Geteuid()); err != nil {
+	if _, _, err := f.d.TakeChecks(os.Geteuid(), allowAll); err != nil {
 		t.Fatal(err)
 	}
 	f.now = f.now.Add(time.Minute) // past CheckGap
@@ -481,7 +481,7 @@ func TestReplayedUpdateIsIgnored(t *testing.T) {
 	}
 	// A new, lower ID (Telegram starts again after a quiet week) counts.
 	f.l.Update(context.Background(), telegram.Update{UpdateID: 1000000 + 7, Message: &telegram.Message{MessageID: 2, From: &telegram.User{ID: owner}, Chat: telegram.Chat{ID: chat}, Text: "/check"}})
-	_, _, _ = f.d.TakeChecks(os.Geteuid())
+	_, _, _ = f.d.TakeChecks(os.Geteuid(), allowAll)
 	f.now = f.now.Add(time.Minute)
 	f.l.Update(context.Background(), telegram.Update{UpdateID: 5, Message: &telegram.Message{MessageID: 3, From: &telegram.User{ID: owner}, Chat: telegram.Chat{ID: chat}, Text: "/check"}})
 	if !f.d.HasCheck() || f.l.st.Offset != 6 {
@@ -492,7 +492,7 @@ func TestReplayedUpdateIsIgnored(t *testing.T) {
 func TestCheckGapInTheListener(t *testing.T) {
 	f := newL(t)
 	f.say(owner, chat, "/check", false)
-	_, _, _ = f.d.TakeChecks(os.Geteuid())
+	_, _, _ = f.d.TakeChecks(os.Geteuid(), allowAll)
 	f.now = f.now.Add(CheckGap / 2)
 	f.say(owner, chat, "/check "+inst, false)
 	if f.d.HasCheck() {
@@ -565,7 +565,7 @@ func TestUpdateCommand(t *testing.T) {
 	if len(ms) != n+1 || !strings.Contains(ms[n].Text, "Looking for a new release") || ms[n].ReplyTo == 0 {
 		t.Fatalf("the reply must say it looks: %+v", ms[n:])
 	}
-	if c, bad, err := self.TakeChecks(os.Geteuid()); c != 1 || len(bad) != 0 || err != nil {
+	if c, bad, err := self.TakeChecks(os.Geteuid(), allowAll); c != 1 || len(bad) != 0 || err != nil {
 		t.Fatalf("the request must be valid for root: %d %v %v", c, bad, err)
 	}
 	// A second /update within CheckGap writes nothing.
@@ -631,8 +631,8 @@ func TestStatusAndPauseCommands(t *testing.T) {
 	f, d2 := newL2(t)
 	f.say(owner, chat, "/status", false)
 	f.say(owner, chat, "/pause "+inst2+" for the night", false)
-	r1, _, _ := f.d.TakeRequests(os.Geteuid())
-	r2, bad, err := d2.TakeRequests(os.Geteuid())
+	r1, _, _ := f.d.TakeRequests(os.Geteuid(), allowAll)
+	r2, bad, err := d2.TakeRequests(os.Geteuid(), allowAll)
 	if r1 != (spool.Requests{Status: 1}) || r2 != (spool.Requests{Status: 1, Pause: 1}) || len(bad) != 0 || err != nil {
 		t.Fatalf("requests: %+v %+v %v %v", r1, r2, bad, err)
 	}
@@ -651,7 +651,7 @@ func TestStatusAndPauseCommands(t *testing.T) {
 	// The same command within CheckGap is not written again.
 	f.say(owner, chat, "/status "+inst, false)
 	f.say(owner, chat, "/status "+inst, false)
-	if r, _, _ := f.d.TakeRequests(os.Geteuid()); r.Status != 0 {
+	if r, _, _ := f.d.TakeRequests(os.Geteuid(), allowAll); r.Status != 0 {
 		t.Fatal("a second /status within CheckGap must not write")
 	}
 }
@@ -678,7 +678,7 @@ func TestResumeAndAskAgainCommands(t *testing.T) {
 	f.say(owner, chat, "/resume", false)               // needs a name
 	f.say(owner, chat, "/ask-again "+inst+" x", false) // no more words
 	f.say(999, chat, "/resume "+inst, false)           // not the owner
-	r, bad, err := f.d.TakeRequests(os.Geteuid())
+	r, bad, err := f.d.TakeRequests(os.Geteuid(), allowAll)
 	if r != (spool.Requests{Resume: 1, AskAgain: 1}) || len(bad) != 0 || err != nil {
 		t.Fatalf("requests: %+v %v %v", r, bad, err)
 	}
@@ -721,7 +721,7 @@ func TestReapplyTapWritesOnlyTheRequest(t *testing.T) {
 		t.Fatalf("the drift notice has one button: %+v", sent)
 	}
 	f.tap(owner, chat, msg, ReapplyData)
-	if got := f.checkFiles(); len(got) != 1 || got[spool.RequestReapply] != "reapply\n" {
+	if got := f.checkFiles(); len(got) != 1 || got[spool.RequestReapply] != `{"command":"reapply","approvers":["111"]}`+"\n" {
 		t.Fatalf("check files: %v", got)
 	}
 	if es := f.approvals(); len(es) != 0 {
@@ -794,9 +794,9 @@ func sameApproval(a, b spool.Approval) bool {
 }
 
 // TestApproversOfTheChannel: any [[approver]] of the channel may tap a
-// question, and the decision names the approver, so root can check the
-// subset of the instance. Only an approver with update = true may send
-// a command until commands name their approver (DESIGN.md section 30).
+// question or send a command, and both name the approver, so root can
+// check the subset of the instance. Only /update needs update = true
+// (DESIGN.md section 30).
 func TestApproversOfTheChannel(t *testing.T) {
 	f := newL(t)
 	msg := f.ask(1, code)
@@ -805,13 +805,34 @@ func TestApproversOfTheChannel(t *testing.T) {
 	if len(es) != 1 || !sameApproval(es[0].Approval, spool.Approval{QuestionID: code, Action: "skip", Approver: strconv.Itoa(helper)}) {
 		t.Fatalf("the helper's tap must name the helper: %+v", es)
 	}
-	f.say(helper, chat, "/check", false)
+	f.say(444, chat, "/check", false)
 	if f.d.HasCheck() {
-		t.Fatal("an approver without update = true must not send /check")
+		t.Fatal("a person who is no approver must not send /check")
 	}
-	f.say(owner, chat, "/check", false)
-	if !f.d.HasCheck() {
-		t.Fatal("the approver with update = true sends /check")
+	f.say(helper, chat, "/check", false)
+	if got := f.checkFiles(); got[spool.CheckFile] != `{"command":"check","approvers":["333"]}`+"\n" {
+		t.Fatalf("the helper's /check must name the helper: %v", got)
+	}
+	f.now = f.now.Add(RequestGap)
+	f.say(helper, chat, "/pause "+inst, false)
+	if got := f.checkFiles(); got[spool.RequestPause] != `{"command":"pause","approvers":["333"]}`+"\n" {
+		t.Fatalf("the helper's /pause must name the helper: %v", got)
+	}
+	self := spool.Dirs{Base: f.d.Base, Name: spool.SelfName}
+	if err := self.Ensure(uint32(os.Geteuid()), spool.Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
+		t.Fatal(err)
+	}
+	f.say(helper, chat, "/update", false)
+	if self.HasCheck() {
+		t.Fatal("an approver without update = true must not send /update")
+	}
+	if last := f.tg.Messages()[len(f.tg.Messages())-1]; !strings.Contains(last.Text, "update = true") {
+		t.Fatalf("the helper gets a reply: %q", last.Text)
+	}
+	f.say(owner, chat, "/update", false)
+	b, err := os.ReadFile(filepath.Join(self.CheckDir(), spool.CheckFile))
+	if err != nil || string(b) != `{"command":"update","approvers":["111"]}`+"\n" {
+		t.Fatalf("the owner's /update: %q %v", b, err)
 	}
 }
 
@@ -862,17 +883,185 @@ func TestUpdateQuestionNeedsAnUpdateApprover(t *testing.T) {
 	}
 }
 
-// TestReapplyTapNeedsAnUpdateApprover: the drift button is a command, so
-// only an approver with update = true may tap it.
-func TestReapplyTapNeedsAnUpdateApprover(t *testing.T) {
+// TestOthersDoNotHoldBackTheApprovers: the listener's limit of one
+// request a minute is per sender, so an approver whom root refuses for an
+// instance cannot keep its approvers from sending the same command.
+func TestOthersDoNotHoldBackTheApprovers(t *testing.T) {
+	f := newL(t)
+	f.say(helper, chat, "/pause "+inst, false)
+	f.say(helper, chat, "/check "+inst, false)
+	if got := f.checkFiles(); !strings.Contains(got[spool.RequestPause], `"333"`) || !strings.Contains(got[spool.CheckFile], `"333"`) {
+		t.Fatalf("the helper's requests: %v", got)
+	}
+	f.now = f.now.Add(time.Second)
+	f.say(owner, chat, "/pause "+inst, false)
+	f.say(owner, chat, "/check "+inst, false)
+	if got := f.checkFiles(); !strings.Contains(got[spool.RequestPause], `"111"`) || !strings.Contains(got[spool.CheckFile], `"111"`) {
+		t.Fatalf("the owner's requests must be written too: %v", got)
+	}
+	// The same sender is still limited.
+	if err := os.Remove(filepath.Join(f.d.CheckDir(), spool.RequestPause)); err != nil {
+		t.Fatal(err)
+	}
+	f.say(owner, chat, "/pause "+inst, false)
+	if _, ok := f.checkFiles()[spool.RequestPause]; ok {
+		t.Fatal("a second /pause of the same sender within a minute writes nothing")
+	}
+}
+
+// TestReapplyTapOutsideTheSubsetLeavesTheButton: root lists the approvers
+// whose tap it takes. A tap of another approver of the channel writes
+// nothing and leaves the button for them (DESIGN.md section 30).
+func TestReapplyTapOutsideTheSubsetLeavesTheButton(t *testing.T) {
+	f := newL(t)
+	if _, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindDrift, Expires: f.now.Add(24 * time.Hour), Text: "drift on <b>example-host</b>", Approvers: []string{strconv.Itoa(owner)}}); err != nil {
+		t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	ms := f.tg.Messages()
+	msg := ms[len(ms)-1].ID
+	f.tap(helper, chat, msg, ReapplyData)
+	if got := f.checkFiles(); len(got) != 0 {
+		t.Fatalf("a tap outside the subset must write nothing: %v", got)
+	}
+	f.tap(owner, chat, msg, ReapplyData)
+	if got := f.checkFiles(); got[spool.RequestReapply] != `{"command":"reapply","approvers":["111"]}`+"\n" {
+		t.Fatalf("the owner's tap must still count: %v", got)
+	}
+}
+
+// TestReapplyTapNamesItsApprover: the drift button is a command, so any
+// approver of the instance may tap it, and the request names who tapped;
+// a person who is no approver writes nothing.
+func TestReapplyTapNamesItsApprover(t *testing.T) {
+	f := newL(t)
+	if _, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindDrift, Expires: f.now.Add(24 * time.Hour), Text: "drift on <b>example-host</b>", Approvers: []string{strconv.Itoa(owner), strconv.Itoa(helper)}}); err != nil {
+		t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	ms := f.tg.Messages()
+	msg := ms[len(ms)-1].ID
+	f.tap(444, chat, msg, ReapplyData)
+	if got := f.checkFiles(); len(got) != 0 {
+		t.Fatalf("a stranger's tap must write nothing: %v", got)
+	}
+	f.tap(helper, chat, msg, ReapplyData)
+	if got := f.checkFiles(); got[spool.RequestReapply] != `{"command":"reapply","approvers":["333"]}`+"\n" {
+		t.Fatalf("the helper's tap counts and names the helper: %v", got)
+	}
+}
+
+// TestOldDriftNoticeKeepsTheOldRule: a drift notice of an older pullgate
+// names no approvers, so its button takes only an approver with update =
+// true, as before.
+func TestOldDriftNoticeKeepsTheOldRule(t *testing.T) {
 	f := newL(t)
 	msg := f.driftNotice(f.now.Add(24 * time.Hour))
 	f.tap(helper, chat, msg, ReapplyData)
 	if got := f.checkFiles(); len(got) != 0 {
-		t.Fatalf("a helper's tap must write nothing: %v", got)
+		t.Fatalf("a helper's tap on an old notice must write nothing: %v", got)
 	}
 	f.tap(owner, chat, msg, ReapplyData)
-	if got := f.checkFiles(); got[spool.RequestReapply] != "reapply\n" {
-		t.Fatalf("the owner's tap still counts: %v", got)
+	if got := f.checkFiles(); got[spool.RequestReapply] != `{"command":"reapply","approvers":["111"]}`+"\n" {
+		t.Fatalf("the owner's tap counts: %v", got)
+	}
+}
+
+// allowAll accepts every command, for tests that only count requests.
+func allowAll(string, string) string { return "" }
+
+// TestWakesStayBelowTheTriggerLimit: all approvers together write at most
+// MaxWakesPerMinute requests a minute for an instance, and one sender at
+// most MaxSenderWakesPerMinute, so the path unit never reaches its
+// trigger limit and one approver cannot use up the minute of the others.
+// /pause, the safety stop, is never held back by it.
+func TestWakesStayBelowTheTriggerLimit(t *testing.T) {
+	f := newL(t)
+	send := func(from int64, text string) bool {
+		t.Helper()
+		_ = os.RemoveAll(f.d.CheckDir()) // root took the last one
+		if err := os.Mkdir(f.d.CheckDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		f.now = f.now.Add(time.Second)
+		f.say(from, chat, text, false)
+		return len(f.checkFiles()) > 0
+	}
+	cmds := []string{"/check " + inst, "/status " + inst, "/doctor " + inst, "/resume " + inst, "/ask_again " + inst}
+	count := func(from int64) int {
+		n := 0
+		for _, c := range cmds {
+			if send(from, c) {
+				n++
+			}
+		}
+		return n
+	}
+	if n := count(helper); n != MaxSenderWakesPerMinute {
+		t.Fatalf("the helper wrote %d requests in a minute, want %d", n, MaxSenderWakesPerMinute)
+	}
+	if n := count(owner); n != MaxWakesPerMinute-MaxSenderWakesPerMinute {
+		t.Fatalf("the owner wrote %d requests in the same minute, want %d", n, MaxWakesPerMinute-MaxSenderWakesPerMinute)
+	}
+	if last := f.tg.Messages()[len(f.tg.Messages())-1]; !strings.Contains(last.Text, "not sent") {
+		t.Fatalf("over the limit the reply says that nothing was sent: %q", last.Text)
+	}
+	if !send(owner, "/pause "+inst) {
+		t.Fatal("/pause must be written in a full minute")
+	}
+	// A request added to a file that root has not read yet starts
+	// nothing new, so it is written in a full minute too.
+	if err := f.d.WriteRequest(spool.RequestAskAgain, strconv.Itoa(owner)); err != nil {
+		t.Fatal(err)
+	}
+	f.l.lastCheck = nil // only the minute is full, not the gap
+	f.say(helper, chat, "/ask_again "+inst, false)
+	if got := f.checkFiles()[spool.RequestAskAgain]; got != `{"command":"ask_again","approvers":["111","333"]}`+"\n" {
+		t.Fatalf("the helper's request must be added: %q", got)
+	}
+	// A drift tap counts too, and over the limit the button stays.
+	if _, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindDrift, Expires: f.now.Add(24 * time.Hour), Text: "drift on <b>example-host</b>", Approvers: []string{strconv.Itoa(owner)}}); err != nil {
+		t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	ms := f.tg.Messages()
+	drift := ms[len(ms)-1].ID
+	_ = os.RemoveAll(f.d.CheckDir()) // root took them
+	if err := os.Mkdir(f.d.CheckDir(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.tap(owner, chat, drift, ReapplyData)
+	if got := f.checkFiles(); len(got) != 0 || len(f.l.st.Drift) != 1 {
+		t.Fatalf("over the limit a drift tap writes nothing and keeps the button: %v %d", got, len(f.l.st.Drift))
+	}
+	// A minute later the owner may write again.
+	f.now = f.now.Add(time.Minute)
+	if !send(owner, "/status "+inst) {
+		t.Fatal("a minute later the owner's /status must be written")
+	}
+}
+
+// TestPauseHasItsOwnCount: /pause has its own count of new files a
+// minute per instance, so all writes together stay at the trigger limit
+// of the path unit (TriggerLimitBurst=10).
+func TestPauseHasItsOwnCount(t *testing.T) {
+	if MaxWakesPerMinute+MaxPauseWakesPerMinute > 10 {
+		t.Fatal("the counts must stay at the trigger limit of the path unit")
+	}
+	f := newL(t)
+	for i := range MaxPauseWakesPerMinute {
+		if !f.l.wakeFor(spool.RequestPause, inst, int64(1000+i)) {
+			t.Fatalf("pause %d must be allowed", i+1)
+		}
+	}
+	if f.l.wakeFor(spool.RequestPause, inst, 2000) {
+		t.Fatal("one more new /pause file in the minute must wait")
+	}
+	if !f.l.wakeFor(spool.RequestStatus, inst, 2000) {
+		t.Fatal("the other commands have their own count")
+	}
+	f.now = f.now.Add(time.Minute)
+	if !f.l.wakeFor(spool.RequestPause, inst, 2000) {
+		t.Fatal("a minute later /pause is allowed again")
 	}
 }

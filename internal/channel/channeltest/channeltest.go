@@ -506,10 +506,36 @@ func (s *suite) others(t *testing.T, d spool.Dirs) {
 			if d.HasCheck() {
 				t.Fatal("a person who is no approver made a check request")
 			}
-			s.h.Chat.Command(s.h.Approver, "check", inst)
+			// A command names its approver, and root checks it: an
+			// approver without update = true may send /check too.
+			s.h.Chat.Command(s.h.Helper, "check", inst)
 			s.eventually(t, "write the check request", d.HasCheck)
-			if n, bad, err := d.TakeChecks(os.Geteuid()); err != nil || len(bad) != 0 || n != 1 {
+			var who []string
+			allow := func(cmd, approver string) string {
+				who = append(who, cmd+":"+approver)
+				return ""
+			}
+			if n, bad, err := d.TakeChecks(os.Geteuid(), allow); err != nil || len(bad) != 0 || n != 1 {
 				t.Fatalf("check requests: %d %v %v", n, bad, err)
+			}
+			if want := []string{spool.CommandCheck + ":" + s.h.Helper}; !slices.Equal(who, want) {
+				t.Fatalf("the check request names %q, want %q", who, want)
+			}
+			// An update needs update = true.
+			up := spool.Dirs{Base: s.spool, Name: spool.SelfName}
+			s.h.Chat.Command(s.h.Helper, "update", "")
+			time.Sleep(time.Second)
+			if up.HasCheck() {
+				t.Fatal("an approver without update = true made an update request")
+			}
+			s.h.Chat.Command(s.h.Approver, "update", "")
+			s.eventually(t, "write the update request", up.HasCheck)
+			who = nil
+			if n, bad, err := up.TakeChecks(os.Geteuid(), allow); err != nil || len(bad) != 0 || n != 1 {
+				t.Fatalf("update requests: %d %v %v", n, bad, err)
+			}
+			if want := []string{spool.CommandUpdate + ":" + s.h.Approver}; !slices.Equal(who, want) {
+				t.Fatalf("the update request names %q, want %q", who, want)
 			}
 		})
 	}

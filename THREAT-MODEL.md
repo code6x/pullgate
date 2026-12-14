@@ -127,10 +127,18 @@ directory has the setgid bit. So the run unit keeps `RestrictSUIDSGID=yes`
 (DESIGN.md section 4).
 
 *Check requests.* The listener can also write check requests at any time,
-without the owner. A request holds no data: root checks it like an
-approval (`O_NOFOLLOW`, regular file, owned by the listener, at most 64
-bytes) and also needs the fixed name and content. It cannot name a SHA,
-an instance other than its own directory, or an action. It can only start
+without the owner. A request holds only a command and an approver ID:
+root checks it like an approval (`O_NOFOLLOW`, regular file, owned by the
+listener, at most 32 KiB, strict JSON), needs a known name with its
+own command, and an approver of the channel in the instance's
+`approvers` (`update = true` for `/update`). A later request adds its
+approver to a file that root has not read yet, so a refused request
+cannot replace one that root takes. A run that the path unit started
+only for refused or bad files is a normal (timer) run, with no reply, at
+most once a minute (it counts against the limit of T18); a refused
+`/update` makes root look for nothing. As for a decision, root
+believes the listener about who sent it. It cannot name a SHA, an
+instance other than its own directory, or an action. It can only start
 the normal run sooner, with the same sandbox, lock and rules. Root keeps
 the limit (one run per minute from requests) in its own state, so the
 listener cannot make root fetch more often by writing files; a bad file
@@ -138,7 +146,8 @@ is not a request (T18).
 
 *Re-apply requests.* With `[drift] reapply = "ask"` (DESIGN.md section
 25), the listener can also write the request `check/reapply`, a check
-request with the fixed content `reapply\n`. Root asks the normal question
+request with the command `reapply` and the approver who tapped, which
+root checks against the instance's `approvers`. Root asks the normal question
 about the **applied** SHA only when its own drift record says that the
 last drift run found a drift on that SHA, not older than 24 hours, and the
 instance is not paused, off, broken or held, has no open question, and is
@@ -449,12 +458,13 @@ removed and logged. The path unit then has nothing left and stops.
 protect it. It needs none, because it cannot cause an apply: it only
 starts the normal run, which asks (or, in `auto` mode, does what the timer
 does). Only the listener user can write the directory. Root needs the
-listener as owner, a regular file through `O_NOFOLLOW`, at most 64 bytes,
-the name `request` and the content `check\n`. Root removes every file in
+listener as owner, a regular file through `O_NOFOLLOW`, at most 32 KiB,
+the name `request` and the command `check` with an approver of the
+instance. Root removes every file in
 the directory before it acts, and a bad file is not a request.
 `pullgate apply` never reads this directory, and a check request put in
 the inbox is a bad approval. A run that finds only bad files removes them
-and goes on as a normal run, without a reply. The limit of T18 holds for
+and goes on as a normal run, without a reply, at most once a minute. The limit of T18 holds for
 every valid request; the trigger limit of the path unit holds for every
 file.
 
@@ -648,9 +658,11 @@ pass the limit. Many `/check` messages before root reads them are one
 file (a fixed name). The path unit starts the same run unit as the timer,
 and systemd never starts it twice at once; the lock keeps a run and an
 apply apart. A run that sees a request while the lock is held waits for
-it, instead of starting again and again. The listener writes at most one
-request per instance in 10 seconds, so a burst of `/check` from the owner
-does not reach the trigger limit of the path unit.
+it, instead of starting again and again. The listener writes at most 6
+request files per instance in a minute, 3 of them from one sender, and 4
+new `/pause` files, so a
+burst of commands from the approvers does not reach the trigger limit of
+the path unit, and one approver cannot use up the minute of the others.
 
 *Left.* One fetch per minute, and one reply per minute. A taken-over
 listener can write requests fast enough to hit the trigger limit of the
@@ -664,8 +676,11 @@ a minute allows one more run.
 *Attack.* Someone with the bot token, or a compromised listener, sends
 `/status` or `/pause`, or writes the request files directly.
 
-*Defense and what is left.* The request files hold only their kind; root
-reads its own state and acts. So the most they can do:
+*Defense and what is left.* The request files hold only their kind and
+the approver who sent it; root checks that approver against the
+instance's `approvers`, reads its own state and acts. A listener can name
+any approver of its channel, so the instance subset limits a stolen
+approver account, not a compromised listener. So the most they can do:
 
 - **See a status**: the mode, the SHAs, the open question, the pause and
   broken reasons. With the token they can read the questions anyway, which
@@ -679,6 +694,31 @@ reads its own state and acts. So the most they can do:
   the file with a hard link, which fails if the name exists), so a
   `/pause` cannot replace the reason of a safety pause, and a later
   limited `/resume` (code6x/pullgate#33) cannot use it to lift one.
+- **Commands of other approvers.** Any approver of an instance may send
+  its commands, not only one with `update = true`: `/check`, `/status`,
+  `/pause`, `/resume` (which lifts a `/pause` that another approver
+  sent), `/ask_again`, `/doctor` and the drift button. An approver
+  outside the instance's `approvers` cannot; and the listener limits
+  each sender on its own, so such an approver cannot hold back the
+  requests of the others either. Root believes the listener about who
+  sent a command, as for a decision (T1).
+
+  *Left.* The listener does not know the subsets, so approvers outside
+  an instance's subset count toward its limits too. Two of them can keep
+  its 6 request writes of a minute in use (3 each), so the other commands
+  for it get "not sent" for as long as they go on; four of them, each
+  with one `/pause` a minute, can do the same to `/pause`. One of them
+  can also send a refused `/check` each minute: root then fetches (as
+  the timer would) and drops an approved `/check` in the same minute with
+  "a check ran less than a minute ago". Root still refuses all of theirs.
+  The owner can always pause as root (`pullgate status NAME --pause`). And when root
+  takes a request file while the listener adds an approver to it, the
+  approvers that root took can go into the new file once more: their
+  command runs a second time, a second later. That is harmless for every
+  command but `/resume`: a `/resume` run twice can lift a `/pause` from
+  Telegram that came in between, never a pause by root or pullgate. The
+  window is the time between the listener's read and its write of one
+  small file.
 
 *`/doctor`* (code6x/pullgate#50). A token holder or a compromised
 listener can make root run the checks of `pullgate doctor` that need no
@@ -731,8 +771,8 @@ listener, so a refused menu cannot be used to stop the questions.
 *Attack or accident.* Someone sends the bot messages to learn what it runs,
 or the owner's client sends many messages.
 
-*Defense.* Only the owner, in the owner's chat, gets an answer: `/help`, the
-usage text of `/check`, or "Not a command". Others get nothing, so the bot
+*Defense.* Only an `[[approver]]` of the channel, in the owner's chat,
+gets an answer: `/help`, the usage text of `/check`, or "Not a command". Others get nothing, so the bot
 does not tell strangers that it exists. The `/help` text is fixed: the
 commands, the instance names and the `pullgate status` commands. It holds
 no secret, no path and nothing about the host beyond the instance names,
@@ -791,8 +831,10 @@ test uses fake download and attestation tools on the throwaway runner
 (DESIGN.md section 14).
 
 *Attack: a stolen bot token.* The thief can send `/update` as a message,
-but only the owner's user ID in the owner's chat counts (rule 4), and a
-message holds nothing: the listener writes the six bytes `check\n`. A
+but only an approver with `update = true`, in the owner's chat, counts
+(rule 4), and a message holds nothing: the listener writes only the
+command `update` and the approver's ID, and root checks that approver
+again. A
 forged request only makes root look for a release and ask. The thief
 cannot tap as the owner (T1). Root takes the version and the SHA-256 from
 its own state, never from the approval.
@@ -1577,7 +1619,11 @@ privileges and no capabilities. So a channel that is taken over cannot
 read an instance config (also one of mode 0644), root's state or the
 folder of another channel, and cannot write outside its spool folders and
 its state folder (`test/units/first-run.sh` checks each of these under
-the real unit). The unit runs channel-exec with `ExecStart=!`, so the
+the real unit). The fourth step is built too: a command (and a tap on a
+drift button) names its approver, and root checks it against the
+channel's approvers and the instance subset (`update = true` for an
+update). So an approver without `update = true` may send `/check`, and
+an approver outside an instance's subset cannot pause it. The unit runs channel-exec with `ExecStart=!`, so the
 whole sandbox of the old listener unit still holds it and the channel
 (`ProtectSystem=strict`, `ProtectHome`, private `/tmp` and `/dev`,
 `ProtectProc=invisible`, the system call filter, the address families),
