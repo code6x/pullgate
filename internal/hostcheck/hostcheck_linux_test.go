@@ -421,6 +421,28 @@ func TestUnseenApplyResultIsSentWithIntervalOff(t *testing.T) {
 // a run of any instance holds its lock, or while an apply is in progress
 // (also one that waits for its health after a boot). It tries again on
 // the next timer run, also after a boot.
+// TestTimerInstanceListedTwice: an instance that listener.toml names
+// twice does not make every timer run busy.
+func TestTimerInstanceListedTwice(t *testing.T) {
+	f := newFx(t, "")
+	f.r.Instances = append(f.r.Instances, f.r.Instances...)
+	sd := state.Dir{Path: filepath.Join(f.base, "state", "config-repo")}
+	if err := os.MkdirAll(sd.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lock, err := sd.Lock(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sd.Save(&state.State{Version: 1}); err != nil {
+		t.Fatal(err)
+	}
+	_ = lock.Close()
+	if r := f.run(); r != OK || f.runs() != 1 {
+		t.Fatalf("run: %s, %d runs", r, f.runs())
+	}
+}
+
 func TestTimerSkipsABusyInstance(t *testing.T) {
 	f := newFx(t, "")
 	sd := state.Dir{Path: filepath.Join(f.base, "state", "config-repo")}

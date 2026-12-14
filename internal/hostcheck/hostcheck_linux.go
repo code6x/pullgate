@@ -213,7 +213,12 @@ func due(now, last time.Time, every time.Duration) bool {
 // free; else the caller closes the locks and skips the run.
 func (r *Runner) instanceLocks() ([]*os.File, string) {
 	var locks []*os.File
+	seen := map[string]bool{}
 	for _, n := range r.Instances {
+		if seen[n] {
+			continue // listed twice in listener.toml: its lock is held already
+		}
+		seen[n] = true
 		sd := state.Dir{Path: filepath.Join(r.StateBase, n)}
 		l, err := sd.LockReadOnly()
 		if errors.Is(err, fs.ErrNotExist) {
