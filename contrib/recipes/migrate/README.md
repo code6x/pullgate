@@ -363,9 +363,15 @@ adapters.
 An outside adapter may live in its own repo. It passes the conformance
 suite with its own profile and its own fake tool. Known outside adapters:
 
-- DBLift (PostgreSQL), expected (code6x/pullgate#99): `V__x.py`
-  migrations are kind `code`, `R__` files are `repeatable`, and the
-  adapter keeps the order with `--strict`.
+- [DBLift (PostgreSQL)](https://github.com/dblift/pullgate-adapter).
+  Adapter v0.1.6 passed the Pullgate 0.13.0 migrate recipe and conformance
+  tests with DBLift 5.3.0 and PostgreSQL 16. The conformance profile skips
+  `up_down_one_file` because DBLift uses a separate file for undo. Use one
+  migration writer per database.
+  Install the root-owned Python virtual environment at `/opt/dblift` on
+  the host. The adapter runs `/opt/dblift/bin/python`.
+  Versioned Python migrations are reported as `code`, and `R__` files
+  are `repeatable`. The adapter uses strict migration ordering.
 
 ## Not in this recipe
 
