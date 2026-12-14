@@ -101,8 +101,8 @@ func Serve(ctx context.Context, log *slog.Logger, op string, stdin io.Reader, st
 		return fail(2, "%s", err)
 	}
 	euid := os.Geteuid()
-	if euid == 0 {
-		return fail(78, "channel-telegram must not run as root (rule 4). Fix: give the channel its own user in the catalog; pullgate channel-exec starts it")
+	if euid == 0 || os.Getegid() == 0 {
+		return fail(78, "channel-telegram must not run as root, nor with the group root (rule 4). Fix: give the channel its own user in the catalog; pullgate channel-exec starts it")
 	}
 	cfg, err := Config(in)
 	if err != nil {

@@ -281,6 +281,23 @@ func (s *Server) Tap(from, chat, msg int64, data string) {
 	}
 }
 
+// Replay queues a tap by user from in chat on a copy of the message as
+// it was first sent (id and text, never edited), with data: a tap that
+// only the listener's own state can refuse.
+func (s *Server) Replay(from, chat, msg int64, text, data string) {
+	s.mu.Lock()
+	cp := &telegram.Message{MessageID: msg, Chat: telegram.Chat{ID: chat}, Text: text}
+	s.updates = append(s.updates, telegram.Update{UpdateID: s.nextUp, CallbackQuery: &telegram.CallbackQuery{
+		ID: "cq", From: telegram.User{ID: from}, Message: cp, Data: data,
+	}})
+	s.nextUp++
+	s.mu.Unlock()
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
 // Say queues a message with text from user from in chat, as getUpdates
 // gives it. With edited set, it comes as an edited message.
 func (s *Server) Say(from, chat int64, text string, edited bool) {

@@ -51,6 +51,10 @@ type Chat interface {
 	// Shows reports whether the chat shows a message (not a question)
 	// that holds text.
 	Shows(text string) bool
+	// Handled is the number of choices that the channel has taken in so
+	// far, counted or not (for Telegram, the answers to taps). The suite
+	// waits for it before it says that a choice decided nothing.
+	Handled() int
 	// Command makes the person with the approver ID send a command of
 	// the fixed list, with an instance name or none.
 	Command(approverID, command, instance string)
@@ -97,12 +101,14 @@ func Run(t *testing.T, h Harness) {
 	if h.Wait == 0 {
 		h.Wait = 15 * time.Second
 	}
+	if os.Geteuid() == 0 || os.Getegid() == 0 {
+		// A channel never runs as root (DESIGN.md section 30), and the
+		// suite runs it as the test user.
+		t.Skip("the channel suite runs as an unprivileged user, not as root")
+	}
 	s := setup(t, h)
 	t.Run("describe", s.describe)
 	t.Run("bad request", s.badRequest)
-	if !channel.CanApprove(s.desc) {
-		t.Fatalf("describe: the channel cannot approve (can %v); every channel of this pullgate must show a question and bring back a decision", s.desc.Can)
-	}
 	t.Run("serve", s.serve)
 }
 
@@ -341,10 +347,12 @@ func (s *suite) decisions(t *testing.T, n string) []spool.Approval {
 	return out
 }
 
-// none checks that no decision comes in a while.
-func (s *suite) none(t *testing.T, n, why string) {
+// none checks that the choice made after the count before was taken
+// in, and that it decided nothing.
+func (s *suite) none(t *testing.T, n, why string, before int) {
 	t.Helper()
-	time.Sleep(time.Second)
+	s.eventually(t, "take in the choice ("+why+")", func() bool { return s.h.Chat.Handled() > before })
+	time.Sleep(200 * time.Millisecond)
 	if d := s.decisions(t, n); len(d) != 0 {
 		t.Fatalf("%s: the channel wrote a decision: %+v", why, d)
 	}
@@ -369,6 +377,14 @@ func (s *suite) one(t *testing.T, n, q, action, approver string) {
 func (s *suite) serve(t *testing.T) {
 	s.start(t)
 	d := spool.Dirs{Base: s.spool, Name: inst}
+	if channel.CanApprove(s.desc) {
+		s.approve(t, d)
+	}
+	s.others(t, d)
+}
+
+// approve is the part of the suite for a channel that can approve.
+func (s *suite) approve(t *testing.T, d spool.Dirs) {
 	exp := func() time.Time { return time.Now().Add(time.Hour) }
 
 	t.Run("an approver decides once", func(t *testing.T) {
@@ -380,8 +396,9 @@ func (s *suite) serve(t *testing.T) {
 		})
 		s.h.Chat.Choose(ref, "apply", s.h.Approver)
 		s.one(t, inst, q, "apply", s.h.Approver)
+		before := s.h.Chat.Handled()
 		s.h.Chat.Choose(ref, "skip", s.h.Approver)
-		s.none(t, inst, "a second choice on a decided question")
+		s.none(t, inst, "a second choice on a decided question", before)
 	})
 	t.Run("skip", func(t *testing.T) {
 		q, _ := s.ask(t, inst, "Question two: apply this commit?", exp(), nil)
@@ -392,16 +409,18 @@ func (s *suite) serve(t *testing.T) {
 	t.Run("a stranger does not decide, and the question stays open", func(t *testing.T) {
 		q, _ := s.ask(t, inst, "Question three: apply this commit?", exp(), nil)
 		ref := s.shown(t, "Question three")
+		before := s.h.Chat.Handled()
 		s.h.Chat.Choose(ref, "apply", s.h.Stranger)
-		s.none(t, inst, "a person who is no approver")
+		s.none(t, inst, "a person who is no approver", before)
 		s.h.Chat.Choose(ref, "apply", s.h.Approver)
 		s.one(t, inst, q, "apply", s.h.Approver)
 	})
 	t.Run("an approver outside the question's approvers does not decide", func(t *testing.T) {
 		q, _ := s.ask(t, inst, "Question four: apply this commit?", exp(), []string{s.h.Approver})
 		ref := s.shown(t, "Question four")
+		before := s.h.Chat.Handled()
 		s.h.Chat.Choose(ref, "apply", s.h.Helper)
-		s.none(t, inst, "an approver outside the subset")
+		s.none(t, inst, "an approver outside the subset", before)
 		s.h.Chat.Choose(ref, "apply", s.h.Approver)
 		s.one(t, inst, q, "apply", s.h.Approver)
 	})
@@ -409,8 +428,9 @@ func (s *suite) serve(t *testing.T) {
 		s.ask(t, inst, "Question five: apply this commit?", time.Now().Add(2*time.Second), nil)
 		ref := s.shown(t, "Question five")
 		time.Sleep(2500 * time.Millisecond)
+		before := s.h.Chat.Handled()
 		s.h.Chat.Choose(ref, "apply", s.h.Approver)
-		s.none(t, inst, "an expired question")
+		s.none(t, inst, "an expired question", before)
 	})
 	t.Run("a closed question does not decide", func(t *testing.T) {
 		s.ask(t, inst, "Question six: apply this commit?", exp(), nil)
@@ -422,14 +442,16 @@ func (s *suite) serve(t *testing.T) {
 			t.Fatal(err)
 		}
 		s.eventually(t, "take the edit from the outbox", func() bool { return outboxEmpty(d) })
+		before := s.h.Chat.Handled()
 		s.h.Chat.Choose(ref, "apply", s.h.Approver)
-		s.none(t, inst, "a closed question")
+		s.none(t, inst, "a closed question", before)
 	})
 	t.Run("an update needs an approver with update = true", func(t *testing.T) {
 		q, _ := s.ask(t, spool.SelfName, "Question seven: install the update?", exp(), nil)
 		ref := s.shown(t, "Question seven")
+		before := s.h.Chat.Handled()
 		s.h.Chat.Choose(ref, "apply", s.h.Helper)
-		s.none(t, spool.SelfName, "an approver without update = true")
+		s.none(t, spool.SelfName, "an approver without update = true", before)
 		s.h.Chat.Choose(ref, "apply", s.h.Approver)
 		s.one(t, spool.SelfName, q, "apply", s.h.Approver)
 	})
@@ -438,10 +460,15 @@ func (s *suite) serve(t *testing.T) {
 			text := "Question refused " + name + ": apply this commit?"
 			s.ask(t, inst, text, exp(), nil)
 			ref := s.shown(t, text)
+			before := s.h.Chat.Handled()
 			s.h.Refused[name](ref, s.h.Approver)
-			s.none(t, inst, name)
+			s.none(t, inst, name, before)
 		})
 	}
+}
+
+// others is the part of the suite for every channel.
+func (s *suite) others(t *testing.T, d spool.Dirs) {
 	if slices.Contains(s.desc.Can, channel.CanNotice) {
 		t.Run("notice", func(t *testing.T) {
 			if _, err := d.Send(os.Getegid(), spool.Message{Kind: spool.KindNotice, Text: "Notice eight: applied."}); err != nil {

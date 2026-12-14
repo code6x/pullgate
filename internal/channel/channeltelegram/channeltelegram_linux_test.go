@@ -33,7 +33,10 @@ const (
 	token    = "123:test-token-made-by-the-test"
 )
 
-// tgChat is the fake chat of the suite on a fake Telegram.
+// tgChat is the fake chat of the suite on a fake Telegram. A ref is
+// "MSGID CODE"; a choice replays the question message as it was sent,
+// so only the channel's own state can refuse a tap on a closed or
+// decided question.
 type tgChat struct{ tg *faketg.Server }
 
 func (c tgChat) Question(text string, actions []string) (string, bool) {
@@ -49,14 +52,26 @@ func (c tgChat) Question(text string, actions []string) (string, bool) {
 	return "", false
 }
 
+// sent is the text of the message id as it was first sent.
+func (c tgChat) sent(id int64) string {
+	for _, m := range c.tg.Messages() {
+		if m.Method == "sendMessage" && m.ID == id {
+			return m.Text
+		}
+	}
+	return ""
+}
+
 func (c tgChat) tap(ref, action, approverID string, chatID int64) {
 	msg, code, _ := strings.Cut(ref, " ")
 	id, _ := strconv.ParseInt(msg, 10, 64)
 	from, _ := strconv.ParseInt(approverID, 10, 64)
-	c.tg.Tap(from, chatID, id, action[:1]+":"+code)
+	c.tg.Replay(from, chatID, id, c.sent(id), action[:1]+":"+code)
 }
 
 func (c tgChat) Choose(ref, action, approverID string) { c.tap(ref, action, approverID, chat) }
+
+func (c tgChat) Handled() int { return len(c.tg.CallbackAnswers()) }
 
 func (c tgChat) Shows(text string) bool {
 	for _, m := range c.tg.Messages() {
@@ -99,10 +114,18 @@ func TestConformance(t *testing.T) {
 		Refused: map[string]func(ref, approverID string){
 			"another chat": func(ref, id string) { c.tap(ref, "apply", id, chat+1) },
 			"the text was changed": func(ref, id string) {
-				msg, _, _ := strings.Cut(ref, " ")
+				msg, code, _ := strings.Cut(ref, " ")
 				n, _ := strconv.ParseInt(msg, 10, 64)
+				from, _ := strconv.ParseInt(id, 10, 64)
 				tg.EditByThief(n, "Apply the other commit?")
-				c.Choose(ref, "apply", id)
+				tg.Tap(from, chat, n, "a:"+code)
+			},
+			"an edited message": func(ref, id string) {
+				msg, code, _ := strings.Cut(ref, " ")
+				n, _ := strconv.ParseInt(msg, 10, 64)
+				from, _ := strconv.ParseInt(id, 10, 64)
+				tg.EditByThief(n, c.sent(n))
+				tg.Tap(from, chat, n, "a:"+code)
 			},
 			"another message": func(ref, id string) {
 				msg, code, _ := strings.Cut(ref, " ")
