@@ -417,10 +417,6 @@ func TestUnseenApplyResultIsSentWithIntervalOff(t *testing.T) {
 	}
 }
 
-// TestTimerSkipsABusyInstance: a timer run never runs while an apply or
-// a run of any instance holds its lock, or while an apply is in progress
-// (also one that waits for its health after a boot). It tries again on
-// the next timer run, also after a boot.
 // TestTimerInstanceListedTwice: an instance that listener.toml names
 // twice does not make every timer run busy.
 func TestTimerInstanceListedTwice(t *testing.T) {
@@ -434,15 +430,28 @@ func TestTimerInstanceListedTwice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := sd.Save(&state.State{Version: 1}); err != nil {
+	if r := f.run(); r != Busy || f.runs() != 0 {
+		t.Fatalf("run while its lock is held: %s, %d runs", r, f.runs())
+	}
+	if err := sd.Save(&state.State{Version: 1, InProgress: &state.InProgress{Phase: state.PhaseBoot, SHA: strings.Repeat("a", 40), Started: f.now}}); err != nil {
 		t.Fatal(err)
 	}
 	_ = lock.Close()
+	if r := f.run(); r != Busy || f.runs() != 0 {
+		t.Fatalf("run during an apply: %s, %d runs", r, f.runs())
+	}
+	if err := sd.Save(&state.State{Version: 1}); err != nil {
+		t.Fatal(err)
+	}
 	if r := f.run(); r != OK || f.runs() != 1 {
 		t.Fatalf("run: %s, %d runs", r, f.runs())
 	}
 }
 
+// TestTimerSkipsABusyInstance: a timer run never runs while an apply or
+// a run of any instance holds its lock, or while an apply is in progress
+// (also one that waits for its health after a boot). It tries again on
+// the next timer run, also after a boot.
 func TestTimerSkipsABusyInstance(t *testing.T) {
 	f := newFx(t, "")
 	sd := state.Dir{Path: filepath.Join(f.base, "state", "config-repo")}
