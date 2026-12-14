@@ -1376,8 +1376,12 @@ also for each shipped verifier, with its version (and for verify-gh, a
 note when `/usr/bin/gh` is missing or too old).
 The rules: [DESIGN.md section 27](DESIGN.md#27-plugins-etcpullgatepluginstoml).
 
-The shipped plugins are the sinks `sink-http` and `sink-github`, and the
-verifiers `verify-gh` and `verify-sigstore`. A verifier checks the evidence of a download (a
+The shipped plugins are the sinks `sink-http` and `sink-github`, the
+verifiers `verify-gh` and `verify-sigstore`, the release source
+`source-github`, and the approval channel `channel-telegram` (the
+Telegram listener as a plugin, DESIGN.md section 30). A channel runs as
+the listener user (`updates.listener_user` of `listener.toml`, default
+`pullgate`), and no other plugin may run as that user. A verifier checks the evidence of a download (a
 recipe or a release), for example a Sigstore bundle, against a policy of
 the host; pullgate then checks the claims of the answer again. verify-gh
 runs `gh attestation verify`; its one setting is `gh`, the path of gh.

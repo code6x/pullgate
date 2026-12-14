@@ -3439,7 +3439,8 @@ catalog has a `[[plugin]]` with the same `id`. So `pullgate update`
 changes them in the same step as the binary, and they go through the same
 catalog, checks and tests as any other plugin. Today they are
 `sink-http`, `sink-github` (sections 28 and 22), `verify-gh` and
-`verify-sigstore` (section 29), and `source-github` (section 31).
+`verify-sigstore` (section 29), `source-github` (section 31), and
+`channel-telegram` (section 30).
 
 **Before each call** root checks again:
 
@@ -3486,7 +3487,14 @@ A plugin cannot give itself root: its file is owned by root and cannot
 be changed by its user, and the unit sets no new privileges.
 
 - No operation runs as the listener user, or as a user that shares its
-  group: that user holds the bot token (rule 4).
+  group: that user holds the bot token (rule 4). The one exception is a
+  `channel` plugin (section 30), and only the one that the `[[channel]]`
+  of `listener.toml` names: it runs only as the listener user
+  (`updates.listener_user` of `listener.toml`, because root takes
+  decisions only from inbox files of that user), never as uid 0 or gid
+  0, and never as a user that is a check user or shares its uid or group
+  with one. Any other catalog entry of the type `channel` is refused.
+  So no other plugin runs as a channel's user or in its group.
 - No operation runs as the `check_user` of any instance of the host (each
   `NAME.toml` of the config folder), or a user that shares its group: a check runs code of a commit before the tap, and
   could read the plugin's secret. A user that cannot be looked up is a
@@ -3841,8 +3849,18 @@ decision refused. A `listener.toml` that moved from the old keys to the
 form that doctor prints still matches the baseline of bootstrap. Root refuses a decision with
 `evidence`, and the level `signed` is an error, until passkeys are built.
 An update needs an approver with `update = true`. A recipe template
-cannot set who approves. Still to build: the plugin type `channel`
-with its conformance suite, `pullgate channel-exec` and
+cannot set who approves.
+
+**What is built (the second step).** The plugin type `channel` (contract
+version 1, operations `describe` and `serve`, below), its conformance
+suite (`internal/channel/channeltest`), and `channel-telegram` as a
+builtin plugin (`pullgate plugin channel-telegram`, pinned with sha256 =
+"pullgate", user `pullgate`) that passes it, with the checks of a tap of
+section 9 as the choices it must refuse. A channel runs only as the
+listener user (`updates.listener_user`), never as uid 0 or gid 0, and
+never in the group of a check user (section 27, "Users").
+
+Still to build: `pullgate channel-exec` and
 `pullgate-channel@NAME.service` (until then the one channel is
 channel-telegram, run by `pullgate-listen.service` as today, and a host
 has at most one `[[channel]]`), commands that name their approver (until
@@ -3912,11 +3930,21 @@ Root and the channel talk only through files of the spool (section 8),
 as root and the listener do today: an outbox that root writes and the
 channel reads, and an inbox that the channel writes and root reads.
 
+- `serve` is the long-running operation. Its data on stdin (the request
+  of section 27, at most 64 KiB, strict JSON) is: `channel` (the name of
+  the `[[channel]]`), `settings` (its settings, as they are),
+  `secret_file`, `approvers` (the `[[approver]]` entries of this channel
+  only: `name`, `id`, `update`), `instances`, `spool_dir`, `state_file`
+  (the channel's own state), and `no_update`. A request of another
+  contract, version or operation, or with an unknown field, ends serve at
+  once with a non-zero exit. A channel refuses to run as root.
 - `describe` (one call, as in section 27) says what the channel can do,
   in `can`: `question` (show a question with its actions), `decision`
   (bring back a decision), `command` (bring back commands) and `notice`
   (show a notice). A channel without one of these does not offer it; a
-  channel without `question` and `decision` cannot approve.
+  channel without `question` and `decision` cannot approve. `question`
+  and `decision` go together: describe is refused when it lists one
+  without the other.
 - **A question** in the outbox holds the question record and the text.
   The channel shows the text with one button or choice for each action.
 - **A decision** in the inbox holds only: the `question_id`, the

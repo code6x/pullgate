@@ -959,7 +959,7 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	}
 	host, err := config.InstanceNames(d.o.ConfigDir)
 	all = append(all, host...)
-	var others []string
+	var others, checks []string
 	known := lc != nil && err == nil
 	for _, n := range all {
 		cfg, err := config.Load(d.o.ConfigDir, n, d.o.UID)
@@ -968,6 +968,7 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 			continue
 		}
 		others = append(others, cfg.Listener.User, cfg.Commands.CheckUser)
+		checks = append(checks, cfg.Commands.CheckUser)
 	}
 	// The verifiers of the binary: recipe fetch uses verify-gh in its own
 	// process, whatever the catalog says.
@@ -993,7 +994,7 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	if lc != nil {
 		rules.ListenerUser = lc.Updates.ListenerUser
 	}
-	rules.Others = others
+	rules.Others, rules.CheckUsers = others, checks
 	c := &plugin.Caller{Catalog: cat, UID: d.o.UID, Rules: rules, Version: d.o.Version}
 	bad := map[string]bool{}
 	for _, p := range cat.Plugins {
