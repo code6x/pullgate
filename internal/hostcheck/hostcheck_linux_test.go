@@ -337,6 +337,35 @@ func TestIntervalOffHeldNoticeIsSentLater(t *testing.T) {
 	}
 }
 
+// TestIntervalOffBrokenOutboxStops: with interval = "off", a notice that
+// cannot be written is tried again, but each try counts against
+// notices_per_day, so a broken outbox does not run the check on every
+// tick of the timer.
+func TestIntervalOffBrokenOutboxStops(t *testing.T) {
+	f := newFx(t, "interval = \"off\"\nnotices_per_day = 2\n")
+	f.run() // the first run: OK, no notice
+	out := f.r.Spool.Outbox()
+	if err := os.RemoveAll(out); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.write("boot_id", "boot-2")
+	f.set(1, "a problem\n")
+	before := f.runs()
+	for range 5 {
+		f.now = f.now.Add(5 * time.Minute)
+		f.run()
+	}
+	if got := f.runs() - before; got != 2 {
+		t.Fatalf("%d runs with a broken outbox, want 2 (the boot run and one try)", got)
+	}
+	if rec := f.rec(); rec.SentKey == rec.Key {
+		t.Fatal("a notice that was not written counts as sent")
+	}
+}
+
 // TestIntervalOffRunsOnlyAfterABoot: with interval = "off", the timer
 // runs the check only once after each boot.
 func TestIntervalOffRunsOnlyAfterABoot(t *testing.T) {

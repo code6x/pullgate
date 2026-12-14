@@ -177,6 +177,9 @@ func (r *Runner) Run(ctx context.Context) (Result, error) {
 		// interval = "off", notices_per_day held its notice back. The
 		// next timer run with room for a notice sends it.
 		trigger = TriggerTimer
+	case rec.Result != state.HostStarted && rec.Key != rec.SentKey && !r.noticeRoom(rec, now):
+		r.Log.Info("not due: a result is not sent yet, and notices_per_day is reached; a later run sends it", "last", rec.RunAt, "limit", r.Cfg.NoticesPerDay)
+		return NotDue, nil
 	default:
 		r.Log.Info("not due: the interval has not passed, and there was no boot since the last run", "last", rec.RunAt, "interval", r.Cfg.Interval)
 		return NotDue, nil
@@ -473,6 +476,10 @@ func (r *Runner) notice(rec *state.HostCheck, now time.Time, trigger string) boo
 	}
 	head := "pullgate on <b>" + html.EscapeString(r.Host) + "</b>, host check"
 	if _, err := r.Spool.Send(r.Owners.ListenerGID, spool.Message{Kind: spool.KindNotice, Text: head + "\n" + body}); err != nil {
+		// A failed try counts against notices_per_day too: with
+		// interval = "off", a broken outbox must not run the check
+		// again on every tick of the timer.
+		rec.Notices = append(rec.Notices, now)
 		r.Log.Error("write a host check notice to the outbox", "err", err)
 		return false
 	}

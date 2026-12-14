@@ -4743,7 +4743,8 @@ empty for OK, `problems:` and the SHA-256 of the cleaned lines, or
   that the apply did not get (it stopped waiting) is sent by the next
   timer run.
 - At most `notices_per_day` notices in 24 hours (default 3). A notice held
-  back by the limit is sent by a later run, when the limit allows.
+  back by the limit is sent by a later run, when the limit allows. A try
+  that cannot write the outbox counts against the limit too.
 - The notice:
 
   ```
