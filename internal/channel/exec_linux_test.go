@@ -181,6 +181,36 @@ func TestExecPrepare(t *testing.T) {
 	}
 }
 
+// With a [host_check] table, the channel is told so and gets the spool
+// folder _host of the host check's notices (DESIGN.md section 32);
+// without one, it gets neither.
+func TestExecPrepareHostCheck(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		f := newExec(t)
+		if on {
+			b, err := os.ReadFile(filepath.Join(f.dir, "etc", "listener.toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.write("etc/listener.toml", string(b)+"\n[host_check]\ncommand = [\"/usr/local/sbin/host-check\"]\n", 0o600)
+		}
+		p, err := f.e.Prepare(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = p.File.Close()
+		in, err := ReadServeIn(bytes.NewReader(p.Request))
+		if err != nil {
+			t.Fatal(err)
+		}
+		host := filepath.Join(f.dir, "spool", spool.HostName)
+		_, statErr := os.Stat(filepath.Join(host, "outbox"))
+		if in.HostCheck != on || slices.Contains(p.Spool, host) != on || slices.Contains(p.Writable, host) != on || (statErr == nil) != on {
+			t.Fatalf("host_check %v: serve data %v, spool %v, writable %v, outbox %v", on, in.HostCheck, p.Spool, p.Writable, statErr)
+		}
+	}
+}
+
 // Every check of channel-exec refuses before the channel runs.
 func TestExecRefuses(t *testing.T) {
 	cases := map[string]struct {
@@ -300,7 +330,7 @@ name = "second"
 channel = "tg2"
 id = "444"
 
-[updates]`, 1)
+[updates]`, 1) + "\n[host_check]\ncommand = [\"/usr/local/sbin/host-check\"]\n"
 	f.write("etc/listener.toml", body, 0o600)
 	f.e.Name = "tg2"
 	if os.Geteuid() != 0 {
@@ -337,5 +367,10 @@ id = "444"
 		if !slices.Contains(pr.Writable, filepath.Join(base, n)) || slices.Contains(pr.Writable, filepath.Join(f.dir, "spool", n)) {
 			t.Fatalf("the channel may write only its own spool: %v", pr.Writable)
 		}
+	}
+	// The notices of the host check go only to the first channel.
+	host := filepath.Join(base, spool.HostName)
+	if _, err := os.Stat(host); in.HostCheck || err == nil || slices.Contains(pr.Spool, host) || slices.Contains(pr.Writable, host) {
+		t.Fatalf("a second channel got the host check: serve data %v, folder %v, spool %v, writable %v", in.HostCheck, err, pr.Spool, pr.Writable)
 	}
 }

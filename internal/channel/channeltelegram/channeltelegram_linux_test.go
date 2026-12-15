@@ -147,6 +147,16 @@ func TestConfigRefusesBadSettings(t *testing.T) {
 	if err != nil || c.ChatID != 222 || c.APIURL != "https://api.telegram.org" || len(c.Approvers) != 1 || c.Approvers[0].Channel != "telegram" || !c.Approvers[0].Update {
 		t.Fatalf("Config = %+v, %v", c, err)
 	}
+	// The listener sends the host check's notices only when root says
+	// the host has a [host_check] table (DESIGN.md section 32).
+	if c.HostCheck != nil {
+		t.Fatal("a host check with no host_check in the serve data")
+	}
+	hc := good
+	hc.HostCheck = true
+	if c, err := Config(hc); err != nil || c.HostCheck == nil {
+		t.Fatalf("host_check: %+v, %v", c, err)
+	}
 	for name, settings := range map[string]string{
 		"none":          ``,
 		"no chat_id":    `{}`,

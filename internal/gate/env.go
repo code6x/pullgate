@@ -70,6 +70,11 @@ type Env struct {
 	// 26), as the sink's user; *plugin.Caller is one. nil: the rule
 	// waits.
 	Plugins PluginCaller
+	// HostCheck runs the host check after an apply or a rollback of this
+	// instance and returns its lines for the message (DESIGN.md section
+	// 32); "" adds nothing. nil: no host check.
+	// room is the most characters the lines may take (message.Len).
+	HostCheck func(ctx context.Context, room int) string
 	// BootIDFile is where the kernel's boot ID is read; "" is
 	// DefaultBootIDFile. Only tests set it.
 	BootIDFile string
