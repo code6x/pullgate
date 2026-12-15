@@ -56,6 +56,9 @@ type Env struct {
 	// section 30, "More than one channel"); the first is Spool. nil: one
 	// channel, Spool.
 	Channels []ChannelSpool
+	// configured is the number of [[channel]] tables (UseChannels); 0
+	// is one.
+	configured int
 	// batch holds the decisions that root read from every inbox in this
 	// apply, in the order it read them; loaded tells it read them.
 	batch  []decision

@@ -31,6 +31,7 @@ func (e *Env) Apply(ctx context.Context) (Result, error) {
 	defer func() { _ = lock.Close() }()
 	e.batch, e.loaded = nil, false
 	defer e.dropBatch()
+	e.drainUnused()
 	st, err := e.Dir.Load()
 	if err != nil {
 		return "", err
@@ -121,7 +122,7 @@ func (e *Env) next() (*decision, error) {
 				e.batch = append(e.batch, decision{Approval: en.Approval, channel: c.Name})
 			}
 			if err != nil && len(e.channels()) == 1 {
-				return nil, err
+				return nil, err // one channel: as before, an error
 			}
 			if err != nil {
 				// Fail closed for that channel only: the rest of its

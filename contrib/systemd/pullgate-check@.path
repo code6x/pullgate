@@ -1,5 +1,5 @@
 # Starts pullgate-run@NAME.service when the listener writes a check request
-# for /check, /status, /pause or /doctor on Telegram, or for a tap on the
+# for /check, /status, /pause, /resume, /ask_again or /doctor on Telegram, or for a tap on the
 # re-apply button of a drift notice (DESIGN.md sections 8 and 9). The run is the normal run:
 # the same unit, sandbox and lock. Root removes the request and allows at
 # most one requested run per minute.
@@ -13,6 +13,8 @@ PathExists=/var/spool/pullgate/%i/check/request
 PathExists=/var/spool/pullgate/%i/check/status
 PathExists=/var/spool/pullgate/%i/check/pause
 PathExists=/var/spool/pullgate/%i/check/doctor
+PathExists=/var/spool/pullgate/%i/check/resume
+PathExists=/var/spool/pullgate/%i/check/ask-again
 # A tap on "Apply the same commit again" of a drift notice (DESIGN.md
 # section 25). Root asks the normal question only when its own drift
 # record shows a drift on the applied commit.
@@ -23,16 +25,22 @@ PathExists=/var/spool/pullgate/_channels/2/%i/check/request
 PathExists=/var/spool/pullgate/_channels/2/%i/check/status
 PathExists=/var/spool/pullgate/_channels/2/%i/check/pause
 PathExists=/var/spool/pullgate/_channels/2/%i/check/doctor
+PathExists=/var/spool/pullgate/_channels/2/%i/check/resume
+PathExists=/var/spool/pullgate/_channels/2/%i/check/ask-again
 PathExists=/var/spool/pullgate/_channels/2/%i/check/reapply
 PathExists=/var/spool/pullgate/_channels/3/%i/check/request
 PathExists=/var/spool/pullgate/_channels/3/%i/check/status
 PathExists=/var/spool/pullgate/_channels/3/%i/check/pause
 PathExists=/var/spool/pullgate/_channels/3/%i/check/doctor
+PathExists=/var/spool/pullgate/_channels/3/%i/check/resume
+PathExists=/var/spool/pullgate/_channels/3/%i/check/ask-again
 PathExists=/var/spool/pullgate/_channels/3/%i/check/reapply
 PathExists=/var/spool/pullgate/_channels/4/%i/check/request
 PathExists=/var/spool/pullgate/_channels/4/%i/check/status
 PathExists=/var/spool/pullgate/_channels/4/%i/check/pause
 PathExists=/var/spool/pullgate/_channels/4/%i/check/doctor
+PathExists=/var/spool/pullgate/_channels/4/%i/check/resume
+PathExists=/var/spool/pullgate/_channels/4/%i/check/ask-again
 PathExists=/var/spool/pullgate/_channels/4/%i/check/reapply
 Unit=pullgate-run@%i.service
 # At most 10 starts a minute. This stops a loop when a run fails before it

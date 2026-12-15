@@ -30,6 +30,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/plugin"
@@ -196,7 +197,8 @@ func (u *Updater) chans() []Channel {
 // none of them is here.
 func (u *Updater) outChans() []Channel {
 	all := u.chans()
-	if len(all) == 1 || u.Cfg == nil {
+	if len(u.Channels) == 0 || u.Cfg == nil {
+		// One channel: the first.
 		return all[:1]
 	}
 	var out []Channel
@@ -241,7 +243,7 @@ func (u *Updater) takeChecks() (int, []error, error) {
 		bad = append(bad, b...)
 		if terr != nil {
 			// One channel's broken spool does not stop the others.
-			if c.Name == u.chans()[0].Name && err == nil {
+			if len(u.chans()) == 1 && err == nil {
 				err = terr
 			}
 			u.Log.Error("the requests of a channel cannot be read", "channel", c.Name, "err", terr)
@@ -387,6 +389,17 @@ func (u *Updater) ensure() error {
 	return nil
 }
 
+// drainUnused removes the update spool at each place of SPOOL/_channels
+// after the configured channels (DESIGN.md section 30), as
+// gate.DrainUnused does for an instance.
+func (u *Updater) drainUnused() {
+	n := 0
+	if u.Cfg != nil && len(u.Channels) > 0 {
+		n = len(u.Cfg.Channels)
+	}
+	gate.DrainUnused(u.Spool.Base, spool.SelfName, n, u.UID, u.Log)
+}
+
 // maxBatch is the most decisions that root takes from one channel's
 // inbox at one start; the rest wait for the next start.
 const maxBatch = 64
@@ -455,6 +468,13 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 			return "", err
 		}
 	}
+	u.drainUnused()
+	// The requests first: an error there returns before any decision
+	// file is taken (and so lost).
+	requests, bad, err := u.takeChecks()
+	if err != nil {
+		return "", err
+	}
 	// Every channel's decisions as one batch, in the order of the
 	// channels and of the file names.
 	var approvals []pending
@@ -466,16 +486,12 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 			approvals = append(approvals, pending{Entry: e, ch: c.Name})
 		}
 		if err != nil && len(u.chans()) == 1 {
-			return "", err
+			return "", err // one channel: as before, an error
 		}
 		if err != nil {
 			// Fail closed for that channel only: the rest waits.
 			u.Log.Error("the inbox of a channel cannot be read", "channel", c.Name, "err", err)
 		}
-	}
-	requests, bad, err := u.takeChecks()
-	if err != nil {
-		return "", err
 	}
 	for _, b := range bad {
 		u.Log.Warn("a bad file in the update requests, removed", "err", b)

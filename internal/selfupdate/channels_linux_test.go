@@ -223,3 +223,22 @@ func TestPathUnitsWatchEveryChannel(t *testing.T) {
 		}
 	}
 }
+
+// TestUpdateDrainsUnusedPlaces: the update spool at a place after the
+// configured channels is removed; the place of a channel in use stays.
+func TestUpdateDrainsUnusedPlaces(t *testing.T) {
+	r := newRig(t)
+	second := r.withSecondChannel()
+	own := spool.Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}
+	stale := spool.Dirs{Base: config.ChannelSpool(r.u.Cfg.SpoolDir, 2), Name: spool.SelfName}
+	if err := stale.Ensure(r.u.UID, own); err != nil {
+		t.Fatal(err)
+	}
+	r.run()
+	if _, err := os.Lstat(filepath.Join(stale.Base, spool.SelfName)); err == nil {
+		t.Fatal("the update spool of an unused place must be removed")
+	}
+	if _, err := os.Lstat(filepath.Join(second.Base, spool.SelfName, "inbox")); err != nil {
+		t.Fatalf("the place of a channel in use must stay: %v", err)
+	}
+}

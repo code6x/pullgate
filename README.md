@@ -1043,6 +1043,10 @@ install -m 0600 /dev/stdin /etc/pullgate/channel-backup.secret   # paste its bot
 systemctl enable --now pullgate-channel@backup.service
 ```
 
+The unit gives the channel `/etc/pullgate/channel-NAME.secret` as its
+credential. To use `secret_file` instead, clear `LoadCredential=` in a
+drop-in (`systemctl edit pullgate-channel@NAME.service`).
+
 ```toml
 [[channel]]
 name = "backup"              # it runs as the user pullgate-backup

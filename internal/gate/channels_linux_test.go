@@ -306,3 +306,67 @@ func TestBrokenChannelDoesNotStopTheOthers(t *testing.T) {
 		t.Fatalf("applied %q", st.Applied)
 	}
 }
+
+// TestUnusedPlaceIsDrained: the spool of a place that no channel uses
+// (a channel removed) is removed, so its files are refused and its path
+// units stop; the place of a channel in use stays.
+func TestUnusedPlaceIsDrained(t *testing.T) {
+	f := newFixture(t, ``, "")
+	twoChannels(f)
+	stale := spool.Dirs{Base: config.ChannelSpool(filepath.Join(f.base, "spool"), 2), Name: name}
+	if err := stale.Ensure(f.env.UID, f.env.Owners); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.WriteApproval(spool.Approval{QuestionID: "x", Action: "apply", Approver: helperID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.second().Ensure(f.env.UID, f.env.Owners); err != nil {
+		t.Fatal(err)
+	}
+	f.apply()
+	if _, err := os.Lstat(filepath.Join(stale.Base, name)); err == nil {
+		t.Fatal("the spool of an unused place must be removed")
+	}
+	if _, err := os.Lstat(filepath.Join(f.second().Base, name, "inbox")); err != nil {
+		t.Fatalf("the spool of a channel in use must stay: %v", err)
+	}
+}
+
+// TestNoFallbackToTheFirstChannel: with more than one channel, an
+// instance whose approvers are only on a channel that is left out gets
+// its notices nowhere, not on the first channel.
+func TestNoFallbackToTheFirstChannel(t *testing.T) {
+	f := newFixture(t, ``, "")
+	twoChannels(f)
+	f.env.Channels = f.env.Channels[:1] // mail is left out
+	f.env.Approval = config.NewApproval(config.LevelChat, []string{"mail"}, map[string]map[string]string{"mail": {helperID: "helper"}})
+	f.env.notice("a notice")
+	if ms := f.outbox(); len(ms) != 0 {
+		t.Fatalf("the first channel must not get the notices of another channel's approvers: %+v", ms)
+	}
+}
+
+// TestUnusedPlaceIsDrainedWhenPaused: a paused instance drains too, or
+// the stale request would start its run again and again.
+func TestUnusedPlaceIsDrainedWhenPaused(t *testing.T) {
+	f := newFixture(t, ``, "")
+	stale := spool.Dirs{Base: config.ChannelSpool(filepath.Join(f.base, "spool"), 1), Name: name}
+	if err := stale.Ensure(f.env.UID, f.env.Owners); err != nil {
+		t.Fatal(err)
+	}
+	if err := stale.WriteCheck(fixtureApprover); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.env.Dir.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.env.Dir.PauseIfNone("paused by a test"); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.run(); r != Paused && r != Nothing {
+		t.Fatalf("got %s", r)
+	}
+	if _, err := os.Lstat(filepath.Join(stale.Base, name)); err == nil {
+		t.Fatal("one channel: every place of _channels must be drained, also when paused")
+	}
+}

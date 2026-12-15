@@ -4018,9 +4018,10 @@ code differs:
   (`/etc/pullgate/channel-CHANNEL.secret`), never the first channel's (a
   `secret_file` of the first channel is refused).
 - No two channels share a uid or a group, and no channel is, or shares
-  a uid or group with, a check user: `run` and `apply`, channel-exec and
-  `pullgate update` check it as root before they trust the owner of a
-  channel's files. So with more than one channel, an instance config of
+  a uid or group with, a check user of any instance: `run` and `apply`
+  (with the owners they check, the first channel's included),
+  channel-exec and `pullgate update` check it as root before they trust
+  the owner of a channel's files. So with more than one channel, an instance config of
   the host that cannot be read stops `run` and `apply` of every
   instance (as it stops every plugin, section 27) until it is fixed. The state folders of the other channels are hidden
   from a channel and from the check sandbox.
@@ -4032,9 +4033,11 @@ code differs:
   channel where it has none never gets its questions, notices or
   replies. The question fails only when no channel's outbox could be
   written, and root records only the channels that got it; the update
-  question too. A channel
+  question too. `pullgate update` takes the requests before the
+  decisions, so an error there loses no decision file. A channel
   whose user is missing, or whose spool root cannot make or read, is
-  left out (logged); the others go on.
+  left out (logged); the others go on. With one channel, an inbox that
+  cannot be read is an error, as before.
 - Drift notices and their button go to the first channel only: the
   drift unit writes only the outbox of its instance.
 - The messages of `pullgate update` go to each channel with an approver
@@ -4046,7 +4049,17 @@ code differs:
 - After the `[[channel]]` tables are reordered, a channel gets the spool
   of its new place. Files that the old owner left there are refused (the
   owner does not match); ask again with `pullgate status NAME
-  --ask-again`.
+  --ask-again`. `run` (also when paused), `apply` and `pullgate update`
+  remove the spool of each place after the configured channels (a
+  channel removed), after the check of its parent folders, so its files
+  are refused and its path units do not start again and again. A
+  channel that is only left out keeps its place.
+- The unit loads the credential `bot-token` from
+  `/etc/pullgate/channel-NAME.secret` and does not start without it. A
+  channel with `secret_file` needs a drop-in that clears
+  `LoadCredential=`.
+- `pullgate-check@.path` also watches `resume` and `ask-again`, for
+  every channel.
 - `apply` reads the inboxes of every channel as one batch (at most 64
   files of each channel at one start), in the order of the `[[channel]]`
   tables and then of the file names. It checks

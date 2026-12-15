@@ -45,7 +45,8 @@ func (e *Env) channel(name string) *ChannelSpool {
 // the owner still hears of it.
 func (e *Env) outChannels() []ChannelSpool {
 	all := e.channels()
-	if e.Approval == nil || len(all) == 1 {
+	if e.Approval == nil || len(e.Channels) == 0 {
+		// One channel (or no approvers loaded): the first.
 		return all[:1]
 	}
 	var out []ChannelSpool
@@ -64,6 +65,11 @@ func (e *Env) send(chs []ChannelSpool, m spool.Message, what string) {
 			e.Log.Error("write "+what+" to the outbox", "channel", c.Name, "err", err)
 		}
 	}
+}
+
+// drainUnused removes the spools of this instance that no channel uses.
+func (e *Env) drainUnused() {
+	DrainUnused(e.Spool.Base, e.Cfg.Name, e.configured, e.UID, e.Log)
 }
 
 // hasCheck is true when a channel wrote a request that root has not

@@ -2,10 +2,13 @@ package gate
 
 import (
 	"fmt"
+	"log/slog"
+	"os"
 	"path/filepath"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/plugin"
+	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/spool"
 )
 
@@ -21,9 +24,10 @@ var resolveOwners = ResolveOwners
 // config of the host that cannot be read stops run and apply.
 func (e *Env) UseChannels(l *config.Listener) error {
 	if l == nil || len(l.Channels) <= 1 {
-		e.Channels = nil
+		e.Channels, e.configured = nil, 0
 		return nil
 	}
+	e.configured = len(l.Channels)
 	chs := []ChannelSpool{{Name: l.Channels[0].Name, Spool: e.Spool, Owners: e.Owners}}
 	for i := 1; i < len(l.Channels); i++ {
 		name := l.Channels[i].Name
@@ -44,13 +48,22 @@ func (e *Env) UseChannels(l *config.Listener) error {
 			if i == 0 {
 				// The check users of every instance of the host: a
 				// check of another instance must not write decisions
-				// here either.
+				// here either. The owners that root really checks are
+				// compared, the first channel's included.
 				checks, err := plugin.HostCheckUsers(filepath.Dir(e.Cfg.Path), e.UID)
-				if err == nil {
-					err = plugin.DistinctChannels(l, checks, nil)
-				}
 				if err != nil {
 					return err
+				}
+				for _, c := range checks {
+					co, err := resolveOwners(c)
+					if err != nil {
+						return fmt.Errorf("the check user %s cannot be looked up: %w. Fix: make the user, or fix check_user", c, err)
+					}
+					for _, b := range chs {
+						if b.Owners.ListenerUID == co.ListenerUID || b.Owners.ListenerGID == co.ListenerGID {
+							return fmt.Errorf("%s: the user of the channel %s is, or shares a uid or group with, the check user %s: a check runs code of a commit before the tap, and could write decisions. Fix: give the check its own user", l.Path, b.Name, c)
+						}
+					}
 				}
 			}
 			for _, b := range chs[i+1:] {
@@ -62,4 +75,29 @@ func (e *Env) UseChannels(l *config.Listener) error {
 	}
 	e.Channels = chs
 	return nil
+}
+
+// DrainUnused removes the spool name (an instance, or _update) at each
+// place of SPOOL/_channels after the configured channels (a channel
+// removed): no one takes its files, and its path units would start again
+// and again. A channel that is only left out (its user missing) keeps its
+// place. The places and the folders in them are root's; they are checked
+// before the removal, and RemoveAll never follows a link inside.
+func DrainUnused(base, name string, configured int, uid uint32, log *slog.Logger) {
+	for n := max(configured, 1) + 1; n <= config.MaxChannels; n++ {
+		place := config.ChannelSpool(base, n-1)
+		dir := filepath.Join(place, name)
+		if _, err := os.Lstat(dir); err != nil {
+			continue
+		}
+		if err := safedir.CheckParents(dir, uid); err != nil {
+			log.Error("the spool of a place that no channel uses is not safe to remove", "dir", dir, "err", err)
+			continue
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			log.Error("the spool of a place that no channel uses cannot be removed", "dir", dir, "err", err)
+			continue
+		}
+		log.Warn("removed the spool of a place that no channel uses; its files were refused", "dir", dir)
+	}
 }
