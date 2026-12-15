@@ -113,6 +113,9 @@ type Credential struct {
 	ID  []byte
 	Alg string
 	Key crypto.PublicKey // *ecdsa.PublicKey (P-256) or ed25519.PublicKey
+	// SignCount is the count of a registration; root stores it, so the
+	// first signature must be higher.
+	SignCount uint32
 }
 
 // ParseCredential reads a passkey of listener.toml: the credential ID as

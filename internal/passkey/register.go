@@ -155,6 +155,7 @@ func (r Relying) VerifyRegistration(reg Registration, challenge []byte) (Credent
 		return Credential{}, err
 	}
 	c.ID = id
+	c.SignCount = binary.BigEndian.Uint32(ad[33:37])
 	return c, nil
 }
 

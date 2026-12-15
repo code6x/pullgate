@@ -109,7 +109,16 @@ func (a *Add) Run() error {
 		"[[passkey]]\napprover = " + strconv.Quote(a.Name) + "\nchannel = " + strconv.Quote(a.Channel) +
 		"\ncredential_id = " + strconv.Quote(id) + "\nalg = " + strconv.Quote(cred.Alg) +
 		"\npublic_key = " + strconv.Quote(pub) + "\n"
-	if err := a.withLock(func() error { return a.appendChecked(loaded, block) }); err != nil {
+	if err := a.withLock(func() error {
+		if a.StateDir != "" && cred.SignCount > 0 {
+			// The count of the registration: the first signature must
+			// be higher.
+			if err := (passkey.Counts{Dir: a.StateDir}).Use(cred.ID, cred.SignCount); err != nil {
+				return fmt.Errorf("store the sign count of the passkey: %w. Nothing was written", err)
+			}
+		}
+		return a.appendChecked(loaded, block)
+	}); err != nil {
 		return err
 	}
 	_, _ = fmt.Fprintf(a.Out, "Enrolled a passkey of %s on the channel %s:\n  credential ID: %s\n  algorithm:     %s\n  fingerprint:   %s\nTo revoke it, remove its [[passkey]] from %s.\n", a.Name, a.Channel, id, cred.Alg, cred.Fingerprint(), a.Path)
@@ -195,9 +204,14 @@ func (a *Add) appendChecked(loaded []byte, block string) error {
 			}
 		}
 	}
-	if d, err := os.Open(dir); err == nil { //nolint:gosec // the folder of listener.toml, given by root
-		_ = d.Sync()
-		_ = d.Close()
+	d, err := os.Open(dir) //nolint:gosec // the folder of listener.toml, given by root
+	if err != nil {
+		return fmt.Errorf("sync %s: %w. Fix: run pullgate doctor; the passkey may not be written", dir, err)
+	}
+	serr := d.Sync()
+	_ = d.Close()
+	if serr != nil {
+		return fmt.Errorf("sync %s: %w. Fix: run pullgate doctor; the passkey may not be written", dir, serr)
 	}
 	return nil
 }

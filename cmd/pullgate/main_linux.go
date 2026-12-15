@@ -725,12 +725,24 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 		return 78
 	}
 	host, _ := os.Hostname()
-	level, lerrs := cfg.UpdateLevel(euid)
-	for _, e := range lerrs {
-		log.Warn("update level", "err", e)
+	levelOf := func() string {
+		// listener.toml and every instance config, read again: the
+		// level of an update is the highest of the host (DESIGN.md
+		// section 30). A file that cannot be read counts as signed.
+		lc, err := config.LoadListenerForUpdate(path, euid)
+		if err != nil {
+			log.Warn("update level: listener.toml cannot be read, so the update needs the level signed", "err", err)
+			return config.LevelSigned
+		}
+		level, lerrs := lc.UpdateLevel(euid)
+		for _, e := range lerrs {
+			log.Warn("update level", "err", e)
+		}
+		return level
 	}
 	u := &selfupdate.Updater{
-		Level:        level,
+		Level:        levelOf(),
+		LevelOf:      levelOf,
 		Counts:       passkey.Counts{Dir: stateDir},
 		Base:         cfg.Updates.TestServer,
 		Cfg:          cfg,

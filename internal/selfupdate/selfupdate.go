@@ -136,6 +136,9 @@ type Updater struct {
 	// instance on the host, and the floor of listener.toml (DESIGN.md
 	// section 30, "Update and level"). "" is chat.
 	Level string
+	// LevelOf, when set, gives Level again under the lock of the
+	// updates (from the files on the disk then).
+	LevelOf func() string
 	// Counts are the sign counts of the passkeys (Dir: /var/lib/pullgate).
 	Counts passkey.Counts
 
@@ -316,6 +319,11 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	if u.LevelOf != nil {
+		// Under the lock that bootstrap also takes, so an instance that
+		// it adds while this waits is counted.
+		u.Level = u.LevelOf()
+	}
 	st, err := u.load()
 	if err != nil {
 		// Remove the request, so the path unit does not start this again

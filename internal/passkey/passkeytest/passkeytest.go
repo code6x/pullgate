@@ -29,8 +29,10 @@ const (
 type Key struct {
 	ID  []byte
 	Alg string
-	ec  *ecdsa.PrivateKey
-	ed  ed25519.PrivateKey
+	// RegCount is the sign count of the registration.
+	RegCount uint32
+	ec       *ecdsa.PrivateKey
+	ed       ed25519.PrivateKey
 }
 
 // NewKey makes a passkey of the algorithm (passkey.AlgES256 or
@@ -134,7 +136,7 @@ func (k *Key) Register(t testing.TB, req passkey.RegistrationRequest, origin str
 		t.Fatal(err)
 	}
 	rp := sha256.Sum256([]byte(req.RPID))
-	ad := append(rp[:], flags, 0, 0, 0, 0)
+	ad := binary.BigEndian.AppendUint32(append(rp[:], flags), k.RegCount)
 	ad = append(ad, make([]byte, 16)...)                      // aaguid
 	ad = binary.BigEndian.AppendUint16(ad, uint16(len(k.ID))) //nolint:gosec // a test ID is 16 bytes
 	ad = append(ad, k.ID...)

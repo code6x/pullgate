@@ -27,6 +27,33 @@ type countsFile struct {
 	Counts map[string]uint32 `json:"counts"`
 }
 
+// strictCounts reads the file strictly: one object, no other data, and
+// every count a number (a null is not a zero).
+func strictCounts(b []byte) (countsFile, error) {
+	var raw struct {
+		Counts map[string]*uint32 `json:"counts"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&raw); err != nil {
+		return countsFile{}, err
+	}
+	if dec.More() {
+		return countsFile{}, errors.New("data after the object")
+	}
+	if len(raw.Counts) == 0 {
+		return countsFile{}, errors.New("it holds no count")
+	}
+	f := countsFile{Counts: map[string]uint32{}}
+	for k, v := range raw.Counts {
+		if v == nil {
+			return countsFile{}, errors.New("a count is null")
+		}
+		f.Counts[k] = *v
+	}
+	return f, nil
+}
+
 // ErrCount is the error of a sign count that did not grow: maybe a
 // cloned key.
 var ErrCount = errors.New("the sign count of the passkey did not grow (a cloned key?)")
@@ -51,14 +78,9 @@ func (c Counts) Use(credID []byte, n uint32) error {
 	case err != nil:
 		return fmt.Errorf("read the sign counts %s: %w. Fix: check the file as root", path, err)
 	default:
-		dec := json.NewDecoder(bytes.NewReader(b))
-		dec.DisallowUnknownFields()
-		if err := dec.Decode(&f); err != nil {
-			return fmt.Errorf("read the sign counts %s: %w. Fix: check the file as root; never remove it, as it is what finds a cloned key", path, err)
-		}
-		if len(f.Counts) == 0 {
-			// pullgate never writes a file with no count.
-			return fmt.Errorf("read the sign counts %s: it holds no count. Fix: check the file as root; never empty it, as it is what finds a cloned key", path)
+		// pullgate never writes a file with no count, or a null.
+		if f, err = strictCounts(b); err != nil {
+			return fmt.Errorf("read the sign counts %s: %w. Fix: check the file as root; never remove or empty it, as it is what finds a cloned key", path, err)
 		}
 	}
 	key := B64(credID)
@@ -86,8 +108,8 @@ func (c Counts) Count(credID []byte) (uint32, error) {
 	if err != nil {
 		return 0, err
 	}
-	var f countsFile
-	if err := json.Unmarshal(b, &f); err != nil {
+	f, err := strictCounts(b)
+	if err != nil {
 		return 0, err
 	}
 	return f.Counts[B64(credID)], nil

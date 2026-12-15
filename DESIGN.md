@@ -3972,11 +3972,16 @@ code differs:
   version that ran when root asked, and its text. Its level is the
   highest of the floor and every instance on the host; an instance
   config that cannot be read counts as `signed` (fail closed), and the
-  journal of `pullgate-update.service` says which. An open update
-  question of another level than the host's now is asked again.
+  journal of `pullgate-update.service` says which. Root reads the level
+  again under `_update/lock`, so an instance that bootstrap adds while an
+  update waits is counted. An open update question of another level
+  than the host's now is asked again.
 - The sign counts are `/var/lib/pullgate/approvers.json` (root, 0600),
   written and synced under `/var/lib/pullgate/approvers.lock` before root
-  acts.
+  acts. `pullgate approver add` stores the count of the registration
+  too, so the first signature must be higher. A counts file that root
+  cannot read strictly (no count, a null, other data) is an error, never
+  a reset.
 - The registration uses a discoverable passkey (`residentKey =
   "required"`), so the page needs no list of credential IDs when it
   signs. Root reads the key from the attested credential data (a small

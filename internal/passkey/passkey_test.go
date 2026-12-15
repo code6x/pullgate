@@ -338,7 +338,7 @@ func TestCrossOriginNull(t *testing.T) {
 // TestCountsFileWithNoCount: a counts file that holds no count is an
 // error, never a reset of every count.
 func TestCountsFileWithNoCount(t *testing.T) {
-	for _, body := range []string{`null`, `{}`, `{"counts":null}`, `{"counts":{}}`} {
+	for _, body := range []string{`null`, `{}`, `{"counts":null}`, `{"counts":{}}`, `{"counts":{"Y3JlZA":null}}`, `{"counts":{"Y3JlZA":5}}{}`} {
 		c := passkey.Counts{Dir: t.TempDir()}
 		if err := os.WriteFile(filepath.Join(c.Dir, passkey.CountsFile), []byte(body), 0o600); err != nil {
 			t.Fatal(err)

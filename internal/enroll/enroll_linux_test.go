@@ -211,3 +211,22 @@ func TestApproverAddKeepsTheBaseline(t *testing.T) {
 		t.Fatal("the other tool's write was lost")
 	}
 }
+
+// TestApproverAddStoresTheCount: the sign count of the registration is
+// stored, so the first signature must be higher.
+func TestApproverAddStoresTheCount(t *testing.T) {
+	path := setup(t)
+	st := testgit.PrivateDir(t)
+	k := passkeytest.NewKey(t, passkey.AlgES256)
+	k.RegCount = 10
+	if _, err := runWith(t, path, st, nil, k, "https://approve.example.com", passkeytest.UP|passkeytest.UV|passkeytest.AT, "owner", "111"); err != nil {
+		t.Fatal(err)
+	}
+	c := passkey.Counts{Dir: st}
+	if n, err := c.Count(k.ID); err != nil || n != 10 {
+		t.Fatalf("the count: %d %v", n, err)
+	}
+	if err := c.Use(k.ID, 9); err == nil {
+		t.Fatal("a first signature with a lower count must be refused")
+	}
+}
