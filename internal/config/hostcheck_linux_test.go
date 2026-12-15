@@ -47,6 +47,8 @@ func TestHostCheckTable(t *testing.T) {
 		"command = [\"/x\"]\ninterval = \"never\"",
 		"command = [\"/x\"]\nnotices_per_day = -1",
 		"command = [\"/x\"]\nheartbeat_url_file = \"heartbeat-url\"",
+		"command = [\"/x\"]\nheartbeat_url_file = \"https://monitor.example.invalid/ping/EXAMPLE\"",
+		"command = [\"/x\"]\nheartbeat_url_file = \"/etc/pullgate/heartbeat-url\"\nheartbeat_fail_url_file = \"https://monitor.example.invalid/ping/EXAMPLE/fail\"",
 		"command = [\"/x\"]\nheartbeat_fail_url_file = \"/etc/pullgate/heartbeat-fail-url\"",
 		"command = [\"/x\"]\nheartbeat_url = \"https://monitor.example.invalid/ping/EXAMPLE\"",
 		"command = [\"/x\"]\nInterval = \"1h\"",

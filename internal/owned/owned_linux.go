@@ -73,6 +73,7 @@ func ListenerHashes(data []byte) ([]string, error) {
 		return nil, errors.New("not valid TOML")
 	}
 	delete(t, "updates")
+	delete(t, "host_check")
 	if !oldForm(t) {
 		return []string{h}, nil
 	}

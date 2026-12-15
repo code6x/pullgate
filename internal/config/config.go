@@ -1017,7 +1017,9 @@ func (h *HostCheck) validate(path string) error {
 	}
 	for key, f := range map[string]string{"heartbeat_url_file": h.HeartbeatURLFile, "heartbeat_fail_url_file": h.HeartbeatFailURLFile} {
 		if f != "" && (!filepath.IsAbs(f) || filepath.Clean(f) != f) {
-			return fix(key, "%q is not a clean absolute path. Fix: give the full path of a file of root, mode 0600, such as /etc/pullgate/heartbeat-url", f)
+			// No value in the error: an owner may paste the URL itself
+			// here, and it is a secret (DESIGN.md section 32).
+			return fix(key, "it is not a clean absolute path (a URL here is a mistake: the URL goes into the file). Fix: give the full path of a file of root, mode 0600, such as /etc/pullgate/heartbeat-url")
 		}
 	}
 	if h.HeartbeatFailURLFile != "" && h.HeartbeatURLFile == "" {
