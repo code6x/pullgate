@@ -1357,7 +1357,8 @@ only reports. It never rolls back or holds a commit: that is the job of
    ```
 
 3. As root: `systemctl restart pullgate-listen.service` (the listener
-   then reads the notices of the host check) and
+   then reads the notices of the host check; with more than one
+   `[[channel]]`, only the first channel gets them) and
    `systemctl enable --now pullgate-host-check.timer` (bootstrap and
    `/update` enable it; without `[host_check]` each run does nothing).
 

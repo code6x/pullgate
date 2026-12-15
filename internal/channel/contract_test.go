@@ -110,6 +110,9 @@ func TestServeInFor(t *testing.T) {
 		in.StateFile != "/var/lib/pullgate-channel-tg2/state.json" || len(in.Approvers) != 0 {
 		t.Fatalf("%+v %v", in, err)
 	}
+	if in.HostCheck {
+		t.Fatal("the notices of the host check go only to the first channel")
+	}
 	t.Setenv("CREDENTIALS_DIRECTORY", "")
 	if in, err = ServeInFor(l, "tg2"); err != nil || in.SecretFile != "" {
 		t.Fatalf("without a credential or secret_file, no secret: %+v %v", in, err)
