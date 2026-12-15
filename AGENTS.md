@@ -11,7 +11,7 @@ goes into core and what goes into a recipe.
 
 - `cmd/pullgate/` - the one binary. Subcommands: `run`, `listen`, `apply`,
   `status`, `doctor`, `bootstrap`, `update`, `units`, `recipe`,
-  `instances`, `version`.
+  `instances`, `approver`, `channel-wake`, `version`.
 - `cmd/gh-pin-check/` - a CI tool, not shipped: the monthly check of the
   gh that `install.sh` pins (`.github/workflows/gh-pin.yml`). Its code is
   in `internal/ghpin/`.
@@ -68,12 +68,22 @@ goes into core and what goes into a recipe.
     `channeltelegram/` is channel-telegram (the Telegram listener as a
     plugin), and `channeltest/` is the conformance suite every channel
     passes.
+  - `internal/passkey/` - the level `signed` (DESIGN.md section 30): the
+    canonical records and their test vectors, root's checks of a
+    WebAuthn signature and of a registration (standard library only),
+    and the sign counts under the host-wide lock. `passkeytest/` is a
+    made-up authenticator for tests.
+  - `internal/enroll/` - `pullgate approver add`: the enrollment of a
+    passkey on the host.
   - `internal/selfupdate/` - `pullgate update`: the notice of a new release,
     `/update`, and the install with its units (DESIGN.md section 15).
 - `embed.go` - the files that the binary carries: `install.sh` and the
   units of `contrib/systemd/`. The tests of `install.sh` are in the same
   package.
 - `contrib/` - example systemd units and example configs.
+- `contrib/signing-page/` - the static signing page of the level
+  `signed` (DESIGN.md section 30). Its code is tested with node by
+  `internal/passkey/signing_page_test.go`.
 - `contrib/recipes/` - the recipes that pullgate ships (DESIGN.md section
   24): one folder per recipe, shared code in `lib/`, `build.sh` for the
   release and CI, and the tests in `recipes_test.go`.

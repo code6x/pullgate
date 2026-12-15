@@ -15,6 +15,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -51,10 +52,29 @@ type Env struct {
 	// listener.toml (DESIGN.md section 30). nil: every decision of a
 	// channel is refused.
 	Approval *config.Approval
+	// Channels are the spools of the channels of the host (DESIGN.md
+	// section 30, "More than one channel"); the first is Spool. nil: one
+	// channel, Spool.
+	Channels []ChannelSpool
+	// configured is the number of [[channel]] tables (UseChannels); 0
+	// is one.
+	configured int
+	// batch holds the decisions that root read from every inbox in this
+	// apply, in the order it read them; loaded tells it read them.
+	batch  []decision
+	loaded bool
+	// Counts are the sign counts of the passkeys, under the host-wide
+	// lock ("" Dir: the parent of Dir, /var/lib/pullgate).
+	Counts passkey.Counts
 	// Plugins calls the sink that answers the promotion rule (section
 	// 26), as the sink's user; *plugin.Caller is one. nil: the rule
 	// waits.
 	Plugins PluginCaller
+	// HostCheck runs the host check after an apply or a rollback of this
+	// instance and returns its lines for the message (DESIGN.md section
+	// 32); "" adds nothing. nil: no host check.
+	// room is the most characters the lines may take (message.Len).
+	HostCheck func(ctx context.Context, room int) string
 	// BootIDFile is where the kernel's boot ID is read; "" is
 	// DefaultBootIDFile. Only tests set it.
 	BootIDFile string

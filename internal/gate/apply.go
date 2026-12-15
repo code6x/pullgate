@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -9,9 +10,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -27,10 +30,13 @@ func (e *Env) Apply(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	e.batch, e.loaded = nil, false
+	e.drainUnused()
 	st, err := e.Dir.Load()
 	if err != nil {
 		return "", err
 	}
+	defer e.dropBatch(st)
 	if ip := st.InProgress; ip.Booting() {
 		// Not a cut-off: the change waits for the reboot (DESIGN.md
 		// section 10). No apply until health after the boot ends it.
@@ -78,12 +84,23 @@ type badFile struct{ error }
 // a channel from the inbox.
 type decision struct {
 	spool.Approval
-	auto bool // root's own file (mode = "auto"), not from a channel
+	auto    bool   // root's own file (mode = "auto"), not from a channel
+	channel string // the channel whose inbox it came from
+	// checked, who and why cache refused: a signed decision's count is
+	// used once.
+	checked  bool
+	who, why string
 }
 
-// next returns the next approval: the auto approval first, then the inbox
-// in name order. It returns nil when there is none. A bad file comes back
-// as a badFile error; other errors mean the inbox cannot be read.
+// next returns the next approval: the auto approval first, then the
+// decisions of every channel's inbox. It returns nil when there is none.
+// A bad file comes back as a badFile error; other errors mean an inbox
+// cannot be read.
+//
+// Root reads every inbox at once, in the order of the channels and then
+// of the file names (never by a time that a channel set), so that a
+// batch holds the decisions of every channel (DESIGN.md section 30,
+// "More than one channel").
 func (e *Env) next() (*decision, error) {
 	if a, err := e.takeAuto(); a != nil || err != nil {
 		if err != nil {
@@ -91,17 +108,120 @@ func (e *Env) next() (*decision, error) {
 		}
 		return &decision{Approval: *a, auto: true}, nil
 	}
-	es, err := e.Spool.TakeApprovals(e.Owners.ListenerUID, 1)
-	if err != nil {
-		return nil, err
+	if !e.loaded {
+		e.loaded = true
+		var bad []error
+		for _, c := range e.channels() {
+			es, err := c.Spool.TakeApprovals(c.Owners.ListenerUID, maxBatch)
+			// The files taken before an error were removed: they stay in
+			// the batch, so a Skip among them still wins.
+			for _, en := range es {
+				if en.Err != nil {
+					bad = append(bad, fmt.Errorf("inbox file %s of the channel %s: %w", en.Name, c.Name, en.Err))
+					continue
+				}
+				e.batch = append(e.batch, decision{Approval: en.Approval, channel: c.Name})
+			}
+			if err != nil && len(e.channels()) == 1 {
+				return nil, err // one channel: as before, an error
+			}
+			if err != nil {
+				// Fail closed for that channel only: the rest of its
+				// decisions wait, and the others go on.
+				e.Log.Error("the inbox of a channel cannot be read", "channel", c.Name, "err", err)
+			}
+		}
+		for _, b := range bad {
+			e.Log.Warn("bad approval, removed", "err", b)
+		}
 	}
-	if len(es) == 0 {
+	if len(e.batch) == 0 {
 		return nil, nil
 	}
-	if es[0].Err != nil {
-		return nil, badFile{fmt.Errorf("inbox file %s: %w", es[0].Name, es[0].Err)}
+	d := e.batch[0]
+	e.batch = e.batch[1:]
+	return &d, nil
+}
+
+// maxBatch is the most decisions that root takes from one channel's
+// inbox at one start; the rest wait for the next start.
+const maxBatch = 64
+
+// dropBatch handles the decisions that are left after an apply. Those
+// for a question that is still open in st go back into the inbox of
+// their channel, for the next start; when they hold a Skip, only the
+// Skip waits (it wins), and when it cannot wait, root closes the
+// question, so nothing is applied for it. Every other one is refused:
+// its question was decided or closed (DESIGN.md section 30).
+func (e *Env) dropBatch(st *state.State) {
+	defer func() { e.batch, e.loaded = nil, false }()
+	skips := map[string]bool{}
+	for _, d := range e.batch {
+		if d.Action == "skip" {
+			skips[d.QuestionID] = true
+		}
 	}
-	return &decision{Approval: es[0].Approval}, nil
+	closed := false
+	for _, d := range e.batch {
+		i := -1
+		if !d.auto && st != nil {
+			i = st.FindCode(d.QuestionID)
+		}
+		if i < 0 || (skips[d.QuestionID] && d.Action != "skip") {
+			e.Log.Warn("decision refused: its question was decided or closed in this apply, or a Skip of the same batch wins", "channel", d.channel, "action", d.Action)
+			continue
+		}
+		err := errors.New("its channel has no spool here")
+		if c := e.channel(d.channel); c != nil {
+			err = c.Spool.Requeue(d.Approval, c.Owners)
+		}
+		if err == nil {
+			e.Log.Info("a decision for a question that is still open waits for the next start", "channel", d.channel, "action", d.Action)
+			continue
+		}
+		e.Log.Error("a decision for a question that is still open cannot wait", "channel", d.channel, "action", d.Action, "err", err)
+		if _, why := e.check(st.Questions[i], &d); d.Action == "skip" && why == "" {
+			// A valid Skip must win: close the question, so no later
+			// Apply counts.
+			q := st.Remove(i)
+			closed = true
+			e.Log.Warn("the question is closed: its Skip could not wait", "question", q.ID, "sha", q.SHA)
+		}
+	}
+	if closed {
+		if err := e.Dir.Save(st); err != nil {
+			e.Log.Error("save the state", "err", err)
+		}
+	}
+}
+
+// check is refused for d, once.
+func (e *Env) check(q state.Question, d *decision) (string, string) {
+	if !d.checked {
+		d.who, d.why = e.refused(q, *d)
+		d.checked = true
+	}
+	return d.who, d.why
+}
+
+// skipInBatch looks in the rest of the batch for a valid Skip of the
+// question with the code: when one batch holds different valid actions
+// for one question, Skip wins and nothing is applied (DESIGN.md section
+// 30). It removes that Skip from the batch.
+func (e *Env) skipInBatch(q state.Question, c string) *decision {
+	for i := range e.batch {
+		d := &e.batch[i]
+		if d.Action != "skip" || subtle.ConstantTimeCompare([]byte(d.QuestionID), []byte(c)) != 1 {
+			continue
+		}
+		if _, why := e.check(q, d); why != "" {
+			continue
+		}
+		found := *d
+		e.batch = append(e.batch[:i], e.batch[i+1:]...)
+		return &found
+	}
+	return nil
 }
 
 // refused checks a decision of a channel against root's own record
@@ -122,22 +242,72 @@ func (e *Env) refused(q state.Question, d decision) (string, string) {
 	switch {
 	case a == nil:
 		return "", "no approvers are loaded for this instance (listener.toml)"
-	case len(d.Evidence) > 0:
-		return "", "it carries evidence (a passkey signature), and this pullgate cannot check one"
-	case a.Level != config.LevelChat:
-		return "", "the instance needs the level " + a.Level + ", and the decision is chat"
 	case !q.Allows(d.Action):
 		return "", "the action is not one of the question's"
 	}
-	ch := a.Inbox()
-	if len(q.Channels) > 0 && !slices.Contains(q.Channels, ch) {
+	ch := d.channel
+	if ch == "" {
+		ch = a.Inbox()
+	}
+	if (len(q.Channels) > 0 && !slices.Contains(q.Channels, ch)) || (len(q.Channels) == 0 && ch != a.Inbox()) {
+		// A question of an older pullgate has no channels: it went to
+		// the first channel only.
 		return "", "root did not send the question to the channel " + ch
 	}
 	name, ok := a.Approver(ch, d.Approver)
 	if !ok {
 		return "", "the approver is not an [[approver]] of the channel " + ch + " in the approvers of this instance"
 	}
+	// The level comes from the evidence alone: a decision with evidence
+	// is checked as signed and never counts as chat.
+	if len(d.Evidence) == 0 {
+		if a.Level != config.LevelChat {
+			return "", "the instance needs the level " + a.Level + ", and the decision is chat (it has no passkey signature)"
+		}
+		return name, ""
+	}
+	if why := e.checkSigned(q, d.Approval, ch); why != "" {
+		return "", why
+	}
 	return name, ""
+}
+
+// commitRecord is the canonical record of a question (DESIGN.md section
+// 30), from root's own state.
+func commitRecord(q state.Question) ([]byte, error) {
+	acts := q.Actions
+	if len(acts) == 0 {
+		acts = state.QuestionActions
+	}
+	return passkey.Canonical(passkey.CommitRecord{
+		Kind: passkey.KindCommit, QuestionID: q.Code, Host: q.Host, Instance: q.Instance,
+		RepoSHA256: q.RepoSHA256, SHA: q.SHA, OldSHA: q.Base, Actions: acts,
+		TextSHA256: q.TextSHA256, Asked: passkey.Time(q.Asked), Expires: passkey.Time(q.Expires),
+	})
+}
+
+// checkSigned checks the passkey signature of a decision against the
+// record that root rebuilds from its own state, and the sign count under
+// the host-wide lock. It returns why it is refused, or "".
+func (e *Env) checkSigned(q state.Question, d spool.Approval, ch string) string {
+	rec, err := commitRecord(q)
+	if err != nil {
+		return "root cannot make the record of the question: " + err.Error()
+	}
+	if err := passkey.Check(e.Approval.Relying, e.Approval.Credentials(ch, d.Approver), e.counts(), rec, d.Action, d.Evidence); err != nil {
+		if errors.Is(err, passkey.ErrCount) {
+			e.Log.Error("a passkey signature with a sign count that did not grow: maybe a cloned key. Check the key, and remove its [[passkey]] from listener.toml if it is lost", "err", err)
+		}
+		return "the passkey signature is refused: " + err.Error()
+	}
+	return ""
+}
+
+func (e *Env) counts() passkey.Counts {
+	if e.Counts.Dir != "" {
+		return e.Counts
+	}
+	return passkey.Counts{Dir: filepath.Dir(e.Dir.Path)}
 }
 
 // ignoreAll removes every approval while the instance is paused or off.
@@ -167,7 +337,7 @@ func (e *Env) ignoreWith(st *state.State, why string, res Result) (Result, error
 			break
 		}
 		if i := st.FindCode(a.QuestionID); i >= 0 {
-			if _, why := e.refused(st.Questions[i], *a); why != "" {
+			if _, why := e.check(st.Questions[i], a); why != "" {
 				e.Log.Warn("decision refused", "question", st.Questions[i].ID, "reason", why)
 				continue
 			}
@@ -192,7 +362,7 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 		e.Log.Warn("approval with an unknown code ignored")
 		return Ignored, false, nil
 	}
-	who, why := e.refused(st.Questions[i], a)
+	who, why := e.check(st.Questions[i], &a)
 	if why != "" {
 		// A refused decision writes nothing: the question stays open.
 		// The owner is told, as the channel may have closed its buttons.
@@ -201,8 +371,14 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 		e.reply(q.ID, "A decision for "+code(q.SHA)+" was refused: "+message.Code(why)+". Nothing was applied. The question stays open until it expires; to ask again, run as root: <code>pullgate status "+e.Cfg.Name+" --ask-again</code>")
 		return Ignored, false, nil
 	}
+	if a.Action == "apply" && !a.auto {
+		if s := e.skipInBatch(st.Questions[i], a.QuestionID); s != nil {
+			e.Log.Info("a Skip of another approver or channel came in the same batch as this Apply: Skip wins", "question", st.Questions[i].ID, "apply_channel", a.channel, "skip_channel", s.channel)
+			a, who = *s, s.who
+		}
+	}
 	if who != "" {
-		e.Log.Info("decision", "question", st.Questions[i].ID, "action", a.Action, "approver", who)
+		e.Log.Info("decision", "question", st.Questions[i].ID, "action", a.Action, "approver", who, "channel", a.channel)
 	}
 	now := e.now()
 	q := st.Remove(i) // the code works once
@@ -220,6 +396,7 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 	if err := e.Dir.Save(st); err != nil {
 		return "", true, err
 	}
+	e.closeOthers(q, a.channel)
 	if a.Action == "skip" && q.Reapply {
 		e.Log.Info("skipped: the applied commit is not applied again", "sha", q.SHA)
 		e.reply(q.ID, "Skipped. "+code(q.SHA)+" is not applied again. A new drift notice comes when the drift changes.")
@@ -339,10 +516,10 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		e.emit(sink.Applied, ev)
 		e.Log.Info("applied", "sha", sha)
 		if wasBroken != nil {
-			e.reply(qid, withReport("✅ Applied "+code(sha)+"."+booted+" The fix forward worked: the instance is no longer broken.", report))
+			e.reply(qid, e.withHost(ctx, withReport("✅ Applied "+code(sha)+"."+booted+" The fix forward worked: the instance is no longer broken.", report)))
 			return Applied, nil
 		}
-		e.reply(qid, withReport("✅ Applied "+code(sha)+"."+booted, report))
+		e.reply(qid, e.withHost(ctx, withReport("✅ Applied "+code(sha)+"."+booted, report)))
 		return Applied, nil
 	}
 
@@ -362,7 +539,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeBroken})
 		e.emit(sink.Broken, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeFixForward})
 		e.Log.Error("the fix forward failed; the instance stays broken", "sha", sha)
-		e.reply(qid, withReport("❌ The fix forward "+code(sha)+" failed ("+failure+"). No rollback was tried. The instance stays broken.\n"+e.waysOut(), report))
+		e.reply(qid, e.withHost(ctx, withReport("❌ The fix forward "+code(sha)+" failed ("+failure+"). No rollback was tried. The instance stays broken.\n"+e.waysOut(), report)))
 		return StillBroken, nil
 	}
 	if e.Cfg.OnFailure == config.OnFailureRollback && old != "" {
@@ -385,7 +562,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		if errors.Is(rerr, errStaged) {
 			return e.stage(ctx, st, state.PhaseBootRollback, qid, report, message.CutLine(err.Error()))
 		}
-		return e.finishRollback(st, qid, sha, old, message.CutLine(err.Error()), report, rerr, false)
+		return e.finishRollback(ctx, st, qid, sha, old, message.CutLine(err.Error()), report, rerr, false)
 	}
 	// on_failure = "pause", or nothing to roll back to: hold the SHA.
 	st.Held = sha
@@ -394,7 +571,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		return "", err
 	}
 	e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeHeld})
-	e.reply(qid, withReport("❌ The apply of "+code(sha)+" failed ("+failure+"). It is held and not tried again. A newer commit will be asked, so you can fix it forward.", report))
+	e.reply(qid, e.withHost(ctx, withReport("❌ The apply of "+code(sha)+" failed ("+failure+"). It is held and not tried again. A newer commit will be asked, so you can fix it forward.", report)))
 	return Held, nil
 }
 
@@ -403,7 +580,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 // the failed apply of sha, as one line; rerr the error of the rollback,
 // nil when it passed.
 // afterBoot: health ran after the boot.
-func (e *Env) finishRollback(st *state.State, qid int64, sha, old, failure, report string, rerr error, afterBoot bool) (Result, error) {
+func (e *Env) finishRollback(ctx context.Context, st *state.State, qid int64, sha, old, failure, report string, rerr error, afterBoot bool) (Result, error) {
 	booted := ""
 	if afterBoot {
 		booted = " Health after the boot passed."
@@ -415,7 +592,7 @@ func (e *Env) finishRollback(st *state.State, qid int64, sha, old, failure, repo
 			return "", err
 		}
 		e.emit(sink.RolledBack, sink.Data{SHA: old, OldSHA: sha, Deployment: rdep})
-		e.reply(qid, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"). Rolled back to "+code(old)+"."+booted, report))
+		e.reply(qid, e.withHost(ctx, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"). Rolled back to "+code(old)+"."+booted, report)))
 		return RolledBack, nil
 	}
 	// The broken state (DESIGN.md section 10). If this save fails,
@@ -439,7 +616,7 @@ func (e *Env) finishRollback(st *state.State, qid int64, sha, old, failure, repo
 	}
 	e.emit(sink.Broken, sink.Data{SHA: old, OldSHA: sha, Deployment: rdep, Outcome: sink.OutcomeRollbackFails})
 	e.Log.Error("the apply and its rollback failed; the instance is broken", "sha", sha, "old", old)
-	e.reply(qid, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"), and the rollback to "+code(old)+" failed too ("+message.Reason(rerr.Error())+"). The host may be in a half state. The instance is now broken.\n"+e.waysOut(), report))
+	e.reply(qid, e.withHost(ctx, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"), and the rollback to "+code(old)+" failed too ("+message.Reason(rerr.Error())+"). The host may be in a half state. The instance is now broken.\n"+e.waysOut(), report)))
 	return RollbackError, nil
 }
 
@@ -537,6 +714,29 @@ func (e *Env) readReport(path string, made os.FileInfo) string {
 		b = b[:maxReport]
 	}
 	return message.Report(string(b), truncated)
+}
+
+// withHost adds the result of the host check to the message of an apply
+// or a rollback (DESIGN.md section 32). It runs after the state of the
+// apply is saved: it never changes the result, and a check that fails or
+// hangs only shows as such in the message.
+func (e *Env) withHost(ctx context.Context, text string) string {
+	if e.HostCheck == nil {
+		return text
+	}
+	// The whole message must stay within one Telegram message
+	// (message.Limit, with the head line): else only the first line of
+	// the host check, which says where the rest is.
+	room := message.Limit - message.Len(e.head()) - message.Len(text) - 2
+	l := e.HostCheck(ctx, room)
+	if l == "" {
+		return text
+	}
+	if message.Len(l) > room {
+		first, _, _ := strings.Cut(l, "\n")
+		l = first + " (the lines: pullgate status --host)"
+	}
+	return text + "\n" + l
 }
 
 // withReport adds the report of apply to a message.

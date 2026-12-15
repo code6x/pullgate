@@ -28,6 +28,7 @@ import (
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/instances"
+	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/safedir"
@@ -69,6 +70,8 @@ type Options struct {
 	// ReadAs reads the file path as the user uid, with the groups gids
 	// (the first is the primary group); tests give a fake.
 	ReadAs func(ctx context.Context, uid int, gids []int, path string) error
+	// LookupUser finds a user of a channel; nil is os/user.Lookup.
+	LookupUser func(name string) error
 	// Remote checks that git can read the branch of an instance; nil is
 	// git ls-remote with the deploy key and the pinned host key.
 	Remote func(ctx context.Context, cfg *config.Instance, uid uint32) error
@@ -154,6 +157,7 @@ func Run(ctx context.Context, o *Options) int {
 		if !slices.ContainsFunc(lc.Approvers, func(a config.Approver) bool { return a.Update }) {
 			d.note("listener config", "no [[approver]] has update = true, so nobody can send /update or approve an update of pullgate (the other commands work for every approver). Fix: to update from the chat, set update = true for the owner's [[approver]]")
 		}
+		d.passkeys(lc)
 	}
 	names := []string{}
 	only := o.Names
@@ -187,6 +191,9 @@ func Run(ctx context.Context, o *Options) int {
 	}
 	if lc != nil && !o.Public {
 		d.updatesGH(ctx, lc)
+	}
+	if lc != nil {
+		d.hostCheck(ctx, lc)
 	}
 	d.plugins(ctx, lc, names)
 	for _, n := range names {
@@ -252,6 +259,35 @@ func (d *doc) units(ctx context.Context, names []string) {
 		d.ok("unit pullgate-listen.service", "active")
 	} else {
 		d.problem("unit pullgate-listen.service", "systemctl is-active says "+strconv.Quote(out)+": no question reaches the owner. Fix: see journalctl -u pullgate-listen.service, then systemctl restart pullgate-listen.service")
+	}
+	d.otherChannels(ctx)
+}
+
+// otherChannels checks each channel after the first (DESIGN.md section
+// 30, "More than one channel"): its user exists, and its unit
+// pullgate-channel@NAME.service is enabled and runs.
+func (d *doc) otherChannels(ctx context.Context) {
+	if d.lc == nil || len(d.lc.Channels) < 2 {
+		return
+	}
+	for i, ch := range d.lc.Channels[1:] {
+		unit := "pullgate-channel@" + ch.Name + ".service"
+		u := d.lc.ChannelUser(i + 1)
+		lookup := d.o.LookupUser
+		if lookup == nil {
+			lookup = func(n string) error { _, err := user.Lookup(n); return err }
+		}
+		if err := lookup(u); err != nil {
+			d.problem("channel "+ch.Name, "its user "+u+" does not exist, so pullgate channel-exec does not start it. Fix: useradd --system --no-create-home "+u)
+			continue
+		}
+		en, _ := d.o.Systemctl(ctx, "is-enabled", unit)
+		act, _ := d.o.Systemctl(ctx, "is-active", unit)
+		if en != "enabled" || act != "active" {
+			d.problem("unit "+unit, "systemctl says "+strconv.Quote(en)+" and "+strconv.Quote(act)+": no question reaches the channel "+ch.Name+". Fix: systemctl enable --now "+unit+", and see journalctl -u "+unit)
+			continue
+		}
+		d.ok("unit "+unit, "enabled and active: the channel "+ch.Name+" runs as "+u)
 	}
 }
 
@@ -969,6 +1005,13 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	all = append(all, host...)
 	var others, checks []string
 	known := lc != nil && err == nil
+	if lc != nil {
+		// No plugin runs as the user of a channel after the first
+		// either (plugin.HostUsers, DESIGN.md section 30).
+		for i := 1; i < len(lc.Channels); i++ {
+			others = append(others, lc.ChannelUser(i))
+		}
+	}
 	for _, n := range all {
 		cfg, err := config.Load(d.o.ConfigDir, n, d.o.UID)
 		if err != nil {
@@ -1372,4 +1415,28 @@ func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, 
 		return
 	}
 	d.ok(what, plugin.CleanReason(out.Reason))
+}
+
+// passkeys shows [signing] and every [[passkey]] (DESIGN.md section 30):
+// the loader checked each one; this says which ones the host has, so the
+// owner sees a key that should not be there.
+func (d *doc) passkeys(lc *config.Listener) {
+	const what = "passkeys"
+	if lc.Signing == nil || d.o.Public {
+		return
+	}
+	d.ok(what, "signing page "+lc.Signing.Page+", relying party "+lc.Signing.RPID)
+	if lc.Signing.RefuseSyncedPasskeys {
+		d.ok(what, "synced passkeys are refused (refuse_synced_passkeys)")
+	}
+	for _, p := range lc.Passkeys {
+		fp := "?"
+		if c, err := passkey.ParseCredential(p.CredentialID, p.Alg, p.PublicKey); err == nil {
+			fp = c.Fingerprint()
+		}
+		d.ok(what, p.Approver+" on "+p.Channel+": "+p.Alg+" "+fp)
+	}
+	if len(lc.Passkeys) == 0 {
+		d.note(what, "[signing] is set, and no passkey is enrolled. Fix: run as root: pullgate approver add NAME --channel CHANNEL --id ID")
+	}
 }

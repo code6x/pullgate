@@ -3,10 +3,14 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/code6x/pullgate/internal/passkey"
 )
 
 // Approval channels and approvers (DESIGN.md section 30).
@@ -39,10 +43,55 @@ const (
 	LevelSigned = "signed"
 )
 
-// MaxChannels is the most channels of one host. One for now: the build
-// of more channels (pullgate-channel@NAME.service) comes in a later step
-// of code6x/pullgate#137.
-const MaxChannels = 1
+// MaxChannels is the most channels of one host. The first runs in
+// pullgate-listen.service, each other one in
+// pullgate-channel@NAME.service.
+const MaxChannels = 4
+
+// ChannelsDir is the folder of the spool of every channel but the first:
+// SPOOL/_channels/N/INSTANCE/{outbox,inbox,check,receipts}, where N is
+// the place of the [[channel]] in listener.toml (2 to MaxChannels). The
+// first channel keeps SPOOL/INSTANCE, as before more channels. "_"
+// starts no instance name. A number, not the name: the path units watch
+// fixed paths (systemd cannot watch a glob in the middle of a path).
+const ChannelsDir = "_channels"
+
+// ChannelSpool is the spool folder of the channel with the index i of
+// listener.toml: base for the first, base/_channels/(i+1) for the others.
+func ChannelSpool(base string, i int) string {
+	if i == 0 {
+		return base
+	}
+	return filepath.Join(base, ChannelsDir, strconv.Itoa(i+1))
+}
+
+// ChannelStateFile is the state file of the channel with the index i:
+// state_file for the first, and for the others state.json in the folder
+// pullgate-channel-NAME next to its folder (the StateDirectory of
+// pullgate-channel@NAME.service).
+func (c *Listener) ChannelStateFile(i int) string {
+	if i == 0 {
+		return c.StateFile
+	}
+	return filepath.Join(filepath.Dir(filepath.Dir(c.StateFile)), "pullgate-channel-"+c.Channels[i].Name, "state.json")
+}
+
+// ChannelUser is the user of the channel with the index i:
+// updates.listener_user for the first channel, and pullgate-NAME for each
+// other one, the User= of pullgate-channel@NAME.service (so the unit's
+// credential and state folder belong to it).
+func (c *Listener) ChannelUser(i int) string {
+	if i == 0 {
+		return c.Updates.ListenerUser
+	}
+	return ChannelUserPrefix + c.Channels[i].Name
+}
+
+// ChannelUserPrefix starts the user of every channel after the first.
+const ChannelUserPrefix = "pullgate-"
+
+// maxUserName is the longest user name that useradd makes.
+const maxUserName = 32
 
 // MaxApprovers is the most [[approver]] entries of one host.
 const MaxApprovers = 32
@@ -64,6 +113,11 @@ type Channel struct {
 	// Settings go to the channel as they are. channel-telegram knows
 	// chat_id (required) and api_url.
 	Settings map[string]any `toml:"settings,omitempty"`
+	// User is the channel's own user, which owns its spool folders and
+	// runs it: updates.listener_user for the first channel, pullgate-NAME
+	// for each other one. It may be left out; when it is set, it must be
+	// that user.
+	User string `toml:"user,omitempty"`
 }
 
 // Approver is one [[approver]] of listener.toml: one person on one
@@ -111,7 +165,7 @@ func (c *Listener) normalizeChannels() error {
 	case len(c.Channels) == 0:
 		return fmt.Errorf("%s: [[channel]]: there is none, so nobody can approve. Fix: add a [[channel]] with plugin = %q and an [[approver]] (README, section Configure)", c.Path, ChannelTelegram)
 	case len(c.Channels) > MaxChannels:
-		return fmt.Errorf("%s: [[channel]]: %d channels, but this pullgate runs at most %d. Fix: keep one [[channel]]", c.Path, len(c.Channels), MaxChannels)
+		return fmt.Errorf("%s: [[channel]]: %d channels, but this pullgate runs at most %d. Fix: keep at most %d [[channel]] tables", c.Path, len(c.Channels), MaxChannels, MaxChannels)
 	case len(c.Approvers) == 0:
 		return fmt.Errorf("%s: [[approver]]: there is none, so nobody can approve. Fix: add an [[approver]] with name, channel and id", c.Path)
 	case len(c.Approvers) > MaxApprovers:
@@ -141,8 +195,21 @@ func (c *Listener) normalizeChannels() error {
 		if len(b) > MaxChannelSettings {
 			return fmt.Errorf("%s, settings: %d bytes as JSON, at most %d", key, len(b), MaxChannelSettings)
 		}
-		if err := c.telegramSettings(key, ch); err != nil {
+		if err := c.telegramSettings(key, ch, i == 0); err != nil {
 			return err
+		}
+		if i > 0 {
+			if len(ChannelUserPrefix+ch.Name) > maxUserName {
+				return fmt.Errorf("%s, name: %q is too long for the user %s%s of its unit (at most %d characters). Fix: use a shorter name", key, ch.Name, ChannelUserPrefix, ch.Name, maxUserName)
+			}
+			if ch.User != "" && ch.User != ChannelUserPrefix+ch.Name {
+				return fmt.Errorf("%s, user: %q, but the channel runs as %s%s, the user of pullgate-channel@%s.service. Fix: remove user, or set it to %q", key, ch.User, ChannelUserPrefix, ch.Name, ch.Name, ChannelUserPrefix+ch.Name)
+			}
+			for j := range i {
+				if ch.SecretFile != "" && filepath.Clean(ch.SecretFile) == filepath.Clean(c.Channels[j].SecretFile) {
+					return fmt.Errorf("%s, secret_file: it is the secret of the channel %s. Fix: give each channel its own secret", key, c.Channels[j].Name)
+				}
+			}
 		}
 	}
 	pairs := map[string]bool{}
@@ -167,21 +234,122 @@ func (c *Listener) normalizeChannels() error {
 		}
 		people[a.Name+"\x00"+a.Channel] = true
 	}
+	if err := c.checkPasskeys(); err != nil {
+		return err
+	}
 	switch c.ApprovalLevel {
 	case "":
 		c.ApprovalLevel = LevelChat
 	case LevelChat:
 	case LevelSigned:
-		return fmt.Errorf("%s: approval_level: \"signed\" needs approvers with a passkey, and this pullgate cannot enroll one yet. Fix: use \"chat\", or remove the key", c.Path)
+		if len(c.Passkeys) == 0 {
+			return fmt.Errorf("%s: approval_level: \"signed\" needs an approver with a passkey, and there is no [[passkey]]. Fix: add [signing], enroll a passkey with pullgate approver add, or use \"chat\"", c.Path)
+		}
 	default:
-		return fmt.Errorf("%s: approval_level: %q is not a level. Fix: use \"chat\"", c.Path, c.ApprovalLevel)
+		return fmt.Errorf("%s: approval_level: %q is not a level. Fix: use \"chat\" or \"signed\"", c.Path, c.ApprovalLevel)
 	}
 	return nil
 }
 
+// Signing is [signing] of listener.toml: the relying party of the
+// passkeys (DESIGN.md section 30, "Assurance levels").
+type Signing struct {
+	// RPID is the relying party ID: a domain that the owner controls.
+	RPID string `toml:"rp_id"`
+	// Origin is the exact origin of the signing page: https://NAME, the
+	// relying party ID or a name under it.
+	Origin string `toml:"origin"`
+	// Page is the URL of the signing page (contrib/signing-page), on
+	// Origin.
+	Page string `toml:"page"`
+	// RefuseSyncedPasskeys refuses a synced passkey (the flag BE).
+	RefuseSyncedPasskeys bool `toml:"refuse_synced_passkeys"`
+}
+
+// Relying is the relying party for the checks of a signature.
+func (s *Signing) Relying() passkey.Relying {
+	if s == nil {
+		return passkey.Relying{}
+	}
+	return passkey.Relying{RPID: s.RPID, Origin: s.Origin, RefuseSynced: s.RefuseSyncedPasskeys}
+}
+
+// Passkey is one [[passkey]] of listener.toml: a passkey of one
+// [[approver]], enrolled on the host by pullgate approver add. A channel
+// never takes part in it.
+type Passkey struct {
+	// Approver and Channel name the [[approver]].
+	Approver string `toml:"approver"`
+	Channel  string `toml:"channel"`
+	// CredentialID is base64url.
+	CredentialID string `toml:"credential_id"`
+	// Alg is "ES256" or "Ed25519".
+	Alg string `toml:"alg"`
+	// PublicKey is base64 of the PKIX DER form of the key.
+	PublicKey string `toml:"public_key"`
+}
+
+// MaxPasskeys is the most [[passkey]] entries of one host.
+const MaxPasskeys = 64
+
+// checkPasskeys checks [signing] and every [[passkey]].
+func (c *Listener) checkPasskeys() error {
+	if s := c.Signing; s != nil {
+		if err := s.Relying().Check(); err != nil {
+			return fmt.Errorf("%s: [signing]: %w. Fix: set rp_id = \"example.com\" and origin = \"https://approve.example.com\"", c.Path, err)
+		}
+		u, err := url.Parse(s.Page)
+		if err != nil || u.Scheme+"://"+u.Host != s.Origin || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
+			return fmt.Errorf("%s: [signing] page: %q is not a page on the origin %s. Fix: give the URL of the signing page, such as \"%s/sign.html\"", c.Path, s.Page, s.Origin, s.Origin)
+		}
+	}
+	if len(c.Passkeys) == 0 {
+		return nil
+	}
+	if c.Signing == nil {
+		return fmt.Errorf("%s: [[passkey]]: there is no [signing]. Fix: add [signing] with rp_id, origin and page", c.Path)
+	}
+	if len(c.Passkeys) > MaxPasskeys {
+		return fmt.Errorf("%s: [[passkey]]: %d entries, at most %d", c.Path, len(c.Passkeys), MaxPasskeys)
+	}
+	c.creds = map[string]map[string][]passkey.Credential{}
+	ids := map[string]bool{}
+	for i, p := range c.Passkeys {
+		key := fmt.Sprintf("%s: passkey %d", c.Path, i+1)
+		var ap *Approver
+		for j := range c.Approvers {
+			if c.Approvers[j].Name == p.Approver && c.Approvers[j].Channel == p.Channel {
+				ap = &c.Approvers[j]
+			}
+		}
+		if ap == nil {
+			return fmt.Errorf("%s: approver %q on channel %q is not an [[approver]]. Fix: name the approver and the channel of an [[approver]], or remove the passkey", key, p.Approver, p.Channel)
+		}
+		cr, err := passkey.ParseCredential(p.CredentialID, p.Alg, p.PublicKey)
+		if err != nil {
+			return fmt.Errorf("%s: %w. Fix: enroll the passkey again with pullgate approver add", key, err)
+		}
+		if ids[string(cr.ID)] {
+			return fmt.Errorf("%s: credential_id is used twice. Fix: keep one [[passkey]] for each key", key)
+		}
+		ids[string(cr.ID)] = true
+		if c.creds[ap.Channel] == nil {
+			c.creds[ap.Channel] = map[string][]passkey.Credential{}
+		}
+		c.creds[ap.Channel][ap.ID] = append(c.creds[ap.Channel][ap.ID], cr)
+	}
+	return nil
+}
+
+// Credentials are the passkeys of the approver with the id on the
+// channel.
+func (c *Listener) Credentials(channel, id string) []passkey.Credential {
+	return c.creds[channel][id]
+}
+
 // telegramSettings checks the settings of channel-telegram and fills
 // the fields that the listener reads.
-func (c *Listener) telegramSettings(key string, ch *Channel) error {
+func (c *Listener) telegramSettings(key string, ch *Channel, first bool) error {
 	var chat int64
 	for k, v := range ch.Settings {
 		switch k {
@@ -199,7 +367,9 @@ func (c *Listener) telegramSettings(key string, ch *Channel) error {
 			if err := CheckAPIURL(s, "https://api.telegram.org"); err != nil {
 				return fmt.Errorf("%s, settings: api_url: %w", key, err)
 			}
-			c.APIURL = s
+			if first {
+				c.APIURL = s
+			}
 		default:
 			return fmt.Errorf("%s, settings: %q is not a setting of %s. Fix: use chat_id and api_url only", key, k, ChannelTelegram)
 		}
@@ -207,8 +377,11 @@ func (c *Listener) telegramSettings(key string, ch *Channel) error {
 	if chat == 0 {
 		return fmt.Errorf("%s, settings: chat_id is missing. Fix: set the chat ID (the private chat with the owner)", key)
 	}
-	c.ChatID = chat
-	c.TokenFile = ch.SecretFile
+	if first {
+		// The fields of the first channel, as the old keys had them.
+		c.ChatID = chat
+		c.TokenFile = ch.SecretFile
+	}
 	return nil
 }
 
@@ -282,11 +455,44 @@ type Approval struct {
 	// inbox is the channel whose decisions come to the inbox of the
 	// instance: the one channel of the host.
 	inbox string
+	// Relying is the relying party of the passkeys, and Page the URL of
+	// the signing page ([signing]). Empty when the host has none.
+	Relying passkey.Relying
+	Page    string
+	// creds is channel -> approver ID -> passkeys, only the subset.
+	creds map[string]map[string][]passkey.Credential
 }
 
-// Inbox is the channel whose decisions come to the inbox of the
-// instance.
+// Credentials are the passkeys of the approver with the id on the
+// channel, when the approver is in the subset of the instance.
+func (a *Approval) Credentials(channel, id string) []passkey.Credential {
+	if a == nil {
+		return nil
+	}
+	if _, ok := a.byID[channel][id]; !ok {
+		return nil
+	}
+	return a.creds[channel][id]
+}
+
+// WithPasskeys sets the relying party, the page and the passkeys, for
+// tests: creds maps channel -> approver ID -> keys.
+func (a *Approval) WithPasskeys(r passkey.Relying, page string, creds map[string]map[string][]passkey.Credential) *Approval {
+	a.Relying, a.Page, a.creds = r, page, creds
+	return a
+}
+
+// Inbox is the first channel of the host: its spool is SPOOL/INSTANCE.
 func (a *Approval) Inbox() string { return a.inbox }
+
+// Uses is true when the instance has an approver on the channel.
+func (a *Approval) Uses(channel string) bool {
+	if a == nil {
+		return false
+	}
+	_, ok := a.byID[channel]
+	return ok
+}
 
 // Approver returns the name of the approver with the id on the channel,
 // when the channel is one of the instance's and the approver is in the
@@ -331,9 +537,6 @@ func ApprovalFor(inst *Instance, l *Listener) (*Approval, error) {
 	if inst.ApprovalLevel == LevelSigned || l.ApprovalLevel == LevelSigned {
 		level = LevelSigned
 	}
-	if level == LevelSigned {
-		return nil, inst.errf("approval_level", "\"signed\" needs an approver of the instance with a passkey, and this pullgate cannot enroll one yet. Fix: use \"chat\", or remove the key")
-	}
 	known := map[string]bool{}
 	for _, ap := range l.Approvers {
 		known[ap.Name] = true
@@ -348,24 +551,84 @@ func ApprovalFor(inst *Instance, l *Listener) (*Approval, error) {
 			subset[n] = true
 		}
 	}
-	a := &Approval{Level: level, byID: map[string]map[string]string{}, inbox: l.Channels[0].Name}
+	a := &Approval{Level: level, byID: map[string]map[string]string{}, inbox: l.Channels[0].Name, creds: l.creds}
+	if l.Signing != nil {
+		a.Relying, a.Page = l.Signing.Relying(), l.Signing.Page
+	}
 	for _, ch := range l.Channels {
 		// Every channel of this pullgate (channel-telegram) can show a
 		// question and bring back a decision.
 		ids := map[string]string{}
+		keys := false
 		for _, ap := range l.Approvers {
 			if ap.Channel == ch.Name && (subset == nil || subset[ap.Name]) {
 				ids[ap.ID] = ap.Name
+				keys = keys || len(l.creds[ch.Name][ap.ID]) > 0
 			}
 		}
 		if len(ids) == 0 {
 			continue
 		}
-		a.Channels = append(a.Channels, ch.Name)
+		// Every approver of the subset may send commands, which never
+		// need "signed"; root asks only on a channel where one of them
+		// can sign.
 		a.byID[ch.Name] = ids
+		if level == LevelSigned && !keys {
+			continue
+		}
+		a.Channels = append(a.Channels, ch.Name)
+	}
+	if len(a.Channels) == 0 && level == LevelSigned {
+		return nil, inst.errf("approval_level", "\"signed\" needs an approver of this instance with a passkey, on a channel that can ask, and there is none. Fix: enroll a passkey with pullgate approver add for an approver of the instance, or use \"chat\"")
 	}
 	if len(a.Channels) == 0 {
 		return nil, inst.errf("approvers", "no approver of this instance is on a channel that can ask, so nobody can approve. Fix: add an [[approver]] of the instance to a [[channel]] in %s, or change approvers", l.Path)
 	}
 	return a, nil
+}
+
+// UpdateLevel is the level of an update of pullgate itself: the highest
+// level of any instance on the host, and the floor of listener.toml
+// (DESIGN.md section 30, "Update and level"). An instance config that
+// cannot be read counts as "signed" (fail closed), and comes back as an
+// error to log.
+func (c *Listener) UpdateLevel(uid uint32) (string, []error) {
+	level := LevelChat
+	if c.ApprovalLevel == LevelSigned {
+		level = LevelSigned
+	}
+	var errs []error
+	// Every instance config of the folder, also one that listener.toml
+	// does not list: root runs it all the same.
+	names := slices.Clone(c.Instances)
+	found, err := InstanceNames(filepath.Dir(c.Path))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("the update needs the level signed until the folder %s can be read: %w", filepath.Dir(c.Path), err))
+		level = LevelSigned
+	}
+	for _, n := range found {
+		if !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	for _, n := range names {
+		inst, err := Load(filepath.Dir(c.Path), n, uid)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("the update needs the level signed until the config of %s can be read: %w", n, err))
+			level = LevelSigned
+			continue
+		}
+		if inst.ApprovalLevel == LevelSigned {
+			level = LevelSigned
+		}
+	}
+	return level, errs
+}
+
+// UsePasskeys sets [signing] and the [[passkey]] entries, and checks
+// them as the loader does (for callers that build a Listener in code,
+// such as tests).
+func (c *Listener) UsePasskeys(s *Signing, ps []Passkey) error {
+	c.Signing, c.Passkeys = s, ps
+	return c.checkPasskeys()
 }

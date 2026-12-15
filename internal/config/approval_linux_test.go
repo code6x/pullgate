@@ -1,6 +1,7 @@
 package config
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -97,30 +98,36 @@ func TestListenerChannelRefused(t *testing.T) {
 	approver := "\n[[approver]]\nname = \"owner\"\nchannel = \"telegram\"\nid = \"111\"\n"
 	channel := "\n[[channel]]\nname = \"telegram\"\nplugin = \"code6x.pullgate/channel-telegram\"\nsettings = { chat_id = 42 }\n"
 	cases := map[string]string{
-		"both forms":           "owner_id = 111\n" + newForm,
-		"no channel":           "instances = [\"a\"]\n" + approver,
-		"no approver":          "instances = [\"a\"]\n" + channel,
-		"two channels":         "instances = [\"a\"]\n" + channel + strings.Replace(channel, "\"telegram\"", "\"tg2\"", 1) + approver,
-		"other plugin":         "instances = [\"a\"]\n" + strings.Replace(channel, "channel-telegram", "channel-mail", 1) + approver,
-		"bad channel name":     "instances = [\"a\"]\n" + strings.Replace(channel, "\"telegram\"", "\"Tele gram\"", 1) + approver,
-		"no chat_id":           "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "api_url = \"https://api.telegram.org\"", 1) + approver,
-		"chat_id 0":            "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "chat_id = 0", 1) + approver,
-		"chat_id string":       "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "chat_id = \"42\"", 1) + approver,
-		"http api_url":         "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "chat_id = 42, api_url = \"http://api.example.com\"", 1) + approver,
-		"unknown setting":      "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "chat_id = 42, owner_id = 1", 1) + approver,
-		"relative secret":      "instances = [\"a\"]\n" + strings.Replace(channel, "settings", "secret_file = \"bot-token\"\nsettings", 1) + approver,
-		"unknown channel":      "instances = [\"a\"]\n" + channel + strings.Replace(approver, "channel = \"telegram\"", "channel = \"mail\"", 1),
-		"id as number":         "instances = [\"a\"]\n" + channel + strings.Replace(approver, "id = \"111\"", "id = 111", 1),
-		"id not digits":        "instances = [\"a\"]\n" + channel + strings.Replace(approver, "id = \"111\"", "id = \"@owner\"", 1),
-		"id 0":                 "instances = [\"a\"]\n" + channel + strings.Replace(approver, "id = \"111\"", "id = \"0\"", 1),
-		"same id twice":        "instances = [\"a\"]\n" + channel + approver + strings.Replace(approver, "\"owner\"", "\"other\"", 1),
-		"same person twice":    "instances = [\"a\"]\n" + channel + approver + strings.Replace(approver, "\"111\"", "\"222\"", 1),
-		"bad approver name":    "instances = [\"a\"]\n" + channel + strings.Replace(approver, "\"owner\"", "\"Owner\"", 1),
-		"level signed":         "approval_level = \"signed\"\ninstances = [\"a\"]\n" + channel + approver,
-		"unknown level":        "approval_level = \"tap\"\ninstances = [\"a\"]\n" + channel + approver,
-		"unknown approver key": "instances = [\"a\"]\n" + channel + approver + "level = \"chat\"\n",
-		"old form, no owner":   "chat_id = 1\ninstances = [\"a\"]\n",
-		"old form, no chat":    "owner_id = 1\ninstances = [\"a\"]\n",
+		"both forms":              "owner_id = 111\n" + newForm,
+		"no channel":              "instances = [\"a\"]\n" + approver,
+		"no approver":             "instances = [\"a\"]\n" + channel,
+		"second, first secret":    strings.Replace(newForm, "[[approver]]", strings.TrimPrefix(strings.Replace(channel, "name = \"telegram\"", "name = \"tg2\"\nsecret_file = \"/etc/pullgate/bot-token\"", 1), "\n")+"\n[[approver]]", 1),
+		"two seconds, one secret": "instances = [\"a\"]\n" + channel + strings.Replace(channel, "name = \"telegram\"", "name = \"tg2\"\nsecret_file = \"/etc/pullgate/x\"", 1) + strings.Replace(channel, "name = \"telegram\"", "name = \"tg3\"\nsecret_file = \"/etc/pullgate/x\"", 1) + approver,
+		"first, other user":       "instances = [\"a\"]\n" + strings.Replace(channel, "name = \"telegram\"", "name = \"telegram\"\nuser = \"pullgate-telegram\"", 1) + approver,
+		"second, long name":       "instances = [\"a\"]\n" + channel + strings.Replace(channel, "\"telegram\"", "\"a-very-long-channel-name-x\"", 1) + approver,
+		"second, same user":       "instances = [\"a\"]\n" + channel + strings.Replace(channel, "name = \"telegram\"", "name = \"tg2\"\nuser = \"pullgate\"", 1) + approver,
+		"bad channel user":        "instances = [\"a\"]\n" + channel + strings.Replace(channel, "name = \"telegram\"", "name = \"tg2\"\nuser = \"Bad User\"", 1) + approver,
+		"too many channels":       "instances = [\"a\"]\n" + channel + manyChannels(MaxChannels) + approver,
+		"other plugin":            "instances = [\"a\"]\n" + strings.Replace(channel, "channel-telegram", "channel-mail", 1) + approver,
+		"bad channel name":        "instances = [\"a\"]\n" + strings.Replace(channel, "\"telegram\"", "\"Tele gram\"", 1) + approver,
+		"no chat_id":              "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "api_url = \"https://api.telegram.org\"", 1) + approver,
+		"chat_id 0":               "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "chat_id = 0", 1) + approver,
+		"chat_id string":          "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "chat_id = \"42\"", 1) + approver,
+		"http api_url":            "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "chat_id = 42, api_url = \"http://api.example.com\"", 1) + approver,
+		"unknown setting":         "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "chat_id = 42, owner_id = 1", 1) + approver,
+		"relative secret":         "instances = [\"a\"]\n" + strings.Replace(channel, "settings", "secret_file = \"bot-token\"\nsettings", 1) + approver,
+		"unknown channel":         "instances = [\"a\"]\n" + channel + strings.Replace(approver, "channel = \"telegram\"", "channel = \"mail\"", 1),
+		"id as number":            "instances = [\"a\"]\n" + channel + strings.Replace(approver, "id = \"111\"", "id = 111", 1),
+		"id not digits":           "instances = [\"a\"]\n" + channel + strings.Replace(approver, "id = \"111\"", "id = \"@owner\"", 1),
+		"id 0":                    "instances = [\"a\"]\n" + channel + strings.Replace(approver, "id = \"111\"", "id = \"0\"", 1),
+		"same id twice":           "instances = [\"a\"]\n" + channel + approver + strings.Replace(approver, "\"owner\"", "\"other\"", 1),
+		"same person twice":       "instances = [\"a\"]\n" + channel + approver + strings.Replace(approver, "\"111\"", "\"222\"", 1),
+		"bad approver name":       "instances = [\"a\"]\n" + channel + strings.Replace(approver, "\"owner\"", "\"Owner\"", 1),
+		"level signed":            "approval_level = \"signed\"\ninstances = [\"a\"]\n" + channel + approver,
+		"unknown level":           "approval_level = \"tap\"\ninstances = [\"a\"]\n" + channel + approver,
+		"unknown approver key":    "instances = [\"a\"]\n" + channel + approver + "level = \"chat\"\n",
+		"old form, no owner":      "chat_id = 1\ninstances = [\"a\"]\n",
+		"old form, no chat":       "owner_id = 1\ninstances = [\"a\"]\n",
 	}
 	for n, body := range cases {
 		t.Run(n, func(t *testing.T) {
@@ -128,6 +135,93 @@ func TestListenerChannelRefused(t *testing.T) {
 				t.Fatalf("must be refused with the file name, got %v", err)
 			}
 		})
+	}
+}
+
+// manyChannels is n more channels after the first, each with its own
+// user.
+func manyChannels(n int) string {
+	var b strings.Builder
+	for i := range n {
+		fmt.Fprintf(&b, "\n[[channel]]\nname = \"tg%d\"\nuser = \"pullgate-tg%d\"\nplugin = \"code6x.pullgate/channel-telegram\"\nsettings = { chat_id = %d }\n", i, i, 50+i)
+	}
+	return b.String()
+}
+
+// TestListenerTwoChannels: a second channel has its own user, spool and
+// state; the fields of the first channel are the first's.
+func TestListenerTwoChannels(t *testing.T) {
+	body := newForm + `
+[[channel]]
+name = "tg2"
+user = "pullgate-tg2"
+plugin = "code6x.pullgate/channel-telegram"
+secret_file = "/etc/pullgate/tg2-token"
+settings = { chat_id = 77 }
+
+[[approver]]
+name = "second"
+channel = "tg2"
+id = "444"
+update = true
+`
+	c, err := loadL(t, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ChatID != 42 || c.TokenFile != "/etc/pullgate/bot-token" {
+		t.Fatalf("the first channel's fields must stay: %+v", c)
+	}
+	if c.ChannelUser(0) != c.Updates.ListenerUser || c.ChannelUser(1) != "pullgate-tg2" {
+		t.Fatalf("users: %q %q", c.ChannelUser(0), c.ChannelUser(1))
+	}
+	if got := ChannelSpool("/var/spool/pullgate", 0); got != "/var/spool/pullgate" {
+		t.Fatal(got)
+	}
+	if got := ChannelSpool("/var/spool/pullgate", 1); got != "/var/spool/pullgate/_channels/2" {
+		t.Fatal(got)
+	}
+	if c.ChannelStateFile(0) != c.StateFile || c.ChannelStateFile(1) != filepath.Join(filepath.Dir(filepath.Dir(c.StateFile)), "pullgate-channel-tg2", "state.json") {
+		t.Fatalf("state files: %q %q", c.ChannelStateFile(0), c.ChannelStateFile(1))
+	}
+	if _, ok := c.UpdateApprover("tg2", "444"); !ok {
+		t.Fatal("the approver of the second channel may update")
+	}
+	if _, ok := c.ApproverFor("telegram", "444"); ok {
+		t.Fatal("an ID of the second channel must not match on the first")
+	}
+	a, err := ApprovalFor(instWith(t, ""), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(a.Channels) != 2 || !a.Uses("tg2") || a.Inbox() != "telegram" {
+		t.Fatalf("%+v", a)
+	}
+	b, err := ApprovalFor(instWith(t, "approvers = [\"owner\"]\n"), c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.Uses("tg2") || len(b.Channels) != 1 {
+		t.Fatalf("an instance without an approver on tg2 is not asked there: %+v", b)
+	}
+	if _, err := loadL(t, newForm+manyChannels(MaxChannels-1)); err != nil {
+		t.Fatalf("%d channels must load: %v", MaxChannels, err)
+	}
+}
+
+// TestSecondChannelNotTheFirstsSecret: a second channel cannot name the
+// secret that the first channel really uses (here the default
+// credential), not only its secret_file.
+func TestSecondChannelNotTheFirstsSecret(t *testing.T) {
+	t.Setenv("CREDENTIALS_DIRECTORY", "/run/credentials/pullgate-listen.service")
+	body := "instances = [\"a\"]\n\n[[channel]]\nname = \"telegram\"\nplugin = \"code6x.pullgate/channel-telegram\"\nsettings = { chat_id = 42 }\n" +
+		"\n[[channel]]\nname = \"tg2\"\nplugin = \"code6x.pullgate/channel-telegram\"\nsecret_file = \"/run/credentials/pullgate-listen.service/bot-token\"\nsettings = { chat_id = 43 }\n" +
+		"\n[[approver]]\nname = \"owner\"\nchannel = \"telegram\"\nid = \"111\"\n"
+	if _, err := loadL(t, body); err == nil || !strings.Contains(err.Error(), "the secret of the first channel") {
+		t.Fatalf("must be refused: %v", err)
+	}
+	if _, err := loadL(t, strings.Replace(body, "/run/credentials/pullgate-listen.service/bot-token", "/etc/pullgate/tg2-token", 1)); err != nil {
+		t.Fatalf("its own secret must load: %v", err)
 	}
 }
 

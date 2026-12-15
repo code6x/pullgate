@@ -31,18 +31,26 @@ func (e *Env) receiptWait() time.Duration {
 // another message (a notice, a reply) is only removed. It says whether it
 // changed the state.
 func (e *Env) takeReceipts(st *state.State) bool {
-	rs, bad, err := e.Spool.TakeReceipts(e.Owners.ListenerUID)
-	if err != nil {
-		e.Log.Warn("read the receipts of the listener", "dir", e.Spool.Receipts(), "err", err)
-		return false
+	// The receipts of every channel: a question is sent when one
+	// channel sent it.
+	rs := map[string]bool{}
+	for _, c := range e.channels() {
+		got, bad, err := c.Spool.TakeReceipts(c.Owners.ListenerUID)
+		if err != nil {
+			e.Log.Warn("read the receipts of the listener", "dir", c.Spool.Receipts(), "err", err)
+			continue
+		}
+		for _, b := range bad {
+			e.Log.Warn("bad receipt, removed", "err", b)
+		}
+		for n, s := range got {
+			rs[n] = rs[n] || s
+		}
 	}
 	changed := false
-	for _, b := range bad {
-		e.Log.Warn("bad receipt, removed", "err", b)
-	}
 	for i := range st.Questions {
 		q := &st.Questions[i]
-		if q.Outbox == "" || q.Delivery != "" {
+		if q.Outbox == "" || q.Delivery == state.DeliverySent || (q.Delivery != "" && !rs[q.Outbox]) {
 			continue
 		}
 		sent, ok := rs[q.Outbox]
@@ -76,7 +84,7 @@ func (e *Env) warnLate(st *state.State, now time.Time) bool {
 		changed = true
 		e.Log.Warn("question not delivered: no receipt from the listener after "+ReceiptLate.String()+
 			". Fix: check that pullgate-listen.service runs, and run \"pullgate doctor\" as root",
-			"sha", q.SHA, "question", q.ID, "outbox_file_left", e.Spool.OutboxHas(q.Outbox))
+			"sha", q.SHA, "question", q.ID, "outbox_file_left", e.outboxHas(q.Outbox))
 	}
 	return changed
 }
@@ -87,7 +95,7 @@ func (e *Env) warnLate(st *state.State, now time.Time) bool {
 func (e *Env) waitReceipt(st *state.State, c, name string) string {
 	deadline := time.Now().Add(e.receiptWait())
 	for {
-		if _, ok := e.Spool.PeekReceipt(e.Owners.ListenerUID, name); ok || !time.Now().Before(deadline) {
+		if _, ok := e.peekReceipt(name); ok || !time.Now().Before(deadline) {
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -103,7 +111,7 @@ func (e *Env) waitReceipt(st *state.State, c, name string) string {
 func (e *Env) delivery(q *state.Question, now time.Time) string {
 	d := q.Delivery
 	if d == "" {
-		if sent, ok := e.Spool.PeekReceipt(e.Owners.ListenerUID, q.Outbox); ok {
+		if sent, ok := e.peekReceipt(q.Outbox); ok {
 			d = state.DeliveryFailed
 			if sent {
 				d = state.DeliverySent

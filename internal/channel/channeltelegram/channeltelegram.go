@@ -70,6 +70,11 @@ func Config(in channel.ServeIn) (*config.Listener, error) {
 		Instances: in.Instances, SpoolDir: in.SpoolDir, StateFile: in.StateFile,
 		Channels: []config.Channel{{Name: in.Channel, Plugin: channel.Telegram}},
 	}
+	if in.HostCheck {
+		// Only its presence counts here: the listener sends the notices
+		// of the spool folder _host. Root alone reads the real table.
+		c.HostCheck = &config.HostCheck{}
+	}
 	for _, a := range in.Approvers {
 		c.Approvers = append(c.Approvers, config.Approver{Name: a.Name, Channel: in.Channel, ID: a.ID, Update: a.Update})
 	}

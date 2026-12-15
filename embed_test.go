@@ -61,3 +61,87 @@ func TestUnitsAreEmbedded(t *testing.T) {
 		t.Error("the embedded install.sh differs")
 	}
 }
+
+// unitKeys reads the key=value lines of a unit file, in order, without
+// the comments.
+func unitKeys(s string) map[string][]string {
+	out := map[string][]string{}
+	for line := range strings.SplitSeq(s, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, "[") {
+			continue
+		}
+		k, v, _ := strings.Cut(line, "=")
+		out[k] = append(out[k], v)
+	}
+	return out
+}
+
+// TestHostCheckUnitsHaveTheDriftSandbox: both units of the host check
+// (DESIGN.md section 32) have every sandbox setting of
+// pullgate-drift@.service, with the same value: a read-only file system,
+// no CAP_SYS_ADMIN, no mount calls. Only the writable paths differ:
+// the folder of the host check and its outbox, nothing of an instance.
+func TestHostCheckUnitsHaveTheDriftSandbox(t *testing.T) {
+	units := Units()
+	drift := unitKeys(units["pullgate-drift@.service"])
+	sandbox := []string{
+		"ProtectSystem", "ProtectHome", "PrivateTmp", "PrivateDevices", "ProtectKernelTunables",
+		"ProtectKernelModules", "ProtectKernelLogs", "ProtectControlGroups", "ProtectClock",
+		"ProtectHostname", "NoNewPrivileges", "RestrictSUIDSGID", "RestrictRealtime",
+		"LockPersonality", "RestrictNamespaces", "RestrictAddressFamilies",
+		"SystemCallArchitectures", "CapabilityBoundingSet", "AmbientCapabilities",
+		"SystemCallFilter", "SystemCallErrorNumber", "KillMode", "UMask", "Type",
+	}
+	for _, k := range sandbox {
+		if len(drift[k]) == 0 {
+			t.Fatalf("pullgate-drift@.service has no %s; fix this test", k)
+		}
+	}
+	for name, exec := range map[string]string{
+		"pullgate-host-check.service":  "/usr/local/bin/pullgate host-check",
+		"pullgate-host-check@.service": "/usr/local/bin/pullgate host-check --after-apply %i",
+	} {
+		u, ok := units[name]
+		if !ok {
+			t.Fatalf("%s is not in contrib/systemd", name)
+		}
+		got := unitKeys(u)
+		for _, k := range sandbox {
+			if !slices.Equal(got[k], drift[k]) {
+				t.Errorf("%s: %s=%q, pullgate-drift@.service has %q", name, k, got[k], drift[k])
+			}
+		}
+		if want := []string{"-/var/lib/pullgate/_host -/var/spool/pullgate/_host/outbox"}; !slices.Equal(got["ReadWritePaths"], want) {
+			t.Errorf("%s: ReadWritePaths=%q, want %q", name, got["ReadWritePaths"], want)
+		}
+		if !slices.Equal(got["ExecStart"], []string{exec}) {
+			t.Errorf("%s: ExecStart=%q, want %q", name, got["ExecStart"], exec)
+		}
+		if !slices.Equal(got["Environment"], []string{"PULLGATE_HOST_CHECK_UNIT=1"}) {
+			t.Errorf("%s: Environment=%q", name, got["Environment"])
+		}
+		// Only the fixed prepare step runs outside the sandbox ("+").
+		if !slices.Equal(got["ExecStartPre"], []string{"+/usr/local/bin/pullgate host-check --prepare"}) {
+			t.Errorf("%s: ExecStartPre=%q", name, got["ExecStartPre"])
+		}
+		for _, k := range []string{"User", "ExecStartPost", "ExecStopPost", "CapabilityBoundingSet"} {
+			if k == "CapabilityBoundingSet" {
+				if strings.Contains(strings.Join(got[k], " "), "CAP_SYS_ADMIN") {
+					t.Errorf("%s: it keeps CAP_SYS_ADMIN", name)
+				}
+				continue
+			}
+			if len(got[k]) > 0 {
+				t.Errorf("%s: %s is set", name, k)
+			}
+		}
+	}
+	timer := unitKeys(units["pullgate-host-check.timer"])
+	if len(timer["OnUnitInactiveSec"]) != 1 || len(timer["OnBootSec"]) != 1 || len(timer["Unit"]) != 0 {
+		t.Errorf("pullgate-host-check.timer: %q", timer)
+	}
+	if !slices.Contains(Enable, "pullgate-host-check.timer") {
+		t.Error("pullgate-host-check.timer is not in Enable, so /update does not enable it")
+	}
+}

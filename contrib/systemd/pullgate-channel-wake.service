@@ -1,0 +1,39 @@
+# Starts the unit that takes the files of a channel after the first
+# (DESIGN.md section 30, "More than one channel"): pullgate-apply@NAME
+# for a decision, pullgate-run@NAME for a request, pullgate-update for
+# the updates. The path units watch only the first channel's spool: each
+# watched path costs systemd an inotify instance, and a host has a
+# limited number of them. pullgate-channel-wake.timer runs this; each
+# pullgate-channel@NAME.service pulls the timer in.
+[Unit]
+Description=pullgate: start the units for the files of the other channels
+
+[Service]
+Type=oneshot
+# Root: it reads the names of the files in the spool, and starts units.
+ExecStart=/usr/local/bin/pullgate channel-wake
+SyslogIdentifier=pullgate
+UMask=0077
+TimeoutStartSec=1min
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH

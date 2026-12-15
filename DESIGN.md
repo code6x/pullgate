@@ -88,8 +88,8 @@ These rules come from issue #1. Each one has tests (section 14).
 |---|---|---|---|
 | `pullgate run NAME` | root | a timer (`pullgate-run@NAME.timer`), or a path unit (`pullgate-check@NAME.path`) when a check request exists | the clone, the state, the deploy key |
 | `pullgate apply NAME` | root | a path unit (`pullgate-apply@NAME.path`) when the inbox is not empty, or the auto approval exists | the state |
-| `pullgate channel-exec` | root, briefly, in the sandbox of its unit | a service (`pullgate-listen.service`, `ExecStart=!…`) | nothing: it checks the channel plugin, makes the channel's mount namespace, drops to the channel's user and runs the channel (section 30) |
-| the channel (channel-telegram, `pullgate plugin channel-telegram serve`; `pullgate listen` in older units) | `pullgate` (own user, the listener user) | `pullgate channel-exec` | the bot token, its list of open questions |
+| `pullgate channel-exec [NAME]` | root, briefly, in the sandbox of its unit | a service (`pullgate-listen.service` for the first channel, `pullgate-channel@NAME.service` for each other one, `ExecStart=!…`) | nothing: it checks the channel plugin, makes the channel's mount namespace, drops to the channel's user and runs the channel (section 30) |
+| the channel (channel-telegram, `pullgate plugin channel-telegram serve`; `pullgate listen` in older units) | `pullgate` (own user, the listener user) for the first channel; the `user` of its `[[channel]]` for each other one | `pullgate channel-exec` | its bot token, its list of open questions |
 | `check`, `summary` | `check_user` (default `pullgate-check`) | `pullgate run` | nothing |
 | `apply`, `health` | root | `pullgate apply` | what the owner's command needs |
 | `pullgate status NAME` | root | the owner | nothing |
@@ -144,6 +144,12 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/lib/pullgate-listener/state.json` | listener, 0600 | the listener's open questions |
 | `/var/lib/pullgate/_update/` and `.../tmp/` | root, 0700 | the state, the lock and the downloads of `pullgate update` (section 15) |
 | `/var/spool/pullgate/_update/` | as `NAME/` above | the outbox, inbox and check request of the updates |
+| `/var/spool/pullgate/_channels/N/NAME/` and `.../_update/` | as `NAME/` above, with the user of that channel | the spool of the channel at place N (2 to 4) of `listener.toml` (section 30, "More than one channel") |
+| `/var/lib/pullgate-channel-CHANNEL/state.json` | the user of that channel, 0600 | the open questions of each channel after the first |
+| `/var/lib/pullgate/_host/` | root, 0700 | the lock and the record (`host-check.json`, root, 0600) of the host check (section 32) |
+| `/var/spool/pullgate/_host/outbox` | as `NAME/outbox` above | the notices of the host check |
+| `/var/lib/pullgate-listener/alive` | the listener user, 0600 | written after a good poll of Telegram, at most once a minute; root reads only its time, for the heartbeat (section 32) |
+| the files of `heartbeat_url_file` and `heartbeat_fail_url_file` | root, 0600 | one https URL each: a secret (section 32) |
 | `/usr/local/bin/.pullgate.prev` | root | the old binary during an update (a hard link) |
 
 The paths can be changed with `--config-dir`, `--state-dir` and
@@ -564,7 +570,9 @@ and root never acts on a commit because of it.
 `{"question_id": "...", "action": "apply" | "skip", "approver": "...",
 "evidence": {…}}` (section 30). `question_id` is the code of the question,
 `approver` the ID of the person inside the channel (for Telegram the user
-ID that tapped, as digits), and `evidence` is optional. Unknown fields are
+ID that tapped, as digits), and `evidence` is optional: the passkey
+signature of the level `signed`, `{"credential_id", "client_data_json",
+"authenticator_data", "signature"}`, each base64url (section 30). Unknown fields are
 an error, and so are a level, a channel name or a SHA: root takes the
 channel from the inbox folder and the SHA from its own state. An inbox
 file of the old form `{"code", "action"}` is refused. Root opens each
@@ -1546,7 +1554,10 @@ from an approver with `update = true` (the old form: `owner_id`), in
 "Looking for a new release of pullgate…". Root takes the request only
 from an approver with `update = true`; it removes and logs any other. A tap on an update question writes an approval to
 `_update/inbox`, as for an instance (section 9). It sends what root puts
-in `_update/outbox`.
+in `_update/outbox`. When any instance on the host (or the floor of
+`listener.toml`) is at the level `signed`, the update question needs a
+passkey signature over its update record (section 30), and a tap is
+refused.
 
 **Looking for a release.** Root asks the release source
 `code6x.pullgate/source-github` (section 31, in this process) for the
@@ -2103,6 +2114,12 @@ The checks:
   and the update units are optional (a note). `pullgate-listen.service`
   must be active. `[updates] test_server` in `listener.toml` is a note
   (section 15: only for tests).
+- **Host check** (section 32). Without `[host_check]` one `ok` line.
+  With it: its program is a gate file; each heartbeat URL file is root's
+  private file with one https URL (never printed); a URL file with
+  `interval = "off"` is a problem; `pullgate-host-check.timer` must be
+  enabled; a last run older than 2 × `interval` is a problem; a result
+  that is not OK is a note.
 - **Configs.** `listener.toml` is valid and safe (section 4), and lists
   NAME. The bot token file is owned by root (the systemd credential of the
   example unit) or by the listener user, with mode 0600. Each instance
@@ -2151,6 +2168,10 @@ The checks:
   the date until which they keep working, and the exact `[[channel]]` and
   `[[approver]]` that replace them. From `/doctor`, the note only names
   the old keys: the new form holds the IDs.
+- **Passkeys** (section 30), as root only: with `[signing]`, the page and
+  the relying party ID, and for each `[[passkey]]` its approver, channel,
+  algorithm and the fingerprint of its key (`SHA256:…`); a note when no
+  passkey is enrolled. The loader has checked each key already.
 - **GitHub**, for each sink of sink-github (section 22): the checks of a
   sink (section 28). For an old `[github]` block, a note that names it and
   prints the exact `[[sink]]` that replaces it, with the steps. Only with
@@ -3524,13 +3545,17 @@ be changed by its user, and the unit sets no new privileges.
 
 - No operation runs as the listener user, or as a user that shares its
   group: that user holds the bot token (rule 4). The one exception is a
-  `channel` plugin (section 30), and only the one that the `[[channel]]`
-  of `listener.toml` names: it runs only as the listener user
-  (`updates.listener_user` of `listener.toml`, because root takes
-  decisions only from inbox files of that user), never as uid 0 or gid
+  `channel` plugin (section 30), and only the one that a `[[channel]]`
+  of `listener.toml` names: the first channel runs only as the listener
+  user (`updates.listener_user` of `listener.toml`, because root takes
+  decisions only from inbox files of that user), and each other channel
+  only as the `user` of its `[[channel]]` (channel-exec sets it; the
+  catalog's user does not count there). None runs as uid 0 or gid
   0, and never as a user that is a check user or shares its uid or group
   with one. Any other catalog entry of the type `channel` is refused.
-  So no other plugin runs as a channel's user or in its group.
+  So no other plugin runs as a channel's user or in its group: the
+  users of every `[[channel]]` are among the users that no plugin may
+  run as.
 - No operation runs as the `check_user` of any instance of the host (each
   `NAME.toml` of the config folder), or a user that shares its group: a check runs code of a commit before the tap, and
   could read the plugin's secret. A user that cannot be looked up is a
@@ -3882,8 +3907,7 @@ leaves a question open when someone else taps it. `run` and `apply` refuse
 an instance that nobody can approve (exit 78); `status` (so `--pause` and
 `--resume`), `drift` and the apply after a boot go on, with every
 decision refused. A `listener.toml` that moved from the old keys to the
-form that doctor prints still matches the baseline of bootstrap. Root refuses a decision with
-`evidence`, and the level `signed` is an error, until passkeys are built.
+form that doctor prints still matches the baseline of bootstrap.
 An update needs an approver with `update = true`. A recipe template
 cannot set who approves.
 
@@ -3898,10 +3922,10 @@ never in the group of a check user (section 27, "Users").
 
 **What is built (the third step).** `pullgate channel-exec`, below in
 "Trust". `pullgate-listen.service` runs it (`ExecStart=!/usr/local/bin/pullgate
-channel-exec`) for the one channel of the host. The unit keeps its name:
-every host has it enabled, and `pullgate update` restarts it. The unit
-`pullgate-channel@NAME.service` comes with more than one channel, when a
-host needs one unit for each. `pullgate doctor` checks the channel
+channel-exec`) for the first channel of the host. The unit keeps its
+name: every host has it enabled, and `pullgate update` restarts it. Each
+other channel has its own unit, `pullgate-channel@NAME.service` (the
+sixth step). `pullgate doctor` checks the channel
 plugin as it checks a used plugin, with describe and its `can`.
 
 **What is built (the fourth step).** Commands name their approver, as
@@ -3911,10 +3935,169 @@ instance's `approvers` (`update = true` for `update`). A request file
 that names no approver, or another command than its file name, is
 removed and logged.
 
-Still to build: `pullgate-channel@NAME.service` (until then a host has
-at most one `[[channel]]`, run by `pullgate-listen.service`), the level
-`signed`, and more than one channel. Until each
-part is built, sections 8 and 9 are what runs.
+**What is built (the fifth step).** The level `signed`, as below in
+"Assurance levels": the canonical records and their test vectors
+(`internal/passkey`), root's checks of a signature and of the sign
+count, `pullgate approver add`, and the signing page
+(`contrib/signing-page`). As built, where the spec left a choice or the
+code differs:
+
+- The passkeys are their own tables, `[[passkey]]` with `approver`,
+  `channel`, `credential_id` (base64url), `alg` (`ES256` or `Ed25519`)
+  and `public_key` (base64 of the PKIX DER form), not keys inside the
+  `[[approver]]`. `pullgate approver add` appends one at the end of
+  `listener.toml`, so the owner's text and comments stay as they are; a
+  table in the middle of the file could not be changed safely without a
+  TOML writer. The new file is checked by the loader before it replaces
+  the old one, with the same owner and mode. It writes under
+  `_update/lock` (the lock of `pullgate update` and bootstrap), only when
+  the file is still the one it loaded, and moves bootstrap's baseline of
+  `listener.toml` to the new file when the old file matched it, so a
+  later `bootstrap --add` sees no drift. Each enrollment gets a fresh
+  random user handle, and the passkey's name holds the host label, so a
+  second enrollment (on this host or another) never replaces an older
+  passkey on the device.
+- `[signing]` in `listener.toml` holds `rp_id`, `origin` (exactly the
+  origin of the page: https, the relying party ID or a name under it),
+  `page` (the URL of the page, on that origin) and
+  `refuse_synced_passkeys`. Passkeys need `[signing]`.
+- The relay is the chat of the channel. The page shows the signature as
+  a short text (`pullgate-signed-v1:` and base64url of JSON with
+  `question_id`, `action` and the four fields of the evidence); the
+  approver sends it to the chat, and channel-telegram writes it into the
+  inbox as the decision's evidence, after the checks of a tap: an
+  approver of the question, in the configured chat, an open question
+  that needs a signature, not edited. So the host opens no port, and the
+  page talks to no server. The channel keeps the question open after a
+  signed text (root may refuse it, and a later good one must still
+  count), and passes on at most 5 texts for one question.
+- The link of a question is `PAGE#r=RECORD&t=TEXT&rp=RP_ID`: the exact
+  bytes of the record and of the text as base64url, and the relying
+  party ID that the page passes to the passkey. The page hashes the
+  record bytes as they are; it never builds JSON itself.
+- The link holds the whole text of the question, so it is longer than a
+  chat link. A question that Telegram refuses is not delivered (the run
+  says so, and nothing is approved).
+- `mode = "auto"` needs no decision, so it needs no signature either: it
+  is the owner's own choice in root's config, which no channel, commit
+  or recipe can set.
+- A question at the level `signed` has one button, a link to the page.
+  A tap of Apply or Skip (a forged callback) counts for nothing in the
+  channel, and root refuses a decision without evidence.
+- The update question keeps its record in root's state: the host, the
+  version that ran when root asked, and its text. Its level is the
+  highest of the floor and every instance on the host; an instance
+  config that cannot be read counts as `signed` (fail closed), and the
+  journal of `pullgate-update.service` says which. Root reads
+  `listener.toml` (the approvers and the passkeys) and the level again
+  under `_update/lock`, so an instance that bootstrap adds, or a key that
+  the owner removes, while an update waits is counted; when it cannot
+  read the file then, every decision is refused. An open update question of another level
+  than the host's now is asked again.
+- The sign counts are `/var/lib/pullgate/approvers.json` (root, 0600),
+  written and synced under `/var/lib/pullgate/approvers.lock` before root
+  acts. `pullgate approver add` stores the count of the registration
+  too, so the first signature must be higher. A counts file that root
+  cannot read strictly (no count, a null, other data) is an error, never
+  a reset.
+- The registration uses a discoverable passkey (`residentKey =
+  "required"`), so the page needs no list of credential IDs when it
+  signs. Root reads the key from the attested credential data (a small
+  CBOR reader of the standard library); it does not check an
+  attestation statement.
+- `pullgate doctor` lists `[signing]` and the fingerprint of every
+  passkey, as root (not in `/doctor`).
+
+**What is built (the sixth step).** More than one channel, as below in
+"More than one channel". As built:
+
+- `listener.toml` has at most 4 `[[channel]]` tables. The first one
+  runs in `pullgate-listen.service`, as before, as the listener user,
+  with its spool `/var/spool/pullgate/NAME`. Each other one runs as the
+  system user `pullgate-CHANNEL` (the `User=` of its unit; the key
+  `user` may be left out, and when set it must be that name, so a
+  channel name has at most 23 characters). It runs in
+  `pullgate-channel@CHANNEL.service` (`channel-exec CHANNEL`; the name of
+  the first channel is refused there), with its spool in
+  `/var/spool/pullgate/_channels/N/NAME`, where N is its place in
+  `listener.toml` (2 to 4; a short fixed path, not its name), its state in
+  `/var/lib/pullgate-channel-CHANNEL/state.json` (the unit's
+  `StateDirectory=`), and its secret from its own `secret_file`, else the
+  credential `bot-token` of its own unit
+  (`/etc/pullgate/channel-CHANNEL.secret`), never the first channel's (a
+  `secret_file` of the first channel is refused).
+- No two channels share a uid or a group, and no channel is, or shares
+  a uid or group with, a check user of any instance: `run` and `apply`
+  (with the owners they check, the first channel's included),
+  channel-exec and `pullgate update` check it as root before they trust
+  the owner of a channel's files. So with more than one channel, an instance config of
+  the host that cannot be read stops `run` and `apply` of every
+  instance (as it stops every plugin, section 27) until it is fixed. The state folders of the other channels are hidden
+  from a channel and from the check sandbox.
+  The plugin is still channel-telegram for every channel: a second
+  Telegram bot, or the same bot in another chat. Other channel plugins
+  are a later change.
+- Root asks an instance on each channel where the instance has an
+  approver, with the IDs of the approvers of that channel only. A
+  channel where it has none never gets its questions, notices or
+  replies. The question fails only when no channel's outbox could be
+  written, and root records only the channels that got it; the update
+  question too. `pullgate update` takes the requests before the
+  decisions, so an error there loses no decision file. A channel
+  whose user is missing, or whose spool root cannot make or read, is
+  left out (logged); the others go on. With one channel, an inbox that
+  cannot be read is an error, as before.
+- Drift notices and their button go to the first channel only: the
+  drift unit writes only the outbox of its instance.
+- The messages of `pullgate update` go to each channel with an approver
+  with `update = true`, and the notices of an instance to each channel
+  with one of its approvers; there is no fallback to another channel.
+- When a channel's inbox fails part way, the files that root took
+  before the error stay in the batch (so a Skip among them still wins),
+  and the rest waits.
+- After the `[[channel]]` tables are reordered, a channel gets the spool
+  of its new place. Files that the old owner left there are refused (the
+  owner does not match); ask again with `pullgate status NAME
+  --ask-again`. `run` (also when paused), `apply` and `pullgate update`
+  remove the spool of each place after the configured channels (a
+  channel removed), after the check of its parent folders, so its files
+  are refused and its path units do not start again and again. A
+  channel that is only left out keeps its place.
+- The unit loads the credential `bot-token` from
+  `/etc/pullgate/channel-NAME.secret` and does not start without it. A
+  channel with `secret_file` needs a drop-in that clears
+  `LoadCredential=`.
+- `apply` reads the inboxes of every channel as one batch (at most 64
+  files of each channel at one start), in the order of the `[[channel]]`
+  tables and then of the file names. It checks
+  each decision against the channel of its inbox folder. When the batch
+  holds a valid Skip for a question, Skip wins over an Apply of another
+  approver or channel. After a decision, root writes an edit "decided on
+  the channel X" to every other channel it asked. Every later file of
+  the batch, and every later decision, finds no open question and is
+  refused. `pullgate update` does the same for an update question. A
+  decision of the batch for another question that is still open (after
+  an apply ended the start) goes back into its channel's inbox, owned
+  by the channel's user, for the next start. A question of an older
+  pullgate has no channels recorded: only the first channel may decide
+  it.
+- The path units watch only the first channel's spool: each watched
+  path costs systemd an inotify instance, and a host with many instances
+  would run out of them. For the other channels,
+  `pullgate-channel-wake.timer` (pulled in by each
+  `pullgate-channel@NAME.service`) runs `pullgate channel-wake` as root
+  every 10 seconds. It reads only the names of the files in each other
+  channel's inbox and check folder. It starts `pullgate-apply@NAME`,
+  `pullgate-run@NAME` or `pullgate-update`, which check every file as
+  for the first channel. So a tap on another channel takes up to about
+  10 seconds more.
+- `pullgate update` restarts each `pullgate-channel@NAME.service` that
+  runs (`try-restart`) before the listener unit. `pullgate doctor`
+  checks the user and the unit of each channel after the first, and runs
+  no other plugin as the user of a channel.
+- The approver IDs of each instance (T18b) are not part of the serve
+  data yet: a channel shows commands to every approver of its own, and
+  root checks each command against the instance's subset.
 
 A channel is the most sensitive plugin: it is where "who may approve"
 reaches the host. So the core keeps every decision that matters, and a
@@ -3983,7 +4166,9 @@ channel reads, and an inbox that the channel writes and root reads.
   the `[[channel]]`), `settings` (its settings, as they are),
   `secret_file`, `approvers` (the `[[approver]]` entries of this channel
   only: `name`, `id`, `update`), `instances`, `spool_dir`, `state_file`
-  (the channel's own state), and `no_update`. A request of another
+  (the channel's own state), `no_update`, and `host_check` (true when
+  `listener.toml` has a `[host_check]` table: the channel also sends the
+  notices of the spool folder `_host`, section 32). A request of another
   contract, version or operation, or with an unknown field, ends serve at
   once with a non-zero exit. A channel refuses to run as root.
 - `describe` (one call, as in section 27) says what the channel can do,
@@ -4170,8 +4355,8 @@ checks the registration (the challenge, the origin, `rpIdHash`, UP and
 UV, the algorithm ES256 or Ed25519; attestation `none` is allowed, as
 the key is bound by this ceremony, not by its maker) and prints the
 credential ID and a fingerprint of the key. It writes `credential_id`,
-`alg` and the public key into the `[[approver]]` of `listener.toml`
-(root's, 0644 at most). A channel never takes part: a key that came
+`alg` and the public key into a `[[passkey]]` of that `[[approver]]` in
+`listener.toml` (root's, 0644 at most). A channel never takes part: a key that came
 through a channel could be the attacker's. Doctor checks every entry. To
 revoke a key, remove it from `listener.toml`.
 
@@ -4189,8 +4374,9 @@ cleans the text (section 12) before the question goes out; `text_sha256`
 is the SHA-256 of exactly those UTF-8 bytes, and the channel and the page
 show them as they are. The record and the text go in the fragment of the
 link (after `#`), which the browser does not send to the server. The assertion goes back to the channel
-without a port on the host: the page sends it to a relay of the channel
-outside the host, which the channel polls (the build chooses it). The
+without a port on the host: the page shows it as a short text, and the
+approver sends it to the chat of the channel, which the channel polls
+(as built; the chat is the relay). The
 relay is not trusted: it can drop a signature but not make one. A page or
 origin that an attacker changes can show one thing and sign another
 (THREAT-MODEL.md T36).
@@ -4419,6 +4605,244 @@ first install (where no pullgate and no plugin is on the host yet) and
 for a run by hand: one fixed release URL on github.com, checked with the
 host's gh, or the pinned gh on a host without one (section 16,
 THREAT-MODEL.md T35).
+
+## 32. The host check (`[host_check]`)
+
+Each instance's `health` checks the change of that instance, and a failure
+rolls back or holds that instance (section 10). Nothing checks the host as
+a whole: after an apply of instance B, nothing checks what instance A set
+up; between applies nothing runs; and when the host or the listener is
+dead, no message comes at all. The host check is one check of the whole
+host, set by root (code6x/pullgate#163). It only reports: it never rolls
+back, holds or pauses anything, and it never changes the result of an
+apply.
+
+### The config
+
+An optional table of `/etc/pullgate/listener.toml`. The owner edits it by
+hand, as `[updates]`:
+
+```toml
+[host_check]
+command = ["/usr/local/sbin/host-check"]  # an argv list, an absolute program, a gate file (section 4)
+timeout = "2m"            # the default; 1s to 25m
+interval = "1h"           # the default; 5m to 168h, or "off": only after applies and boots
+notices_per_day = 3       # the default; 1 to 100
+heartbeat_url_file = "/etc/pullgate/heartbeat-url"            # optional
+heartbeat_fail_url_file = "/etc/pullgate/heartbeat-fail-url"  # optional, needs heartbeat_url_file
+```
+
+- Unknown keys, keys not in lower case, a relative program, and values out
+  of range are config errors of `listener.toml` (the listener and root
+  both refuse the file).
+- **Why `listener.toml`, and not a repo or the instance config.** The host
+  check watches the applies, so an apply must not be able to change or
+  turn it off by a commit (rule 1, THREAT-MODEL.md T5). It is for the whole
+  host, not one instance, and `listener.toml` is root's host-wide file.
+  The names follow the issue; `heartbeat_*_url_file` say that the value is
+  a path of a file, not a URL.
+- The bootstrap baseline of `listener.toml` (section 18) leaves out
+  `[host_check]`, as `[updates]`: the owner adds and changes it by hand.
+  Doctor checks its values and its files at each run instead.
+- On Windows the table is a config error (not supported yet).
+
+### The command
+
+As the drift command (section 25):
+
+- It runs as **root**, with no tree, in `/`, with the environment `PATH`,
+  `LANG=C.UTF-8` and `PULLGATE_HOST_CHECK=1` only, in a unit with the
+  sandbox of `pullgate-drift@.service` (below).
+- Its program is checked as a gate file before **each** run (owner root,
+  not writable by others, safe folders). A program that fails the check is
+  a failed check, and it does not run.
+- Exit **0**: OK. Exit **1**: problems, one per line. **Anything else**,
+  the timeout (the whole process group is killed) or a signal: "host
+  check failed", with its last lines.
+- It must only read, print names and short facts (never the content of a
+  host file: its output goes to Telegram), and print stable text: no
+  times, no counters, a fixed order.
+- The output is cleaned and cut like the output of a drift command
+  (section 12): each line cleaned, at most 300 characters; the record
+  keeps the first 20 lines of problems, or the last 5 lines of a failed
+  check. Of the output, the last 64 KiB are kept.
+
+### When it runs
+
+1. **After every apply and every rollback** of any instance: after the
+   instance's `health`, after a rollback, after a failed apply that is
+   held, after a failed fix forward, after an apply again (section 25),
+   and after the health after a boot (section 10). The apply process saves
+   its state first, then starts `pullgate-host-check@NAME.service` and
+   waits for it, at most `timeout` plus 2 minutes. The message of the
+   apply ("Applied …", "Rolled back …", "… failed …") gets one more line:
+   `host check: OK`, or `⚠ host check: PROBLEMS (N)` and the first 5
+   lines as code, or `⚠ host check failed (exit N)` and its last lines,
+   or `⚠ host check: no result after this apply` when the unit wrote no
+   fresh result. When the lines would make the message longer than one
+   Telegram message (section 12), only the first line is added, with
+   "(the lines: pullgate status --host)", and the result is not marked as
+   seen, so the timer sends its lines. None of these changes the
+   result of the apply, its state, its events or its rollback.
+2. **Once after each boot**: the first timer run after a boot (3 minutes
+   after it) whose kernel boot ID differs from the one of the last run.
+   It waits while any instance has an apply in progress, also one staged
+   for a reboot whose health after the boot has not run yet. A run after
+   an apply also records the boot ID, so the run of point 1 after the
+   health after a boot counts as the run after the boot.
+3. **On the timer**: `pullgate-host-check.timer` starts
+   `pullgate-host-check.service` every 5 minutes. It runs the check only
+   when `interval` has passed since the last run of any kind (with one
+   minute of slack), after a boot, or when the last run was after an
+   apply and the apply did not show its result in full (also with
+   `interval = "off"`). With `interval = "off"`, only point 1
+   and 2 run, and a timer run only sends a result that the owner has not
+   seen yet (a notice that `notices_per_day` held back), once the limit
+   allows it. So the owner sets the interval in `listener.toml` and never
+   edits the timer.
+
+**Never during an apply.** A timer or boot run takes the lock of the host
+check (`/var/lib/pullgate/_host/lock`) with no wait, then the lock of
+each instance of `listener.toml` with no wait (opened read-only, as the
+drift run, section 25), and holds them all while the check runs. When one
+is busy, or an instance has `in_progress` in its state, it logs "busy:
+…" and does nothing; the next timer run tries again. So it never sees a
+half-applied host, and an apply that comes during a run waits for it (at
+most `timeout`). As with a drift run (section 25), a tap near the end of
+the time limit of its question may so come too late and be refused as
+expired (fail closed); keep `timeout` short (the default is 2 minutes).
+An apply that was cut off keeps `in_progress` until the owner resolves it
+(section 10): until then, timer and boot runs skip with a warning in the
+journal, the heartbeat stops (so the outside watcher alerts), and doctor
+reports the old last run. The run after an apply holds no instance lock (its own
+apply holds the lock of its instance); it waits for the lock of the host
+check, at most `timeout` plus one minute, then gives up with "busy".
+
+### The notices
+
+Only timer and boot runs send notices, to the outbox of the host check
+(`/var/spool/pullgate/_host/outbox`), which the listener reads when
+`listener.toml` has `[host_check]`. With more than one `[[channel]]`
+(section 30, "More than one channel"), only the first channel gets
+them: only its serve data has `host_check`, and root makes the spool
+folder `_host` only for it. The record keeps a key of each result:
+empty for OK, `problems:` and the SHA-256 of the cleaned lines, or
+`failed`, and the key that the owner saw last (`sent_key`).
+
+- A notice goes out when the key differs from the key that the owner saw
+  last. So the same problems are sent once; other problems are sent; a
+  failed check is sent once until the result changes; the first OK run
+  sends nothing.
+- **OK again**: one notice "✅ host check: OK again." when a run is OK after
+  problems or a failure that the owner saw.
+- A run after an apply sends no notice: the message of the apply shows
+  its result. When the apply process has read that fresh result for its
+  message, it marks the record (`sent_key`, under the lock of the host
+  check, only when the record still holds that run). So problems that an
+  "Applied" message showed are not sent again by the timer, and a result
+  that the apply did not get (it stopped waiting) is sent by the next
+  timer run.
+- At most `notices_per_day` notices in 24 hours (default 3). A notice held
+  back by the limit is sent by a later run, when the limit allows. A try
+  that cannot write the outbox counts against the limit too.
+- The notice:
+
+  ```
+  pullgate on <b>HOST</b>, host check
+  ⚠ host check: PROBLEMS (2)
+  <pre>the first 10 lines</pre>
+  Found: 2026-12-10 12:00 UTC
+  (the first run after a boot)
+  ```
+
+### The heartbeat (a dead-man's switch)
+
+A check on the host cannot say "the host is down", and a dead listener
+cannot send a notice. A watcher outside the host can: it waits for a ping
+and alerts on silence.
+
+- `heartbeat_url_file` and `heartbeat_fail_url_file` each name a file of
+  root with one `https://` URL: owner root, mode 0600 or less, not a
+  symlink, in safe folders, at most 2048 bytes, one URL with a host and no
+  user info or fragment (a query is allowed). The URL is read only after
+  this check, at each ping, and the open file is checked again.
+- **The URL is a secret**: whoever has it can send "OK" pings and hide a
+  dead host. It never goes to the journal, a log, the record, `pullgate
+  status`, `pullgate doctor`, `/doctor` or Telegram; no error holds it
+  (the error of the HTTP client holds the whole URL, so it is never
+  logged). The journal gets only its host name and a fixed text.
+- **Ping** (HTTPS GET, no body, no proxy from the environment, TLS 1.2 or
+  newer, no redirects, a 10 second limit, any 2xx is a success) after a
+  run with exit 0, **and** only while the listener is alive:
+  `systemctl is-active pullgate-listen.service`, and the listener's alive
+  file is less than 10 minutes old. The listener writes this file
+  (`alive`, next to its state file, or the state file's name with
+  `.alive` added when the state file is itself named `alive`; mode 0600)
+  after a good poll of
+  Telegram, at most once a minute; root reads only its time, and its owner
+  must be the listener user.
+- **No ping** after problems, a failed check, or a dead listener: the
+  silence is the alert. With `heartbeat_fail_url_file`, pullgate pings
+  that URL then (for services that take an explicit fail ping).
+- Pings go after every run, also after the runs after an apply. A failed
+  ping (no answer, TLS, a redirect, an error status, the timeout, a URL
+  file that fails its check) is only logged, and recorded as `failed` or
+  `bad-file`. It never changes the result of the run, and never fails or
+  blocks an apply (the apply's state is saved before the host check
+  starts).
+- The heartbeat needs the timer: doctor reports a problem when a URL file
+  is set and `interval` is `"off"`. The watcher's period should be
+  `interval` plus a grace time.
+- Nothing of the host and nothing of the check output goes to the
+  heartbeat service.
+
+### The units
+
+- `pullgate-host-check.service` (`pullgate host-check`) and
+  `pullgate-host-check@.service` (`pullgate host-check --after-apply %i`)
+  have every sandbox setting of `pullgate-drift@.service` with the same
+  value: a read-only file system (`ProtectSystem=strict`), no
+  `CAP_SYS_ADMIN`, the mount system calls filtered, `NoNewPrivileges`.
+  The only writable paths are `/var/lib/pullgate/_host` and
+  `/var/spool/pullgate/_host/outbox`. A test (`embed_test.go`) checks the
+  unit files, and `test/units/full-loop.sh` runs a check that tries to
+  write `/etc`, a `state.json` and an inbox under the real units: each
+  try fails.
+- A fixed first step, `ExecStartPre=+/usr/local/bin/pullgate host-check
+  --prepare`, makes `/var/lib/pullgate/_host` (root, 0700) and the spool
+  `_host` outside the sandbox, only when `[host_check]` is set. It runs
+  no command of the owner.
+- `TimeoutStartSec=60min`: a run after an apply may wait for the lock of
+  the host check (`timeout` plus a minute), then run the check
+  (`timeout`, at most 25 minutes).
+- As root, `pullgate host-check` runs the check only with
+  `PULLGATE_HOST_CHECK_UNIT=1`, which the units set; a run by hand is
+  refused with the fix `systemctl start pullgate-host-check.service`.
+- `pullgate-host-check.timer` is in the `Enable` list (bootstrap enables
+  it, and `/update` enables it as a new unit). Without `[host_check]`
+  each run logs "no host check" and ends.
+
+### The record, status and doctor
+
+`/var/lib/pullgate/_host/host-check.json` (root, 0600, read with unknown
+fields refused): the time, boot ID and trigger (`first` for the first run ever, `timer`,
+`boot`, `apply NAME`) of the last run, its result (`started` while it runs, so a killed
+run never reads as OK; then `ok`, `problems`, `failed`), its exit, the
+number of problems, the kept lines, the key and since when it holds, the
+key that the owner saw and when, the times of the notices of the last
+24 hours, and what the last run did with the heartbeat (`ok`, `fail`,
+`silent`, `failed`, `bad-file`, `none`; never the URL).
+
+`pullgate status --host` prints the last result, its time and trigger,
+the kept lines, the interval, and the heartbeat. A Telegram command
+(`/host`) is not built yet (code6x/pullgate#168).
+
+`pullgate doctor` (section 18): the program is a gate file; each URL file
+passes its check (with `/doctor`, only its owner and mode: the file is
+not read); a URL file with `interval = "off"` is a problem;
+`pullgate-host-check.timer` must be enabled when `[host_check]` is set;
+a last run older than 2 × `interval` is a problem; a result that is not
+OK is a note.
 
 ## Windows
 

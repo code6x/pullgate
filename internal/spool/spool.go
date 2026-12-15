@@ -47,6 +47,11 @@ type Message struct {
 	// uses them to leave a question open for them when someone else taps
 	// it; root checks every decision itself.
 	Approvers []string `json:"approvers,omitempty"`
+	// Sign is the link to the signing page with the question record, for
+	// a question at the level "signed" (DESIGN.md section 30). The
+	// channel shows it instead of the Apply and Skip buttons; a tap of
+	// those would be refused.
+	Sign string `json:"sign,omitempty"`
 }
 
 // Approval is one decision in the inbox (DESIGN.md sections 8 and 30).
@@ -61,9 +66,9 @@ type Approval struct {
 	// Approver is the person's ID inside the channel, such as the
 	// Telegram user ID that tapped.
 	Approver string `json:"approver"`
-	// Evidence is the optional proof of the level "signed" (a passkey
-	// signature). This pullgate cannot check one yet, so root refuses
-	// every decision that carries it.
+	// Evidence is the optional proof of the level "signed": a passkey
+	// signature (passkey.Evidence). Root checks it against its own record
+	// of the question.
 	Evidence json.RawMessage `json:"evidence,omitempty"`
 }
 
@@ -124,6 +129,11 @@ var ErrNotKept = errors.New("the kernel did not keep the owner or the mode that 
 // [a-z0-9][a-z0-9-]{0,31}, so no instance can have this name.
 const SelfName = "_update"
 
+// HostName is the spool name of the host check (DESIGN.md section 32):
+// Base/_host/outbox, for its notices. Like SelfName, no instance can have
+// this name.
+const HostName = "_host"
+
 // CheckFile is the one name a check request has in the check directory.
 const CheckFile = "request"
 
@@ -149,6 +159,15 @@ func seqName() string {
 // The owner and the mode are read back before the rename. It returns the
 // final name.
 func writeIn(dir string, data []byte, mode os.FileMode, gid int, final string) (string, error) {
+	return writeInAs(dir, data, mode, -1, gid, final)
+}
+
+// writeInAs is writeIn with the owner uid (-1: this process's).
+func writeInAs(dir string, data []byte, mode os.FileMode, uid, gid int, final string) (string, error) {
+	owner := uid
+	if owner < 0 {
+		owner = ownerUID()
+	}
 	root, err := openSpoolRoot(dir)
 	if err != nil {
 		return "", fmt.Errorf("open %s: %w", dir, err)
@@ -161,10 +180,10 @@ func writeIn(dir string, data []byte, mode os.FileMode, gid int, final string) (
 	}
 	_, err = f.Write(data)
 	if err == nil {
-		err = FixMode(f, -1, gid, mode)
+		err = FixMode(f, uid, gid, mode)
 	}
 	if err == nil {
-		err = readBack(f, "a new file in "+dir, ownerUID(), gid, mode)
+		err = readBack(f, "a new file in "+dir, owner, gid, mode)
 	}
 	if err == nil {
 		err = f.Sync()
@@ -360,7 +379,26 @@ func (d Dirs) WriteApproval(a Approval) error {
 	if err != nil {
 		return err
 	}
+	if len(b) > MaxApproval {
+		return fmt.Errorf("the decision is %d bytes, at most %d", len(b), MaxApproval)
+	}
 	_, err = writeIn(d.Inbox(), b, 0o600, -1, "")
+	return err
+}
+
+// Requeue puts a decision that root took, and did not decide on, back
+// into the inbox for the next start (root): owned by the channel's user,
+// as the channel wrote it, so root checks it again as one of the
+// channel's. A file name of a new sequence, so it comes after older ones.
+func (d Dirs) Requeue(a Approval, o Owners) error {
+	b, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	if len(b) > MaxApproval {
+		return fmt.Errorf("the decision is %d bytes, at most %d", len(b), MaxApproval)
+	}
+	_, err = writeInAs(d.Inbox(), b, 0o600, o.ListenerUID, -1, "")
 	return err
 }
 
@@ -439,13 +477,21 @@ func (d Dirs) Pending(kind string) bool {
 // does not start with ".". It reads and removes nothing. It opens the
 // instance directory first and "check" inside it, so it never follows a
 // symlink in place of "check".
-func (d Dirs) HasCheck() bool {
+func (d Dirs) HasCheck() bool { return d.hasFiles("check") }
+
+// HasInbox reports whether the inbox holds a file (not a temp file): a
+// decision that root has not taken yet.
+func (d Dirs) HasInbox() bool { return d.hasFiles("inbox") }
+
+// hasFiles reports whether the folder sub of the instance holds a file
+// whose name does not start with a dot.
+func (d Dirs) hasFiles(sub string) bool {
 	inst, err := openSpoolRoot(d.inst())
 	if err != nil {
 		return false
 	}
 	defer func() { _ = inst.Close() }()
-	root, err := inst.OpenRoot("check")
+	root, err := inst.OpenRoot(sub)
 	if err != nil {
 		return false
 	}
@@ -524,6 +570,11 @@ func (d Dirs) WriteRequest(kind, approver string) error {
 
 // Requests counts the valid requests that TakeRequests took.
 type Requests struct{ Check, Status, Pause, Resume, AskAgain, Doctor, Reapply int }
+
+// Add sums the requests of two channels.
+func (r Requests) Add(o Requests) Requests {
+	return Requests{r.Check + o.Check, r.Status + o.Status, r.Pause + o.Pause, r.Resume + o.Resume, r.AskAgain + o.AskAgain, r.Doctor + o.Doctor, r.Reapply + o.Reapply}
+}
 
 // Any reports whether there was a valid request.
 func (r Requests) Any() bool {

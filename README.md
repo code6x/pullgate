@@ -185,7 +185,8 @@ pullgate bootstrap --instance config-repo --repo git@github.com:example/config-r
    `pullgate-deliver@NAME.path` and `pullgate-deliver@NAME.timer` (the
    events for the sinks; they end at once without `[[sink]]`)
    and `pullgate-update.timer` and `pullgate-update.path` (release notices
-   and `/update`). A problem enables nothing: fix it, and run bootstrap
+   and `/update`), and `pullgate-host-check.timer` (the host check; it ends
+   at once without `[host_check]`). A problem enables nothing: fix it, and run bootstrap
    again. Then it runs doctor again, with the units running; a problem
    there leaves the units running: fix it, and run `pullgate doctor`.
 
@@ -978,8 +979,46 @@ of `listener.toml` still work until at least 2027-06-30 (and for six
 releases after 0.12.0). `pullgate doctor` prints the exact
 `[[channel]]` and `[[approver]]` that replace them.
 
-`approval_level = "signed"` (a passkey signature) is not built yet: it is
-an error for now.
+**Signed approvals.** At the level `chat` (the default) the channel's
+word that an approver tapped is enough. At the level `signed` the
+approver signs each decision with a passkey (a security key, or the
+passkey of a phone), so a stolen chat account or a broken channel cannot
+approve. Root checks the signature against its own record of the
+question. To use it:
+
+1. Put the signing page (`contrib/signing-page/`: `index.html`,
+   `sign.js`, `sign.css`) on an https site that you control, for example
+   `https://approve.example.com/`. It is a static page; it sends nothing
+   to any server.
+2. Tell the host where it is, in `listener.toml`:
+
+   ```toml
+   [signing]
+   rp_id = "example.com"                      # your domain
+   origin = "https://approve.example.com"     # the site of the page
+   page = "https://approve.example.com/index.html"
+   # refuse_synced_passkeys = true            # only keys that cannot be copied
+   ```
+
+3. Enroll each approver's passkey on the host, as root:
+
+   ```sh
+   pullgate approver add owner --channel telegram --id 123456789
+   ```
+
+   It prints a link. Open it on the device with the passkey, make the
+   passkey, and paste the text that the page shows back into the
+   command. It prints the key's fingerprint and adds a `[[passkey]]` to
+   `listener.toml`. To revoke a key, remove its `[[passkey]]`.
+4. Set `approval_level = "signed"` in an instance config, or in
+   `listener.toml` for every instance.
+
+A question then has one button, "Sign with a passkey". It opens the page,
+which shows the host, the instance, the full commit and the text of the
+question. Tap "Sign apply" or "Sign skip", then send the text that the
+page shows to the chat. Apply and Skip taps count for nothing on such a
+question. `/update` needs `signed` when any instance on the host does.
+Commands (`/check`, `/pause`, …) never need a signature.
 
 **How the channel runs.** `pullgate-listen.service` starts
 `pullgate channel-exec` as root, inside the sandbox of the unit. It checks the channel plugin of
@@ -993,6 +1032,43 @@ privileges, and runs the channel. So the channel cannot read an instance
 config or root's state, whatever their modes. The journal of the unit
 shows "the channel passed its checks" at each start; `pullgate doctor`
 checks the same plugin.
+
+**More than one channel.** A host may have up to 4 `[[channel]]`
+tables, for example a second Telegram bot in another chat. The first
+one runs in `pullgate-listen.service`. Each other one needs a user of
+its own and its own unit. As root:
+
+1. Make its user: `useradd --system --no-create-home pullgate-backup`.
+2. Put its bot token in `/etc/pullgate/channel-backup.secret` (root,
+   mode 0600).
+3. Add the `[[channel]]` below to `listener.toml`.
+4. Start its unit: `systemctl enable --now pullgate-channel@backup.service`.
+
+The unit gives the channel `/etc/pullgate/channel-NAME.secret` as its
+credential. To use `secret_file` instead, clear `LoadCredential=` in a
+drop-in (`systemctl edit pullgate-channel@NAME.service`).
+
+```toml
+[[channel]]
+name = "backup"              # it runs as the user pullgate-backup
+plugin = "code6x.pullgate/channel-telegram"
+[channel.settings]
+chat_id = 987654321
+
+[[approver]]
+name = "helper"
+channel = "backup"
+id = "987654321"
+```
+
+Root asks each instance on every channel where it has an approver
+(drift notices go to the first channel only). The
+first valid decision wins, and the other channels show that it was
+decided there. A tap on a channel after the first takes up to about 10
+seconds more (`pullgate-channel-wake.timer` looks for it). When Apply
+and Skip come in at the same time, Skip wins.
+A later tap is refused. `pullgate doctor` checks the user and the unit
+of each channel.
 
 ## GitHub deployments (optional)
 
@@ -1256,6 +1332,117 @@ match, or the last drift run is old.
 
 Rules and details: [DESIGN.md section 25](DESIGN.md#25-the-drift-report-pullgate-drift).
 
+## Host check
+
+A host often runs several instances. Each instance's `health` checks
+only that instance's change. The **host check** checks the whole host:
+what all instances set up, and what can break between applies (a full
+disk, a crashed service, an expired certificate, a change by hand). It
+only reports. It never rolls back or holds a commit: that is the job of
+`health`.
+
+1. Write a check, as a file of root (for example
+   `/usr/local/sbin/host-check`). It runs as root, with no tree. It exits
+   **0** when all is well, **1** when there are problems (one per line),
+   and anything else when it cannot tell.
+2. Add the table to `/etc/pullgate/listener.toml` (by hand; it never
+   comes from a repo):
+
+   ```toml
+   [host_check]
+   command = ["/usr/local/sbin/host-check"]
+   timeout = "2m"            # the default; at most 25m
+   interval = "1h"           # the default; 5m to 168h, or "off"
+   notices_per_day = 3       # the default
+   ```
+
+3. As root: `systemctl restart pullgate-listen.service` (the listener
+   then reads the notices of the host check; with more than one
+   `[[channel]]`, only the first channel gets them) and
+   `systemctl enable --now pullgate-host-check.timer` (bootstrap and
+   `/update` enable it; without `[host_check]` each run does nothing).
+
+When it runs:
+
+- **After every apply and every rollback** of any instance, also after
+  the health after a boot. The message of the apply gets one more line:
+  `host check: OK`, or `⚠ host check: PROBLEMS (N)` with the first 5
+  lines. It never changes the result of the apply.
+- **Once after each boot** (3 minutes after the boot, when no apply waits
+  for its health after the boot), and then **every `interval`**. With
+  `interval = "off"`, only after applies and after boots.
+- **Never during an apply**: a timer run skips the time when a run or an
+  apply of any instance holds its lock, and tries again 5 minutes later.
+
+What you get on Telegram from the timer and boot runs: a notice only when
+the result changes (new problems, other problems, a failed check), one
+"host check: OK again" when the problems end, and at most
+`notices_per_day` in 24 hours. Problems that the message of an apply
+showed already are not sent again.
+
+Rules for the check, as for a drift command:
+
+- **Only read.** It runs in `pullgate-host-check.service`, where the file
+  system is read-only, but a command that asks systemd, Docker or Podman
+  to change something is not stopped. Never do that.
+- **Print names, not content**, and **stable text**: no times, no
+  counters, a fixed order.
+
+```sh
+#!/bin/sh
+# /usr/local/sbin/host-check
+out=$(
+	use=$(df --output=pcent /var | tail -n 1 | tr -dc 0-9)
+	[ "$use" -lt 90 ] || echo "/var is over 90% full"
+	systemctl is-active --quiet app.service || echo "app.service is not active"
+	systemctl --failed --plain --no-legend | awk '{print "failed unit: " $1}' | sort
+) || exit 2
+[ -z "$out" ] && exit 0
+printf '%s\n' "$out"
+exit 1
+```
+
+`pullgate status --host` shows the last result, its time and what started
+it, and the heartbeat. `pullgate doctor` checks the program and the URL
+files, that the timer is enabled, and says when the last run is older
+than 2 × `interval`.
+
+### The heartbeat (a dead-man's switch)
+
+A check on the host cannot say "the host is down", and a dead listener
+cannot send a notice. A watcher **outside** the host can: it waits for a
+ping and alerts on silence. Any service with push or cron monitors works,
+hosted or self-hosted.
+
+```toml
+[host_check]
+command = ["/usr/local/sbin/host-check"]
+interval = "1h"
+heartbeat_url_file = "/etc/pullgate/heartbeat-url"            # optional
+heartbeat_fail_url_file = "/etc/pullgate/heartbeat-fail-url"  # optional
+```
+
+- Each file holds one `https://` URL, such as
+  `https://monitor.example.invalid/ping/EXAMPLE`, and must be owned by
+  root with mode 0600 (`install -m 0600 /dev/null /etc/pullgate/heartbeat-url`,
+  then write the URL). The URL works as a password: whoever has it can
+  send "OK" pings and hide a dead host. pullgate never prints it, in the
+  journal, `status`, `doctor` or Telegram; it logs only its host name.
+- pullgate pings the URL (HTTPS GET, 10 seconds, no body, no redirects)
+  after a run that ended with exit 0, **and** only while the listener is
+  alive: `pullgate-listen.service` is active, and its last good poll of
+  Telegram is less than 10 minutes old.
+- On problems, a failed check or a dead listener it does not ping, so the
+  watcher alerts. With `heartbeat_fail_url_file` it pings that URL then,
+  for services that take an explicit fail ping.
+- A failed ping goes only to the journal. It never fails or blocks an
+  apply.
+- The heartbeat needs the timer: `doctor` reports a problem when a URL
+  file is set and `interval` is `"off"`. Set the watcher's period to
+  `interval` plus a grace time (for example 15 minutes).
+
+Rules and details: [DESIGN.md section 32](DESIGN.md#32-the-host-check-host_check).
+
 ## Applies that need a reboot
 
 Some changes run only after a reboot, for example a new OS image on an
@@ -1434,9 +1621,12 @@ better):
 | unit | score | why |
 |---|---|---|
 | `pullgate-listen.service` | 1.2 OK | own user, no capabilities, read-only system |
+| `pullgate-channel-wake.service` | not measured | root, read-only, no network: every 10 seconds (its timer) it starts the apply, run or update unit for the files of a channel after the first |
+| `pullgate-channel@.service` | not measured | each channel after the first (see "More than one channel"); the same sandbox as `pullgate-listen.service`, and channel-exec drops to the channel's own user |
 | `pullgate-run@.service` | 2.4 OK | root, but only the capabilities it needs to run `check` as `check_user`, to stop it on a timeout, and to fix the spool; read-only system |
 | `pullgate-update.service` | not measured | it installs pullgate and its units as root, and restarts them, so its sandbox is light |
 | `pullgate-drift@.service` | not measured | root, so that the drift command can read root's files, but the file system is read-only, with no `CAP_SYS_ADMIN`, no mount calls and no `open_by_handle_at`; only the drift and trees folders and the outbox of the instance can be written |
+| `pullgate-host-check.service`, `pullgate-host-check@.service` | not measured | the host check (see "Host check"): the same sandbox as the drift unit; only the folder `/var/lib/pullgate/_host` and its outbox can be written. A fixed first step (`ExecStartPre=+`, `pullgate host-check --prepare`) makes these two folders outside the sandbox |
 | `pullgate-boot@.service` | not measured | health after the boot, only with `[commands] reboot` (see "Applies that need a reboot"); it runs your `health` command as root, with the same light sandbox as the apply unit. Give it the same drop-in |
 | `pullgate-apply@.service` | 7.9 EXPOSED | it runs your `apply` command as root, which must change the system. Add a drop-in for what your `apply` needs (`systemctl edit pullgate-apply@NAME.service`) |
 

@@ -37,6 +37,8 @@ type Exec struct {
 	// UID owns the config files: root. Tests set the test user; then
 	// every user is the test user (plugin.Rules.SameUserOK).
 	UID uint32
+	// others are the state folders of the other channels, hidden too.
+	others []string
 }
 
 // Prepared is a channel that passed every check and is ready to run.
@@ -71,6 +73,9 @@ func (e *Exec) Prepare(ctx context.Context) (*Prepared, error) {
 	if i < 0 {
 		return nil, fmt.Errorf("%s: there is no [[channel]] named %q. Fix: use the name of a [[channel]] of that file", lc.Path, name)
 	}
+	if i == 0 && e.Name != "" {
+		return nil, fmt.Errorf("%s: %s is the first [[channel]]; it runs in pullgate-listen.service, not in pullgate-channel@%s.service. Fix: systemctl disable --now pullgate-channel@%s.service", lc.Path, name, name, name)
+	}
 	ch := lc.Channels[i]
 	cat, err := plugin.Load(filepath.Join(e.ConfigDir, plugin.File), e.UID, plugin.Builtins)
 	if err != nil {
@@ -78,6 +83,13 @@ func (e *Exec) Prepare(ctx context.Context) (*Prepared, error) {
 	}
 	UseRunningBinary(cat)
 	ent := cat.Find(ch.Plugin)
+	chUser := lc.ChannelUser(i)
+	if ent != nil && i > 0 {
+		// Every channel but the first runs as the user of its
+		// [[channel]], also when two channels use one plugin (DESIGN.md
+		// section 30, "More than one channel").
+		ent.User, ent.Users = chUser, nil
+	}
 	switch {
 	case ent == nil:
 		return nil, fmt.Errorf("the channel %s names the plugin %s, which is not in the catalog %s. Fix: add a [[plugin]] with this id and type = %q", name, ch.Plugin, cat.Path, Type)
@@ -92,7 +104,19 @@ func (e *Exec) Prepare(ctx context.Context) (*Prepared, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the channel does not run: %w", err)
 	}
-	rules := plugin.Rules{ListenerUser: lc.Updates.ListenerUser, Others: others, CheckUsers: checks, Channel: ch.Plugin, SameUserOK: e.UID != 0}
+	if e.UID == 0 {
+		// The owner of a channel's files is how root tells the channels
+		// apart: no two may share a uid or a group.
+		if err := plugin.DistinctChannels(lc, checks, nil); err != nil {
+			return nil, err
+		}
+	}
+	for j := range lc.Channels {
+		if j != i {
+			e.others = append(e.others, filepath.Dir(lc.ChannelStateFile(j)))
+		}
+	}
+	rules := plugin.Rules{ListenerUser: chUser, Others: others, CheckUsers: checks, Channel: ch.Plugin, SameUserOK: e.UID != 0}
 	c := &plugin.Caller{Catalog: cat, UID: e.UID, Rules: rules, Version: e.Version}
 	cred, err := ent.UserFor(OpServe, rules)
 	if err != nil {
@@ -139,14 +163,19 @@ func (e *Exec) Prepare(ctx context.Context) (*Prepared, error) {
 		}
 	}
 	p := &Prepared{Cred: cred, Request: req}
-	for _, n := range append(slices.Clone(in.Instances), spool.SelfName) {
+	base := config.ChannelSpool(e.SpoolDir, i)
+	names := append(slices.Clone(in.Instances), spool.SelfName)
+	if in.HostCheck {
+		names = append(names, spool.HostName) // its notices (DESIGN.md section 32)
+	}
+	for _, n := range names {
 		// Root makes the folders of the channel now, so that they are in
 		// its namespace also before the first run of an instance.
-		d := spool.Dirs{Base: e.SpoolDir, Name: n}
+		d := spool.Dirs{Base: base, Name: n}
 		if err := d.Ensure(e.UID, spool.Owners{ListenerUID: cred.UID, ListenerGID: cred.GID}); err != nil {
 			return nil, fmt.Errorf("the spool folder of %s: %w. Fix: run pullgate doctor", n, err)
 		}
-		p.Spool = append(p.Spool, filepath.Join(e.SpoolDir, n))
+		p.Spool = append(p.Spool, filepath.Join(base, n))
 	}
 	stateDir := filepath.Dir(in.StateFile)
 	p.Writable = append(slices.Clone(p.Spool), stateDir)
@@ -252,7 +281,9 @@ func UseRunningBinary(cat *plugin.Catalog) {
 
 // Hidden are the folders that channel-exec hides from the channel: root's
 // config, root's state and the spool.
-func (e *Exec) Hidden() []string { return []string{e.ConfigDir, e.StateDir, e.SpoolDir} }
+func (e *Exec) Hidden() []string {
+	return append([]string{e.ConfigDir, e.StateDir, e.SpoolDir}, e.others...)
+}
 
 // Run makes the checks of Prepare, then isolates and runs the channel.
 // It returns only on an error: on success the process becomes the

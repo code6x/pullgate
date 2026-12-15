@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.14.0](https://github.com/code6x/pullgate/compare/v0.13.0...v0.14.0) (2026-12-15)
+
+
+### Features
+
+* a command names its approver, and root checks it against the instance's approvers ([#178](https://github.com/code6x/pullgate/issues/178)) ([132aa1f](https://github.com/code6x/pullgate/commit/132aa1fbc804f6c48890c5a9c89a55c5dfe5f7fa))
+* more than one approval channel ([#182](https://github.com/code6x/pullgate/issues/182)) ([617dd3e](https://github.com/code6x/pullgate/commit/617dd3e0224f320db91345938e99481d46800730))
+* pullgate channel-exec runs the approval channel, checked and isolated by root ([#177](https://github.com/code6x/pullgate/issues/177)) ([4e4032a](https://github.com/code6x/pullgate/commit/4e4032a558f1415f34daa5b39ca3aed2a0f3d1ff))
+* the approval level signed: passkey signatures checked by root ([#181](https://github.com/code6x/pullgate/issues/181)) ([710f4f8](https://github.com/code6x/pullgate/commit/710f4f8c1b0c368ec8cf4d031cb24cd148aef077))
+* the channel plugin contract and its conformance suite; channel-telegram is a builtin plugin ([#175](https://github.com/code6x/pullgate/issues/175)) ([0d83ef4](https://github.com/code6x/pullgate/commit/0d83ef40da80108116734b597da4684bdbb6f1eb))
+
 ## [0.13.0](https://github.com/code6x/pullgate/compare/v0.12.0...v0.13.0) (2026-12-10)
 
 

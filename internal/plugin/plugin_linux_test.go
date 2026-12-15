@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/code6x/pullgate/internal/config"
 )
 
 // The test contract: "read" reads the commit before the tap, "send" does
@@ -565,5 +567,82 @@ func TestChannelUserRules(t *testing.T) {
 		if _, err := sk.UserFor("send", r); err == nil {
 			t.Errorf("a plugin of another type ran as %s, the channel's user", u)
 		}
+	}
+}
+
+// TestHostUsersHoldsEveryChannelUser: the user of each channel after the
+// first is a user that no other plugin may run as (DESIGN.md section 30).
+func TestHostUsersHoldsEveryChannelUser(t *testing.T) {
+	f := newFixture(t)
+	body := `instances = ["example-app"]
+
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+settings = { chat_id = 42 }
+
+[[channel]]
+name = "tg2"
+user = "pullgate-tg2"
+plugin = "code6x.pullgate/channel-telegram"
+settings = { chat_id = 43 }
+
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "111"
+`
+	if err := os.WriteFile(filepath.Join(f.dir, "listener.toml"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inst := "[repo]\nurl = \"ssh://git@git.example.com/owner/config-repo.git\"\nbranch = \"main\"\n\n[commands]\napply = [\"/bin/true\"]\ncheck_user = \"pullgate-check\"\n"
+	if err := os.WriteFile(filepath.Join(f.dir, "example-app.toml"), []byte(inst), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	users, err := HostUsers(f.dir, f.uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(users, "pullgate-tg2") || !slices.Contains(users, "pullgate") {
+		t.Fatalf("every channel's user must be in the host users: %v", users)
+	}
+}
+
+// TestDistinctChannels: no two channels share a uid or a group, and no
+// channel is, or shares a uid or group with, a check user.
+func TestDistinctChannels(t *testing.T) {
+	l := &config.Listener{Path: "listener.toml", Channels: []config.Channel{{Name: "telegram"}, {Name: "tg2"}}}
+	l.Updates.ListenerUser = "pullgate"
+	users := map[string][2]int{"pullgate": {100, 100}, "pullgate-tg2": {101, 101}, "pullgate-check": {102, 102}}
+	lookup := func(n string) (int, int, error) {
+		if u, ok := users[n]; ok {
+			return u[0], u[1], nil
+		}
+		return 0, 0, errors.New("unknown user")
+	}
+	if err := DistinctChannels(l, []string{"pullgate-check"}, lookup); err != nil {
+		t.Fatal(err)
+	}
+	for n, c := range map[string]struct {
+		u      [2]int
+		checks []string
+	}{
+		"same uid":           {u: [2]int{100, 101}},
+		"same group":         {u: [2]int{101, 100}},
+		"the check user's":   {u: [2]int{102, 101}, checks: []string{"pullgate-check"}},
+		"the check's group":  {u: [2]int{101, 102}, checks: []string{"pullgate-check"}},
+		"unknown check user": {u: [2]int{101, 101}, checks: []string{"nobody-here"}},
+	} {
+		t.Run(n, func(t *testing.T) {
+			users["pullgate-tg2"] = c.u
+			if err := DistinctChannels(l, c.checks, lookup); err == nil {
+				t.Fatal("must be refused")
+			}
+		})
+	}
+	// A channel user that does not exist is left out, not compared.
+	delete(users, "pullgate-tg2")
+	if err := DistinctChannels(l, []string{"pullgate-check"}, lookup); err != nil {
+		t.Fatal(err)
 	}
 }

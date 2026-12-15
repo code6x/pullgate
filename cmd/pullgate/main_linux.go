@@ -24,9 +24,11 @@ import (
 	"github.com/code6x/pullgate/internal/channel"
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/doctor"
+	"github.com/code6x/pullgate/internal/enroll"
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/manager"
+	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/selfupdate"
@@ -59,6 +61,12 @@ commands:
   status NAME [--ask-again] [--pause] [--resume]
                  --ask-again: ask about the last tip again; it also closes
                  an open question for it, so the next run sends a new one
+  status --host  the last result of the host check, and its heartbeat
+  host-check [--after-apply NAME]   run the host check of [host_check]
+                 in listener.toml, and report a change once; it changes
+                 nothing (its timer and the apply start it, as root)
+  channel-wake             as root, from its timer: start the units that
+                           take the files of the channels after the first
   channel-exec [NAME]      as root, from its unit: check the approval
                            channel of listener.toml, hide root's files,
                            and run it as its own user
@@ -66,6 +74,10 @@ commands:
   update [--config FILE]   look for a new release of pullgate, and install
                  one after a tap (pullgate-update.service runs it, as root)
   units          print the units this binary carries, as JSON
+  approver add NAME --channel CHANNEL --id ID [--config FILE]
+                 as root: enroll a passkey of an [[approver]] for the
+                 level "signed"; prints a link to the signing page, reads
+                 the text the page shows, and appends a [[passkey]]
   verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]
                  check a Linux tarball of a pullgate release with its
                  bundle, through verify-gh, against the release workflow
@@ -301,7 +313,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		return usageErr(stderr, "give a command: run, apply, drift, status, listen, update, units, bootstrap, doctor or version")
+		return usageErr(stderr, "give a command: run, apply, drift, host-check, status, listen, update, units, bootstrap, doctor or version")
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -325,7 +337,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return usageErr(stderr, "give the instance name: pullgate deliver NAME")
 		}
 		return deliverCmd(ctx, log.With("instance", rest[1], "step", "deliver"), rest[1], *configDir, *stateDir, euid)
+	case "host-check":
+		return hostCheckCmd(ctx, log, rest[1:], *configDir, *stateDir, euid, stderr)
 	case "run", "apply", "status", "drift":
+		if cmd == "status" && len(rest) == 2 && rest[1] == "--host" {
+			return hostStatus(log.With("step", "status"), *configDir, *stateDir, euid, stdout)
+		}
 		sf := flag.NewFlagSet(cmd, flag.ContinueOnError)
 		sf.SetOutput(io.Discard)
 		var flags gate.StatusFlags
@@ -365,6 +382,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err == nil {
 			env.Approval, err = config.ApprovalFor(cfg, lc)
 		}
+		if err == nil {
+			// The spool and the user of each channel.
+			err = env.UseChannels(lc)
+		}
 		if err != nil {
 			env.Approval = nil
 			if cmd == "run" || (cmd == "apply" && !afterBoot) {
@@ -372,6 +393,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 				return 78
 			}
 			log.Warn("config: nobody can approve this instance; going on without approvers", "err", err)
+		}
+		if cmd == "run" || cmd == "apply" {
+			// After each apply and rollback (DESIGN.md section 32).
+			env.HostCheck = hostCheckHook(log, *configDir, *stateDir, name, euid)
 		}
 		switch cmd {
 		case "run":
@@ -437,6 +462,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "instances":
 		return instancesCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
+	case "channel-wake":
+		// The files of the channels after the first (DESIGN.md section
+		// 30): pullgate-channel-wake.timer runs it.
+		if len(rest) != 1 {
+			return usageErr(stderr, "pullgate channel-wake takes no arguments")
+		}
+		if euid != 0 {
+			_, _ = fmt.Fprintln(stderr, "pullgate channel-wake must run as root. Fix: run it from pullgate-channel-wake.service")
+			return 77
+		}
+		sc := systemctl(log)
+		start := func(unit string) error { return sc(ctx, "start", "--no-block", unit) }
+		if err := gate.Wake(*configDir, *spoolDir, euid, start, log.With("step", "channel-wake")); err != nil {
+			log.Error("channel-wake", "err", err)
+			return 1
+		}
+		return 0
 	case "channel-exec":
 		// The approval channel of listener.toml, checked and isolated by
 		// root, then run as its own user (DESIGN.md section 30). The
@@ -624,6 +666,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		_, _ = fmt.Fprintln(stdout, string(b))
 		return 0
+	case "approver":
+		return approverCmd(rest[1:], *configDir, *stateDir, euid, stdout, stderr)
 	case "update":
 		uf := flag.NewFlagSet("update", flag.ContinueOnError)
 		uf.SetOutput(io.Discard)
@@ -717,7 +761,27 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 		return 78
 	}
 	host, _ := os.Hostname()
+	reload := func() (*config.Listener, string) {
+		// listener.toml and every instance config, read again: the
+		// approvers, the passkeys, and the level of an update, the
+		// highest of the host (DESIGN.md section 30). A file that cannot
+		// be read counts as signed.
+		lc, err := config.LoadListenerForUpdate(path, euid)
+		if err != nil {
+			log.Warn("listener.toml cannot be read again, so every decision on an update is refused", "err", err)
+			return nil, config.LevelSigned
+		}
+		level, lerrs := lc.UpdateLevel(euid)
+		for _, e := range lerrs {
+			log.Warn("update level", "err", e)
+		}
+		return lc, level
+	}
+	_, level := reload()
 	u := &selfupdate.Updater{
+		Level:        level,
+		Reload:       reload,
+		Counts:       passkey.Counts{Dir: stateDir},
 		Base:         cfg.Updates.TestServer,
 		Cfg:          cfg,
 		StateDir:     filepath.Join(stateDir, spool.SelfName),
@@ -738,6 +802,31 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 	}
 	if spoolDir != "/var/spool/pullgate" {
 		u.Spool.Base = spoolDir
+	}
+	if len(cfg.Channels) > 1 {
+		// The update spool of every channel (DESIGN.md section 30). No
+		// two channels may share a uid or a group, nor a check user's:
+		// root tells them apart by the owner of their files.
+		if euid == 0 {
+			checks, err := plugin.HostCheckUsers(filepath.Dir(path), euid)
+			if err == nil {
+				err = plugin.DistinctChannels(cfg, checks, nil)
+			}
+			if err != nil {
+				log.Error("setup: the channels of listener.toml", "err", err)
+				return 78
+			}
+		}
+		u.Channels = []selfupdate.Channel{{Name: cfg.Channels[0].Name, Spool: u.Spool, Owners: owners}}
+		for i := 1; i < len(cfg.Channels); i++ {
+			o, err := gate.ResolveOwners(cfg.ChannelUser(i))
+			if err != nil {
+				// Left out: the other channels go on.
+				log.Error("setup: a channel is left out: its user cannot be looked up", "channel", cfg.Channels[i].Name, "err", err)
+				continue
+			}
+			u.Channels = append(u.Channels, selfupdate.Channel{Name: cfg.Channels[i].Name, Spool: spool.Dirs{Base: config.ChannelSpool(u.Spool.Base, i), Name: spool.SelfName}, Owners: o})
+		}
 	}
 	res, err := u.Run(ctx)
 	return done(log, string(res), err)
@@ -760,4 +849,31 @@ func systemctl(log *slog.Logger) selfupdate.Systemctl {
 		}
 		return err
 	}
+}
+
+// approverCmd is "pullgate approver add NAME --channel CHANNEL --id ID"
+// (DESIGN.md section 30, "Enrollment of a passkey").
+func approverCmd(args []string, configDir, stateDir string, euid uint32, stdout, stderr io.Writer) int {
+	if len(args) < 2 || args[0] != "add" {
+		return usageErr(stderr, "give: pullgate approver add NAME --channel CHANNEL --id ID")
+	}
+	af := flag.NewFlagSet("approver", flag.ContinueOnError)
+	af.SetOutput(io.Discard)
+	ch := af.String("channel", "", "")
+	id := af.String("id", "", "")
+	path := af.String("config", filepath.Join(configDir, "listener.toml"), "")
+	if err := af.Parse(args[2:]); err != nil || af.NArg() > 0 || *ch == "" || *id == "" {
+		return usageErr(stderr, "give: pullgate approver add NAME --channel CHANNEL --id ID")
+	}
+	if euid != 0 {
+		_, _ = fmt.Fprintln(stderr, "pullgate approver add: run it as root: it writes listener.toml (exit 77)")
+		return 77
+	}
+	host, _ := os.Hostname()
+	a := &enroll.Add{Path: *path, StateDir: stateDir, Host: host, Name: args[1], Channel: *ch, ID: *id, UID: euid, In: os.Stdin, Out: stdout}
+	if err := a.Run(); err != nil {
+		_, _ = fmt.Fprintln(stderr, "pullgate approver add:", err)
+		return 1
+	}
+	return 0
 }

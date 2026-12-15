@@ -17,6 +17,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -44,6 +45,11 @@ type Question struct {
 	// Approvers are the IDs that root accepts for this question; none
 	// in a question of an older pullgate.
 	Approvers []string `json:"approvers,omitempty"`
+	// Signed: the question needs a passkey signature; a tap of Apply or
+	// Skip never counts for it.
+	Signed bool `json:"signed,omitempty"`
+	// SignedTexts counts the signed texts passed on for the question.
+	SignedTexts int `json:"signed_texts,omitempty"`
 }
 
 // DriftNotice is a drift notice with the re-apply button that the
@@ -99,6 +105,7 @@ type Listener struct {
 	wakes     map[string][]time.Time // in memory: the request writes of the last minute, per instance and per instance and sender
 	lastHint  time.Time              // in memory: the last "Not a command" reply
 	lastHelp  time.Time              // in memory: the last /help reply
+	aliveAt   time.Time              // in memory: the last write of the alive file
 }
 
 func hash(s string) string {
@@ -212,6 +219,7 @@ func (l *Listener) Run(ctx context.Context) error {
 			}
 			continue
 		}
+		l.alive()
 		for _, u := range ups {
 			l.Update(ctx, u)
 		}
@@ -219,12 +227,50 @@ func (l *Listener) Run(ctx context.Context) error {
 	return nil
 }
 
+// AliveFile is the file whose time says when the listener last polled
+// Telegram with success: AliveName next to its state file. Root reads
+// only its time, for the heartbeat of the host check (DESIGN.md section
+// 32). When the state file is itself named AliveName, the alive file is
+// the state file's path with ".alive" added, so it never overwrites the
+// state.
+func AliveFile(stateFile string) string {
+	p := filepath.Join(filepath.Dir(stateFile), AliveName)
+	if p == filepath.Clean(stateFile) {
+		return p + "." + AliveName
+	}
+	return p
+}
+
+// AliveName is the name of the alive file.
+const AliveName = "alive"
+
+// AliveEvery is how often the alive file is written at most.
+const AliveEvery = time.Minute
+
+// alive writes the alive file after a good poll, at most once per
+// AliveEvery. A failure is only logged: it never stops the listener.
+func (l *Listener) alive() {
+	now := l.now()
+	if d := now.Sub(l.aliveAt); !l.aliveAt.IsZero() && d < AliveEvery && d > -AliveEvery {
+		return
+	}
+	if err := state.WriteFileAtomic(AliveFile(l.Cfg.StateFile), []byte(now.UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
+		l.Log.Warn("write the alive file; the heartbeat of the host check stops while it fails. Fix: check the listener state folder", "err", err)
+		return
+	}
+	l.aliveAt = now
+}
+
 // Outbox sends every message in the outboxes, in order.
 func (l *Listener) Outbox(ctx context.Context) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	names := append(slices.Clone(l.Cfg.Instances), spool.SelfName)
+	if l.Cfg.HostCheck != nil {
+		names = append(names, spool.HostName)
+	}
 instances:
-	for _, inst := range append(slices.Clone(l.Cfg.Instances), spool.SelfName) {
+	for _, inst := range names {
 		d := l.dirs(inst)
 		files, err := d.ReadOutbox()
 		if err != nil {
@@ -286,7 +332,7 @@ instances:
 // removed without a send (DESIGN.md section 8). The updates of pullgate
 // itself have no receipts.
 func (l *Listener) receipt(d spool.Dirs, inst, name string, sent bool) {
-	if inst == spool.SelfName {
+	if inst == spool.SelfName || inst == spool.HostName {
 		return
 	}
 	if err := d.WriteReceipt(name, sent); err != nil {
@@ -300,6 +346,13 @@ func (l *Listener) receipt(d spool.Dirs, inst, name string, sent bool) {
 // only logged: the file is gone either way.
 func (l *Listener) badOutboxNotice(ctx context.Context, inst string) {
 	name := html.EscapeString(inst)
+	if inst == spool.HostName {
+		text := "pullgate: a notice of the host check could not be read and was removed. To see the last result, run as root: <code>pullgate status --host</code>"
+		if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, 0); err != nil {
+			l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
+		}
+		return
+	}
 	if inst == spool.SelfName {
 		text := "pullgate: a message about an update of pullgate could not be read and was removed. It may have been a question. To ask again, send <code>/update</code>."
 		if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, 0); err != nil {
@@ -337,17 +390,26 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 		if q := l.find(inst, m.Question); q != nil {
 			return nil // sent already
 		}
-		msg, err := l.TG.SendMessage(ctx, chat, m.Text, []telegram.Button{
+		buttons := []telegram.Button{
 			{Text: "Apply", CallbackData: "a:" + m.Code},
 			{Text: "Skip", CallbackData: "s:" + m.Code},
-		}, 0)
+		}
+		if m.Sign != "" {
+			// The level "signed": only a link to the signing page. Its
+			// result comes back as a message (signed).
+			if !strings.HasPrefix(m.Sign, "https://") {
+				return &telegram.APIError{Method: "outbox", Code: 400, Desc: "the signing link is not https"}
+			}
+			buttons = []telegram.Button{{Text: "Sign with a passkey", URL: m.Sign}}
+		}
+		msg, err := l.TG.SendMessage(ctx, chat, m.Text, buttons, 0)
 		if err != nil {
 			return err
 		}
 		l.st.Questions = append(l.st.Questions, Question{
 			Instance: inst, ID: m.Question, Code: m.Code, MsgID: msg.MessageID,
 			Text: m.Text, TextHash: hash(msg.Text), Expires: m.Expires,
-			Approvers: m.Approvers,
+			Approvers: m.Approvers, Signed: m.Sign != "",
 		})
 		l.Log.Info("question sent", "instance", inst, "question", m.Question)
 		return nil
@@ -562,6 +624,8 @@ func (l *Listener) check(cq *telegram.CallbackQuery) (*Question, string, string)
 	case !l.now().Before(q.Expires):
 		q.Code = ""
 		return nil, "", "expired"
+	case q.Signed:
+		return nil, "", "the question needs a passkey signature"
 	}
 	// A tap of an approver that root will refuse does not use up the
 	// question: it stays open for the approvers that root accepts.
@@ -761,6 +825,10 @@ func (l *Listener) helpText() string {
 // without a name goes to every instance: root leaves out each instance
 // whose approvers do not hold the sender (DESIGN.md section 30). The text of a message is never logged.
 func (l *Listener) command(ctx context.Context, m *telegram.Message) {
+	if strings.HasPrefix(m.Text, SignedPrefix) {
+		l.signed(ctx, m)
+		return
+	}
 	names, why, help, c := l.checkNames(m)
 	if why == doHelp {
 		now := l.now()

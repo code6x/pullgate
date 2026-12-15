@@ -14,6 +14,7 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -52,21 +53,15 @@ const (
 func (e *Env) head() string { return message.Head(e.Cfg.Host, e.Cfg.Name) }
 
 func (e *Env) notice(text string) {
-	if _, err := e.Spool.Send(e.Owners.ListenerGID, spool.Message{Kind: spool.KindNotice, Text: e.head() + "\n" + text}); err != nil {
-		e.Log.Error("write a notice to the outbox", "err", err)
-	}
+	e.send(e.outChannels(), spool.Message{Kind: spool.KindNotice, Text: e.head() + "\n" + text}, "a notice")
 }
 
 func (e *Env) reply(q int64, text string) {
-	if _, err := e.Spool.Send(e.Owners.ListenerGID, spool.Message{Kind: spool.KindReply, Question: q, Text: e.head() + "\n" + text}); err != nil {
-		e.Log.Error("write a reply to the outbox", "err", err)
-	}
+	e.send(e.outChannels(), spool.Message{Kind: spool.KindReply, Question: q, Text: e.head() + "\n" + text}, "a reply")
 }
 
 func (e *Env) edit(q int64, text string) {
-	if _, err := e.Spool.Send(e.Owners.ListenerGID, spool.Message{Kind: spool.KindEdit, Question: q, Text: e.head() + "\n" + text}); err != nil {
-		e.Log.Error("write an edit to the outbox", "err", err)
-	}
+	e.send(e.outChannels(), spool.Message{Kind: spool.KindEdit, Question: q, Text: e.head() + "\n" + text}, "an edit")
 }
 
 // code shows a SHA in a message: short, in <code> (DESIGN.md section 12).
@@ -134,7 +129,7 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	}
 	lock, err := e.Dir.Lock(false)
 	if errors.Is(err, state.ErrBusy) {
-		if !e.Spool.HasCheck() {
+		if !e.hasCheck() {
 			e.Log.Info("busy: another run or apply holds the lock")
 			return Busy, nil
 		}
@@ -142,7 +137,7 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		// the path unit does not start the run again and again.
 		e.Log.Info("busy: a check request waits for the lock")
 		lock, err = e.Dir.Lock(true)
-		if err == nil && !e.Spool.HasCheck() {
+		if err == nil && !e.hasCheck() {
 			// Another run took the request (and replied, if it was a good one).
 			_ = lock.Close()
 			e.Log.Info("busy: the run before this one took the check request")
@@ -153,10 +148,11 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	e.drainUnused()   // also when paused: its files would start the run again and again
 	e.promoSeen = nil // the promotion rule asks GitHub again in each run
 	e.sinkAlerts()
 	paused, off := e.Dir.Paused(), e.Cfg.Mode == config.ModeOff
-	if (paused || off) && !e.Spool.HasCheck() {
+	if (paused || off) && !e.hasCheck() {
 		if paused {
 			e.Log.Info("paused: the pause file exists", "file", e.Dir.PauseFile())
 			return Paused, nil
@@ -164,7 +160,7 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		e.Log.Info("off: mode is off")
 		return Off, nil
 	}
-	if err := e.Spool.Ensure(e.UID, e.Owners); err != nil {
+	if err := e.ensureSpools(); err != nil {
 		return "", err
 	}
 	// Bad or refused files are removed and logged, and are no request.
@@ -654,8 +650,43 @@ func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, 
 		e.Log.Info("auto mode: apply queued", "sha", tip)
 		return AutoQueued, nil
 	}
-	if _, err := e.Spool.SendAs(e.Owners.ListenerGID, nq.Outbox, spool.Message{Kind: spool.KindAsk, Question: nq.ID, Code: c, Expires: nq.Expires, Text: text, Approvers: e.Approval.IDs(e.Approval.Inbox())}); err != nil {
-		return undo(err)
+	m := spool.Message{Kind: spool.KindAsk, Question: nq.ID, Code: c, Expires: nq.Expires, Text: text}
+	if e.Approval.Level == config.LevelSigned {
+		// The level "signed": the channel shows a link to the signing
+		// page with root's record (DESIGN.md section 30).
+		rec, err := commitRecord(nq)
+		if err != nil {
+			return undo(err)
+		}
+		m.Sign = passkey.SignLink(e.Approval.Page, e.Approval.Relying.RPID, rec, text)
+	}
+	// The question goes to each channel that root asks on, with the IDs
+	// of the instance's approvers on that channel (DESIGN.md section 30).
+	sent := 0
+	var written []string
+	for _, name := range nq.Channels {
+		ch := e.channel(name)
+		if ch == nil {
+			e.Log.Error("the channel of listener.toml has no spool here", "channel", name)
+			continue
+		}
+		m.Approvers = e.Approval.IDs(name)
+		if _, err := ch.Spool.SendAs(ch.Owners.ListenerGID, nq.Outbox, m); err != nil {
+			e.Log.Error("write the question to the outbox", "channel", name, "err", err)
+			continue
+		}
+		sent++
+		written = append(written, name)
+	}
+	if sent == 0 {
+		return undo(fmt.Errorf("the question could not be written to the outbox of any channel (%s). Fix: run pullgate doctor as root", strings.Join(nq.Channels, ", ")))
+	}
+	if i := st.FindCode(c); i >= 0 && len(written) < len(nq.Channels) {
+		// Root takes decisions only from the channels that got it.
+		st.Questions[i].Channels = written
+		if err := e.Dir.Save(st); err != nil {
+			return "", err
+		}
 	}
 	e.emit(sink.QuestionSent, sink.Data{SHA: tip, OldSHA: st.Applied})
 	st.AskTimes = append(st.AskTimes, now)

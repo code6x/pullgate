@@ -24,6 +24,19 @@ type Question struct {
 	SHA256  string    `json:"sha256"`
 	Asked   time.Time `json:"asked"`
 	Expires time.Time `json:"expires"`
+	// The rest of the update record (DESIGN.md section 30): the host,
+	// the version that ran when root asked, and the text it sent. Empty
+	// in a state of an older pullgate.
+	Host      string `json:"host,omitempty"`
+	Installed string `json:"installed,omitempty"`
+	Text      string `json:"text,omitempty"`
+	// Level is the level that the question needs: "signed", or "" for
+	// chat.
+	Level string `json:"level,omitempty"`
+	// Channels are the channels that got the question; root takes
+	// decisions only from them. Empty in a state of an older pullgate:
+	// then only the first channel.
+	Channels []string `json:"channels,omitempty"`
 }
 
 // InProgress is an update that has started and not ended. A crash leaves

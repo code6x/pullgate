@@ -102,6 +102,13 @@ message), can hide questions, and can see the question text. Keep the
 token in a file only the listener user can read, or a systemd credential.
 Change it with BotFather when in doubt.
 
+*More than one channel.* Each `[[channel]]` after the first has its own
+secret (its own `secret_file`, or the credential of its own unit), never
+the first channel's (DESIGN.md section 30, "More than one channel"). A
+stolen token of one channel reaches only that channel: its approvers,
+its chat. A decision there still needs an approver ID of that channel,
+which root checks against the channel of the inbox folder.
+
 ### T2. A compromised listener
 
 *Attack.* An attacker runs code as the listener user.
@@ -125,6 +132,34 @@ or change a file elsewhere. Root gives an outbox file the listener's group
 with `fchown` on the open file, never through a path, and no spool
 directory has the setgid bit. So the run unit keeps `RestrictSUIDSGID=yes`
 (DESIGN.md section 4).
+
+*More than one channel.* Each channel after the first runs as its own
+user, with its own spool folders (`/var/spool/pullgate/_channels/N`)
+that only that user owns. Root takes the channel of a decision from the
+folder it read, and needs that channel's user as the file's owner. So a
+channel that is taken over can name only the approvers of its own
+channel, cannot write the inbox of another channel, and cannot read the
+other channel's state or secret (channel-exec hides the spool but for
+its own folders, and the state folders of the other channels). No two
+channels share a uid or a group, and none shares one with a check user:
+`run`, `apply`, channel-exec and `pullgate update` check it as root. A
+compromised channel can still decide first: the first valid decision
+wins, and a valid Skip in the same batch wins over an Apply. It can
+fill its own inbox, but root takes at most 64 files of each channel at
+one start, and a channel whose inbox root cannot read is left out
+without holding back the others. The drift unit writes only the outbox
+of its own instance, so drift notices go to the first channel only
+(T31 is unchanged). `pullgate channel-wake` (root, every 10 seconds)
+reads only the names of the files of the other channels and starts the
+normal units, which check each file; a channel can make it start them
+more often, as a channel can already make its path units start. When an apply ends a start, a decision of the batch
+for another question that is still open goes back into its channel's
+inbox: root writes it through `os.OpenRoot` with `O_EXCL|O_NOFOLLOW`
+and gives it the channel's owner on the open file, and checks it again
+at the next start. When such leftovers hold a Skip, only the Skip waits,
+and when it cannot, root closes the question. A question of an older
+pullgate (no channels recorded) can be decided only on the first
+channel.
 
 *Check requests.* The listener can also write check requests at any time,
 without the owner. A request holds only a command and an approver ID:
@@ -320,6 +355,25 @@ with root can change both the config and the baseline. This check is for
 diagnosis and does not change run or apply decisions. The listener hash leaves
 out the `[updates]` table, which the owner edits by hand, so a change of
 `[updates] gh` or `listener_user` is not reported.
+
+*The host check* (DESIGN.md section 32, T38). A commit cannot change,
+weaken or turn off the host check, its timer, its run after a boot or its
+heartbeat by itself: its table (`[host_check]`), its program and its two
+heartbeat URL files are named only in root's `listener.toml`, never read
+from a repo or an instance config, and its units come from the pullgate
+binary (`pullgate units`, `/update`). But an approved apply runs as root
+and can write any root file, so code cannot stop an approved commit that
+changes `listener.toml`, the check program, a URL file or a unit. What the
+code does: doctor checks the table and its files at each run (the program
+is a gate file, each URL file is root's 0600 file with one https URL, the
+timer is enabled, the last run is not older than 2 × `interval`); the
+units are in doctor's unit check (a unit that differs from the binary's
+copy is a note); and when the repo holds these files and `watch` lists
+them, their change shows as a watched path in the question. The bootstrap
+baseline leaves out `[host_check]`, as `[updates]`: the owner edits it by
+hand, so a change of it is not reported as drift. A heartbeat that the
+owner set up outside the host still alerts when an apply turns the check
+or pullgate off: the pings stop.
 
 *A rollback after such an apply.* If the new gate fails `health`, the
 rollback runs the **old** apply on the old tree, with the commands of the
@@ -704,7 +758,9 @@ approver account, not a compromised listener. So the most they can do:
   sent a command, as for a decision (T1).
 
   *Left.* The listener does not know the subsets, so approvers outside
-  an instance's subset count toward its limits too. Two of them can keep
+  an instance's subset count toward its limits too. With more than one
+  channel this is still so: the serve data holds the approvers of the
+  channel, not of each instance (DESIGN.md section 30, the sixth step). Two of them can keep
   its 6 request writes of a minute in use (3 each), so the other commands
   for it get "not sent" for as long as they go on; four of them, each
   with one `/pause` a minute, can do the same to `/pause`. One of them
@@ -911,7 +967,9 @@ else sends the pairing code first, or guesses it.
   the `[[approver]]` `owner` (with `update = true`) and the `chat_id` of
   the `[[channel]]` (DESIGN.md section 30). A recipe template cannot set
   `approvers`, `approval_level` or the channels of an instance, and a
-  rewrite from a recipe keeps those that the owner set. Bootstrap refuses unknown
+  rewrite from a recipe keeps those that the owner set. Bootstrap writes
+  only the first channel; the owner adds another `[[channel]]`, its user
+  and its secret by hand, as root. Bootstrap refuses unknown
   options, such as `--owner-id`. `--api-url` takes only the real Bot API
   or a test server on `127.0.0.1`: a pasted script cannot send the
   pairing through a server that changes the sender ID. The listener's
@@ -1632,9 +1690,23 @@ mount and the user calls, and `RestrictNamespaces=mnt` allows a mount
 namespace. The channel has no capability to use either. Describe of the
 channel runs in the same kind of namespace, so the channel's user never
 runs where root's files show: a channel that is taken over cannot read
-them through `/proc/PID/root` of another process of its user. Until passkeys are built, root refuses every decision
-with evidence and every `signed` config, so a host never falls back to
-`chat` silently.
+them through `/proc/PID/root` of another process of its user. The sixth step is built: more than one
+channel. Each channel after the first runs in
+`pullgate-channel@NAME.service` as its own user, with its own spool,
+state and secret (T1, T2). Root asks on each channel where the instance
+has an approver, reads every inbox as one batch, lets a valid Skip win,
+records one decision, tells the other channels that it was decided,
+and refuses every later decision (tests: `TestFirstDecisionWins`,
+`TestSkipWinsInOneBatch`, `TestUpdateSkipWinsAcrossChannels`). The fifth step is built: the level `signed`. Root rebuilds the
+canonical record of each question from its own state, checks the passkey
+signature over it and the chosen action (every check below, with the
+Go standard library), and writes the sign count under the host-wide lock
+before it acts. `pullgate approver add` enrolls a key on the host only.
+The signing page (`contrib/signing-page`) is a static file; its result
+comes back as a text that the approver sends to the chat, so the chat is
+the relay and the host opens no port. Root refuses evidence on a host
+without `[signing]`, and every `signed` config without a passkey, so a
+host never falls back to `chat` silently.
 
 - **A channel says "approved" for a question that the owner did not
   approve.** At the level `chat` root believes the channel, as it believes
@@ -1664,9 +1736,24 @@ with evidence and every `signed` config, so a host never falls back to
   an error, never a fallback to `chat`.
 - **A planted passkey.** A key enrolled through a channel or a page could
   be the attacker's (like a planted owner ID, T21). Enrollment is only
-  `pullgate approver add` as root on the host: root checks the
-  registration and writes the key into root's `listener.toml`. A channel
-  never takes part. Revocation is removing the entry.
+  `pullgate approver add` as root on the host: root makes a fresh
+  challenge, checks the registration (the challenge, the origin,
+  `rpIdHash`, UP, UV, ES256 or Ed25519), prints the key's fingerprint,
+  and appends a `[[passkey]]` to root's `listener.toml` (the file is
+  checked by the loader before it replaces the old one). A channel never
+  takes part. The page that makes the key is the owner's own static page;
+  a page that an attacker changed during enrollment could plant the
+  attacker's key, so compare the fingerprint with the one the device
+  shows where it can. `pullgate doctor` lists the fingerprint of every
+  enrolled key. Revocation is removing the `[[passkey]]`.
+- **The relay of a signature.** The page shows the signature as a text,
+  and the approver sends it to the chat of the question; the channel
+  writes it into the inbox as the decision's evidence. The chat and the
+  channel can drop or delay it, but not make or change one: root checks
+  it against its own record. The channel still checks that the sender is
+  an approver of the question in the configured chat, so a stranger's
+  text is dropped early. A Telegram tap on a question that needs a
+  signature counts for nothing, in the channel and in root.
 - **A weak signature.** Root checks the type, the exact challenge, the
   exact origin, no cross-origin, the relying party hash, user presence
   and user verification, the credential ID, and ES256 or Ed25519 only. A
@@ -1805,6 +1892,78 @@ signer of the entry. The source of
 
 **What is left.** A hostile source of the catalog runs as root. Add only
 sources that you trust as much as root.
+
+### T38. The host check and its heartbeat (`[host_check]`)
+
+The host check (DESIGN.md section 32) runs a command of root, as root,
+after every apply, after a boot and on a timer, with no tap, and pings an
+optional heartbeat URL. The risks:
+
+- **A commit turns off or weakens the check that watches it.** The table,
+  the program and the URL files are named only in root's
+  `listener.toml`, never in a repo or an instance config. A commit
+  cannot change them by itself (rule 1). An approved apply can (T5): see
+  the limit there.
+- **A mistake in the check changes the host.** It runs in
+  `pullgate-host-check.service` or `pullgate-host-check@.service`, with
+  the sandbox of the drift unit (T31): a read-only file system, no
+  `CAP_SYS_ADMIN`, no mount calls. Only its own folder
+  (`/var/lib/pullgate/_host`) and its outbox can be written; no
+  `state.json`, no inbox, no clone. A test checks the unit files, and the
+  CI test of the real units runs a check that tries to write `/etc`, a
+  `state.json` and an inbox: each try fails. As with drift, a command
+  that asks a daemon over its socket to change something is not stopped:
+  a host check must only read. The fixed `--prepare` step runs outside
+  the sandbox (`ExecStartPre=+`); it makes two folders and runs nothing
+  of the owner.
+- **The check blocks, skips or changes an apply.** The apply saves its
+  state, events and result first; the host check runs after that, and
+  its result is only a line of the message. It never rolls back, holds
+  or pauses. A check that hangs is killed after `timeout`, and the apply
+  waits at most `timeout` plus 2 minutes for its unit, then sends its
+  message with "no result" (and the timer sends the result later). A
+  timer run never runs during an apply: it takes each instance lock with
+  no wait and skips the run when one is busy, so an apply waits for a
+  timer run at most `timeout` (at most 25 minutes). A tap that waits so
+  past the time limit of its question is refused as expired: the gate
+  fails closed. The host lines are cut so
+  that the message of the apply stays one Telegram message.
+- **Root's data in the output.** As drift (T31): the output goes to an
+  outbox that the listener user can read, and to Telegram. The docs say:
+  print names, never the content of a host file.
+- **Too many notices.** One notice per change of the result, one "OK
+  again", at most `notices_per_day` in 24 hours.
+- **The heartbeat URL is a secret.** Whoever has it can send "OK" pings
+  and hide a dead host. It lives in a file of root, mode 0600, that is
+  checked (owner, mode, not a symlink, safe folders) before each read.
+  It never goes to the journal, a log, the record, `status`, `doctor`,
+  `/doctor` or Telegram, and no error holds it: the HTTP client's error
+  holds the whole URL, so it is never logged; the journal gets only the
+  host name and a fixed text. Only `https://` is accepted, no redirect is
+  followed (a redirect could send the secret path to another host), and
+  no proxy from the environment is used. Nothing of the host and nothing
+  of the check output is sent.
+- **A false "alive".** The heartbeat is pinged only after exit 0 while
+  the listener unit is active and its alive file is fresh. A listener
+  that was taken over (T2) can keep its alive file fresh and drop the
+  notices; it could hide problems from the owner in other ways already.
+  The check itself runs as root and does not trust the listener for its
+  result. A host that is down, or a pullgate that no longer runs, stops
+  the pings, and the outside watcher alerts.
+- **A failed ping.** It is only logged; the watcher alerts on the
+  silence anyway. It never changes a run or an apply.
+- **The channel and the folder `_host`.** `pullgate channel-exec` lets the
+  first channel see the spool folder `_host`, and only when `listener.toml`
+  has a `[host_check]` table (the `host_check` field of the serve data).
+  A channel after the first never gets it. Root
+  only writes notices there and reads nothing back from it: no inbox, no
+  check request and no receipt of `_host` is ever read. `_host` is not an
+  instance name, so nothing can be approved through it.
+
+**What is left.** An approved apply can change or remove `[host_check]`,
+its program, its URL files or its units (T5). The host check makes
+silence visible only with the heartbeat, which the owner sets up outside
+the host.
 
 ## 6. Out of scope
 

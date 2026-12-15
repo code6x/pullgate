@@ -72,7 +72,10 @@ type Update struct {
 // Button is an inline keyboard button.
 type Button struct {
 	Text         string `json:"text"`
-	CallbackData string `json:"callback_data"`
+	CallbackData string `json:"callback_data,omitempty"`
+	// URL makes a link button (the signing page, DESIGN.md section 30);
+	// then CallbackData is empty.
+	URL string `json:"url,omitempty"`
 }
 
 // APIError is an error answer of the Bot API.
