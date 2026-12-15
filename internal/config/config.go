@@ -1003,6 +1003,17 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 			return nil, fmt.Errorf("%s: instances: %q is not an instance name", path, n)
 		}
 	}
+	if len(c.Channels) > 0 && c.Channels[0].User != "" && c.Channels[0].User != c.Updates.ListenerUser {
+		return nil, fmt.Errorf("%s: the first [[channel]] has user = %q, but it runs as updates.listener_user %q (pullgate-listen.service). Fix: remove its user", path, c.Channels[0].User, c.Updates.ListenerUser)
+	}
+	users := map[string]string{}
+	for i, ch := range c.Channels {
+		u := c.ChannelUser(i)
+		if other, ok := users[u]; ok {
+			return nil, fmt.Errorf("%s: the channels %s and %s both run as the user %s. Fix: give each [[channel]] a user of its own (user = \"pullgate-%s\")", path, other, ch.Name, u, ch.Name)
+		}
+		users[u] = ch.Name
+	}
 	if !userRE.MatchString(c.Updates.ListenerUser) {
 		return nil, fmt.Errorf("%s: updates.listener_user: %q is not a user name. Fix: give the user of the listener, such as \"pullgate\"", path, c.Updates.ListenerUser)
 	}

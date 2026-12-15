@@ -5,6 +5,8 @@ Description=pullgate approvals for %i
 
 [Path]
 DirectoryNotEmpty=/var/spool/pullgate/%i/inbox
+# The inboxes of the other channels (DESIGN.md section 30).
+PathExistsGlob=/var/spool/pullgate/_channels/*/%i/inbox/*
 PathExists=/var/lib/pullgate/%i/auto-approval
 
 [Install]

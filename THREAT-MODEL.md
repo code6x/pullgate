@@ -102,6 +102,13 @@ message), can hide questions, and can see the question text. Keep the
 token in a file only the listener user can read, or a systemd credential.
 Change it with BotFather when in doubt.
 
+*More than one channel.* Each `[[channel]]` after the first has its own
+secret (its own `secret_file`, or the credential of its own unit), never
+the first channel's (DESIGN.md section 30, "More than one channel"). A
+stolen token of one channel reaches only that channel: its approvers,
+its chat. A decision there still needs an approver ID of that channel,
+which root checks against the channel of the inbox folder.
+
 ### T2. A compromised listener
 
 *Attack.* An attacker runs code as the listener user.
@@ -125,6 +132,24 @@ or change a file elsewhere. Root gives an outbox file the listener's group
 with `fchown` on the open file, never through a path, and no spool
 directory has the setgid bit. So the run unit keeps `RestrictSUIDSGID=yes`
 (DESIGN.md section 4).
+
+*More than one channel.* Each channel after the first runs as its own
+user, with its own spool folders (`/var/spool/pullgate/_channels/NAME`)
+that only that user owns. Root takes the channel of a decision from the
+folder it read, and needs that channel's user as the file's owner. So a
+channel that is taken over can name only the approvers of its own
+channel, cannot write the inbox of another channel, and cannot read the
+other channel's state or secret (channel-exec hides the spool but for
+its own folders, and the state folders of the other channels). No two
+channels share a uid or a group, and none shares one with a check user:
+`run`, `apply`, channel-exec and `pullgate update` check it as root. A
+compromised channel can still decide first: the first valid decision
+wins, and a valid Skip in the same batch wins over an Apply. It can
+fill its own inbox, but root takes at most 64 files of each channel at
+one start, and a channel whose inbox root cannot read is left out
+without holding back the others. The drift unit writes only the outbox
+of its own instance, so drift notices go to the first channel only
+(T31 is unchanged).
 
 *Check requests.* The listener can also write check requests at any time,
 without the owner. A request holds only a command and an approver ID:
@@ -704,7 +729,9 @@ approver account, not a compromised listener. So the most they can do:
   sent a command, as for a decision (T1).
 
   *Left.* The listener does not know the subsets, so approvers outside
-  an instance's subset count toward its limits too. Two of them can keep
+  an instance's subset count toward its limits too. With more than one
+  channel this is still so: the serve data holds the approvers of the
+  channel, not of each instance (DESIGN.md section 30, the sixth step). Two of them can keep
   its 6 request writes of a minute in use (3 each), so the other commands
   for it get "not sent" for as long as they go on; four of them, each
   with one `/pause` a minute, can do the same to `/pause`. One of them
@@ -911,7 +938,9 @@ else sends the pairing code first, or guesses it.
   the `[[approver]]` `owner` (with `update = true`) and the `chat_id` of
   the `[[channel]]` (DESIGN.md section 30). A recipe template cannot set
   `approvers`, `approval_level` or the channels of an instance, and a
-  rewrite from a recipe keeps those that the owner set. Bootstrap refuses unknown
+  rewrite from a recipe keeps those that the owner set. Bootstrap writes
+  only the first channel; the owner adds another `[[channel]]`, its user
+  and its secret by hand, as root. Bootstrap refuses unknown
   options, such as `--owner-id`. `--api-url` takes only the real Bot API
   or a test server on `127.0.0.1`: a pasted script cannot send the
   pairing through a server that changes the sender ID. The listener's
@@ -1632,7 +1661,14 @@ mount and the user calls, and `RestrictNamespaces=mnt` allows a mount
 namespace. The channel has no capability to use either. Describe of the
 channel runs in the same kind of namespace, so the channel's user never
 runs where root's files show: a channel that is taken over cannot read
-them through `/proc/PID/root` of another process of its user. The fifth step is built: the level `signed`. Root rebuilds the
+them through `/proc/PID/root` of another process of its user. The sixth step is built: more than one
+channel. Each channel after the first runs in
+`pullgate-channel@NAME.service` as its own user, with its own spool,
+state and secret (T1, T2). Root asks on each channel where the instance
+has an approver, reads every inbox as one batch, lets a valid Skip win,
+records one decision, tells the other channels that it was decided,
+and refuses every later decision (tests: `TestFirstDecisionWins`,
+`TestSkipWinsInOneBatch`, `TestUpdateSkipWinsAcrossChannels`). The fifth step is built: the level `signed`. Root rebuilds the
 canonical record of each question from its own state, checks the passkey
 signature over it and the chosen action (every check below, with the
 Go standard library), and writes the sign count under the host-wide lock

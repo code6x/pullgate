@@ -88,8 +88,8 @@ These rules come from issue #1. Each one has tests (section 14).
 |---|---|---|---|
 | `pullgate run NAME` | root | a timer (`pullgate-run@NAME.timer`), or a path unit (`pullgate-check@NAME.path`) when a check request exists | the clone, the state, the deploy key |
 | `pullgate apply NAME` | root | a path unit (`pullgate-apply@NAME.path`) when the inbox is not empty, or the auto approval exists | the state |
-| `pullgate channel-exec` | root, briefly, in the sandbox of its unit | a service (`pullgate-listen.service`, `ExecStart=!…`) | nothing: it checks the channel plugin, makes the channel's mount namespace, drops to the channel's user and runs the channel (section 30) |
-| the channel (channel-telegram, `pullgate plugin channel-telegram serve`; `pullgate listen` in older units) | `pullgate` (own user, the listener user) | `pullgate channel-exec` | the bot token, its list of open questions |
+| `pullgate channel-exec [NAME]` | root, briefly, in the sandbox of its unit | a service (`pullgate-listen.service` for the first channel, `pullgate-channel@NAME.service` for each other one, `ExecStart=!…`) | nothing: it checks the channel plugin, makes the channel's mount namespace, drops to the channel's user and runs the channel (section 30) |
+| the channel (channel-telegram, `pullgate plugin channel-telegram serve`; `pullgate listen` in older units) | `pullgate` (own user, the listener user) for the first channel; the `user` of its `[[channel]]` for each other one | `pullgate channel-exec` | its bot token, its list of open questions |
 | `check`, `summary` | `check_user` (default `pullgate-check`) | `pullgate run` | nothing |
 | `apply`, `health` | root | `pullgate apply` | what the owner's command needs |
 | `pullgate status NAME` | root | the owner | nothing |
@@ -144,6 +144,8 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/lib/pullgate-listener/state.json` | listener, 0600 | the listener's open questions |
 | `/var/lib/pullgate/_update/` and `.../tmp/` | root, 0700 | the state, the lock and the downloads of `pullgate update` (section 15) |
 | `/var/spool/pullgate/_update/` | as `NAME/` above | the outbox, inbox and check request of the updates |
+| `/var/spool/pullgate/_channels/CHANNEL/NAME/` and `.../_update/` | as `NAME/` above, with the user of that channel | the spool of each channel after the first (section 30, "More than one channel") |
+| `/var/lib/pullgate-channel-CHANNEL/state.json` | the user of that channel, 0600 | the open questions of each channel after the first |
 | `/usr/local/bin/.pullgate.prev` | root | the old binary during an update (a hard link) |
 
 The paths can be changed with `--config-dir`, `--state-dir` and
@@ -3533,13 +3535,17 @@ be changed by its user, and the unit sets no new privileges.
 
 - No operation runs as the listener user, or as a user that shares its
   group: that user holds the bot token (rule 4). The one exception is a
-  `channel` plugin (section 30), and only the one that the `[[channel]]`
-  of `listener.toml` names: it runs only as the listener user
-  (`updates.listener_user` of `listener.toml`, because root takes
-  decisions only from inbox files of that user), never as uid 0 or gid
+  `channel` plugin (section 30), and only the one that a `[[channel]]`
+  of `listener.toml` names: the first channel runs only as the listener
+  user (`updates.listener_user` of `listener.toml`, because root takes
+  decisions only from inbox files of that user), and each other channel
+  only as the `user` of its `[[channel]]` (channel-exec sets it; the
+  catalog's user does not count there). None runs as uid 0 or gid
   0, and never as a user that is a check user or shares its uid or group
   with one. Any other catalog entry of the type `channel` is refused.
-  So no other plugin runs as a channel's user or in its group.
+  So no other plugin runs as a channel's user or in its group: the
+  users of every `[[channel]]` are among the users that no plugin may
+  run as.
 - No operation runs as the `check_user` of any instance of the host (each
   `NAME.toml` of the config folder), or a user that shares its group: a check runs code of a commit before the tap, and
   could read the plugin's secret. A user that cannot be looked up is a
@@ -3906,10 +3912,10 @@ never in the group of a check user (section 27, "Users").
 
 **What is built (the third step).** `pullgate channel-exec`, below in
 "Trust". `pullgate-listen.service` runs it (`ExecStart=!/usr/local/bin/pullgate
-channel-exec`) for the one channel of the host. The unit keeps its name:
-every host has it enabled, and `pullgate update` restarts it. The unit
-`pullgate-channel@NAME.service` comes with more than one channel, when a
-host needs one unit for each. `pullgate doctor` checks the channel
+channel-exec`) for the first channel of the host. The unit keeps its
+name: every host has it enabled, and `pullgate update` restarts it. Each
+other channel has its own unit, `pullgate-channel@NAME.service` (the
+sixth step). `pullgate doctor` checks the channel
 plugin as it checks a used plugin, with describe and its `can`.
 
 **What is built (the fourth step).** Commands name their approver, as
@@ -3992,10 +3998,59 @@ code differs:
 - `pullgate doctor` lists `[signing]` and the fingerprint of every
   passkey, as root (not in `/doctor`).
 
-Still to build: `pullgate-channel@NAME.service` (until then a host has
-at most one `[[channel]]`, run by `pullgate-listen.service`), and more
-than one channel. Until each
-part is built, sections 8 and 9 are what runs.
+**What is built (the sixth step).** More than one channel, as below in
+"More than one channel". As built:
+
+- `listener.toml` has at most 4 `[[channel]]` tables. The first one
+  runs in `pullgate-listen.service`, as before, as the listener user,
+  with its spool `/var/spool/pullgate/NAME`. Each other one runs as the
+  system user `pullgate-CHANNEL` (the `User=` of its unit; the key
+  `user` may be left out, and when set it must be that name, so a
+  channel name has at most 23 characters). It runs in
+  `pullgate-channel@CHANNEL.service` (`channel-exec CHANNEL`; the name of
+  the first channel is refused there), with its spool in
+  `/var/spool/pullgate/_channels/CHANNEL/NAME`, its state in
+  `/var/lib/pullgate-channel-CHANNEL/state.json` (the unit's
+  `StateDirectory=`), and its secret from its own `secret_file`, else the
+  credential `bot-token` of its own unit
+  (`/etc/pullgate/channel-CHANNEL.secret`), never the first channel's (a
+  `secret_file` of the first channel is refused).
+- No two channels share a uid or a group, and no channel is, or shares
+  a uid or group with, a check user: `run` and `apply`, channel-exec and
+  `pullgate update` check it as root before they trust the owner of a
+  channel's files. The state folders of the other channels are hidden
+  from a channel and from the check sandbox.
+  The plugin is still channel-telegram for every channel: a second
+  Telegram bot, or the same bot in another chat. Other channel plugins
+  are a later change.
+- Root asks an instance on each channel where the instance has an
+  approver, with the IDs of the approvers of that channel only. A
+  channel where it has none never gets its questions, notices or
+  replies. The question fails only when no channel's outbox could be
+  written, and root records only the channels that got it. A channel
+  whose user is missing, or whose spool root cannot make or read, is
+  left out (logged); the others go on.
+- Drift notices and their button go to the first channel only: the
+  drift unit writes only the outbox of its instance.
+- The messages of `pullgate update` go to each channel with an approver
+  with `update = true`.
+- `apply` reads the inboxes of every channel as one batch (at most 64
+  files of each channel at one start), in the order of the `[[channel]]`
+  tables and then of the file names. It checks
+  each decision against the channel of its inbox folder. When the batch
+  holds a valid Skip for a question, Skip wins over an Apply of another
+  approver or channel. After a decision, root writes an edit "decided on
+  the channel X" to every other channel it asked. Every later file of
+  the batch, and every later decision, finds no open question and is
+  refused. `pullgate update` does the same for an update question.
+- The path units watch the inboxes and the check requests of every
+  channel (`PathExistsGlob=`).
+- `pullgate update` restarts each `pullgate-channel@NAME.service` that
+  runs (`try-restart`) before the listener unit. `pullgate doctor`
+  checks the user and the unit of each channel after the first.
+- The approver IDs of each instance (T18b) are not part of the serve
+  data yet: a channel shows commands to every approver of its own, and
+  root checks each command against the instance's subset.
 
 A channel is the most sensitive plugin: it is where "who may approve"
 reaches the host. So the core keeps every decision that matters, and a

@@ -278,3 +278,64 @@ func TestUseRunningBinary(t *testing.T) {
 		t.Fatalf("%+v", cat.Plugins)
 	}
 }
+
+// TestExecSecondChannel: channel-exec NAME of a channel after the first
+// runs it as that channel's user, with its own spool, state and secret,
+// never the first channel's (DESIGN.md section 30, "More than one
+// channel").
+func TestExecSecondChannel(t *testing.T) {
+	f := newExec(t)
+	p := filepath.Join(f.dir, "etc", "listener.toml")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Replace(string(b), "[updates]", `[[channel]]
+name = "tg2"
+plugin = "code6x.pullgate/channel-telegram"
+settings = { chat_id = 333 }
+
+[[approver]]
+name = "second"
+channel = "tg2"
+id = "444"
+
+[updates]`, 1)
+	f.write("etc/listener.toml", body, 0o600)
+	f.e.Name = "tg2"
+	if os.Geteuid() != 0 {
+		// Not root: the run as another user is refused, and the error
+		// shows that channel-exec runs the channel as its own user, not
+		// as the user of the catalog. ServeInFor's test checks the rest.
+		if _, err := f.e.Prepare(context.Background()); err == nil || !strings.Contains(err.Error(), `"pullgate-tg2"`) {
+			t.Fatalf("the second channel must run as its own user: %v", err)
+		}
+		return
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	pr, err := f.e.Prepare(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pr.File.Close() }()
+	in, err := ReadServeIn(bytes.NewReader(pr.Request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(f.dir, "spool", "_channels", "tg2")
+	if in.Channel != "tg2" || len(in.Approvers) != 1 || in.Approvers[0].ID != "444" || in.SpoolDir != base ||
+		in.StateFile != filepath.Join(f.dir, "pullgate-channel-tg2", "state.json") || in.SecretFile != "" {
+		t.Fatalf("serve data %+v", in)
+	}
+	if own, err := user.Lookup("pullgate-tg2"); err == nil && fmt.Sprint(pr.Cred.UID) != own.Uid {
+		t.Fatalf("the channel must run as its own user: uid %d", pr.Cred.UID)
+	}
+	for _, n := range []string{"config-repo", spool.SelfName} {
+		if _, err := os.Stat(filepath.Join(base, n, "inbox")); err != nil {
+			t.Errorf("the spool of %s: %v", n, err)
+		}
+		if !slices.Contains(pr.Writable, filepath.Join(base, n)) || slices.Contains(pr.Writable, filepath.Join(f.dir, "spool", n)) {
+			t.Fatalf("the channel may write only its own spool: %v", pr.Writable)
+		}
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"syscall"
 
 	"github.com/code6x/pullgate/internal/safedir"
@@ -63,6 +64,12 @@ func readBack(f *os.File, what string, uid, gid int, mode os.FileMode) error {
 // pullgate-run@.service has RestrictSUIDSGID=yes, which refuses a chmod
 // that sets it. Send gives each outbox file its group itself.
 func (d Dirs) Ensure(uid uint32, o Owners) error {
+	// The base of a channel but the first is SPOOL/_channels/NAME: its
+	// parents are made too, as root's (0755); CheckParents checks them
+	// below.
+	if err := os.MkdirAll(filepath.Dir(d.Base), 0o755); err != nil {
+		return fmt.Errorf("make %s: %w", filepath.Dir(d.Base), err)
+	}
 	for _, p := range []string{d.Base, d.inst()} {
 		if err := os.Mkdir(p, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
 			return fmt.Errorf("make %s: %w", p, err)

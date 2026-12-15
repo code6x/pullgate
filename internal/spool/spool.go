@@ -533,6 +533,11 @@ func (d Dirs) WriteRequest(kind, approver string) error {
 // Requests counts the valid requests that TakeRequests took.
 type Requests struct{ Check, Status, Pause, Resume, AskAgain, Doctor, Reapply int }
 
+// Add sums the requests of two channels.
+func (r Requests) Add(o Requests) Requests {
+	return Requests{r.Check + o.Check, r.Status + o.Status, r.Pause + o.Pause, r.Resume + o.Resume, r.AskAgain + o.AskAgain, r.Doctor + o.Doctor, r.Reapply + o.Reapply}
+}
+
 // Any reports whether there was a valid request.
 func (r Requests) Any() bool {
 	return r.Check+r.Status+r.Pause+r.Resume+r.AskAgain+r.Doctor+r.Reapply > 0

@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"io"
@@ -28,6 +29,8 @@ func (e *Env) Apply(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	e.batch, e.loaded = nil, false
+	defer e.dropBatch()
 	st, err := e.Dir.Load()
 	if err != nil {
 		return "", err
@@ -79,12 +82,23 @@ type badFile struct{ error }
 // a channel from the inbox.
 type decision struct {
 	spool.Approval
-	auto bool // root's own file (mode = "auto"), not from a channel
+	auto    bool   // root's own file (mode = "auto"), not from a channel
+	channel string // the channel whose inbox it came from
+	// checked, who and why cache refused: a signed decision's count is
+	// used once.
+	checked  bool
+	who, why string
 }
 
-// next returns the next approval: the auto approval first, then the inbox
-// in name order. It returns nil when there is none. A bad file comes back
-// as a badFile error; other errors mean the inbox cannot be read.
+// next returns the next approval: the auto approval first, then the
+// decisions of every channel's inbox. It returns nil when there is none.
+// A bad file comes back as a badFile error; other errors mean an inbox
+// cannot be read.
+//
+// Root reads every inbox at once, in the order of the channels and then
+// of the file names (never by a time that a channel set), so that a
+// batch holds the decisions of every channel (DESIGN.md section 30,
+// "More than one channel").
 func (e *Env) next() (*decision, error) {
 	if a, err := e.takeAuto(); a != nil || err != nil {
 		if err != nil {
@@ -92,17 +106,81 @@ func (e *Env) next() (*decision, error) {
 		}
 		return &decision{Approval: *a, auto: true}, nil
 	}
-	es, err := e.Spool.TakeApprovals(e.Owners.ListenerUID, 1)
-	if err != nil {
-		return nil, err
+	if !e.loaded {
+		e.loaded = true
+		var bad []error
+		for i, c := range e.channels() {
+			es, err := c.Spool.TakeApprovals(c.Owners.ListenerUID, maxBatch)
+			if err != nil && i > 0 {
+				// Fail closed for that channel only: its decisions
+				// wait, and the others go on.
+				e.Log.Error("the inbox of a channel cannot be read", "channel", c.Name, "err", err)
+				continue
+			}
+			for _, en := range es {
+				if en.Err != nil {
+					bad = append(bad, fmt.Errorf("inbox file %s of the channel %s: %w", en.Name, c.Name, en.Err))
+					continue
+				}
+				e.batch = append(e.batch, decision{Approval: en.Approval, channel: c.Name})
+			}
+			if err != nil {
+				return nil, err
+			}
+		}
+		for _, b := range bad {
+			e.Log.Warn("bad approval, removed", "err", b)
+		}
 	}
-	if len(es) == 0 {
+	if len(e.batch) == 0 {
 		return nil, nil
 	}
-	if es[0].Err != nil {
-		return nil, badFile{fmt.Errorf("inbox file %s: %w", es[0].Name, es[0].Err)}
+	d := e.batch[0]
+	e.batch = e.batch[1:]
+	return &d, nil
+}
+
+// maxBatch is the most decisions that root takes from one channel's
+// inbox at one start; the rest wait for the next start.
+const maxBatch = 64
+
+// dropBatch logs the decisions that are left after an apply: their
+// files are removed, and their question was decided or closed, so each
+// is refused (DESIGN.md section 30: a later decision is refused).
+func (e *Env) dropBatch() {
+	for _, d := range e.batch {
+		e.Log.Warn("decision refused: its question was decided or closed in this apply", "channel", d.channel, "action", d.Action)
 	}
-	return &decision{Approval: es[0].Approval}, nil
+	e.batch, e.loaded = nil, false
+}
+
+// check is refused for d, once.
+func (e *Env) check(q state.Question, d *decision) (string, string) {
+	if !d.checked {
+		d.who, d.why = e.refused(q, *d)
+		d.checked = true
+	}
+	return d.who, d.why
+}
+
+// skipInBatch looks in the rest of the batch for a valid Skip of the
+// question with the code: when one batch holds different valid actions
+// for one question, Skip wins and nothing is applied (DESIGN.md section
+// 30). It removes that Skip from the batch.
+func (e *Env) skipInBatch(q state.Question, c string) *decision {
+	for i := range e.batch {
+		d := &e.batch[i]
+		if d.Action != "skip" || subtle.ConstantTimeCompare([]byte(d.QuestionID), []byte(c)) != 1 {
+			continue
+		}
+		if _, why := e.check(q, d); why != "" {
+			continue
+		}
+		found := *d
+		e.batch = append(e.batch[:i], e.batch[i+1:]...)
+		return &found
+	}
+	return nil
 }
 
 // refused checks a decision of a channel against root's own record
@@ -126,7 +204,10 @@ func (e *Env) refused(q state.Question, d decision) (string, string) {
 	case !q.Allows(d.Action):
 		return "", "the action is not one of the question's"
 	}
-	ch := a.Inbox()
+	ch := d.channel
+	if ch == "" {
+		ch = a.Inbox()
+	}
 	if len(q.Channels) > 0 && !slices.Contains(q.Channels, ch) {
 		return "", "root did not send the question to the channel " + ch
 	}
@@ -213,7 +294,7 @@ func (e *Env) ignoreWith(st *state.State, why string, res Result) (Result, error
 			break
 		}
 		if i := st.FindCode(a.QuestionID); i >= 0 {
-			if _, why := e.refused(st.Questions[i], *a); why != "" {
+			if _, why := e.check(st.Questions[i], a); why != "" {
 				e.Log.Warn("decision refused", "question", st.Questions[i].ID, "reason", why)
 				continue
 			}
@@ -238,7 +319,7 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 		e.Log.Warn("approval with an unknown code ignored")
 		return Ignored, false, nil
 	}
-	who, why := e.refused(st.Questions[i], a)
+	who, why := e.check(st.Questions[i], &a)
 	if why != "" {
 		// A refused decision writes nothing: the question stays open.
 		// The owner is told, as the channel may have closed its buttons.
@@ -247,8 +328,14 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 		e.reply(q.ID, "A decision for "+code(q.SHA)+" was refused: "+message.Code(why)+". Nothing was applied. The question stays open until it expires; to ask again, run as root: <code>pullgate status "+e.Cfg.Name+" --ask-again</code>")
 		return Ignored, false, nil
 	}
+	if a.Action == "apply" && !a.auto {
+		if s := e.skipInBatch(st.Questions[i], a.QuestionID); s != nil {
+			e.Log.Info("a Skip of another approver or channel came in the same batch as this Apply: Skip wins", "question", st.Questions[i].ID, "apply_channel", a.channel, "skip_channel", s.channel)
+			a, who = *s, s.who
+		}
+	}
 	if who != "" {
-		e.Log.Info("decision", "question", st.Questions[i].ID, "action", a.Action, "approver", who)
+		e.Log.Info("decision", "question", st.Questions[i].ID, "action", a.Action, "approver", who, "channel", a.channel)
 	}
 	now := e.now()
 	q := st.Remove(i) // the code works once
@@ -266,6 +353,7 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 	if err := e.Dir.Save(st); err != nil {
 		return "", true, err
 	}
+	e.closeOthers(q, a.channel)
 	if a.Action == "skip" && q.Reapply {
 		e.Log.Info("skipped: the applied commit is not applied again", "sha", q.SHA)
 		e.reply(q.ID, "Skipped. "+code(q.SHA)+" is not applied again. A new drift notice comes when the drift changes.")

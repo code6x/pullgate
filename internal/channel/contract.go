@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -98,7 +99,15 @@ func ServeInFor(l *config.Listener, name string) (ServeIn, error) {
 		return ServeIn{}, fmt.Errorf("%s: there is no [[channel]] named %q. Fix: use the name of a [[channel]] of that file", l.Path, name)
 	}
 	ch := l.Channels[i]
-	in := ServeIn{Channel: ch.Name, SecretFile: l.TokenFile, SpoolDir: l.SpoolDir, StateFile: l.StateFile}
+	in := ServeIn{Channel: ch.Name, SecretFile: l.TokenFile, SpoolDir: config.ChannelSpool(l.SpoolDir, i, ch.Name), StateFile: l.ChannelStateFile(i)}
+	if i > 0 {
+		// Never the secret of the first channel: its own secret_file,
+		// else the credential bot-token of its own unit.
+		in.SecretFile = ""
+		if d := os.Getenv("CREDENTIALS_DIRECTORY"); d != "" && filepath.IsAbs(d) {
+			in.SecretFile = filepath.Join(d, "bot-token")
+		}
+	}
 	for _, n := range l.Instances {
 		if !slices.Contains(in.Instances, n) {
 			in.Instances = append(in.Instances, n)

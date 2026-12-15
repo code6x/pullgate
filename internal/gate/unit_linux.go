@@ -28,6 +28,10 @@ import (
 // (StateDirectory=pullgate-listener of pullgate-listen.service).
 const ListenerStateDir = "/var/lib/pullgate-listener"
 
+// ChannelStateDir is the state folder of a channel after the first
+// (StateDirectory=pullgate-channel-%i of pullgate-channel@.service).
+func ChannelStateDir(name string) string { return "/var/lib/pullgate-channel-" + name }
+
 // SystemdRun is the systemd-run program.
 var SystemdRun = "/usr/bin/systemd-run"
 
@@ -223,6 +227,13 @@ func (e *Env) HiddenDirs() []string { return e.hiddenDirs() }
 // The settings of the recipes (/etc/pullgate-recipes) stay readable.
 func (e *Env) hiddenDirs() []string {
 	d := []string{"/etc/pullgate", "/var/lib/pullgate", "/var/spool/pullgate", ListenerStateDir}
+	for i, c := range e.Channels {
+		if i > 0 {
+			// The state folder of each other channel (DESIGN.md
+			// section 30).
+			d = append(d, ChannelStateDir(c.Name))
+		}
+	}
 	if e.Cfg.Path != "" {
 		d = append(d, filepath.Dir(e.Cfg.Path))
 	}

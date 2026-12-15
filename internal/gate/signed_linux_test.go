@@ -190,7 +190,7 @@ func TestSignedRefusals(t *testing.T) {
 // TestCommandsNeedNoSignature: commands never need "signed".
 func TestCommandsNeedNoSignature(t *testing.T) {
 	f, _, _, _ := signedFixture(t, config.LevelSigned)
-	if why := f.env.allowCommand(spool.CommandCheck, fixtureApprover); why != "" {
+	if why := f.env.allowCommandOn(f.env.Approval.Inbox(), spool.CommandCheck, fixtureApprover); why != "" {
 		t.Fatalf("a command of an approver on a signed host: %s", why)
 	}
 }

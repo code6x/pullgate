@@ -1032,6 +1032,37 @@ config or root's state, whatever their modes. The journal of the unit
 shows "the channel passed its checks" at each start; `pullgate doctor`
 checks the same plugin.
 
+**More than one channel.** A host may have up to 4 `[[channel]]`
+tables, for example a second Telegram bot in another chat. The first
+one runs in `pullgate-listen.service`. Each other one needs a user of
+its own and its own unit. As root:
+
+```sh
+useradd --system --no-create-home pullgate-backup
+install -m 0600 /dev/stdin /etc/pullgate/channel-backup.secret   # paste its bot token
+systemctl enable --now pullgate-channel@backup.service
+```
+
+```toml
+[[channel]]
+name = "backup"              # it runs as the user pullgate-backup
+plugin = "code6x.pullgate/channel-telegram"
+[channel.settings]
+chat_id = 987654321
+
+[[approver]]
+name = "helper"
+channel = "backup"
+id = "987654321"
+```
+
+Root asks each instance on every channel where it has an approver
+(drift notices go to the first channel only). The
+first valid decision wins, and the other channels show that it was
+decided there. When Apply and Skip come in at the same time, Skip wins.
+A later tap is refused. `pullgate doctor` checks the user and the unit
+of each channel.
+
 ## GitHub deployments (optional)
 
 If the config repo is on GitHub, pullgate can post each apply to it as a
@@ -1472,6 +1503,7 @@ better):
 | unit | score | why |
 |---|---|---|
 | `pullgate-listen.service` | 1.2 OK | own user, no capabilities, read-only system |
+| `pullgate-channel@.service` | not measured | each channel after the first (see "More than one channel"); the same sandbox as `pullgate-listen.service`, and channel-exec drops to the channel's own user |
 | `pullgate-run@.service` | 2.4 OK | root, but only the capabilities it needs to run `check` as `check_user`, to stop it on a timeout, and to fix the spool; read-only system |
 | `pullgate-update.service` | not measured | it installs pullgate and its units as root, and restarts them, so its sandbox is light |
 | `pullgate-drift@.service` | not measured | root, so that the drift command can read root's files, but the file system is read-only, with no `CAP_SYS_ADMIN`, no mount calls and no `open_by_handle_at`; only the drift and trees folders and the outbox of the instance can be written |

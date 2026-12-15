@@ -5,7 +5,8 @@ instances = ["config-repo", "playbooks"]
 
 # If bootstrap wrote this file, local doctor checks it against its baseline.
 
-# The channel of the questions (DESIGN.md section 30). One for now.
+# The channel of the questions (DESIGN.md section 30). Up to 4; the
+# first runs in pullgate-listen.service.
 [[channel]]
 name = "telegram"
 plugin = "code6x.pullgate/channel-telegram"
@@ -13,6 +14,15 @@ plugin = "code6x.pullgate/channel-telegram"
 [channel.settings]
 chat_id = 123456789    # the private chat of the bot with you
 # api_url = "https://api.telegram.org"     # only tests change it
+
+# Another channel (optional): it runs as the user pullgate-backup in its
+# own unit, pullgate-channel@backup.service, with its token in
+# /etc/pullgate/channel-backup.secret (or secret_file).
+# [[channel]]
+# name = "backup"
+# plugin = "code6x.pullgate/channel-telegram"
+# [channel.settings]
+# chat_id = 987654321
 
 # The people who may approve. An instance config may allow only some of
 # them: approvers = ["owner"].

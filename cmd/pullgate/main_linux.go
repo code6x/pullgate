@@ -371,6 +371,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err == nil {
 			env.Approval, err = config.ApprovalFor(cfg, lc)
 		}
+		if err == nil {
+			// The spool and the user of each channel.
+			err = env.UseChannels(lc)
+		}
 		if err != nil {
 			env.Approval = nil
 			if cmd == "run" || (cmd == "apply" && !afterBoot) {
@@ -766,6 +770,31 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 	}
 	if spoolDir != "/var/spool/pullgate" {
 		u.Spool.Base = spoolDir
+	}
+	if len(cfg.Channels) > 1 {
+		// The update spool of every channel (DESIGN.md section 30). No
+		// two channels may share a uid or a group, nor a check user's:
+		// root tells them apart by the owner of their files.
+		if euid == 0 {
+			checks, err := plugin.HostCheckUsers(filepath.Dir(path), euid)
+			if err == nil {
+				err = plugin.DistinctChannels(cfg, checks, nil)
+			}
+			if err != nil {
+				log.Error("setup: the channels of listener.toml", "err", err)
+				return 78
+			}
+		}
+		u.Channels = []selfupdate.Channel{{Name: cfg.Channels[0].Name, Spool: u.Spool, Owners: owners}}
+		for i := 1; i < len(cfg.Channels); i++ {
+			o, err := gate.ResolveOwners(cfg.ChannelUser(i))
+			if err != nil {
+				// Left out: the other channels go on.
+				log.Error("setup: a channel is left out: its user cannot be looked up", "channel", cfg.Channels[i].Name, "err", err)
+				continue
+			}
+			u.Channels = append(u.Channels, selfupdate.Channel{Name: cfg.Channels[i].Name, Spool: spool.Dirs{Base: config.ChannelSpool(u.Spool.Base, i, cfg.Channels[i].Name), Name: spool.SelfName}, Owners: o})
+		}
 	}
 	res, err := u.Run(ctx)
 	return done(log, string(res), err)

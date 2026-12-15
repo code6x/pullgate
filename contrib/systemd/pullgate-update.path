@@ -8,6 +8,9 @@ Description=pullgate update: /update and taps
 [Path]
 PathExists=/var/spool/pullgate/_update/check/request
 DirectoryNotEmpty=/var/spool/pullgate/_update/inbox
+# The same from the other channels (DESIGN.md section 30).
+PathExistsGlob=/var/spool/pullgate/_channels/*/_update/check/request
+PathExistsGlob=/var/spool/pullgate/_channels/*/_update/inbox/*
 Unit=pullgate-update.service
 # At most 10 starts a minute, as pullgate-check@.path.
 TriggerLimitIntervalSec=60s
