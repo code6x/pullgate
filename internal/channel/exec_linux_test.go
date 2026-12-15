@@ -330,7 +330,7 @@ name = "second"
 channel = "tg2"
 id = "444"
 
-[updates]`, 1)
+[updates]`, 1) + "\n[host_check]\ncommand = [\"/usr/local/sbin/host-check\"]\n"
 	f.write("etc/listener.toml", body, 0o600)
 	f.e.Name = "tg2"
 	if os.Geteuid() != 0 {
@@ -367,5 +367,10 @@ id = "444"
 		if !slices.Contains(pr.Writable, filepath.Join(base, n)) || slices.Contains(pr.Writable, filepath.Join(f.dir, "spool", n)) {
 			t.Fatalf("the channel may write only its own spool: %v", pr.Writable)
 		}
+	}
+	// The notices of the host check go only to the first channel.
+	host := filepath.Join(base, spool.HostName)
+	if _, err := os.Stat(host); in.HostCheck || err == nil || slices.Contains(pr.Spool, host) || slices.Contains(pr.Writable, host) {
+		t.Fatalf("a second channel got the host check: serve data %v, folder %v, spool %v, writable %v", in.HostCheck, err, pr.Spool, pr.Writable)
 	}
 }
