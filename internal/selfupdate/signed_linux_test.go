@@ -125,9 +125,24 @@ func TestUpdateLevelUnderTheLock(t *testing.T) {
 	r, _ := signedRig(t)
 	r.u.Level = config.LevelChat
 	q := r.ask(release{version: "0.3.0"})
-	r.u.LevelOf = func() string { return config.LevelSigned }
+	cfg := r.u.Cfg
+	r.u.Reload = func() (*config.Listener, string) { return cfg, config.LevelSigned }
 	if res, _ := r.tap(q.Code, "apply"); res != ResNothing {
 		t.Fatalf("a chat tap after the host became signed: %q", res)
+	}
+	if r.binSays() != "pullgate "+installed {
+		t.Fatal("nothing may be installed")
+	}
+}
+
+// TestUpdateReloadRefusesWithoutConfig: a listener.toml that cannot be
+// read again under the lock refuses every decision.
+func TestUpdateReloadRefusesWithoutConfig(t *testing.T) {
+	r := newRig(t)
+	q := r.ask(release{version: "0.3.0"})
+	r.u.Reload = func() (*config.Listener, string) { return nil, config.LevelSigned }
+	if res, _ := r.tap(q.Code, "apply"); res != ResNothing {
+		t.Fatalf("a tap with no config: %q", res)
 	}
 	if r.binSays() != "pullgate "+installed {
 		t.Fatal("nothing may be installed")

@@ -136,9 +136,13 @@ type Updater struct {
 	// instance on the host, and the floor of listener.toml (DESIGN.md
 	// section 30, "Update and level"). "" is chat.
 	Level string
-	// LevelOf, when set, gives Level again under the lock of the
-	// updates (from the files on the disk then).
-	LevelOf func() string
+	// Reload, when set, reads Cfg and Level again under the lock of the
+	// updates (from the files on the disk then). A nil Cfg refuses every
+	// decision.
+	Reload func() (*config.Listener, string)
+	// noConfig: Reload could not read listener.toml; every decision and
+	// request is refused.
+	noConfig bool
 	// Counts are the sign counts of the passkeys (Dir: /var/lib/pullgate).
 	Counts passkey.Counts
 
@@ -319,10 +323,19 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
-	if u.LevelOf != nil {
-		// Under the lock that bootstrap also takes, so an instance that
-		// it adds while this waits is counted.
-		u.Level = u.LevelOf()
+	if u.Reload != nil {
+		// Under the lock that bootstrap also takes: the approvers, the
+		// passkeys and the level as they are now, so an instance that
+		// bootstrap adds, or a key that the owner removes, while this
+		// waits is counted. A listener.toml that cannot be read leaves
+		// no approver: every decision is refused.
+		lc, level := u.Reload()
+		u.Level = level
+		if lc != nil {
+			u.Cfg = lc
+		} else {
+			u.noConfig = true
+		}
 	}
 	st, err := u.load()
 	if err != nil {
@@ -450,7 +463,7 @@ func (u *Updater) allow(cmd, approver string) string {
 	if cmd != spool.CommandUpdate {
 		return "only /update is a request of the updates"
 	}
-	if u.Cfg == nil || len(u.Cfg.Channels) == 0 {
+	if u.noConfig || u.Cfg == nil || len(u.Cfg.Channels) == 0 {
 		return "no approvers are loaded (listener.toml)"
 	}
 	who, ok := u.Cfg.UpdateApprover(u.Cfg.Channels[0].Name, approver)
@@ -472,7 +485,7 @@ func (u *Updater) approval(ctx context.Context, st *State, a spool.Approval) (Re
 		switch {
 		case a.Action != "apply" && a.Action != "skip":
 			why = "the action is not one of the question's"
-		case u.Cfg == nil || len(u.Cfg.Channels) == 0:
+		case u.noConfig || u.Cfg == nil || len(u.Cfg.Channels) == 0:
 			why = "no approvers are loaded (listener.toml)"
 		default:
 			ch := u.Cfg.Channels[0].Name

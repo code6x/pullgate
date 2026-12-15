@@ -3972,9 +3972,11 @@ code differs:
   version that ran when root asked, and its text. Its level is the
   highest of the floor and every instance on the host; an instance
   config that cannot be read counts as `signed` (fail closed), and the
-  journal of `pullgate-update.service` says which. Root reads the level
-  again under `_update/lock`, so an instance that bootstrap adds while an
-  update waits is counted. An open update question of another level
+  journal of `pullgate-update.service` says which. Root reads
+  `listener.toml` (the approvers and the passkeys) and the level again
+  under `_update/lock`, so an instance that bootstrap adds, or a key that
+  the owner removes, while an update waits is counted; when it cannot
+  read the file then, every decision is refused. An open update question of another level
   than the host's now is asked again.
 - The sign counts are `/var/lib/pullgate/approvers.json` (root, 0600),
   written and synced under `/var/lib/pullgate/approvers.lock` before root
