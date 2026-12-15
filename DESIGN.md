@@ -144,7 +144,7 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/lib/pullgate-listener/state.json` | listener, 0600 | the listener's open questions |
 | `/var/lib/pullgate/_update/` and `.../tmp/` | root, 0700 | the state, the lock and the downloads of `pullgate update` (section 15) |
 | `/var/spool/pullgate/_update/` | as `NAME/` above | the outbox, inbox and check request of the updates |
-| `/var/spool/pullgate/_channels/CHANNEL/NAME/` and `.../_update/` | as `NAME/` above, with the user of that channel | the spool of each channel after the first (section 30, "More than one channel") |
+| `/var/spool/pullgate/_channels/N/NAME/` and `.../_update/` | as `NAME/` above, with the user of that channel | the spool of the channel at place N (2 to 4) of `listener.toml` (section 30, "More than one channel") |
 | `/var/lib/pullgate-channel-CHANNEL/state.json` | the user of that channel, 0600 | the open questions of each channel after the first |
 | `/usr/local/bin/.pullgate.prev` | root | the old binary during an update (a hard link) |
 
@@ -4009,7 +4009,9 @@ code differs:
   channel name has at most 23 characters). It runs in
   `pullgate-channel@CHANNEL.service` (`channel-exec CHANNEL`; the name of
   the first channel is refused there), with its spool in
-  `/var/spool/pullgate/_channels/CHANNEL/NAME`, its state in
+  `/var/spool/pullgate/_channels/N/NAME`, where N is its place in
+  `listener.toml` (2 to 4: the path units of a template can watch only
+  fixed paths, so not its name), its state in
   `/var/lib/pullgate-channel-CHANNEL/state.json` (the unit's
   `StateDirectory=`), and its secret from its own `secret_file`, else the
   credential `bot-token` of its own unit
@@ -4018,7 +4020,9 @@ code differs:
 - No two channels share a uid or a group, and no channel is, or shares
   a uid or group with, a check user: `run` and `apply`, channel-exec and
   `pullgate update` check it as root before they trust the owner of a
-  channel's files. The state folders of the other channels are hidden
+  channel's files. So with more than one channel, an instance config of
+  the host that cannot be read stops `run` and `apply` of every
+  instance (as it stops every plugin, section 27) until it is fixed. The state folders of the other channels are hidden
   from a channel and from the check sandbox.
   The plugin is still channel-telegram for every channel: a second
   Telegram bot, or the same bot in another chat. Other channel plugins
@@ -4027,13 +4031,22 @@ code differs:
   approver, with the IDs of the approvers of that channel only. A
   channel where it has none never gets its questions, notices or
   replies. The question fails only when no channel's outbox could be
-  written, and root records only the channels that got it. A channel
+  written, and root records only the channels that got it; the update
+  question too. A channel
   whose user is missing, or whose spool root cannot make or read, is
   left out (logged); the others go on.
 - Drift notices and their button go to the first channel only: the
   drift unit writes only the outbox of its instance.
 - The messages of `pullgate update` go to each channel with an approver
-  with `update = true`.
+  with `update = true`, and the notices of an instance to each channel
+  with one of its approvers; there is no fallback to another channel.
+- When a channel's inbox fails part way, the files that root took
+  before the error stay in the batch (so a Skip among them still wins),
+  and the rest waits.
+- After the `[[channel]]` tables are reordered, a channel gets the spool
+  of its new place. Files that the old owner left there are refused (the
+  owner does not match); ask again with `pullgate status NAME
+  --ask-again`.
 - `apply` reads the inboxes of every channel as one batch (at most 64
   files of each channel at one start), in the order of the `[[channel]]`
   tables and then of the file names. It checks
@@ -4044,7 +4057,8 @@ code differs:
   the batch, and every later decision, finds no open question and is
   refused. `pullgate update` does the same for an update question.
 - The path units watch the inboxes and the check requests of every
-  channel (`PathExistsGlob=`).
+  channel at its fixed path (`DirectoryNotEmpty=` and `PathExists=` for
+  the places 2 to 4).
 - `pullgate update` restarts each `pullgate-channel@NAME.service` that
   runs (`try-restart`) before the listener unit. `pullgate doctor`
   checks the user and the unit of each channel after the first.

@@ -64,7 +64,7 @@ func readBack(f *os.File, what string, uid, gid int, mode os.FileMode) error {
 // pullgate-run@.service has RestrictSUIDSGID=yes, which refuses a chmod
 // that sets it. Send gives each outbox file its group itself.
 func (d Dirs) Ensure(uid uint32, o Owners) error {
-	// The base of a channel but the first is SPOOL/_channels/NAME: its
+	// The base of a channel but the first is SPOOL/_channels/N: its
 	// parents are made too, as root's (0755); CheckParents checks them
 	// below.
 	if err := os.MkdirAll(filepath.Dir(d.Base), 0o755); err != nil {

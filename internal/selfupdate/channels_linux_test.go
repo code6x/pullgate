@@ -2,10 +2,13 @@ package selfupdate
 
 import (
 	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/code6x/pullgate"
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/spool"
 )
@@ -21,7 +24,7 @@ func (r *rig) withSecondChannel() spool.Dirs {
 	c.Channels = append(c.Channels, config.Channel{Name: "mail", Plugin: "channel-mail", User: "pullgate-mail"})
 	c.Approvers = append(c.Approvers, config.Approver{Name: "mailer", Channel: "mail", ID: testMail, Update: true})
 	own := spool.Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}
-	second := spool.Dirs{Base: config.ChannelSpool(c.SpoolDir, 1, "mail"), Name: spool.SelfName}
+	second := spool.Dirs{Base: config.ChannelSpool(c.SpoolDir, 1), Name: spool.SelfName}
 	r.u.Channels = []Channel{{Name: "telegram", Spool: r.spool, Owners: own}, {Name: "mail", Spool: second, Owners: own}}
 	if err := r.u.ensure(); err != nil {
 		r.t.Fatal(err)
@@ -145,5 +148,78 @@ func TestUpdateRestartsEveryChannel(t *testing.T) {
 	i, j := slices.Index(r.calls, "try-restart pullgate-channel@mail.service"), slices.Index(r.calls, "restart pullgate-listen.service")
 	if i < 0 || j < i {
 		t.Fatalf("the second channel must be restarted: %v", r.calls)
+	}
+}
+
+// TestUpdateOnlyFromChannelsThatGotIt: when the outbox of the second
+// channel cannot be written, the question still goes to the first, and
+// a decision on the second channel is refused.
+func TestUpdateOnlyFromChannelsThatGotIt(t *testing.T) {
+	r := newRig(t)
+	second := r.withSecondChannel()
+	out := filepath.Join(second.Base, spool.SelfName, "outbox")
+	if err := os.RemoveAll(out); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	q := r.ask(release{version: "0.3.0"})
+	if err := os.Remove(out); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.u.ensure(); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.WriteApproval(spool.Approval{QuestionID: q.Code, Action: "apply", Approver: testMail}); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.run(); res == ResInstalled || r.binSays() != "pullgate "+installed {
+		t.Fatalf("a decision on a channel that did not get the question must be refused: %s", res)
+	}
+}
+
+// TestUpdateOnlyToUpdateApprovers: a channel with no approver with
+// update = true gets no update question.
+func TestUpdateOnlyToUpdateApprovers(t *testing.T) {
+	r := newRig(t)
+	second := r.withSecondChannel()
+	for i := range r.u.Cfg.Approvers {
+		if r.u.Cfg.Approvers[i].Channel == "mail" {
+			r.u.Cfg.Approvers[i].Update = false
+		}
+	}
+	r.ask(release{version: "0.3.0"})
+	if ms := takeAll(t, second); len(ms) != 0 {
+		t.Fatalf("a channel without an update approver must get nothing: %+v", ms)
+	}
+}
+
+// TestPathUnitsWatchEveryChannel: the path units watch the fixed spool
+// of each channel after the first (systemd watches no glob in the middle
+// of a path).
+func TestPathUnitsWatchEveryChannel(t *testing.T) {
+	units := pullgate.Units()
+	if _, ok := units["pullgate-channel@.service"]; !ok {
+		t.Fatal("the unit pullgate-channel@.service is missing")
+	}
+	for n := 2; n <= config.MaxChannels; n++ {
+		base := "/var/spool/pullgate/_channels/" + strconv.Itoa(n)
+		for unit, lines := range map[string][]string{
+			"pullgate-apply@.path": {"DirectoryNotEmpty=" + base + "/%i/inbox"},
+			"pullgate-check@.path": {"PathExists=" + base + "/%i/check/request", "PathExists=" + base + "/%i/check/pause", "PathExists=" + base + "/%i/check/reapply"},
+			"pullgate-update.path": {"PathExists=" + base + "/_update/check/request", "DirectoryNotEmpty=" + base + "/_update/inbox"},
+		} {
+			for _, l := range lines {
+				if !strings.Contains(units[unit], "\n"+l+"\n") {
+					t.Errorf("%s: no %s", unit, l)
+				}
+			}
+		}
+	}
+	for n, u := range units {
+		if strings.Contains(u, "Glob=") {
+			t.Errorf("%s: systemd cannot watch a glob in the middle of a path", n)
+		}
 	}
 }

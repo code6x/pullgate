@@ -163,7 +163,7 @@ func (e *Exec) Prepare(ctx context.Context) (*Prepared, error) {
 		}
 	}
 	p := &Prepared{Cred: cred, Request: req}
-	base := config.ChannelSpool(e.SpoolDir, i, name)
+	base := config.ChannelSpool(e.SpoolDir, i)
 	for _, n := range append(slices.Clone(in.Instances), spool.SelfName) {
 		// Root makes the folders of the channel now, so that they are in
 		// its namespace also before the first run of an instance.

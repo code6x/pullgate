@@ -6,7 +6,7 @@
 # it checks the channel plugin, makes its own mount namespace, and drops
 # to the user of this [[channel]], pullgate-NAME, never root and never
 # the user of another channel. Its spool is
-# /var/spool/pullgate/_channels/NAME.
+# /var/spool/pullgate/_channels/N, N its place in listener.toml (2 to 4).
 # Make the user first: useradd --system --no-create-home pullgate-NAME
 # Enable it only for a channel that listener.toml has:
 #   systemctl enable --now pullgate-channel@NAME.service

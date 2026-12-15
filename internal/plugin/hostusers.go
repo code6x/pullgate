@@ -19,7 +19,9 @@ func DistinctChannels(l *config.Listener, checks []string, lookup func(string) (
 		u := l.ChannelUser(i)
 		uid, gid, err := r.lookup(u)
 		if err != nil {
-			return fmt.Errorf("%s: the user %s of the channel %s cannot be looked up: %w. Fix: useradd --system --no-create-home %s", l.Path, u, ch.Name, err, u)
+			// No such user: that channel is left out (its folders get
+			// no owner, and channel-exec refuses it).
+			continue
 		}
 		for other, o := range seen {
 			if o.uid == uid || o.gid == gid {

@@ -49,18 +49,20 @@ const (
 const MaxChannels = 4
 
 // ChannelsDir is the folder of the spool of every channel but the first:
-// SPOOL/_channels/NAME/INSTANCE/{outbox,inbox,check,receipts}. The first
-// channel keeps SPOOL/INSTANCE, as before more channels. "_" starts no
-// instance name.
+// SPOOL/_channels/N/INSTANCE/{outbox,inbox,check,receipts}, where N is
+// the place of the [[channel]] in listener.toml (2 to MaxChannels). The
+// first channel keeps SPOOL/INSTANCE, as before more channels. "_"
+// starts no instance name. A number, not the name: the path units watch
+// fixed paths (systemd cannot watch a glob in the middle of a path).
 const ChannelsDir = "_channels"
 
 // ChannelSpool is the spool folder of the channel with the index i of
-// listener.toml: base for the first, base/_channels/NAME for the others.
-func ChannelSpool(base string, i int, name string) string {
+// listener.toml: base for the first, base/_channels/(i+1) for the others.
+func ChannelSpool(base string, i int) string {
 	if i == 0 {
 		return base
 	}
-	return filepath.Join(base, ChannelsDir, name)
+	return filepath.Join(base, ChannelsDir, strconv.Itoa(i+1))
 }
 
 // ChannelStateFile is the state file of the channel with the index i:
@@ -203,8 +205,10 @@ func (c *Listener) normalizeChannels() error {
 			if ch.User != "" && ch.User != ChannelUserPrefix+ch.Name {
 				return fmt.Errorf("%s, user: %q, but the channel runs as %s%s, the user of pullgate-channel@%s.service. Fix: remove user, or set it to %q", key, ch.User, ChannelUserPrefix, ch.Name, ch.Name, ChannelUserPrefix+ch.Name)
 			}
-			if ch.SecretFile != "" && ch.SecretFile == c.Channels[0].SecretFile {
-				return fmt.Errorf("%s, secret_file: it is the secret of the first channel. Fix: give each channel its own secret", key)
+			for j := range i {
+				if ch.SecretFile != "" && filepath.Clean(ch.SecretFile) == filepath.Clean(c.Channels[j].SecretFile) {
+					return fmt.Errorf("%s, secret_file: it is the secret of the channel %s. Fix: give each channel its own secret", key, c.Channels[j].Name)
+				}
 			}
 		}
 	}

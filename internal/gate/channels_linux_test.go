@@ -93,7 +93,7 @@ func TestChannelSpoolPaths(t *testing.T) {
 	if got := f.env.channels()[0].Spool; got != f.env.Spool {
 		t.Fatalf("the first channel moved: %+v", got)
 	}
-	want := filepath.Join(filepath.Join(f.base, "spool"), "_channels", "mail")
+	want := filepath.Join(filepath.Join(f.base, "spool"), "_channels", "2")
 	if got := f.second(); got.Base != want || got.Name != name {
 		t.Fatalf("the second channel: %+v, want %s/%s", got, want, name)
 	}

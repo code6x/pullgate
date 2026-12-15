@@ -17,12 +17,23 @@ PathExists=/var/spool/pullgate/%i/check/doctor
 # section 25). Root asks the normal question only when its own drift
 # record shows a drift on the applied commit.
 PathExists=/var/spool/pullgate/%i/check/reapply
-# The same requests from the other channels (DESIGN.md section 30).
-PathExistsGlob=/var/spool/pullgate/_channels/*/%i/check/request
-PathExistsGlob=/var/spool/pullgate/_channels/*/%i/check/status
-PathExistsGlob=/var/spool/pullgate/_channels/*/%i/check/pause
-PathExistsGlob=/var/spool/pullgate/_channels/*/%i/check/doctor
-PathExistsGlob=/var/spool/pullgate/_channels/*/%i/check/reapply
+# The same requests from the other channels, by their place in
+# listener.toml (DESIGN.md section 30).
+PathExists=/var/spool/pullgate/_channels/2/%i/check/request
+PathExists=/var/spool/pullgate/_channels/2/%i/check/status
+PathExists=/var/spool/pullgate/_channels/2/%i/check/pause
+PathExists=/var/spool/pullgate/_channels/2/%i/check/doctor
+PathExists=/var/spool/pullgate/_channels/2/%i/check/reapply
+PathExists=/var/spool/pullgate/_channels/3/%i/check/request
+PathExists=/var/spool/pullgate/_channels/3/%i/check/status
+PathExists=/var/spool/pullgate/_channels/3/%i/check/pause
+PathExists=/var/spool/pullgate/_channels/3/%i/check/doctor
+PathExists=/var/spool/pullgate/_channels/3/%i/check/reapply
+PathExists=/var/spool/pullgate/_channels/4/%i/check/request
+PathExists=/var/spool/pullgate/_channels/4/%i/check/status
+PathExists=/var/spool/pullgate/_channels/4/%i/check/pause
+PathExists=/var/spool/pullgate/_channels/4/%i/check/doctor
+PathExists=/var/spool/pullgate/_channels/4/%i/check/reapply
 Unit=pullgate-run@%i.service
 # At most 10 starts a minute. This stops a loop when a run fails before it
 # removes the request. The listener writes at most 6 requests per instance

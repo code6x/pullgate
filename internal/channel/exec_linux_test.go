@@ -322,7 +322,7 @@ id = "444"
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := filepath.Join(f.dir, "spool", "_channels", "tg2")
+	base := filepath.Join(f.dir, "spool", "_channels", "2")
 	if in.Channel != "tg2" || len(in.Approvers) != 1 || in.Approvers[0].ID != "444" || in.SpoolDir != base ||
 		in.StateFile != filepath.Join(f.dir, "pullgate-channel-tg2", "state.json") || in.SecretFile != "" {
 		t.Fatalf("serve data %+v", in)

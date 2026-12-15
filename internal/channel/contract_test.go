@@ -99,7 +99,7 @@ func TestServeInFor(t *testing.T) {
 	l.Channels = append(l.Channels, config.Channel{Name: "tg2", Plugin: Telegram, User: "pullgate-tg2"})
 	t.Setenv("CREDENTIALS_DIRECTORY", "/run/credentials/pullgate-channel@tg2.service")
 	in, err = ServeInFor(l, "tg2")
-	if err != nil || in.SecretFile != "/run/credentials/pullgate-channel@tg2.service/bot-token" || in.SpoolDir != "/var/spool/pullgate/_channels/tg2" ||
+	if err != nil || in.SecretFile != "/run/credentials/pullgate-channel@tg2.service/bot-token" || in.SpoolDir != "/var/spool/pullgate/_channels/2" ||
 		in.StateFile != "/var/lib/pullgate-channel-tg2/state.json" || len(in.Approvers) != 0 {
 		t.Fatalf("%+v %v", in, err)
 	}

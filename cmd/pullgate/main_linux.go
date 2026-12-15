@@ -793,7 +793,7 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 				log.Error("setup: a channel is left out: its user cannot be looked up", "channel", cfg.Channels[i].Name, "err", err)
 				continue
 			}
-			u.Channels = append(u.Channels, selfupdate.Channel{Name: cfg.Channels[i].Name, Spool: spool.Dirs{Base: config.ChannelSpool(u.Spool.Base, i, cfg.Channels[i].Name), Name: spool.SelfName}, Owners: o})
+			u.Channels = append(u.Channels, selfupdate.Channel{Name: cfg.Channels[i].Name, Spool: spool.Dirs{Base: config.ChannelSpool(u.Spool.Base, i), Name: spool.SelfName}, Owners: o})
 		}
 	}
 	res, err := u.Run(ctx)

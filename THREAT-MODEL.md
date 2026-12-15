@@ -134,7 +134,7 @@ directory has the setgid bit. So the run unit keeps `RestrictSUIDSGID=yes`
 (DESIGN.md section 4).
 
 *More than one channel.* Each channel after the first runs as its own
-user, with its own spool folders (`/var/spool/pullgate/_channels/NAME`)
+user, with its own spool folders (`/var/spool/pullgate/_channels/N`)
 that only that user owns. Root takes the channel of a decision from the
 folder it read, and needs that channel's user as the file's owner. So a
 channel that is taken over can name only the approvers of its own

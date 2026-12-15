@@ -40,8 +40,9 @@ func (e *Env) channel(name string) *ChannelSpool {
 }
 
 // outChannels are the channels that get the notices, replies and edits
-// of this instance: those with an approver of the instance. With no
-// approvers loaded, the first channel, so the owner still hears of it.
+// of this instance: those with an approver of the instance (none when
+// none of them is here). With no approvers loaded, the first channel, so
+// the owner still hears of it.
 func (e *Env) outChannels() []ChannelSpool {
 	all := e.channels()
 	if e.Approval == nil || len(all) == 1 {
@@ -52,9 +53,6 @@ func (e *Env) outChannels() []ChannelSpool {
 		if e.Approval.Uses(c.Name) {
 			out = append(out, c)
 		}
-	}
-	if len(out) == 0 {
-		return all[:1]
 	}
 	return out
 }

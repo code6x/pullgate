@@ -33,6 +33,10 @@ type Question struct {
 	// Level is the level that the question needs: "signed", or "" for
 	// chat.
 	Level string `json:"level,omitempty"`
+	// Channels are the channels that got the question; root takes
+	// decisions only from them. Empty in a state of an older pullgate:
+	// then only the first channel.
+	Channels []string `json:"channels,omitempty"`
 }
 
 // InProgress is an update that has started and not ended. A crash leaves

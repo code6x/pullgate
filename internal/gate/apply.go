@@ -109,14 +109,10 @@ func (e *Env) next() (*decision, error) {
 	if !e.loaded {
 		e.loaded = true
 		var bad []error
-		for i, c := range e.channels() {
+		for _, c := range e.channels() {
 			es, err := c.Spool.TakeApprovals(c.Owners.ListenerUID, maxBatch)
-			if err != nil && i > 0 {
-				// Fail closed for that channel only: its decisions
-				// wait, and the others go on.
-				e.Log.Error("the inbox of a channel cannot be read", "channel", c.Name, "err", err)
-				continue
-			}
+			// The files taken before an error were removed: they stay in
+			// the batch, so a Skip among them still wins.
 			for _, en := range es {
 				if en.Err != nil {
 					bad = append(bad, fmt.Errorf("inbox file %s of the channel %s: %w", en.Name, c.Name, en.Err))
@@ -124,8 +120,13 @@ func (e *Env) next() (*decision, error) {
 				}
 				e.batch = append(e.batch, decision{Approval: en.Approval, channel: c.Name})
 			}
-			if err != nil {
+			if err != nil && len(e.channels()) == 1 {
 				return nil, err
+			}
+			if err != nil {
+				// Fail closed for that channel only: the rest of its
+				// decisions wait, and the others go on.
+				e.Log.Error("the inbox of a channel cannot be read", "channel", c.Name, "err", err)
 			}
 		}
 		for _, b := range bad {

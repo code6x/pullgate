@@ -640,9 +640,9 @@ func TestDistinctChannels(t *testing.T) {
 			}
 		})
 	}
-	users["pullgate-tg2"] = [2]int{101, 101}
+	// A channel user that does not exist is left out, not compared.
 	delete(users, "pullgate-tg2")
-	if err := DistinctChannels(l, nil, lookup); err == nil {
-		t.Fatal("a channel user that does not exist must be refused")
+	if err := DistinctChannels(l, []string{"pullgate-check"}, lookup); err != nil {
+		t.Fatal(err)
 	}
 }

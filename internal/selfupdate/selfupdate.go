@@ -192,8 +192,8 @@ func (u *Updater) chans() []Channel {
 }
 
 // outChans are the channels that get the messages of the updates: those
-// with an approver with update = true (DESIGN.md section 30), else the
-// first, so the owner still hears of it.
+// with an approver with update = true (DESIGN.md section 30); none when
+// none of them is here.
 func (u *Updater) outChans() []Channel {
 	all := u.chans()
 	if len(all) == 1 || u.Cfg == nil {
@@ -204,9 +204,6 @@ func (u *Updater) outChans() []Channel {
 		if slices.ContainsFunc(u.Cfg.Approvers, func(a config.Approver) bool { return a.Channel == c.Name && a.Update }) {
 			out = append(out, c)
 		}
-	}
-	if len(out) == 0 {
-		return all[:1]
 	}
 	return out
 }
@@ -461,18 +458,19 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 	// Every channel's decisions as one batch, in the order of the
 	// channels and of the file names.
 	var approvals []pending
-	for i, c := range u.chans() {
+	for _, c := range u.chans() {
 		es, err := c.Spool.TakeApprovals(c.Owners.ListenerUID, maxBatch)
-		if err != nil && i == 0 {
+		// The files taken before an error were removed: they stay in
+		// the batch, so a Skip among them still wins.
+		for _, e := range es {
+			approvals = append(approvals, pending{Entry: e, ch: c.Name})
+		}
+		if err != nil && len(u.chans()) == 1 {
 			return "", err
 		}
 		if err != nil {
-			// Fail closed for that channel only: its decisions wait.
+			// Fail closed for that channel only: the rest waits.
 			u.Log.Error("the inbox of a channel cannot be read", "channel", c.Name, "err", err)
-			continue
-		}
-		for _, e := range es {
-			approvals = append(approvals, pending{Entry: e, ch: c.Name})
 		}
 	}
 	requests, bad, err := u.takeChecks()
@@ -646,8 +644,11 @@ func (u *Updater) refusedUpdate(q *Question, a spool.Approval, ch string) string
 	case u.noConfig || u.Cfg == nil || len(u.Cfg.Channels) == 0:
 		why = "no approvers are loaded (listener.toml)"
 	default:
-		who, ok := u.Cfg.UpdateApprover(ch, a.Approver)
+		_, ok := u.Cfg.UpdateApprover(ch, a.Approver)
+		asked := slices.Contains(q.Channels, ch) || (len(q.Channels) == 0 && ch == u.Cfg.Channels[0].Name)
 		switch {
+		case !asked:
+			why = "the question was not sent on the channel " + ch
 		case !ok:
 			why = "the approver is not an [[approver]] of the channel " + ch + " with update = true"
 		case len(a.Evidence) == 0 && (q.Level == config.LevelSigned || u.Level == config.LevelSigned):
@@ -661,9 +662,6 @@ func (u *Updater) refusedUpdate(q *Question, a spool.Approval, ch string) string
 			if err != nil {
 				why = "the passkey signature is refused: " + err.Error()
 			}
-		}
-		if why == "" {
-			u.Log.Info("decision", "question", q.ID, "action", a.Action, "approver", who.Name, "channel", ch, "signed", len(a.Evidence) > 0)
 		}
 	}
 	return why
@@ -688,6 +686,11 @@ func (u *Updater) decided(ctx context.Context, st *State, a spool.Approval, ch s
 	st.Question = nil
 	if err := u.save(st); err != nil {
 		return "", err
+	}
+	if u.Cfg != nil {
+		// Only the decision that counts is logged as one.
+		who, _ := u.Cfg.UpdateApprover(ch, a.Approver)
+		u.Log.Info("decision", "question", q.ID, "action", a.Action, "approver", who.Name, "channel", ch, "signed", len(a.Evidence) > 0)
 	}
 	u.closeOthers(q, ch)
 	if a.Action == "skip" {
@@ -864,8 +867,10 @@ func (u *Updater) look(ctx context.Context, st *State, requested bool) (Result, 
 				if q.Text == "" {
 					q.Text = u.head() + "\n" + u.questionText(f) // a question of an older pullgate
 				}
-				if err := u.sendQuestion(q); err != nil {
+				if err := u.sendQuestion(q, false); err != nil {
 					u.Log.Error("write to the outbox", "kind", spool.KindAsk, "err", err)
+				} else if err := u.save(st); err != nil {
+					return "", err
 				}
 				u.reply(q.ID, "The question for "+message.Code(q.Version)+" is still open.")
 			}
@@ -916,15 +921,23 @@ func (u *Updater) ask(st *State, f found) (Result, error) {
 	if u.Level == config.LevelSigned {
 		q.Level = config.LevelSigned
 	}
+	// The channels it goes to, before the first save; sendQuestion
+	// narrows them to the ones that got it.
+	for _, c := range u.outChans() {
+		q.Channels = append(q.Channels, c.Name)
+	}
 	st.NextID++
 	st.Question = q
 	if err := u.save(st); err != nil {
 		return "", err
 	}
-	if err := u.sendQuestion(q); err != nil {
+	if err := u.sendQuestion(q, true); err != nil {
 		st.Question = nil
 		_ = u.save(st)
 		return "", fmt.Errorf("write the update question to the outbox: %w", err)
+	}
+	if err := u.save(st); err != nil {
+		return "", err
 	}
 	u.Log.Info("asked", "version", f.Version, "sha256", f.SHA256, "question", q.ID)
 	return ResAsked, nil
@@ -947,7 +960,7 @@ func textSHA256(s string) string {
 
 // sendQuestion writes the question to the outbox, with the link to the
 // signing page at the level "signed".
-func (u *Updater) sendQuestion(q *Question) error {
+func (u *Updater) sendQuestion(q *Question, first bool) error {
 	m := spool.Message{Kind: spool.KindAsk, Question: q.ID, Code: q.Code, Expires: q.Expires, Text: q.Text}
 	if q.Level == config.LevelSigned {
 		if u.Cfg == nil || u.Cfg.Signing == nil {
@@ -959,20 +972,30 @@ func (u *Updater) sendQuestion(q *Question) error {
 		}
 		m.Sign = passkey.SignLink(u.Cfg.Signing.Page, u.Cfg.Signing.RPID, rec, q.Text)
 	}
-	sent := 0
-	var err error
+	err := errors.New("no channel has an approver with update = true. Fix: set update = true for an [[approver]] in listener.toml")
+	var written []string
 	for _, c := range u.outChans() {
 		if _, serr := c.Spool.Send(c.Owners.ListenerGID, m); serr != nil {
 			u.Log.Error("write the update question to the outbox", "channel", c.Name, "err", serr)
 			err = serr
 			continue
 		}
-		sent++
+		written = append(written, c.Name)
 	}
-	if sent > 0 {
-		return nil
+	if len(written) == 0 {
+		return err
 	}
-	return err
+	// Root takes decisions only from the channels that got it: on the
+	// first send exactly those; on a send again, also those of before.
+	if first {
+		q.Channels = nil
+	}
+	for _, c := range written {
+		if !slices.Contains(q.Channels, c) {
+			q.Channels = append(q.Channels, c)
+		}
+	}
+	return nil
 }
 
 // closeOthers tells every other channel that the update question was
