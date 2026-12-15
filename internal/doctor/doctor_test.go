@@ -698,3 +698,62 @@ func TestDoctorShowsThePasskeys(t *testing.T) {
 		}
 	}
 }
+
+// TestDoctorChecksEveryChannel: a channel after the first needs its
+// user and its own unit, enabled and active (DESIGN.md section 30).
+func TestDoctorChecksEveryChannel(t *testing.T) {
+	f := newFix(t)
+	f.o.LookupUser = func(n string) error {
+		if n == "pullgate-tg2" {
+			return nil
+		}
+		return errors.New("unknown user")
+	}
+	b, err := os.ReadFile(f.o.Listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keep []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if k, _, _ := strings.Cut(l, " ="); k == "owner_id" || k == "chat_id" || k == "api_url" || k == "token_file" {
+			continue
+		}
+		keep = append(keep, l)
+	}
+	with := func(name string) string {
+		return strings.Join(keep, "\n") + fmt.Sprintf(`
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+secret_file = %q
+settings = { chat_id = 42 }
+
+[[channel]]
+name = %q
+plugin = "code6x.pullgate/channel-telegram"
+settings = { chat_id = 77 }
+
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "42"
+update = true
+`, filepath.Join(f.base, "etc/bot-token"), name)
+	}
+	f.o.Telegram = false
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	f.write("etc/listener.toml", with("tg2"), 0o600)
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "PROBLEM  unit pullgate-channel@tg2.service") {
+		t.Fatalf("a disabled channel unit must be a problem:\n%s", f.out.String())
+	}
+	f.enabled["pullgate-channel@tg2.service"] = "enabled"
+	f.out.Reset()
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "the channel tg2 runs as pullgate-tg2") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	f.write("etc/listener.toml", with("tg3"), 0o600)
+	f.out.Reset()
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "useradd --system --no-create-home pullgate-tg3") {
+		t.Fatalf("a missing channel user must be a problem:\n%s", f.out.String())
+	}
+}

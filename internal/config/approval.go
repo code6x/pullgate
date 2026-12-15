@@ -43,10 +43,55 @@ const (
 	LevelSigned = "signed"
 )
 
-// MaxChannels is the most channels of one host. One for now: the build
-// of more channels (pullgate-channel@NAME.service) comes in a later step
-// of code6x/pullgate#137.
-const MaxChannels = 1
+// MaxChannels is the most channels of one host. The first runs in
+// pullgate-listen.service, each other one in
+// pullgate-channel@NAME.service.
+const MaxChannels = 4
+
+// ChannelsDir is the folder of the spool of every channel but the first:
+// SPOOL/_channels/N/INSTANCE/{outbox,inbox,check,receipts}, where N is
+// the place of the [[channel]] in listener.toml (2 to MaxChannels). The
+// first channel keeps SPOOL/INSTANCE, as before more channels. "_"
+// starts no instance name. A number, not the name: the path units watch
+// fixed paths (systemd cannot watch a glob in the middle of a path).
+const ChannelsDir = "_channels"
+
+// ChannelSpool is the spool folder of the channel with the index i of
+// listener.toml: base for the first, base/_channels/(i+1) for the others.
+func ChannelSpool(base string, i int) string {
+	if i == 0 {
+		return base
+	}
+	return filepath.Join(base, ChannelsDir, strconv.Itoa(i+1))
+}
+
+// ChannelStateFile is the state file of the channel with the index i:
+// state_file for the first, and for the others state.json in the folder
+// pullgate-channel-NAME next to its folder (the StateDirectory of
+// pullgate-channel@NAME.service).
+func (c *Listener) ChannelStateFile(i int) string {
+	if i == 0 {
+		return c.StateFile
+	}
+	return filepath.Join(filepath.Dir(filepath.Dir(c.StateFile)), "pullgate-channel-"+c.Channels[i].Name, "state.json")
+}
+
+// ChannelUser is the user of the channel with the index i:
+// updates.listener_user for the first channel, and pullgate-NAME for each
+// other one, the User= of pullgate-channel@NAME.service (so the unit's
+// credential and state folder belong to it).
+func (c *Listener) ChannelUser(i int) string {
+	if i == 0 {
+		return c.Updates.ListenerUser
+	}
+	return ChannelUserPrefix + c.Channels[i].Name
+}
+
+// ChannelUserPrefix starts the user of every channel after the first.
+const ChannelUserPrefix = "pullgate-"
+
+// maxUserName is the longest user name that useradd makes.
+const maxUserName = 32
 
 // MaxApprovers is the most [[approver]] entries of one host.
 const MaxApprovers = 32
@@ -68,6 +113,11 @@ type Channel struct {
 	// Settings go to the channel as they are. channel-telegram knows
 	// chat_id (required) and api_url.
 	Settings map[string]any `toml:"settings,omitempty"`
+	// User is the channel's own user, which owns its spool folders and
+	// runs it: updates.listener_user for the first channel, pullgate-NAME
+	// for each other one. It may be left out; when it is set, it must be
+	// that user.
+	User string `toml:"user,omitempty"`
 }
 
 // Approver is one [[approver]] of listener.toml: one person on one
@@ -115,7 +165,7 @@ func (c *Listener) normalizeChannels() error {
 	case len(c.Channels) == 0:
 		return fmt.Errorf("%s: [[channel]]: there is none, so nobody can approve. Fix: add a [[channel]] with plugin = %q and an [[approver]] (README, section Configure)", c.Path, ChannelTelegram)
 	case len(c.Channels) > MaxChannels:
-		return fmt.Errorf("%s: [[channel]]: %d channels, but this pullgate runs at most %d. Fix: keep one [[channel]]", c.Path, len(c.Channels), MaxChannels)
+		return fmt.Errorf("%s: [[channel]]: %d channels, but this pullgate runs at most %d. Fix: keep at most %d [[channel]] tables", c.Path, len(c.Channels), MaxChannels, MaxChannels)
 	case len(c.Approvers) == 0:
 		return fmt.Errorf("%s: [[approver]]: there is none, so nobody can approve. Fix: add an [[approver]] with name, channel and id", c.Path)
 	case len(c.Approvers) > MaxApprovers:
@@ -145,8 +195,21 @@ func (c *Listener) normalizeChannels() error {
 		if len(b) > MaxChannelSettings {
 			return fmt.Errorf("%s, settings: %d bytes as JSON, at most %d", key, len(b), MaxChannelSettings)
 		}
-		if err := c.telegramSettings(key, ch); err != nil {
+		if err := c.telegramSettings(key, ch, i == 0); err != nil {
 			return err
+		}
+		if i > 0 {
+			if len(ChannelUserPrefix+ch.Name) > maxUserName {
+				return fmt.Errorf("%s, name: %q is too long for the user %s%s of its unit (at most %d characters). Fix: use a shorter name", key, ch.Name, ChannelUserPrefix, ch.Name, maxUserName)
+			}
+			if ch.User != "" && ch.User != ChannelUserPrefix+ch.Name {
+				return fmt.Errorf("%s, user: %q, but the channel runs as %s%s, the user of pullgate-channel@%s.service. Fix: remove user, or set it to %q", key, ch.User, ChannelUserPrefix, ch.Name, ch.Name, ChannelUserPrefix+ch.Name)
+			}
+			for j := range i {
+				if ch.SecretFile != "" && filepath.Clean(ch.SecretFile) == filepath.Clean(c.Channels[j].SecretFile) {
+					return fmt.Errorf("%s, secret_file: it is the secret of the channel %s. Fix: give each channel its own secret", key, c.Channels[j].Name)
+				}
+			}
 		}
 	}
 	pairs := map[string]bool{}
@@ -286,7 +349,7 @@ func (c *Listener) Credentials(channel, id string) []passkey.Credential {
 
 // telegramSettings checks the settings of channel-telegram and fills
 // the fields that the listener reads.
-func (c *Listener) telegramSettings(key string, ch *Channel) error {
+func (c *Listener) telegramSettings(key string, ch *Channel, first bool) error {
 	var chat int64
 	for k, v := range ch.Settings {
 		switch k {
@@ -304,7 +367,9 @@ func (c *Listener) telegramSettings(key string, ch *Channel) error {
 			if err := CheckAPIURL(s, "https://api.telegram.org"); err != nil {
 				return fmt.Errorf("%s, settings: api_url: %w", key, err)
 			}
-			c.APIURL = s
+			if first {
+				c.APIURL = s
+			}
 		default:
 			return fmt.Errorf("%s, settings: %q is not a setting of %s. Fix: use chat_id and api_url only", key, k, ChannelTelegram)
 		}
@@ -312,8 +377,11 @@ func (c *Listener) telegramSettings(key string, ch *Channel) error {
 	if chat == 0 {
 		return fmt.Errorf("%s, settings: chat_id is missing. Fix: set the chat ID (the private chat with the owner)", key)
 	}
-	c.ChatID = chat
-	c.TokenFile = ch.SecretFile
+	if first {
+		// The fields of the first channel, as the old keys had them.
+		c.ChatID = chat
+		c.TokenFile = ch.SecretFile
+	}
 	return nil
 }
 
@@ -414,9 +482,17 @@ func (a *Approval) WithPasskeys(r passkey.Relying, page string, creds map[string
 	return a
 }
 
-// Inbox is the channel whose decisions come to the inbox of the
-// instance.
+// Inbox is the first channel of the host: its spool is SPOOL/INSTANCE.
 func (a *Approval) Inbox() string { return a.inbox }
+
+// Uses is true when the instance has an approver on the channel.
+func (a *Approval) Uses(channel string) bool {
+	if a == nil {
+		return false
+	}
+	_, ok := a.byID[channel]
+	return ok
+}
 
 // Approver returns the name of the approver with the id on the channel,
 // when the channel is one of the instance's and the approver is in the

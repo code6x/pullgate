@@ -70,6 +70,8 @@ type Options struct {
 	// ReadAs reads the file path as the user uid, with the groups gids
 	// (the first is the primary group); tests give a fake.
 	ReadAs func(ctx context.Context, uid int, gids []int, path string) error
+	// LookupUser finds a user of a channel; nil is os/user.Lookup.
+	LookupUser func(name string) error
 	// Remote checks that git can read the branch of an instance; nil is
 	// git ls-remote with the deploy key and the pinned host key.
 	Remote func(ctx context.Context, cfg *config.Instance, uid uint32) error
@@ -254,6 +256,35 @@ func (d *doc) units(ctx context.Context, names []string) {
 		d.ok("unit pullgate-listen.service", "active")
 	} else {
 		d.problem("unit pullgate-listen.service", "systemctl is-active says "+strconv.Quote(out)+": no question reaches the owner. Fix: see journalctl -u pullgate-listen.service, then systemctl restart pullgate-listen.service")
+	}
+	d.otherChannels(ctx)
+}
+
+// otherChannels checks each channel after the first (DESIGN.md section
+// 30, "More than one channel"): its user exists, and its unit
+// pullgate-channel@NAME.service is enabled and runs.
+func (d *doc) otherChannels(ctx context.Context) {
+	if d.lc == nil || len(d.lc.Channels) < 2 {
+		return
+	}
+	for i, ch := range d.lc.Channels[1:] {
+		unit := "pullgate-channel@" + ch.Name + ".service"
+		u := d.lc.ChannelUser(i + 1)
+		lookup := d.o.LookupUser
+		if lookup == nil {
+			lookup = func(n string) error { _, err := user.Lookup(n); return err }
+		}
+		if err := lookup(u); err != nil {
+			d.problem("channel "+ch.Name, "its user "+u+" does not exist, so pullgate channel-exec does not start it. Fix: useradd --system --no-create-home "+u)
+			continue
+		}
+		en, _ := d.o.Systemctl(ctx, "is-enabled", unit)
+		act, _ := d.o.Systemctl(ctx, "is-active", unit)
+		if en != "enabled" || act != "active" {
+			d.problem("unit "+unit, "systemctl says "+strconv.Quote(en)+" and "+strconv.Quote(act)+": no question reaches the channel "+ch.Name+". Fix: systemctl enable --now "+unit+", and see journalctl -u "+unit)
+			continue
+		}
+		d.ok("unit "+unit, "enabled and active: the channel "+ch.Name+" runs as "+u)
 	}
 }
 
@@ -971,6 +1002,13 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	all = append(all, host...)
 	var others, checks []string
 	known := lc != nil && err == nil
+	if lc != nil {
+		// No plugin runs as the user of a channel after the first
+		// either (plugin.HostUsers, DESIGN.md section 30).
+		for i := 1; i < len(lc.Channels); i++ {
+			others = append(others, lc.ChannelUser(i))
+		}
+	}
 	for _, n := range all {
 		cfg, err := config.Load(d.o.ConfigDir, n, d.o.UID)
 		if err != nil {

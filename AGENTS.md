@@ -11,7 +11,7 @@ goes into core and what goes into a recipe.
 
 - `cmd/pullgate/` - the one binary. Subcommands: `run`, `listen`, `apply`,
   `status`, `doctor`, `bootstrap`, `update`, `units`, `recipe`,
-  `instances`, `approver`, `version`.
+  `instances`, `approver`, `channel-wake`, `version`.
 - `cmd/gh-pin-check/` - a CI tool, not shipped: the monthly check of the
   gh that `install.sh` pins (`.github/workflows/gh-pin.yml`). Its code is
   in `internal/ghpin/`.

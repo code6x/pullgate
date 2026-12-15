@@ -1131,6 +1131,9 @@ until pullgate status "$mgr" | grep -q "^applied: *$hsha"; do
 	i=$((i + 1))
 	[ "$i" -lt 90 ] || {
 		journalctl --no-pager -o cat -u "pullgate-apply@$mgr.service" | tail -n 60 || true
+		# The units of the new instance, when its health failed on one.
+		journalctl --no-pager -u "pullgate-apply@$app.path" -u "pullgate-apply@$app.service" | tail -n 40 || true
+		systemctl status --no-pager "pullgate-apply@$app.path" || true
 		die "pullgate status $mgr does not show the add as applied"
 	}
 	sleep 1

@@ -61,6 +61,8 @@ commands:
   status NAME [--ask-again] [--pause] [--resume]
                  --ask-again: ask about the last tip again; it also closes
                  an open question for it, so the next run sends a new one
+  channel-wake             as root, from its timer: start the units that
+                           take the files of the channels after the first
   channel-exec [NAME]      as root, from its unit: check the approval
                            channel of listener.toml, hide root's files,
                            and run it as its own user
@@ -371,6 +373,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if err == nil {
 			env.Approval, err = config.ApprovalFor(cfg, lc)
 		}
+		if err == nil {
+			// The spool and the user of each channel.
+			err = env.UseChannels(lc)
+		}
 		if err != nil {
 			env.Approval = nil
 			if cmd == "run" || (cmd == "apply" && !afterBoot) {
@@ -443,6 +449,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "instances":
 		return instancesCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
+	case "channel-wake":
+		// The files of the channels after the first (DESIGN.md section
+		// 30): pullgate-channel-wake.timer runs it.
+		if len(rest) != 1 {
+			return usageErr(stderr, "pullgate channel-wake takes no arguments")
+		}
+		if euid != 0 {
+			_, _ = fmt.Fprintln(stderr, "pullgate channel-wake must run as root. Fix: run it from pullgate-channel-wake.service")
+			return 77
+		}
+		sc := systemctl(log)
+		start := func(unit string) error { return sc(ctx, "start", "--no-block", unit) }
+		if err := gate.Wake(*configDir, *spoolDir, euid, start, log.With("step", "channel-wake")); err != nil {
+			log.Error("channel-wake", "err", err)
+			return 1
+		}
+		return 0
 	case "channel-exec":
 		// The approval channel of listener.toml, checked and isolated by
 		// root, then run as its own user (DESIGN.md section 30). The
@@ -766,6 +789,31 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 	}
 	if spoolDir != "/var/spool/pullgate" {
 		u.Spool.Base = spoolDir
+	}
+	if len(cfg.Channels) > 1 {
+		// The update spool of every channel (DESIGN.md section 30). No
+		// two channels may share a uid or a group, nor a check user's:
+		// root tells them apart by the owner of their files.
+		if euid == 0 {
+			checks, err := plugin.HostCheckUsers(filepath.Dir(path), euid)
+			if err == nil {
+				err = plugin.DistinctChannels(cfg, checks, nil)
+			}
+			if err != nil {
+				log.Error("setup: the channels of listener.toml", "err", err)
+				return 78
+			}
+		}
+		u.Channels = []selfupdate.Channel{{Name: cfg.Channels[0].Name, Spool: u.Spool, Owners: owners}}
+		for i := 1; i < len(cfg.Channels); i++ {
+			o, err := gate.ResolveOwners(cfg.ChannelUser(i))
+			if err != nil {
+				// Left out: the other channels go on.
+				log.Error("setup: a channel is left out: its user cannot be looked up", "channel", cfg.Channels[i].Name, "err", err)
+				continue
+			}
+			u.Channels = append(u.Channels, selfupdate.Channel{Name: cfg.Channels[i].Name, Spool: spool.Dirs{Base: config.ChannelSpool(u.Spool.Base, i), Name: spool.SelfName}, Owners: o})
+		}
 	}
 	res, err := u.Run(ctx)
 	return done(log, string(res), err)

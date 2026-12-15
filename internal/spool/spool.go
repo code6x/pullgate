@@ -154,6 +154,15 @@ func seqName() string {
 // The owner and the mode are read back before the rename. It returns the
 // final name.
 func writeIn(dir string, data []byte, mode os.FileMode, gid int, final string) (string, error) {
+	return writeInAs(dir, data, mode, -1, gid, final)
+}
+
+// writeInAs is writeIn with the owner uid (-1: this process's).
+func writeInAs(dir string, data []byte, mode os.FileMode, uid, gid int, final string) (string, error) {
+	owner := uid
+	if owner < 0 {
+		owner = ownerUID()
+	}
 	root, err := openSpoolRoot(dir)
 	if err != nil {
 		return "", fmt.Errorf("open %s: %w", dir, err)
@@ -166,10 +175,10 @@ func writeIn(dir string, data []byte, mode os.FileMode, gid int, final string) (
 	}
 	_, err = f.Write(data)
 	if err == nil {
-		err = FixMode(f, -1, gid, mode)
+		err = FixMode(f, uid, gid, mode)
 	}
 	if err == nil {
-		err = readBack(f, "a new file in "+dir, ownerUID(), gid, mode)
+		err = readBack(f, "a new file in "+dir, owner, gid, mode)
 	}
 	if err == nil {
 		err = f.Sync()
@@ -372,6 +381,22 @@ func (d Dirs) WriteApproval(a Approval) error {
 	return err
 }
 
+// Requeue puts a decision that root took, and did not decide on, back
+// into the inbox for the next start (root): owned by the channel's user,
+// as the channel wrote it, so root checks it again as one of the
+// channel's. A file name of a new sequence, so it comes after older ones.
+func (d Dirs) Requeue(a Approval, o Owners) error {
+	b, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	if len(b) > MaxApproval {
+		return fmt.Errorf("the decision is %d bytes, at most %d", len(b), MaxApproval)
+	}
+	_, err = writeInAs(d.Inbox(), b, 0o600, o.ListenerUID, -1, "")
+	return err
+}
+
 // WriteCheck writes a check request (the listener) of the approver: the
 // command "check", or "update" in the spool of the updates. It always has
 // the same name, so many requests before root reads them are one file.
@@ -447,13 +472,21 @@ func (d Dirs) Pending(kind string) bool {
 // does not start with ".". It reads and removes nothing. It opens the
 // instance directory first and "check" inside it, so it never follows a
 // symlink in place of "check".
-func (d Dirs) HasCheck() bool {
+func (d Dirs) HasCheck() bool { return d.hasFiles("check") }
+
+// HasInbox reports whether the inbox holds a file (not a temp file): a
+// decision that root has not taken yet.
+func (d Dirs) HasInbox() bool { return d.hasFiles("inbox") }
+
+// hasFiles reports whether the folder sub of the instance holds a file
+// whose name does not start with a dot.
+func (d Dirs) hasFiles(sub string) bool {
 	inst, err := openSpoolRoot(d.inst())
 	if err != nil {
 		return false
 	}
 	defer func() { _ = inst.Close() }()
-	root, err := inst.OpenRoot("check")
+	root, err := inst.OpenRoot(sub)
 	if err != nil {
 		return false
 	}
@@ -532,6 +565,11 @@ func (d Dirs) WriteRequest(kind, approver string) error {
 
 // Requests counts the valid requests that TakeRequests took.
 type Requests struct{ Check, Status, Pause, Resume, AskAgain, Doctor, Reapply int }
+
+// Add sums the requests of two channels.
+func (r Requests) Add(o Requests) Requests {
+	return Requests{r.Check + o.Check, r.Status + o.Status, r.Pause + o.Pause, r.Resume + o.Resume, r.AskAgain + o.AskAgain, r.Doctor + o.Doctor, r.Reapply + o.Reapply}
+}
 
 // Any reports whether there was a valid request.
 func (r Requests) Any() bool {

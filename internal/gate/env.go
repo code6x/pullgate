@@ -52,6 +52,17 @@ type Env struct {
 	// listener.toml (DESIGN.md section 30). nil: every decision of a
 	// channel is refused.
 	Approval *config.Approval
+	// Channels are the spools of the channels of the host (DESIGN.md
+	// section 30, "More than one channel"); the first is Spool. nil: one
+	// channel, Spool.
+	Channels []ChannelSpool
+	// configured is the number of [[channel]] tables (UseChannels); 0
+	// is one.
+	configured int
+	// batch holds the decisions that root read from every inbox in this
+	// apply, in the order it read them; loaded tells it read them.
+	batch  []decision
+	loaded bool
 	// Counts are the sign counts of the passkeys, under the host-wide
 	// lock ("" Dir: the parent of Dir, /var/lib/pullgate).
 	Counts passkey.Counts
