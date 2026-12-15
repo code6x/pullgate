@@ -45,13 +45,18 @@ const maxPaste = 16 << 10
 // Run makes the link, reads the result, checks it, and writes the
 // passkey. Nothing is written on any error.
 func (a *Add) Run() error {
+	// The bytes are read before and after the loader: the file that was
+	// checked is exactly the one that the final write compares with.
+	loaded, err := os.ReadFile(a.Path)
+	if err != nil {
+		return err
+	}
 	l, err := config.LoadListenerForUpdate(a.Path, a.UID)
 	if err != nil {
 		return err
 	}
-	loaded, err := os.ReadFile(a.Path)
-	if err != nil {
-		return err
+	if again, err := os.ReadFile(a.Path); err != nil || !bytes.Equal(again, loaded) {
+		return fmt.Errorf("%s changed while it was read. Fix: run this command again", a.Path)
 	}
 	if l.Signing == nil {
 		return fmt.Errorf("%s: there is no [signing]. Fix: add [signing] with rp_id, origin and page (README, section \"Signed approvals\"), then run this again", a.Path)

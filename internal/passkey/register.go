@@ -101,7 +101,7 @@ func (r Relying) VerifyRegistration(reg Registration, challenge []byte) (Credent
 	if cd.Origin != r.Origin {
 		return Credential{}, fmt.Errorf("the origin %q is not the configured origin %q", cd.Origin, r.Origin)
 	}
-	if cd.CrossOrigin != nil && *cd.CrossOrigin {
+	if cd.crossOrigin() {
 		return Credential{}, errors.New("crossOrigin is true")
 	}
 	ao, err := b64(reg.AttestationObject)

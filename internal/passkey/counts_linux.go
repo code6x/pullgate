@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"syscall"
 
 	"github.com/code6x/pullgate/internal/state"
@@ -51,4 +52,17 @@ func readCounts(path string) ([]byte, error) {
 	return b, nil
 }
 
-func writeCounts(path string, b []byte) error { return state.WriteFileAtomic(path, b, 0o600) }
+// writeCounts writes the file and syncs it and its folder; an error of
+// the sync is an error, as root must not act on a count that a crash can
+// take back.
+func writeCounts(path string, b []byte) error {
+	if err := state.WriteFileAtomic(path, b, 0o600); err != nil {
+		return err
+	}
+	d, err := os.Open(filepath.Dir(path)) //nolint:gosec // root's state folder
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	return d.Sync()
+}

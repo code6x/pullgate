@@ -80,6 +80,13 @@ type Assertion struct {
 // Sign makes the evidence of an assertion, signed with k.
 func (k *Key) Sign(t testing.TB, a Assertion) passkey.Evidence {
 	t.Helper()
+	return k.SignRaw(t, a, "")
+}
+
+// SignRaw is Sign with extra JSON put at the end of clientDataJSON
+// (such as `,"crossOrigin":null`).
+func (k *Key) SignRaw(t testing.TB, a Assertion, extra string) passkey.Evidence {
+	t.Helper()
 	cd := map[string]any{"type": a.Type, "challenge": passkey.B64(a.Challenge), "origin": a.Origin}
 	if a.CrossOrigin != nil {
 		cd["crossOrigin"] = *a.CrossOrigin
@@ -87,6 +94,9 @@ func (k *Key) Sign(t testing.TB, a Assertion) passkey.Evidence {
 	cdj, err := json.Marshal(cd)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if extra != "" {
+		cdj = append(cdj[:len(cdj)-1], []byte(extra+"}")...)
 	}
 	rp := sha256.Sum256([]byte(a.RPID))
 	ad := append(rp[:], a.Flags, 0, 0, 0, 0)

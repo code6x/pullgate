@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -265,10 +266,10 @@ func (c *Listener) checkPasskeys() error {
 		if err != nil {
 			return fmt.Errorf("%s: %w. Fix: enroll the passkey again with pullgate approver add", key, err)
 		}
-		if ids[p.CredentialID] {
+		if ids[string(cr.ID)] {
 			return fmt.Errorf("%s: credential_id is used twice. Fix: keep one [[passkey]] for each key", key)
 		}
-		ids[p.CredentialID] = true
+		ids[string(cr.ID)] = true
 		if c.creds[ap.Channel] == nil {
 			c.creds[ap.Channel] = map[string][]passkey.Credential{}
 		}
@@ -521,7 +522,20 @@ func (c *Listener) UpdateLevel(uid uint32) (string, []error) {
 		level = LevelSigned
 	}
 	var errs []error
-	for _, n := range c.Instances {
+	// Every instance config of the folder, also one that listener.toml
+	// does not list: root runs it all the same.
+	names := slices.Clone(c.Instances)
+	found, err := InstanceNames(filepath.Dir(c.Path))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("the update needs the level signed until the folder %s can be read: %w", filepath.Dir(c.Path), err))
+		level = LevelSigned
+	}
+	for _, n := range found {
+		if !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	for _, n := range names {
 		inst, err := Load(filepath.Dir(c.Path), n, uid)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("the update needs the level signed until the config of %s can be read: %w", n, err))

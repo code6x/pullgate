@@ -47,6 +47,7 @@ func (c Counts) Use(credID []byte, n uint32) error {
 	b, err := readCounts(path)
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
+		f.Counts = map[string]uint32{}
 	case err != nil:
 		return fmt.Errorf("read the sign counts %s: %w. Fix: check the file as root", path, err)
 	default:
@@ -55,9 +56,10 @@ func (c Counts) Use(credID []byte, n uint32) error {
 		if err := dec.Decode(&f); err != nil {
 			return fmt.Errorf("read the sign counts %s: %w. Fix: check the file as root; never remove it, as it is what finds a cloned key", path, err)
 		}
-	}
-	if f.Counts == nil {
-		f.Counts = map[string]uint32{}
+		if len(f.Counts) == 0 {
+			// pullgate never writes a file with no count.
+			return fmt.Errorf("read the sign counts %s: it holds no count. Fix: check the file as root; never empty it, as it is what finds a cloned key", path)
+		}
 	}
 	key := B64(credID)
 	old := f.Counts[key]

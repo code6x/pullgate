@@ -320,3 +320,31 @@ func TestRelyingCheck(t *testing.T) {
 func sha256hex(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
 
 func sha256hexBytes(b []byte) string { return hex.EncodeToString(b) }
+
+// TestCrossOriginNull: crossOrigin must be absent or false; null and
+// other values are refused.
+func TestCrossOriginNull(t *testing.T) {
+	rec, _ := passkey.Canonical(commitRecord())
+	ch := passkey.Challenge(rec, "apply")
+	k := passkeytest.NewKey(t, passkey.AlgEd25519)
+	for _, v := range []string{`null`, `"false"`, `0`} {
+		ev := k.SignRaw(t, passkeytest.Good(rp, ch, 1), `,"crossOrigin":`+v)
+		if _, err := rp.Verify(ev, ch, []passkey.Credential{k.Credential()}); err == nil || !strings.Contains(err.Error(), "crossOrigin") {
+			t.Errorf("crossOrigin %s: %v", v, err)
+		}
+	}
+}
+
+// TestCountsFileWithNoCount: a counts file that holds no count is an
+// error, never a reset of every count.
+func TestCountsFileWithNoCount(t *testing.T) {
+	for _, body := range []string{`null`, `{}`, `{"counts":null}`, `{"counts":{}}`} {
+		c := passkey.Counts{Dir: t.TempDir()}
+		if err := os.WriteFile(filepath.Join(c.Dir, passkey.CountsFile), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Use([]byte("cred"), 1); err == nil {
+			t.Errorf("%s: want an error", body)
+		}
+	}
+}

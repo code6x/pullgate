@@ -1,12 +1,15 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/passkey/passkeytest"
+	"github.com/code6x/pullgate/internal/testgit"
 )
 
 const signing = `
@@ -113,5 +116,25 @@ func TestUpdateLevel(t *testing.T) {
 	l.ApprovalLevel = LevelSigned
 	if lv, _ := l.UpdateLevel(uid()); lv != LevelSigned {
 		t.Fatalf("the floor: %s", lv)
+	}
+}
+
+// TestUpdateLevelSeesEveryInstance: an instance config in the folder
+// that listener.toml does not list still counts.
+func TestUpdateLevelSeesEveryInstance(t *testing.T) {
+	dir := testgit.PrivateDir(t)
+	p := filepath.Join(dir, "listener.toml")
+	if err := os.WriteFile(p, []byte(strings.Replace(newForm, `instances = ["a"]`, `instances = []`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := &Listener{Path: p}
+	if lv, errs := l.UpdateLevel(uid()); lv != LevelChat || len(errs) != 0 {
+		t.Fatalf("no instance: %s %v", lv, errs)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "web.toml"), []byte("approval_level = \"signed\"\n"+good), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if lv, errs := l.UpdateLevel(uid()); lv != LevelSigned || len(errs) != 0 {
+		t.Fatalf("an unlisted signed instance: %s %v", lv, errs)
 	}
 }

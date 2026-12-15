@@ -205,10 +205,15 @@ type Result struct {
 // clientData is the part of clientDataJSON that root checks. Other
 // fields (such as topOrigin) are left out.
 type clientData struct {
-	Type        string `json:"type"`
-	Challenge   string `json:"challenge"`
-	Origin      string `json:"origin"`
-	CrossOrigin *bool  `json:"crossOrigin"`
+	Type        string          `json:"type"`
+	Challenge   string          `json:"challenge"`
+	Origin      string          `json:"origin"`
+	CrossOrigin json.RawMessage `json:"crossOrigin"`
+}
+
+// crossOrigin is true unless the field is absent or exactly false.
+func (c clientData) crossOrigin() bool {
+	return c.CrossOrigin != nil && string(c.CrossOrigin) != "false"
 }
 
 // Verify checks an assertion, in the order of DESIGN.md section 30
@@ -233,9 +238,9 @@ func (r Relying) Verify(e Evidence, challenge []byte, creds []Credential) (Resul
 		return Result{}, errors.New("the challenge is not the one of root's record and this action")
 	}
 	if cd.Origin != r.Origin {
-		return Result{}, fmt.Errorf("the origin %q is not the configured origin", cd.Origin)
+		return Result{}, errors.New("the origin is not the configured origin")
 	}
-	if cd.CrossOrigin != nil && *cd.CrossOrigin {
+	if cd.crossOrigin() {
 		return Result{}, errors.New("crossOrigin is true")
 	}
 	if len(a.authData) < 37 {
