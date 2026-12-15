@@ -472,13 +472,21 @@ func (d Dirs) Pending(kind string) bool {
 // does not start with ".". It reads and removes nothing. It opens the
 // instance directory first and "check" inside it, so it never follows a
 // symlink in place of "check".
-func (d Dirs) HasCheck() bool {
+func (d Dirs) HasCheck() bool { return d.hasFiles("check") }
+
+// HasInbox reports whether the inbox holds a file (not a temp file): a
+// decision that root has not taken yet.
+func (d Dirs) HasInbox() bool { return d.hasFiles("inbox") }
+
+// hasFiles reports whether the folder sub of the instance holds a file
+// whose name does not start with a dot.
+func (d Dirs) hasFiles(sub string) bool {
 	inst, err := openSpoolRoot(d.inst())
 	if err != nil {
 		return false
 	}
 	defer func() { _ = inst.Close() }()
-	root, err := inst.OpenRoot("check")
+	root, err := inst.OpenRoot(sub)
 	if err != nil {
 		return false
 	}

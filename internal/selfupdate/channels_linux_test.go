@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -195,31 +194,29 @@ func TestUpdateOnlyToUpdateApprovers(t *testing.T) {
 	}
 }
 
-// TestPathUnitsWatchEveryChannel: the path units watch the fixed spool
-// of each channel after the first (systemd watches no glob in the middle
-// of a path).
-func TestPathUnitsWatchEveryChannel(t *testing.T) {
+// TestChannelUnitsWake: the path units watch only the first channel
+// (each watched path is an inotify instance of systemd); the unit of
+// another channel pulls in the timer that starts the units for its
+// files.
+func TestChannelUnitsWake(t *testing.T) {
 	units := pullgate.Units()
-	if _, ok := units["pullgate-channel@.service"]; !ok {
-		t.Fatal("the unit pullgate-channel@.service is missing")
-	}
-	for n := 2; n <= config.MaxChannels; n++ {
-		base := "/var/spool/pullgate/_channels/" + strconv.Itoa(n)
-		for unit, lines := range map[string][]string{
-			"pullgate-apply@.path": {"DirectoryNotEmpty=" + base + "/%i/inbox"},
-			"pullgate-check@.path": {"PathExists=" + base + "/%i/check/request", "PathExists=" + base + "/%i/check/pause", "PathExists=" + base + "/%i/check/reapply"},
-			"pullgate-update.path": {"PathExists=" + base + "/_update/check/request", "DirectoryNotEmpty=" + base + "/_update/inbox"},
-		} {
-			for _, l := range lines {
-				if !strings.Contains(units[unit], "\n"+l+"\n") {
-					t.Errorf("%s: no %s", unit, l)
-				}
-			}
+	for _, n := range []string{"pullgate-channel@.service", "pullgate-channel-wake.service", "pullgate-channel-wake.timer"} {
+		if _, ok := units[n]; !ok {
+			t.Fatalf("the unit %s is missing", n)
 		}
 	}
+	if !strings.Contains(units["pullgate-channel@.service"], "\nWants=pullgate-channel-wake.timer\n") {
+		t.Fatal("pullgate-channel@.service must pull in pullgate-channel-wake.timer")
+	}
+	if !strings.Contains(units["pullgate-channel-wake.service"], "\nExecStart=/usr/local/bin/pullgate channel-wake\n") {
+		t.Fatal("pullgate-channel-wake.service must run pullgate channel-wake")
+	}
 	for n, u := range units {
-		if strings.Contains(u, "Glob=") {
-			t.Errorf("%s: systemd cannot watch a glob in the middle of a path", n)
+		if !strings.HasSuffix(n, ".path") {
+			continue
+		}
+		if strings.Contains(u, "_channels") || strings.Contains(u, "Glob=") {
+			t.Errorf("%s: a path unit must not watch the spools of the other channels", n)
 		}
 	}
 }

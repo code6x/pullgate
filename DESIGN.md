@@ -4010,8 +4010,7 @@ code differs:
   `pullgate-channel@CHANNEL.service` (`channel-exec CHANNEL`; the name of
   the first channel is refused there), with its spool in
   `/var/spool/pullgate/_channels/N/NAME`, where N is its place in
-  `listener.toml` (2 to 4: the path units of a template can watch only
-  fixed paths, so not its name), its state in
+  `listener.toml` (2 to 4; a short fixed path, not its name), its state in
   `/var/lib/pullgate-channel-CHANNEL/state.json` (the unit's
   `StateDirectory=`), and its secret from its own `secret_file`, else the
   credential `bot-token` of its own unit
@@ -4058,8 +4057,6 @@ code differs:
   `/etc/pullgate/channel-NAME.secret` and does not start without it. A
   channel with `secret_file` needs a drop-in that clears
   `LoadCredential=`.
-- `pullgate-check@.path` also watches `resume` and `ask-again`, for
-  every channel.
 - `apply` reads the inboxes of every channel as one batch (at most 64
   files of each channel at one start), in the order of the `[[channel]]`
   tables and then of the file names. It checks
@@ -4074,9 +4071,16 @@ code differs:
   by the channel's user, for the next start. A question of an older
   pullgate has no channels recorded: only the first channel may decide
   it.
-- The path units watch the inboxes and the check requests of every
-  channel at its fixed path (`DirectoryNotEmpty=` and `PathExists=` for
-  the places 2 to 4).
+- The path units watch only the first channel's spool: each watched
+  path costs systemd an inotify instance, and a host with many instances
+  would run out of them. For the other channels,
+  `pullgate-channel-wake.timer` (pulled in by each
+  `pullgate-channel@NAME.service`) runs `pullgate channel-wake` as root
+  every 10 seconds. It reads only the names of the files in each other
+  channel's inbox and check folder. It starts `pullgate-apply@NAME`,
+  `pullgate-run@NAME` or `pullgate-update`, which check every file as
+  for the first channel. So a tap on another channel takes up to about
+  10 seconds more.
 - `pullgate update` restarts each `pullgate-channel@NAME.service` that
   runs (`try-restart`) before the listener unit. `pullgate doctor`
   checks the user and the unit of each channel after the first, and runs

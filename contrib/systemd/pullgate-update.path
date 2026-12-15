@@ -8,14 +8,6 @@ Description=pullgate update: /update and taps
 [Path]
 PathExists=/var/spool/pullgate/_update/check/request
 DirectoryNotEmpty=/var/spool/pullgate/_update/inbox
-# The same from the other channels, by their place in listener.toml
-# (DESIGN.md section 30).
-PathExists=/var/spool/pullgate/_channels/2/_update/check/request
-DirectoryNotEmpty=/var/spool/pullgate/_channels/2/_update/inbox
-PathExists=/var/spool/pullgate/_channels/3/_update/check/request
-DirectoryNotEmpty=/var/spool/pullgate/_channels/3/_update/inbox
-PathExists=/var/spool/pullgate/_channels/4/_update/check/request
-DirectoryNotEmpty=/var/spool/pullgate/_channels/4/_update/inbox
 Unit=pullgate-update.service
 # At most 10 starts a minute, as pullgate-check@.path.
 TriggerLimitIntervalSec=60s

@@ -149,7 +149,10 @@ fill its own inbox, but root takes at most 64 files of each channel at
 one start, and a channel whose inbox root cannot read is left out
 without holding back the others. The drift unit writes only the outbox
 of its own instance, so drift notices go to the first channel only
-(T31 is unchanged). When an apply ends a start, a decision of the batch
+(T31 is unchanged). `pullgate channel-wake` (root, every 10 seconds)
+reads only the names of the files of the other channels and starts the
+normal units, which check each file; a channel can make it start them
+more often, as a channel can already make its path units start. When an apply ends a start, a decision of the batch
 for another question that is still open goes back into its channel's
 inbox: root writes it through `os.OpenRoot` with `O_EXCL|O_NOFOLLOW`
 and gives it the channel's owner on the open file, and checks it again

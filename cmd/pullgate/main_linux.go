@@ -61,6 +61,8 @@ commands:
   status NAME [--ask-again] [--pause] [--resume]
                  --ask-again: ask about the last tip again; it also closes
                  an open question for it, so the next run sends a new one
+  channel-wake             as root, from its timer: start the units that
+                           take the files of the channels after the first
   channel-exec [NAME]      as root, from its unit: check the approval
                            channel of listener.toml, hide root's files,
                            and run it as its own user
@@ -447,6 +449,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "instances":
 		return instancesCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
+	case "channel-wake":
+		// The files of the channels after the first (DESIGN.md section
+		// 30): pullgate-channel-wake.timer runs it.
+		if len(rest) != 1 {
+			return usageErr(stderr, "pullgate channel-wake takes no arguments")
+		}
+		if euid != 0 {
+			_, _ = fmt.Fprintln(stderr, "pullgate channel-wake must run as root. Fix: run it from pullgate-channel-wake.service")
+			return 77
+		}
+		sc := systemctl(log)
+		start := func(unit string) error { return sc(ctx, "start", "--no-block", unit) }
+		if err := gate.Wake(*configDir, *spoolDir, euid, start, log.With("step", "channel-wake")); err != nil {
+			log.Error("channel-wake", "err", err)
+			return 1
+		}
+		return 0
 	case "channel-exec":
 		// The approval channel of listener.toml, checked and isolated by
 		// root, then run as its own user (DESIGN.md section 30). The
