@@ -1002,6 +1002,13 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	all = append(all, host...)
 	var others, checks []string
 	known := lc != nil && err == nil
+	if lc != nil {
+		// No plugin runs as the user of a channel after the first
+		// either (plugin.HostUsers, DESIGN.md section 30).
+		for i := 1; i < len(lc.Channels); i++ {
+			others = append(others, lc.ChannelUser(i))
+		}
+	}
 	for _, n := range all {
 		cfg, err := config.Load(d.o.ConfigDir, n, d.o.UID)
 		if err != nil {

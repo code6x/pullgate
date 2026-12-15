@@ -370,3 +370,104 @@ func TestUnusedPlaceIsDrainedWhenPaused(t *testing.T) {
 		t.Fatal("one channel: every place of _channels must be drained, also when paused")
 	}
 }
+
+// TestLeftoverDecisionWaits: after an apply, a decision of the batch for
+// a question that is still open goes back into its channel's inbox for
+// the next start (a Skip there is not lost); one for a closed question
+// is refused.
+func TestLeftoverDecisionWaits(t *testing.T) {
+	f := newFixture(t, ``, "")
+	twoChannels(f)
+	f.commit("first", "one", nil)
+	f.run()
+	q := askMsgs(f.outbox())[0]
+	f.drain(f.second())
+	st := f.state()
+	f.env.batch = []decision{
+		{Approval: spool.Approval{QuestionID: q.Code, Action: "skip", Approver: helperID}, channel: "mail"},
+		{Approval: spool.Approval{QuestionID: "closed-question", Action: "apply", Approver: fixtureApprover}, channel: "telegram"},
+	}
+	f.env.dropBatch(st)
+	got, err := f.second().TakeApprovals(f.env.Owners.ListenerUID, 0)
+	if err != nil || len(got) != 1 || got[0].Err != nil || got[0].Approval.Action != "skip" || got[0].Approval.QuestionID != q.Code {
+		t.Fatalf("the Skip for the open question must wait in its inbox: %+v %v", got, err)
+	}
+	if got, _ := f.env.Spool.TakeApprovals(f.env.Owners.ListenerUID, 0); len(got) != 0 {
+		t.Fatalf("a decision for a closed question must not come back: %+v", got)
+	}
+}
+
+// TestLeftoverSkipWins: when the leftovers hold an Apply and a Skip for
+// one open question, only the Skip waits.
+func TestLeftoverSkipWins(t *testing.T) {
+	f := newFixture(t, ``, "")
+	twoChannels(f)
+	f.commit("first", "one", nil)
+	f.run()
+	q := askMsgs(f.outbox())[0]
+	f.drain(f.second())
+	f.env.batch = []decision{
+		{Approval: spool.Approval{QuestionID: q.Code, Action: "apply", Approver: fixtureApprover}, channel: "telegram"},
+		{Approval: spool.Approval{QuestionID: q.Code, Action: "skip", Approver: helperID}, channel: "mail"},
+	}
+	f.env.dropBatch(f.state())
+	if got, _ := f.env.Spool.TakeApprovals(f.env.Owners.ListenerUID, 0); len(got) != 0 {
+		t.Fatalf("the Apply must not wait when a Skip of the batch wins: %+v", got)
+	}
+	if got, _ := f.second().TakeApprovals(f.env.Owners.ListenerUID, 0); len(got) != 1 || got[0].Approval.Action != "skip" {
+		t.Fatalf("the Skip must wait: %+v", got)
+	}
+}
+
+// TestLeftoverSkipThatCannotWaitClosesTheQuestion: a Skip that cannot
+// go back into its inbox closes the question.
+func TestLeftoverSkipThatCannotWaitClosesTheQuestion(t *testing.T) {
+	f := newFixture(t, ``, "")
+	twoChannels(f)
+	f.commit("first", "one", nil)
+	f.run()
+	q := askMsgs(f.outbox())[0]
+	f.drain(f.second())
+	st := f.state()
+	// A Skip of a stranger that cannot wait closes nothing.
+	f.env.batch = []decision{{Approval: spool.Approval{QuestionID: q.Code, Action: "skip", Approver: "999"}, channel: "mail"}}
+	ch := f.env.Channels[1]
+	f.env.Channels = f.env.Channels[:1] // the spool of mail is gone here
+	f.env.dropBatch(st)
+	if st := f.state(); len(st.Questions) != 1 {
+		t.Fatalf("an invalid Skip must not close the question: %+v", st.Questions)
+	}
+	f.env.Channels = append(f.env.Channels, ch)
+	st = f.state()
+	f.env.Channels = f.env.Channels[:1]
+	f.env.batch = []decision{{Approval: spool.Approval{QuestionID: q.Code, Action: "skip", Approver: helperID}, channel: "mail"}}
+	f.env.dropBatch(st)
+	if st := f.state(); len(st.Questions) != 0 {
+		t.Fatalf("the question must be closed: %+v", st.Questions)
+	}
+}
+
+// TestOldQuestionOnlyOnTheFirstChannel: a question of an older pullgate
+// (no channels recorded) is decided only on the first channel.
+func TestOldQuestionOnlyOnTheFirstChannel(t *testing.T) {
+	f := newFixture(t, ``, "")
+	twoChannels(f)
+	f.commit("first", "one", nil)
+	f.run()
+	q := askMsgs(f.outbox())[0]
+	f.drain(f.second())
+	st := f.state()
+	st.Questions[0].Channels = nil
+	if err := f.env.Dir.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.second().WriteApproval(spool.Approval{QuestionID: q.Code, Action: "apply", Approver: helperID}); err != nil {
+		t.Fatal(err)
+	}
+	if r := f.apply(); r == Applied {
+		t.Fatal("a question with no channels must be refused on the second channel")
+	}
+	if st := f.state(); st.Applied != "" || len(st.Questions) != 1 {
+		t.Fatalf("the question stays open: %+v", st)
+	}
+}

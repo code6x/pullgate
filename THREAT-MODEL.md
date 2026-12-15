@@ -149,7 +149,14 @@ fill its own inbox, but root takes at most 64 files of each channel at
 one start, and a channel whose inbox root cannot read is left out
 without holding back the others. The drift unit writes only the outbox
 of its own instance, so drift notices go to the first channel only
-(T31 is unchanged).
+(T31 is unchanged). When an apply ends a start, a decision of the batch
+for another question that is still open goes back into its channel's
+inbox: root writes it through `os.OpenRoot` with `O_EXCL|O_NOFOLLOW`
+and gives it the channel's owner on the open file, and checks it again
+at the next start. When such leftovers hold a Skip, only the Skip waits,
+and when it cannot, root closes the question. A question of an older
+pullgate (no channels recorded) can be decided only on the first
+channel.
 
 *Check requests.* The listener can also write check requests at any time,
 without the owner. A request holds only a command and an approver ID:

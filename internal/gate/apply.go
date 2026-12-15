@@ -30,12 +30,12 @@ func (e *Env) Apply(ctx context.Context) (Result, error) {
 	}
 	defer func() { _ = lock.Close() }()
 	e.batch, e.loaded = nil, false
-	defer e.dropBatch()
 	e.drainUnused()
 	st, err := e.Dir.Load()
 	if err != nil {
 		return "", err
 	}
+	defer e.dropBatch(st)
 	if ip := st.InProgress; ip.Booting() {
 		// Not a cut-off: the change waits for the reboot (DESIGN.md
 		// section 10). No apply until health after the boot ends it.
@@ -146,14 +146,52 @@ func (e *Env) next() (*decision, error) {
 // inbox at one start; the rest wait for the next start.
 const maxBatch = 64
 
-// dropBatch logs the decisions that are left after an apply: their
-// files are removed, and their question was decided or closed, so each
-// is refused (DESIGN.md section 30: a later decision is refused).
-func (e *Env) dropBatch() {
+// dropBatch handles the decisions that are left after an apply. Those
+// for a question that is still open in st go back into the inbox of
+// their channel, for the next start; when they hold a Skip, only the
+// Skip waits (it wins), and when it cannot wait, root closes the
+// question, so nothing is applied for it. Every other one is refused:
+// its question was decided or closed (DESIGN.md section 30).
+func (e *Env) dropBatch(st *state.State) {
+	defer func() { e.batch, e.loaded = nil, false }()
+	skips := map[string]bool{}
 	for _, d := range e.batch {
-		e.Log.Warn("decision refused: its question was decided or closed in this apply", "channel", d.channel, "action", d.Action)
+		if d.Action == "skip" {
+			skips[d.QuestionID] = true
+		}
 	}
-	e.batch, e.loaded = nil, false
+	closed := false
+	for _, d := range e.batch {
+		i := -1
+		if !d.auto && st != nil {
+			i = st.FindCode(d.QuestionID)
+		}
+		if i < 0 || (skips[d.QuestionID] && d.Action != "skip") {
+			e.Log.Warn("decision refused: its question was decided or closed in this apply, or a Skip of the same batch wins", "channel", d.channel, "action", d.Action)
+			continue
+		}
+		err := errors.New("its channel has no spool here")
+		if c := e.channel(d.channel); c != nil {
+			err = c.Spool.Requeue(d.Approval, c.Owners)
+		}
+		if err == nil {
+			e.Log.Info("a decision for a question that is still open waits for the next start", "channel", d.channel, "action", d.Action)
+			continue
+		}
+		e.Log.Error("a decision for a question that is still open cannot wait", "channel", d.channel, "action", d.Action, "err", err)
+		if _, why := e.check(st.Questions[i], &d); d.Action == "skip" && why == "" {
+			// A valid Skip must win: close the question, so no later
+			// Apply counts.
+			q := st.Remove(i)
+			closed = true
+			e.Log.Warn("the question is closed: its Skip could not wait", "question", q.ID, "sha", q.SHA)
+		}
+	}
+	if closed {
+		if err := e.Dir.Save(st); err != nil {
+			e.Log.Error("save the state", "err", err)
+		}
+	}
 }
 
 // check is refused for d, once.
@@ -210,7 +248,9 @@ func (e *Env) refused(q state.Question, d decision) (string, string) {
 	if ch == "" {
 		ch = a.Inbox()
 	}
-	if len(q.Channels) > 0 && !slices.Contains(q.Channels, ch) {
+	if (len(q.Channels) > 0 && !slices.Contains(q.Channels, ch)) || (len(q.Channels) == 0 && ch != a.Inbox()) {
+		// A question of an older pullgate has no channels: it went to
+		// the first channel only.
 		return "", "root did not send the question to the channel " + ch
 	}
 	name, ok := a.Approver(ch, d.Approver)

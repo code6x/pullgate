@@ -154,6 +154,15 @@ func seqName() string {
 // The owner and the mode are read back before the rename. It returns the
 // final name.
 func writeIn(dir string, data []byte, mode os.FileMode, gid int, final string) (string, error) {
+	return writeInAs(dir, data, mode, -1, gid, final)
+}
+
+// writeInAs is writeIn with the owner uid (-1: this process's).
+func writeInAs(dir string, data []byte, mode os.FileMode, uid, gid int, final string) (string, error) {
+	owner := uid
+	if owner < 0 {
+		owner = ownerUID()
+	}
 	root, err := openSpoolRoot(dir)
 	if err != nil {
 		return "", fmt.Errorf("open %s: %w", dir, err)
@@ -166,10 +175,10 @@ func writeIn(dir string, data []byte, mode os.FileMode, gid int, final string) (
 	}
 	_, err = f.Write(data)
 	if err == nil {
-		err = FixMode(f, -1, gid, mode)
+		err = FixMode(f, uid, gid, mode)
 	}
 	if err == nil {
-		err = readBack(f, "a new file in "+dir, ownerUID(), gid, mode)
+		err = readBack(f, "a new file in "+dir, owner, gid, mode)
 	}
 	if err == nil {
 		err = f.Sync()
@@ -369,6 +378,22 @@ func (d Dirs) WriteApproval(a Approval) error {
 		return fmt.Errorf("the decision is %d bytes, at most %d", len(b), MaxApproval)
 	}
 	_, err = writeIn(d.Inbox(), b, 0o600, -1, "")
+	return err
+}
+
+// Requeue puts a decision that root took, and did not decide on, back
+// into the inbox for the next start (root): owned by the channel's user,
+// as the channel wrote it, so root checks it again as one of the
+// channel's. A file name of a new sequence, so it comes after older ones.
+func (d Dirs) Requeue(a Approval, o Owners) error {
+	b, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	if len(b) > MaxApproval {
+		return fmt.Errorf("the decision is %d bytes, at most %d", len(b), MaxApproval)
+	}
+	_, err = writeInAs(d.Inbox(), b, 0o600, o.ListenerUID, -1, "")
 	return err
 }
 

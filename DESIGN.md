@@ -4068,13 +4068,19 @@ code differs:
   approver or channel. After a decision, root writes an edit "decided on
   the channel X" to every other channel it asked. Every later file of
   the batch, and every later decision, finds no open question and is
-  refused. `pullgate update` does the same for an update question.
+  refused. `pullgate update` does the same for an update question. A
+  decision of the batch for another question that is still open (after
+  an apply ended the start) goes back into its channel's inbox, owned
+  by the channel's user, for the next start. A question of an older
+  pullgate has no channels recorded: only the first channel may decide
+  it.
 - The path units watch the inboxes and the check requests of every
   channel at its fixed path (`DirectoryNotEmpty=` and `PathExists=` for
   the places 2 to 4).
 - `pullgate update` restarts each `pullgate-channel@NAME.service` that
   runs (`try-restart`) before the listener unit. `pullgate doctor`
-  checks the user and the unit of each channel after the first.
+  checks the user and the unit of each channel after the first, and runs
+  no other plugin as the user of a channel.
 - The approver IDs of each instance (T18b) are not part of the serve
   data yet: a channel shows commands to every approver of its own, and
   root checks each command against the instance's subset.
