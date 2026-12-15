@@ -59,7 +59,7 @@ func writeCounts(path string, b []byte) error {
 	if err := state.WriteFileAtomic(path, b, 0o600); err != nil {
 		return err
 	}
-	d, err := os.Open(filepath.Dir(path)) //nolint:gosec // root's state folder
+	d, err := os.Open(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
