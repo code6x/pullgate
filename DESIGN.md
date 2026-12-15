@@ -564,7 +564,9 @@ and root never acts on a commit because of it.
 `{"question_id": "...", "action": "apply" | "skip", "approver": "...",
 "evidence": {…}}` (section 30). `question_id` is the code of the question,
 `approver` the ID of the person inside the channel (for Telegram the user
-ID that tapped, as digits), and `evidence` is optional. Unknown fields are
+ID that tapped, as digits), and `evidence` is optional: the passkey
+signature of the level `signed`, `{"credential_id", "client_data_json",
+"authenticator_data", "signature"}`, each base64url (section 30). Unknown fields are
 an error, and so are a level, a channel name or a SHA: root takes the
 channel from the inbox folder and the SHA from its own state. An inbox
 file of the old form `{"code", "action"}` is refused. Root opens each
@@ -1546,7 +1548,10 @@ from an approver with `update = true` (the old form: `owner_id`), in
 "Looking for a new release of pullgate…". Root takes the request only
 from an approver with `update = true`; it removes and logs any other. A tap on an update question writes an approval to
 `_update/inbox`, as for an instance (section 9). It sends what root puts
-in `_update/outbox`.
+in `_update/outbox`. When any instance on the host (or the floor of
+`listener.toml`) is at the level `signed`, the update question needs a
+passkey signature over its update record (section 30), and a tap is
+refused.
 
 **Looking for a release.** Root asks the release source
 `code6x.pullgate/source-github` (section 31, in this process) for the
@@ -2151,6 +2156,10 @@ The checks:
   the date until which they keep working, and the exact `[[channel]]` and
   `[[approver]]` that replace them. From `/doctor`, the note only names
   the old keys: the new form holds the IDs.
+- **Passkeys** (section 30), as root only: with `[signing]`, the page and
+  the relying party ID, and for each `[[passkey]]` its approver, channel,
+  algorithm and the fingerprint of its key (`SHA256:…`); a note when no
+  passkey is enrolled. The loader has checked each key already.
 - **GitHub**, for each sink of sink-github (section 22): the checks of a
   sink (section 28). For an old `[github]` block, a note that names it and
   prints the exact `[[sink]]` that replaces it, with the steps. Only with
@@ -3882,8 +3891,7 @@ leaves a question open when someone else taps it. `run` and `apply` refuse
 an instance that nobody can approve (exit 78); `status` (so `--pause` and
 `--resume`), `drift` and the apply after a boot go on, with every
 decision refused. A `listener.toml` that moved from the old keys to the
-form that doctor prints still matches the baseline of bootstrap. Root refuses a decision with
-`evidence`, and the level `signed` is an error, until passkeys are built.
+form that doctor prints still matches the baseline of bootstrap.
 An update needs an approver with `update = true`. A recipe template
 cannot set who approves.
 
@@ -3911,9 +3919,75 @@ instance's `approvers` (`update = true` for `update`). A request file
 that names no approver, or another command than its file name, is
 removed and logged.
 
+**What is built (the fifth step).** The level `signed`, as below in
+"Assurance levels": the canonical records and their test vectors
+(`internal/passkey`), root's checks of a signature and of the sign
+count, `pullgate approver add`, and the signing page
+(`contrib/signing-page`). As built, where the spec left a choice or the
+code differs:
+
+- The passkeys are their own tables, `[[passkey]]` with `approver`,
+  `channel`, `credential_id` (base64url), `alg` (`ES256` or `Ed25519`)
+  and `public_key` (base64 of the PKIX DER form), not keys inside the
+  `[[approver]]`. `pullgate approver add` appends one at the end of
+  `listener.toml`, so the owner's text and comments stay as they are; a
+  table in the middle of the file could not be changed safely without a
+  TOML writer. The new file is checked by the loader before it replaces
+  the old one, with the same owner and mode. It writes under
+  `_update/lock` (the lock of `pullgate update` and bootstrap), only when
+  the file is still the one it loaded, and moves bootstrap's baseline of
+  `listener.toml` to the new file when the old file matched it, so a
+  later `bootstrap --add` sees no drift. Each enrollment gets a fresh
+  random user handle, and the passkey's name holds the host label, so a
+  second enrollment (on this host or another) never replaces an older
+  passkey on the device.
+- `[signing]` in `listener.toml` holds `rp_id`, `origin` (exactly the
+  origin of the page: https, the relying party ID or a name under it),
+  `page` (the URL of the page, on that origin) and
+  `refuse_synced_passkeys`. Passkeys need `[signing]`.
+- The relay is the chat of the channel. The page shows the signature as
+  a short text (`pullgate-signed-v1:` and base64url of JSON with
+  `question_id`, `action` and the four fields of the evidence); the
+  approver sends it to the chat, and channel-telegram writes it into the
+  inbox as the decision's evidence, after the checks of a tap: an
+  approver of the question, in the configured chat, an open question
+  that needs a signature, not edited. So the host opens no port, and the
+  page talks to no server. The channel keeps the question open after a
+  signed text (root may refuse it, and a later good one must still
+  count), and passes on at most 5 texts for one question.
+- The link of a question is `PAGE#r=RECORD&t=TEXT&rp=RP_ID`: the exact
+  bytes of the record and of the text as base64url, and the relying
+  party ID that the page passes to the passkey. The page hashes the
+  record bytes as they are; it never builds JSON itself.
+- The link holds the whole text of the question, so it is longer than a
+  chat link. A question that Telegram refuses is not delivered (the run
+  says so, and nothing is approved).
+- `mode = "auto"` needs no decision, so it needs no signature either: it
+  is the owner's own choice in root's config, which no channel, commit
+  or recipe can set.
+- A question at the level `signed` has one button, a link to the page.
+  A tap of Apply or Skip (a forged callback) counts for nothing in the
+  channel, and root refuses a decision without evidence.
+- The update question keeps its record in root's state: the host, the
+  version that ran when root asked, and its text. Its level is the
+  highest of the floor and every instance on the host; an instance
+  config that cannot be read counts as `signed` (fail closed), and the
+  journal of `pullgate-update.service` says which. An open update
+  question of another level than the host's now is asked again.
+- The sign counts are `/var/lib/pullgate/approvers.json` (root, 0600),
+  written and synced under `/var/lib/pullgate/approvers.lock` before root
+  acts.
+- The registration uses a discoverable passkey (`residentKey =
+  "required"`), so the page needs no list of credential IDs when it
+  signs. Root reads the key from the attested credential data (a small
+  CBOR reader of the standard library); it does not check an
+  attestation statement.
+- `pullgate doctor` lists `[signing]` and the fingerprint of every
+  passkey, as root (not in `/doctor`).
+
 Still to build: `pullgate-channel@NAME.service` (until then a host has
-at most one `[[channel]]`, run by `pullgate-listen.service`), the level
-`signed`, and more than one channel. Until each
+at most one `[[channel]]`, run by `pullgate-listen.service`), and more
+than one channel. Until each
 part is built, sections 8 and 9 are what runs.
 
 A channel is the most sensitive plugin: it is where "who may approve"
@@ -4170,8 +4244,8 @@ checks the registration (the challenge, the origin, `rpIdHash`, UP and
 UV, the algorithm ES256 or Ed25519; attestation `none` is allowed, as
 the key is bound by this ceremony, not by its maker) and prints the
 credential ID and a fingerprint of the key. It writes `credential_id`,
-`alg` and the public key into the `[[approver]]` of `listener.toml`
-(root's, 0644 at most). A channel never takes part: a key that came
+`alg` and the public key into a `[[passkey]]` of that `[[approver]]` in
+`listener.toml` (root's, 0644 at most). A channel never takes part: a key that came
 through a channel could be the attacker's. Doctor checks every entry. To
 revoke a key, remove it from `listener.toml`.
 
@@ -4189,8 +4263,9 @@ cleans the text (section 12) before the question goes out; `text_sha256`
 is the SHA-256 of exactly those UTF-8 bytes, and the channel and the page
 show them as they are. The record and the text go in the fragment of the
 link (after `#`), which the browser does not send to the server. The assertion goes back to the channel
-without a port on the host: the page sends it to a relay of the channel
-outside the host, which the channel polls (the build chooses it). The
+without a port on the host: the page shows it as a short text, and the
+approver sends it to the chat of the channel, which the channel polls
+(as built; the chat is the relay). The
 relay is not trusted: it can drop a signature but not make one. A page or
 origin that an attacker changes can show one thing and sign another
 (THREAT-MODEL.md T36).

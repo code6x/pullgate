@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/passkey"
+	"github.com/code6x/pullgate/internal/passkey/passkeytest"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe/recipetest"
 	"github.com/code6x/pullgate/internal/spool"
@@ -667,5 +669,32 @@ func TestInstanceThatNobodyCanApprove(t *testing.T) {
 	f.write("etc/"+name+".toml", "approvers = [\"nobody\"]\n"+string(b), 0o600)
 	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "\"nobody\" is not the name of an [[approver]]") {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+}
+
+// TestDoctorShowsThePasskeys: doctor shows [signing] and the fingerprint
+// of each enrolled passkey; an instance at the level signed is fine.
+func TestDoctorShowsThePasskeys(t *testing.T) {
+	f := newFix(t)
+	k := passkeytest.NewKey(t, passkey.AlgES256)
+	c := k.Credential()
+	pub, err := c.PublicKeyText()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(f.o.Listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/listener.toml", string(b)+"\n[signing]\nrp_id = \"example.com\"\norigin = \"https://approve.example.com\"\npage = \"https://approve.example.com/sign.html\"\n"+
+		"\n[[passkey]]\napprover = \"owner\"\nchannel = \"telegram\"\ncredential_id = \""+passkey.B64(c.ID)+"\"\nalg = \"ES256\"\npublic_key = \""+pub+"\"\n", 0o600)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	out := f.out.String()
+	for _, w := range []string{"signing page https://approve.example.com/sign.html", "owner on telegram: ES256 " + c.Fingerprint()} {
+		if !strings.Contains(out, w) {
+			t.Fatalf("no %q:\n%s", w, out)
+		}
 	}
 }

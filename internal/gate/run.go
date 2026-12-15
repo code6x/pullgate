@@ -14,6 +14,7 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -654,7 +655,17 @@ func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, 
 		e.Log.Info("auto mode: apply queued", "sha", tip)
 		return AutoQueued, nil
 	}
-	if _, err := e.Spool.SendAs(e.Owners.ListenerGID, nq.Outbox, spool.Message{Kind: spool.KindAsk, Question: nq.ID, Code: c, Expires: nq.Expires, Text: text, Approvers: e.Approval.IDs(e.Approval.Inbox())}); err != nil {
+	m := spool.Message{Kind: spool.KindAsk, Question: nq.ID, Code: c, Expires: nq.Expires, Text: text, Approvers: e.Approval.IDs(e.Approval.Inbox())}
+	if e.Approval.Level == config.LevelSigned {
+		// The level "signed": the channel shows a link to the signing
+		// page with root's record (DESIGN.md section 30).
+		rec, err := commitRecord(nq)
+		if err != nil {
+			return undo(err)
+		}
+		m.Sign = passkey.SignLink(e.Approval.Page, e.Approval.Relying.RPID, rec, text)
+	}
+	if _, err := e.Spool.SendAs(e.Owners.ListenerGID, nq.Outbox, m); err != nil {
 		return undo(err)
 	}
 	e.emit(sink.QuestionSent, sink.Data{SHA: tip, OldSHA: st.Applied})

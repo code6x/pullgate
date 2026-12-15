@@ -155,7 +155,9 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			if kb, ok := rm["inline_keyboard"].([]any); ok && len(kb) > 0 {
 				for _, b := range kb[0].([]any) {
 					bm := b.(map[string]any)
-					sent.Buttons = append(sent.Buttons, telegram.Button{Text: bm["text"].(string), CallbackData: bm["callback_data"].(string)})
+					data, _ := bm["callback_data"].(string)
+					link, _ := bm["url"].(string)
+					sent.Buttons = append(sent.Buttons, telegram.Button{Text: bm["text"].(string), CallbackData: data, URL: link})
 				}
 			}
 		}

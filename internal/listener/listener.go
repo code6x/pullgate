@@ -44,6 +44,11 @@ type Question struct {
 	// Approvers are the IDs that root accepts for this question; none
 	// in a question of an older pullgate.
 	Approvers []string `json:"approvers,omitempty"`
+	// Signed: the question needs a passkey signature; a tap of Apply or
+	// Skip never counts for it.
+	Signed bool `json:"signed,omitempty"`
+	// SignedTexts counts the signed texts passed on for the question.
+	SignedTexts int `json:"signed_texts,omitempty"`
 }
 
 // DriftNotice is a drift notice with the re-apply button that the
@@ -337,17 +342,26 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 		if q := l.find(inst, m.Question); q != nil {
 			return nil // sent already
 		}
-		msg, err := l.TG.SendMessage(ctx, chat, m.Text, []telegram.Button{
+		buttons := []telegram.Button{
 			{Text: "Apply", CallbackData: "a:" + m.Code},
 			{Text: "Skip", CallbackData: "s:" + m.Code},
-		}, 0)
+		}
+		if m.Sign != "" {
+			// The level "signed": only a link to the signing page. Its
+			// result comes back as a message (signed).
+			if !strings.HasPrefix(m.Sign, "https://") {
+				return &telegram.APIError{Method: "outbox", Code: 400, Desc: "the signing link is not https"}
+			}
+			buttons = []telegram.Button{{Text: "Sign with a passkey", URL: m.Sign}}
+		}
+		msg, err := l.TG.SendMessage(ctx, chat, m.Text, buttons, 0)
 		if err != nil {
 			return err
 		}
 		l.st.Questions = append(l.st.Questions, Question{
 			Instance: inst, ID: m.Question, Code: m.Code, MsgID: msg.MessageID,
 			Text: m.Text, TextHash: hash(msg.Text), Expires: m.Expires,
-			Approvers: m.Approvers,
+			Approvers: m.Approvers, Signed: m.Sign != "",
 		})
 		l.Log.Info("question sent", "instance", inst, "question", m.Question)
 		return nil
@@ -562,6 +576,8 @@ func (l *Listener) check(cq *telegram.CallbackQuery) (*Question, string, string)
 	case !l.now().Before(q.Expires):
 		q.Code = ""
 		return nil, "", "expired"
+	case q.Signed:
+		return nil, "", "the question needs a passkey signature"
 	}
 	// A tap of an approver that root will refuse does not use up the
 	// question: it stays open for the approvers that root accepts.
@@ -761,6 +777,10 @@ func (l *Listener) helpText() string {
 // without a name goes to every instance: root leaves out each instance
 // whose approvers do not hold the sender (DESIGN.md section 30). The text of a message is never logged.
 func (l *Listener) command(ctx context.Context, m *telegram.Message) {
+	if strings.HasPrefix(m.Text, SignedPrefix) {
+		l.signed(ctx, m)
+		return
+	}
 	names, why, help, c := l.checkNames(m)
 	if why == doHelp {
 		now := l.now()

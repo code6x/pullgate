@@ -47,6 +47,11 @@ type Message struct {
 	// uses them to leave a question open for them when someone else taps
 	// it; root checks every decision itself.
 	Approvers []string `json:"approvers,omitempty"`
+	// Sign is the link to the signing page with the question record, for
+	// a question at the level "signed" (DESIGN.md section 30). The
+	// channel shows it instead of the Apply and Skip buttons; a tap of
+	// those would be refused.
+	Sign string `json:"sign,omitempty"`
 }
 
 // Approval is one decision in the inbox (DESIGN.md sections 8 and 30).
@@ -61,9 +66,9 @@ type Approval struct {
 	// Approver is the person's ID inside the channel, such as the
 	// Telegram user ID that tapped.
 	Approver string `json:"approver"`
-	// Evidence is the optional proof of the level "signed" (a passkey
-	// signature). This pullgate cannot check one yet, so root refuses
-	// every decision that carries it.
+	// Evidence is the optional proof of the level "signed": a passkey
+	// signature (passkey.Evidence). Root checks it against its own record
+	// of the question.
 	Evidence json.RawMessage `json:"evidence,omitempty"`
 }
 
@@ -359,6 +364,9 @@ func (d Dirs) WriteApproval(a Approval) error {
 	b, err := json.Marshal(a)
 	if err != nil {
 		return err
+	}
+	if len(b) > MaxApproval {
+		return fmt.Errorf("the decision is %d bytes, at most %d", len(b), MaxApproval)
 	}
 	_, err = writeIn(d.Inbox(), b, 0o600, -1, "")
 	return err

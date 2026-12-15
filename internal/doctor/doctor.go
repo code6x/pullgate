@@ -28,6 +28,7 @@ import (
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/instances"
+	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/safedir"
@@ -154,6 +155,7 @@ func Run(ctx context.Context, o *Options) int {
 		if !slices.ContainsFunc(lc.Approvers, func(a config.Approver) bool { return a.Update }) {
 			d.note("listener config", "no [[approver]] has update = true, so nobody can send /update or approve an update of pullgate (the other commands work for every approver). Fix: to update from the chat, set update = true for the owner's [[approver]]")
 		}
+		d.passkeys(lc)
 	}
 	names := []string{}
 	only := o.Names
@@ -1372,4 +1374,28 @@ func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, 
 		return
 	}
 	d.ok(what, plugin.CleanReason(out.Reason))
+}
+
+// passkeys shows [signing] and every [[passkey]] (DESIGN.md section 30):
+// the loader checked each one; this says which ones the host has, so the
+// owner sees a key that should not be there.
+func (d *doc) passkeys(lc *config.Listener) {
+	const what = "passkeys"
+	if lc.Signing == nil || d.o.Public {
+		return
+	}
+	d.ok(what, "signing page "+lc.Signing.Page+", relying party "+lc.Signing.RPID)
+	if lc.Signing.RefuseSyncedPasskeys {
+		d.ok(what, "synced passkeys are refused (refuse_synced_passkeys)")
+	}
+	for _, p := range lc.Passkeys {
+		fp := "?"
+		if c, err := passkey.ParseCredential(p.CredentialID, p.Alg, p.PublicKey); err == nil {
+			fp = c.Fingerprint()
+		}
+		d.ok(what, p.Approver+" on "+p.Channel+": "+p.Alg+" "+fp)
+	}
+	if len(lc.Passkeys) == 0 {
+		d.note(what, "[signing] is set, and no passkey is enrolled. Fix: run as root: pullgate approver add NAME --channel CHANNEL --id ID")
+	}
 }

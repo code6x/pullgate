@@ -1632,9 +1632,16 @@ mount and the user calls, and `RestrictNamespaces=mnt` allows a mount
 namespace. The channel has no capability to use either. Describe of the
 channel runs in the same kind of namespace, so the channel's user never
 runs where root's files show: a channel that is taken over cannot read
-them through `/proc/PID/root` of another process of its user. Until passkeys are built, root refuses every decision
-with evidence and every `signed` config, so a host never falls back to
-`chat` silently.
+them through `/proc/PID/root` of another process of its user. The fifth step is built: the level `signed`. Root rebuilds the
+canonical record of each question from its own state, checks the passkey
+signature over it and the chosen action (every check below, with the
+Go standard library), and writes the sign count under the host-wide lock
+before it acts. `pullgate approver add` enrolls a key on the host only.
+The signing page (`contrib/signing-page`) is a static file; its result
+comes back as a text that the approver sends to the chat, so the chat is
+the relay and the host opens no port. Root refuses evidence on a host
+without `[signing]`, and every `signed` config without a passkey, so a
+host never falls back to `chat` silently.
 
 - **A channel says "approved" for a question that the owner did not
   approve.** At the level `chat` root believes the channel, as it believes
@@ -1664,9 +1671,24 @@ with evidence and every `signed` config, so a host never falls back to
   an error, never a fallback to `chat`.
 - **A planted passkey.** A key enrolled through a channel or a page could
   be the attacker's (like a planted owner ID, T21). Enrollment is only
-  `pullgate approver add` as root on the host: root checks the
-  registration and writes the key into root's `listener.toml`. A channel
-  never takes part. Revocation is removing the entry.
+  `pullgate approver add` as root on the host: root makes a fresh
+  challenge, checks the registration (the challenge, the origin,
+  `rpIdHash`, UP, UV, ES256 or Ed25519), prints the key's fingerprint,
+  and appends a `[[passkey]]` to root's `listener.toml` (the file is
+  checked by the loader before it replaces the old one). A channel never
+  takes part. The page that makes the key is the owner's own static page;
+  a page that an attacker changed during enrollment could plant the
+  attacker's key, so compare the fingerprint with the one the device
+  shows where it can. `pullgate doctor` lists the fingerprint of every
+  enrolled key. Revocation is removing the `[[passkey]]`.
+- **The relay of a signature.** The page shows the signature as a text,
+  and the approver sends it to the chat of the question; the channel
+  writes it into the inbox as the decision's evidence. The chat and the
+  channel can drop or delay it, but not make or change one: root checks
+  it against its own record. The channel still checks that the sender is
+  an approver of the question in the configured chat, so a stranger's
+  text is dropped early. A Telegram tap on a question that needs a
+  signature counts for nothing, in the channel and in root.
 - **A weak signature.** Root checks the type, the exact challenge, the
   exact origin, no cross-origin, the relying party hash, user presence
   and user verification, the credential ID, and ES256 or Ed25519 only. A

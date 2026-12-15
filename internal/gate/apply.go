@@ -12,6 +12,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -122,10 +123,6 @@ func (e *Env) refused(q state.Question, d decision) (string, string) {
 	switch {
 	case a == nil:
 		return "", "no approvers are loaded for this instance (listener.toml)"
-	case len(d.Evidence) > 0:
-		return "", "it carries evidence (a passkey signature), and this pullgate cannot check one"
-	case a.Level != config.LevelChat:
-		return "", "the instance needs the level " + a.Level + ", and the decision is chat"
 	case !q.Allows(d.Action):
 		return "", "the action is not one of the question's"
 	}
@@ -137,7 +134,56 @@ func (e *Env) refused(q state.Question, d decision) (string, string) {
 	if !ok {
 		return "", "the approver is not an [[approver]] of the channel " + ch + " in the approvers of this instance"
 	}
+	// The level comes from the evidence alone: a decision with evidence
+	// is checked as signed and never counts as chat.
+	if len(d.Evidence) == 0 {
+		if a.Level != config.LevelChat {
+			return "", "the instance needs the level " + a.Level + ", and the decision is chat (it has no passkey signature)"
+		}
+		return name, ""
+	}
+	if why := e.checkSigned(q, d.Approval, ch); why != "" {
+		return "", why
+	}
 	return name, ""
+}
+
+// commitRecord is the canonical record of a question (DESIGN.md section
+// 30), from root's own state.
+func commitRecord(q state.Question) ([]byte, error) {
+	acts := q.Actions
+	if len(acts) == 0 {
+		acts = state.QuestionActions
+	}
+	return passkey.Canonical(passkey.CommitRecord{
+		Kind: passkey.KindCommit, QuestionID: q.Code, Host: q.Host, Instance: q.Instance,
+		RepoSHA256: q.RepoSHA256, SHA: q.SHA, OldSHA: q.Base, Actions: acts,
+		TextSHA256: q.TextSHA256, Asked: passkey.Time(q.Asked), Expires: passkey.Time(q.Expires),
+	})
+}
+
+// checkSigned checks the passkey signature of a decision against the
+// record that root rebuilds from its own state, and the sign count under
+// the host-wide lock. It returns why it is refused, or "".
+func (e *Env) checkSigned(q state.Question, d spool.Approval, ch string) string {
+	rec, err := commitRecord(q)
+	if err != nil {
+		return "root cannot make the record of the question: " + err.Error()
+	}
+	if err := passkey.Check(e.Approval.Relying, e.Approval.Credentials(ch, d.Approver), e.counts(), rec, d.Action, d.Evidence); err != nil {
+		if errors.Is(err, passkey.ErrCount) {
+			e.Log.Error("a passkey signature with a sign count that did not grow: maybe a cloned key. Check the key, and remove its [[passkey]] from listener.toml if it is lost", "err", err)
+		}
+		return "the passkey signature is refused: " + err.Error()
+	}
+	return ""
+}
+
+func (e *Env) counts() passkey.Counts {
+	if e.Counts.Dir != "" {
+		return e.Counts
+	}
+	return passkey.Counts{Dir: filepath.Dir(e.Dir.Path)}
 }
 
 // ignoreAll removes every approval while the instance is paused or off.

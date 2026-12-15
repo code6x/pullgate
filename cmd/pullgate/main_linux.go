@@ -24,9 +24,11 @@ import (
 	"github.com/code6x/pullgate/internal/channel"
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/doctor"
+	"github.com/code6x/pullgate/internal/enroll"
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/manager"
+	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/selfupdate"
@@ -66,6 +68,10 @@ commands:
   update [--config FILE]   look for a new release of pullgate, and install
                  one after a tap (pullgate-update.service runs it, as root)
   units          print the units this binary carries, as JSON
+  approver add NAME --channel CHANNEL --id ID [--config FILE]
+                 as root: enroll a passkey of an [[approver]] for the
+                 level "signed"; prints a link to the signing page, reads
+                 the text the page shows, and appends a [[passkey]]
   verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]
                  check a Linux tarball of a pullgate release with its
                  bundle, through verify-gh, against the release workflow
@@ -624,6 +630,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		_, _ = fmt.Fprintln(stdout, string(b))
 		return 0
+	case "approver":
+		return approverCmd(rest[1:], *configDir, *stateDir, euid, stdout, stderr)
 	case "update":
 		uf := flag.NewFlagSet("update", flag.ContinueOnError)
 		uf.SetOutput(io.Discard)
@@ -717,7 +725,13 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 		return 78
 	}
 	host, _ := os.Hostname()
+	level, lerrs := cfg.UpdateLevel(euid)
+	for _, e := range lerrs {
+		log.Warn("update level", "err", e)
+	}
 	u := &selfupdate.Updater{
+		Level:        level,
+		Counts:       passkey.Counts{Dir: stateDir},
 		Base:         cfg.Updates.TestServer,
 		Cfg:          cfg,
 		StateDir:     filepath.Join(stateDir, spool.SelfName),
@@ -760,4 +774,31 @@ func systemctl(log *slog.Logger) selfupdate.Systemctl {
 		}
 		return err
 	}
+}
+
+// approverCmd is "pullgate approver add NAME --channel CHANNEL --id ID"
+// (DESIGN.md section 30, "Enrollment of a passkey").
+func approverCmd(args []string, configDir, stateDir string, euid uint32, stdout, stderr io.Writer) int {
+	if len(args) < 2 || args[0] != "add" {
+		return usageErr(stderr, "give: pullgate approver add NAME --channel CHANNEL --id ID")
+	}
+	af := flag.NewFlagSet("approver", flag.ContinueOnError)
+	af.SetOutput(io.Discard)
+	ch := af.String("channel", "", "")
+	id := af.String("id", "", "")
+	path := af.String("config", filepath.Join(configDir, "listener.toml"), "")
+	if err := af.Parse(args[2:]); err != nil || af.NArg() > 0 || *ch == "" || *id == "" {
+		return usageErr(stderr, "give: pullgate approver add NAME --channel CHANNEL --id ID")
+	}
+	if euid != 0 {
+		_, _ = fmt.Fprintln(stderr, "pullgate approver add: run it as root: it writes listener.toml (exit 77)")
+		return 77
+	}
+	host, _ := os.Hostname()
+	a := &enroll.Add{Path: *path, StateDir: stateDir, Host: host, Name: args[1], Channel: *ch, ID: *id, UID: euid, In: os.Stdin, Out: stdout}
+	if err := a.Run(); err != nil {
+		_, _ = fmt.Fprintln(stderr, "pullgate approver add:", err)
+		return 1
+	}
+	return 0
 }

@@ -15,6 +15,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -51,6 +52,9 @@ type Env struct {
 	// listener.toml (DESIGN.md section 30). nil: every decision of a
 	// channel is refused.
 	Approval *config.Approval
+	// Counts are the sign counts of the passkeys, under the host-wide
+	// lock ("" Dir: the parent of Dir, /var/lib/pullgate).
+	Counts passkey.Counts
 	// Plugins calls the sink that answers the promotion rule (section
 	// 26), as the sink's user; *plugin.Caller is one. nil: the rule
 	// waits.
