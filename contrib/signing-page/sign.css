@@ -1,0 +1,6 @@
+body { font-family: system-ui, sans-serif; max-width: 42rem; margin: 1rem auto; padding: 0 1rem; }
+pre { white-space: pre-wrap; word-break: break-word; background: #f4f4f4; padding: .5rem; }
+td { padding: .1rem .5rem .1rem 0; vertical-align: top; word-break: break-all; }
+button { font-size: 1.1rem; margin: .3rem .5rem .3rem 0; padding: .5rem 1rem; }
+textarea { width: 100%; font-family: monospace; }
+.error { color: #b00020; font-weight: bold; }

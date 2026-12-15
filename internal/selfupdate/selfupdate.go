@@ -10,7 +10,9 @@ package selfupdate
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html"
@@ -28,6 +30,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/source"
@@ -128,6 +131,20 @@ type Updater struct {
 	// Base is the base URL of the source: "" is https://github.com;
 	// [updates] test_server sets a test server on 127.0.0.1.
 	Base string
+
+	// Level is the level of an update: the highest level of any
+	// instance on the host, and the floor of listener.toml (DESIGN.md
+	// section 30, "Update and level"). "" is chat.
+	Level string
+	// Reload, when set, reads Cfg and Level again under the lock of the
+	// updates (from the files on the disk then). A nil Cfg refuses every
+	// decision.
+	Reload func() (*config.Listener, string)
+	// noConfig: Reload could not read listener.toml; every decision and
+	// request is refused.
+	noConfig bool
+	// Counts are the sign counts of the passkeys (Dir: /var/lib/pullgate).
+	Counts passkey.Counts
 
 	// Crash is for tests: when it returns true at a step, the update stops
 	// there at once, as if the host lost power.
@@ -306,6 +323,20 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	if u.Reload != nil {
+		// Under the lock that bootstrap also takes: the approvers, the
+		// passkeys and the level as they are now, so an instance that
+		// bootstrap adds, or a key that the owner removes, while this
+		// waits is counted. A listener.toml that cannot be read leaves
+		// no approver: every decision is refused.
+		lc, level := u.Reload()
+		u.Level = level
+		if lc != nil {
+			u.Cfg = lc
+		} else {
+			u.noConfig = true
+		}
+	}
 	st, err := u.load()
 	if err != nil {
 		// Remove the request, so the path unit does not start this again
@@ -432,7 +463,7 @@ func (u *Updater) allow(cmd, approver string) string {
 	if cmd != spool.CommandUpdate {
 		return "only /update is a request of the updates"
 	}
-	if u.Cfg == nil || len(u.Cfg.Channels) == 0 {
+	if u.noConfig || u.Cfg == nil || len(u.Cfg.Channels) == 0 {
 		return "no approvers are loaded (listener.toml)"
 	}
 	who, ok := u.Cfg.UpdateApprover(u.Cfg.Channels[0].Name, approver)
@@ -452,17 +483,30 @@ func (u *Updater) approval(ctx context.Context, st *State, a spool.Approval) (Re
 		// 30). A refused decision writes nothing: the question stays open.
 		why := ""
 		switch {
-		case len(a.Evidence) > 0:
-			why = "it carries evidence (a passkey signature), and this pullgate cannot check one"
 		case a.Action != "apply" && a.Action != "skip":
 			why = "the action is not one of the question's"
-		case u.Cfg == nil || len(u.Cfg.Channels) == 0:
+		case u.noConfig || u.Cfg == nil || len(u.Cfg.Channels) == 0:
 			why = "no approvers are loaded (listener.toml)"
 		default:
-			if who, ok := u.Cfg.UpdateApprover(u.Cfg.Channels[0].Name, a.Approver); ok {
-				u.Log.Info("decision", "question", q.ID, "action", a.Action, "approver", who.Name)
-			} else {
-				why = "the approver is not an [[approver]] of the channel " + u.Cfg.Channels[0].Name + " with update = true"
+			ch := u.Cfg.Channels[0].Name
+			who, ok := u.Cfg.UpdateApprover(ch, a.Approver)
+			switch {
+			case !ok:
+				why = "the approver is not an [[approver]] of the channel " + ch + " with update = true"
+			case len(a.Evidence) == 0 && (q.Level == config.LevelSigned || u.Level == config.LevelSigned):
+				why = "the update needs the level signed, and the decision is chat (it has no passkey signature)"
+			case len(a.Evidence) > 0:
+				// The level comes from the evidence alone.
+				rec, err := record(q)
+				if err == nil {
+					err = passkey.Check(u.Cfg.Signing.Relying(), u.Cfg.Credentials(ch, a.Approver), u.Counts, rec, a.Action, a.Evidence)
+				}
+				if err != nil {
+					why = "the passkey signature is refused: " + err.Error()
+				}
+			}
+			if why == "" {
+				u.Log.Info("decision", "question", q.ID, "action", a.Action, "approver", who.Name, "signed", len(a.Evidence) > 0)
 			}
 		}
 		if why != "" {
@@ -650,11 +694,19 @@ func (u *Updater) look(ctx context.Context, st *State, requested bool) (Result, 
 	}
 	// A newer release that passed every check.
 	if q := st.Question; q != nil {
-		if q.Version == f.Version && q.SHA256 == f.SHA256 {
+		// A question asked at another level than the host's now (an
+		// instance moved to "signed", or back) cannot be decided as it
+		// is: ask again.
+		if q.Version == f.Version && q.SHA256 == f.SHA256 && (q.Level == config.LevelSigned) == (u.Level == config.LevelSigned) {
 			if requested {
 				// Send it again: the listener sends it only when it does
 				// not know it yet (for example it lost the message).
-				u.send(spool.Message{Kind: spool.KindAsk, Question: q.ID, Code: q.Code, Expires: q.Expires, Text: u.questionText(f)})
+				if q.Text == "" {
+					q.Text = u.head() + "\n" + u.questionText(f) // a question of an older pullgate
+				}
+				if err := u.sendQuestion(q); err != nil {
+					u.Log.Error("write to the outbox", "kind", spool.KindAsk, "err", err)
+				}
 				u.reply(q.ID, "The question for "+message.Code(q.Version)+" is still open.")
 			}
 			return ResChecked, nil
@@ -699,20 +751,56 @@ func (u *Updater) ask(st *State, f found) (Result, error) {
 		return "", err
 	}
 	now := u.now()
-	q := &Question{ID: st.NextID, Code: c, Version: f.Version, SHA256: f.SHA256, Asked: now, Expires: now.Add(QuestionTTL)}
+	q := &Question{ID: st.NextID, Code: c, Version: f.Version, SHA256: f.SHA256, Asked: now, Expires: now.Add(QuestionTTL),
+		Host: u.Host, Installed: u.Version, Text: u.head() + "\n" + u.questionText(f)}
+	if u.Level == config.LevelSigned {
+		q.Level = config.LevelSigned
+	}
 	st.NextID++
 	st.Question = q
 	if err := u.save(st); err != nil {
 		return "", err
 	}
-	m := spool.Message{Kind: spool.KindAsk, Question: q.ID, Code: c, Expires: q.Expires, Text: u.head() + "\n" + u.questionText(f)}
-	if _, err := u.Spool.Send(u.Owners.ListenerGID, m); err != nil {
+	if err := u.sendQuestion(q); err != nil {
 		st.Question = nil
 		_ = u.save(st)
 		return "", fmt.Errorf("write the update question to the outbox: %w", err)
 	}
 	u.Log.Info("asked", "version", f.Version, "sha256", f.SHA256, "question", q.ID)
 	return ResAsked, nil
+}
+
+// record is the canonical update record of a question (DESIGN.md
+// section 30), from root's own state.
+func record(q *Question) ([]byte, error) {
+	return passkey.Canonical(passkey.UpdateRecord{
+		Kind: passkey.KindUpdate, QuestionID: q.Code, Host: q.Host, Version: q.Version,
+		FileSHA256: q.SHA256, Installed: q.Installed, Actions: []string{"apply", "skip"},
+		TextSHA256: textSHA256(q.Text), Asked: passkey.Time(q.Asked), Expires: passkey.Time(q.Expires),
+	})
+}
+
+func textSHA256(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
+}
+
+// sendQuestion writes the question to the outbox, with the link to the
+// signing page at the level "signed".
+func (u *Updater) sendQuestion(q *Question) error {
+	m := spool.Message{Kind: spool.KindAsk, Question: q.ID, Code: q.Code, Expires: q.Expires, Text: q.Text}
+	if q.Level == config.LevelSigned {
+		if u.Cfg == nil || u.Cfg.Signing == nil {
+			return errors.New("the update needs the level signed, and listener.toml has no [signing]")
+		}
+		rec, err := record(q)
+		if err != nil {
+			return err
+		}
+		m.Sign = passkey.SignLink(u.Cfg.Signing.Page, u.Cfg.Signing.RPID, rec, q.Text)
+	}
+	_, err := u.Spool.Send(u.Owners.ListenerGID, m)
+	return err
 }
 
 // questionText is the question, without the head.

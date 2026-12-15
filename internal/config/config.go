@@ -17,6 +17,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/passkey"
 )
 
 // Modes and failure modes.
@@ -920,8 +921,17 @@ type Listener struct {
 	// ChatID and APIURL hold the values of the Telegram channel.
 	Channels  []Channel  `toml:"channel"`
 	Approvers []Approver `toml:"approver"`
-	// ApprovalLevel is the floor of every instance: "chat" (default).
+	// ApprovalLevel is the floor of every instance: "chat" (default) or
+	// "signed".
 	ApprovalLevel string `toml:"approval_level"`
+	// Signing is the relying party of the passkeys (the level "signed",
+	// DESIGN.md section 30): [signing].
+	Signing *Signing `toml:"signing"`
+	// Passkeys are the enrolled passkeys of the approvers: [[passkey]].
+	// pullgate approver add appends them.
+	Passkeys []Passkey `toml:"passkey"`
+	// creds are the Passkeys, checked: channel -> approver ID -> keys.
+	creds map[string]map[string][]passkey.Credential
 	// Legacy is set when the file uses the old keys.
 	Legacy bool `toml:"-"`
 }

@@ -25,6 +25,25 @@ update = true          # may send /update and approve an update
 # The old keys owner_id, chat_id, api_url and token_file at the top still
 # work until at least 2027-06-30; pullgate doctor prints this form for them.
 
+# The level "signed" (DESIGN.md section 30): each decision is signed with
+# a passkey on the signing page (contrib/signing-page), on a site that you
+# control. Default level: "chat".
+# approval_level = "signed"   # at the top of the file, before any table: the floor
+# [signing]
+# rp_id = "example.com"
+# origin = "https://approve.example.com"
+# page = "https://approve.example.com/index.html"
+# refuse_synced_passkeys = true
+#
+# pullgate approver add NAME --channel CHANNEL --id ID appends the
+# passkeys here, one [[passkey]] for each key:
+# [[passkey]]
+# approver = "owner"
+# channel = "telegram"
+# credential_id = "..."
+# alg = "ES256"
+# public_key = "..."
+
 # Updates of pullgate itself (DESIGN.md section 15). All keys are optional.
 # [updates]
 # check = false               # no daily notice of new releases; /update still works

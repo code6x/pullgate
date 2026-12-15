@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<title>pullgate: sign</title>
+<link rel="stylesheet" href="sign.css">
+</head>
+<body>
+<h1>pullgate</h1>
+<p id="error" class="error" hidden></p>
+<section id="question" hidden>
+  <h2 id="what"></h2>
+  <table id="fields"></table>
+  <p>The text of the question:</p>
+  <pre id="text"></pre>
+  <p>Read it. Then sign one action with your passkey:</p>
+  <div id="actions"></div>
+</section>
+<section id="register" hidden>
+  <h2>Make a passkey</h2>
+  <p>For <b id="user"></b>. The host checks it when you paste the text below into <code>pullgate approver add</code>.</p>
+  <button id="make" type="button">Make the passkey</button>
+</section>
+<section id="result" hidden>
+  <p id="result-help"></p>
+  <textarea id="out" readonly rows="8"></textarea>
+  <button id="copy" type="button">Copy</button>
+</section>
+<script src="sign.js"></script>
+</body>
+</html>

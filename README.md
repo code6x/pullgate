@@ -978,8 +978,46 @@ of `listener.toml` still work until at least 2027-06-30 (and for six
 releases after 0.12.0). `pullgate doctor` prints the exact
 `[[channel]]` and `[[approver]]` that replace them.
 
-`approval_level = "signed"` (a passkey signature) is not built yet: it is
-an error for now.
+**Signed approvals.** At the level `chat` (the default) the channel's
+word that an approver tapped is enough. At the level `signed` the
+approver signs each decision with a passkey (a security key, or the
+passkey of a phone), so a stolen chat account or a broken channel cannot
+approve. Root checks the signature against its own record of the
+question. To use it:
+
+1. Put the signing page (`contrib/signing-page/`: `index.html`,
+   `sign.js`, `sign.css`) on an https site that you control, for example
+   `https://approve.example.com/`. It is a static page; it sends nothing
+   to any server.
+2. Tell the host where it is, in `listener.toml`:
+
+   ```toml
+   [signing]
+   rp_id = "example.com"                      # your domain
+   origin = "https://approve.example.com"     # the site of the page
+   page = "https://approve.example.com/index.html"
+   # refuse_synced_passkeys = true            # only keys that cannot be copied
+   ```
+
+3. Enroll each approver's passkey on the host, as root:
+
+   ```sh
+   pullgate approver add owner --channel telegram --id 123456789
+   ```
+
+   It prints a link. Open it on the device with the passkey, make the
+   passkey, and paste the text that the page shows back into the
+   command. It prints the key's fingerprint and adds a `[[passkey]]` to
+   `listener.toml`. To revoke a key, remove its `[[passkey]]`.
+4. Set `approval_level = "signed"` in an instance config, or in
+   `listener.toml` for every instance.
+
+A question then has one button, "Sign with a passkey". It opens the page,
+which shows the host, the instance, the full commit and the text of the
+question. Tap "Sign apply" or "Sign skip", then send the text that the
+page shows to the chat. Apply and Skip taps count for nothing on such a
+question. `/update` needs `signed` when any instance on the host does.
+Commands (`/check`, `/pause`, …) never need a signature.
 
 **How the channel runs.** `pullgate-listen.service` starts
 `pullgate channel-exec` as root, inside the sandbox of the unit. It checks the channel plugin of
