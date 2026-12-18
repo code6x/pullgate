@@ -54,6 +54,9 @@ const (
 	// NoticeGap is the least time between two notices "A reboot is
 	// needed".
 	NoticeGap = 24 * time.Hour
+	// MarkerTTL is how long a marker waits for an outbox that takes
+	// "Up again". After that it is dropped.
+	MarkerTTL = 24 * time.Hour
 	// CommandTimeout is the time limit of the reboot command.
 	CommandTimeout = 2 * time.Minute
 )
@@ -572,6 +575,7 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who, ch s
 		return ResRefused, nil
 	}
 	now = r.now()
+	prevAt, prevReboots, prevLast := st.RebootAt, st.Reboots, st.Last
 	st.Marker = &Marker{BootID: boot, At: now, By: strings.Join(q.By, ", "), Tapped: who, Channel: ch}
 	st.RebootAt = now
 	st.Reboots = append(recentReboots(st, now), now)
@@ -585,7 +589,8 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who, ch s
 	if ctx.Err() != nil {
 		// Stopped before the command: fail closed, no reboot.
 		r.Log.Warn("stopped before the reboot command; nothing was rebooted")
-		st.Marker, st.Last = nil, nil
+		// Nothing started: this does not count toward the limits.
+		st.Marker, st.RebootAt, st.Reboots, st.Last = nil, prevAt, prevReboots, prevLast
 		if err := r.save(st); err != nil {
 			return "", err
 		}
@@ -862,6 +867,13 @@ func (r *Rebooter) afterBoot(st *State) (Result, error) {
 		lines = append(lines, hc)
 	}
 	if _, ok := r.send(spool.Message{Kind: spool.KindNotice, Text: strings.Join(lines, "\n")}); !ok {
+		if now.Sub(m.At) > MarkerTTL {
+			// No channel took it for a day: drop it, so that an old
+			// "Up again" does not come weeks later.
+			r.Log.Warn("up again, but no outbox took the message for a day; dropped", "asked_by", m.By)
+			st.Marker = nil
+			return ResNothing, r.save(st)
+		}
 		// Kept: the next timer run tries again.
 		r.Log.Error("up again, but the message could not be written to any outbox; the next run tries again", "asked_by", m.By)
 		return ResNothing, nil

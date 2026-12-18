@@ -724,8 +724,12 @@ func TestStoppedBeforeTheCommand(t *testing.T) {
 	if res := f.run(ctx); res != ResRefused {
 		t.Fatalf("got %s", res)
 	}
-	if len(f.commands()) != 0 || f.state().Marker != nil {
+	st := f.state()
+	if len(f.commands()) != 0 || st.Marker != nil {
 		t.Fatal("nothing ran, no marker")
+	}
+	if len(st.Reboots) != 0 || !st.RebootAt.IsZero() || st.Last != nil {
+		t.Fatalf("a stop before the command does not count: %+v", st)
 	}
 }
 
@@ -769,6 +773,32 @@ func TestUpAgainIsKeptWhenItCannotBeSent(t *testing.T) {
 	f.r.Cfg = cfg
 	if res := f.run(context.Background()); res != ResUp || f.state().Marker != nil {
 		t.Fatalf("the next run sends it: %s", res)
+	}
+}
+
+// TestOldMarkerIsDropped: a marker that no outbox took for a day is
+// dropped, so an old "Up again" does not come much later.
+func TestOldMarkerIsDropped(t *testing.T) {
+	f := newFix(t)
+	st := f.state()
+	st.Marker = &Marker{BootID: bootA, At: f.now, By: "owner", Tapped: "owner"}
+	if err := f.r.save(st); err != nil {
+		t.Fatal(err)
+	}
+	f.write("boot_id", bootB)
+	f.r.Reload = func() (*config.Listener, string) { return nil, config.LevelSigned }
+	f.now = f.now.Add(MarkerTTL - time.Minute)
+	f.run(context.Background())
+	if f.state().Marker == nil {
+		t.Fatal("kept within MarkerTTL")
+	}
+	f.now = f.now.Add(2 * time.Minute)
+	f.run(context.Background())
+	if f.state().Marker != nil {
+		t.Fatal("dropped after MarkerTTL")
+	}
+	if len(f.out()) != 0 {
+		t.Fatal("nothing was sent")
 	}
 }
 
