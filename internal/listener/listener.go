@@ -442,6 +442,9 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			return nil
 		}
 		q.Code = "" // closed: a tap after this never counts
+		// Root decided, or closed it: the name of a tap here may not be
+		// the decision that counted.
+		q.DecidedBy = ""
 		q.Text = m.Text
 		return l.TG.EditMessageText(ctx, chat, q.MsgID, m.Text)
 	case spool.KindReply:

@@ -1117,6 +1117,24 @@ func TestASkipTapNamesTheApprover(t *testing.T) {
 	}
 }
 
+// TestRootsEditForgetsTheName: after a tap here, root's edit (a decision
+// on another channel won, or root closed the question) means the tap here
+// may not be the one that counted: a late tap gets the old text.
+func TestRootsEditForgetsTheName(t *testing.T) {
+	f := newL(t)
+	msg := f.ask(1, code)
+	f.tap(helper, chat, msg, "a:"+code)
+	if _, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindEdit, Question: 1, Text: "pullgate on <b>example-host</b>\nThis question was decided by owner on the channel backup."}); err != nil {
+		t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	f.tap(owner, chat, msg, "a:"+code)
+	ans := f.tg.CallbackAnswers()
+	if got := ans[len(ans)-1]; got != Closed {
+		t.Fatalf("a late tap after root's edit: %q", got)
+	}
+}
+
 // TestAClosedQuestionNamesNobody: a question that root closed (an edit
 // of the outbox, not a tap in this chat) answers a late tap with the old
 // text: the channel does not know the name.

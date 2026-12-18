@@ -119,8 +119,9 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 	}
 	// The same events as an apply, with sha = old_sha (DESIGN.md section
 	// 28).
-	e.emit(sink.Approved, sink.Data{SHA: sha, OldSHA: sha})
-	e.emit(sink.ApplyStarted, sink.Data{SHA: sha, OldSHA: sha, Deployment: dep})
+	who := approverOf(st, sha)
+	e.emit(sink.Approved, sink.Data{SHA: sha, OldSHA: sha, Approver: who})
+	e.emit(sink.ApplyStarted, sink.Data{SHA: sha, OldSHA: sha, Deployment: dep, Approver: who})
 	t, err := e.newTrees()
 	if err != nil {
 		return "", err
@@ -138,7 +139,7 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 		e.emit(sink.Applied, sink.Data{SHA: sha, OldSHA: sha, Deployment: dep})
 		e.clearDrift()
 		e.Log.Info("applied again", "sha", sha)
-		e.reply(q.ID, e.withHost(ctx, withReport("✅ Applied "+code(sha)+" again. The next drift run checks the host.", report)))
+		e.reply(q.ID, e.withHost(ctx, withReport("✅ Applied "+code(sha)+" again"+by(who)+". The next drift run checks the host.", report)))
 		return Applied, nil
 	}
 	st.Held, st.InProgress = sha, nil
