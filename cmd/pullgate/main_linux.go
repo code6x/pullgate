@@ -83,6 +83,13 @@ commands:
                  as root: enroll a passkey of an [[approver]] for the
                  level "signed"; prints a link to the signing page, reads
                  the text the page shows, and appends a [[passkey]]
+  approver pair NAME [--channel CHANNEL] [--update] [--config FILE]
+                 as root: add an [[approver]] from a one-time code that
+                 the person sends to the bot in a private chat (the unit
+                 of the channel stops while the code is read)
+  approver remove NAME [--channel CHANNEL] [--config FILE]
+                 as root: remove the [[approver]] and [[passkey]] tables
+                 of a person, and restart the running channel units
   verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]
                  check a Linux tarball of a pullgate release with its
                  bundle, through verify-gh, against the release workflow
@@ -842,6 +849,46 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 	return done(log, string(res), err)
 }
 
+// approverPairRemove is "pullgate approver pair NAME [--channel CHANNEL]
+// [--update]" and "pullgate approver remove NAME [--channel CHANNEL]".
+func approverPairRemove(args []string, configDir, stateDir string, euid uint32, stdout, stderr io.Writer) int {
+	op := args[0]
+	use := "give: pullgate approver pair NAME [--channel CHANNEL] [--update]"
+	if op == "remove" {
+		use = "give: pullgate approver remove NAME [--channel CHANNEL]"
+	}
+	af := flag.NewFlagSet("approver", flag.ContinueOnError)
+	af.SetOutput(io.Discard)
+	ch := af.String("channel", "", "")
+	upd := af.Bool("update", false, "")
+	path := af.String("config", filepath.Join(configDir, "listener.toml"), "")
+	if err := af.Parse(args[2:]); err != nil || af.NArg() > 0 || (op == "remove" && *upd) {
+		return usageErr(stderr, use)
+	}
+	if euid != 0 {
+		_, _ = fmt.Fprintf(stderr, "pullgate approver %s: run it as root: it writes listener.toml (exit 77)\n", op)
+		return 77
+	}
+	log := slog.New(slog.NewTextHandler(stderr, nil))
+	sc := enroll.Systemctl(systemctl(log))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var err error
+	if op == "pair" {
+		p := &enroll.Pair{Path: *path, ConfigDir: configDir, StateDir: stateDir, Name: args[1], Channel: *ch, Update: *upd, UID: euid, Out: stdout, Systemctl: sc,
+			Active: func(ctx context.Context, unit string) bool { return sc(ctx, "is-active", "--quiet", unit) == nil }}
+		err = p.Run(ctx)
+	} else {
+		r := &enroll.Remove{Path: *path, ConfigDir: configDir, StateDir: stateDir, Name: args[1], Channel: *ch, UID: euid, Out: stdout, Systemctl: sc}
+		err = r.Run(ctx)
+	}
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "pullgate approver %s: %v\n", op, err)
+		return 1
+	}
+	return 0
+}
+
 // systemctl runs systemctl, at most 2 minutes.
 func systemctl(log *slog.Logger) selfupdate.Systemctl {
 	return func(parent context.Context, args ...string) error {
@@ -862,10 +909,15 @@ func systemctl(log *slog.Logger) selfupdate.Systemctl {
 }
 
 // approverCmd is "pullgate approver add NAME --channel CHANNEL --id ID"
-// (DESIGN.md section 30, "Enrollment of a passkey").
+// (DESIGN.md section 30, "Enrollment of a passkey"), and "pullgate
+// approver pair|remove NAME" ("Pairing an approver", "Removing an
+// approver").
 func approverCmd(args []string, configDir, stateDir string, euid uint32, stdout, stderr io.Writer) int {
+	if len(args) >= 2 && (args[0] == "pair" || args[0] == "remove") {
+		return approverPairRemove(args, configDir, stateDir, euid, stdout, stderr)
+	}
 	if len(args) < 2 || args[0] != "add" {
-		return usageErr(stderr, "give: pullgate approver add NAME --channel CHANNEL --id ID")
+		return usageErr(stderr, "give: pullgate approver add NAME --channel CHANNEL --id ID, pullgate approver pair NAME [--channel CHANNEL] [--update], or pullgate approver remove NAME [--channel CHANNEL]")
 	}
 	af := flag.NewFlagSet("approver", flag.ContinueOnError)
 	af.SetOutput(io.Discard)

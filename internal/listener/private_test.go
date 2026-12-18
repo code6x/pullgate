@@ -351,3 +351,39 @@ func TestPrivateAMissingCopyThatNeverComes(t *testing.T) {
 		t.Fatal("the outbox file goes")
 	}
 }
+
+// TestARemovedApproverCanDoNothing: after pullgate approver remove the
+// channel restarts with the new config. The removed person's old buttons
+// and commands then do nothing, also in their own private chat and on a
+// copy sent before the removal (code6x/pullgate#164).
+func TestARemovedApproverCanDoNothing(t *testing.T) {
+	f := newPrivate(t)
+	got := f.askPrivate(1, code, strconv.Itoa(owner), strconv.Itoa(helper))
+	// The restart: the same state, a config without the helper.
+	cfg := *f.l.Cfg
+	cfg.Approvers = cfg.Approvers[:1]
+	f.l = &Listener{Cfg: &cfg, TG: f.l.TG, Log: f.l.Log, Now: f.l.Now}
+	if err := f.l.Load(); err != nil {
+		t.Fatal(err)
+	}
+	n := len(f.tg.Messages())
+	f.tap(helper, helper, got[helper], "a:"+code)
+	f.tap(helper, helper, got[helper], "s:"+code)
+	for _, text := range []string{"/status", "/pause " + inst, "/resume " + inst, "/help"} {
+		f.say(helper, helper, text, false)
+	}
+	if es := f.approvals(); len(es) != 0 {
+		t.Fatalf("a removed approver's tap must not count: %+v", es)
+	}
+	if f.d.HasCheck() {
+		t.Fatal("a removed approver's command must write no request")
+	}
+	if s := f.sentSince(n); len(s) != 0 {
+		t.Fatalf("a removed approver gets no reply: %+v", s)
+	}
+	// The owner still decides.
+	f.tap(owner, owner, got[owner], "a:"+code)
+	if es := f.approvals(); len(es) != 1 || es[0].Approval.Approver != strconv.Itoa(owner) {
+		t.Fatalf("the owner's tap counts: %+v", es)
+	}
+}

@@ -4333,7 +4333,8 @@ narrowly than root:
   the channel only its own settings, on stdin. A channel that is added
   later is hidden from the others in the same way;
 - its secret (a bot token, for example) is a file that only its user can
-  read; root never reads it.
+  read; root never reads it, except during `pullgate approver pair`
+  ("Pairing and removing an approver").
 
 At the level `chat`, root must believe the channel's word that the
 approver tapped, as it believes the listener today (rule 4). The level
@@ -4507,6 +4508,73 @@ private_chats = true          # instead of chat_id
   18).
 - A host has one `getUpdates` loop for the bot, so there is no conflict,
   and the channel can edit all copies at once.
+
+### Pairing and removing an approver
+
+`pullgate approver pair NAME [--channel CHANNEL] [--update]` adds an
+`[[approver]]` for a Telegram channel, as root, without a typed ID:
+
+- It refuses a name that is not valid or that the channel has already,
+  and a channel that is not channel-telegram.
+- **Root reads the bot token.** Only one `getUpdates` loop may run for a
+  bot, so root stops the channel's unit (`pullgate-listen.service` for
+  the first channel, `pullgate-channel@CHANNEL.service` for the others)
+  (always: a unit that is starting again would read Telegram too), reads
+  the token itself, and reads Telegram with it. The token is the
+  channel's `secret_file`, else the credential file of its unit
+  (`CONFIG_DIR/bot-token` for the first channel,
+  `CONFIG_DIR/channel-CHANNEL.secret` for the others). Root opens it
+  without following a link, in folders that only root can write, and
+  takes only a regular file with no rights for group or others, of at
+  most 4 KiB, in the shape of a token. It prints the bot's name, so that
+  a swapped token shows. It starts the unit again when it ends, also on
+  an error, if the unit was running before. For at most 10 minutes the
+  channel does not run: no questions go out, and taps and commands on
+  this channel are lost (pairing reads them). A `pair` that is killed
+  leaves the unit stopped: start it with `systemctl start`.
+- It makes a one-time code, as bootstrap does (section 17): 8 random
+  digits, valid for 10 minutes. The code counts only in a private chat
+  with the bot, from a person (not a bot). A code from a group or a
+  channel uses the code up. Five wrong codes stop it. A timeout, a
+  wrong code, a group, or an ID that is an approver of the channel
+  already writes nothing.
+- It appends `# Paired by pullgate approver pair on DATE.` and the
+  `[[approver]]` (with `update = true` when `--update` is given) to
+  `listener.toml`. The write is the one of `pullgate approver add`: under
+  the host-wide lock, only when the file did not change since it was
+  read, through a temporary file with the same owner and mode, checked
+  by the loader before the rename.
+- It sends "you are paired as the approver NAME" to the new approver.
+  With `chat_id`, it says that the approver must be in that chat too.
+
+`pullgate approver remove NAME [--channel CHANNEL]` removes the
+`[[approver]]` tables of NAME (on one channel, or on all) and the
+`[[passkey]]` tables of NAME on those channels, as root:
+
+- It refuses while an instance config (every `CONFIG_DIR/NAME.toml`,
+  listed in `listener.toml` or not) names NAME in `approvers` and NAME
+  would be gone from every channel, and it names the file.
+- It refuses when an instance that can be approved today could not be
+  after the removal (for example at the level `signed`, when NAME held
+  the only passkey), and names the file.
+- It refuses a `listener.toml` with the old keys at the top (as `pair`
+  does): first replace them with the `[[channel]]` and `[[approver]]`
+  that `pullgate doctor` prints.
+- It removes only the exact lines of each table: the header, the keys,
+  and the comment that pullgate wrote just before it. It refuses a table
+  with a key that it does not know, and approvers or passkeys that are
+  not written as `[[approver]]` or `[[passkey]]` tables (for example an
+  inline array). Then the file is edited by hand.
+- It loads the result and checks that exactly these tables are gone,
+  before the rename (the same write as above). The flags `update` and
+  `reboot` go with the table.
+- It restarts the running channel units (`systemctl try-restart`), so
+  the channel drops the person's taps and commands, also on copies sent
+  before. It restarts them also when a step after the write of the file
+  failed. Root checks every decision against the approvers that it loads
+  for each run, so root refuses them at once.
+
+After an edit of `listener.toml` by hand, restart the channel units.
 
 ### Notices
 

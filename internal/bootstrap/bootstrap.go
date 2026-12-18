@@ -503,6 +503,26 @@ func newCode() (string, error) {
 // pair prints a one-time code and waits for it in a private chat with the
 // bot. It returns the user and the chat of the message that carries it.
 func (o *Options) pair(ctx context.Context, tg *telegram.Client, bot string) (int64, int64, error) {
+	return Pair(ctx, tg, PairOptions{Bot: bot, TTL: o.PairTTL, Poll: o.PollSeconds, Now: o.Now, Say: o.say, Again: "pullgate bootstrap"})
+}
+
+// PairOptions are the parts of one pairing.
+type PairOptions struct {
+	Bot   string                        // the bot's user name, for the text
+	TTL   time.Duration                 // how long the code works
+	Poll  int                           // the long poll, in seconds
+	Now   func() time.Time              // the clock
+	Say   func(format string, a ...any) // prints to the owner on the host
+	Again string                        // the command to run again, in errors
+}
+
+// Pair prints a one-time code and waits for it in a private chat with the
+// bot (DESIGN.md section 17). It returns the user and the chat of the
+// message that carries it. A wrong code (MaxWrong of them), a code from a
+// group, a channel or a bot, and a timeout are errors: the caller writes
+// nothing. Nobody types or pastes an ID. The listener must not poll the
+// same bot meanwhile.
+func Pair(ctx context.Context, tg *telegram.Client, p PairOptions) (int64, int64, error) {
 	code, err := newCode()
 	if err != nil {
 		return 0, 0, err
@@ -515,7 +535,7 @@ func (o *Options) pair(ctx context.Context, tg *telegram.Client, bot string) (in
 	for range 1000 { // a batch has at most 100 updates
 		old, err := tg.GetUpdates(ctx, offset, 0)
 		if err != nil {
-			return 0, 0, fmt.Errorf("read the updates: %w. Fix: stop pullgate-listen.service while bootstrap runs", err)
+			return 0, 0, fmt.Errorf("read the updates: %w. Fix: stop the unit of the channel (pullgate-listen.service) while %s runs", err, p.Again)
 		}
 		if len(old) == 0 {
 			break
@@ -524,16 +544,16 @@ func (o *Options) pair(ctx context.Context, tg *telegram.Client, bot string) (in
 			offset = u.UpdateID + 1
 		}
 	}
-	deadline := o.Now().Add(o.PairTTL)
-	o.say("Pairing: in Telegram, open a private chat with @%s and send this code:\n\n    %s %s\n\nIt works once, until %s. Nobody needs to type an ID.",
-		bot, code[:4], code[4:], deadline.Format("15:04"))
+	deadline := p.Now().Add(p.TTL)
+	p.Say("Pairing: in Telegram, open a private chat with @%s and send this code:\n\n    %s %s\n\nIt works once, until %s. Nobody needs to type an ID.",
+		p.Bot, code[:4], code[4:], deadline.Format("15:04"))
 	wrong := 0
 	for {
-		left := deadline.Sub(o.Now())
+		left := deadline.Sub(p.Now())
 		if left <= 0 {
-			return 0, 0, errors.New("the code did not come in time. Nothing was written. Fix: run pullgate bootstrap again")
+			return 0, 0, fmt.Errorf("the code did not come in time. Nothing was written. Fix: run %s again", p.Again)
 		}
-		wait := min(o.PollSeconds, int(left/time.Second))
+		wait := min(p.Poll, int(left/time.Second))
 		ups, err := tg.GetUpdates(ctx, offset, wait)
 		if err != nil {
 			return 0, 0, fmt.Errorf("read the updates: %w. Nothing was written", err)
@@ -556,12 +576,12 @@ func (o *Options) pair(ctx context.Context, tg *telegram.Client, bot string) (in
 			if subtle.ConstantTimeCompare([]byte(got), []byte(code)) != 1 {
 				wrong++
 				if wrong >= MaxWrong {
-					return 0, 0, fmt.Errorf("%d wrong codes came. Someone else may be trying. Nothing was written. Fix: run pullgate bootstrap again", wrong)
+					return 0, 0, fmt.Errorf("%d wrong codes came. Someone else may be trying. Nothing was written. Fix: run %s again", wrong, p.Again)
 				}
 				continue
 			}
 			if m.Chat.Type != "private" || m.From == nil || m.From.IsBot || m.From.ID <= 0 || m.From.ID != m.Chat.ID {
-				return 0, 0, errors.New("the code came from a group or a channel, not from a private chat. The code is used up and nothing was written. Fix: run pullgate bootstrap again, and send the new code in the private chat with the bot")
+				return 0, 0, fmt.Errorf("the code came from a group or a channel, not from a private chat. The code is used up and nothing was written. Fix: run %s again, and send the new code in the private chat with the bot", p.Again)
 			}
 			// Confirm the updates, so the listener does not see the code.
 			_, _ = tg.GetUpdates(ctx, offset, 0)
