@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -413,6 +415,28 @@ func TestApproverPairRefusesTheTokenFile(t *testing.T) {
 				t.Fatal(err)
 			}
 		},
+		"a FIFO": func(_ *pairFx, tok string) {
+			if err := os.Remove(tok); err != nil {
+				t.Fatal(err)
+			}
+			if err := syscall.Mkfifo(tok, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"a folder that others can write": func(f *pairFx, tok string) {
+			open := filepath.Join(f.dir, "open")
+			if err := os.Mkdir(open, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(open, 0o777); err != nil {
+				t.Fatal(err)
+			}
+			moved := filepath.Join(open, "bot-token")
+			if err := os.Rename(tok, moved); err != nil {
+				t.Fatal(err)
+			}
+			f.write(strings.Replace(f.read(), strconv.Quote(tok), strconv.Quote(moved), 1))
+		},
 		"no token": func(_ *pairFx, tok string) {
 			if err := os.WriteFile(tok, []byte("not a token\n"), 0o600); err != nil {
 				t.Fatal(err)
@@ -536,4 +560,32 @@ func TestApproverRemoveRefusesMore(t *testing.T) {
 			t.Fatalf("an unknown channel must be refused: %v", err)
 		}
 	})
+}
+
+// TestApproverRemoveWarnsOfTheFlags: the last approver with update = true
+// (or reboot = true) is removed (a lost phone must be easy to remove),
+// with a warning that nobody can approve /update (or /reboot) now.
+func TestApproverRemoveWarnsOfTheFlags(t *testing.T) {
+	for _, key := range []string{"update", "reboot"} {
+		t.Run(key, func(t *testing.T) {
+			f := newPairFx(t, "")
+			body := f.withSecondAdmin()
+			body = strings.Replace(body, "id = \"111\"\nupdate = true\n", "id = \"111\"\n", 1)
+			body = strings.Replace(body, "id = \"444\"\n", "id = \"444\"\n"+key+" = true\n", 1)
+			if key == "reboot" {
+				body = strings.Replace(body, "id = \"111\"\n", "id = \"111\"\nupdate = true\n", 1)
+			}
+			f.write(body)
+			f.load()
+			if err := f.remove("second-admin", ""); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(f.out.String(), "WARNING: no approver has "+key+" = true") {
+				t.Fatalf("a warning:\n%s", f.out.String())
+			}
+			if _, ok := f.load().ApproverFor("telegram", "444"); ok {
+				t.Fatal("the approver must be gone")
+			}
+		})
+	}
 }

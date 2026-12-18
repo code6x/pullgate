@@ -1087,7 +1087,8 @@ The person who sends it becomes the approver `second-admin`: nobody
 types an ID. Without `--update` they cannot approve `/update`.
 `remove` takes out the `[[approver]]` and its `[[passkey]]` tables. It
 refuses while an instance config names the person in `approvers`, and
-says which file. Both restart the channel. If you edit `listener.toml`
+says which file. `pair` starts the channel again if it ran before, and
+`remove` restarts the running channels. If you edit `listener.toml`
 by hand, restart the channel units after it
 (`systemctl restart pullgate-listen.service`, and
 `pullgate-channel@NAME.service` for each other channel).

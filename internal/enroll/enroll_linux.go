@@ -199,6 +199,7 @@ func writeChecked(path, stateDir string, uid uint32, loaded []byte, text string,
 	if err != nil {
 		return fmt.Errorf("the new %s would not load, so nothing was written: %w", path, err)
 	}
+	nl.Path = path // errors name the real file, not the temporary one
 	if verify != nil {
 		if err := verify(nl); err != nil {
 			return err
