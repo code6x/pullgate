@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.15.0](https://github.com/code6x/pullgate/compare/v0.14.0...v0.15.0) (2026-12-18)
+
+
+### Features
+
+* /reboot with a tap, and an "Up again" message after the boot ([#185](https://github.com/code6x/pullgate/issues/185)) ([4133b08](https://github.com/code6x/pullgate/commit/4133b08612017ec19b9f5ac1058fa9df4e856cb7)), closes [#165](https://github.com/code6x/pullgate/issues/165)
+* a host check for the whole host, after every apply, after a boot and on a timer, with an optional heartbeat URL ([#169](https://github.com/code6x/pullgate/issues/169)) ([e7e38ba](https://github.com/code6x/pullgate/commit/e7e38bac08fdc7f1d97b72e4aec10f9d1338e4ff)), closes [#163](https://github.com/code6x/pullgate/issues/163)
+* name the approver who decided, in the chat, the status and the events ([#186](https://github.com/code6x/pullgate/issues/186)) ([2d5453d](https://github.com/code6x/pullgate/commit/2d5453d638ca663c4d05200fb35c5902ae23b82e))
+
+
+### Documentation
+
+* list the DBLift PostgreSQL adapter ([#180](https://github.com/code6x/pullgate/issues/180)) ([2fc0753](https://github.com/code6x/pullgate/commit/2fc07539787ac1d09c53692c670afc084ad21a98))
+
 ## [0.14.0](https://github.com/code6x/pullgate/compare/v0.13.0...v0.14.0) (2026-12-15)
 
 
