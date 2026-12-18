@@ -2188,7 +2188,15 @@ The checks:
   `getChat` with `chat_id` (the bot can reach the chat); with
   `private_chats = true`, `getChat` with the `id` of each approver of the
   channel (a problem when the bot cannot reach it, or when it is not a
-  private chat). No message is sent. The token is never printed.
+  private chat). This runs for every Telegram channel: for a channel
+  after the first, root reads its token from its `secret_file` (owned by
+  the channel's user) or from `CONFIG_DIR/channel-NAME.secret` (owned by
+  root), with mode 0600. The owner and the mode of these files are
+  checked also without `--telegram`. Two channels with the same bot (the same `getMe`
+  ID) is a problem: one bot has one reader, so taps get lost. A
+  `chat_id` that is a group or a supergroup is a note: its members read
+  every question, reply and approver name. No message is sent. The token
+  is never printed.
 - **Approvers** (section 30): for each instance, the line `approvals:
   level chat, on the channels …`, or a problem when nobody can approve it
   (root refuses to run it). For the old keys `owner_id`, `chat_id`,
@@ -4334,7 +4342,8 @@ narrowly than root:
   later is hidden from the others in the same way;
 - its secret (a bot token, for example) is a file that only its user can
   read; root never reads it, except during `pullgate approver pair`
-  ("Pairing and removing an approver").
+  ("Pairing and removing an approver") and `pullgate doctor --telegram`
+  (section 18), which only call `getMe` and `getChat` with it.
 
 At the level `chat`, root must believe the channel's word that the
 approver tapped, as it believes the listener today (rule 4). The level

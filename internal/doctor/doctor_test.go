@@ -742,6 +742,8 @@ update = true
 	}
 	f.o.Telegram = false
 	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	f.write("etc/channel-tg2.secret", token+"\n", 0o600)
+	f.write("etc/channel-tg3.secret", token+"\n", 0o600)
 	f.write("etc/listener.toml", with("tg2"), 0o600)
 	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "PROBLEM  unit pullgate-channel@tg2.service") {
 		t.Fatalf("a disabled channel unit must be a problem:\n%s", f.out.String())
@@ -800,5 +802,122 @@ id = "123456789"
 	f.tg.NoChat = true
 	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "getChat failed for the private chat of the approver second-admin") {
 		t.Fatalf("a chat the bot cannot reach is a problem:\n%s", f.out.String())
+	}
+}
+
+// TestTelegramEveryChannel: --telegram checks the bot and the chat of
+// every Telegram channel. Two channels with one bot is a problem, and a
+// group is a note (code6x/pullgate#164).
+func TestTelegramEveryChannel(t *testing.T) {
+	f := newFix(t)
+	f.o.LookupUser = func(string) error { return nil }
+	f.enabled["pullgate-channel@backup.service"] = "enabled"
+	b, err := os.ReadFile(f.o.Listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keep []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if k, _, _ := strings.Cut(l, " ="); k == "owner_id" || k == "chat_id" || k == "api_url" || k == "token_file" {
+			continue
+		}
+		keep = append(keep, l)
+	}
+	second := faketg.New(t, token)
+	second.BotID = 2
+	with := func(api string) string {
+		return strings.Join(keep, "\n") + fmt.Sprintf(`
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+secret_file = %q
+settings = { chat_id = -100123, api_url = %q }
+
+[[channel]]
+name = "backup"
+plugin = "code6x.pullgate/channel-telegram"
+settings = { chat_id = 77, api_url = %q }
+
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "42"
+update = true
+
+[[approver]]
+name = "owner"
+channel = "backup"
+id = "42"
+`, filepath.Join(f.base, "etc/bot-token"), f.tg.URL, api)
+	}
+	f.write("etc/channel-backup.secret", token+"\n", 0o600)
+	f.o.Telegram = true
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	f.tg.ChatTypes = map[int64]string{-100123: "supergroup"}
+
+	// One bot for both channels: a problem.
+	f.write("etc/listener.toml", with(f.tg.URL), 0o600)
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "the channels telegram and backup use the same bot") {
+		t.Fatalf("one bot for two channels must be a problem:\n%s", f.out.String())
+	}
+	if strings.Contains(f.out.String(), token) {
+		t.Fatal("the token must never be printed")
+	}
+
+	// A bot of its own: its chat is checked; the group gets a note.
+	f.write("etc/listener.toml", with(second.URL), 0o600)
+	f.out.Reset()
+	n := f.run()
+	out := f.out.String()
+	if n != 0 || !strings.Contains(out, "the bot can reach the chat of the channel backup (private)") {
+		t.Fatalf("%d problems:\n%s", n, out)
+	}
+	if !strings.Contains(out, "the chat of the channel telegram is a supergroup") || strings.Contains(out, "the chat of the channel backup is a") {
+		t.Fatalf("a group gets a note, a private chat none:\n%s", out)
+	}
+
+	// The second channel's chat cannot be reached: a problem.
+	second.NoChat = true
+	f.out.Reset()
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "getChat failed for chat_id of the channel backup") {
+		t.Fatalf("a chat the second bot cannot reach is a problem:\n%s", f.out.String())
+	}
+
+	// Its token file is open to others: a problem, with the fix.
+	second.NoChat = false
+	if err := os.Chmod(filepath.Join(f.base, "etc/channel-backup.secret"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.out.Reset()
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "pullgate-channel@backup.service reads it as a systemd credential") {
+		t.Fatalf("a token file open to others must be a problem:\n%s", f.out.String())
+	}
+
+	// Without --telegram: the file is still checked, Telegram is not.
+	f.o.Telegram = false
+	f.out.Reset()
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "pullgate-channel@backup.service reads it as a systemd credential") {
+		t.Fatalf("the token file is checked also without --telegram:\n%s", f.out.String())
+	}
+
+	// A secret_file of a channel whose user does not exist: a problem.
+	f.o.Telegram = true
+	f.write("etc/listener.toml", strings.Replace(with(second.URL), "name = \"backup\"\nplugin = \"code6x.pullgate/channel-telegram\"\n", "name = \"backup\"\nplugin = \"code6x.pullgate/channel-telegram\"\nsecret_file = \"/nonexistent/backup-token\"\n", 1), 0o600)
+	f.out.Reset()
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "useradd --system --no-create-home pullgate-backup") {
+		t.Fatalf("a missing channel user must be a problem:\n%s", f.out.String())
+	}
+
+	// The first bot is not known: the second channel is still checked.
+	if err := os.Chmod(filepath.Join(f.base, "etc/channel-backup.secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/listener.toml", with(second.URL), 0o600)
+	if err := os.Chmod(filepath.Join(f.base, "etc/bot-token"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.out.Reset()
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "the bot can reach the chat of the channel backup") || !strings.Contains(f.out.String(), "not compared with it") {
+		t.Fatalf("the other channels are checked when the first fails:\n%s", f.out.String())
 	}
 }
