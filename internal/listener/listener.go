@@ -411,8 +411,7 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 	}
 	switch m.Kind {
 	case spool.KindAsk:
-		if q := l.find(inst, m.Question); q != nil && l.Cfg.PrivateChats && len(m.Code) == 22 && !l.now().Before(m.Expires) &&
-			subtle.ConstantTimeCompare([]byte(q.Code), []byte(m.Code)) == 1 {
+		if q := l.find(inst, m.Question); q != nil && l.Cfg.PrivateChats && len(q.Copies) > 0 && !l.now().Before(m.Expires) {
 			// private_chats: some copies were sent, and a missing one
 			// never could be: the question was sent (no notice).
 			return nil
