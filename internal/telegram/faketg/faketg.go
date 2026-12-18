@@ -45,6 +45,11 @@ type Server struct {
 	RefuseChats map[int64]int
 	// NoChat makes getChat fail, as for a chat the bot cannot reach.
 	NoChat bool
+	// BotID is the ID that getMe gives; 0 is 1.
+	BotID int64
+	// ChatTypes is the type that getChat gives for a chat; "private" if
+	// it is not here.
+	ChatTypes map[int64]string
 	// Menus holds the command menu of each chat scope, by chat ID.
 	Menus map[int64][]telegram.BotCommand
 	// SetMenus counts the setMyCommands calls.
@@ -78,16 +83,26 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	str := func(k string) string { v, _ := req[k].(string); return v }
 	switch method {
 	case "getMe":
-		writeJSON(w, map[string]any{"ok": true, "result": telegram.User{ID: 1, IsBot: true, Username: "example_bot"}})
+		s.mu.Lock()
+		id := s.BotID
+		s.mu.Unlock()
+		if id == 0 {
+			id = 1
+		}
+		writeJSON(w, map[string]any{"ok": true, "result": telegram.User{ID: id, IsBot: true, Username: "example_bot"}})
 	case "getChat":
 		s.mu.Lock()
 		no := s.NoChat
+		typ := s.ChatTypes[num("chat_id")]
 		s.mu.Unlock()
 		if no {
 			writeJSON(w, map[string]any{"ok": false, "error_code": 400, "description": "Bad Request: chat not found"})
 			return
 		}
-		writeJSON(w, map[string]any{"ok": true, "result": map[string]any{"id": num("chat_id"), "type": "private"}})
+		if typ == "" {
+			typ = "private"
+		}
+		writeJSON(w, map[string]any{"ok": true, "result": map[string]any{"id": num("chat_id"), "type": typ}})
 	case "getMyCommands", "setMyCommands":
 		s.menu(w, method, req)
 	case "deleteWebhook":

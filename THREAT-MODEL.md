@@ -1843,7 +1843,13 @@ host never falls back to `chat` silently.
   following a link, in folders that only root can write, checks its
   rights and shape, and never prints it. It prints the bot's name, so a
   swapped token shows. The channel does not run during this time: taps
-  and commands on it are lost, and must be sent again.
+  and commands on it are lost, and must be sent again. `pullgate doctor
+  --telegram` also reads the token of each channel as root: it checks
+  the owner (root, or the channel's user for a `secret_file`) and mode
+  0600, follows no link, and only calls `getMe` and `getChat`.
+- **Two channels with one bot.** One bot has one reader, so one channel
+  would take the other's taps. `pullgate doctor --telegram` shows it as
+  a problem (the same `getMe` ID).
 - **A removal that stops an instance.** `pullgate approver remove`
   refuses while an instance config names the person, or when an
   instance could no longer be approved (for example the only passkey of
