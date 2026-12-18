@@ -328,3 +328,26 @@ func TestPrivateMenuForEachApprover(t *testing.T) {
 		}
 	}
 }
+
+// TestPrivateAMissingCopyThatNeverComes: when the question expires while
+// one chat still fails, the question counts as sent (the others got it):
+// no "expired" notice, and the outbox file goes.
+func TestPrivateAMissingCopyThatNeverComes(t *testing.T) {
+	f := newPrivate(t)
+	f.tg.RefuseChats = map[int64]int{helper: 502}
+	ids := []string{strconv.Itoa(owner), strconv.Itoa(helper)}
+	name, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindAsk, Question: 1, Code: code, Approvers: ids, Expires: f.now.Add(time.Hour), Text: "pullgate on <b>example-host</b>\nApply this commit?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	f.now = f.now.Add(2 * time.Hour)
+	n := len(f.tg.Messages())
+	f.l.Outbox(context.Background())
+	if s := f.sentSince(n); len(s) != 0 {
+		t.Fatalf("no notice after the expiry: %+v", s)
+	}
+	if f.d.OutboxHas(name) {
+		t.Fatal("the outbox file goes")
+	}
+}
