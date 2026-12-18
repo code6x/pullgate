@@ -136,32 +136,41 @@ func (a *Add) Run() error {
 // is moved to the new file, so a later bootstrap --add does not see
 // drift; a baseline that did not match before stays as it was.
 func (a *Add) appendChecked(loaded []byte, block string) error {
-	old, err := os.ReadFile(a.Path)
+	text := string(loaded)
+	if text != "" && !strings.HasSuffix(text, "\n") {
+		text += "\n"
+	}
+	return writeChecked(a.Path, a.StateDir, a.UID, loaded, text+block, nil)
+}
+
+// writeChecked replaces listener.toml at path with text: a new file in
+// the same folder, with the same owner and mode, checked by the loader,
+// then renamed over the old one. The file must still be loaded, the one
+// that was loaded at the start, and the baseline of bootstrap moves with
+// it (see appendChecked). verify, when set, checks the new file as the
+// loader read it, before it replaces the old one.
+func writeChecked(path, stateDir string, uid uint32, loaded []byte, text string, verify func(*config.Listener) error) error {
+	old, err := os.ReadFile(path) //nolint:gosec // listener.toml, given by root
 	if err != nil {
 		return err
 	}
 	if !bytes.Equal(old, loaded) {
-		return fmt.Errorf("%s changed while the passkey was made, so nothing was written. Fix: run this command again", a.Path)
+		return fmt.Errorf("%s changed while this command ran, so nothing was written. Fix: run this command again", path)
 	}
 	var entries map[string]string
-	if a.StateDir != "" {
-		if entries, err = owned.Load(a.StateDir, a.UID); err != nil {
+	if stateDir != "" {
+		if entries, err = owned.Load(stateDir, uid); err != nil {
 			return err
 		}
 	}
-	fi, err := os.Stat(a.Path)
+	fi, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
-	text := string(old)
-	if text != "" && !strings.HasSuffix(text, "\n") {
-		text += "\n"
-	}
-	text += block
-	dir := filepath.Dir(a.Path)
+	dir := filepath.Dir(path)
 	f, err := os.CreateTemp(dir, ".listener-*.toml")
 	if err != nil {
-		return fmt.Errorf("write %s: %w", a.Path, err)
+		return fmt.Errorf("write %s: %w", path, err)
 	}
 	tmp := f.Name()
 	defer func() { _ = os.Remove(tmp) }()
@@ -186,11 +195,17 @@ func (a *Add) appendChecked(loaded []byte, block string) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if _, err := config.LoadListenerForUpdate(tmp, a.UID); err != nil {
-		return fmt.Errorf("the new %s would not load, so nothing was written: %w", a.Path, err)
+	nl, err := config.LoadListenerForUpdate(tmp, uid)
+	if err != nil {
+		return fmt.Errorf("the new %s would not load, so nothing was written: %w", path, err)
 	}
-	if err := os.Rename(tmp, a.Path); err != nil {
-		return fmt.Errorf("write %s: %w", a.Path, err)
+	if verify != nil {
+		if err := verify(nl); err != nil {
+			return err
+		}
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		return fmt.Errorf("write %s: %w", path, err)
 	}
 	if want, ok := entries["listener.toml"]; ok {
 		if got, err := owned.ListenerHashes(old); err == nil && slices.Contains(got, want) {
@@ -199,30 +214,32 @@ func (a *Add) appendChecked(loaded []byte, block string) error {
 				return err
 			}
 			entries["listener.toml"] = h
-			if err := owned.Save(a.StateDir, entries); err != nil {
-				return fmt.Errorf("the passkey is written, and the baseline of bootstrap is not: %w. Fix: run pullgate doctor", err)
+			if err := owned.Save(stateDir, entries); err != nil {
+				return fmt.Errorf("%s is written, and the baseline of bootstrap is not: %w. Fix: run pullgate doctor", path, err)
 			}
 		}
 	}
 	d, err := os.Open(dir) //nolint:gosec // the folder of listener.toml, given by root
 	if err != nil {
-		return fmt.Errorf("sync %s: %w. Fix: run pullgate doctor; the passkey may not be written", dir, err)
+		return fmt.Errorf("sync %s: %w. Fix: run pullgate doctor; the change may not be written", dir, err)
 	}
 	serr := d.Sync()
 	_ = d.Close()
 	if serr != nil {
-		return fmt.Errorf("sync %s: %w. Fix: run pullgate doctor; the passkey may not be written", dir, serr)
+		return fmt.Errorf("sync %s: %w. Fix: run pullgate doctor; the change may not be written", dir, serr)
 	}
 	return nil
 }
 
 // withLock runs fn while it holds _update/lock, the lock that pullgate
 // update and bootstrap take around their writes to listener.toml.
-func (a *Add) withLock(fn func() error) error {
-	if a.StateDir == "" {
+func (a *Add) withLock(fn func() error) error { return withLock(a.StateDir, fn) }
+
+func withLock(stateDir string, fn func() error) error {
+	if stateDir == "" {
 		return fn()
 	}
-	d := filepath.Join(a.StateDir, "_update")
+	d := filepath.Join(stateDir, "_update")
 	if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("make %s: %w", d, err)
 	}
