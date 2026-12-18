@@ -905,7 +905,12 @@ func unitRunning(parent context.Context, unit string) bool {
 	if err != nil {
 		return true
 	}
-	switch strings.TrimSpace(string(out)) {
+	return runningState(string(out))
+}
+
+// runningState is false only for the ActiveState inactive or failed.
+func runningState(out string) bool {
+	switch strings.TrimSpace(out) {
 	case "inactive", "failed":
 		return false
 	}

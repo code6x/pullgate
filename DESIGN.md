@@ -4529,8 +4529,8 @@ private_chats = true          # instead of chat_id
   most 4 KiB, in the shape of a token. It prints the bot's name, so that
   a swapped token shows. It starts the unit again when it ends, also on
   an error, if the unit was running before (`ActiveState` not
-  `inactive` or `failed`, so also a unit that waits to restart). For at most 10 minutes the
-  channel does not run: no questions go out, and taps and commands on
+  `inactive` or `failed`, so also a unit that waits to restart). For
+  at most 10 minutes the channel does not run: no questions go out, and taps and commands on
   this channel are lost (pairing reads them). A `pair` that is killed
   leaves the unit stopped: start it with `systemctl start`.
 - It makes a one-time code, as bootstrap does (section 17): 8 random
@@ -4572,11 +4572,11 @@ private_chats = true          # instead of chat_id
 - It restarts the running channel units (`systemctl try-restart`), so
   the channel drops the person's taps and commands, also on copies sent
   before. It restarts them also when a step after the write of the file
-  failed.
+  failed. Root checks every decision against the approvers that it
+  loads for each run, so root refuses them at once.
 - When no approver with `update = true` (or `reboot = true`) is left, it
   still removes the person (a lost phone must be easy to remove) and
-  prints a warning: nobody can approve `/update` (or `/reboot`) then. Root checks every decision against the approvers that it loads
-  for each run, so root refuses them at once.
+  prints a warning: nobody can approve `/update` (or `/reboot`) then.
 
 After an edit of `listener.toml` by hand, restart the channel units.
 
