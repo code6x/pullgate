@@ -432,6 +432,9 @@ func (d *doc) otherBots(ctx context.Context, lc *config.Listener, firstBot int64
 		if ch.SecretFile == "" {
 			c.TokenFile = filepath.Join(d.o.ConfigDir, "channel-"+ch.Name+".secret")
 		} else {
+			if d.o.LookupUser != nil && d.o.LookupUser(lc.ChannelUser(i)) != nil {
+				continue // otherChannels names the missing user
+			}
 			u, err := user.Lookup(lc.ChannelUser(i))
 			if err != nil {
 				d.problem(what, "the user "+lc.ChannelUser(i)+" of the channel does not exist, so its secret_file cannot be checked. Fix: useradd --system --no-create-home "+lc.ChannelUser(i))
@@ -445,13 +448,19 @@ func (d *doc) otherBots(ctx context.Context, lc *config.Listener, firstBot int64
 			owner = uint32(uid)
 			fix = "secret_file is read by the channel's user " + u.Username + ": it must be owned by that user, with mode 0600"
 		}
+		if !d.o.Telegram {
+			// Only the owner and the mode: the token is read only for
+			// --telegram.
+			if err := safedir.CheckFile(c.TokenFile, owner, true); err != nil {
+				d.problem(what, "the bot token: "+err.Error()+". Fix: "+fix)
+				continue
+			}
+			d.ok(what, c.TokenFile+": the owner and the mode of the bot token are right")
+			continue
+		}
 		tok, err := c.ReadToken(owner)
 		if err != nil {
 			d.problem(what, err.Error()+". Fix: "+fix)
-			continue
-		}
-		if !d.o.Telegram {
-			d.ok(what, c.TokenFile+": the owner and the mode of the bot token are right")
 			continue
 		}
 		api, _ := ch.Settings["api_url"].(string)
