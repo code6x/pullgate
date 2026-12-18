@@ -589,6 +589,7 @@ type listenerApprover struct {
 	Channel string `toml:"channel"`
 	ID      string `toml:"id"`
 	Update  bool   `toml:"update"`
+	Reboot  bool   `toml:"reboot"`
 }
 
 const header = "# Written by pullgate bootstrap on %s. pullgate owns this file:\n# no other config tool may write it (DESIGN.md section 17).\n"
@@ -602,7 +603,7 @@ func (o *Options) writeListener(token string, owner, chat int64, gid int, entrie
 	}
 	lf := listenerFile{
 		Channels:  []listenerChannel{{Name: config.LegacyChannel, Plugin: config.ChannelTelegram, Settings: settings}},
-		Approvers: []listenerApprover{{Name: config.LegacyApprover, Channel: config.LegacyChannel, ID: strconv.FormatInt(owner, 10), Update: true}},
+		Approvers: []listenerApprover{{Name: config.LegacyApprover, Channel: config.LegacyChannel, ID: strconv.FormatInt(owner, 10), Update: true, Reboot: true}},
 	}
 	for _, in := range o.Instances {
 		lf.Instances = append(lf.Instances, in.Name)

@@ -1,0 +1,17 @@
+# Starts pullgate-reboot.service when the listener writes a request for
+# /reboot, or a tap on the reboot question (DESIGN.md section 33).
+# "_reboot" is not a valid instance name, so no instance can use these
+# directories.
+[Unit]
+Description=pullgate reboot: /reboot and taps
+
+[Path]
+PathExists=/var/spool/pullgate/_reboot/check/request
+DirectoryNotEmpty=/var/spool/pullgate/_reboot/inbox
+Unit=pullgate-reboot.service
+# At most 10 starts a minute, as pullgate-check@.path.
+TriggerLimitIntervalSec=60s
+TriggerLimitBurst=10
+
+[Install]
+WantedBy=paths.target

@@ -135,6 +135,9 @@ type Approver struct {
 	// pullgate itself. Every approver may send the other commands, for
 	// the instances whose approvers hold them.
 	Update bool `toml:"update,omitempty"`
+	// Reboot: this person may send /reboot and tap "Reboot now"
+	// (DESIGN.md section 33). Only listener.toml sets it.
+	Reboot bool `toml:"reboot,omitempty"`
 }
 
 // normalizeChannels maps the old keys to one channel and one approver,
@@ -158,7 +161,7 @@ func (c *Listener) normalizeChannels() error {
 			settings["api_url"] = c.APIURL
 		}
 		c.Channels = []Channel{{Name: LegacyChannel, Plugin: ChannelTelegram, SecretFile: c.TokenFile, Settings: settings}}
-		c.Approvers = []Approver{{Name: LegacyApprover, Channel: LegacyChannel, ID: strconv.FormatInt(c.OwnerID, 10), Update: true}}
+		c.Approvers = []Approver{{Name: LegacyApprover, Channel: LegacyChannel, ID: strconv.FormatInt(c.OwnerID, 10), Update: true, Reboot: true}}
 		c.Legacy = true
 	}
 	switch {
@@ -412,6 +415,13 @@ func (c *Listener) UpdateApprover(channel, id string) (Approver, bool) {
 	return a, ok && a.Update
 }
 
+// RebootApprover returns the approver with the id on the channel when it
+// may ask for a reboot of the host (reboot = true).
+func (c *Listener) RebootApprover(channel, id string) (Approver, bool) {
+	a, ok := c.ApproverFor(channel, id)
+	return a, ok && a.Reboot
+}
+
 // NewForm is the [[channel]] and [[approver]] text that replaces the old
 // keys owner_id, chat_id, api_url and token_file. "" when the file uses
 // the new form already.
@@ -439,7 +449,7 @@ func (c *Listener) NewForm() string {
 			b.WriteString(k + " = " + strconv.Quote(v) + "\n")
 		}
 	}
-	b.WriteString("\n[[approver]]\nname = " + strconv.Quote(a.Name) + "\nchannel = " + strconv.Quote(a.Channel) + "\nid = " + strconv.Quote(a.ID) + "\nupdate = true\n")
+	b.WriteString("\n[[approver]]\nname = " + strconv.Quote(a.Name) + "\nchannel = " + strconv.Quote(a.Channel) + "\nid = " + strconv.Quote(a.ID) + "\nupdate = true\nreboot = true\n")
 	return b.String()
 }
 

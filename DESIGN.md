@@ -100,6 +100,7 @@ These rules come from issue #1. Each one has tests (section 14).
 | `pullgate deliver NAME` | root | a path unit (`pullgate-deliver@NAME.path`) when root queues an event, and a timer (`pullgate-deliver@NAME.timer`) | the events of the sinks; no instance lock (section 28) |
 | a sink plugin | the user of the catalog (default `pullgate-sink`) | `pullgate deliver` | its `secret_file` (section 28) |
 | `pullgate update` | root | a timer (`pullgate-update.timer`, daily), or a path unit (`pullgate-update.path`) for `/update` and a tap | the binary, the units, its own state (section 15) |
+| `pullgate reboot` | root | a timer (`pullgate-reboot.timer`, after a boot and every 5 minutes), or a path unit (`pullgate-reboot.path`) for `/reboot` and a tap | its own state; after "Reboot now" the lock of every instance, and it runs the reboot command (section 33) |
 
 Root and the listener never talk directly. They use a spool directory
 (section 8). Both units start the same `pullgate-run@NAME.service`, so a
@@ -148,6 +149,8 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/lib/pullgate-channel-CHANNEL/state.json` | the user of that channel, 0600 | the open questions of each channel after the first |
 | `/var/lib/pullgate/_host/` | root, 0700 | the lock and the record (`host-check.json`, root, 0600) of the host check (section 32) |
 | `/var/spool/pullgate/_host/outbox` | as `NAME/outbox` above | the notices of the host check |
+| `/var/lib/pullgate/_reboot/` | root, 0700 | the lock and the state (`state.json`, root, 0600) of `/reboot`: the open question, the marker with the boot ID, the last reboot (section 33) |
+| `/var/spool/pullgate/_reboot/` (and `_channels/N/_reboot/`) | as `NAME/` above | the outbox, inbox and check request of `/reboot` |
 | `/var/lib/pullgate-listener/alive` | the listener user, 0600 | written after a good poll of Telegram, at most once a minute; root reads only its time, for the heartbeat (section 32) |
 | the files of `heartbeat_url_file` and `heartbeat_fail_url_file` | root, 0600 | one https URL each: a secret (section 32) |
 | `/usr/local/bin/.pullgate.prev` | root | the old binary during an update (a hard link) |
@@ -1420,11 +1423,13 @@ name = "owner"
 channel = "telegram"
 id = "123456789"                         # the Telegram user ID, as a string
 update = true                            # may send /update and approve an update
+reboot = true                            # may send /reboot and tap Reboot now (section 33)
 ```
 
 The old keys `token_file`, `owner_id`, `chat_id` and `api_url` at the top
 still work (section 30, "The move from today's Telegram code"); they mean
-the channel `telegram` and the approver `owner` with `update = true`.
+the channel `telegram` and the approver `owner` with `update = true` and
+`reboot = true`.
 
 Several instances share one listener when they share one bot: two
 `getUpdates` loops on one token conflict.
@@ -2020,7 +2025,7 @@ of `--apply` (section 20).
    up. Then it writes `bot-token` (root, 0600) and `listener.toml` (root,
    group of the listener, 0640; written first) with the channel `telegram`
    (`chat_id` from that message) and the approver `owner` (the sender's
-   ID, `update = true`; section 30), replacing any file that was there. A wrong code, a group, a
+   ID, `update = true` and `reboot = true`; sections 30 and 33), replacing any file that was there. A wrong code, a group, a
    timeout or an error writes nothing; an old `listener.toml` stays, and
    bootstrap says that it did not write it. It confirms the updates, so
    the listener does not see the code, and sends "paired" to the chat.
@@ -4843,6 +4848,195 @@ not read); a URL file with `interval = "off"` is a problem;
 `pullgate-host-check.timer` must be enabled when `[host_check]` is set;
 a last run older than 2 × `interval` is a problem; a result that is not
 OK is a note.
+
+## 33. Reboot with a tap (`/reboot`)
+
+Many hosts keep automatic reboots off: the owner chooses the time, and
+wants to see that the host comes back. `/reboot` does that from Telegram,
+with the same gate as an update: a question, and a tap. After the boot,
+one message says that the host is up again. What it trusts:
+THREAT-MODEL.md, T39.
+
+**Who may reboot.** Only an `[[approver]]` of `listener.toml` with
+`reboot = true` (default off). The owner of the old keys (`owner_id`)
+gets it, as it gets `update = true`, and the new form that doctor prints
+keeps it. `update = true` does not allow `/reboot`, and `reboot = true`
+does not allow `/update`. The flag lives only in root's `listener.toml`:
+an instance config, a recipe or a commit cannot set it (rule 1).
+
+**The listener** handles `/reboot` as `/update`: only exactly `/reboot`
+(no words, no `@bot`, no new line), from an approver of the channel with
+`reboot = true`, in the chat of the channel, not edited. It writes the
+check request `_reboot/check/request` with the fixed command `reboot`
+and the approver's ID; nothing else from the message. At most one in 10
+seconds; it replies "Asking the host about a reboot…". Another approver
+gets "Only an approver with `reboot = true` may send /reboot."; a
+stranger gets nothing. The listener never reboots, and the request can
+never name a command: root takes only `{"command":"reboot",…}` in the
+spool `_reboot` (any other command, file name or key is removed and
+logged). On Windows there is no `/reboot`.
+
+**Root**, `pullgate reboot` in `pullgate-reboot.service`, reads
+`listener.toml` again under its lock (`_reboot/lock`), and takes the
+request only from an approver of that channel with `reboot = true`.
+Then:
+
+- **At the level `signed`** (any instance, or the floor of
+  `listener.toml`, as for an update): a reboot with a passkey signature is
+  not built yet, so root refuses `/reboot` with a notice, and any
+  decision with evidence. Reboot such a host by hand.
+- **A question is open**: a reply to it.
+- **The last question is less than 10 minutes old** (asked, cancelled or
+  expired): a notice "pullgate asks at most once in 10 minutes" (at most
+  one a minute), and nothing else.
+- **Else the question**, to every channel with an approver with
+  `reboot = true`, with **Reboot now** and **Cancel** (the actions
+  `apply` and `skip`):
+
+```
+pullgate on <b>HOST</b>, reboot of the host
+Reboot this host? Asked by <b>second-admin</b>.
+Reboot needed: yes (linux-image-generic, libc6)     (or: no)
+Instances: all idle                                  (or each one that is not)
+Uptime: 23 days
+
+Reboot now waits up to 5 minutes for a running apply, then reboots with
+<code>/usr/bin/systemctl reboot</code>. A message says when the host is up
+again. The question expires at 07:10 UTC.
+```
+
+"Reboot needed" is yes when `/run/reboot-required` is a regular file; the
+packages come from `/run/reboot-required.pkgs` (read with no symlink, at
+most 64 KiB, each name cleaned, cut at 64 characters, at most 5 names,
+then "and N more", HTML-escaped). The state of an instance is `idle`,
+`busy (a run or an apply)`, `paused`, `broken`, `a question is open`, or
+that an apply is in progress or waits for its health after the boot. The
+line shows only the instances that are not idle, at most 10, then "and
+N more". "Up again" cuts the lines of the host check to their first line
+when the message would pass 3500 characters.
+
+**The question** can be answered for 10 minutes. Root keeps it in its
+state (`question`: id, code, asked, expires, who asked, the channels),
+and checks each tap as for an update question: the code (constant-time),
+the time, a channel that got the question, and an approver of that
+channel with `reboot = true`. A tap of anyone else leaves the question
+open. The code works once. A Cancel in the same batch as Reboot now wins.
+An expired question is closed by the next start of the unit (its timer
+runs every 5 minutes): "Expired: … Nothing was rebooted."
+
+**Reboot now.** Root:
+
+1. refuses when it started a reboot less than 10 minutes ago, or 3
+   reboots in the last 24 hours (each start of the command counts, also one
+   that failed; a reboot by hand is not counted), or
+   when it cannot read the boot ID (`/proc/sys/kernel/random/boot_id`):
+   then it could not tell that the host came back;
+2. takes the lock of every instance of the host (those of
+   `listener.toml`, every instance config in `/etc/pullgate`, and every
+   folder of `/var/lib/pullgate` with an instance name), of the updates
+   (`_update/lock`, which bootstrap takes too) and of the host check
+   (`_host/lock`). It waits for a busy lock, at most 5 minutes in all;
+   then it refuses ("instance NAME is still busy after 5 minutes"). An
+   instance that never ran has no lock file and nothing applied: it is
+   skipped (code6x/pullgate#179 tracks the first run of a new
+   instance). An instance with an apply in progress, cut off, or staged
+   for a boot (`in_progress` in its state) refuses the reboot: its own
+   apply handles its reboot (section 10);
+3. writes the marker (synced): the boot ID, the time, who asked and who
+   tapped;
+4. sends "Rebooting now. Asked by A, Reboot now tapped by B." and waits
+   at most 15 seconds until the listener took it from the outbox;
+5. runs the reboot command: `[reboot] command` of `listener.toml`, else
+   `systemctl reboot`. An argv list, no shell, a program that is a gate
+   file (section 4), with a fixed `PATH`, from `/`, at most 2 minutes.
+   The stop of the unit (the shutdown) does not stop it;
+6. keeps the locks until systemd stops the unit for the shutdown, so no
+   new run or apply starts while the shutdown begins. An apply unit that
+   was already waiting for its lock may get it while the host goes down;
+   its context is cancelled then, and its state holds a cut apply as
+   after a power loss (section 10).
+
+When the unit is stopped after the tap and before the command, root
+reboots nothing, removes the marker (this does not count toward the
+limits), and replies "Not rebooted: …
+stopped before the reboot command". When the command fails, root
+removes the marker and replies with the error and the fix. When it returns 0 but the host is still up after 5
+minutes, root removes the marker and sends a notice. A marker of the
+current boot that is older than that (the start was cut) gets the same
+notice from the next start.
+
+**After the boot.** `pullgate-reboot.timer` starts the unit 4 minutes
+after the boot, then every 5 minutes. When the marker holds an older
+boot ID, root sends one notice and removes the marker (when no outbox
+takes the notice, the marker stays and the next run tries again; after
+24 hours it is dropped with a warning in the journal):
+
+```
+pullgate on <b>HOST</b>, reboot of the host
+✅ <b>Up again</b> after 61 s (from "Rebooting now" to the new boot).
+Asked by <b>second-admin</b>, Reboot now tapped by <b>owner</b> at 07:01 UTC.
+Reboot needed: no
+Instances: all idle
+host check: OK                                        (with [host_check])
+```
+
+The time is from the marker to the start of the kernel (now minus
+`/proc/uptime`). With `[host_check]` (section 32), root waits for the
+result of the host check of this boot (its record holds the new boot
+ID and a result), at most 15 minutes after the boot; then the message
+says "no result of this boot yet" and points to `pullgate status
+--host`. The health of instances that wait for a boot runs as before
+(`pullgate-boot@NAME.service`, section 10). **If the host does not come
+back**, pullgate cannot say so: the heartbeat of the host check
+(section 32) is the outside alarm.
+
+**The notice "A reboot is needed"** (`[reboot] notice = true`, off by
+default). When `/run/reboot-required` is a regular file, no question is
+open and no reboot runs, root sends one notice: the packages, the
+uptime, the instances, and one button **Reboot now**. At most one in 24
+hours while the file stays. The button is a drift-like notice of the
+spool `_reboot` (kind `drift`, valid for 24 hours): a tap from an
+approver with `reboot = true`, on the unchanged text, writes the same
+request as `/reboot`, once. It never reboots: root asks the question
+first, with all the rules above.
+
+**The config** (in `listener.toml`, every key optional):
+
+```toml
+[reboot]
+command = ["/usr/bin/systemctl", "reboot"]   # the default
+notice = true                                  # default false
+
+[[approver]]
+name = "second-admin"
+channel = "telegram"
+id = "123456789"
+reboot = true
+```
+
+**Root's state**, `/var/lib/pullgate/_reboot/state.json` (root, 0600,
+unknown fields refused): `question`, `asked_at` (the last question),
+`ask_note`, `reboot_at` (the last reboot), `reboots` (the reboots of the
+last 24 hours), `marker`, `notice_at`, and `last` (who, when, and when it
+was up again). `pullgate status --reboot`
+prints who may send `/reboot`, the command, the notice setting, whether
+a reboot is needed, the open question, a running reboot, and the last
+one. Each step logs one line (`reboot request`, `asked`, `decision`,
+`rebooting`, `up again`, and each refusal with its reason) with the
+step `reboot`. `pullgate doctor` (section 18) has a line `reboot`: who may send
+`/reboot` (with `/doctor`, only how many), and a problem when the
+program of `[reboot] command` is not a gate file. The units are in its
+check of the units, as every unit of the `Enable` list.
+
+**The units.** `pullgate-reboot.path` (the request and the inbox of
+`_reboot`) and `pullgate-reboot.timer` are in the `Enable` list, so
+bootstrap enables them and `/update` enables them as new units.
+`pullgate-reboot.service` runs as root with a light sandbox, as the
+update unit: it must reach systemd to reboot. `pullgate channel-wake`
+starts it for the files of a channel after the first.
+
+**Not built**: a reboot at the level `signed`, planned reboot windows,
+and rebooting other hosts.
 
 ## Windows
 

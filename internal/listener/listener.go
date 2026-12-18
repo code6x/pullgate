@@ -97,7 +97,7 @@ type Listener struct {
 	Now      func() time.Time
 	Poll     time.Duration // how often the outboxes are read
 	LongPoll int           // getUpdates timeout in seconds
-	NoUpdate bool          // this host updates pullgate outside the listener
+	NoUpdate bool          // this host updates pullgate outside the listener (the Windows agent): no /update and no /reboot
 
 	mu        sync.Mutex
 	st        State
@@ -266,6 +266,9 @@ func (l *Listener) Outbox(ctx context.Context) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	names := append(slices.Clone(l.Cfg.Instances), spool.SelfName)
+	if !l.NoUpdate {
+		names = append(names, spool.RebootName)
+	}
 	if l.Cfg.HostCheck != nil {
 		names = append(names, spool.HostName)
 	}
@@ -332,7 +335,7 @@ instances:
 // removed without a send (DESIGN.md section 8). The updates of pullgate
 // itself have no receipts.
 func (l *Listener) receipt(d spool.Dirs, inst, name string, sent bool) {
-	if inst == spool.SelfName || inst == spool.HostName {
+	if inst == spool.SelfName || inst == spool.HostName || inst == spool.RebootName {
 		return
 	}
 	if err := d.WriteReceipt(name, sent); err != nil {
@@ -348,6 +351,13 @@ func (l *Listener) badOutboxNotice(ctx context.Context, inst string) {
 	name := html.EscapeString(inst)
 	if inst == spool.HostName {
 		text := "pullgate: a notice of the host check could not be read and was removed. To see the last result, run as root: <code>pullgate status --host</code>"
+		if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, 0); err != nil {
+			l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
+		}
+		return
+	}
+	if inst == spool.RebootName {
+		text := "pullgate: a message about a reboot of the host could not be read and was removed. It may have been a question. To ask again, send <code>/reboot</code>."
 		if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, 0); err != nil {
 			l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
 		}
@@ -381,6 +391,10 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 				_, err := l.TG.SendMessage(ctx, chat, "pullgate: a question about an update of pullgate expired before it could be sent. Send <code>/update</code> to ask again.", nil, 0)
 				return err
 			}
+			if inst == spool.RebootName {
+				_, err := l.TG.SendMessage(ctx, chat, "pullgate: a question about a reboot of the host expired before it could be sent. Nothing was rebooted. Send <code>/reboot</code> to ask again.", nil, 0)
+				return err
+			}
 			_, err := l.TG.SendMessage(ctx, chat, "pullgate: a question of instance <b>"+html.EscapeString(inst)+"</b> expired before it could be sent. The next commit, or <code>pullgate status "+html.EscapeString(inst)+" --ask-again</code>, asks again.", nil, 0)
 			if err == nil {
 				err = errDropped // the owner got a notice, not the question
@@ -393,6 +407,11 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 		buttons := []telegram.Button{
 			{Text: "Apply", CallbackData: "a:" + m.Code},
 			{Text: "Skip", CallbackData: "s:" + m.Code},
+		}
+		if inst == spool.RebootName {
+			// The same two actions, apply and skip, with the words of
+			// a reboot (DESIGN.md section 33).
+			buttons[0].Text, buttons[1].Text = "Reboot now", "Cancel"
 		}
 		if m.Sign != "" {
 			// The level "signed": only a link to the signing page. Its
@@ -438,7 +457,13 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			_, err := l.TG.SendMessage(ctx, chat, m.Text, nil, 0)
 			return err
 		}
-		msg, err := l.TG.SendMessage(ctx, chat, m.Text, []telegram.Button{{Text: "Apply the same commit again", CallbackData: ReapplyData}}, 0)
+		button := telegram.Button{Text: "Apply the same commit again", CallbackData: ReapplyData}
+		if inst == spool.RebootName {
+			// The notice "A reboot is needed": its button asks the
+			// reboot question (DESIGN.md section 33).
+			button = telegram.Button{Text: "Reboot now", CallbackData: RebootData}
+		}
+		msg, err := l.TG.SendMessage(ctx, chat, m.Text, []telegram.Button{button}, 0)
 		if err != nil {
 			return err
 		}
@@ -500,6 +525,10 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 		answer = l.reapplyTap(ctx, cq)
 		return
 	}
+	if cq.Data == RebootData {
+		answer = l.rebootTap(ctx, cq)
+		return
+	}
 	q, action, why := l.check(cq)
 	if q == nil {
 		l.Log.Info("tap ignored", "reason", why, "from", cq.From.ID)
@@ -513,7 +542,12 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 	q.Code = "" // a second tap does nothing
 	note := "Apply tapped. Waiting for the host."
 	answer = "Apply tapped."
-	if action == "skip" {
+	switch {
+	case q.Instance == spool.RebootName && action == "skip":
+		note, answer = "Cancelled.", "Cancelled."
+	case q.Instance == spool.RebootName:
+		note, answer = "Reboot now tapped. Waiting for the host.", "Reboot now tapped."
+	case action == "skip":
 		note, answer = "Skipped.", "Skipped."
 	}
 	l.Log.Info("tap taken", "instance", q.Instance, "question", q.ID, "action", action)
@@ -542,7 +576,7 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 			}
 		}
 		switch {
-		case d == nil || !slices.Contains(l.Cfg.Instances, d.Instance):
+		case d == nil || !slices.Contains(l.Cfg.Instances, d.Instance) || d.Instance == spool.RebootName:
 			why, d = "no drift notice with a button in this message", nil
 		case cq.Message.EditDate != 0 || subtle.ConstantTimeCompare([]byte(hash(cq.Message.Text)), []byte(d.TextHash)) != 1:
 			why, d = "the message text was changed", nil
@@ -633,7 +667,9 @@ func (l *Listener) check(cq *telegram.CallbackQuery) (*Question, string, string)
 	switch {
 	case q.Instance == spool.SelfName && !l.commander(cq.From.ID):
 		return nil, "", "an update needs an approver with update = true"
-	case q.Instance != spool.SelfName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
+	case q.Instance == spool.RebootName && !l.rebooter(cq.From.ID):
+		return nil, "", "a reboot needs an approver with reboot = true"
+	case q.Instance != spool.SelfName && q.Instance != spool.RebootName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
 		return nil, "", "not an approver of this instance"
 	}
 	return q, action, ""
@@ -803,7 +839,7 @@ func (l *Listener) helpText() string {
 	}
 	lines := []string{"<b>pullgate</b> commands:"}
 	for _, c := range commands {
-		if !l.NoUpdate || c.Do != doUpdate {
+		if !l.NoUpdate || (c.Do != doUpdate && c.Do != doReboot) {
 			lines = append(lines, c.Help...)
 		}
 	}
@@ -851,6 +887,19 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 			l.sendReply(ctx, m, "Update the Windows agent on the host using the release installer.")
 		default:
 			l.update(ctx, m)
+		}
+		return
+	}
+	if why == doReboot {
+		switch {
+		case !l.rebooter(m.From.ID):
+			// Root checks it again: a reboot needs reboot = true.
+			l.Log.Info("message ignored", "reason", "/reboot needs an approver with reboot = true", "from", fromID(m))
+			l.sendReply(ctx, m, "Only an approver with <code>reboot = true</code> in listener.toml may send /reboot.")
+		case l.NoUpdate:
+			l.sendReply(ctx, m, "/reboot is not supported on Windows.")
+		default:
+			l.reboot(ctx, m)
 		}
 		return
 	}
@@ -974,6 +1023,14 @@ func (l *Listener) commander(id int64) bool {
 	return ok && id > 0
 }
 
+// rebooter is true for an approver with reboot = true: only such an
+// approver may send /reboot or tap a question about a reboot. Root checks
+// it again.
+func (l *Listener) rebooter(id int64) bool {
+	_, ok := l.Cfg.RebootApprover(l.channel(), strconv.FormatInt(id, 10))
+	return ok && id > 0
+}
+
 func fromID(m *telegram.Message) int64 {
 	if m.From == nil {
 		return 0
@@ -1008,4 +1065,95 @@ func (l *Listener) update(ctx context.Context, m *telegram.Message) {
 	l.lastCheck[spool.SelfName] = now
 	l.Log.Info("update request taken")
 	l.sendReply(ctx, m, "Looking for a new release of pullgate…")
+}
+
+// RebootData is the callback data of the button "Reboot now" on the
+// notice "A reboot is needed" (DESIGN.md section 33).
+const RebootData = "reboot"
+
+// reboot writes the request of /reboot (DESIGN.md section 33). The file
+// holds the fixed command "reboot" and the approver's ID, nothing from
+// the message. Root asks the question; the listener never reboots.
+func (l *Listener) reboot(ctx context.Context, m *telegram.Message) {
+	if l.lastCheck == nil {
+		l.lastCheck = map[string]time.Time{}
+	}
+	now := l.now()
+	if d := now.Sub(l.lastCheck[spool.RebootName]); d < CheckGap && d > -CheckGap {
+		l.Log.Info("message ignored", "reason", "a second /reboot within a few seconds", "from", fromID(m))
+		l.sendReply(ctx, m, "A reboot was asked a few seconds ago. Wait for its question.")
+		return
+	}
+	if err := l.dirs(spool.RebootName).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
+		l.Log.Error("write the reboot request", "err", err)
+		l.sendReply(ctx, m, rebootNotSaved)
+		return
+	}
+	l.lastCheck[spool.RebootName] = now
+	l.Log.Info("reboot request taken", "from", fromID(m))
+	l.sendReply(ctx, m, "Asking the host about a reboot…")
+}
+
+// rebootNotSaved is the reply when the request of /reboot cannot be
+// written.
+const rebootNotSaved = "Error: the /reboot request was not saved. pullgate-reboot.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-reboot.timer pullgate-reboot.path</code> and <code>systemctl start pullgate-reboot.service</code>, then send /reboot again."
+
+// rebootTap handles a tap on "Reboot now" of the notice "A reboot is
+// needed". With the checks of a question tap, it writes the same request
+// as /reboot, with the approver who tapped: root then asks the question.
+// It never reboots by itself.
+func (l *Listener) rebootTap(ctx context.Context, cq *telegram.CallbackQuery) string {
+	var d *DriftNotice
+	why := ""
+	switch {
+	case l.NoUpdate:
+		why = "/reboot is not supported here"
+	case !l.rebooter(cq.From.ID):
+		why = "a reboot needs an approver with reboot = true"
+	case cq.Message == nil || cq.Message.Chat.ID != l.Cfg.ChatID:
+		why = "not the configured chat"
+	default:
+		for i := range l.st.Drift {
+			if l.st.Drift[i].MsgID == cq.Message.MessageID && l.st.Drift[i].Instance == spool.RebootName {
+				d = &l.st.Drift[i]
+			}
+		}
+		switch {
+		case d == nil:
+			why = "no reboot notice with a button in this message"
+		case cq.Message.EditDate != 0 || subtle.ConstantTimeCompare([]byte(hash(cq.Message.Text)), []byte(d.TextHash)) != 1:
+			why, d = "the message text was changed", nil
+		case !l.now().Before(d.Expires):
+			why, d = "the reboot notice is too old", nil
+		}
+	}
+	if d == nil {
+		l.Log.Info("tap ignored", "reason", why, "from", cq.From.ID)
+		return Closed
+	}
+	now := l.now()
+	if g := now.Sub(l.lastCheck[spool.RebootName]); g < CheckGap && g > -CheckGap {
+		return "A reboot was asked a few seconds ago. Wait for its question."
+	}
+	if err := l.dirs(spool.RebootName).WriteCheck(strconv.FormatInt(cq.From.ID, 10)); err != nil {
+		l.Log.Error("write the reboot request", "err", err)
+		return "Error: the request was not saved. Send /reboot."
+	}
+	if l.lastCheck == nil {
+		l.lastCheck = map[string]time.Time{}
+	}
+	l.lastCheck[spool.RebootName] = now
+	text := d.Text + "\n\n<b>Reboot asked. The host sends the question.</b>"
+	keep := l.st.Drift[:0]
+	for _, x := range l.st.Drift {
+		if x.MsgID != d.MsgID {
+			keep = append(keep, x)
+		}
+	}
+	l.st.Drift = keep // one tap per notice
+	l.Log.Info("reboot request taken", "from", cq.From.ID, "via", "notice")
+	if err := l.TG.EditMessageText(ctx, l.Cfg.ChatID, cq.Message.MessageID, text); err != nil {
+		l.Log.Warn("edit the reboot notice", "err", err)
+	}
+	return "Reboot asked."
 }

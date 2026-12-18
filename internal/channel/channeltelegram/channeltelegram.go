@@ -76,7 +76,7 @@ func Config(in channel.ServeIn) (*config.Listener, error) {
 		c.HostCheck = &config.HostCheck{}
 	}
 	for _, a := range in.Approvers {
-		c.Approvers = append(c.Approvers, config.Approver{Name: a.Name, Channel: in.Channel, ID: a.ID, Update: a.Update})
+		c.Approvers = append(c.Approvers, config.Approver{Name: a.Name, Channel: in.Channel, ID: a.ID, Update: a.Update, Reboot: a.Reboot})
 	}
 	return c, nil
 }

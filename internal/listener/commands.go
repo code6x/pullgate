@@ -15,6 +15,7 @@ const (
 	doCheck  = "check"
 	doHelp   = "help"
 	doUpdate = "update"
+	doReboot = "reboot"
 )
 
 // botCommand is one command of the bot. The command handling, /help and
@@ -27,7 +28,7 @@ type botCommand struct {
 	// Aliases are older names that still work, without the "/". They are
 	// never shown.
 	Aliases []string
-	// Do is doCheck, doHelp, doUpdate or the kind of a request file
+	// Do is doCheck, doHelp, doUpdate, doReboot or the kind of a request file
 	// (spool.Request*).
 	Do string
 	// Bare is true for a command that takes no words after it.
@@ -63,6 +64,9 @@ var commands = []botCommand{
 	{Name: "update", Do: doUpdate, Bare: true,
 		Help: []string{"<code>/update</code>: look for a new release of pullgate; a question asks before it is installed"},
 		Menu: "Look for a new release of pullgate"},
+	{Name: "reboot", Do: doReboot, Bare: true,
+		Help: []string{"<code>/reboot</code>: reboot the host; a question asks first, and a message says when it is up again"},
+		Menu: "Reboot the host, after a question"},
 	{Name: "help", Do: doHelp, Bare: true,
 		Help: []string{"<code>/help</code>: this list"},
 		Menu: "The list of commands"},
@@ -103,7 +107,7 @@ func (l *Listener) setMenu(ctx context.Context) {
 	defer cancel()
 	want := menu()
 	if l.NoUpdate {
-		want = slices.DeleteFunc(want, func(c telegram.BotCommand) bool { return c.Command == "update" })
+		want = slices.DeleteFunc(want, func(c telegram.BotCommand) bool { return c.Command == "update" || c.Command == "reboot" })
 	}
 	have, err := l.TG.GetMyCommands(ctx, l.Cfg.ChatID)
 	if err != nil {

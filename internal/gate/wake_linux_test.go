@@ -45,7 +45,7 @@ func TestWake(t *testing.T) {
 	own := spool.Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}
 	uid := uint32(os.Geteuid())
 	second := config.ChannelSpool(sp, 1)
-	for _, d := range []spool.Dirs{{Base: sp, Name: "app"}, {Base: second, Name: "app"}, {Base: second, Name: "web"}, {Base: second, Name: spool.SelfName}} {
+	for _, d := range []spool.Dirs{{Base: sp, Name: "app"}, {Base: second, Name: "app"}, {Base: second, Name: "web"}, {Base: second, Name: spool.SelfName}, {Base: second, Name: spool.RebootName}} {
 		if err := d.Ensure(uid, own); err != nil {
 			t.Fatal(err)
 		}
@@ -70,10 +70,13 @@ func TestWake(t *testing.T) {
 	if err := (spool.Dirs{Base: second, Name: spool.SelfName}).WriteCheck("111"); err != nil {
 		t.Fatal(err)
 	}
+	if err := (spool.Dirs{Base: second, Name: spool.RebootName}).WriteCheck("111"); err != nil {
+		t.Fatal(err)
+	}
 	if err := Wake(etc, sp, uid, start, log); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"pullgate-apply@app.service", "pullgate-run@web.service", "pullgate-update.service"}
+	want := []string{"pullgate-apply@app.service", "pullgate-reboot.service", "pullgate-run@web.service", "pullgate-update.service"}
 	if !slices.Equal(started, want) {
 		t.Fatalf("started %v, want %v", started, want)
 	}
@@ -88,7 +91,7 @@ func TestWake(t *testing.T) {
 	}
 
 	// Deny paths. Empty the spools first.
-	for _, d := range []spool.Dirs{{Base: second, Name: "app"}, {Base: second, Name: "web"}, {Base: second, Name: spool.SelfName}} {
+	for _, d := range []spool.Dirs{{Base: second, Name: "app"}, {Base: second, Name: "web"}, {Base: second, Name: spool.SelfName}, {Base: second, Name: spool.RebootName}} {
 		for _, sub := range []string{d.Inbox(), d.CheckDir()} {
 			ents, err := os.ReadDir(sub)
 			if err != nil {

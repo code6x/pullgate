@@ -1,0 +1,16 @@
+# Starts pullgate-reboot.service (DESIGN.md section 33): 4 minutes after a
+# boot, then every 5 minutes. After a reboot that /reboot started, it sends
+# "Up again" (it waits up to 15 minutes after the boot for the host check
+# of that boot). It also closes an expired question, and sends the
+# optional notice "A reboot is needed" ([reboot] notice = true in
+# listener.toml). Each run without work does nothing.
+[Unit]
+Description=pullgate reboot: "Up again" after a boot, and the notices
+
+[Timer]
+OnBootSec=4min
+OnUnitInactiveSec=5min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

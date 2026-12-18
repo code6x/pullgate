@@ -134,6 +134,11 @@ const SelfName = "_update"
 // this name.
 const HostName = "_host"
 
+// RebootName is the spool name of /reboot (DESIGN.md section 33):
+// Base/_reboot/check/request, its inbox and its outbox. Like SelfName, no
+// instance can have it.
+const RebootName = "_reboot"
+
 // CheckFile is the one name a check request has in the check directory.
 const CheckFile = "request"
 
@@ -403,14 +408,23 @@ func (d Dirs) Requeue(a Approval, o Owners) error {
 }
 
 // WriteCheck writes a check request (the listener) of the approver: the
-// command "check", or "update" in the spool of the updates. It always has
-// the same name, so many requests before root reads them are one file.
+// command "check", "update" in the spool of the updates, or "reboot" in
+// the spool of /reboot. It always has the same name, so many requests
+// before root reads them are one file.
 func (d Dirs) WriteCheck(approver string) error {
-	cmd := CommandCheck
-	if d.Name == SelfName {
-		cmd = CommandUpdate
+	return d.writeCommand(CheckFile, checkCommand(d.Name), approver)
+}
+
+// checkCommand is the one command that the check request of the spool
+// name may hold.
+func checkCommand(name string) string {
+	switch name {
+	case SelfName:
+		return CommandUpdate
+	case RebootName:
+		return CommandReboot
 	}
-	return d.writeCommand(CheckFile, cmd, approver)
+	return CommandCheck
 }
 
 // writeCommand writes the request file of one command with the approver
@@ -536,6 +550,7 @@ const (
 	CommandUpdate   = "update"
 	CommandDoctor   = "doctor"
 	CommandReapply  = "reapply"
+	CommandReboot   = "reboot" // only in the spool of /reboot (RebootName)
 )
 
 // Command is the content of one request file: the command, which must
@@ -635,8 +650,8 @@ func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, err
 			bad = append(bad, fmt.Errorf("check file %s: cannot remove it after the take: %w. Fix: remove %s/%s as root", name, rerr, d.CheckDir(), takenName))
 		}
 		count, want := counts[name], commandOf[name]
-		if name == CheckFile && d.Name == SelfName {
-			want = CommandUpdate
+		if name == CheckFile {
+			want = checkCommand(d.Name)
 		}
 		var c Command
 		switch {
@@ -690,7 +705,7 @@ func ParseCommand(b []byte) (Command, error) {
 	if rest := b[dec.InputOffset():]; len(rest) > 0 && string(rest) != "\n" {
 		return Command{}, errors.New("not the content of a request: data after the object")
 	}
-	known := c.Command == CommandUpdate
+	known := c.Command == CommandUpdate || c.Command == CommandReboot
 	for _, v := range commandOf {
 		known = known || c.Command == v
 	}
