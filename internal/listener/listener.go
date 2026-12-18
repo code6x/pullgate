@@ -50,6 +50,11 @@ type Question struct {
 	Signed bool `json:"signed,omitempty"`
 	// SignedTexts counts the signed texts passed on for the question.
 	SignedTexts int `json:"signed_texts,omitempty"`
+	// Copies are the copies of the question, one in the private chat of
+	// each approver, with private_chats = true; none for one chat (then
+	// MsgID and TextHash are the message). MsgID and TextHash are those
+	// of the first copy.
+	Copies []Copy `json:"copies,omitempty"`
 }
 
 // DriftNotice is a drift notice with the re-apply button that the
@@ -64,6 +69,8 @@ type DriftNotice struct {
 	// Approvers are the IDs whose tap root takes (DESIGN.md section 30).
 	// A tap of another approver of the channel leaves the button.
 	Approvers []string `json:"approvers,omitempty"`
+	// Copies: as for a Question.
+	Copies []Copy `json:"copies,omitempty"`
 }
 
 // ReapplyData is the callback data of the re-apply button.
@@ -103,15 +110,18 @@ type Listener struct {
 	st        State
 	lastCheck map[string]time.Time   // in memory: the last check request per instance
 	wakes     map[string][]time.Time // in memory: the request writes of the last minute, per instance and per instance and sender
-	lastHint  time.Time              // in memory: the last "Not a command" reply
-	lastHelp  time.Time              // in memory: the last /help reply
+	lastHint  map[int64]time.Time    // in memory: the last "Not a command" reply, per chat
+	lastHelp  map[int64]time.Time    // in memory: the last /help reply, per chat
 	aliveAt   time.Time              // in memory: the last write of the alive file
 	// decidedBy: in memory, the name of the approver whose tap the
 	// listener took, by message ID; a later tap on the message is told
 	// it. Not in the state file: an older pullgate refuses unknown
 	// fields there, so a downgrade still reads it.
-	decidedBy map[int64]string
+	decidedBy map[string]string
 }
+
+// qkey is the key of a question in decidedBy.
+func qkey(q *Question) string { return q.Instance + "/" + strconv.FormatInt(q.ID, 10) }
 
 func hash(s string) string {
 	h := sha256.Sum256([]byte(s))
@@ -356,27 +366,27 @@ func (l *Listener) badOutboxNotice(ctx context.Context, inst string) {
 	name := html.EscapeString(inst)
 	if inst == spool.HostName {
 		text := "pullgate: a notice of the host check could not be read and was removed. To see the last result, run as root: <code>pullgate status --host</code>"
-		if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, 0); err != nil {
+		if _, err := l.sendAll(ctx, l.recipients(inst, nil), text, nil, nil); err != nil {
 			l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
 		}
 		return
 	}
 	if inst == spool.RebootName {
 		text := "pullgate: a message about a reboot of the host could not be read and was removed. It may have been a question. To ask again, send <code>/reboot</code>."
-		if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, 0); err != nil {
+		if _, err := l.sendAll(ctx, l.recipients(inst, nil), text, nil, nil); err != nil {
 			l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
 		}
 		return
 	}
 	if inst == spool.SelfName {
 		text := "pullgate: a message about an update of pullgate could not be read and was removed. It may have been a question. To ask again, send <code>/update</code>."
-		if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, 0); err != nil {
+		if _, err := l.sendAll(ctx, l.recipients(inst, nil), text, nil, nil); err != nil {
 			l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
 		}
 		return
 	}
 	text := "pullgate: an outbox message of instance <b>" + name + "</b> could not be read and was removed. It may have been a question. To ask again, run as root: <code>pullgate status " + name + " --ask-again</code>"
-	if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, 0); err != nil {
+	if _, err := l.sendAll(ctx, l.recipients(inst, nil), text, nil, nil); err != nil {
 		l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
 	}
 }
@@ -386,56 +396,94 @@ func (l *Listener) badOutboxNotice(ctx context.Context, inst string) {
 var errDropped = errors.New("the question was dropped")
 
 func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error {
-	chat := l.Cfg.ChatID
+	chats := l.recipients(inst, m.Approvers)
+	// once: a text without buttons counts as sent when one chat got it
+	// (a chat that failed is logged); else the outbox file is tried
+	// again, and the others would get it twice.
+	once := func(cs []Copy, err error) error {
+		if len(cs) > 0 {
+			return nil
+		}
+		return err
+	}
+	note := func(text string) error {
+		return once(l.sendAll(ctx, chats, text, nil, nil))
+	}
 	switch m.Kind {
 	case spool.KindAsk:
+		if q := l.find(inst, m.Question); q != nil && l.Cfg.PrivateChats && len(q.Copies) > 0 && !l.now().Before(m.Expires) {
+			// private_chats: some copies were sent, and a missing one
+			// never could be: the question was sent (no notice).
+			return nil
+		}
 		if len(m.Code) != 22 || !l.now().Before(m.Expires) {
 			// Expired or broken: never show buttons for it.
 			l.Log.Warn("a question expired before it could be sent, dropped", "instance", inst, "question", m.Question)
 			if inst == spool.SelfName {
-				_, err := l.TG.SendMessage(ctx, chat, "pullgate: a question about an update of pullgate expired before it could be sent. Send <code>/update</code> to ask again.", nil, 0)
-				return err
+				return note("pullgate: a question about an update of pullgate expired before it could be sent. Send <code>/update</code> to ask again.")
 			}
 			if inst == spool.RebootName {
-				_, err := l.TG.SendMessage(ctx, chat, "pullgate: a question about a reboot of the host expired before it could be sent. Nothing was rebooted. Send <code>/reboot</code> to ask again.", nil, 0)
-				return err
+				return note("pullgate: a question about a reboot of the host expired before it could be sent. Nothing was rebooted. Send <code>/reboot</code> to ask again.")
 			}
-			_, err := l.TG.SendMessage(ctx, chat, "pullgate: a question of instance <b>"+html.EscapeString(inst)+"</b> expired before it could be sent. The next commit, or <code>pullgate status "+html.EscapeString(inst)+" --ask-again</code>, asks again.", nil, 0)
+			err := note("pullgate: a question of instance <b>" + html.EscapeString(inst) + "</b> expired before it could be sent. The next commit, or <code>pullgate status " + html.EscapeString(inst) + " --ask-again</code>, asks again.")
 			if err == nil {
 				err = errDropped // the owner got a notice, not the question
 			}
 			return err
 		}
+		if m.Sign != "" && !strings.HasPrefix(m.Sign, "https://") {
+			return &telegram.APIError{Method: "outbox", Code: 400, Desc: "the signing link is not https"}
+		}
 		if q := l.find(inst, m.Question); q != nil {
-			return nil // sent already
-		}
-		buttons := []telegram.Button{
-			{Text: "Apply", CallbackData: "a:" + m.Code},
-			{Text: "Skip", CallbackData: "s:" + m.Code},
-		}
-		if inst == spool.RebootName {
-			// The same two actions, apply and skip, with the words of
-			// a reboot (DESIGN.md section 33).
-			buttons[0].Text, buttons[1].Text = "Reboot now", "Cancel"
-		}
-		if m.Sign != "" {
-			// The level "signed": only a link to the signing page. Its
-			// result comes back as a message (signed).
-			if !strings.HasPrefix(m.Sign, "https://") {
-				return &telegram.APIError{Method: "outbox", Code: 400, Desc: "the signing link is not https"}
+			if !l.Cfg.PrivateChats || q.Code == "" || subtle.ConstantTimeCompare([]byte(q.Code), []byte(m.Code)) != 1 {
+				return nil // sent already (or another question with this ID: never a copy of it)
 			}
-			buttons = []telegram.Button{{Text: "Sign with a passkey", URL: m.Sign}}
+			// private_chats: a chat that failed for a while gets its copy
+			// now; the others keep theirs.
+			var missing []int64
+			for _, c := range chats {
+				if l.chatCopy(q, c) == nil {
+					missing = append(missing, c)
+				}
+			}
+			if len(missing) == 0 {
+				return nil
+			}
+			buttons := questionButtons(inst, m)
+			cs, err := l.sendAll(ctx, missing, m.Text, buttons, nil)
+			q.Copies = append(q.Copies, cs...)
+			if err := l.retryable(err); err != nil {
+				if serr := l.save(); serr != nil {
+					l.Log.Error("save the listener state", "err", serr)
+				}
+				return err
+			}
+			return nil
 		}
-		msg, err := l.TG.SendMessage(ctx, chat, m.Text, buttons, 0)
-		if err != nil {
+		buttons := questionButtons(inst, m)
+		cs, err := l.sendAll(ctx, chats, m.Text, buttons, nil)
+		if len(cs) == 0 {
 			return err
 		}
-		l.st.Questions = append(l.st.Questions, Question{
-			Instance: inst, ID: m.Question, Code: m.Code, MsgID: msg.MessageID,
-			Text: m.Text, TextHash: hash(msg.Text), Expires: m.Expires,
+		q := Question{
+			Instance: inst, ID: m.Question, Code: m.Code, MsgID: cs[0].MsgID,
+			Text: m.Text, TextHash: cs[0].TextHash, Expires: m.Expires,
 			Approvers: m.Approvers, Signed: m.Sign != "",
-		})
-		l.Log.Info("question sent", "instance", inst, "question", m.Question)
+		}
+		if l.Cfg.PrivateChats {
+			q.Copies = cs
+		}
+		l.st.Questions = append(l.st.Questions, q)
+		l.Log.Info("question sent", "instance", inst, "question", m.Question, "copies", len(cs))
+		// A chat that failed for a while: the outbox file stays, and the
+		// next round sends only the missing copies. The copies that were
+		// sent are saved now, so a restart does not lose their codes.
+		if err := l.retryable(err); err != nil {
+			if serr := l.save(); serr != nil {
+				l.Log.Error("save the listener state", "err", serr)
+			}
+			return err
+		}
 		return nil
 	case spool.KindEdit:
 		q := l.find(inst, m.Question)
@@ -446,24 +494,35 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 		q.Code = "" // closed: a tap after this never counts
 		// Root decided, or closed it: the name of a tap here may not be
 		// the decision that counted.
-		delete(l.decidedBy, q.MsgID)
+		delete(l.decidedBy, qkey(q))
 		q.Text = m.Text
-		return l.TG.EditMessageText(ctx, chat, q.MsgID, m.Text)
+		return l.editAll(ctx, l.copies(q.MsgID, q.TextHash, q.Copies), m.Text)
 	case spool.KindReply:
-		var to int64
+		var cs []Copy
 		if q := l.find(inst, m.Question); q != nil {
-			to = q.MsgID
+			cs = l.copies(q.MsgID, q.TextHash, q.Copies)
 		}
-		_, err := l.TG.SendMessage(ctx, chat, m.Text, nil, to)
-		return err
+		if len(cs) > 0 {
+			// The reply goes where the question went.
+			chats = nil
+			for _, c := range cs {
+				chats = append(chats, c.Chat)
+			}
+		}
+		return once(l.sendAll(ctx, chats, m.Text, nil, func(chat int64) int64 {
+			for _, c := range cs {
+				if c.Chat == chat {
+					return c.MsgID
+				}
+			}
+			return 0
+		}))
 	case spool.KindNotice:
-		_, err := l.TG.SendMessage(ctx, chat, m.Text, nil, 0)
-		return err
+		return note(m.Text)
 	case spool.KindDrift:
 		if !l.now().Before(m.Expires) {
 			// Too old for its button: the text still goes out.
-			_, err := l.TG.SendMessage(ctx, chat, m.Text, nil, 0)
-			return err
+			return note(m.Text)
 		}
 		button := telegram.Button{Text: "Apply the same commit again", CallbackData: ReapplyData}
 		if inst == spool.RebootName {
@@ -471,9 +530,13 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			// reboot question (DESIGN.md section 33).
 			button = telegram.Button{Text: "Reboot now", CallbackData: RebootData}
 		}
-		msg, err := l.TG.SendMessage(ctx, chat, m.Text, []telegram.Button{button}, 0)
-		if err != nil {
+		cs, err := l.sendAll(ctx, chats, m.Text, []telegram.Button{button}, nil)
+		if len(cs) == 0 {
 			return err
+		}
+		d := DriftNotice{Instance: inst, MsgID: cs[0].MsgID, Text: m.Text, TextHash: cs[0].TextHash, Expires: m.Expires, Approvers: m.Approvers}
+		if l.Cfg.PrivateChats {
+			d.Copies = cs
 		}
 		keep := l.st.Drift[:0]
 		for _, d := range l.st.Drift {
@@ -481,7 +544,7 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 				keep = append(keep, d)
 			}
 		}
-		l.st.Drift = append(keep, DriftNotice{Instance: inst, MsgID: msg.MessageID, Text: m.Text, TextHash: hash(msg.Text), Expires: m.Expires, Approvers: m.Approvers})
+		l.st.Drift = append(keep, d)
 		l.Log.Info("drift notice sent", "instance", inst)
 		return nil
 	default:
@@ -553,12 +616,12 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 	}
 	q.Code = "" // a second tap does nothing
 	if l.decidedBy == nil {
-		l.decidedBy = map[int64]string{}
+		l.decidedBy = map[string]string{}
 	}
 	if len(l.decidedBy) >= MaxSeen {
 		clear(l.decidedBy) // only a nicer answer: never more than a few
 	}
-	l.decidedBy[q.MsgID] = who.Name
+	l.decidedBy[qkey(q)] = who.Name
 	by := " by " + html.EscapeString(who.Name)
 	note := "Apply tapped" + by + ". Waiting for the host."
 	answer = "Apply tapped."
@@ -572,7 +635,8 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 	}
 	l.Log.Info("tap taken", "instance", q.Instance, "question", q.ID, "action", action, "approver", who.Name)
 	q.Text = q.Text + "\n\n<b>" + note + "</b>"
-	if err := l.TG.EditMessageText(ctx, l.Cfg.ChatID, q.MsgID, q.Text); err != nil {
+	// Every copy: the first tap wins, and no copy keeps its buttons.
+	if err := l.editAll(ctx, l.copies(q.MsgID, q.TextHash, q.Copies), q.Text); err != nil {
 		l.Log.Warn("edit the question", "err", err)
 	}
 }
@@ -587,18 +651,15 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 	switch {
 	case !l.approver(cq.From.ID):
 		why = "not an approver of the channel"
-	case cq.Message == nil || cq.Message.Chat.ID != l.Cfg.ChatID:
+	case cq.Message == nil || !l.chatOK(cq.Message.Chat.ID, cq.From.ID):
 		why = "not the configured chat"
 	default:
-		for i := range l.st.Drift {
-			if l.st.Drift[i].MsgID == cq.Message.MessageID {
-				d = &l.st.Drift[i]
-			}
-		}
+		var cp *Copy
+		d, cp = l.driftAt(cq.Message.Chat.ID, cq.Message.MessageID, false)
 		switch {
 		case d == nil || !slices.Contains(l.Cfg.Instances, d.Instance) || d.Instance == spool.RebootName:
 			why, d = "no drift notice with a button in this message", nil
-		case cq.Message.EditDate != 0 || subtle.ConstantTimeCompare([]byte(hash(cq.Message.Text)), []byte(d.TextHash)) != 1:
+		case cq.Message.EditDate != 0 || subtle.ConstantTimeCompare([]byte(hash(cq.Message.Text)), []byte(cp.TextHash)) != 1:
 			why, d = "the message text was changed", nil
 		case !l.now().Before(d.Expires):
 			why, d = "the drift notice is too old", nil
@@ -626,15 +687,10 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 		return "Error: the request was not saved. Tap again."
 	}
 	text := d.Text + "\n\n<b>Re-apply asked. The host checks its drift record, then asks the normal question.</b>"
-	keep := l.st.Drift[:0]
-	for _, x := range l.st.Drift {
-		if x.MsgID != d.MsgID {
-			keep = append(keep, x)
-		}
-	}
-	l.st.Drift = keep // one tap per notice
+	cs := l.copies(d.MsgID, d.TextHash, d.Copies)
+	l.dropDrift(d)
 	l.Log.Info("re-apply tap taken", "instance", inst)
-	if err := l.TG.EditMessageText(ctx, l.Cfg.ChatID, cq.Message.MessageID, text); err != nil {
+	if err := l.editAll(ctx, cs, text); err != nil {
 		l.Log.Warn("edit the drift notice", "err", err)
 	}
 	return "Re-apply asked."
@@ -644,12 +700,13 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 // tapped message in this chat, or "". Only an approver of the channel, in
 // the configured chat, is told the name.
 func (l *Listener) decided(cq *telegram.CallbackQuery) string {
-	if !l.approver(cq.From.ID) || cq.Message == nil || cq.Message.Chat.ID != l.Cfg.ChatID {
+	if !l.approver(cq.From.ID) || cq.Message == nil || !l.chatOK(cq.Message.Chat.ID, cq.From.ID) {
 		return ""
 	}
-	for _, q := range l.st.Questions {
-		if q.MsgID == cq.Message.MessageID && q.Code == "" {
-			return l.decidedBy[q.MsgID]
+	for i := range l.st.Questions {
+		q := &l.st.Questions[i]
+		if q.Code == "" && copyAt(l.copies(q.MsgID, q.TextHash, q.Copies), cq.Message.Chat.ID, cq.Message.MessageID) != nil {
+			return l.decidedBy[qkey(q)]
 		}
 	}
 	return ""
@@ -660,8 +717,8 @@ func (l *Listener) check(cq *telegram.CallbackQuery) (*Question, string, string)
 	if !l.approver(cq.From.ID) {
 		return nil, "", "not an approver of this channel"
 	}
-	if cq.Message == nil || cq.Message.Chat.ID != l.Cfg.ChatID {
-		return nil, "", "not the configured chat"
+	if cq.Message == nil || !l.chatOK(cq.Message.Chat.ID, cq.From.ID) {
+		return nil, "", "not the configured chat (or, with private_chats, not the tapper's own private chat)"
 	}
 	action := ""
 	switch {
@@ -683,12 +740,18 @@ func (l *Listener) check(cq *telegram.CallbackQuery) (*Question, string, string)
 			q = &l.st.Questions[i]
 		}
 	}
+	var cp *Copy
+	if q != nil {
+		// The copy in this chat: with private_chats, the one that the
+		// listener sent to the tapper's own chat.
+		cp = copyAt(l.copies(q.MsgID, q.TextHash, q.Copies), cq.Message.Chat.ID, cq.Message.MessageID)
+	}
 	switch {
 	case q == nil:
 		return nil, "", "no open question with this code"
-	case q.MsgID != cq.Message.MessageID:
+	case cp == nil:
 		return nil, "", "another message"
-	case cq.Message.EditDate != 0 || subtle.ConstantTimeCompare([]byte(hash(cq.Message.Text)), []byte(q.TextHash)) != 1:
+	case cq.Message.EditDate != 0 || subtle.ConstantTimeCompare([]byte(hash(cq.Message.Text)), []byte(cp.TextHash)) != 1:
 		return nil, "", "the message text was changed"
 	case !l.now().Before(q.Expires):
 		q.Code = ""
@@ -903,11 +966,14 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	names, why, help, c := l.checkNames(m)
 	if why == doHelp {
 		now := l.now()
-		if d := now.Sub(l.lastHelp); d < HintGap && d > -HintGap {
+		if d := now.Sub(l.lastHelp[m.Chat.ID]); d < HintGap && d > -HintGap {
 			l.Log.Info("message ignored", "reason", "a second /help within a minute", "from", fromID(m))
 			return
 		}
-		l.lastHelp = now
+		if l.lastHelp == nil {
+			l.lastHelp = map[int64]time.Time{}
+		}
+		l.lastHelp[m.Chat.ID] = now
 		l.Log.Info("help sent", "from", fromID(m))
 		l.sendReply(ctx, m, l.helpText())
 		return
@@ -948,10 +1014,13 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 			// The owner, in the chat: one short hint, at most once per
 			// HintGap. The text is never repeated.
 			now := l.now()
-			if d := now.Sub(l.lastHint); d < HintGap && d > -HintGap {
+			if d := now.Sub(l.lastHint[m.Chat.ID]); d < HintGap && d > -HintGap {
 				return
 			}
-			l.lastHint = now
+			if l.lastHint == nil {
+				l.lastHint = map[int64]time.Time{}
+			}
+			l.lastHint[m.Chat.ID] = now
 			l.sendReply(ctx, m, "Not a command. Send <code>/help</code> for the list.")
 			return
 		}
@@ -1007,7 +1076,7 @@ func (l *Listener) checkNames(m *telegram.Message) ([]string, string, bool, *bot
 	switch {
 	case m.From == nil || !l.approver(m.From.ID):
 		return nil, "not an approver of the channel", false, nil
-	case m.Chat.ID != l.Cfg.ChatID:
+	case !l.chatOK(m.Chat.ID, m.From.ID):
 		return nil, "not the configured chat", false, nil
 	case m.EditDate != 0:
 		return nil, "an edited message", false, nil
@@ -1074,7 +1143,9 @@ func fromID(m *telegram.Message) int64 {
 }
 
 func (l *Listener) sendReply(ctx context.Context, m *telegram.Message, text string) {
-	if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, m.MessageID); err != nil {
+	// The chat of the message: the configured chat, or the sender's own
+	// private chat (chatOK checked it).
+	if _, err := l.TG.SendMessage(ctx, m.Chat.ID, text, nil, m.MessageID); err != nil {
 		l.Log.Warn("send a reply", "err", err)
 	}
 }
@@ -1145,18 +1216,15 @@ func (l *Listener) rebootTap(ctx context.Context, cq *telegram.CallbackQuery) st
 		why = "/reboot is not supported here"
 	case !l.rebooter(cq.From.ID):
 		why = "a reboot needs an approver with reboot = true"
-	case cq.Message == nil || cq.Message.Chat.ID != l.Cfg.ChatID:
+	case cq.Message == nil || !l.chatOK(cq.Message.Chat.ID, cq.From.ID):
 		why = "not the configured chat"
 	default:
-		for i := range l.st.Drift {
-			if l.st.Drift[i].MsgID == cq.Message.MessageID && l.st.Drift[i].Instance == spool.RebootName {
-				d = &l.st.Drift[i]
-			}
-		}
+		var cp *Copy
+		d, cp = l.driftAt(cq.Message.Chat.ID, cq.Message.MessageID, true)
 		switch {
 		case d == nil:
 			why = "no reboot notice with a button in this message"
-		case cq.Message.EditDate != 0 || subtle.ConstantTimeCompare([]byte(hash(cq.Message.Text)), []byte(d.TextHash)) != 1:
+		case cq.Message.EditDate != 0 || subtle.ConstantTimeCompare([]byte(hash(cq.Message.Text)), []byte(cp.TextHash)) != 1:
 			why, d = "the message text was changed", nil
 		case !l.now().Before(d.Expires):
 			why, d = "the reboot notice is too old", nil
@@ -1179,15 +1247,10 @@ func (l *Listener) rebootTap(ctx context.Context, cq *telegram.CallbackQuery) st
 	}
 	l.lastCheck[spool.RebootName] = now
 	text := d.Text + "\n\n<b>Reboot asked. The host sends the question.</b>"
-	keep := l.st.Drift[:0]
-	for _, x := range l.st.Drift {
-		if x.MsgID != d.MsgID {
-			keep = append(keep, x)
-		}
-	}
-	l.st.Drift = keep // one tap per notice
+	cs := l.copies(d.MsgID, d.TextHash, d.Copies)
+	l.dropDrift(d)
 	l.Log.Info("reboot request taken", "from", cq.From.ID, "via", "notice")
-	if err := l.TG.EditMessageText(ctx, l.Cfg.ChatID, cq.Message.MessageID, text); err != nil {
+	if err := l.editAll(ctx, cs, text); err != nil {
 		l.Log.Warn("edit the reboot notice", "err", err)
 	}
 	return "Reboot asked."

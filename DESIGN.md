@@ -704,9 +704,12 @@ again at a random number after a quiet week. It accepts a tap only when all of
 these hold, else it answers "This question is closed." and writes nothing:
 
 - `from.id` is the `id` of an `[[approver]]` of its channel (the old
-  form: `owner_id`), and `message.chat.id` is `chat_id`;
+  form: `owner_id`), and `message.chat.id` is `chat_id` (with
+  `private_chats = true`: `message.chat.id` is `from.id`, the tapper's
+  own private chat, section 30, "Private chats");
 - the data is `a:CODE` or `s:CODE`, and CODE is a code that it holds;
-- the message ID is the message ID of that question;
+- the message ID is the message ID of that question (with
+  `private_chats`, of its copy in that chat);
 - the message was not edited (no `edit_date`), and its text is the text
   that Telegram gave back when the listener sent it (a SHA-256 of it is
   kept). So a token thief who edits the text above real buttons gets no
@@ -2182,8 +2185,10 @@ The checks:
 - **The repo.** `git ls-remote` of the branch, with the deploy key and the
   pinned host key, as a run fetches, in a new temporary home.
 - **Telegram**, only with `--telegram`: `getMe` (the token works) and
-  `getChat` with `chat_id` (the bot can reach the chat). No message is
-  sent. The token is never printed.
+  `getChat` with `chat_id` (the bot can reach the chat); with
+  `private_chats = true`, `getChat` with the `id` of each approver of the
+  channel (a problem when the bot cannot reach it, or when it is not a
+  private chat). No message is sent. The token is never printed.
 - **Approvers** (section 30): for each instance, the line `approvals:
   level chat, on the channels …`, or a problem when nobody can approve it
   (root refuses to run it). For the old keys `owner_id`, `chat_id`,
@@ -4067,9 +4072,13 @@ code differs:
   the host that cannot be read stops `run` and `apply` of every
   instance (as it stops every plugin, section 27) until it is fixed. The state folders of the other channels are hidden
   from a channel and from the check sandbox.
-  The plugin is still channel-telegram for every channel: a second
-  Telegram bot, or the same bot in another chat. Other channel plugins
-  are a later change.
+  The plugin is still channel-telegram for every channel, with a second
+  Telegram bot. Two channels must not use the same bot: two
+  `getUpdates` loops on one token conflict (Telegram answers 409 to one
+  of them), and each loop takes, and so drops, the updates of the other
+  chat, so taps get lost. To ask each person in their own chat with one
+  bot, use `private_chats` (below, "Private chats"). Other channel
+  plugins are a later change.
 - Root asks an instance on each channel where the instance has an
   approver, with the IDs of the approvers of that channel only. A
   channel where it has none never gets its questions, notices or
@@ -4436,6 +4445,68 @@ to the outbox of every other channel, and each channel closes or edits
 its message ("This question for SHA was decided by NAME on the channel
 X."). A decision that comes later
 is refused as a decision for a closed question.
+
+### Private chats
+
+With `chat_id`, a channel-telegram channel has one chat: a private chat
+or a group. In a group, every member reads every question, also a member
+who is not an approver, and a group can get new members. So
+channel-telegram has a second form, with one bot and one `[[channel]]`
+(code6x/pullgate#164):
+
+```toml
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+[channel.settings]
+private_chats = true          # instead of chat_id
+```
+
+- In Telegram, the ID of a person's private chat with the bot is the
+  person's user ID. So the channel needs no new ID: it sends to the `id`
+  of each `[[approver]]` of the channel. A person must write to the bot
+  once (`/start` in a private chat) before the bot can write to them.
+- **Who gets what.** Root puts the IDs of the instance's approvers on the
+  channel into every message of an instance: a question, a reply, an
+  edit and a notice (and a drift notice). The channel sends each to the
+  private chat of those approvers only. A message of an instance without
+  IDs (from an older pullgate, when root could not load the approvers,
+  or the notice about an outbox file that cannot be read) goes only to
+  the approvers with `update = true`, never to every approver. A message about an update of pullgate
+  goes only to the approvers with `update = true`, one about a reboot
+  only to those with `reboot = true`, and a notice of the host check to
+  every approver of the channel.
+- **Copies.** The channel keeps every copy of a question (and of a
+  drift notice): the chat, the message ID and the SHA-256 of the text
+  that Telegram gave back (`copies` in its state). A reply goes to each
+  chat of the question, as a reply to the copy there; an edit changes
+  every copy.
+- **A tap counts only in the tapper's own private chat:** `chat.id` is
+  `from.id` (a group's ID is below 0), on the copy that the channel sent
+  to that chat, with all other checks of section 9. The first tap wins:
+  the channel edits every copy ("Apply tapped by NAME.") and removes
+  every button. A tap on another copy after that does nothing. A
+  command and a signed text count the same way only in the sender's own
+  private chat, and the answer goes there. A tap anywhere else writes
+  nothing and is answered "This question is closed."; a message of
+  anyone else gets no answer. The limits of `/help` and of the hint
+  "Not a command" are kept for each chat.
+- **A chat that fails.** When the question cannot reach one approver's
+  chat for a while (a network error, 429, 5xx), the other copies count
+  at once, the listener saves them, and the outbox file stays: the next
+  round sends only the missing copies. A chat that Telegram refuses for
+  good (for example, the person blocked the bot) is logged and left
+  out. A notice or a reply counts as sent when one chat got it; a chat
+  that failed is logged.
+- **A switch from `chat_id`.** A question or a drift notice that was
+  sent to the old chat has no copies: it can no longer be tapped or
+  edited (fail closed). Ask again with `pullgate status NAME
+  --ask-again`.
+- The command menu is set for the private chat of each approver.
+- `pullgate doctor --telegram` checks the chat of each approver (section
+  18).
+- A host has one `getUpdates` loop for the bot, so there is no conflict,
+  and the channel can edit all copies at once.
 
 ### Notices
 

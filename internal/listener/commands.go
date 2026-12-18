@@ -98,7 +98,8 @@ func menu() []telegram.BotCommand {
 // MenuTimeout bounds the two menu calls at start.
 const MenuTimeout = 30 * time.Second
 
-// setMenu sets the command menu for the owner's chat only, when it differs
+// setMenu sets the command menu for the configured chat only (with
+// private_chats, the chat of each approver), when it differs
 // from the one Telegram has. A menu of any other scope (for example one
 // set by hand in BotFather) is left alone. A failure is logged and never
 // stops the listener; the next start tries again.
@@ -109,18 +110,22 @@ func (l *Listener) setMenu(ctx context.Context) {
 	if l.NoUpdate {
 		want = slices.DeleteFunc(want, func(c telegram.BotCommand) bool { return c.Command == "update" || c.Command == "reboot" })
 	}
-	have, err := l.TG.GetMyCommands(ctx, l.Cfg.ChatID)
-	if err != nil {
-		l.Log.Warn("read the command menu of the chat; the menu is not set. pullgate tries again at the next start. Fix: if it says \"chat not found\", send /help to the bot once from the chat", "err", err)
-		return
+	// The configured chat, or with private_chats the private chat of each
+	// approver of the channel.
+	for _, chat := range l.recipients(spool.HostName, nil) { // every approver of the channel
+		have, err := l.TG.GetMyCommands(ctx, chat)
+		if err != nil {
+			l.Log.Warn("read the command menu of the chat; the menu is not set. pullgate tries again at the next start. Fix: if it says \"chat not found\", send /help to the bot once from the chat", "chat", chat, "err", err)
+			continue
+		}
+		if slices.Equal(have, want) {
+			l.Log.Info("the command menu is up to date", "commands", len(want), "chat", chat)
+			continue
+		}
+		if err := l.TG.SetMyCommands(ctx, chat, want); err != nil {
+			l.Log.Warn("set the command menu of the chat; the menu is not set. pullgate tries again at the next start. Fix: if it says \"chat not found\", send /help to the bot once from the chat", "chat", chat, "err", err)
+			continue
+		}
+		l.Log.Info("the command menu is set", "commands", len(want), "chat", chat)
 	}
-	if slices.Equal(have, want) {
-		l.Log.Info("the command menu is up to date", "commands", len(want))
-		return
-	}
-	if err := l.TG.SetMyCommands(ctx, l.Cfg.ChatID, want); err != nil {
-		l.Log.Warn("set the command menu of the chat; the menu is not set. pullgate tries again at the next start. Fix: if it says \"chat not found\", send /help to the bot once from the chat", "err", err)
-		return
-	}
-	l.Log.Info("the command menu is set", "commands", len(want))
 }

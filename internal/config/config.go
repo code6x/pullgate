@@ -928,6 +928,11 @@ type Listener struct {
 	// Signing is the relying party of the passkeys (the level "signed",
 	// DESIGN.md section 30): [signing].
 	Signing *Signing `toml:"signing"`
+	// PrivateChats: the first channel asks each approver in their own
+	// private chat with the bot (the setting private_chats = true of
+	// channel-telegram), instead of the one chat ChatID. It is not a key
+	// of the file: the setting fills it, as ChatID.
+	PrivateChats bool `toml:"-"`
 	// Passkeys are the enrolled passkeys of the approvers: [[passkey]].
 	// pullgate approver add appends them.
 	Passkeys []Passkey `toml:"passkey"`
