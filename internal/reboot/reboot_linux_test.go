@@ -713,6 +713,65 @@ func TestRealCommand(t *testing.T) {
 	}
 }
 
+// TestStoppedBeforeTheCommand: a stop of the unit after the tap and
+// before the command reboots nothing, and removes the marker.
+func TestStoppedBeforeTheCommand(t *testing.T) {
+	f := newFix(t)
+	q := f.ask(owner)
+	f.tap(q.Code, "apply", owner)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if res := f.run(ctx); res != ResRefused {
+		t.Fatalf("got %s", res)
+	}
+	if len(f.commands()) != 0 || f.state().Marker != nil {
+		t.Fatal("nothing ran, no marker")
+	}
+}
+
+// TestCommandKilledBySignal: a command that a signal ended counts as
+// failed when this process is not stopped too.
+func TestCommandKilledBySignal(t *testing.T) {
+	f := newFix(t)
+	f.r.Command = nil
+	p := filepath.Join(f.dir, "run", "die.sh")
+	if err := os.WriteFile(p, []byte("#!/bin/sh\nkill -TERM $$\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	err := f.r.run(context.Background(), []string{p})
+	if err == nil || !killedBySignal(err) {
+		t.Fatalf("want killed by a signal: %v", err)
+	}
+	if killedBySignal(errors.New("exit status 1")) {
+		t.Fatal("not a signal")
+	}
+}
+
+// TestUpAgainIsKeptWhenItCannotBeSent: with no channel to send to (for
+// example listener.toml cannot be read after the boot), the marker stays
+// for the next run.
+func TestUpAgainIsKeptWhenItCannotBeSent(t *testing.T) {
+	f := newFix(t)
+	st := f.state()
+	st.Marker = &Marker{BootID: bootA, At: f.now, By: "owner", Tapped: "owner"}
+	if err := f.r.save(st); err != nil {
+		t.Fatal(err)
+	}
+	f.write("boot_id", bootB)
+	f.now = f.now.Add(time.Hour)
+	cfg := f.r.Cfg
+	f.r.Reload = func() (*config.Listener, string) { return nil, config.LevelSigned }
+	f.run(context.Background())
+	if f.state().Marker == nil {
+		t.Fatal("the marker stays while Up again cannot be sent")
+	}
+	f.r.Reload = nil
+	f.r.Cfg = cfg
+	if res := f.run(context.Background()); res != ResUp || f.state().Marker != nil {
+		t.Fatalf("the next run sends it: %s", res)
+	}
+}
+
 // TestHostStaysUp: the command returned, but the host did not go down:
 // after DownWait, a notice, and no marker.
 func TestHostStaysUp(t *testing.T) {
@@ -835,6 +894,13 @@ func TestRebootNeededNotice(t *testing.T) {
 		t.Fatalf("off by default: %s", res)
 	}
 	f.r.Cfg.Reboot.Notice = true
+	// No channel takes it: it is tried again at the next run.
+	approvers := f.r.Cfg.Approvers
+	f.r.Cfg.Approvers = nil
+	if res := f.run(context.Background()); res != ResNothing || !f.state().NoticeAt.IsZero() {
+		t.Fatalf("not sent, not counted: %s", res)
+	}
+	f.r.Cfg.Approvers = approvers
 	if res := f.run(context.Background()); res != ResNoticed {
 		t.Fatalf("got %s", res)
 	}

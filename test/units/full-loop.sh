@@ -975,6 +975,13 @@ EOF
 	rm -f "$out/rebooted"
 	cp -p /etc/pullgate/listener.toml "$out/listener-before-reboot"
 	printf '\n[reboot]\ncommand = ["%s"]\n' "$lib/fake-reboot.sh" >>/etc/pullgate/listener.toml
+	# A bootstrap of a release before /reboot wrote the owner without
+	# reboot = true: allow it, as an owner would.
+	if grep -q '^ *update = true$' /etc/pullgate/listener.toml && ! grep -q '^ *reboot = true$' /etc/pullgate/listener.toml; then
+		sed -i 's/^\( *\)update = true$/\1update = true\n\1reboot = true/' /etc/pullgate/listener.toml
+	fi
+	# The listener reads the approvers at its start.
+	systemctl restart pullgate-listen.service || err "the listener did not restart with [reboot]"
 	systemctl is-enabled --quiet pullgate-reboot.path || err "pullgate-reboot.path is not enabled"
 	systemctl is-enabled --quiet pullgate-reboot.timer || err "pullgate-reboot.timer is not enabled"
 	# One run makes the folders of /reboot, as the timer does after a boot.
@@ -1008,6 +1015,7 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % s
 		err "pullgate-reboot.service logged an error (above)"
 	fi
 	cp -p "$out/listener-before-reboot" /etc/pullgate/listener.toml
+	systemctl restart pullgate-listen.service || err "the listener did not restart"
 	listener_read_all "after /reboot"
 fi
 

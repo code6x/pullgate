@@ -1973,7 +1973,8 @@ of the host for a while. The risks:
 
 - **Someone who may not reboot asks or taps.** Only an `[[approver]]` of
   root's `listener.toml` with `reboot = true` counts, on its own channel.
-  The flag is off by default; only the owner of the old keys gets it.
+  The flag is off by default; only the owner gets it (the owner of the
+  old keys, and the owner that bootstrap pairs).
   The listener drops strangers early, but root checks the flag again for
   each request and each tap, with `listener.toml` read again under its
   lock. A tap of anyone else leaves the question open.

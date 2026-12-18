@@ -582,8 +582,27 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who, ch s
 	name, _ := r.send(spool.Message{Kind: spool.KindReply, Question: q.ID, Text: "Rebooting now. Asked by <b>" + asked + "</b>, Reboot now tapped by <b>" + tapped + "</b>. A message says when the host is up again."})
 	r.waitSent(ctx, name)
 	argv := Argv(r.Cfg)
+	if ctx.Err() != nil {
+		// Stopped before the command: fail closed, no reboot.
+		r.Log.Warn("stopped before the reboot command; nothing was rebooted")
+		st.Marker, st.Last = nil, nil
+		if err := r.save(st); err != nil {
+			return "", err
+		}
+		r.reply(q.ID, "Not rebooted: pullgate-reboot.service was stopped before the reboot command. Send /reboot again.")
+		return ResRefused, nil
+	}
 	r.Log.Info("rebooting", "approver", who, "asked_by", st.Marker.By, "command", strings.Join(argv, " "), "boot_id", boot)
-	if err := r.run(ctx, argv); err != nil && ctx.Err() != nil {
+	err := r.run(ctx, argv)
+	if err != nil && ctx.Err() == nil && killedBySignal(err) {
+		// The shutdown may have stopped the command a moment before it
+		// stops this process: wait for that a little.
+		select {
+		case <-ctx.Done():
+		case <-time.After(3 * time.Second):
+		}
+	}
+	if err != nil && ctx.Err() != nil {
 		// systemd stopped this unit while the command ran: the host
 		// goes down. The marker stays for "Up again".
 		r.Log.Info("stopped while the reboot command ran; the host goes down", "err", err)
@@ -613,6 +632,16 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who, ch s
 	}
 	r.notice("⚠ The reboot command " + message.Code(strings.Join(argv, " ")) + " ran, but the host is still up after " + durText(durOr(r.DownWait, DefaultDownWait)) + ". Fix: see " + message.Code("journalctl -u pullgate-reboot.service") + ", and check reboot.command in listener.toml.")
 	return ResFailed, nil
+}
+
+// killedBySignal is true when the command was ended by a signal.
+func killedBySignal(err error) bool {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) || ee.ProcessState == nil {
+		return false
+	}
+	ws, ok := ee.Sys().(syscall.WaitStatus)
+	return ok && ws.Signaled()
 }
 
 // waitSent waits until the listener sent the outbox file name of every
@@ -832,7 +861,11 @@ func (r *Rebooter) afterBoot(st *State) (Result, error) {
 		}
 		lines = append(lines, hc)
 	}
-	r.notice(strings.Join(lines, "\n"))
+	if _, ok := r.send(spool.Message{Kind: spool.KindNotice, Text: strings.Join(lines, "\n")}); !ok {
+		// Kept: the next timer run tries again.
+		r.Log.Error("up again, but the message could not be written to any outbox; the next run tries again", "asked_by", m.By)
+		return ResNothing, nil
+	}
 	r.Log.Info("up again", "asked_by", m.By, "took", took)
 	st.Marker = nil
 	if st.Last != nil {
@@ -856,13 +889,13 @@ func (r *Rebooter) needed(st *State) (Result, error) {
 	if d := now.Sub(st.NoticeAt); d < NoticeGap && d > -NoticeGap {
 		return ResNothing, nil
 	}
-	st.NoticeAt = now
-	if err := r.save(st); err != nil {
-		return "", err
-	}
 	text := "A reboot is needed: " + r.neededText() + ".\nUptime: " + r.uptimeText() + "\n" + r.instancesText() + "\nTap <b>Reboot now</b> for the question (or send /reboot). This notice comes again in a day while the reboot is needed."
 	if _, ok := r.send(spool.Message{Kind: spool.KindDrift, Expires: now.Add(NoticeGap), Text: text}); !ok {
 		return ResNothing, nil
+	}
+	st.NoticeAt = now
+	if err := r.save(st); err != nil {
+		return "", err
 	}
 	r.Log.Info("notice: a reboot is needed")
 	return ResNoticed, nil
