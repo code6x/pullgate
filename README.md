@@ -254,7 +254,9 @@ safe; the owners and modes of the state and the spool directories, as the
 kernel kept them; that the listener user can read the outbox (it tries it
 with a test file); and that git can read the branch with the deploy key.
 `--telegram` also asks Telegram whether the token works and the bot can
-reach your chat (it sends no message). `--github` reads the repo and its
+reach your chat (it sends no message), for every Telegram channel. Two
+channels with the same bot are a problem; a chat that is a group gets a
+note. `--github` reads the repo and its
 deployments with the token of each GitHub sink (GET only). Run it after the install, after an
 update, and whenever a question does not come. Before the first run, it
 notes the directories that the first run makes.

@@ -183,7 +183,7 @@ func Run(ctx context.Context, o *Options) int {
 		} else {
 			owners = &ow
 			d.listenerReads(ctx, lc, ow)
-			d.token(ctx, lc, ow)
+			d.otherBots(ctx, lc, d.token(ctx, lc, ow))
 		}
 	}
 	if lc != nil && lc.Updates.TestServer != "" {
@@ -331,10 +331,11 @@ func (d *doc) tokenFile(lc *config.Listener) (string, bool) {
 
 // token checks the owner and the mode of the token file; with --telegram
 // also the token and the chat, with Telegram. The token is never printed.
-func (d *doc) token(ctx context.Context, lc *config.Listener, ow spool.Owners) {
+// It returns the ID of the bot when Telegram knew the token, else 0.
+func (d *doc) token(ctx context.Context, lc *config.Listener, ow spool.Owners) int64 {
 	if d.o.Public {
 		d.note("bot token", "not checked from Telegram (it reads the token). Run pullgate doctor as root to check it")
-		return
+		return 0
 	}
 	p, credential := d.tokenFile(lc)
 	c := *lc
@@ -346,12 +347,12 @@ func (d *doc) token(ctx context.Context, lc *config.Listener, ow spool.Owners) {
 	tok, err := c.ReadToken(owner)
 	if err != nil {
 		d.problem("bot token", err.Error()+". Fix: "+fix)
-		return
+		return 0
 	}
 	d.ok("bot token", p+": the owner and the mode are right")
 	if !d.o.Telegram {
 		d.note("telegram", "not checked; run pullgate doctor --telegram to check the token and the chat with Telegram")
-		return
+		return 0
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -359,22 +360,32 @@ func (d *doc) token(ctx context.Context, lc *config.Listener, ow spool.Owners) {
 	me, err := tg.GetMe(ctx)
 	if err != nil {
 		d.problem("telegram", "getMe failed: "+err.Error()+". Fix: check the token with BotFather and the network of the host")
-		return
+		return 0
 	}
 	d.ok("telegram", "the token works (bot @"+me.Username+")")
-	if !lc.PrivateChats {
-		ch, err := tg.GetChat(ctx, lc.ChatID)
+	d.chats(ctx, tg, lc, lc.Channels[0].Name, lc.ChatID, lc.PrivateChats, "telegram")
+	return me.ID
+}
+
+// chats checks the chat of a Telegram channel: its chat_id, or with
+// private_chats the private chat of each of its approvers. A group gets a
+// note: its members read every question, reply and approver name.
+func (d *doc) chats(ctx context.Context, tg *telegram.Client, lc *config.Listener, channel string, chatID int64, private bool, what string) {
+	if !private {
+		ch, err := tg.GetChat(ctx, chatID)
 		if err != nil {
-			d.problem("telegram", "getChat failed for chat_id of "+lc.Path+": "+err.Error()+". Fix: send /start to the bot in your private chat, or run pullgate bootstrap to pair again")
+			d.problem(what, "getChat failed for chat_id of the channel "+channel+" in "+lc.Path+": "+err.Error()+". Fix: send /start to the bot in your private chat, or run pullgate bootstrap to pair again")
 			return
 		}
-		d.ok("telegram", "the bot can reach the chat ("+ch.Type+")")
+		d.ok(what, "the bot can reach the chat of the channel "+channel+" ("+ch.Type+")")
+		if ch.Type == "group" || ch.Type == "supergroup" {
+			d.note(what, "the chat of the channel "+channel+" is a "+ch.Type+": every member reads each question, reply and approver name, and whoever can add members can add readers. Only approvers can tap. Fix, if that matters: set private_chats = true instead of chat_id, and pair each approver with pullgate approver pair NAME --channel "+channel)
+		}
 		return
 	}
 	// private_chats: the private chat of each approver of the channel.
-	first := lc.Channels[0].Name
 	for _, a := range lc.Approvers {
-		if a.Channel != first {
+		if a.Channel != channel {
 			continue
 		}
 		id, err := strconv.ParseInt(a.ID, 10, 64)
@@ -384,12 +395,88 @@ func (d *doc) token(ctx context.Context, lc *config.Listener, ow spool.Owners) {
 		ch, err := tg.GetChat(ctx, id)
 		switch {
 		case err != nil:
-			d.problem("telegram", "getChat failed for the private chat of the approver "+a.Name+" (private_chats in "+lc.Path+"): "+err.Error()+". Fix: the approver sends /start to the bot once, in a private chat")
+			d.problem(what, "getChat failed for the private chat of the approver "+a.Name+" (private_chats of the channel "+channel+" in "+lc.Path+"): "+err.Error()+". Fix: the approver sends /start to the bot once, in a private chat")
 		case ch.Type != "private":
-			d.problem("telegram", "the chat of the approver "+a.Name+" is a "+ch.Type+", not a private chat. Fix: check the id of the [[approver]] in "+lc.Path)
+			d.problem(what, "the chat of the approver "+a.Name+" is a "+ch.Type+", not a private chat. Fix: check the id of the [[approver]] in "+lc.Path)
 		default:
-			d.ok("telegram", "the bot can reach the private chat of the approver "+a.Name)
+			d.ok(what, "the bot can reach the private chat of the approver "+a.Name+" (channel "+channel+")")
 		}
+	}
+}
+
+// otherBots checks the token file of each Telegram channel after the
+// first, and with --telegram its bot and its chats. Two channels with one
+// bot is a problem: one bot has one reader, so taps get lost. firstBot is
+// the bot of the first channel, 0 when it is not known. No token is
+// printed.
+func (d *doc) otherBots(ctx context.Context, lc *config.Listener, firstBot int64) {
+	if d.o.Public || len(lc.Channels) < 2 {
+		return
+	}
+	bots := map[int64]string{}
+	if firstBot != 0 {
+		bots[firstBot] = lc.Channels[0].Name
+	} else if d.o.Telegram {
+		d.note("telegram", "the bot of the channel "+lc.Channels[0].Name+" is not known (see above), so the other channels are not compared with it")
+	}
+	for i := 1; i < len(lc.Channels); i++ {
+		ch := lc.Channels[i]
+		if ch.Plugin != config.ChannelTelegram {
+			continue
+		}
+		what := "telegram " + ch.Name
+		c := *lc
+		c.TokenFile = ch.SecretFile
+		owner := d.o.UID // the systemd credential of pullgate-channel@NAME.service
+		fix := "the unit pullgate-channel@" + ch.Name + ".service reads it as a systemd credential: it must be owned by root, with mode 0600"
+		if ch.SecretFile == "" {
+			c.TokenFile = filepath.Join(d.o.ConfigDir, "channel-"+ch.Name+".secret")
+		} else {
+			u, err := user.Lookup(lc.ChannelUser(i))
+			if err != nil {
+				d.problem(what, "the user "+lc.ChannelUser(i)+" of the channel does not exist, so its secret_file cannot be checked. Fix: useradd --system --no-create-home "+lc.ChannelUser(i))
+				continue
+			}
+			uid, err := strconv.ParseUint(u.Uid, 10, 32)
+			if err != nil {
+				d.problem(what, "the user "+u.Username+" has the uid "+u.Uid+", which is not a number that pullgate can use. Fix: give the channel a user with a normal uid")
+				continue
+			}
+			owner = uint32(uid)
+			fix = "secret_file is read by the channel's user " + u.Username + ": it must be owned by that user, with mode 0600"
+		}
+		tok, err := c.ReadToken(owner)
+		if err != nil {
+			d.problem(what, err.Error()+". Fix: "+fix)
+			continue
+		}
+		if !d.o.Telegram {
+			d.ok(what, c.TokenFile+": the owner and the mode of the bot token are right")
+			continue
+		}
+		api, _ := ch.Settings["api_url"].(string)
+		if api == "" {
+			api = "https://api.telegram.org"
+		}
+		tg := telegram.New(api, tok)
+		cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		me, err := tg.GetMe(cctx)
+		if err != nil {
+			cancel()
+			d.problem(what, "getMe failed: "+err.Error()+". Fix: check the token with BotFather and the network of the host")
+			continue
+		}
+		if other, ok := bots[me.ID]; ok {
+			cancel()
+			d.problem(what, "the channels "+other+" and "+ch.Name+" use the same bot @"+me.Username+": one bot has one reader, so taps and commands get lost. Fix: make one more bot with BotFather for the channel "+ch.Name+", and put its token in "+c.TokenFile)
+			continue
+		}
+		bots[me.ID] = ch.Name
+		d.ok(what, "the token works (bot @"+me.Username+")")
+		private, _ := ch.Settings["private_chats"].(bool)
+		chat, _ := ch.Settings["chat_id"].(int64)
+		d.chats(cctx, tg, lc, ch.Name, chat, private, what)
+		cancel()
 	}
 }
 
