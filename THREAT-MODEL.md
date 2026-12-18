@@ -1826,6 +1826,37 @@ host never falls back to `chat` silently.
   other spool folders in its own mount namespace, and only then drops to
   the channel's user and runs it.
 
+- **Approvers have the owner's power.** An approver can approve every
+  instance whose `approvers` holds them (by default every instance), and
+  can pause, resume and check them. Only `/update` needs `update = true`
+  and `/reboot` needs `reboot = true`. Each approver is one more phone
+  that can approve a change that root applies. Keep the list short, and
+  use `approvers` in an instance config to narrow it.
+- **A planted approver.** An `[[approver]]` typed by hand can carry an
+  ID that a person who set up the host gave on purpose (T21).
+  `pullgate approver pair` closes this as bootstrap's pairing does for
+  the owner: the ID comes from Telegram, from the private chat in which
+  the one-time code came. A code from a group uses the code up and
+  writes nothing.
+- **Pairing reads the bot token as root.** For at most 10 minutes root
+  stops the channel and reads the token itself. It opens it without
+  following a link, in folders that only root can write, checks its
+  rights and shape, and never prints it. It prints the bot's name, so a
+  swapped token shows. The channel does not run during this time: taps
+  and commands on it are lost, and must be sent again.
+- **A removal that stops an instance.** `pullgate approver remove`
+  refuses while an instance config names the person, or when an
+  instance could no longer be approved (for example the only passkey of
+  a `signed` instance), and names the file. It does not refuse when no
+  approver with `update` or `reboot` is left (a lost phone must be easy
+  to remove): it warns that nobody can approve `/update` or `/reboot`
+  until one is set.
+- **A removed approver.** `pullgate approver remove` restarts the
+  channel units, so the old buttons and commands of the person do
+  nothing in the channel. Root loads the approvers for each run and
+  refuses their decisions at once. An edit by hand needs a restart of
+  the channel units; until then root still refuses.
+
 **What is left.** At the level `chat`, a hostile or broken channel
 process, or a stolen approver account, can approve an open question, as
 a listener that was taken over or a stolen owner account can today (T1;
