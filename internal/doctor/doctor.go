@@ -362,12 +362,35 @@ func (d *doc) token(ctx context.Context, lc *config.Listener, ow spool.Owners) {
 		return
 	}
 	d.ok("telegram", "the token works (bot @"+me.Username+")")
-	ch, err := tg.GetChat(ctx, lc.ChatID)
-	if err != nil {
-		d.problem("telegram", "getChat failed for chat_id of "+lc.Path+": "+err.Error()+". Fix: send /start to the bot in your private chat, or run pullgate bootstrap to pair again")
+	if !lc.PrivateChats {
+		ch, err := tg.GetChat(ctx, lc.ChatID)
+		if err != nil {
+			d.problem("telegram", "getChat failed for chat_id of "+lc.Path+": "+err.Error()+". Fix: send /start to the bot in your private chat, or run pullgate bootstrap to pair again")
+			return
+		}
+		d.ok("telegram", "the bot can reach the chat ("+ch.Type+")")
 		return
 	}
-	d.ok("telegram", "the bot can reach the chat ("+ch.Type+")")
+	// private_chats: the private chat of each approver of the channel.
+	first := lc.Channels[0].Name
+	for _, a := range lc.Approvers {
+		if a.Channel != first {
+			continue
+		}
+		id, err := strconv.ParseInt(a.ID, 10, 64)
+		if err != nil {
+			continue // the loader refuses it
+		}
+		ch, err := tg.GetChat(ctx, id)
+		switch {
+		case err != nil:
+			d.problem("telegram", "getChat failed for the private chat of the approver "+a.Name+" (private_chats in "+lc.Path+"): "+err.Error()+". Fix: the approver sends /start to the bot once (pullgate approver pair does this)")
+		case ch.Type != "private":
+			d.problem("telegram", "the chat of the approver "+a.Name+" is a "+ch.Type+", not a private chat. Fix: check the id of the [[approver]] in "+lc.Path)
+		default:
+			d.ok("telegram", "the bot can reach the private chat of the approver "+a.Name)
+		}
+	}
 }
 
 // want is one path with the owner, group and mode that DESIGN.md section 4

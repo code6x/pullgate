@@ -109,6 +109,16 @@ stolen token of one channel reaches only that channel: its approvers,
 its chat. A decision there still needs an approver ID of that channel,
 which root checks against the channel of the inbox folder.
 
+*Private chats.* With `private_chats = true` (DESIGN.md section 30,
+"Private chats"), one bot asks each approver in their own private chat.
+No member of a group reads a question. A tap, a command or a signed
+text counts only in the sender's own private chat (`chat.id` is
+`from.id`), on the copy that the channel sent there; a tap on another
+person's copy, in a group or from a stranger does nothing and gets no
+answer. The channel sends a message of an instance only to the
+approvers that root names for it. The thief of the token still reaches
+every chat of the bot, as with one chat.
+
 ### T2. A compromised listener
 
 *Attack.* An attacker runs code as the listener user.

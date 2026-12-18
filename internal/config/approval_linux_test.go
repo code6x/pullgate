@@ -128,6 +128,9 @@ func TestListenerChannelRefused(t *testing.T) {
 		"unknown approver key":    "instances = [\"a\"]\n" + channel + approver + "level = \"chat\"\n",
 		"old form, no owner":      "chat_id = 1\ninstances = [\"a\"]\n",
 		"old form, no chat":       "owner_id = 1\ninstances = [\"a\"]\n",
+		"chat_id and private":     "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "chat_id = 42, private_chats = true", 1) + approver,
+		"private false, no chat":  "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "private_chats = false", 1) + approver,
+		"private not a bool":      "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "private_chats = \"yes\"", 1) + approver,
 	}
 	for n, body := range cases {
 		t.Run(n, func(t *testing.T) {
@@ -135,6 +138,19 @@ func TestListenerChannelRefused(t *testing.T) {
 				t.Fatalf("must be refused with the file name, got %v", err)
 			}
 		})
+	}
+}
+
+// TestListenerPrivateChats: private_chats = true instead of chat_id
+// asks each approver in their own private chat (code6x/pullgate#164).
+func TestListenerPrivateChats(t *testing.T) {
+	body := "instances = [\"a\"]\n\n[[channel]]\nname = \"telegram\"\nplugin = \"code6x.pullgate/channel-telegram\"\nsettings = { private_chats = true }\n\n[[approver]]\nname = \"owner\"\nchannel = \"telegram\"\nid = \"111\"\n"
+	c, err := loadL(t, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.PrivateChats || c.ChatID != 0 {
+		t.Fatalf("private chats: %+v", c)
 	}
 }
 

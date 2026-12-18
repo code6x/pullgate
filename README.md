@@ -1041,6 +1041,39 @@ approvers = ["owner"]        # default: every [[approver]]
 
 A tap of anyone else is refused and logged, and the question stays open.
 
+**Each person in their own private chat.** In a group, every member
+reads every question, also a member who is not an approver, and a group
+can get new members. To ask each approver in their own private chat
+with the same bot, set `private_chats = true` instead of `chat_id`:
+
+```toml
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+[channel.settings]
+private_chats = true
+
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "123456789"
+update = true
+
+[[approver]]
+name = "second-admin"
+channel = "telegram"
+id = "987654321"
+```
+
+Each approver of an instance then gets its questions, replies and
+notices in their own chat with the bot. A tap or a command counts only
+there. The first tap wins: every copy shows "Apply tapped by NAME." and
+loses its buttons. Messages about `/update` go only to approvers with
+`update = true`, and about `/reboot` only to those with `reboot = true`.
+Each approver must send `/start` to the bot once, so that the bot may
+write to them. `pullgate doctor --telegram` checks each chat. Do not run
+two channels with the same bot: taps get lost.
+
 **Who tapped.** In a group, Telegram does not show who tapped a button.
 So pullgate names the approver (the `name` of the `[[approver]]`, never
 the ID): the question changes to "Apply tapped by second-admin.", the
