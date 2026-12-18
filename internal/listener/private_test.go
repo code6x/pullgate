@@ -59,9 +59,15 @@ func lastAnswer(f *lfix) string {
 // chat of each approver that root names, and to nobody else.
 func TestPrivateOneMessageForEachApprover(t *testing.T) {
 	f := newPrivate(t)
-	got := f.askPrivate(1, code)
+	ids := []string{strconv.Itoa(owner), strconv.Itoa(helper)}
+	got := f.askPrivate(1, code, ids...)
 	if len(got) != 2 || got[owner] == 0 || got[helper] == 0 {
-		t.Fatalf("one copy for each approver of the channel: %v", got)
+		t.Fatalf("one copy for each approver that root names: %v", got)
+	}
+	// Without IDs (root could not load the approvers): only the
+	// approvers with update = true.
+	if got := f.askPrivate(4, "defghijklmnopqrstuvwxy"); len(got) != 1 || got[owner] == 0 {
+		t.Fatalf("a question without approvers goes to the owner only: %v", got)
 	}
 	got = f.askPrivate(2, "bcdefghijklmnopqrstuvw", strconv.Itoa(helper))
 	if len(got) != 1 || got[helper] == 0 {
@@ -83,7 +89,7 @@ func TestPrivateOneMessageForEachApprover(t *testing.T) {
 // and edits every copy, with the name and without buttons.
 func TestPrivateTapCountsOnlyInTheTappersOwnChat(t *testing.T) {
 	f := newPrivate(t)
-	got := f.askPrivate(1, code)
+	got := f.askPrivate(1, code, strconv.Itoa(owner), strconv.Itoa(helper))
 	// The helper taps the owner's copy: not the helper's chat.
 	f.tap(helper, owner, got[owner], "a:"+code)
 	// The helper taps in the own chat, but with the owner's message.
@@ -161,12 +167,13 @@ func TestPrivateNoticesReachTheApproversOfTheInstance(t *testing.T) {
 		}
 	}
 	only("a notice of the instance", chats(inst, spool.Message{Kind: spool.KindNotice, Text: "n", Approvers: []string{strconv.Itoa(helper)}}), helper)
-	only("a notice without approvers", chats(inst, spool.Message{Kind: spool.KindNotice, Text: "n"}), owner, helper)
+	only("a notice without approvers", chats(inst, spool.Message{Kind: spool.KindNotice, Text: "n"}), owner)
 	only("a host check notice", chats(spool.HostName, spool.Message{Kind: spool.KindNotice, Text: "h"}), owner, helper)
 	only("an update notice", chats(spool.SelfName, spool.Message{Kind: spool.KindNotice, Text: "u"}), owner)
 	only("a reboot notice", chats(spool.RebootName, spool.Message{Kind: spool.KindNotice, Text: "r"}), helper)
 	d := chats(inst, spool.Message{Kind: spool.KindDrift, Text: "pullgate on <b>example-host</b>\n⚠ Drift", Expires: f.now.Add(time.Hour), Approvers: []string{strconv.Itoa(owner)}})
 	only("a drift notice", d, owner)
+	only("a drift notice without its button", chats(inst, spool.Message{Kind: spool.KindNotice, Text: "⚠ Drift", Approvers: []string{strconv.Itoa(helper)}}), helper)
 	if len(d[owner].Buttons) != 1 || d[owner].Buttons[0].CallbackData != ReapplyData {
 		t.Fatalf("the drift notice has its button: %+v", d[owner])
 	}

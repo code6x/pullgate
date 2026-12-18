@@ -4469,9 +4469,10 @@ private_chats = true          # instead of chat_id
 - **Who gets what.** Root puts the IDs of the instance's approvers on the
   channel into every message of an instance: a question, a reply, an
   edit and a notice (and a drift notice). The channel sends each to the
-  private chat of those approvers only. A message without IDs (from an
-  older pullgate, or when root could not load the approvers) goes to
-  every approver of the channel. A message about an update of pullgate
+  private chat of those approvers only. A message of an instance without
+  IDs (from an older pullgate, when root could not load the approvers,
+  or the notice about an outbox file that cannot be read) goes only to
+  the approvers with `update = true`, never to every approver. A message about an update of pullgate
   goes only to the approvers with `update = true`, one about a reboot
   only to those with `reboot = true`, and a notice of the host check to
   every approver of the channel.

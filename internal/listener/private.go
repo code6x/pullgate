@@ -32,9 +32,12 @@ func (l *Listener) chatOK(chat, from int64) bool {
 // recipients are the chats that get a message of the spool folder inst:
 // the configured chat, or with private_chats = true, the private chat of
 // each approver of the channel who may act on it. ids are the IDs of the
-// approvers that root names in the message (the instance's subset); none
-// means every approver of the channel. An update and a reboot go only
-// to the approvers with update = true and reboot = true.
+// approvers that root names in the message (the instance's subset). A
+// message of an instance without them (root could not load the
+// approvers, an older pullgate, an outbox file that cannot be read) goes
+// only to the approvers with update = true, never to every approver. An
+// update and a reboot go only to the approvers with update = true and
+// reboot = true; a notice of the host check to every approver.
 func (l *Listener) recipients(inst string, ids []string) []int64 {
 	if !l.Cfg.PrivateChats {
 		return []int64{l.Cfg.ChatID}
@@ -44,10 +47,12 @@ func (l *Listener) recipients(inst string, ids []string) []int64 {
 		if a.Channel != l.channel() {
 			continue
 		}
+		instance := inst != spool.SelfName && inst != spool.RebootName && inst != spool.HostName
 		switch {
 		case inst == spool.SelfName && !a.Update,
 			inst == spool.RebootName && !a.Reboot,
-			inst != spool.SelfName && inst != spool.RebootName && inst != spool.HostName && len(ids) > 0 && !slices.Contains(ids, a.ID):
+			instance && len(ids) > 0 && !slices.Contains(ids, a.ID),
+			instance && len(ids) == 0 && !a.Update:
 			continue
 		}
 		id, err := strconv.ParseInt(a.ID, 10, 64)
