@@ -426,9 +426,12 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			}
 			return err
 		}
+		if m.Sign != "" && !strings.HasPrefix(m.Sign, "https://") {
+			return &telegram.APIError{Method: "outbox", Code: 400, Desc: "the signing link is not https"}
+		}
 		if q := l.find(inst, m.Question); q != nil {
-			if !l.Cfg.PrivateChats || q.Code == "" {
-				return nil // sent already
+			if !l.Cfg.PrivateChats || q.Code == "" || subtle.ConstantTimeCompare([]byte(q.Code), []byte(m.Code)) != 1 {
+				return nil // sent already (or another question with this ID: never a copy of it)
 			}
 			// private_chats: a chat that failed for a while gets its copy
 			// now; the others keep theirs.
@@ -445,9 +448,6 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			cs, err := l.sendAll(ctx, missing, m.Text, buttons, nil)
 			q.Copies = append(q.Copies, cs...)
 			return l.retryable(err)
-		}
-		if m.Sign != "" && !strings.HasPrefix(m.Sign, "https://") {
-			return &telegram.APIError{Method: "outbox", Code: 400, Desc: "the signing link is not https"}
 		}
 		buttons := questionButtons(inst, m)
 		cs, err := l.sendAll(ctx, chats, m.Text, buttons, nil)
