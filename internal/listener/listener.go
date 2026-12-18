@@ -50,9 +50,6 @@ type Question struct {
 	Signed bool `json:"signed,omitempty"`
 	// SignedTexts counts the signed texts passed on for the question.
 	SignedTexts int `json:"signed_texts,omitempty"`
-	// DecidedBy is the name of the approver whose tap in this chat the
-	// listener took; a later tap on the message is told this name.
-	DecidedBy string `json:"decided_by,omitempty"`
 }
 
 // DriftNotice is a drift notice with the re-apply button that the
@@ -109,6 +106,11 @@ type Listener struct {
 	lastHint  time.Time              // in memory: the last "Not a command" reply
 	lastHelp  time.Time              // in memory: the last /help reply
 	aliveAt   time.Time              // in memory: the last write of the alive file
+	// decidedBy: in memory, the name of the approver whose tap the
+	// listener took, by message ID; a later tap on the message is told
+	// it. Not in the state file: an older pullgate refuses unknown
+	// fields there, so a downgrade still reads it.
+	decidedBy map[int64]string
 }
 
 func hash(s string) string {
@@ -444,7 +446,7 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 		q.Code = "" // closed: a tap after this never counts
 		// Root decided, or closed it: the name of a tap here may not be
 		// the decision that counted.
-		q.DecidedBy = ""
+		delete(l.decidedBy, q.MsgID)
 		q.Text = m.Text
 		return l.TG.EditMessageText(ctx, chat, q.MsgID, m.Text)
 	case spool.KindReply:
@@ -550,7 +552,13 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 		return
 	}
 	q.Code = "" // a second tap does nothing
-	q.DecidedBy = who.Name
+	if l.decidedBy == nil {
+		l.decidedBy = map[int64]string{}
+	}
+	if len(l.decidedBy) >= MaxSeen {
+		clear(l.decidedBy) // only a nicer answer: never more than a few
+	}
+	l.decidedBy[q.MsgID] = who.Name
 	by := " by " + html.EscapeString(who.Name)
 	note := "Apply tapped" + by + ". Waiting for the host."
 	answer = "Apply tapped."
@@ -640,8 +648,8 @@ func (l *Listener) decided(cq *telegram.CallbackQuery) string {
 		return ""
 	}
 	for _, q := range l.st.Questions {
-		if q.MsgID == cq.Message.MessageID && q.Code == "" && q.DecidedBy != "" {
-			return q.DecidedBy
+		if q.MsgID == cq.Message.MessageID && q.Code == "" {
+			return l.decidedBy[q.MsgID]
 		}
 	}
 	return ""

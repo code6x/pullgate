@@ -1094,14 +1094,19 @@ func TestTheTapNamesTheApprover(t *testing.T) {
 	if got := ans[len(ans)-1]; got != Closed {
 		t.Fatalf("a person who is no approver learns no name: %q", got)
 	}
-	// After a restart the listener still knows the name.
+	// The name is kept in memory only (the state file stays readable by
+	// an older pullgate): after a restart, the old answer.
 	f.l = &Listener{Cfg: f.l.Cfg, TG: f.l.TG, Log: f.l.Log, Now: f.l.Now}
 	if err := f.l.Load(); err != nil {
 		t.Fatal(err)
 	}
+	b, err := os.ReadFile(f.l.Cfg.StateFile)
+	if err != nil || strings.Contains(string(b), "decided") {
+		t.Fatalf("the state file must not hold the name: %s %v", b, err)
+	}
 	f.tap(owner, chat, msg, "a:"+code)
 	ans = f.tg.CallbackAnswers()
-	if got := ans[len(ans)-1]; got != "Already decided by helper." {
+	if got := ans[len(ans)-1]; got != Closed {
 		t.Fatalf("a late tap after a restart: %q", got)
 	}
 }
