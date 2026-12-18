@@ -182,3 +182,25 @@ func TestAFailedRecordNamesNobody(t *testing.T) {
 		}
 	}
 }
+
+// TestRepliesNameTheApproversOfTheInstance: a reply, a notice and an
+// edit carry the IDs of the instance's approvers on the channel, as a
+// question does, so a channel with private_chats sends them only to
+// those approvers (code6x/pullgate#164).
+func TestRepliesNameTheApproversOfTheInstance(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.commit("first", "one", nil)
+	f.run()
+	f.tap(f.ask().Code, "apply")
+	f.apply()
+	kinds := map[string]bool{}
+	for _, m := range f.outbox() {
+		kinds[m.Kind] = true
+		if len(m.Approvers) != 1 || m.Approvers[0] != fixtureApprover {
+			t.Fatalf("%s must name the approvers of the instance: %+v", m.Kind, m)
+		}
+	}
+	if !kinds[spool.KindReply] {
+		t.Fatalf("no reply: %v", kinds)
+	}
+}

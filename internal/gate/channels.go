@@ -58,9 +58,14 @@ func (e *Env) outChannels() []ChannelSpool {
 	return out
 }
 
-// send writes one message to the outbox of each channel of chs.
+// send writes one message to the outbox of each channel of chs, with
+// the IDs of the instance's approvers on that channel: a channel with
+// private_chats sends it only to them (DESIGN.md section 30).
 func (e *Env) send(chs []ChannelSpool, m spool.Message, what string) {
 	for _, c := range chs {
+		if e.Approval != nil {
+			m.Approvers = e.Approval.IDs(c.Name)
+		}
 		if _, err := c.Spool.Send(c.Owners.ListenerGID, m); err != nil {
 			e.Log.Error("write "+what+" to the outbox", "channel", c.Name, "err", err)
 		}

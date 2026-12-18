@@ -757,3 +757,48 @@ update = true
 		t.Fatalf("a missing channel user must be a problem:\n%s", f.out.String())
 	}
 }
+
+// TestTelegramPrivateChats: with private_chats = true, --telegram checks
+// the private chat of each approver of the channel (code6x/pullgate#164).
+func TestTelegramPrivateChats(t *testing.T) {
+	f := newFix(t)
+	b, err := os.ReadFile(f.o.Listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var keep []string
+	for _, l := range strings.Split(string(b), "\n") {
+		if k, _, _ := strings.Cut(l, " ="); k == "owner_id" || k == "chat_id" || k == "api_url" || k == "token_file" {
+			continue
+		}
+		keep = append(keep, l)
+	}
+	f.write("etc/listener.toml", strings.Join(keep, "\n")+fmt.Sprintf(`
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+secret_file = %q
+settings = { private_chats = true, api_url = %q }
+
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "42"
+update = true
+
+[[approver]]
+name = "second-admin"
+channel = "telegram"
+id = "123456789"
+`, filepath.Join(f.base, "etc/bot-token"), f.tg.URL), 0o600)
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	f.o.Telegram = true
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "the bot can reach the private chat of the approver owner") || !strings.Contains(f.out.String(), "the bot can reach the private chat of the approver second-admin") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	f.out.Reset()
+	f.tg.NoChat = true
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "getChat failed for the private chat of the approver second-admin") {
+		t.Fatalf("a chat the bot cannot reach is a problem:\n%s", f.out.String())
+	}
+}

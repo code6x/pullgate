@@ -75,7 +75,7 @@ func (l *Listener) signed(ctx context.Context, m *telegram.Message) {
 	switch {
 	case m.From == nil || !l.approver(m.From.ID):
 		why = "not an approver of the channel"
-	case m.Chat.ID != l.Cfg.ChatID:
+	case !l.chatOK(m.Chat.ID, m.From.ID):
 		why = "not the configured chat"
 	case m.EditDate != 0:
 		why = "an edited message"
@@ -135,7 +135,11 @@ func (l *Listener) signed(ctx context.Context, m *telegram.Message) {
 		note = "Signed Skip sent."
 	}
 	l.Log.Info("signed decision taken", "instance", q.Instance, "question", q.ID, "action", s.Action)
-	if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, note, nil, q.MsgID); err != nil {
+	to := int64(0)
+	if cp := l.chatCopy(q, m.Chat.ID); cp != nil {
+		to = cp.MsgID
+	}
+	if _, err := l.TG.SendMessage(ctx, m.Chat.ID, note, nil, to); err != nil {
 		l.Log.Warn("reply to the signed text", "err", err)
 	}
 }

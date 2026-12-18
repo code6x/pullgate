@@ -354,8 +354,15 @@ func (c *Listener) Credentials(channel, id string) []passkey.Credential {
 // the fields that the listener reads.
 func (c *Listener) telegramSettings(key string, ch *Channel, first bool) error {
 	var chat int64
+	private := false
 	for k, v := range ch.Settings {
 		switch k {
+		case "private_chats":
+			b, ok := v.(bool)
+			if !ok {
+				return fmt.Errorf("%s, settings: private_chats must be true or false. Fix: set private_chats = true, or remove it and set chat_id", key)
+			}
+			private = b
 		case "chat_id":
 			n, ok := v.(int64)
 			if !ok || n == 0 {
@@ -374,15 +381,19 @@ func (c *Listener) telegramSettings(key string, ch *Channel, first bool) error {
 				c.APIURL = s
 			}
 		default:
-			return fmt.Errorf("%s, settings: %q is not a setting of %s. Fix: use chat_id and api_url only", key, k, ChannelTelegram)
+			return fmt.Errorf("%s, settings: %q is not a setting of %s. Fix: use chat_id (or private_chats) and api_url only", key, k, ChannelTelegram)
 		}
 	}
-	if chat == 0 {
-		return fmt.Errorf("%s, settings: chat_id is missing. Fix: set the chat ID (the private chat with the owner)", key)
+	switch {
+	case private && chat != 0:
+		return fmt.Errorf("%s, settings: chat_id and private_chats = true are both set. Fix: keep one: chat_id for one chat (private or a group), or private_chats = true to ask each approver in their own private chat", key)
+	case !private && chat == 0:
+		return fmt.Errorf("%s, settings: chat_id is missing. Fix: set the chat ID (the private chat with the owner), or set private_chats = true", key)
 	}
 	if first {
 		// The fields of the first channel, as the old keys had them.
 		c.ChatID = chat
+		c.PrivateChats = private
 		c.TokenFile = ch.SecretFile
 	}
 	return nil
