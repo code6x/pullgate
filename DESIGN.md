@@ -721,8 +721,13 @@ these hold, else it answers "This question is closed." and writes nothing:
   instance cannot block it. Root checks every decision again.
 
 Then it writes the decision with `from.id` as `approver`, edits the
-question ("Apply tapped. Waiting for the host." or "Skipped."), and
-answers the tap. Root checks every decision again (section 30, "Root
+question with the name of that `[[approver]]` ("Apply tapped by NAME.
+Waiting for the host." or "Skipped by NAME."), and answers the tap. It
+keeps the name with the question (`decided_by` in its state), so a later
+tap of an approver of the channel on that message is answered "Already
+decided by NAME."; anyone else gets "This question is closed.". A
+question that root closed (an edit from the outbox) has no name in the
+channel, and a late tap on it gets "This question is closed.". Root checks every decision again (section 30, "Root
 checks every decision"): a decision of an approver outside the
 `approvers` of the instance is refused, logged, and writes nothing; the
 question stays open in root's state, and root replies to it with the
@@ -1373,7 +1378,12 @@ tip that does not change the folder; section 7), the open question,
 the held SHA, the mark of the last tip (`nothing` reads "nothing (the check
 found nothing to apply on this host)"), "settling until …" while the tip
 waits for `settle`, the broken state ("broken since …, last error …"), the
-pause file and an apply in progress, and the line `drift:` (section 25).
+pause file and an apply in progress, the line `drift:` (section 25), and
+the line `decision:` with the last decision that root took: the action,
+the SHA, the name of the approver and the channel ("mode auto" for a
+decision of `mode = "auto"`), and the time. Root keeps it in
+`state.json` (`decision`), with the approver's name from
+`listener.toml`, never an ID of a channel.
 In the phase `boot` or `boot-rollback` (section 10), the line `in
 progress:` says "waiting for the reboot since TIME (staged SHA)", or,
 after the boot, "booted; health after the boot runs, or has not run
@@ -2540,7 +2550,13 @@ post nothing. A create has `ref` = the full SHA, the environment,
 for CI), `production_environment: false`, `transient_environment: false`,
 and no payload. Statuses keep `auto_inactive` (true). Each description is
 fixed text of at most 140 characters: never output of a command, never a
-host name.
+host name. The one exception is the approver: the create of an apply and
+its status `in_progress` end with ", approved by NAME" when the event
+`apply_started` names an approver ("pullgate apply, approved by
+second-admin"). The plugin sends the name only when it has the form of an
+approver name of `listener.toml` (`[a-z0-9][a-z0-9-]{0,31}`); else it
+leaves it out. Everyone who can read the deployments of the repo reads
+the name: for a public repo, everyone.
 
 **The remote id.** The plugin answers a remote id for the deployment of
 the event (section 28): `ID@TAG/STATE`. `ID` is GitHub's deployment id.
@@ -3604,7 +3620,11 @@ went out. Without `[[sink]]` nothing of this runs and no folder is made.
 path or `file:`), `sha`, `old_sha`,
 `deployment`, `sequence` (per instance, it goes up by one; a lost
 `events/seq` goes on after the newest waiting event), `outcome`,
-and `cdevent`, the CDEvents type where one fits. The data never holds
+`cdevent`, the CDEvents type where one fits, and `approver`: in
+`approved`, `skipped` and `apply_started`, the name of the `[[approver]]`
+whose decision root took. It is the label that the owner chose in
+`listener.toml`, never the person's ID in a channel, and it is empty for
+`mode = "auto"`. The data never holds
 the output of a command, a secret, or a path of the host.
 
 | event | when | `sha`, `old_sha` | `deployment`, `outcome`, `cdevent` |
@@ -4077,8 +4097,11 @@ code differs:
   tables and then of the file names. It checks
   each decision against the channel of its inbox folder. When the batch
   holds a valid Skip for a question, Skip wins over an Apply of another
-  approver or channel. After a decision, root writes an edit "decided on
-  the channel X" to every other channel it asked. Every later file of
+  approver or channel. After a decision, root writes an edit "decided by
+  NAME on the channel X" (NAME is the approver's name) to every other
+  channel it asked; `pullgate update` does the same for its question.
+  Root's replies name the approver too: "✅ Applied SHA by NAME." and
+  "Skipped SHA by NAME." (nothing for `mode = "auto"`). Every later file of
   the batch, and every later decision, finds no open question and is
   refused. `pullgate update` does the same for an update question. A
   decision of the batch for another question that is still open (after
@@ -4402,7 +4425,8 @@ decision. Root reads and checks every file of the batch first, and
 records the decision only after that: when one batch holds different
 valid actions for one question, `skip` wins and nothing is applied. Root then writes a `closed` entry
 to the outbox of every other channel, and each channel closes or edits
-its message ("Decided on another channel."). A decision that comes later
+its message ("This question for SHA was decided by NAME on the channel
+X."). A decision that comes later
 is refused as a decision for a closed question.
 
 ### Notices

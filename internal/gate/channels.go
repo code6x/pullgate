@@ -111,9 +111,9 @@ func (e *Env) outboxHas(name string) bool {
 }
 
 // closeOthers tells every other channel that root sent the question to
-// that it was decided on the channel ch (DESIGN.md section 30): each
-// channel closes its buttons.
-func (e *Env) closeOthers(q state.Question, ch string) {
+// that it was decided by the approver who on the channel ch (DESIGN.md
+// section 30): each channel closes its buttons.
+func (e *Env) closeOthers(q state.Question, ch, who string) {
 	if ch == "" {
 		return
 	}
@@ -121,6 +121,6 @@ func (e *Env) closeOthers(q state.Question, ch string) {
 		if c.Name == ch || !slices.Contains(q.Channels, c.Name) {
 			continue
 		}
-		e.send([]ChannelSpool{c}, spool.Message{Kind: spool.KindEdit, Question: q.ID, Text: e.head() + "\nThis question for " + code(q.SHA) + " was decided on the channel " + ch + "."}, "a closed question")
+		e.send([]ChannelSpool{c}, spool.Message{Kind: spool.KindEdit, Question: q.ID, Text: e.head() + "\nThis question for " + code(q.SHA) + " was decided" + by(who) + " on the channel " + ch + "."}, "a closed question")
 	}
 }

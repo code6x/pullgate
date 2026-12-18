@@ -192,7 +192,19 @@ type State struct {
 	DoctorAt   time.Time        `json:"doctor_at,omitzero"`  // the last /doctor that was answered
 	ReapplyAt  time.Time        `json:"reapply_at,omitzero"` // the last re-apply request that was taken (DESIGN.md section 25)
 	Promotion  *Promotion       `json:"promotion,omitempty"` // what the promotion rule found last (DESIGN.md section 26)
+	Decision   *Decision        `json:"decision,omitempty"`  // the last decision that root took (pullgate status)
 	NextID     int64            `json:"next_id"`
+}
+
+// Decision is the last decision on a question of the instance that root
+// took: who decided, what and when. It holds the approver's name from
+// listener.toml, never an ID of a channel.
+type Decision struct {
+	Action   string    `json:"action"`             // apply or skip
+	SHA      string    `json:"sha"`                // the commit of the question
+	Approver string    `json:"approver,omitempty"` // the name of the [[approver]]; empty for mode = "auto"
+	Channel  string    `json:"channel,omitempty"`  // the channel of the decision; empty for mode = "auto"
+	At       time.Time `json:"at"`
 }
 
 // Promotion is what the promotion rule found last, for SHA ([promotion],

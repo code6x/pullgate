@@ -144,7 +144,7 @@ func TestFirstDecisionWins(t *testing.T) {
 	}
 	closed := false
 	for _, m := range f.outbox() {
-		if m.Kind == spool.KindEdit && m.Question == q.Question && strings.Contains(m.Text, "decided on the channel mail") {
+		if m.Kind == spool.KindEdit && m.Question == q.Question && strings.Contains(m.Text, "decided by helper on the channel mail.") {
 			closed = true
 		}
 	}

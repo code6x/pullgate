@@ -209,12 +209,27 @@ type statusBody struct {
 
 func (c *Client) repoURL() string { return c.S.API() + "/repos/" + c.S.Repository }
 
-// Create creates a deployment of sha.
-func (c *Client) Create(ctx context.Context, sha, role string) Answer {
+// Create creates a deployment of sha. approver is a checked approver
+// name, or "".
+func (c *Client) Create(ctx context.Context, sha, role, approver string) Answer {
+	desc := "pullgate " + role
+	if approver != "" {
+		desc += ", approved by " + approver
+	}
 	return c.post(ctx, true, c.repoURL()+"/deployments", createBody{
 		Ref: sha, Task: "deploy", AutoMerge: false, RequiredContexts: []string{},
-		Environment: c.S.Environment, Description: "pullgate " + role,
+		Environment: c.S.Environment, Description: desc,
 	})
+}
+
+// approverOf is the approver name of an apply_started event, or "". A
+// name that is not of the form of listener.toml is left out of a
+// description, never sent.
+func approverOf(d sink.Data) string {
+	if d.Event != sink.ApplyStarted || !config.ValidName(d.Approver) {
+		return ""
+	}
+	return d.Approver
 }
 
 // Status posts a status on the deployment id.
@@ -464,13 +479,17 @@ func (i *Impl) Publish(ctx context.Context, in sink.PublishIn) sink.PublishOut {
 		if !shaRE.MatchString(d.SHA) {
 			return sink.PublishOut{Result: sink.Rejected, Reason: "the event has no commit to make a deployment of"}
 		}
-		a := c.Create(ctx, d.SHA, st.role)
+		a := c.Create(ctx, d.SHA, st.role, approverOf(d))
 		if a.Kind != Sent {
 			return fail(a, "")
 		}
 		id = a.ID
 	}
-	if a := c.Status(ctx, id, st.state, st.desc); a.Kind != Sent {
+	desc := st.desc
+	if who := approverOf(d); who != "" {
+		desc += ", approved by " + who
+	}
+	if a := c.Status(ctx, id, st.state, desc); a.Kind != Sent {
 		return fail(a, remoteOf(id, c.S, ""))
 	}
 	return sink.PublishOut{Result: sink.Accepted, RemoteID: remoteOf(id, c.S, st.state)}

@@ -111,6 +111,13 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 	} else {
 		show("question", "none")
 	}
+	if d := st.Decision; d != nil {
+		who := "mode auto"
+		if d.Approver != "" {
+			who = "by " + d.Approver + " on the channel " + d.Channel
+		}
+		show("decision", fmt.Sprintf("%s of %s, %s, at %s", d.Action, d.SHA, who, d.At.Format("2006-01-02 15:04 MST")))
+	}
 	if st.Held != "" {
 		show("held", st.Held+" (the last apply failed)")
 	}

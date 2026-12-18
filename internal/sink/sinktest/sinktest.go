@@ -86,6 +86,7 @@ func Run(t *testing.T, h Harness) {
 	t.Run("describe", s.describe)
 	t.Run("bad JSON", s.badJSON)
 	t.Run("accepted", s.accepted)
+	t.Run("an approver", s.approver)
 	t.Run("retry", s.retry)
 	t.Run("rejected", s.rejected)
 	t.Run("timeout", s.timeout)
@@ -232,6 +233,20 @@ func (s *suite) accepted(t *testing.T) {
 	}
 	if a := s.h.Remote.Accepted(); len(a) == 0 || a[len(a)-1] != s.key(ev) {
 		t.Fatalf("the remote did not record %s: %v", s.key(ev), a)
+	}
+}
+
+// approver: approved, skipped and apply_started carry the name of the
+// approver (DESIGN.md section 28). A sink takes them as every event.
+func (s *suite) approver(t *testing.T) {
+	s.h.Remote.Mode(OK)
+	for _, name := range []string{sink.Approved, sink.Skipped, sink.ApplyStarted} {
+		ev := s.event(name)
+		ev.Data.Approver = "second-admin"
+		out, err := s.publish(t, ev, "")
+		if err != nil || out.Result != sink.Accepted {
+			t.Fatalf("%s with an approver: %v %+v", name, err, out)
+		}
 	}
 }
 
