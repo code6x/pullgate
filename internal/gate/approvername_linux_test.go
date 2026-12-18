@@ -153,3 +153,32 @@ func TestABrokenDecisionRecordStopsNothing(t *testing.T) {
 		t.Fatalf("the next decision writes the record again: %+v", d)
 	}
 }
+
+// TestAFailedRecordNamesNobody: when root cannot write the record of a
+// decision, it removes what is there, so no older record names the
+// approver of this decision.
+func TestAFailedRecordNamesNobody(t *testing.T) {
+	f := newFixture(t, ``, sinkBlock)
+	a := f.commit("first", "one", nil)
+	f.run()
+	q := f.ask()
+	// A folder in the place of the file: the write fails.
+	if err := os.Mkdir(f.env.Dir.DecisionFile(), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.tap(q.Code, "apply")
+	if r := f.apply(); r != Applied {
+		t.Fatalf("a record that cannot be written stops nothing: %s", r)
+	}
+	if _, err := os.Stat(f.env.Dir.DecisionFile()); !os.IsNotExist(err) {
+		t.Fatalf("the old record must be gone: %v", err)
+	}
+	if out := f.outbox(); !contains(out, "✅ Applied "+code(a)+".") {
+		t.Fatalf("the reply names nobody: %+v", out)
+	}
+	for _, ev := range queuedEvents(t, f) {
+		if ev.Data.Approver != "" {
+			t.Fatalf("no event names an approver: %+v", ev.Data)
+		}
+	}
+}

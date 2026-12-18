@@ -404,7 +404,11 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 		rec.Channel = ""
 	}
 	if err := e.Dir.SaveDecision(rec); err != nil {
+		// An old record must not name the approver of this decision.
 		e.Log.Error("write the record of the decision", "err", err)
+		if err := os.Remove(e.Dir.DecisionFile()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			e.Log.Error("remove the old record of the decision", "err", err)
+		}
 	}
 	e.closeOthers(q, a.channel, who)
 	if a.Action == "skip" && q.Reapply {
