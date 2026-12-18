@@ -2,6 +2,7 @@ package listener
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strconv"
 
@@ -65,12 +66,48 @@ func (l *Listener) recipients(inst string, ids []string) []int64 {
 }
 
 // copies are the copies of a message: Copies, or the one message MsgID in
-// the configured chat.
+// the configured chat. With private_chats, a record without copies (sent
+// before the switch from chat_id) has none: it cannot be tapped or
+// edited, and a reply to it goes to the recipients.
 func (l *Listener) copies(msgID int64, hash string, cs []Copy) []Copy {
 	if len(cs) > 0 {
 		return cs
 	}
+	if l.Cfg.PrivateChats {
+		return nil
+	}
 	return []Copy{{Chat: l.Cfg.ChatID, MsgID: msgID, TextHash: hash}}
+}
+
+// retryable is err when it is worth a try again (the outbox file stays),
+// and nil for no error or a permanent refusal of one chat (logged by
+// sendAll), so that the copies that were sent count.
+func (l *Listener) retryable(err error) error {
+	var ae *telegram.APIError
+	if err == nil || errors.As(err, &ae) && ae.Permanent() {
+		return nil
+	}
+	return err
+}
+
+// questionButtons are the buttons of a question: Apply and Skip (Reboot
+// now and Cancel for a reboot), or one link to the signing page.
+func questionButtons(inst string, m spool.Message) []telegram.Button {
+	if m.Sign != "" {
+		// The level "signed": only a link to the signing page. Its
+		// result comes back as a message (signed).
+		return []telegram.Button{{Text: "Sign with a passkey", URL: m.Sign}}
+	}
+	buttons := []telegram.Button{
+		{Text: "Apply", CallbackData: "a:" + m.Code},
+		{Text: "Skip", CallbackData: "s:" + m.Code},
+	}
+	if inst == spool.RebootName {
+		// The same two actions, apply and skip, with the words of a
+		// reboot (DESIGN.md section 33).
+		buttons[0].Text, buttons[1].Text = "Reboot now", "Cancel"
+	}
+	return buttons
 }
 
 // copyAt is the copy in the chat with the message ID, or nil.
@@ -85,8 +122,8 @@ func copyAt(cs []Copy, chat, msgID int64) *Copy {
 
 // sendAll sends the text to each chat. replyTo gives the message to reply
 // to in a chat (0: none). It returns the copies that were sent, and the
-// last error when none was sent. A chat that fails is logged: the others
-// still get the message.
+// last error of a chat that failed (also when others got it). A chat
+// that fails is logged: the others still get the message.
 func (l *Listener) sendAll(ctx context.Context, chats []int64, text string, buttons []telegram.Button, replyTo func(chat int64) int64) ([]Copy, error) {
 	var out []Copy
 	var last error
@@ -105,13 +142,10 @@ func (l *Listener) sendAll(ctx context.Context, chats []int64, text string, butt
 		}
 		out = append(out, Copy{Chat: c, MsgID: msg.MessageID, TextHash: hash(msg.Text)})
 	}
-	if len(out) == 0 {
-		if last == nil {
-			last = &telegram.APIError{Method: "sendMessage", Code: 400, Desc: "no chat to send to: no approver of the channel may get this message"}
-		}
-		return nil, last
+	if len(out) == 0 && last == nil {
+		last = &telegram.APIError{Method: "sendMessage", Code: 400, Desc: "no chat to send to: no approver of the channel may get this message"}
 	}
-	return out, nil
+	return out, last
 }
 
 // editAll edits every copy to the text, without buttons.

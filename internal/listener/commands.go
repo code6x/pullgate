@@ -112,7 +112,7 @@ func (l *Listener) setMenu(ctx context.Context) {
 	}
 	// The configured chat, or with private_chats the private chat of each
 	// approver of the channel.
-	for _, chat := range l.recipients("", nil) {
+	for _, chat := range l.recipients(spool.HostName, nil) { // every approver of the channel
 		have, err := l.TG.GetMyCommands(ctx, chat)
 		if err != nil {
 			l.Log.Warn("read the command menu of the chat; the menu is not set. pullgate tries again at the next start. Fix: if it says \"chat not found\", send /help to the bot once from the chat", "chat", chat, "err", err)

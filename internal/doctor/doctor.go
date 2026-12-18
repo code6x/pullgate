@@ -384,7 +384,7 @@ func (d *doc) token(ctx context.Context, lc *config.Listener, ow spool.Owners) {
 		ch, err := tg.GetChat(ctx, id)
 		switch {
 		case err != nil:
-			d.problem("telegram", "getChat failed for the private chat of the approver "+a.Name+" (private_chats in "+lc.Path+"): "+err.Error()+". Fix: the approver sends /start to the bot once (pullgate approver pair does this)")
+			d.problem("telegram", "getChat failed for the private chat of the approver "+a.Name+" (private_chats in "+lc.Path+"): "+err.Error()+". Fix: the approver sends /start to the bot once, in a private chat")
 		case ch.Type != "private":
 			d.problem("telegram", "the chat of the approver "+a.Name+" is a "+ch.Type+", not a private chat. Fix: check the id of the [[approver]] in "+lc.Path)
 		default:

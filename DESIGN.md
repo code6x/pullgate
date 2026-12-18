@@ -4465,7 +4465,7 @@ private_chats = true          # instead of chat_id
 - In Telegram, the ID of a person's private chat with the bot is the
   person's user ID. So the channel needs no new ID: it sends to the `id`
   of each `[[approver]]` of the channel. A person must write to the bot
-  once before the bot can write to them; pairing does this.
+  once (`/start` in a private chat) before the bot can write to them.
 - **Who gets what.** Root puts the IDs of the instance's approvers on the
   channel into every message of an instance: a question, a reply, an
   edit and a notice (and a drift notice). The channel sends each to the
@@ -4487,7 +4487,21 @@ private_chats = true          # instead of chat_id
   the channel edits every copy ("Apply tapped by NAME.") and removes
   every button. A tap on another copy after that does nothing. A
   command and a signed text count the same way only in the sender's own
-  private chat, and the answer goes there. Anyone else gets no answer.
+  private chat, and the answer goes there. A tap anywhere else writes
+  nothing and is answered "This question is closed."; a message of
+  anyone else gets no answer. The limits of `/help` and of the hint
+  "Not a command" are kept for each chat.
+- **A chat that fails.** When the question cannot reach one approver's
+  chat for a while (a network error, 429, 5xx), the other copies count
+  at once, the listener saves them, and the outbox file stays: the next
+  round sends only the missing copies. A chat that Telegram refuses for
+  good (for example, the person blocked the bot) is logged and left
+  out. A notice or a reply counts as sent when one chat got it; a chat
+  that failed is logged.
+- **A switch from `chat_id`.** A question or a drift notice that was
+  sent to the old chat has no copies: it can no longer be tapped or
+  edited (fail closed). Ask again with `pullgate status NAME
+  --ask-again`.
 - The command menu is set for the private chat of each approver.
 - `pullgate doctor --telegram` checks the chat of each approver (section
   18).
