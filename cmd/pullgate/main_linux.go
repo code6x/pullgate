@@ -876,7 +876,7 @@ func approverPairRemove(args []string, configDir, stateDir string, euid uint32, 
 	var err error
 	if op == "pair" {
 		p := &enroll.Pair{Path: *path, ConfigDir: configDir, StateDir: stateDir, Name: args[1], Channel: *ch, Update: *upd, UID: euid, Out: stdout, Systemctl: sc,
-			Active: func(ctx context.Context, unit string) bool { return sc(ctx, "is-active", "--quiet", unit) == nil }}
+			Active: unitRunning}
 		err = p.Run(ctx)
 	} else {
 		r := &enroll.Remove{Path: *path, ConfigDir: configDir, StateDir: stateDir, Name: args[1], Channel: *ch, UID: euid, Out: stdout, Systemctl: sc}
@@ -887,6 +887,29 @@ func approverPairRemove(args []string, configDir, stateDir string, euid uint32, 
 		return 1
 	}
 	return 0
+}
+
+// unitRunning reports whether a unit runs or is about to: active,
+// activating (also the wait of Restart=), reloading or refreshing. Any
+// error counts as running, so that pair starts it again after.
+func unitRunning(parent context.Context, unit string) bool {
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	prog := "/usr/bin/systemctl"
+	if _, err := os.Stat(prog); err != nil {
+		prog = "/bin/systemctl"
+	}
+	cmd := exec.CommandContext(ctx, prog, "show", "--property=ActiveState", "--value", unit) //nolint:gosec // systemctl of the system, with a unit name from pullgate
+	cmd.Env = []string{"PATH=" + selfupdate.RootPath, "LC_ALL=C"}
+	out, err := cmd.Output()
+	if err != nil {
+		return true
+	}
+	switch strings.TrimSpace(string(out)) {
+	case "inactive", "failed":
+		return false
+	}
+	return true
 }
 
 // systemctl runs systemctl, at most 2 minutes.

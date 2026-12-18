@@ -43,11 +43,11 @@ func unitOf(l *config.Listener, i int) string {
 func load(path string, uid uint32) ([]byte, *config.Listener, error) {
 	loaded, err := os.ReadFile(path) //nolint:gosec // listener.toml, given by root
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("read %s: %w. Fix: give the path of listener.toml with --config", path, err)
 	}
 	l, err := config.LoadListenerForUpdate(path, uid)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w (fix that first; pullgate doctor shows it too)", err)
 	}
 	if again, err := os.ReadFile(path); err != nil || !bytes.Equal(again, loaded) { //nolint:gosec // listener.toml, given by root
 		return nil, nil, fmt.Errorf("%s changed while it was read. Fix: run this command again", path)
@@ -153,6 +153,9 @@ func (p *Pair) Run(ctx context.Context) (err error) {
 	if err := p.Systemctl(ctx, "stop", unit); err != nil {
 		return fmt.Errorf("stop %s: %w. Nothing was written. Fix: check the unit, then run this again", unit, err)
 	}
+	if !active {
+		p.say("%s did not run before, so it stays stopped. Start it with systemctl start %s when you want it.", unit, unit)
+	}
 	if active {
 		defer func() {
 			if serr := p.Systemctl(context.WithoutCancel(ctx), "start", unit); serr != nil {
@@ -177,7 +180,7 @@ func (p *Pair) Run(ctx context.Context) (err error) {
 	}
 	id := strconv.FormatInt(user, 10)
 	if a, ok := l.ApproverFor(ch.Name, id); ok {
-		return fmt.Errorf("this Telegram user is the approver %s of the channel %s already. Nothing was written", a.Name, ch.Name)
+		return fmt.Errorf("this Telegram user is the approver %s of the channel %s already. Nothing was written. Fix: to rename them, run pullgate approver remove %s --channel %s first; else pair another person", a.Name, ch.Name, a.Name, ch.Name)
 	}
 	block := "\n# Paired by pullgate approver pair on " + now().UTC().Format("2006-01-02") + ".\n[[approver]]\nname = " + strconv.Quote(p.Name) +
 		"\nchannel = " + strconv.Quote(ch.Name) + "\nid = " + strconv.Quote(id) + "\n"
@@ -192,7 +195,7 @@ func (p *Pair) Run(ctx context.Context) (err error) {
 		return err
 	}
 	p.say("Paired %s on the channel %s. Wrote the [[approver]] to %s.", p.Name, ch.Name, p.Path)
-	if !l.PrivateChats || i != 0 {
+	if private, _ := ch.Settings["private_chats"].(bool); !private {
 		p.say("Note: %s taps in the chat of the channel %s (its chat_id). To ask each approver in their own private chat, set private_chats = true instead of chat_id (README, \"Who may approve\").", p.Name, ch.Name)
 	}
 	_, _ = tg.SendMessage(ctx, user, "✅ pullgate: you are paired as the approver <b>"+p.Name+"</b>.", nil, 0)
@@ -243,14 +246,14 @@ func readSecret(path string, uid uint32) (string, error) {
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	if err != nil {
-		return "", fmt.Errorf("the bot token %s: %w", path, err)
+		return "", fmt.Errorf("the bot token %s: %w. Fix: check the file, then run this again", path, err)
 	}
 	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o077 != 0 || fi.Size() > 4096 {
 		return "", fmt.Errorf("the bot token %s must be a regular file of at most 4 KiB, with mode 0600. Fix: chmod 0600 %s", path, path)
 	}
 	b, err := io.ReadAll(io.LimitReader(f, 4097))
 	if err != nil {
-		return "", fmt.Errorf("read the bot token %s: %w", path, err)
+		return "", fmt.Errorf("read the bot token %s: %w. Fix: check the file, then run this again", path, err)
 	}
 	tok := strings.TrimSpace(string(b))
 	if !tokenRE.MatchString(tok) {
@@ -309,7 +312,7 @@ func (r *Remove) Run(ctx context.Context) error {
 		keepA = append(keepA, a)
 	}
 	if removed == 0 {
-		return fmt.Errorf("%s has no [[approver]] named %q%s. Nothing was written", r.Path, r.Name, onChannel(r.Channel))
+		return fmt.Errorf("%s has no [[approver]] named %q%s. Nothing was written. Fix: check the name and --channel against the [[approver]] tables of %s", r.Path, r.Name, onChannel(r.Channel), r.Path)
 	}
 	if !slices.ContainsFunc(keepA, func(a config.Approver) bool { return a.Name == r.Name }) {
 		// The name goes away: no instance may name it.
@@ -356,10 +359,12 @@ func (r *Remove) Run(ctx context.Context) error {
 		return fmt.Errorf("%s: the tables of %s are not all in the form [[approver]] and [[passkey]] (one table for each, with its own header), so this command cannot remove them. Nothing was written. Fix: remove them by hand, then restart the channel units", r.Path, r.Name)
 	}
 	// The result must be exactly the old file without the person.
+	var lost []string
 	verify := func(nl *config.Listener) error {
 		if !slices.Equal(nl.Approvers, keepA) || !slices.Equal(nl.Passkeys, keepP) {
 			return fmt.Errorf("%s: the file without the tables of %s is not the same file without that person, so nothing was written. Fix: remove the tables by hand, then restart the channel units", r.Path, r.Name)
 		}
+		lost = lostFlags(l, nl)
 		return r.stillApprovable(l, nl)
 	}
 	if err := withLock(r.StateDir, func() error { return writeChecked(r.Path, r.StateDir, r.UID, loaded, text, verify) }); err != nil {
@@ -375,6 +380,9 @@ func (r *Remove) Run(ctx context.Context) error {
 	_, _ = fmt.Fprintf(r.Out, "Removed %d [[approver]] and %d [[passkey]] tables of %s%s from %s.\n", removed, len(l.Passkeys)-len(keepP), r.Name, onChannel(r.Channel), r.Path)
 	// Each running channel got its approvers when it started: a restart
 	// gives it the new list. Root reads the file again at each start.
+	for _, k := range lost {
+		_, _ = fmt.Fprintf(r.Out, "WARNING: no approver has %s = true any more, so nobody can approve /%s. Fix: set %s = true on another [[approver]] in %s, then restart the channel units.\n", k, k, k, r.Path)
+	}
 	if failed := r.restart(ctx, l); len(failed) > 0 {
 		return fmt.Errorf("the tables are removed, but %s did not restart, so it still takes the old approvers until it does. Fix: systemctl restart %s", strings.Join(failed, ", "), strings.Join(failed, " "))
 	}
@@ -423,6 +431,31 @@ func (r *Remove) checkInstances() error {
 		}
 	}
 	return nil
+}
+
+// lostFlags names the flags (update, reboot) that some approver had in l
+// and none has in nl. The removal goes on (a lost phone must be easy to
+// remove), with a warning: nobody can approve /update or /reboot then.
+func lostFlags(l, nl *config.Listener) []string {
+	var lost []string
+	count := func(c *config.Listener, f func(config.Approver) bool) int {
+		n := 0
+		for _, a := range c.Approvers {
+			if f(a) {
+				n++
+			}
+		}
+		return n
+	}
+	for _, x := range []struct {
+		key string
+		f   func(config.Approver) bool
+	}{{"update", func(a config.Approver) bool { return a.Update }}, {"reboot", func(a config.Approver) bool { return a.Reboot }}} {
+		if count(l, x.f) > 0 && count(nl, x.f) == 0 {
+			lost = append(lost, x.key)
+		}
+	}
+	return lost
 }
 
 // stillApprovable refuses the new listener.toml nl when an instance that
