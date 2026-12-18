@@ -110,8 +110,8 @@ type Listener struct {
 	st        State
 	lastCheck map[string]time.Time   // in memory: the last check request per instance
 	wakes     map[string][]time.Time // in memory: the request writes of the last minute, per instance and per instance and sender
-	lastHint  time.Time              // in memory: the last "Not a command" reply
-	lastHelp  time.Time              // in memory: the last /help reply
+	lastHint  map[int64]time.Time    // in memory: the last "Not a command" reply, per chat
+	lastHelp  map[int64]time.Time    // in memory: the last /help reply, per chat
 	aliveAt   time.Time              // in memory: the last write of the alive file
 	// decidedBy: in memory, the name of the approver whose tap the
 	// listener took, by message ID; a later tap on the message is told
@@ -397,9 +397,17 @@ var errDropped = errors.New("the question was dropped")
 
 func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error {
 	chats := l.recipients(inst, m.Approvers)
-	note := func(text string) error {
-		_, err := l.sendAll(ctx, chats, text, nil, nil)
+	// once: a text without buttons counts as sent when one chat got it
+	// (a chat that failed is logged); else the outbox file is tried
+	// again, and the others would get it twice.
+	once := func(cs []Copy, err error) error {
+		if len(cs) > 0 {
+			return nil
+		}
 		return err
+	}
+	note := func(text string) error {
+		return once(l.sendAll(ctx, chats, text, nil, nil))
 	}
 	switch m.Kind {
 	case spool.KindAsk:
@@ -419,27 +427,31 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			return err
 		}
 		if q := l.find(inst, m.Question); q != nil {
-			return nil // sent already
-		}
-		buttons := []telegram.Button{
-			{Text: "Apply", CallbackData: "a:" + m.Code},
-			{Text: "Skip", CallbackData: "s:" + m.Code},
-		}
-		if inst == spool.RebootName {
-			// The same two actions, apply and skip, with the words of
-			// a reboot (DESIGN.md section 33).
-			buttons[0].Text, buttons[1].Text = "Reboot now", "Cancel"
-		}
-		if m.Sign != "" {
-			// The level "signed": only a link to the signing page. Its
-			// result comes back as a message (signed).
-			if !strings.HasPrefix(m.Sign, "https://") {
-				return &telegram.APIError{Method: "outbox", Code: 400, Desc: "the signing link is not https"}
+			if !l.Cfg.PrivateChats || q.Code == "" {
+				return nil // sent already
 			}
-			buttons = []telegram.Button{{Text: "Sign with a passkey", URL: m.Sign}}
+			// private_chats: a chat that failed for a while gets its copy
+			// now; the others keep theirs.
+			var missing []int64
+			for _, c := range chats {
+				if l.chatCopy(q, c) == nil {
+					missing = append(missing, c)
+				}
+			}
+			if len(missing) == 0 {
+				return nil
+			}
+			buttons := questionButtons(inst, m)
+			cs, err := l.sendAll(ctx, missing, m.Text, buttons, nil)
+			q.Copies = append(q.Copies, cs...)
+			return l.retryable(err)
 		}
+		if m.Sign != "" && !strings.HasPrefix(m.Sign, "https://") {
+			return &telegram.APIError{Method: "outbox", Code: 400, Desc: "the signing link is not https"}
+		}
+		buttons := questionButtons(inst, m)
 		cs, err := l.sendAll(ctx, chats, m.Text, buttons, nil)
-		if err != nil {
+		if len(cs) == 0 {
 			return err
 		}
 		q := Question{
@@ -451,7 +463,16 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			q.Copies = cs
 		}
 		l.st.Questions = append(l.st.Questions, q)
-		l.Log.Info("question sent", "instance", inst, "question", m.Question)
+		l.Log.Info("question sent", "instance", inst, "question", m.Question, "copies", len(cs))
+		// A chat that failed for a while: the outbox file stays, and the
+		// next round sends only the missing copies. The copies that were
+		// sent are saved now, so a restart does not lose their codes.
+		if err := l.retryable(err); err != nil {
+			if serr := l.save(); serr != nil {
+				l.Log.Error("save the listener state", "err", serr)
+			}
+			return err
+		}
 		return nil
 	case spool.KindEdit:
 		q := l.find(inst, m.Question)
@@ -469,21 +490,22 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 		var cs []Copy
 		if q := l.find(inst, m.Question); q != nil {
 			cs = l.copies(q.MsgID, q.TextHash, q.Copies)
+		}
+		if len(cs) > 0 {
 			// The reply goes where the question went.
 			chats = nil
 			for _, c := range cs {
 				chats = append(chats, c.Chat)
 			}
 		}
-		_, err := l.sendAll(ctx, chats, m.Text, nil, func(chat int64) int64 {
+		return once(l.sendAll(ctx, chats, m.Text, nil, func(chat int64) int64 {
 			for _, c := range cs {
 				if c.Chat == chat {
 					return c.MsgID
 				}
 			}
 			return 0
-		})
-		return err
+		}))
 	case spool.KindNotice:
 		return note(m.Text)
 	case spool.KindDrift:
@@ -498,7 +520,7 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			button = telegram.Button{Text: "Reboot now", CallbackData: RebootData}
 		}
 		cs, err := l.sendAll(ctx, chats, m.Text, []telegram.Button{button}, nil)
-		if err != nil {
+		if len(cs) == 0 {
 			return err
 		}
 		d := DriftNotice{Instance: inst, MsgID: cs[0].MsgID, Text: m.Text, TextHash: cs[0].TextHash, Expires: m.Expires, Approvers: m.Approvers}
@@ -933,11 +955,14 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	names, why, help, c := l.checkNames(m)
 	if why == doHelp {
 		now := l.now()
-		if d := now.Sub(l.lastHelp); d < HintGap && d > -HintGap {
+		if d := now.Sub(l.lastHelp[m.Chat.ID]); d < HintGap && d > -HintGap {
 			l.Log.Info("message ignored", "reason", "a second /help within a minute", "from", fromID(m))
 			return
 		}
-		l.lastHelp = now
+		if l.lastHelp == nil {
+			l.lastHelp = map[int64]time.Time{}
+		}
+		l.lastHelp[m.Chat.ID] = now
 		l.Log.Info("help sent", "from", fromID(m))
 		l.sendReply(ctx, m, l.helpText())
 		return
@@ -978,10 +1003,13 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 			// The owner, in the chat: one short hint, at most once per
 			// HintGap. The text is never repeated.
 			now := l.now()
-			if d := now.Sub(l.lastHint); d < HintGap && d > -HintGap {
+			if d := now.Sub(l.lastHint[m.Chat.ID]); d < HintGap && d > -HintGap {
 				return
 			}
-			l.lastHint = now
+			if l.lastHint == nil {
+				l.lastHint = map[int64]time.Time{}
+			}
+			l.lastHint[m.Chat.ID] = now
 			l.sendReply(ctx, m, "Not a command. Send <code>/help</code> for the list.")
 			return
 		}

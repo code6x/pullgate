@@ -250,3 +250,81 @@ func TestPrivateCommandsInTheOwnChat(t *testing.T) {
 		t.Fatalf("the answer goes to the sender's chat: %+v", s)
 	}
 }
+
+// TestPrivateAChatThatFailsGetsItsCopyLater: when one approver's chat
+// fails for a while, the others get the question at once, the outbox file
+// stays, and the next round sends only the missing copy. The copies
+// survive a restart.
+func TestPrivateAChatThatFailsGetsItsCopyLater(t *testing.T) {
+	f := newPrivate(t)
+	f.tg.RefuseChats = map[int64]int{helper: 502}
+	ids := []string{strconv.Itoa(owner), strconv.Itoa(helper)}
+	n := len(f.tg.Messages())
+	name, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindAsk, Question: 1, Code: code, Approvers: ids, Expires: f.now.Add(time.Hour), Text: "pullgate on <b>example-host</b>\nApply this commit?"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	if s := f.sentSince(n); len(s) != 1 || s[0].Chat != owner {
+		t.Fatalf("the owner gets the question at once: %+v", s)
+	}
+	if !f.d.OutboxHas(name) {
+		t.Fatal("the outbox file stays for the chat that failed")
+	}
+	// A restart: the saved copy is still known.
+	f.l = &Listener{Cfg: f.l.Cfg, TG: f.l.TG, Log: f.l.Log, Now: f.l.Now}
+	if err := f.l.Load(); err != nil {
+		t.Fatal(err)
+	}
+	f.tg.RefuseChats = nil
+	n = len(f.tg.Messages())
+	f.l.Outbox(context.Background())
+	s := f.sentSince(n)
+	if len(s) != 1 || s[0].Chat != helper || len(s[0].Buttons) != 2 {
+		t.Fatalf("only the missing copy is sent: %+v", s)
+	}
+	f.tap(helper, helper, s[0].ID, "a:"+code)
+	if es := f.approvals(); len(es) != 1 {
+		t.Fatalf("the late copy counts: %+v", es)
+	}
+}
+
+// TestPrivateUpdateQuestionOnlyToUpdateApprovers: a question about an
+// update goes only to the approvers with update = true, and only they
+// may tap it.
+func TestPrivateUpdateQuestionOnlyToUpdateApprovers(t *testing.T) {
+	f := newPrivate(t)
+	self := spool.Dirs{Base: f.d.Base, Name: spool.SelfName}
+	if err := self.Ensure(uint32(os.Geteuid()), spool.Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
+		t.Fatal(err)
+	}
+	n := len(f.tg.Messages())
+	if _, err := self.Send(os.Getegid(), spool.Message{Kind: spool.KindAsk, Question: 1, Code: code, Expires: f.now.Add(time.Hour), Text: "pullgate on <b>example-host</b>\nUpdate?"}); err != nil {
+		t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	s := f.sentSince(n)
+	if len(s) != 1 || s[0].Chat != owner {
+		t.Fatalf("only the owner (update = true) gets it: %+v", s)
+	}
+	f.tap(helper, helper, s[0].ID, "a:"+code)
+	if es, _ := self.TakeApprovals(os.Geteuid(), 0); len(es) != 0 {
+		t.Fatalf("the helper cannot tap it: %+v", es)
+	}
+	f.tap(owner, owner, s[0].ID, "a:"+code)
+	if es, _ := self.TakeApprovals(os.Geteuid(), 0); len(es) != 1 {
+		t.Fatalf("the owner's tap counts: %+v", es)
+	}
+}
+
+// TestPrivateMenuForEachApprover: the command menu is set in the private
+// chat of each approver of the channel.
+func TestPrivateMenuForEachApprover(t *testing.T) {
+	f := newPrivate(t)
+	f.l.setMenu(context.Background())
+	for _, c := range []int64{owner, helper} {
+		if m, _ := f.tg.Menu(c); len(m) == 0 {
+			t.Fatalf("no menu in the chat of %d", c)
+		}
+	}
+}

@@ -41,6 +41,8 @@ type Server struct {
 	wake    chan struct{}
 	// Refuse makes sendMessage fail with this error code (400: for good).
 	Refuse int
+	// RefuseChats makes sendMessage fail in one chat with an error code.
+	RefuseChats map[int64]int
 	// NoChat makes getChat fail, as for a chat the bot cannot reach.
 	NoChat bool
 	// Menus holds the command menu of each chat scope, by chat ID.
@@ -151,6 +153,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sent := Sent{Method: method, Chat: num("chat_id"), Text: str("text")}
+		if code := s.RefuseChats[sent.Chat]; code != 0 && method == "sendMessage" {
+			s.mu.Unlock()
+			writeJSON(w, map[string]any{"ok": false, "error_code": code, "description": "refused by the fake for this chat"})
+			return
+		}
 		if rm, ok := req["reply_markup"].(map[string]any); ok {
 			if kb, ok := rm["inline_keyboard"].([]any); ok && len(kb) > 0 {
 				for _, b := range kb[0].([]any) {
