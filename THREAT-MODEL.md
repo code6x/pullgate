@@ -1965,6 +1965,81 @@ its program, its URL files or its units (T5). The host check makes
 silence visible only with the heartbeat, which the owner sets up outside
 the host.
 
+### T39. A reboot from Telegram (`/reboot`)
+
+`/reboot` (DESIGN.md section 33) lets an approver reboot the host with a
+question and a tap. A reboot changes no file, but it stops every service
+of the host for a while. The risks:
+
+- **Someone who may not reboot asks or taps.** Only an `[[approver]]` of
+  root's `listener.toml` with `reboot = true` counts, on its own channel.
+  The flag is off by default; only the owner of the old keys gets it.
+  The listener drops strangers early, but root checks the flag again for
+  each request and each tap, with `listener.toml` read again under its
+  lock. A tap of anyone else leaves the question open.
+- **A listener that was taken over** (T2), or a channel plugin user with
+  an approver that has the flag, can write a `/reboot` request, read the
+  question with its code from the outbox, and write "Reboot now" for
+  that approver. At the level `chat` root believes the channel about who
+  tapped (as for every question). Unlike an instance question (which
+  needs a new commit) or an update question (which needs a new signed
+  release), the reboot question can be asked at any time. So such a
+  process can reboot the host with no person: at most once in 10 minutes
+  and at most 3 times in 24 hours (root's own count, in its state). It
+  can never name the command, change the locks, or reboot during an
+  apply.
+- **The request names a command, or carries text.** The listener writes
+  only `{"command":"reboot","approvers":[ID]}` in
+  `_reboot/check/request`, the fixed form of every request. Root takes
+  only that command in that spool, in that exact form; any other
+  command, file name or key is removed and logged. Nothing of the
+  message (no words after `/reboot`, no edit, no other chat) is used.
+- **The reboot command comes from somewhere else.** It is
+  `[reboot] command` of root's `listener.toml`, else `systemctl reboot`
+  in root's code: an argv list, no shell, a program that is a gate file,
+  with a fixed `PATH`. A commit, a recipe or an instance config cannot
+  set it, change it, or turn `/reboot` on (rule 1). An approved apply
+  can change `listener.toml` (T5).
+- **A reboot cuts an apply.** Root takes the lock of every instance of
+  the host (of `listener.toml`, of each instance config, and of each
+  state folder), of the updates and of the host check; it waits at most
+  5 minutes, then refuses. An apply in progress, cut off, or staged for a
+  boot refuses the reboot too. Root keeps the locks until the shutdown
+  stops it. Two gaps remain, and in both the state of the cut apply
+  holds it (T10), as after a power loss: an instance that never ran has
+  no lock file yet, so its first run could start in that window
+  (code6x/pullgate#179); and an apply unit that was already waiting for
+  its lock can get it after the shutdown stopped root, with its context
+  cancelled.
+- **Reboot loops and old taps.** Root asks at most once in 10 minutes,
+  starts at most one reboot in 10 minutes, and at most 3 in 24 hours. The question expires after 10
+  minutes, and its code works once: the code is gone before the reboot,
+  so a tap that comes after the boot is refused. The notice "A reboot is
+  needed" is off by default, comes at most once a day, and its button
+  only writes the same request as `/reboot`: root asks again.
+- **A false "Up again", or none.** "Up again" needs a marker that root
+  wrote before the command, with a boot ID that differs from the
+  current one. A failed command removes the marker and says so; a host
+  that stays up is reported after 5 minutes. If the host does not come
+  back, pullgate cannot report it; the heartbeat of the host check
+  (T38) is the outside alarm.
+- **The level `signed`.** A host at the level `signed` refuses `/reboot`
+  for now: a reboot with a passkey signature is not built, and a chat tap
+  must not be enough there.
+- **Root's data in the messages.** The question and "Up again" show the
+  host name, the instance names and states, the uptime, the package
+  names of `/run/reboot-required.pkgs` (cleaned, cut and escaped), the
+  reboot command of `listener.toml`, and the lines of the host check, as
+  its own notices do (T38). Nothing else of the host.
+
+**What is left.** An approver with `reboot = true` (or a stolen
+Telegram account of one, or a listener that was taken over) can stop the
+host's services for the time of a reboot, at most 3 times in 24 hours.
+The owner of the old keys gets the flag with this version, and `/update`
+enables the new units: set `reboot = false` for that approver (in the new
+form of `listener.toml`) to turn `/reboot` off. Give the flag only to
+people who may do that.
+
 ## 6. Out of scope
 
 - An attacker who is root on the host.

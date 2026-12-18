@@ -185,8 +185,9 @@ pullgate bootstrap --instance config-repo --repo git@github.com:example/config-r
    `pullgate-deliver@NAME.path` and `pullgate-deliver@NAME.timer` (the
    events for the sinks; they end at once without `[[sink]]`)
    and `pullgate-update.timer` and `pullgate-update.path` (release notices
-   and `/update`), and `pullgate-host-check.timer` (the host check; it ends
-   at once without `[host_check]`). A problem enables nothing: fix it, and run bootstrap
+   and `/update`), `pullgate-host-check.timer` (the host check; it ends
+   at once without `[host_check]`), and `pullgate-reboot.timer` and
+   `pullgate-reboot.path` (`/reboot` and "Up again" after a boot). A problem enables nothing: fix it, and run bootstrap
    again. Then it runs doctor again, with the units running; a problem
    there leaves the units running: fix it, and run `pullgate doctor`.
 
@@ -450,6 +451,74 @@ version with `install.sh`, copy the units of `contrib/systemd/` again, run
 `systemctl enable --now pullgate-update.timer pullgate-update.path`.
 How it works: [DESIGN.md](DESIGN.md) section 15; what it trusts:
 [THREAT-MODEL.md](THREAT-MODEL.md) T20.
+
+## Reboot with a tap: `/reboot`
+
+A host with automatic reboots off needs a reboot by hand after each
+kernel or libc update. With `/reboot`, an approver reboots the host from
+Telegram and sees it come back, with no login to the host.
+
+Allow it per person in `/etc/pullgate/listener.toml`. It is off by
+default; the owner of the old keys (`owner_id`) has it (to turn it off
+there, move to the new form that `pullgate doctor` prints, and remove
+`reboot = true`). Only root's `listener.toml` can set it: never a repo, a
+recipe or an instance config.
+
+```toml
+[[approver]]
+name = "second-admin"
+channel = "telegram"
+id = "123456789"
+reboot = true                # may send /reboot and tap Reboot now
+```
+
+1. Send the bot `/reboot` (exactly that). The listener answers "Asking
+   the host about a reboot…". It writes only a request with a fixed
+   content; root decides.
+2. Root sends a question with **Reboot now** and **Cancel**: who asked,
+   whether a reboot is needed (and which packages, from
+   `/run/reboot-required.pkgs`), the state of each instance, the uptime,
+   and the reboot command. It expires after 10 minutes.
+3. On **Reboot now**, root waits up to 5 minutes for a running apply,
+   update or host check (it holds every lock, so no new apply starts),
+   then sends "Rebooting now" with who asked and who tapped, and runs the
+   reboot command. It refuses with a reason when an apply is still busy,
+   is in progress, or was cut off.
+4. After the boot, one message: "Up again after N s", who asked, the
+   state of each instance, and the result of the host check of this boot
+   when `[host_check]` is set (it waits for it up to 15 minutes after the
+   boot).
+
+Root asks at most once in 10 minutes, and starts at most one reboot in
+10 minutes and 3 in 24 hours. A tap of anyone without `reboot = true` leaves the question
+open. If the host does not come back, pullgate cannot say so: set up the
+heartbeat of the host check (see "Host check"). At the approval level
+`signed`, `/reboot` is refused for now: reboot such a host by hand.
+
+The settings (all optional):
+
+```toml
+[reboot]
+command = ["/usr/bin/systemctl", "reboot"]   # the default; a gate file, an argv list
+notice = true                                  # default false
+```
+
+With `notice = true`, root sends one notice "A reboot is needed" when
+`/run/reboot-required` appears (at most once a day while it stays), with
+a **Reboot now** button. The button only asks the question above; it
+never reboots by itself.
+
+The units: `pullgate-reboot.path` (the request and the taps) and
+`pullgate-reboot.timer` (after a boot and every 5 minutes: "Up again",
+the expiry of the question, the notice) start
+`pullgate-reboot.service`. `pullgate status --reboot` shows who may send
+`/reboot`, the command, an open question and the last reboot. On a host
+that runs an older version, `/update` enables the two new units; after a
+hand install, run
+`systemctl enable --now pullgate-reboot.timer pullgate-reboot.path` and
+`systemctl start pullgate-reboot.service` (it makes the folders that
+`/reboot` needs). How it works: [DESIGN.md](DESIGN.md) section 33; what
+it trusts: [THREAT-MODEL.md](THREAT-MODEL.md) T39.
 
 ## Recipes
 
@@ -953,13 +1022,16 @@ name = "owner"
 channel = "telegram"
 id = "123456789"             # the Telegram user ID, as a string
 update = true                # may send /update and approve an update
+reboot = true                # may send /reboot and tap Reboot now
 ```
 
 Add an `[[approver]]` for each other person who may tap Apply or Skip,
 or send commands (`/check`, `/status`, `/pause`, …), in that chat. Each
 command names who sent it, and an instance takes it only from one of its
 `approvers` (below). Only an approver with `update = true` may send
-`/update` and approve an update of pullgate.
+`/update` and approve an update of pullgate, and only one with
+`reboot = true` may send `/reboot` (see "Reboot with a tap"). Both are
+off by default; the owner of the old keys (`owner_id`) has both.
 
 An instance config may allow only some of them, by name:
 
@@ -1625,6 +1697,7 @@ better):
 | `pullgate-channel@.service` | not measured | each channel after the first (see "More than one channel"); the same sandbox as `pullgate-listen.service`, and channel-exec drops to the channel's own user |
 | `pullgate-run@.service` | 2.4 OK | root, but only the capabilities it needs to run `check` as `check_user`, to stop it on a timeout, and to fix the spool; read-only system |
 | `pullgate-update.service` | not measured | it installs pullgate and its units as root, and restarts them, so its sandbox is light |
+| `pullgate-reboot.service` | not measured | `/reboot` (see "Reboot with a tap"): root, with the light sandbox of the update unit, as it must reach systemd to reboot |
 | `pullgate-drift@.service` | not measured | root, so that the drift command can read root's files, but the file system is read-only, with no `CAP_SYS_ADMIN`, no mount calls and no `open_by_handle_at`; only the drift and trees folders and the outbox of the instance can be written |
 | `pullgate-host-check.service`, `pullgate-host-check@.service` | not measured | the host check (see "Host check"): the same sandbox as the drift unit; only the folder `/var/lib/pullgate/_host` and its outbox can be written. A fixed first step (`ExecStartPre=+`, `pullgate host-check --prepare`) makes these two folders outside the sandbox |
 | `pullgate-boot@.service` | not measured | health after the boot, only with `[commands] reboot` (see "Applies that need a reboot"); it runs your `health` command as root, with the same light sandbox as the apply unit. Give it the same drop-in |

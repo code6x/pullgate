@@ -10,7 +10,7 @@ goes into core and what goes into a recipe.
 ## Layout
 
 - `cmd/pullgate/` - the one binary. Subcommands: `run`, `listen`, `apply`,
-  `status`, `doctor`, `bootstrap`, `update`, `units`, `recipe`,
+  `status`, `doctor`, `bootstrap`, `update`, `reboot`, `units`, `recipe`,
   `instances`, `approver`, `channel-wake`, `version`.
 - `cmd/gh-pin-check/` - a CI tool, not shipped: the monthly check of the
   gh that `install.sh` pins (`.github/workflows/gh-pin.yml`). Its code is
@@ -77,6 +77,9 @@ goes into core and what goes into a recipe.
     passkey on the host.
   - `internal/selfupdate/` - `pullgate update`: the notice of a new release,
     `/update`, and the install with its units (DESIGN.md section 15).
+  - `internal/reboot/` - `pullgate reboot`: `/reboot` with a tap, the
+    reboot command after the locks, "Up again" after the boot, and the
+    notice "A reboot is needed" (DESIGN.md section 33).
 - `embed.go` - the files that the binary carries: `install.sh` and the
   units of `contrib/systemd/`. The tests of `install.sh` are in the same
   package.

@@ -958,6 +958,59 @@ EOF
 	listener_read_all "after the host check"
 fi
 
+# /reboot needs the binary under test and its units, as the host check.
+if [ -n "$installed" ] && [ -z "$update_to" ]; then
+	step "8b3. /reboot: skipped, pullgate $installed may not have pullgate reboot. Use --update-to"
+else
+	step "8b3. /reboot under the real pullgate-reboot units, with a fake reboot command"
+	# The fake reboot: it records its run, then stops the unit as a
+	# shutdown would (DESIGN.md section 33). Nothing reboots.
+	install -d -m 0755 "$lib"
+	cat >"$lib/fake-reboot.sh" <<EOF
+#!/bin/sh
+date +%s >"$out/rebooted"
+systemctl --no-block stop pullgate-reboot.service
+EOF
+	chmod 0755 "$lib/fake-reboot.sh"
+	rm -f "$out/rebooted"
+	cp -p /etc/pullgate/listener.toml "$out/listener-before-reboot"
+	printf '\n[reboot]\ncommand = ["%s"]\n' "$lib/fake-reboot.sh" >>/etc/pullgate/listener.toml
+	systemctl is-enabled --quiet pullgate-reboot.path || err "pullgate-reboot.path is not enabled"
+	systemctl is-enabled --quiet pullgate-reboot.timer || err "pullgate-reboot.timer is not enabled"
+	# One run makes the folders of /reboot, as the timer does after a boot.
+	systemctl start pullgate-reboot.service || err "pullgate-reboot.service failed before /reboot"
+	python3 -I -c 'import json, sys, urllib.request
+urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % sys.argv[1], data=json.dumps({"text": sys.argv[2]}).encode(), method="POST"), timeout=5)' "$port" /reboot
+	# The fake Telegram taps "Reboot now" of the question.
+	if ! wait_text "Rebooting now" 90; then
+		journalctl --no-pager -o cat -u pullgate-reboot.service -u pullgate-listen.service | tail -n 40 || true
+		die "no 'Rebooting now' reached the fake Telegram"
+	fi
+	grep -q -F "Reboot this host?" "$texts" || err "no reboot question reached the fake Telegram"
+	i=0
+	while [ "$i" -lt 30 ] && [ ! -f "$out/rebooted" ]; do
+		i=$((i + 1))
+		sleep 1
+	done
+	[ -f "$out/rebooted" ] || err "the reboot command of [reboot] did not run"
+	rstate=/var/lib/pullgate/_reboot/state.json
+	want "$rstate" "root root 600"
+	grep -q '"boot_id": "'"$(cat /proc/sys/kernel/random/boot_id)"'"' "$rstate" || err "the marker does not hold the boot ID"
+	pullgate status --reboot | grep -q 'Up again" not sent yet' || err "pullgate status --reboot does not show the reboot"
+	# A fake boot: the marker gets another boot ID, as after a real boot.
+	sed -i 's/"boot_id": "[^"]*"/"boot_id": "00000000-0000-4000-8000-000000000000"/' "$rstate"
+	systemctl start pullgate-reboot.service || err "pullgate-reboot.service failed after the fake boot"
+	wait_text "Up again" 60 || err "no 'Up again' reached the fake Telegram"
+	grep -F "Up again" "$texts" | grep -q -F "Instances: " || err "'Up again' does not show the instances"
+	pullgate status --reboot | grep -q '^last reboot: ' || err "pullgate status --reboot does not show the last reboot"
+	journalctl --sync || true
+	if journalctl --no-pager -o cat -u pullgate-reboot.service | grep -E 'level=ERROR'; then
+		err "pullgate-reboot.service logged an error (above)"
+	fi
+	cp -p "$out/listener-before-reboot" /etc/pullgate/listener.toml
+	listener_read_all "after /reboot"
+fi
+
 if [ -n "$sinklog" ]; then
 	step "8c. The events reached the sink, outside the lock, as its own user"
 	i=0

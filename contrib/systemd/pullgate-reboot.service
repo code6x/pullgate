@@ -1,0 +1,32 @@
+# pullgate reboot: /reboot with a tap, and "Up again" after the boot
+# (DESIGN.md section 33). pullgate-reboot.path starts it for /reboot and
+# for a tap; pullgate-reboot.timer starts it after a boot and every 5
+# minutes (the "Up again" message, the expiry of the question, and the
+# optional notice "A reboot is needed"). After "Reboot now" it waits for
+# the lock of every instance, then runs the reboot command of
+# listener.toml ([reboot] command, default systemctl reboot). It must
+# reach systemd to reboot, so the sandbox here is light.
+[Unit]
+Description=pullgate reboot: /reboot with a tap
+After=pullgate-listen.service
+# A stuck inbox must not start this in a loop.
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pullgate reboot
+SyslogIdentifier=pullgate
+UMask=0077
+# Up to 5 minutes for a running apply, then up to 5 minutes for the host
+# to go down.
+TimeoutStartSec=15min
+KillMode=control-group
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native

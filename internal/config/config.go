@@ -940,6 +940,44 @@ type Listener struct {
 	// (DESIGN.md section 32). Only root reads it; the listener only
 	// checks its form. nil: no host check.
 	HostCheck *HostCheck `toml:"host_check"`
+	// Reboot is the optional [reboot] table of /reboot (DESIGN.md
+	// section 33): the reboot command and the "reboot needed" notice.
+	// Only root reads it. Who may ask is reboot = true of an
+	// [[approver]].
+	Reboot Reboot `toml:"reboot"`
+}
+
+// Reboot is the [reboot] table of the listener config (DESIGN.md section
+// 33). It lives only in the host config: a commit or a recipe cannot set
+// the command, turn on the notice, or let anyone reboot.
+type Reboot struct {
+	// Command is the reboot command: an argv list, no shell, an absolute
+	// program that is a gate file. Default: systemctl reboot.
+	Command []string `toml:"command"`
+	// Notice: one notice "A reboot is needed" when /run/reboot-required
+	// is there, at most once a day, with a button that asks the reboot
+	// question. Default false.
+	Notice bool `toml:"notice"`
+}
+
+// validate checks the form of [reboot]. path is the listener config, for
+// the errors.
+func (r *Reboot) validate(path string) error {
+	if r.Command == nil {
+		return nil
+	}
+	if len(r.Command) == 0 || r.Command[0] == "" {
+		return fmt.Errorf("%s: reboot.command: it is empty. Fix: give the reboot command as an argv list, such as [\"/usr/bin/systemctl\", \"reboot\"], or remove the key for that default", path)
+	}
+	if p := r.Command[0]; !filepath.IsAbs(p) || filepath.Clean(p) != p {
+		return fmt.Errorf("%s: reboot.command: %q is not a clean absolute path. Fix: give the full path of the program", path, p)
+	}
+	for _, a := range r.Command {
+		if strings.ContainsRune(a, 0) {
+			return fmt.Errorf("%s: reboot.command: an argument has a NUL byte. Fix: remove it", path)
+		}
+	}
+	return nil
 }
 
 // HostCheck is the [host_check] table of the listener config (DESIGN.md
@@ -1124,6 +1162,14 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 			return nil, fmt.Errorf("%s: [host_check]: the host check is not supported on Windows yet. Fix: remove the [host_check] table", path)
 		}
 		if err := c.HostCheck.validate(path); err != nil {
+			return nil, err
+		}
+	}
+	if c.Reboot.Command != nil || c.Reboot.Notice {
+		if runtime.GOOS == "windows" {
+			return nil, fmt.Errorf("%s: [reboot]: /reboot is not supported on Windows. Fix: remove the [reboot] table", path)
+		}
+		if err := c.Reboot.validate(path); err != nil {
 			return nil, err
 		}
 	}

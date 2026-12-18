@@ -168,7 +168,7 @@ func TestExecPrepare(t *testing.T) {
 		t.Fatal("the open file is not the plugin")
 	}
 	// Root made the channel's spool folders, also of the updates.
-	for _, n := range []string{"config-repo", spool.SelfName} {
+	for _, n := range []string{"config-repo", spool.SelfName, spool.RebootName} {
 		if _, err := os.Stat(filepath.Join(f.dir, "spool", n, "inbox")); err != nil {
 			t.Errorf("the spool of %s: %v", n, err)
 		}
@@ -360,7 +360,7 @@ id = "444"
 	if own, err := user.Lookup("pullgate-tg2"); err == nil && fmt.Sprint(pr.Cred.UID) != own.Uid {
 		t.Fatalf("the channel must run as its own user: uid %d", pr.Cred.UID)
 	}
-	for _, n := range []string{"config-repo", spool.SelfName} {
+	for _, n := range []string{"config-repo", spool.SelfName, spool.RebootName} {
 		if _, err := os.Stat(filepath.Join(base, n, "inbox")); err != nil {
 			t.Errorf("the spool of %s: %v", n, err)
 		}

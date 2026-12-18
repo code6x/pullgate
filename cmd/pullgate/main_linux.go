@@ -62,6 +62,11 @@ commands:
                  --ask-again: ask about the last tip again; it also closes
                  an open question for it, so the next run sends a new one
   status --host  the last result of the host check, and its heartbeat
+  status --reboot  who may send /reboot, the reboot command, an open
+                 question, and the last reboot
+  reboot         as root: /reboot, its question and the reboot after a tap,
+                 and "Up again" after the boot (pullgate-reboot.service
+                 runs it)
   host-check [--after-apply NAME]   run the host check of [host_check]
                  in listener.toml, and report a change once; it changes
                  nothing (its timer and the apply start it, as root)
@@ -313,7 +318,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		return usageErr(stderr, "give a command: run, apply, drift, host-check, status, listen, update, units, bootstrap, doctor or version")
+		return usageErr(stderr, "give a command: run, apply, drift, host-check, reboot, status, listen, update, units, bootstrap, doctor or version")
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -339,9 +344,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return deliverCmd(ctx, log.With("instance", rest[1], "step", "deliver"), rest[1], *configDir, *stateDir, euid)
 	case "host-check":
 		return hostCheckCmd(ctx, log, rest[1:], *configDir, *stateDir, euid, stderr)
+	case "reboot":
+		return rebootCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stderr)
 	case "run", "apply", "status", "drift":
 		if cmd == "status" && len(rest) == 2 && rest[1] == "--host" {
 			return hostStatus(log.With("step", "status"), *configDir, *stateDir, euid, stdout)
+		}
+		if cmd == "status" && len(rest) == 2 && rest[1] == "--reboot" {
+			return rebootStatus(log.With("step", "status"), *configDir, *stateDir, *spoolDir, euid, stdout)
 		}
 		sf := flag.NewFlagSet(cmd, flag.ContinueOnError)
 		sf.SetOutput(io.Discard)
