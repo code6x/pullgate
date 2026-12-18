@@ -119,7 +119,7 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 	}
 	// The same events as an apply, with sha = old_sha (DESIGN.md section
 	// 28).
-	who := approverOf(st, sha)
+	who := e.approverOf(sha)
 	e.emit(sink.Approved, sink.Data{SHA: sha, OldSHA: sha, Approver: who})
 	e.emit(sink.ApplyStarted, sink.Data{SHA: sha, OldSHA: sha, Deployment: dep, Approver: who})
 	t, err := e.newTrees()

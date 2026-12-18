@@ -2,11 +2,13 @@ package gate
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/state"
 )
 
 // TestTheApproverIsNamed: after a tap, root's "Applied" reply, the
@@ -23,7 +25,13 @@ func TestTheApproverIsNamed(t *testing.T) {
 	if out := f.outbox(); !contains(out, "✅ Applied "+code(a)+" by owner.") {
 		t.Fatalf("the reply must name the approver: %+v", out)
 	}
-	d := f.state().Decision
+	// The record is its own file: state.json stays readable by an older
+	// pullgate, which refuses unknown fields.
+	raw, err := os.ReadFile(f.env.Dir.StateFile())
+	if err != nil || strings.Contains(string(raw), "decision") || strings.Contains(string(raw), "owner") {
+		t.Fatalf("state.json must not hold the decision: %s %v", raw, err)
+	}
+	d := f.decision()
 	if d == nil || d.Action != "apply" || d.SHA != a || d.Approver != "owner" || d.Channel == "" || d.At.IsZero() {
 		t.Fatalf("the decision in the state: %+v", d)
 	}
@@ -69,7 +77,7 @@ func TestASkipIsNamed(t *testing.T) {
 	if out := f.outbox(); !contains(out, "Skipped "+code(a)+" by owner.") {
 		t.Fatalf("the reply must name the approver: %+v", out)
 	}
-	if d := f.state().Decision; d == nil || d.Action != "skip" || d.Approver != "owner" {
+	if d := f.decision(); d == nil || d.Action != "skip" || d.Approver != "owner" {
 		t.Fatalf("the decision in the state: %+v", d)
 	}
 	var b bytes.Buffer
@@ -97,7 +105,7 @@ func TestARefusedDecisionNamesNobody(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.apply()
-	if d := f.state().Decision; d != nil {
+	if d := f.decision(); d != nil {
 		t.Fatalf("a refused decision must not be recorded: %+v", d)
 	}
 	var b bytes.Buffer
@@ -111,5 +119,37 @@ func TestARefusedDecisionNamesNobody(t *testing.T) {
 		if ev.Data.Event == sink.Approved || ev.Data.Approver != "" {
 			t.Fatalf("a refused decision sends no approver: %+v", ev.Data)
 		}
+	}
+}
+
+// decision reads the record of the last decision.
+func (f *fixture) decision() *state.Decision {
+	f.t.Helper()
+	d, err := f.env.Dir.LastDecision()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return d
+}
+
+// TestABrokenDecisionRecordStopsNothing: the record is only a report. A
+// broken decision.json is shown by status, names nobody, and the next
+// decision writes it again.
+func TestABrokenDecisionRecordStopsNothing(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.applyNew("one")
+	if err := os.WriteFile(f.env.Dir.DecisionFile(), []byte(`{"action":"apply","x":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var b bytes.Buffer
+	if err := f.env.Status(&b, StatusFlags{}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(b.String(), "decision:    the record cannot be read") {
+		t.Fatalf("status must say the record is broken:\n%s", b.String())
+	}
+	a := f.applyNew("two")
+	if d := f.decision(); d == nil || d.SHA != a || d.Approver != "owner" {
+		t.Fatalf("the next decision writes the record again: %+v", d)
 	}
 }

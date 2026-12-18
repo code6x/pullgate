@@ -393,14 +393,18 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 		e.reply(q.ID, "The tap for "+code(q.SHA)+" came outside the time limit of the question, so it was ignored.")
 		return Ignored, false, e.Dir.Save(st)
 	}
-	// The last decision, for pullgate status and the reply after the
-	// apply: the name of the approver, never an ID of a channel.
-	st.Decision = &state.Decision{Action: a.Action, SHA: q.SHA, Approver: who, Channel: a.channel, At: now}
-	if a.auto {
-		st.Decision.Channel = ""
-	}
 	if err := e.Dir.Save(st); err != nil {
 		return "", true, err
+	}
+	// The last decision, for pullgate status and the reply after the
+	// apply: the name of the approver, never an ID of a channel. It is
+	// only a record: an error is logged, and the decision goes on.
+	rec := state.Decision{Action: a.Action, SHA: q.SHA, Approver: who, Channel: a.channel, At: now}
+	if a.auto {
+		rec.Channel = ""
+	}
+	if err := e.Dir.SaveDecision(rec); err != nil {
+		e.Log.Error("write the record of the decision", "err", err)
 	}
 	e.closeOthers(q, a.channel, who)
 	if a.Action == "skip" && q.Reapply {
@@ -434,9 +438,14 @@ func by(who string) string {
 }
 
 // approverOf is the name of the approver whose decision applies sha, or
-// "" (mode = "auto", or a state of an older pullgate).
-func approverOf(st *state.State, sha string) string {
-	if d := st.Decision; d != nil && d.SHA == sha && d.Action == "apply" {
+// "" (mode = "auto", no record, or a record of another commit).
+func (e *Env) approverOf(sha string) string {
+	d, err := e.Dir.LastDecision()
+	if err != nil {
+		e.Log.Warn("the record of the last decision", "err", err)
+		return ""
+	}
+	if d != nil && d.SHA == sha && d.Action == "apply" {
 		return d.Approver
 	}
 	return ""
@@ -493,7 +502,7 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 	}
 	// The events are queued after the state save of their step: a crash
 	// before it loses the event, and the next start sends cut_off.
-	who := approverOf(st, sha)
+	who := e.approverOf(sha)
 	e.emit(sink.Approved, sink.Data{SHA: sha, OldSHA: old, Approver: who})
 	e.emit(sink.ApplyStarted, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Approver: who})
 	t, err := e.newTrees()
@@ -523,7 +532,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		booted = " Health after the boot passed."
 	}
 	dep := deployment(st.InProgress)
-	who := by(approverOf(st, sha))
+	who := by(e.approverOf(sha))
 	if err == nil {
 		st.Applied, st.AppliedAt = sha, e.now()
 		st.InProgress, st.Held, st.Broken = nil, "", nil

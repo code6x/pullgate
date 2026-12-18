@@ -223,7 +223,7 @@ func TestGitHubAutoModePostsTheSame(t *testing.T) {
 	if c := f.srv.Calls()[0]; c.Body["description"] != "pullgate apply" {
 		t.Fatalf("an auto apply names no approver: %v", c.Body["description"])
 	}
-	if d := f.state().Decision; d == nil || d.Approver != "" || d.Channel != "" || d.Action != "apply" || d.SHA != a {
+	if d := f.decision(); d == nil || d.Approver != "" || d.Channel != "" || d.Action != "apply" || d.SHA != a {
 		t.Fatalf("the decision of mode auto: %+v", d)
 	}
 }

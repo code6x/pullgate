@@ -129,6 +129,7 @@ can be less strict; each example sets what its `apply` needs.
 | `/proc/sys/kernel/random/boot_id` | the kernel | the boot ID, new at each boot; only with `[commands] reboot` (section 10) |
 | `/etc/systemd/system/pullgate-boot@.service` | root, 0644 | health after the boot; enabled only with `[commands] reboot` (section 10) |
 | `/var/lib/pullgate/NAME/auto-approval` | root, 0600 | the approval that `auto` mode writes (section 13) |
+| `/var/lib/pullgate/NAME/decision.json` | root, 0600 | the last decision that root took: action, SHA, the approver's name, channel, time (section 13) |
 | `/var/lib/pullgate/NAME/trees/` | root, 0711 | the trees of one process (section 6) |
 | `/var/lib/pullgate/NAME/drift/` | root, 0700 | the drift folder; `pullgate run` makes it (section 25) |
 | `/var/lib/pullgate/NAME/drift/last.json` | root, 0600 | the drift record: the last drift run and the last drift notice (section 25) |
@@ -1381,9 +1382,13 @@ waits for `settle`, the broken state ("broken since …, last error …"), the
 pause file and an apply in progress, the line `drift:` (section 25), and
 the line `decision:` with the last decision that root took: the action,
 the SHA, the name of the approver and the channel ("mode auto" for a
-decision of `mode = "auto"`), and the time. Root keeps it in
-`state.json` (`decision`), with the approver's name from
-`listener.toml`, never an ID of a channel.
+decision of `mode = "auto"`), and the time. Root keeps it in its own
+file, `decision.json` next to `state.json` (an older pullgate refuses
+unknown fields of `state.json`, so a downgrade still reads the state),
+with the approver's name from `listener.toml`, never an ID of a
+channel. It is only a record: root writes it after the state, logs an
+error to write it and goes on; a record that cannot be read is shown on
+the line, and names nobody in a reply or an event.
 In the phase `boot` or `boot-rollback` (section 10), the line `in
 progress:` says "waiting for the reboot since TIME (staged SHA)", or,
 after the boot, "booted; health after the boot runs, or has not run

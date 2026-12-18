@@ -106,7 +106,7 @@ func TestUpdateDecidedOnOneChannel(t *testing.T) {
 	}
 	closed := false
 	for _, m := range r.outbox() {
-		if m.Kind == spool.KindEdit && strings.Contains(m.Text, "mail") {
+		if m.Kind == spool.KindEdit && strings.Contains(m.Text, "was decided by mailer on the channel mail.") {
 			closed = true
 		}
 	}

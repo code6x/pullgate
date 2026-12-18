@@ -111,7 +111,9 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 	} else {
 		show("question", "none")
 	}
-	if d := st.Decision; d != nil {
+	if d, err := e.Dir.LastDecision(); err != nil {
+		show("decision", "the record cannot be read: "+err.Error())
+	} else if d != nil {
 		who := "mode auto"
 		if d.Approver != "" {
 			who = "by " + d.Approver + " on the channel " + d.Channel
