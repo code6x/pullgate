@@ -411,6 +411,12 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 	}
 	switch m.Kind {
 	case spool.KindAsk:
+		if q := l.find(inst, m.Question); q != nil && l.Cfg.PrivateChats && len(m.Code) == 22 && !l.now().Before(m.Expires) &&
+			subtle.ConstantTimeCompare([]byte(q.Code), []byte(m.Code)) == 1 {
+			// private_chats: some copies were sent, and a missing one
+			// never could be: the question was sent (no notice).
+			return nil
+		}
 		if len(m.Code) != 22 || !l.now().Before(m.Expires) {
 			// Expired or broken: never show buttons for it.
 			l.Log.Warn("a question expired before it could be sent, dropped", "instance", inst, "question", m.Question)
@@ -447,7 +453,13 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			buttons := questionButtons(inst, m)
 			cs, err := l.sendAll(ctx, missing, m.Text, buttons, nil)
 			q.Copies = append(q.Copies, cs...)
-			return l.retryable(err)
+			if err := l.retryable(err); err != nil {
+				if serr := l.save(); serr != nil {
+					l.Log.Error("save the listener state", "err", serr)
+				}
+				return err
+			}
+			return nil
 		}
 		buttons := questionButtons(inst, m)
 		cs, err := l.sendAll(ctx, chats, m.Text, buttons, nil)
