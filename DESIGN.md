@@ -4927,7 +4927,8 @@ runs every 5 minutes): "Expired: … Nothing was rebooted."
 **Reboot now.** Root:
 
 1. refuses when it started a reboot less than 10 minutes ago, or 3
-   reboots in the last 24 hours (a reboot by hand is not counted), or
+   reboots in the last 24 hours (each start counts, also one whose
+   command failed; a reboot by hand is not counted), or
    when it cannot read the boot ID (`/proc/sys/kernel/random/boot_id`):
    then it could not tell that the host came back;
 2. takes the lock of every instance of the host (those of
@@ -4955,15 +4956,18 @@ runs every 5 minutes): "Expired: … Nothing was rebooted."
    its context is cancelled then, and its state holds a cut apply as
    after a power loss (section 10).
 
-When the command fails, root removes the marker and replies with the
-error and the fix. When it returns 0 but the host is still up after 5
+When the unit is stopped after the tap and before the command, root
+reboots nothing, removes the marker, and replies "Not rebooted: …
+stopped before the reboot command". When the command fails, root
+removes the marker and replies with the error and the fix. When it returns 0 but the host is still up after 5
 minutes, root removes the marker and sends a notice. A marker of the
 current boot that is older than that (the start was cut) gets the same
 notice from the next start.
 
 **After the boot.** `pullgate-reboot.timer` starts the unit 4 minutes
 after the boot, then every 5 minutes. When the marker holds an older
-boot ID, root sends one notice and removes the marker:
+boot ID, root sends one notice and removes the marker (when no outbox
+takes the notice, the marker stays and the next run tries again):
 
 ```
 pullgate on <b>HOST</b>, reboot of the host

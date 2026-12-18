@@ -198,6 +198,22 @@ listener_read_all() {
 	fi
 }
 
+# listener_polls: wait until the listener is active and has polled the
+# fake Telegram twice since now (so its start has ended).
+listener_polls() {
+	lp_before="$(grep -c -x getUpdates "$tglog" || true)"
+	i=0
+	while [ "$i" -lt 30 ]; do
+		lp_now="$(grep -c -x getUpdates "$tglog" || true)"
+		if systemctl is-active --quiet pullgate-listen.service && [ "$lp_now" -gt $((lp_before + 1)) ]; then
+			return 0
+		fi
+		i=$((i + 1))
+		sleep 1
+	done
+	err "the listener does not poll the fake Telegram"
+}
+
 # run_until_tip SHA: start runs until one has fetched SHA. A run that the
 # timer started before the push is joined by `systemctl start` and does
 # not see the new commit, so one start is not enough.
@@ -980,8 +996,12 @@ EOF
 	if grep -q '^ *update = true$' /etc/pullgate/listener.toml && ! grep -q '^ *reboot = true$' /etc/pullgate/listener.toml; then
 		sed -i 's/^\( *\)update = true$/\1update = true\n\1reboot = true/' /etc/pullgate/listener.toml
 	fi
-	# The listener reads the approvers at its start.
+	# The listener reads the approvers at its start. A restart while the
+	# last one still starts would stop its channel-exec: wait until it
+	# polls Telegram first, and again after the restart.
+	listener_polls
 	systemctl restart pullgate-listen.service || err "the listener did not restart with [reboot]"
+	listener_polls
 	systemctl is-enabled --quiet pullgate-reboot.path || err "pullgate-reboot.path is not enabled"
 	systemctl is-enabled --quiet pullgate-reboot.timer || err "pullgate-reboot.timer is not enabled"
 	# One run makes the folders of /reboot, as the timer does after a boot.
@@ -1016,6 +1036,7 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % s
 	fi
 	cp -p "$out/listener-before-reboot" /etc/pullgate/listener.toml
 	systemctl restart pullgate-listen.service || err "the listener did not restart"
+	listener_polls
 	listener_read_all "after /reboot"
 fi
 

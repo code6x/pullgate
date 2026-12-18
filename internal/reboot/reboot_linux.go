@@ -760,7 +760,7 @@ func (r *Rebooter) lockAll(ctx context.Context) ([]*os.File, string) {
 			return locks, "the state of " + p.what + " cannot be read (" + err.Error() + ")"
 		}
 		if st.InProgress != nil {
-			return locks, "an apply of " + p.what + " is in progress, or was cut off (phase " + st.InProgress.Phase + "). Fix: see pullgate status " + p.dir
+			return locks, "an apply of " + p.what + " is in progress, or was cut off (phase " + st.InProgress.Phase + "). Fix: see pullgate status " + p.dir + "; if that instance is gone, move " + sd.Path + " away"
 		}
 	}
 	return locks, ""
