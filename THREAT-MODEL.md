@@ -1847,7 +1847,10 @@ host never falls back to `chat` silently.
 - **A removal that stops an instance.** `pullgate approver remove`
   refuses while an instance config names the person, or when an
   instance could no longer be approved (for example the only passkey of
-  a `signed` instance), and names the file.
+  a `signed` instance), and names the file. It does not refuse when no
+  approver with `update` or `reboot` is left (a lost phone must be easy
+  to remove): it warns that nobody can approve `/update` or `/reboot`
+  until one is set.
 - **A removed approver.** `pullgate approver remove` restarts the
   channel units, so the old buttons and commands of the person do
   nothing in the channel. Root loads the approvers for each run and
