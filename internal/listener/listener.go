@@ -106,6 +106,11 @@ type Listener struct {
 	lastHint  time.Time              // in memory: the last "Not a command" reply
 	lastHelp  time.Time              // in memory: the last /help reply
 	aliveAt   time.Time              // in memory: the last write of the alive file
+	// decidedBy: in memory, the name of the approver whose tap the
+	// listener took, by message ID; a later tap on the message is told
+	// it. Not in the state file: an older pullgate refuses unknown
+	// fields there, so a downgrade still reads it.
+	decidedBy map[int64]string
 }
 
 func hash(s string) string {
@@ -439,6 +444,9 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			return nil
 		}
 		q.Code = "" // closed: a tap after this never counts
+		// Root decided, or closed it: the name of a tap here may not be
+		// the decision that counted.
+		delete(l.decidedBy, q.MsgID)
 		q.Text = m.Text
 		return l.TG.EditMessageText(ctx, chat, q.MsgID, m.Text)
 	case spool.KindReply:
@@ -532,25 +540,37 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 	q, action, why := l.check(cq)
 	if q == nil {
 		l.Log.Info("tap ignored", "reason", why, "from", cq.From.ID)
+		if d := l.decided(cq); d != "" {
+			answer = "Already decided by " + d + "."
+		}
 		return
 	}
+	who, _ := l.Cfg.ApproverFor(l.channel(), strconv.FormatInt(cq.From.ID, 10))
 	if err := l.dirs(q.Instance).WriteApproval(spool.Approval{QuestionID: q.Code, Action: action, Approver: strconv.FormatInt(cq.From.ID, 10)}); err != nil {
 		l.Log.Error("write the approval", "instance", q.Instance, "err", err)
 		answer = "Error: the approval was not saved. Tap again."
 		return
 	}
 	q.Code = "" // a second tap does nothing
-	note := "Apply tapped. Waiting for the host."
+	if l.decidedBy == nil {
+		l.decidedBy = map[int64]string{}
+	}
+	if len(l.decidedBy) >= MaxSeen {
+		clear(l.decidedBy) // only a nicer answer: never more than a few
+	}
+	l.decidedBy[q.MsgID] = who.Name
+	by := " by " + html.EscapeString(who.Name)
+	note := "Apply tapped" + by + ". Waiting for the host."
 	answer = "Apply tapped."
 	switch {
 	case q.Instance == spool.RebootName && action == "skip":
-		note, answer = "Cancelled.", "Cancelled."
+		note, answer = "Cancelled"+by+".", "Cancelled."
 	case q.Instance == spool.RebootName:
-		note, answer = "Reboot now tapped. Waiting for the host.", "Reboot now tapped."
+		note, answer = "Reboot now tapped"+by+". Waiting for the host.", "Reboot now tapped."
 	case action == "skip":
-		note, answer = "Skipped.", "Skipped."
+		note, answer = "Skipped"+by+".", "Skipped."
 	}
-	l.Log.Info("tap taken", "instance", q.Instance, "question", q.ID, "action", action)
+	l.Log.Info("tap taken", "instance", q.Instance, "question", q.ID, "action", action, "approver", who.Name)
 	q.Text = q.Text + "\n\n<b>" + note + "</b>"
 	if err := l.TG.EditMessageText(ctx, l.Cfg.ChatID, q.MsgID, q.Text); err != nil {
 		l.Log.Warn("edit the question", "err", err)
@@ -618,6 +638,21 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 		l.Log.Warn("edit the drift notice", "err", err)
 	}
 	return "Re-apply asked."
+}
+
+// decided is the name of the approver who decided the question of the
+// tapped message in this chat, or "". Only an approver of the channel, in
+// the configured chat, is told the name.
+func (l *Listener) decided(cq *telegram.CallbackQuery) string {
+	if !l.approver(cq.From.ID) || cq.Message == nil || cq.Message.Chat.ID != l.Cfg.ChatID {
+		return ""
+	}
+	for _, q := range l.st.Questions {
+		if q.MsgID == cq.Message.MessageID && q.Code == "" {
+			return l.decidedBy[q.MsgID]
+		}
+	}
+	return ""
 }
 
 // check returns the question that a tap is for, or nil and why not.

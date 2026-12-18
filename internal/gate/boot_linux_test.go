@@ -135,7 +135,7 @@ func TestBootStagesSavesThenReboots(t *testing.T) {
 	if got := f.read("health"); got != "health after_boot=1 rb= sha="+sha {
 		t.Fatalf("health: %q", got)
 	}
-	if ms := f.outbox(); !contains(ms, "✅ Applied") || !contains(ms, "Health after the boot passed.") {
+	if ms := f.outbox(); !contains(ms, "✅ Applied "+code(sha)+" by owner.") || !contains(ms, "Health after the boot passed.") {
 		t.Fatalf("report after the boot: %+v", ms)
 	}
 	// Once more after the end: nothing waits.

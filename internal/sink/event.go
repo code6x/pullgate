@@ -71,6 +71,10 @@ type Data struct {
 	Deployment string `json:"deployment,omitempty"`
 	Sequence   uint64 `json:"sequence"`
 	Outcome    string `json:"outcome,omitempty"`
+	// Approver is the name of the [[approver]] who decided, in approved,
+	// skipped and apply_started: a label that the owner chose in
+	// listener.toml, never an ID of a channel. Empty for mode = "auto".
+	Approver string `json:"approver,omitempty"`
 	// CDEvent is the CDEvents type that fits, or "".
 	CDEvent string `json:"cdevent,omitempty"`
 }

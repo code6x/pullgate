@@ -335,8 +335,8 @@ usual Apply question, or "No new commit (the applied commit is …)", or
 ## Status and pause: `/status`, `/pause`, `/resume`, `/ask_again`
 
 - `/status` (all instances) or `/status NAME`: the mode, the applied
-  commit, the last tip, the open question, paused or not and why, broken
-  or not. It changes nothing. At most one answer per instance a minute.
+  commit, the last tip, the open question, the last decision (Apply or
+  Skip, who decided, and when), paused or not and why, broken or not. It changes nothing. At most one answer per instance a minute.
 - `/pause NAME`: pauses the instance. Nothing is fetched, asked or applied
   until you send `/resume NAME` (or root runs `pullgate status NAME --resume`). If it is
   paused already, the old pause stays as it is. A reason after NAME is not
@@ -1040,6 +1040,16 @@ approvers = ["owner"]        # default: every [[approver]]
 ```
 
 A tap of anyone else is refused and logged, and the question stays open.
+
+**Who tapped.** In a group, Telegram does not show who tapped a button.
+So pullgate names the approver (the `name` of the `[[approver]]`, never
+the ID): the question changes to "Apply tapped by second-admin.", the
+answer of the host says "✅ Applied 1a2b3c4 by second-admin.", the
+other channels show "decided by second-admin on the channel telegram",
+and a later tap on the question answers "Already decided by
+second-admin.". `pullgate status NAME` shows the last decision on the
+line `decision:`, and the events `approved`, `skipped` and
+`apply_started` carry the name as `approver`.
 A command of anyone else (`/pause NAME`, `/check`, …) is dropped for that
 instance and logged on the host.
 A config that nobody can approve (an empty list, a name that is not an
@@ -1165,6 +1175,13 @@ It is off by default. It is the shipped sink `code6x.pullgate/sink-github`
 changes a deploy: the events wait in a root-only queue and go out later,
 for up to 24 hours. The status of an apply may show on GitHub a little
 after the apply started.
+
+The description of a deployment names the approver who tapped Apply, for
+example "pullgate apply, approved by second-admin" (nothing in `auto`
+mode). It is the `name` of the `[[approver]]` in `listener.toml`, never
+the Telegram ID. Everyone who can read the deployments of the repo can
+read it, so for a public repo, everyone: choose names that you are fine
+to show, such as `owner` or `second-admin`.
 
 **1. Make a token.** On GitHub: Settings, Developer settings, Personal
 access tokens, **Fine-grained tokens**, Generate new token. Pick:

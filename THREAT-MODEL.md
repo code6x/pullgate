@@ -1098,6 +1098,13 @@ promotion rule (T34) is the plugin's too: with `[promotion]`, `pullgate
 run` calls the operation `promotion` of the sink, which makes GETs as the
 sink's user with the sink's token. Root never reads the token.
 
+*What a deployment shows.* The description of an apply names the
+approver who tapped (DESIGN.md section 22): the `name` of the
+`[[approver]]`, a label that the owner chose, never the person's ID in
+a channel, and only in the form of an approver name. Everyone who can
+read the repo's deployments reads it; for a public repo, everyone. The
+README says to choose names that may be shown.
+
 *What the token can do.* It should be a fine-grained token for one repo
 with only Deployments: read and write (GitHub adds Metadata: read). It
 cannot push code, change settings or read secrets. But each new deployment

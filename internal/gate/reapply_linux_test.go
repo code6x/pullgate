@@ -278,7 +278,7 @@ func TestReapplyApplies(t *testing.T) {
 	if st.Applied != sha || !st.AppliedAt.Equal(appliedAt) || st.Held != "" || st.InProgress != nil || st.Open() != nil {
 		t.Fatalf("state: %+v", st)
 	}
-	if !contains(f.outbox(), "Applied <code>"+sha[:12]+"</code> again") {
+	if !contains(f.outbox(), "Applied <code>"+sha[:12]+"</code> again by owner.") {
 		t.Fatal("the report says applied again")
 	}
 	if rec := f.driftRecord(); rec.Result != "" || rec.SentHash != "" || rec.Hash != "" {

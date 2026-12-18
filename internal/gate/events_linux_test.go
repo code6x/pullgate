@@ -320,6 +320,9 @@ func TestEventsOfAReapply(t *testing.T) {
 		if evs[2].Data.Deployment == "" || evs[2].Data.Deployment != evs[3].Data.Deployment {
 			t.Fatalf("the deployment does not link the events: %+v %+v", evs[2].Data, evs[3].Data)
 		}
+		if evs[1].Data.Approver != "owner" || evs[2].Data.Approver != "owner" || evs[3].Data.Approver != "" {
+			t.Fatalf("approved and apply_started name the approver: %+v %+v %+v", evs[1].Data, evs[2].Data, evs[3].Data)
+		}
 	}
 }
 

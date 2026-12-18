@@ -125,7 +125,15 @@ func create(sha string) string { return "create " + sha }
 
 func post(st, sha, desc string) string { return st + " " + sha + " " + desc }
 
+// started is the first status of an apply that the fixture's approver
+// "owner" tapped: the description names the approver, never the ID.
 func started(sha string) string {
+	return post(sinkgithub.InProgress, sha, sinkgithub.DescApplyStarted+", approved by owner")
+}
+
+// startedAuto is the first status of an apply of mode = "auto": no
+// approver.
+func startedAuto(sha string) string {
 	return post(sinkgithub.InProgress, sha, sinkgithub.DescApplyStarted)
 }
 
@@ -191,7 +199,8 @@ func TestGitHubApplyPosts(t *testing.T) {
 		}
 	}
 	if c := f.srv.Calls()[0]; c.Body["ref"] != a || len(a) != 40 || c.Body["environment"] != "example-host" || c.Body["auto_merge"] != false ||
-		c.Body["production_environment"] != false || c.Body["transient_environment"] != false || c.Body["payload"] != nil || fmt.Sprint(c.Body["required_contexts"]) != "[]" {
+		c.Body["production_environment"] != false || c.Body["transient_environment"] != false || c.Body["payload"] != nil || fmt.Sprint(c.Body["required_contexts"]) != "[]" ||
+		c.Body["description"] != "pullgate apply, approved by owner" {
 		t.Fatalf("create: %v", c.Body)
 	}
 	// Nothing more on the next runs: no false cut-off.
@@ -210,7 +219,13 @@ func TestGitHubAutoModePostsTheSame(t *testing.T) {
 	if r := f.apply(); r != Applied {
 		t.Fatal(r)
 	}
-	f.want(create(a), started(a), post("success", a, sinkgithub.DescApplied))
+	f.want(create(a), startedAuto(a), post("success", a, sinkgithub.DescApplied))
+	if c := f.srv.Calls()[0]; c.Body["description"] != "pullgate apply" {
+		t.Fatalf("an auto apply names no approver: %v", c.Body["description"])
+	}
+	if d := f.decision(); d == nil || d.Approver != "" || d.Channel != "" || d.Action != "apply" || d.SHA != a {
+		t.Fatalf("the decision of mode auto: %+v", d)
+	}
 }
 
 func TestGitHubRollbackPosts(t *testing.T) {
