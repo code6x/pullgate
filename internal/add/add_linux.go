@@ -222,7 +222,7 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 	st, err := a.load()
 	if err != nil {
 		if n, _ := a.takeRequests(); n.count > 0 {
-			a.notice("Error: " + message.Code(err.Error()))
+			a.notice("Error: " + message.Reason(err.Error()))
 		}
 		return "", err
 	}
@@ -377,7 +377,7 @@ func (a *Adder) lookAt(ctx context.Context, st *State, look bool, by []string) (
 	if err != nil {
 		a.Log.Error("read the add requests", "dir", a.RequestDir(), "err", err)
 		if look {
-			a.notice("The add requests cannot be read: " + message.Code(err.Error()))
+			a.notice("The add requests cannot be read: " + message.Reason(err.Error()))
 		}
 		return ResNothing, nil
 	}
@@ -387,7 +387,7 @@ func (a *Adder) lookAt(ctx context.Context, st *State, look bool, by []string) (
 		if err != nil {
 			a.Log.Warn("an add request is not used", "file", p, "err", err)
 			if look {
-				a.notice("❌ Not asked: " + message.Code(err.Error()))
+				a.notice("❌ Not asked: " + message.Reason(err.Error()))
 			}
 			continue
 		}
@@ -468,7 +468,7 @@ func (a *Adder) prepare(ctx context.Context, st *State, f *File, by []string) (R
 		}
 		st.Failed[r.Name] = Mark{SHA256: f.SHA256, Why: why, At: a.now()}
 		a.Log.Warn("add request not asked", "name", r.Name, "file", f.Path, "reason", why)
-		a.notice("❌ Not asked: add of <b>" + html.EscapeString(r.Name) + "</b> (" + message.Code(f.Path) + "): " + message.Code(why) + "\nNothing was added. Fix the request or the host, then send /add to look again.")
+		a.notice("❌ Not asked: add of <b>" + html.EscapeString(r.Name) + "</b> (" + message.Code(f.Path) + "): " + message.Reason(why) + "\nNothing was added. Fix the request or the host, then send /add to look again.")
 		return ResFailed, a.save(st)
 	}
 	if why := a.refusedRequest(r); why != "" {
@@ -500,6 +500,14 @@ func (a *Adder) prepare(ctx context.Context, st *State, f *File, by []string) (R
 func (a *Adder) refusedRequest(r *Request) string {
 	if why := a.taken(r); why != "" {
 		return why
+	}
+	if r.KnownHosts != "" {
+		if err := safedir.CheckParents(filepath.Dir(r.KnownHosts), a.UID); err != nil {
+			return "known_hosts " + r.KnownHosts + ": its folder is not safe: " + err.Error()
+		}
+		if err := safedir.CheckFile(r.KnownHosts, a.UID, false); err != nil {
+			return "known_hosts " + r.KnownHosts + ": " + err.Error()
+		}
 	}
 	if t, err := recipe.ParseURL(r.Recipe); err != nil || (t.Test && (a.Cfg == nil || !a.Cfg.Add.TestServer)) {
 		return "the recipe is on a test server; only [add] test_server = true in listener.toml allows that, for tests"
@@ -570,6 +578,10 @@ func repoKey(u string) string {
 		return "local:" + strings.TrimSuffix(strings.TrimRight(p, "/"), ".git")
 	}
 	if rest, ok := strings.CutPrefix(u, "ssh://"); ok {
+		// The default port does not count.
+		if host, path, ok := strings.Cut(rest, "/"); ok {
+			rest = strings.TrimSuffix(host, ":22") + "/" + path
+		}
 		u = rest
 	} else if at, path, ok := strings.Cut(u, ":"); ok && !strings.Contains(at, "/") {
 		u = at + "/" + path
@@ -717,6 +729,17 @@ func (a *Adder) removeKey(name, hash string) {
 // ask records the question in the state, then writes it to the outbox.
 func (a *Adder) ask(st *State, f *File, pv *bootstrap.Preview, key, hash string, by []string) (Result, error) {
 	made := hash != ""
+	hostsSum := ""
+	if p := f.Request.KnownHosts; p != "" {
+		b, err := os.ReadFile(p) //nolint:gosec // root's file, checked
+		if err != nil {
+			if made {
+				a.removeKey(f.Request.Name, hash)
+			}
+			return "", fmt.Errorf("read known_hosts %s: %w", p, err)
+		}
+		hostsSum = hex.EncodeToString(sha256Of(b))
+	}
 	c, err := state.NewCode()
 	if err != nil {
 		if made {
@@ -725,7 +748,7 @@ func (a *Adder) ask(st *State, f *File, pv *bootstrap.Preview, key, hash string,
 		return "", err
 	}
 	now := a.now()
-	q := &Question{ID: st.NextID, Code: c, Asked: now, Expires: now.Add(QuestionTTL), Name: f.Request.Name, Path: f.Path, SHA256: f.SHA256, KeyMade: made, KeyHash: hash, By: by}
+	q := &Question{ID: st.NextID, Code: c, Asked: now, Expires: now.Add(QuestionTTL), Name: f.Request.Name, Path: f.Path, SHA256: f.SHA256, KeyMade: made, KeyHash: hash, HostsSum: hostsSum, By: by}
 	for _, ch := range a.outChans() {
 		q.Channels = append(q.Channels, ch.Name)
 	}
@@ -773,8 +796,11 @@ func (a *Adder) questionText(q *Question, r *Request, pv *bootstrap.Preview, key
 		"Verifier: code6x.pullgate/verify-gh passed: repo " + message.Code(src.Slug()) + ", signer workflow " + message.Code(pv.Workflow) + ", ref " + message.Code("refs/heads/main"),
 		"Recipe instance: " + message.Code(pv.Instance),
 		"Repo: " + message.Code(r.Repo) + ", branch " + message.Code(r.Branch) + ", folder " + esc(dir),
-		"Request: " + message.Code(q.Path),
 	}
+	if r.KnownHosts != "" {
+		lines = append(lines, "Host keys: "+message.Code(r.KnownHosts))
+	}
+	lines = append(lines, "Request: "+message.Code(q.Path))
 	switch {
 	case key != "":
 		lines = append(lines, "", "Add this deploy key on the git host first, <b>read-only: do not tick Allow write access</b>:", message.Code(key))
@@ -864,6 +890,8 @@ func (a *Adder) decide(ctx context.Context, st *State, ps []pending, inboxErr bo
 	for i := range ps {
 		p := &ps[i]
 		if p.Err != nil {
+			// It may have been a Skip: no Apply in this start.
+			inboxErr = true
 			a.Log.Warn("a bad decision file, removed", "file", p.Name, "channel", p.ch, "err", p.Err)
 			continue
 		}
@@ -937,6 +965,11 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 			err = errors.New(why)
 		}
 	}
+	if err == nil && f.Request.KnownHosts != "" {
+		if b, kerr := os.ReadFile(f.Request.KnownHosts); kerr != nil || hex.EncodeToString(sha256Of(b)) != q.HostsSum {
+			err = errors.New("the known_hosts file changed after the question")
+		}
+	}
 	if err == nil && q.KeyMade {
 		if h, kerr := keyHash(filepath.Join(a.ConfigDir, q.Name+".key")); kerr != nil || h != q.KeyHash {
 			err = errors.New("the deploy key made for the question changed or is gone")
@@ -947,7 +980,7 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 			a.removeKey(q.Name, q.KeyHash)
 		}
 		a.Log.Warn("not added: the request is not the one of the question", "name", q.Name, "err", err)
-		a.reply(q.ID, "Not added: "+message.Code(err.Error())+". Nothing was added. The request is looked at again (send /add).")
+		a.reply(q.ID, "Not added: "+message.Reason(err.Error())+". Nothing was added. The request is looked at again (send /add).")
 		return ResRefused, a.save(st)
 	}
 	run := a.RunBootstrap
@@ -969,7 +1002,7 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 			// new /add refuses its name.
 			fix = "Some steps were done: " + message.Code(filepath.Join(a.ConfigDir, q.Name+".toml")) + " exists. Fix: as root, run <code>pullgate doctor</code> and fix what it says, or remove the instance by hand (its config, units, users and folders), then send /add."
 		}
-		a.reply(q.ID, "❌ <b>"+esc(q.Name)+"</b> was not added (Apply by <b>"+esc(who)+"</b>): "+message.Code(err.Error())+"\n"+fix)
+		a.reply(q.ID, "❌ <b>"+esc(q.Name)+"</b> was not added (Apply by <b>"+esc(who)+"</b>): "+message.Reason(err.Error())+"\n"+fix)
 		return ResFailed, a.save(st)
 	}
 	done := q.Path + DoneSuffix
@@ -1009,7 +1042,8 @@ type Question struct {
 	Path     string    `json:"path"`
 	SHA256   string    `json:"sha256"` // of the request file
 	KeyMade  bool      `json:"key_made,omitempty"`
-	KeyHash  string    `json:"key_hash,omitempty"` // the SHA-256 of the key root made
+	KeyHash  string    `json:"key_hash,omitempty"`  // the SHA-256 of the key root made
+	HostsSum string    `json:"hosts_sum,omitempty"` // the SHA-256 of the known_hosts file of the request
 	Channels []string  `json:"channels"`
 	By       []string  `json:"by,omitempty"`
 }

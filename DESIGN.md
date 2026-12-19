@@ -5429,7 +5429,10 @@ requests and the taps of every channel. Then:
    spool folder left from an old instance. No other instance may use the
    same repo (`user@host:path` and `ssh://user@host/path` are one repo)
    with the same folder, a folder inside it, or one that holds it. At
-   most 24 of these checks run in 24 hours. Then the steps 1
+   most 24 of these checks run in 24 hours. A `known_hosts` file must be
+   a file of root that group and others cannot write, in safe folders;
+   the question shows its path, and Apply needs the same content. Then
+   the steps 1
    to 3 of section 20: the recipe URL, the gh (section 19), SHA256SUMS,
    the pinned SHA-256, verify-gh, the unpack, and the config made from
    the template and checked. Nothing of the recipe runs, and nothing is
