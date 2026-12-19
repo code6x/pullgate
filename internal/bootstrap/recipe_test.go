@@ -676,3 +676,78 @@ func TestRecipeRewriteKeepsTheApprovers(t *testing.T) {
 		t.Fatalf("the approvers must be kept: %v", m)
 	}
 }
+
+// TestPreflight: the checks of pullgate add before its question (DESIGN.md
+// section 34): the recipe is fetched and checked, and nothing else is
+// written: no config, no record, no user, no unit, no setup.
+func TestPreflight(t *testing.T) {
+	f := newRecipeFx(t, recipeFiles())
+	pv, err := Preflight(context.Background(), f.o)
+	if err != nil {
+		t.Fatalf("preflight: %v\n%s", err, f.out.String())
+	}
+	if pv.Source.Slug() != "example-org/example-recipe" || pv.Source.Version != "1.2.3" || len(pv.SHA256) != 64 ||
+		pv.Instance != "example" || pv.Workflow != recipe.DefaultWorkflow || pv.Dir != f.versionDir() {
+		t.Fatalf("preview: %+v", pv)
+	}
+	f.nothingWritten()
+	if _, err := os.Lstat(recipe.RecordPath(f.etc, "config-repo")); err == nil {
+		t.Fatal("the record was written")
+	}
+	if _, err := os.Lstat(filepath.Join(f.o.Fetcher.Dir, "..", "setup.out")); err == nil {
+		t.Fatal("the setup ran")
+	}
+	if len(f.added) > 0 || len(f.calls) > 0 {
+		t.Fatalf("users %v or systemctl %v", f.added, f.calls)
+	}
+}
+
+// TestPreflightDeny: a wrong pinned SHA-256, a bad template, or no
+// instance of the recipe fails before any question.
+func TestPreflightDeny(t *testing.T) {
+	tpl := recipeFiles()
+	tpl["example.toml.in"] = "mode = \"auto\"\n" + recipeTemplate
+	for _, c := range []struct {
+		name  string
+		files map[string]string
+		do    func(f *recipeFx)
+		want  string
+	}{
+		{"wrong sha256", recipeFiles(), func(f *recipeFx) { f.o.Fetcher.WantSHA256 = strings.Repeat("0", 64) }, "SHA-256"},
+		{"a template that sets the mode", tpl, func(*recipeFx) {}, "sets mode"},
+		{"no such recipe instance", recipeFiles(), func(f *recipeFx) { f.o.Instances[0].From = "other" }, "other"},
+		{"two instances", recipeFiles(), func(f *recipeFx) { f.o.Instances = append(f.o.Instances, f.o.Instances[0]) }, "one instance"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newRecipeFx(t, c.files)
+			c.do(f)
+			_, err := Preflight(context.Background(), f.o)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want %q", err, c.want)
+			}
+			f.nothingWritten()
+			if len(f.added) > 0 || len(f.calls) > 0 {
+				t.Fatalf("users %v or systemctl %v", f.added, f.calls)
+			}
+		})
+	}
+}
+
+// TestRunNewRefusesAKeptConfig: with New (pullgate add), a config or a
+// record that is there stops the run before any setup.
+func TestRunNewRefusesAKeptConfig(t *testing.T) {
+	for _, p := range []string{"config-repo.toml", "config-repo.recipe"} {
+		f := newRecipeFx(t, recipeFiles())
+		f.o.New = true
+		if err := os.WriteFile(filepath.Join(f.etc, p), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := Run(context.Background(), f.o)
+		if err == nil || !strings.Contains(err.Error(), "is not new") {
+			t.Fatalf("%s: %v", p, err)
+		}
+		if _, err := os.Lstat(filepath.Join(f.o.Fetcher.Dir, "..", "setup.out")); err == nil {
+			t.Fatal("the setup ran")
+		}
+	}
+}

@@ -120,8 +120,8 @@ listener cannot name a SHA, cannot approve a commit that root did not ask
 about, cannot pass the time limit, and cannot replay a used code. It can name
 any approver ID of its channel: at the level `chat` root believes the
 listener about who tapped (DESIGN.md section 30); it still refuses an ID
-that is not an approver of the instance, and an update from an approver
-without `update = true`. Root reads
+that is not an approver of the instance, and an update or an add
+(T40) from an approver without `update = true`. Root reads
 inbox files with `O_NOFOLLOW`, caps their size, needs the listener as owner,
 and rejects unknown fields. The forward-only rule still holds. The listener
 user can write in the outbox and the inbox. Root never follows a path there:
@@ -2073,6 +2073,74 @@ The owner of the old keys gets the flag with this version, and `/update`
 enables the new units: set `reboot = false` for that approver (in the new
 form of `listener.toml`) to turn `/reboot` off. Give the flag only to
 people who may do that.
+
+### T40. An add of an instance from Telegram (`/add`)
+
+`/add` (DESIGN.md section 34) adds an instance from a checked recipe
+after a question and a tap. Its setup and its apply run as root, so an
+add is worth as much as an update of pullgate.
+
+- **Someone who may not add asks or taps.** Only an `[[approver]]` of
+  root's `listener.toml` with `update = true` counts, on its own channel.
+  The listener drops the others early; root checks the flag again for
+  each request and each tap, with `listener.toml` read again under its
+  lock. A tap of anyone else leaves the question open.
+- **The message names the instance, the recipe or the repo.** It
+  cannot. The listener writes only `{"command":"add","approvers":[ID]}`
+  in `_add/check/request`; `/add` with words writes nothing. Root takes
+  only that command in that spool. Every field of the add comes from a
+  request file of root in `/etc/pullgate/add`: a regular file of root,
+  not a link, that group and others cannot write, in folders that pass
+  rule 6, at most 4096 bytes, strict TOML with no unknown key. Who can
+  write there is root already.
+- **A listener that was taken over** (T2), or a channel plugin user with
+  an approver that has the flag, can write `/add`, read the question with
+  its code from the outbox, and write Apply for that approver. So such a
+  process can add an instance that root asked about, with no person. It
+  cannot choose what: the request is root's, the recipe must match the
+  pinned SHA-256 and pass verify-gh for its repo and signer workflow, and
+  the code works once. Root asks at most 6 add questions in 24 hours,
+  and checks at most 24 requests (a download and verify-gh each).
+- **The request or the recipe changes after the question.** At Apply,
+  root reads the request again: the SHA-256 of its content must be the
+  one of the question, and the name must still be free. The recipe is
+  fetched again and must match the pinned SHA-256 and pass verify-gh
+  (section 20). A change adds nothing.
+- **A hostile recipe or a hostile repo.** The same as a recipe of
+  `bootstrap --recipe` (T20, T35) and an instance's own commits (T3, T5):
+  the question shows the recipe, its version, its SHA-256 and what
+  verify-gh checked, and says that its setup and apply run as root. The
+  owner decides. Each commit of the new instance is asked again, as for
+  any instance.
+- **The name or the folder of another instance.** Root refuses a name
+  with a config, a recipe record, an entry in `listener.toml`, or a state
+  or spool folder left from an old instance, and a repo and folder that
+  another instance uses (or holds), with the URL forms of one repo
+  counted as one. At Apply the instance must still be new, checked again
+  right before the setup of the recipe runs. Two adds of the same name
+  at the same moment (`/add` and a manager) are not locked against each
+  other: a window remains while the first one runs its setup, before it
+  writes `NAME.toml`.
+- **The deploy key.** Root makes `NAME.key` for the question only when
+  the request names no shared key, shows only its public line, and tells
+  the owner to add it read-only. Skip and expiry remove it only when it
+  is still the same file (its SHA-256) and no `NAME.toml` uses it; a key
+  that was there is never removed. The private key never leaves the host.
+- **Old taps and loops.** One question at a time, for one hour; its code
+  works once. A skipped or failed request is not asked again by the
+  timer until its file changes; `/add` asks again, at most once a minute.
+- **The level `signed`.** A host at the level `signed` asks nothing: an
+  add with a passkey signature is not built, and a chat tap must not be
+  enough there.
+- **Root's data in the messages.** The question shows the host name, the
+  request path, the recipe URL and file, its SHA-256, the repo URL,
+  branch and folder, and the public deploy key line. Nothing else of the
+  host. A failure shows the error of the step, as bootstrap prints it.
+
+**What is left.** An approver with `update = true` (or a stolen Telegram
+account of one, or a listener that was taken over) can add an instance
+that root wrote a request for. Leave no request in `/etc/pullgate/add`
+that should not be added; the `.done` files are the record of what was.
 
 ## 6. Out of scope
 

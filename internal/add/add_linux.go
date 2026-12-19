@@ -1,0 +1,1047 @@
+//go:build linux
+
+package add
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"html"
+	"io/fs"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/BurntSushi/toml"
+
+	"github.com/code6x/pullgate/internal/bootstrap"
+	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/recipe"
+	"github.com/code6x/pullgate/internal/safedir"
+	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/state"
+)
+
+const syscallNoFollow = syscall.O_NOFOLLOW
+
+// The limits of pullgate add (DESIGN.md section 34).
+const (
+	// QuestionTTL is how long the add question can be answered: long
+	// enough to add the deploy key on the git host first.
+	QuestionTTL = time.Hour
+	// LookGap is the least time between two looks that /add starts.
+	LookGap = time.Minute
+	// MaxQuestionsPerDay is the most add questions in 24 hours.
+	MaxQuestionsPerDay = 6
+	// MaxChecksPerDay is the most checks of a recipe before a question
+	// (each a download and verify-gh) in 24 hours.
+	MaxChecksPerDay = 24
+	// RemoteWait is how long the Apply waits for the deploy key on the
+	// git host: it should be there before the tap.
+	RemoteWait = 2 * time.Minute
+)
+
+// DirName of the state and the spool: /var/lib/pullgate/_add and
+// /var/spool/pullgate/_add.
+const stateName = spool.AddName
+
+// Channel is the spool of /add of one approval channel.
+type Channel struct {
+	Name   string
+	Spool  spool.Dirs
+	Owners spool.Owners
+}
+
+// Adder holds what root needs for one start of pullgate add. Fields with
+// a nil or zero value get the production default.
+type Adder struct {
+	Cfg *config.Listener
+	// Level is the level of the host (DESIGN.md section 30). At
+	// "signed", an add is refused: an add with a passkey is not built.
+	Level string
+	// Reload reads Cfg and Level again under the lock. A nil Cfg refuses
+	// every request and decision.
+	Reload    func() (*config.Listener, string)
+	StateBase string // /var/lib/pullgate
+	SpoolBase string // /var/spool/pullgate: a left spool folder makes a name taken
+	ConfigDir string // /etc/pullgate: the requests are in ConfigDir/add
+	Channels  []Channel
+	UID       uint32
+	Host      string
+	Log       *slog.Logger
+	Now       func() time.Time
+	// Bootstrap is the host's bootstrap (with Setup); each add copies it.
+	Bootstrap *bootstrap.Options
+	// Preflight and RunBootstrap: nil are bootstrap.Preflight and
+	// bootstrap.Run. Tests give fakes.
+	Preflight    func(ctx context.Context, o *bootstrap.Options) (*bootstrap.Preview, error)
+	RunBootstrap func(ctx context.Context, o *bootstrap.Options) error
+	// SSHKeygen is the ssh-keygen program; "" or a name that is not a
+	// full path is /usr/bin/ssh-keygen.
+	SSHKeygen string
+
+	noConfig bool
+}
+
+// Result is what one start did, for the log.
+type Result string
+
+// The results.
+const (
+	ResNothing Result = "nothing to do"
+	ResAsked   Result = "asked"
+	ResSkipped Result = "skipped"
+	ResAdded   Result = "added"
+	ResFailed  Result = "add failed"
+	ResRefused Result = "refused"
+)
+
+func (a *Adder) now() time.Time {
+	if a.Now != nil {
+		return a.Now()
+	}
+	return time.Now()
+}
+
+// Dir is the state folder: StateBase/_add.
+func (a *Adder) Dir() string { return filepath.Join(a.StateBase, stateName) }
+
+// RequestDir is the folder of the requests: ConfigDir/add.
+func (a *Adder) RequestDir() string { return filepath.Join(a.ConfigDir, DirName) }
+
+func (a *Adder) head() string {
+	return "pullgate on <b>" + html.EscapeString(a.Host) + "</b>, add of an instance"
+}
+
+// outChans are the channels with an approver with update = true.
+func (a *Adder) outChans() []Channel {
+	if a.Cfg == nil {
+		return nil
+	}
+	var out []Channel
+	for _, c := range a.Channels {
+		if slices.ContainsFunc(a.Cfg.Approvers, func(ap config.Approver) bool { return ap.Channel == c.Name && ap.Update }) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (a *Adder) send(m spool.Message) bool {
+	m.Text = a.head() + "\n" + m.Text
+	name := spool.NewMessageName()
+	ok := false
+	for _, c := range a.outChans() {
+		if _, err := c.Spool.SendAs(c.Owners.ListenerGID, name, m); err != nil {
+			a.Log.Error("write to the outbox", "kind", m.Kind, "channel", c.Name, "err", err)
+			continue
+		}
+		ok = true
+	}
+	return ok
+}
+
+func (a *Adder) notice(text string) { a.send(spool.Message{Kind: spool.KindNotice, Text: text}) }
+
+func (a *Adder) reply(q int64, text string) {
+	a.send(spool.Message{Kind: spool.KindReply, Question: q, Text: text})
+}
+
+func (a *Adder) edit(q int64, text string) {
+	a.send(spool.Message{Kind: spool.KindEdit, Question: q, Text: text})
+}
+
+// ensure makes the state folder (root, 0700) and the spool of each
+// channel.
+func (a *Adder) ensure() error {
+	if err := safedir.CheckParents(a.StateBase, a.UID); err != nil {
+		return fmt.Errorf("the state directory is not safe: %w", err)
+	}
+	p := a.Dir()
+	if err := os.Mkdir(p, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("make %s: %w. Fix: check that root can write %s", p, err, a.StateBase)
+	}
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("%s is not a directory. Fix: remove it", p)
+	}
+	if err := os.Chmod(p, 0o700); err != nil {
+		return err
+	}
+	for i, c := range a.Channels {
+		if err := c.Spool.Ensure(a.UID, c.Owners); err != nil {
+			if i == 0 {
+				return err
+			}
+			a.Log.Error("the spool of a channel", "channel", c.Name, "err", err)
+		}
+	}
+	return nil
+}
+
+type pending struct {
+	spool.Entry
+	ch string
+}
+
+// Run is one start of pullgate add: the /add requests, the taps, the
+// expiry of the question, and the look at the request files.
+func (a *Adder) Run(ctx context.Context) (Result, error) {
+	if err := a.ensure(); err != nil {
+		return "", err
+	}
+	lock, err := state.Dir{Path: a.Dir()}.Lock(true)
+	if err != nil {
+		return "", fmt.Errorf("the lock of pullgate add: %w. Fix: run pullgate doctor", err)
+	}
+	defer func() { _ = lock.Close() }()
+	if a.Reload != nil {
+		lc, level := a.Reload()
+		a.Cfg, a.Level, a.noConfig = lc, level, lc == nil
+	}
+	st, err := a.load()
+	if err != nil {
+		if n, _ := a.takeRequests(); n.count > 0 {
+			a.notice("Error: " + message.Code(err.Error()))
+		}
+		return "", err
+	}
+	reqs, err := a.takeRequests()
+	if err != nil {
+		return "", err
+	}
+	var decisions []pending
+	for _, c := range a.Channels {
+		es, err := c.Spool.TakeApprovals(c.Owners.ListenerUID, 64)
+		for _, e := range es {
+			decisions = append(decisions, pending{Entry: e, ch: c.Name})
+		}
+		if err != nil {
+			a.Log.Error("the inbox of a channel cannot be read", "channel", c.Name, "err", err)
+		}
+	}
+	res := ResNothing
+	if a.expire(st) {
+		if err := a.save(st); err != nil {
+			return "", err
+		}
+	}
+	if len(decisions) > 0 {
+		dres, err := a.decide(ctx, st, decisions)
+		if err != nil {
+			return dres, err
+		}
+		if dres != ResNothing {
+			res = dres
+		}
+	}
+	look := false
+	if reqs.count > 0 {
+		now := a.now()
+		if d := now.Sub(st.LookAt); d < LookGap && d > -LookGap {
+			a.Log.Info("a second /add within a minute, dropped", "approvers", strings.Join(reqs.names, ", "))
+		} else {
+			look = true
+			st.LookAt = now
+			// /add asks again about skipped and failed requests.
+			st.Skipped, st.Failed = nil, nil
+			if err := a.save(st); err != nil {
+				return "", err
+			}
+		}
+	}
+	lres, err := a.lookAt(ctx, st, look, reqs.names)
+	if err != nil || lres != ResNothing {
+		return lres, err
+	}
+	return res, nil
+}
+
+type requests struct {
+	count int
+	names []string
+}
+
+// takeRequests takes the /add requests of every channel: only "add", in
+// the spool of /add, from an approver of that channel with update = true.
+func (a *Adder) takeRequests() (requests, error) {
+	var out requests
+	var err error
+	for i, c := range a.Channels {
+		ch := c.Name
+		got, bad, terr := c.Spool.TakeRequests(c.Owners.ListenerUID, func(cmd, approver string) string {
+			why := a.allow(ch, cmd, approver)
+			if why == "" {
+				ap, _ := a.Cfg.UpdateApprover(ch, approver)
+				if !slices.Contains(out.names, ap.Name) {
+					out.names = append(out.names, ap.Name)
+				}
+			}
+			return why
+		})
+		out.count += got.Check
+		for _, b := range bad {
+			a.Log.Warn("a bad or refused file in the add requests, removed", "channel", ch, "err", b)
+		}
+		if other := got.Status + got.Pause + got.Resume + got.AskAgain + got.Doctor + got.Reapply; other > 0 {
+			a.Log.Warn("a request of another command in the spool of /add, ignored", "channel", ch, "count", other)
+		}
+		if terr != nil {
+			if i == 0 && err == nil {
+				err = terr
+			}
+			a.Log.Error("the requests of a channel cannot be read", "channel", ch, "err", terr)
+		}
+	}
+	return out, err
+}
+
+// allow checks a request: only the command add, from an approver of the
+// channel ch with update = true.
+func (a *Adder) allow(ch, cmd, approver string) string {
+	if cmd != spool.CommandAdd {
+		return "only /add is a request of /add"
+	}
+	if a.noConfig || a.Cfg == nil {
+		return "no approvers are loaded (listener.toml)"
+	}
+	if _, ok := a.Cfg.UpdateApprover(ch, approver); !ok {
+		return "the approver is not an [[approver]] of the channel " + ch + " with update = true"
+	}
+	return ""
+}
+
+// requestFiles lists the request files NAME.toml in RequestDir, by name.
+// A missing folder is no request.
+func (a *Adder) requestFiles() ([]string, error) {
+	ents, err := os.ReadDir(a.RequestDir())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, e := range ents {
+		if n, ok := strings.CutSuffix(e.Name(), Suffix); ok && !strings.HasPrefix(n, ".") {
+			out = append(out, filepath.Join(a.RequestDir(), e.Name()))
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// lookAt looks at the request files when no question is open: the first
+// one that is not done, skipped or failed (with the same content) gets
+// its checks and the question. With look (/add), skipped and failed ones
+// count again, and the owner hears why nothing was asked.
+func (a *Adder) lookAt(ctx context.Context, st *State, look bool, by []string) (Result, error) {
+	if q := st.Question; q != nil {
+		if look {
+			a.reply(q.ID, "An add question is open already. Answer it, or wait until it expires at "+clock(q.Expires)+".")
+		}
+		return ResNothing, nil
+	}
+	if a.noConfig || a.Cfg == nil {
+		return ResNothing, nil
+	}
+	files, err := a.requestFiles()
+	if err != nil {
+		a.Log.Error("read the add requests", "dir", a.RequestDir(), "err", err)
+		if look {
+			a.notice("The add requests cannot be read: " + message.Code(err.Error()))
+		}
+		return ResNothing, nil
+	}
+	asked, failed := false, false
+	for _, p := range files {
+		f, err := ReadFile(p, a.UID)
+		if err != nil {
+			a.Log.Warn("an add request is not used", "file", p, "err", err)
+			if look {
+				a.notice("❌ Not asked: " + message.Code(err.Error()))
+			}
+			continue
+		}
+		n := f.Request.Name
+		if m, ok := st.Skipped[n]; ok && m.SHA256 == f.SHA256 {
+			continue
+		}
+		if m, ok := st.Failed[n]; ok && m.SHA256 == f.SHA256 {
+			continue
+		}
+		if m, ok := st.Done[n]; ok && m.SHA256 == f.SHA256 {
+			continue
+		}
+		if a.Level == config.LevelSigned {
+			a.Log.Warn("an add is refused: the host is at the level signed", "name", n)
+			if look {
+				a.notice("Not asked: this host is at the level <b>signed</b>, and an add with a passkey signature is not built yet. Nothing was added.")
+			}
+			return ResRefused, nil
+		}
+		if recent := recentTimes(st.Checks, a.now()); len(recent) >= MaxChecksPerDay {
+			a.Log.Warn("the most checks of add requests in 24 hours", "limit", MaxChecksPerDay)
+			if look {
+				a.notice("Not asked: pullgate checks at most " + strconv.Itoa(MaxChecksPerDay) + " add requests in 24 hours. Send /add again after " + recent[0].Add(24*time.Hour).UTC().Format("2006-01-02 15:04") + " UTC.")
+			}
+			return ResNothing, nil
+		}
+		if recent := recentAsks(st, a.now()); len(recent) >= MaxQuestionsPerDay {
+			a.Log.Warn("the most add questions in 24 hours", "limit", MaxQuestionsPerDay)
+			if look {
+				a.notice("Not asked: pullgate asks at most " + strconv.Itoa(MaxQuestionsPerDay) + " add questions in 24 hours. Send /add again after " + recent[0].Add(24*time.Hour).UTC().Format("2006-01-02 15:04") + " UTC.")
+			}
+			return ResNothing, nil
+		}
+		res, err := a.prepare(ctx, st, f, by)
+		if err != nil {
+			return res, err
+		}
+		if res == ResAsked {
+			asked = true
+			break
+		}
+		failed = failed || res == ResFailed
+	}
+	if !asked && look && len(files) == 0 {
+		a.notice("There is no add request in " + message.Code(a.RequestDir()) + ". Root writes one there (DESIGN.md section 34).")
+	}
+	switch {
+	case asked:
+		return ResAsked, nil
+	case failed:
+		return ResFailed, nil
+	}
+	return ResNothing, nil
+}
+
+// options is the bootstrap --add --recipe of the request.
+func (a *Adder) options(r *Request) *bootstrap.Options {
+	o := *a.Bootstrap
+	f := *a.Bootstrap.Fetcher
+	o.Fetcher = &f
+	o.Add, o.Recipe, o.ManagedBy = true, r.Recipe, ""
+	o.Manager, o.Allow, o.AllowTestServer, o.ReplaceConfig = false, nil, false, false
+	f.Workflow, f.WantSHA256, f.Bundle = r.SignerWorkflow, r.SHA256, ""
+	o.RemoteWait, o.KeyMade, o.New = RemoteWait, false, true
+	o.Instances = []bootstrap.Instance{bootstrap.RequestInstance(r.Name, r.Repo, r.Branch, r.RecipeInstance, r.RepoDir, r.DeployKey, r.KnownHosts)}
+	return &o
+}
+
+// prepare runs every check of a request before its question, makes the
+// deploy key when one is needed, and asks. A check that fails marks the
+// request as failed, with its reason, and tells the owner.
+func (a *Adder) prepare(ctx context.Context, st *State, f *File, by []string) (Result, error) {
+	r := f.Request
+	fail := func(why string) (Result, error) {
+		if st.Failed == nil {
+			st.Failed = map[string]Mark{}
+		}
+		st.Failed[r.Name] = Mark{SHA256: f.SHA256, Why: why, At: a.now()}
+		a.Log.Warn("add request not asked", "name", r.Name, "file", f.Path, "reason", why)
+		a.notice("❌ Not asked: add of <b>" + html.EscapeString(r.Name) + "</b> (" + message.Code(f.Path) + "): " + message.Code(why) + "\nNothing was added. Fix the request or the host, then send /add to look again.")
+		return ResFailed, a.save(st)
+	}
+	if why := a.refusedRequest(r); why != "" {
+		return fail(why)
+	}
+	st.Checks = append(recentTimes(st.Checks, a.now()), a.now())
+	if err := a.save(st); err != nil {
+		return "", err
+	}
+	preflight := a.Preflight
+	if preflight == nil {
+		preflight = bootstrap.Preflight
+	}
+	o := a.options(r)
+	pv, err := preflight(ctx, o)
+	if err != nil {
+		return fail(err.Error())
+	}
+	key, hash, err := a.questionKey(ctx, r)
+	if err != nil {
+		return fail(err.Error())
+	}
+	return a.ask(st, f, pv, key, hash, by)
+}
+
+// refusedRequest says why root does not add the request r now, or "":
+// the name is taken, or the recipe is on a test server without the
+// opt-in. It runs before the question and again at Apply.
+func (a *Adder) refusedRequest(r *Request) string {
+	if why := a.taken(r); why != "" {
+		return why
+	}
+	if t, err := recipe.ParseURL(r.Recipe); err != nil || (t.Test && (a.Cfg == nil || !a.Cfg.Add.TestServer)) {
+		return "the recipe is on a test server; only [add] test_server = true in listener.toml allows that, for tests"
+	}
+	return ""
+}
+
+// taken says why the name of the request is not free, or "".
+func (a *Adder) taken(r *Request) string {
+	n := r.Name
+	if _, err := os.Lstat(filepath.Join(a.ConfigDir, n+".toml")); err == nil {
+		return "the name " + n + " is taken: " + filepath.Join(a.ConfigDir, n+".toml") + " exists"
+	}
+	if _, err := os.Lstat(recipe.RecordPath(a.ConfigDir, n)); err == nil {
+		return "the name " + n + " is taken: its recipe record " + recipe.RecordPath(a.ConfigDir, n) + " exists"
+	}
+	if a.Cfg != nil && slices.Contains(a.Cfg.Instances, n) {
+		return "the name " + n + " is taken: listener.toml lists it"
+	}
+	for _, base := range []string{a.StateBase, a.SpoolBase} {
+		if base == "" {
+			continue
+		}
+		if _, err := os.Lstat(filepath.Join(base, n)); err == nil {
+			return "the name " + n + " is taken: " + filepath.Join(base, n) + " is left from an instance. Fix: remove it as root, if that instance is gone"
+		}
+	}
+	dir := r.RepoDir
+	if dir == "" {
+		dir = "."
+	}
+	names, err := config.InstanceNames(a.ConfigDir)
+	if err != nil {
+		return "the configs in " + a.ConfigDir + " cannot be listed, so the add cannot check the folders of the other instances: " + err.Error()
+	}
+	for _, other := range names {
+		var c struct {
+			Repo struct {
+				URL string `toml:"url"`
+				Dir string `toml:"dir"`
+			} `toml:"repo"`
+		}
+		if _, err := toml.DecodeFile(filepath.Join(a.ConfigDir, other+".toml"), &c); err != nil {
+			return "the config of " + other + " cannot be read, so the add cannot check its folder: " + err.Error()
+		}
+		od := c.Repo.Dir
+		if od == "" {
+			od = "."
+		}
+		if sameRepo(c.Repo.URL, r.Repo) && nested(od, dir) {
+			return "the folder " + dir + " of " + r.Repo + " is the folder of the instance " + other + " (or holds it). Fix: give repo_dir a folder of its own"
+		}
+	}
+	return ""
+}
+
+// sameRepo is true when two repo URLs name the same repo: user@host:path
+// and ssh://user@host/path are the same, and a ".git" or "/" at the end
+// does not count.
+func sameRepo(a, b string) bool { return repoKey(a) == repoKey(b) }
+
+func repoKey(u string) string {
+	if rest, ok := strings.CutPrefix(u, "ssh://"); ok {
+		u = rest
+	} else if at, path, ok := strings.Cut(u, ":"); ok && !strings.Contains(at, "/") {
+		u = at + "/" + path
+	}
+	u = strings.TrimSuffix(strings.TrimRight(u, "/"), ".git")
+	return strings.ToLower(u)
+}
+
+// nested is true when one of two folders of a repo holds the other, or
+// they are the same ("." is the top).
+func nested(a, b string) bool {
+	if a == "." || b == "." || a == b {
+		return true
+	}
+	return strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+// questionKey is the deploy key line of the question. For a repo on an
+// ssh host with no deploy_key, root makes NAME.key now (root, 0600), so
+// the question shows its public line, and returns the SHA-256 of the new
+// key (Skip and expiry remove only that file). A key that is there is
+// shown and kept, with no hash.
+func (a *Adder) questionKey(ctx context.Context, r *Request) (string, string, error) {
+	if local, _ := gitx.LocalPath(r.Repo); local != "" {
+		return "", "", nil
+	}
+	if r.DeployKey != "" {
+		return "", "", nil
+	}
+	key := filepath.Join(a.ConfigDir, r.Name+".key")
+	made := false
+	if _, err := os.Lstat(key); errors.Is(err, fs.ErrNotExist) {
+		if _, perr := os.Lstat(key + ".pub"); perr == nil {
+			return "", "", fmt.Errorf("%s.pub exists without %s. Fix: remove %s.pub as root, then send /add", key, key, key)
+		}
+		prog := a.SSHKeygen
+		if prog == "" || !filepath.IsAbs(prog) {
+			prog = "/usr/bin/ssh-keygen"
+		}
+		cmd := exec.CommandContext(ctx, prog, "-q", "-t", "ed25519", "-N", "", "-C", "pullgate-"+r.Name, "-f", key) //nolint:gosec // a fixed program, a checked name
+		cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			_ = os.Remove(key)
+			_ = os.Remove(key + ".pub")
+			return "", "", fmt.Errorf("ssh-keygen for %s: %w: %s", r.Name, err, strings.TrimSpace(string(out)))
+		}
+		made = true
+	} else if err != nil {
+		return "", "", err
+	}
+	if err := safedir.CheckFile(key, a.UID, true); err != nil {
+		if made {
+			a.removeKey(r.Name, "")
+		}
+		return "", "", fmt.Errorf("the deploy key: %w", err)
+	}
+	hash := ""
+	if made {
+		var herr error
+		if hash, herr = keyHash(key); herr != nil {
+			a.removeKey(r.Name, "")
+			return "", "", herr
+		}
+	}
+	pub, err := os.ReadFile(key + ".pub") //nolint:gosec // root's own config folder
+	if err != nil {
+		if made {
+			a.removeKey(r.Name, "")
+		}
+		return "", "", fmt.Errorf("read the public key %s.pub: %w", key, err)
+	}
+	line := strings.TrimSpace(string(pub))
+	if strings.ContainsAny(line, "\n\r") || len(line) > 512 || !strings.HasPrefix(line, "ssh-") {
+		if made {
+			a.removeKey(r.Name, "")
+		}
+		return "", "", fmt.Errorf("%s.pub is not one public key line. Fix: remove %s and %s.pub as root, then send /add", key, key, key)
+	}
+	return line, hash, nil
+}
+
+// keyHash is the SHA-256 of the private key file that root made for a
+// question: Skip and expiry remove only that same file.
+func keyHash(path string) (string, error) {
+	b, err := os.ReadFile(path) //nolint:gosec // root's own config folder, checked
+	if err != nil {
+		return "", fmt.Errorf("read the deploy key %s: %w", path, err)
+	}
+	h := sha256.Sum256(b)
+	return hex.EncodeToString(h[:]), nil
+}
+
+// removeKey removes NAME.key and NAME.key.pub that root made for a
+// question. With a hash, only when the key is still that file and no
+// instance NAME uses it (NAME.toml): a key that bootstrap took over in
+// the meantime stays.
+func (a *Adder) removeKey(name, hash string) {
+	key := filepath.Join(a.ConfigDir, name+".key")
+	if hash != "" {
+		if _, err := os.Lstat(filepath.Join(a.ConfigDir, name+".toml")); err == nil {
+			a.Log.Warn("the deploy key made for the question is kept: an instance uses it now", "file", key)
+			return
+		}
+		if h, err := keyHash(key); err != nil || h != hash {
+			a.Log.Warn("the deploy key made for the question is kept: it changed", "file", key)
+			return
+		}
+	}
+	for _, p := range []string{key, key + ".pub"} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			a.Log.Error("remove the deploy key made for the question", "file", p, "err", err)
+		}
+	}
+}
+
+// ask records the question in the state, then writes it to the outbox.
+func (a *Adder) ask(st *State, f *File, pv *bootstrap.Preview, key, hash string, by []string) (Result, error) {
+	made := hash != ""
+	c, err := state.NewCode()
+	if err != nil {
+		if made {
+			a.removeKey(f.Request.Name, hash)
+		}
+		return "", err
+	}
+	now := a.now()
+	q := &Question{ID: st.NextID, Code: c, Asked: now, Expires: now.Add(QuestionTTL), Name: f.Request.Name, Path: f.Path, SHA256: f.SHA256, KeyMade: made, KeyHash: hash, By: by}
+	for _, ch := range a.outChans() {
+		q.Channels = append(q.Channels, ch.Name)
+	}
+	if len(q.Channels) == 0 {
+		if made {
+			a.removeKey(q.Name, hash)
+		}
+		return ResNothing, errors.New("no channel has an approver with update = true. Fix: set update = true for an [[approver]] in listener.toml")
+	}
+	before := st.Asks
+	st.NextID++
+	st.Question = q
+	st.Asks = append(recentAsks(st, now), now)
+	if err := a.save(st); err != nil {
+		if made {
+			a.removeKey(q.Name, hash)
+		}
+		return "", err
+	}
+	m := spool.Message{Kind: spool.KindAsk, Question: q.ID, Code: q.Code, Expires: q.Expires, Text: a.questionText(q, f.Request, pv, key)}
+	if !a.send(m) {
+		st.Question, st.Asks = nil, before
+		if made {
+			a.removeKey(q.Name, hash)
+		}
+		_ = a.save(st)
+		return "", errors.New("write the add question to the outbox: no channel took it. Fix: run pullgate doctor")
+	}
+	a.Log.Info("asked", "question", q.ID, "name", q.Name, "recipe", pv.Source.Slug()+" v"+pv.Source.Version, "sha256", pv.SHA256, "request", f.Path)
+	return ResAsked, nil
+}
+
+// questionText is the question, without the head: what the tap adds.
+func (a *Adder) questionText(q *Question, r *Request, pv *bootstrap.Preview, key string) string {
+	src := pv.Source
+	esc := html.EscapeString
+	dir := r.RepoDir
+	if dir == "" {
+		dir = "the top of the repo"
+	}
+	lines := []string{
+		"⚠ add <b>" + esc(r.Name) + "</b>: " + esc(src.Slug()) + " v" + esc(src.Version) + " (its setup and apply run as root)",
+		"Recipe: " + message.Code(r.Recipe),
+		"File: " + message.Code(src.File) + ", SHA-256 " + message.Code(pv.SHA256),
+		"Verifier: code6x.pullgate/verify-gh passed: repo " + message.Code(src.Slug()) + ", signer workflow " + message.Code(pv.Workflow) + ", ref " + message.Code("refs/heads/main"),
+		"Recipe instance: " + message.Code(pv.Instance),
+		"Repo: " + message.Code(r.Repo) + ", branch " + message.Code(r.Branch) + ", folder " + esc(dir),
+		"Request: " + message.Code(q.Path),
+	}
+	switch {
+	case key != "":
+		lines = append(lines, "", "Add this deploy key on the git host first, <b>read-only: do not tick Allow write access</b>:", message.Code(key))
+		if u := deployKeyURL(r.Repo); u != "" {
+			lines = append(lines, "GitHub: "+esc(u))
+		}
+	case r.DeployKey != "":
+		lines = append(lines, "", "Shared key: "+message.Code(r.DeployKey)+", no new key.")
+	default:
+		lines = append(lines, "", "A local repo: no deploy key.")
+	}
+	lines = append(lines, "", "Apply adds the instance: its users and units, its config from the recipe, the recipe's setup as root, and doctor. The question expires at "+clock(q.Expires)+".")
+	return strings.Join(lines, "\n")
+}
+
+// deployKeyURL is the page "add deploy key" of a repo on github.com, or
+// "".
+func deployKeyURL(repo string) string {
+	rest, ok := strings.CutPrefix(repo, "git@github.com:")
+	if !ok {
+		rest, ok = strings.CutPrefix(repo, "ssh://git@github.com/")
+	}
+	if !ok {
+		return ""
+	}
+	rest = strings.TrimSuffix(rest, ".git")
+	owner, name, ok := strings.Cut(rest, "/")
+	if !ok || !config.ValidSlug(owner+"/"+name) {
+		return ""
+	}
+	return "https://github.com/" + owner + "/" + name + "/settings/keys/new"
+}
+
+// expire closes the open question when its time is up: the key made for
+// it is removed, and the request is not asked again by the timer until
+// it changes or /add asks.
+func (a *Adder) expire(st *State) bool {
+	q := st.Question
+	if q == nil || a.now().Before(q.Expires) {
+		return false
+	}
+	a.edit(q.ID, "Expired: the add question was not answered in time. Nothing was added. Send /add to ask again.")
+	a.Log.Info("the add question expired", "question", q.ID, "name", q.Name)
+	a.close(st, q, "expired")
+	return true
+}
+
+// close ends the open question q that was not applied: the key made for
+// it goes, and the request is marked skipped.
+func (a *Adder) close(st *State, q *Question, why string) {
+	if q.KeyMade {
+		a.removeKey(q.Name, q.KeyHash)
+	}
+	if st.Skipped == nil {
+		st.Skipped = map[string]Mark{}
+	}
+	st.Skipped[q.Name] = Mark{SHA256: q.SHA256, Why: why, At: a.now()}
+	st.Question = nil
+}
+
+// refused checks one decision for the open question: only an approver
+// with update = true of a channel that got the question, at the level
+// chat.
+func (a *Adder) refused(q *Question, p pending) string {
+	ap := p.Approval
+	switch {
+	case ap.Action != "apply" && ap.Action != "skip":
+		return "the action is not one of the question's"
+	case a.noConfig || a.Cfg == nil:
+		return "no approvers are loaded (listener.toml)"
+	case !slices.Contains(q.Channels, p.ch):
+		return "the question was not sent on the channel " + p.ch
+	case len(ap.Evidence) > 0 || a.Level == config.LevelSigned:
+		return "an add with a passkey signature is not built"
+	}
+	if _, ok := a.Cfg.UpdateApprover(p.ch, ap.Approver); !ok {
+		return "the approver is not an [[approver]] of the channel " + p.ch + " with update = true"
+	}
+	return ""
+}
+
+// decide takes the decisions of one start. One Skip wins over Apply.
+func (a *Adder) decide(ctx context.Context, st *State, ps []pending) (Result, error) {
+	q := st.Question
+	var apply, skip *pending
+	closed := false
+	for i := range ps {
+		p := &ps[i]
+		if p.Err != nil {
+			a.Log.Warn("a bad decision file, removed", "file", p.Name, "channel", p.ch, "err", p.Err)
+			continue
+		}
+		if q == nil || subtle.ConstantTimeCompare([]byte(q.Code), []byte(p.Approval.QuestionID)) != 1 {
+			closed = true
+			continue
+		}
+		if why := a.refused(q, *p); why != "" {
+			a.Log.Warn("decision refused", "question", q.ID, "channel", p.ch, "reason", why)
+			continue
+		}
+		switch {
+		case p.Approval.Action == "skip" && skip == nil:
+			skip = p
+		case p.Approval.Action == "apply" && apply == nil:
+			apply = p
+		}
+	}
+	if closed && skip == nil && apply == nil {
+		a.Log.Info("a decision for no open add question, ignored")
+		a.notice("A tap came for an add question that is closed. Nothing was added. Send /add to ask again.")
+	}
+	p := skip
+	if p == nil {
+		p = apply
+	}
+	if p == nil {
+		return ResNothing, nil
+	}
+	who, _ := a.Cfg.UpdateApprover(p.ch, p.Approval.Approver)
+	now := a.now()
+	a.Log.Info("decision", "question", q.ID, "action", p.Approval.Action, "approver", who.Name, "channel", p.ch, "name", q.Name)
+	if now.Before(q.Asked) || !now.Before(q.Expires) {
+		a.close(st, q, "expired")
+		a.reply(q.ID, "Expired: nothing was added. Send /add to ask again.")
+		return ResNothing, a.save(st)
+	}
+	if p.Approval.Action == "skip" {
+		a.close(st, q, "skipped by "+who.Name)
+		a.reply(q.ID, "Skipped by <b>"+html.EscapeString(who.Name)+"</b>. Nothing was added. The timer does not ask about this request again until it changes; /add asks again.")
+		return ResSkipped, a.save(st)
+	}
+	// The code works once.
+	st.Question = nil
+	if err := a.save(st); err != nil {
+		return "", err
+	}
+	return a.apply(ctx, st, q, who.Name)
+}
+
+// apply adds the instance of the question (DESIGN.md section 34): the
+// request must be the one of the question, then the steps of bootstrap
+// --add --recipe run, with the recipe folder checked again.
+func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (Result, error) {
+	esc := html.EscapeString
+	f, err := ReadFile(q.Path, a.UID)
+	if err == nil && f.SHA256 != q.SHA256 {
+		err = errors.New("the request changed after the question")
+	}
+	if err == nil && f.Request.Name != q.Name {
+		err = errors.New("the request names another instance")
+	}
+	if err == nil {
+		if why := a.refusedRequest(f.Request); why != "" {
+			err = errors.New(why)
+		}
+	}
+	if err != nil {
+		if q.KeyMade {
+			a.removeKey(q.Name, q.KeyHash)
+		}
+		a.Log.Warn("not added: the request is not the one of the question", "name", q.Name, "err", err)
+		a.reply(q.ID, "Not added: "+message.Code(err.Error())+". Nothing was added. The request is looked at again (send /add).")
+		return ResRefused, a.save(st)
+	}
+	run := a.RunBootstrap
+	if run == nil {
+		run = bootstrap.Run
+	}
+	a.Log.Info("adding", "name", q.Name, "approver", who, "request", q.Path)
+	o := a.options(f.Request)
+	o.KeyMade = q.KeyMade
+	if err := run(ctx, o); err != nil {
+		if st.Failed == nil {
+			st.Failed = map[string]Mark{}
+		}
+		st.Failed[q.Name] = Mark{SHA256: q.SHA256, Why: err.Error(), At: a.now()}
+		a.Log.Error("add failed", "name", q.Name, "err", err)
+		a.reply(q.ID, "❌ <b>"+esc(q.Name)+"</b> was not added (Apply by <b>"+esc(who)+"</b>): "+message.Code(err.Error())+"\nFix it, then send /add to ask again.")
+		return ResFailed, a.save(st)
+	}
+	done := q.Path + DoneSuffix
+	if err := os.Rename(q.Path, done); err != nil {
+		a.Log.Error("mark the request as done", "file", q.Path, "err", err)
+	}
+	if st.Done == nil {
+		st.Done = map[string]Mark{}
+	}
+	st.Done[q.Name] = Mark{SHA256: q.SHA256, Why: "added by " + who, At: a.now()}
+	a.Log.Info("added", "name", q.Name, "approver", who)
+	a.reply(q.ID, "✅ <b>"+esc(q.Name)+"</b> is added (Apply by <b>"+esc(who)+"</b>): its units are enabled and doctor passed. Its first question comes when its timer runs. The request is now "+message.Code(done)+".")
+	return ResAdded, a.save(st)
+}
+
+func clock(t time.Time) string { return t.UTC().Format("15:04") + " UTC" }
+
+// Question is the open add question.
+type Question struct {
+	ID       int64     `json:"id"`
+	Code     string    `json:"code"`
+	Asked    time.Time `json:"asked"`
+	Expires  time.Time `json:"expires"`
+	Name     string    `json:"name"`
+	Path     string    `json:"path"`
+	SHA256   string    `json:"sha256"` // of the request file
+	KeyMade  bool      `json:"key_made,omitempty"`
+	KeyHash  string    `json:"key_hash,omitempty"` // the SHA-256 of the key root made
+	Channels []string  `json:"channels"`
+	By       []string  `json:"by,omitempty"`
+}
+
+// Mark is a request that was skipped, failed or done, by the SHA-256 of
+// its content.
+type Mark struct {
+	SHA256 string    `json:"sha256"`
+	Why    string    `json:"why"`
+	At     time.Time `json:"at"`
+}
+
+// State is /var/lib/pullgate/_add/state.json.
+type State struct {
+	NextID   int64           `json:"next_id"`
+	Question *Question       `json:"question,omitempty"`
+	Asks     []time.Time     `json:"asks,omitempty"`
+	Checks   []time.Time     `json:"checks,omitempty"` // the checks before a question, of the last 24 hours
+	LookAt   time.Time       `json:"look_at"`
+	Skipped  map[string]Mark `json:"skipped,omitempty"`
+	Failed   map[string]Mark `json:"failed,omitempty"`
+	Done     map[string]Mark `json:"done,omitempty"`
+}
+
+func recentAsks(st *State, now time.Time) []time.Time { return recentTimes(st.Asks, now) }
+
+func recentTimes(ts []time.Time, now time.Time) []time.Time {
+	var out []time.Time
+	for _, t := range ts {
+		if d := now.Sub(t); d < 24*time.Hour && d > -24*time.Hour {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+func (a *Adder) stateFile() string { return filepath.Join(a.Dir(), "state.json") }
+
+// Load reads the state, for pullgate status --add.
+func (a *Adder) Load() (*State, error) { return a.load() }
+
+func (a *Adder) load() (*State, error) {
+	b, err := os.ReadFile(a.stateFile())
+	if errors.Is(err, fs.ErrNotExist) {
+		return &State{NextID: 1}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	s := &State{}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(s); err != nil {
+		return nil, fmt.Errorf("the add state %s is broken: %w. Fix: remove it; an open add question then stops working", a.stateFile(), err)
+	}
+	if s.NextID < 1 {
+		s.NextID = 1
+	}
+	return s, nil
+}
+
+func (a *Adder) save(s *State) error {
+	b, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		return err
+	}
+	return state.WriteFileAtomic(a.stateFile(), append(b, '\n'), 0o600)
+}
+
+// Status is the text of pullgate status --add.
+func (a *Adder) Status(st *State) string {
+	var b strings.Builder
+	var who []string
+	if a.Cfg != nil {
+		for _, ap := range a.Cfg.Approvers {
+			if ap.Update {
+				who = append(who, ap.Name+" ("+ap.Channel+")")
+			}
+		}
+	}
+	if len(who) == 0 {
+		who = []string{"nobody (no [[approver]] has update = true)"}
+	}
+	fmt.Fprintf(&b, "add: /add allowed for: %s\n", strings.Join(who, ", "))
+	fmt.Fprintf(&b, "requests: %s\n", a.RequestDir())
+	if q := st.Question; q != nil {
+		fmt.Fprintf(&b, "question: open for %s (%s), asked %s, expires %s\n", q.Name, q.Path, q.Asked.UTC().Format(time.RFC3339), q.Expires.UTC().Format(time.RFC3339))
+	} else {
+		b.WriteString("question: none\n")
+	}
+	for _, kind := range []struct {
+		what  string
+		marks map[string]Mark
+	}{{"skipped", st.Skipped}, {"failed", st.Failed}, {"done", st.Done}} {
+		for _, n := range slices.Sorted(mapsKeys(kind.marks)) {
+			m := kind.marks[n]
+			fmt.Fprintf(&b, "%s: %s at %s: %s\n", kind.what, n, m.At.UTC().Format(time.RFC3339), m.Why)
+		}
+	}
+	return b.String()
+}
+
+func mapsKeys(m map[string]Mark) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for k := range m {
+			if !yield(k) {
+				return
+			}
+		}
+	}
+}

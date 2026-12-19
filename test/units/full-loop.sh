@@ -1078,6 +1078,12 @@ EOF
 	listener_polls
 	systemctl is-enabled --quiet pullgate-reboot.path || err "pullgate-reboot.path is not enabled"
 	systemctl is-enabled --quiet pullgate-reboot.timer || err "pullgate-reboot.timer is not enabled"
+	# The units of /add (DESIGN.md section 34) are new units too. With no
+	# request in /etc/pullgate/add, a run asks nothing and ends well.
+	systemctl is-enabled --quiet pullgate-add.path || err "pullgate-add.path is not enabled"
+	systemctl is-enabled --quiet pullgate-add.timer || err "pullgate-add.timer is not enabled"
+	systemctl start pullgate-add.service || err "pullgate-add.service failed with no request"
+	[ -d /var/lib/pullgate/_add ] || err "pullgate add made no state folder"
 	# One run makes the folders of /reboot, as the timer does after a boot.
 	systemctl start pullgate-reboot.service || err "pullgate-reboot.service failed before /reboot"
 	python3 -I -c 'import json, sys, urllib.request
