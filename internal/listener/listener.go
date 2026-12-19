@@ -369,7 +369,7 @@ func (l *Listener) badOutboxNotice(ctx context.Context, inst string) {
 		return
 	}
 	if inst == spool.AddName {
-		text := "pullgate: a message about an add of an instance could not be read and was removed. It may have been a question. Nothing was added. To ask again, send <code>/add</code>."
+		text := "pullgate: a message about an add of an instance could not be read and was removed. It may have been a question or a result. To see what happened, run as root: <code>pullgate status --add</code>. To ask again, send <code>/add</code>."
 		if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, 0); err != nil {
 			l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
 		}
