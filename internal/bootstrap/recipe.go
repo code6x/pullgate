@@ -338,6 +338,11 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 // replaced, and a backup kept. It says whether NAME.toml is now the
 // recipe's config.
 func (o *Options) recipeConfig(ctx context.Context, name string, rr *recipeRun) (bool, error) {
+	// A new instance (pullgate add) never keeps a config that came up
+	// while its setup ran.
+	if err := o.checkNew(name); err != nil {
+		return false, err
+	}
 	p := o.instanceConfig(name)
 	b := rr.configs[name]
 	old, err := os.ReadFile(p) //nolint:gosec // root's own config folder

@@ -228,12 +228,15 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	var decisions []pending
+	inboxErr := false
 	for _, c := range a.Channels {
 		es, err := c.Spool.TakeApprovals(c.Owners.ListenerUID, 64)
 		for _, e := range es {
 			decisions = append(decisions, pending{Entry: e, ch: c.Name})
 		}
 		if err != nil {
+			// A Skip may be in it: no Apply in this start.
+			inboxErr = true
 			a.Log.Error("the inbox of a channel cannot be read", "channel", c.Name, "err", err)
 		}
 	}
@@ -244,7 +247,7 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 		}
 	}
 	if len(decisions) > 0 {
-		dres, err := a.decide(ctx, st, decisions)
+		dres, err := a.decide(ctx, st, decisions, inboxErr)
 		if err != nil {
 			return dres, err
 		}
@@ -499,10 +502,14 @@ func (a *Adder) refusedRequest(r *Request) string {
 // taken says why the name of the request is not free, or "".
 func (a *Adder) taken(r *Request) string {
 	n := r.Name
-	if _, err := os.Lstat(filepath.Join(a.ConfigDir, n+".toml")); err == nil {
+	there := func(p string) bool {
+		_, err := os.Lstat(p)
+		return !errors.Is(err, fs.ErrNotExist) // an error that is not "no such file" counts as there
+	}
+	if there(filepath.Join(a.ConfigDir, n+".toml")) {
 		return "the name " + n + " is taken: " + filepath.Join(a.ConfigDir, n+".toml") + " exists"
 	}
-	if _, err := os.Lstat(recipe.RecordPath(a.ConfigDir, n)); err == nil {
+	if there(recipe.RecordPath(a.ConfigDir, n)) {
 		return "the name " + n + " is taken: its recipe record " + recipe.RecordPath(a.ConfigDir, n) + " exists"
 	}
 	if a.Cfg != nil && slices.Contains(a.Cfg.Instances, n) {
@@ -512,7 +519,7 @@ func (a *Adder) taken(r *Request) string {
 		if base == "" {
 			continue
 		}
-		if _, err := os.Lstat(filepath.Join(base, n)); err == nil {
+		if there(filepath.Join(base, n)) {
 			return "the name " + n + " is taken: " + filepath.Join(base, n) + " is left from an instance. Fix: remove it as root, if that instance is gone"
 		}
 	}
@@ -551,6 +558,9 @@ func (a *Adder) taken(r *Request) string {
 func sameRepo(a, b string) bool { return repoKey(a) == repoKey(b) }
 
 func repoKey(u string) string {
+	if p, err := gitx.LocalPath(u); err == nil && p != "" {
+		return "local:" + strings.TrimSuffix(strings.TrimRight(p, "/"), ".git")
+	}
 	if rest, ok := strings.CutPrefix(u, "ssh://"); ok {
 		u = rest
 	} else if at, path, ok := strings.Cut(u, ":"); ok && !strings.Contains(at, "/") {
@@ -582,21 +592,17 @@ func (a *Adder) questionKey(ctx context.Context, r *Request) (string, string, er
 		return "", "", nil
 	}
 	key := filepath.Join(a.ConfigDir, r.Name+".key")
+	prog := a.SSHKeygen
+	if prog == "" || !filepath.IsAbs(prog) {
+		prog = "/usr/bin/ssh-keygen"
+	}
 	made := false
 	if _, err := os.Lstat(key); errors.Is(err, fs.ErrNotExist) {
-		if _, perr := os.Lstat(key + ".pub"); perr == nil {
+		if _, perr := os.Lstat(key + ".pub"); !errors.Is(perr, fs.ErrNotExist) {
 			return "", "", fmt.Errorf("%s.pub exists without %s. Fix: remove %s.pub as root, then send /add", key, key, key)
 		}
-		prog := a.SSHKeygen
-		if prog == "" || !filepath.IsAbs(prog) {
-			prog = "/usr/bin/ssh-keygen"
-		}
-		cmd := exec.CommandContext(ctx, prog, "-q", "-t", "ed25519", "-N", "", "-C", "pullgate-"+r.Name, "-f", key) //nolint:gosec // a fixed program, a checked name
-		cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
-		if out, err := cmd.CombinedOutput(); err != nil {
-			_ = os.Remove(key)
-			_ = os.Remove(key + ".pub")
-			return "", "", fmt.Errorf("ssh-keygen for %s: %w: %s", r.Name, err, strings.TrimSpace(string(out)))
+		if err := a.makeKey(ctx, prog, r.Name, key); err != nil {
+			return "", "", err
 		}
 		made = true
 	} else if err != nil {
@@ -616,21 +622,47 @@ func (a *Adder) questionKey(ctx context.Context, r *Request) (string, string, er
 			return "", "", herr
 		}
 	}
-	pub, err := os.ReadFile(key + ".pub") //nolint:gosec // root's own config folder
-	if err != nil {
+	// The line comes from the checked private key, never from a .pub
+	// file that may be another key.
+	cmd := exec.CommandContext(ctx, prog, "-y", "-P", "", "-f", key) //nolint:gosec // a fixed program, a checked path
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+	out, err := cmd.Output()
+	line := strings.TrimSpace(string(out))
+	if err != nil || strings.ContainsAny(line, "\n\r") || len(line) > 512 || !strings.HasPrefix(line, "ssh-") {
 		if made {
-			a.removeKey(r.Name, "")
+			a.removeKey(r.Name, hash)
 		}
-		return "", "", fmt.Errorf("read the public key %s.pub: %w", key, err)
-	}
-	line := strings.TrimSpace(string(pub))
-	if strings.ContainsAny(line, "\n\r") || len(line) > 512 || !strings.HasPrefix(line, "ssh-") {
-		if made {
-			a.removeKey(r.Name, "")
-		}
-		return "", "", fmt.Errorf("%s.pub is not one public key line. Fix: remove %s and %s.pub as root, then send /add", key, key, key)
+		return "", "", fmt.Errorf("the public key of %s cannot be read (ssh-keygen -y). Fix: check the key, or remove %s and %s.pub as root, then send /add", key, key, key)
 	}
 	return line, hash, nil
+}
+
+// makeKey makes the key pair in a new private folder next to key, then
+// links both files into place; a link fails when the name is taken, so a
+// key that came up in the meantime is never replaced or removed.
+func (a *Adder) makeKey(ctx context.Context, prog, name, key string) error {
+	tmp, err := os.MkdirTemp(filepath.Dir(key), ".add-key-")
+	if err != nil {
+		return fmt.Errorf("make a folder for the new deploy key: %w. Fix: check that root can write %s", err, filepath.Dir(key))
+	}
+	defer func() { _ = os.RemoveAll(tmp) }()
+	k := filepath.Join(tmp, "key")
+	cmd := exec.CommandContext(ctx, prog, "-q", "-t", "ed25519", "-N", "", "-C", "pullgate-"+name, "-f", k) //nolint:gosec // a fixed program, a checked name
+	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("ssh-keygen for %s: %w: %s", name, err, strings.TrimSpace(string(out)))
+	}
+	if err := os.Chmod(k, 0o600); err != nil {
+		return err
+	}
+	if err := os.Link(k, key); err != nil {
+		return fmt.Errorf("put the new deploy key in place: %w. Fix: send /add again", err)
+	}
+	if err := os.Link(k+".pub", key+".pub"); err != nil {
+		_ = os.Remove(key)
+		return fmt.Errorf("put the new public key in place: %w. Fix: remove %s.pub as root, then send /add", err, key)
+	}
+	return nil
 }
 
 // keyHash is the SHA-256 of the private key file that root made for a
@@ -810,7 +842,7 @@ func (a *Adder) refused(q *Question, p pending) string {
 }
 
 // decide takes the decisions of one start. One Skip wins over Apply.
-func (a *Adder) decide(ctx context.Context, st *State, ps []pending) (Result, error) {
+func (a *Adder) decide(ctx context.Context, st *State, ps []pending, inboxErr bool) (Result, error) {
 	q := st.Question
 	var apply, skip *pending
 	closed := false
@@ -859,6 +891,11 @@ func (a *Adder) decide(ctx context.Context, st *State, ps []pending) (Result, er
 		a.reply(q.ID, "Skipped by <b>"+html.EscapeString(who.Name)+"</b>. Nothing was added. The timer does not ask about this request again until it changes; /add asks again.")
 		return ResSkipped, a.save(st)
 	}
+	if inboxErr {
+		a.Log.Warn("Apply not used: an inbox could not be read, and it may hold a Skip", "question", q.ID)
+		a.reply(q.ID, "The Apply was not used: an inbox of the host could not be read, and it may hold a Skip. Nothing was added. Tap Apply again; if this stays, run pullgate doctor on the host.")
+		return ResNothing, nil
+	}
 	// The code works once.
 	st.Question = nil
 	if err := a.save(st); err != nil {
@@ -884,6 +921,11 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 			err = errors.New(why)
 		}
 	}
+	if err == nil && q.KeyMade {
+		if h, kerr := keyHash(filepath.Join(a.ConfigDir, q.Name+".key")); kerr != nil || h != q.KeyHash {
+			err = errors.New("the deploy key made for the question changed or is gone")
+		}
+	}
 	if err != nil {
 		if q.KeyMade {
 			a.removeKey(q.Name, q.KeyHash)
@@ -905,11 +947,23 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 		}
 		st.Failed[q.Name] = Mark{SHA256: q.SHA256, Why: err.Error(), At: a.now()}
 		a.Log.Error("add failed", "name", q.Name, "err", err)
-		a.reply(q.ID, "❌ <b>"+esc(q.Name)+"</b> was not added (Apply by <b>"+esc(who)+"</b>): "+message.Code(err.Error())+"\nFix it, then send /add to ask again.")
+		fix := "Fix it, then send /add to ask again."
+		if _, cerr := os.Lstat(filepath.Join(a.ConfigDir, q.Name+".toml")); cerr == nil {
+			// A late step failed: the instance is partly there, and a
+			// new /add refuses its name.
+			fix = "Some steps were done: " + message.Code(filepath.Join(a.ConfigDir, q.Name+".toml")) + " exists. Fix: as root, run <code>pullgate doctor</code> and fix what it says, or remove the instance by hand (its config, units, users and folders), then send /add."
+		}
+		a.reply(q.ID, "❌ <b>"+esc(q.Name)+"</b> was not added (Apply by <b>"+esc(who)+"</b>): "+message.Code(err.Error())+"\n"+fix)
 		return ResFailed, a.save(st)
 	}
 	done := q.Path + DoneSuffix
-	if err := os.Rename(q.Path, done); err != nil {
+	where := "The request is now " + message.Code(done) + "."
+	if g, gerr := ReadFile(q.Path, a.UID); gerr != nil || g.SHA256 != q.SHA256 {
+		// Root changed the file while the add ran: it is a new request.
+		where = "The request " + message.Code(q.Path) + " changed while the add ran; it is kept as a new request."
+		a.Log.Warn("the request changed while the add ran; it is not marked done", "file", q.Path)
+	} else if err := os.Rename(q.Path, done); err != nil {
+		where = "The request " + message.Code(q.Path) + " could not be renamed to .done; remove it as root."
 		a.Log.Error("mark the request as done", "file", q.Path, "err", err)
 	}
 	if st.Done == nil {
@@ -917,7 +971,7 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 	}
 	st.Done[q.Name] = Mark{SHA256: q.SHA256, Why: "added by " + who, At: a.now()}
 	a.Log.Info("added", "name", q.Name, "approver", who)
-	a.reply(q.ID, "✅ <b>"+esc(q.Name)+"</b> is added (Apply by <b>"+esc(who)+"</b>): its units are enabled and doctor passed. Its first question comes when its timer runs. The request is now "+message.Code(done)+".")
+	a.reply(q.ID, "✅ <b>"+esc(q.Name)+"</b> is added (Apply by <b>"+esc(who)+"</b>): its units are enabled and doctor passed. Its first question comes when its timer runs. "+where)
 	return ResAdded, a.save(st)
 }
 

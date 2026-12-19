@@ -5437,7 +5437,11 @@ requests and the taps of every channel. Then:
    with the reason, and marks the request failed.
 3. **The deploy key.** For a repo on an ssh host with no `deploy_key`,
    root makes `NAME.key` now (ssh-keygen, root, 0600), so the question
-   can show its public line. A key that is there is shown and kept.
+   can show its public line. It makes the pair in a new private folder
+   and links it into place, so a key that came up in the meantime is
+   never replaced. A key that is there is shown and kept. The public
+   line always comes from the private key (`ssh-keygen -y`), never from
+   a `.pub` file.
 4. **The question**, with Apply and Skip, to every channel with an
    approver with `update = true`:
 
@@ -5462,16 +5466,22 @@ requests and the taps of every channel. Then:
    key). At most 6 questions in 24 hours.
 5. **Apply.** The code works once. Root reads the request file again:
    it must pass the same checks and have the same SHA-256 as at the
-   question, else nothing is added ("Not added"). Then it runs the steps
+   question, and a key made for the question must still be that file
+   (its SHA-256), else nothing is added ("Not added"). If an inbox of a
+   channel cannot be read, an Apply is not used in that start (the inbox
+   may hold a Skip). Then it runs the steps
    of `bootstrap --add --recipe` with the request's fields and the
    pinned SHA-256, and the instance must be new (no `NAME.toml`, no
    record; checked again right before the setup): the recipe is fetched
    and checked again, the users,
    the setup of the recipe as root, the config, doctor, and the units.
    It waits up to 2 minutes for the deploy key on the git host. On
-   success the request becomes `NAME.toml.done` and the reply is "✅
-   example-app is added". On a failure the reply is "❌ … was not added"
-   with the reason; the request is marked failed, and `/add` asks again.
+   success the request becomes `NAME.toml.done` (unless root changed it
+   while the add ran: then it stays as a new request) and the reply is
+   "✅ example-app is added". On a failure the reply is "❌ … was not
+   added" with the reason; the request is marked failed, and `/add` asks
+   again. When a late step failed and `NAME.toml` is there, the reply
+   says so: run doctor and fix it, or remove the instance by hand.
 6. **Skip and expiry** add nothing, remove the key that root made for
    the question (only when it is still that file, by its SHA-256, and no
    `NAME.toml` uses it; never a key that was there), and mark the request
