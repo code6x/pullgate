@@ -917,12 +917,19 @@ kept_gh_ok() {
 		return 1
 	fi
 	if [ -L "$kept_dir" ] || [ ! -d "$kept_dir" ] || [ -L "$kept_dir/gh" ] || [ ! -f "$kept_dir/gh" ] ||
-		[ -L "$kept_dir/gh.sha256" ] || [ ! -f "$kept_dir/gh.sha256" ]; then
-		kept_why="$kept_dir, its gh or its gh.sha256 is a link or missing"
+		[ ! -x "$kept_dir/gh" ] || [ -L "$kept_dir/gh.sha256" ] || [ ! -f "$kept_dir/gh.sha256" ]; then
+		kept_why="$kept_dir, its gh or its gh.sha256 is a link or missing, or gh is not a program"
 		return 1
 	fi
 	if ! tree_safe "$kept_dir/gh" own || ! entry_safe "$kept_dir" own || ! entry_safe "$kept_dir/gh.sha256" own; then
 		kept_why="a user other than $owners can change $kept_dir/gh or a folder above it"
+		return 1
+	fi
+	# The record is exactly 64 hex digits and a newline, as keep_new_gh
+	# writes it, and as pullgate reads it.
+	kept_size=$(wc -c <"$kept_dir/gh.sha256") || kept_size=0
+	if [ "$((kept_size))" != 65 ]; then
+		kept_why="$kept_dir/gh.sha256 holds no SHA-256"
 		return 1
 	fi
 	kept_want=
@@ -953,7 +960,7 @@ kept_gh_ok() {
 keep_gh() {
 	if [ -n "$gh_downloaded" ]; then
 		if ! keep_new_gh; then
-			say "Warning: the pinned gh is not kept: $keep_why. A recipe check on a host with no good gh fails until it is kept; the next check of /update, or this script, tries again."
+			say "Warning: the pinned gh is not kept: $keep_why. A recipe check on a host with no good gh fails until it is kept; the check of the next release by /update, or this script, tries again."
 		fi
 	fi
 	remove_old_gh
@@ -964,7 +971,16 @@ keep_gh() {
 # A kept copy that failed kept_gh_ok is replaced; it never ran.
 keep_new_gh() {
 	keep_parent=${gh_keep_dir%/*}
+	keep_top=${keep_parent%/*}
+	if [ "$(cd -P -- "${keep_top:-/}" 2>/dev/null && pwd -P)" != "${keep_top:-/}" ] || ! tree_safe "${keep_top:-/}" shared; then
+		keep_why="${keep_top:-/} is a link, or a user other than $owners can change it or a folder above it"
+		return 1
+	fi
 	for kd in "$keep_parent" "$gh_keep_dir"; do
+		if [ -L "$kd" ]; then
+			keep_why="$kd is a link; make it a real folder of root"
+			return 1
+		fi
 		if [ ! -d "$kd" ]; then
 			if [ -e "$kd" ] || [ -L "$kd" ] || ! mkdir -m 0755 "$kd"; then
 				keep_why="cannot make the folder $kd"
@@ -1090,6 +1106,15 @@ get_gh() {
 		fi
 		gh=
 	fi
+	# A --gh in the folder of the kept gh is checked as a kept copy: a
+	# changed copy never runs, also when it is named.
+	case $gh in
+	"$gh_keep_dir"/*)
+		if ! kept_gh_ok || [ "$gh" != "$kept_gh" ]; then
+			die "--gh $gh is in the folder of the kept pinned gh, but it is not a kept copy that passes its checks${kept_why:+ ($kept_why)}; leave out --gh, or give another gh"
+		fi
+		;;
+	esac
 	gh_hint=" (check that $gh runs here and is gh $gh_min_version or newer)"
 	if [ -z "$gh" ] && kept_gh_ok; then
 		gh=$kept_gh

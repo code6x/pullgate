@@ -471,6 +471,13 @@ func (f *Fetcher) CheckGH(ctx context.Context) error {
 	if err := safedir.CheckParents(filepath.Dir(gh), f.UID); err != nil {
 		return fmt.Errorf("--gh: %w", err)
 	}
+	if f.GH != "" {
+		r := f.GHRule
+		r.UID = f.UID
+		if err := r.CheckIfKept(gh); err != nil {
+			return fmt.Errorf("--gh: %w", err)
+		}
+	}
 	// GH stays as it was: "" is the rule, also in a config that
 	// bootstrap writes from these options.
 	f.picked = gh

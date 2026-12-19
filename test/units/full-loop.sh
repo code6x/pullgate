@@ -835,9 +835,11 @@ if [ -n "$update_to" ]; then
 	install -d -m 0755 "$ghstage/gh_${ghv}_linux_$arch/bin"
 	cat >"$ghstage/gh_${ghv}_linux_$arch/bin/gh" <<FAKE
 #!/bin/sh
-echo "kept \$*" >>"$out/gh-calls"
 case " \$* " in
-*" --repo example-org/example-recipe "*) exec "$rgh" "\$@" ;;
+*" --repo example-org/example-recipe "*)
+	echo "pinned \$0 \$*" >>"$out/gh-calls"
+	exec "$rgh" "\$@"
+	;;
 esac
 exec "$lib/gh" "\$@"
 FAKE
@@ -849,11 +851,13 @@ FAKE
 	ghsum="$(sha256sum <"$ghdl/gh_${ghv}_linux_$arch.tar.gz")"
 	ghsum="${ghsum%% *}"
 	# The install.sh of the binary under test, with only its pin of gh
-	# moved to the fake tarball. It runs as /update runs it: as root, the
-	# check of the newest release, checked by the installed pullgate.
+	# moved to the fake tarball. It installs pullgate (the same build
+	# again, so the running units are not changed) as root, on a host
+	# with no /usr/bin/gh, checked by the installed pullgate.
 	sed "s/^gh_sha256_$arch=.*/gh_sha256_$arch=$ghsum/" "$top/install.sh" >"$work/install-fake-gh.sh"
-	env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh "$work/install-fake-gh.sh" --check-only --reinstall --version "$new_v" --verify-with-installed >"$out/install-keep.log" 2>&1 ||
-		{ cat "$out/install-keep.log"; die "install.sh --check-only failed on a host with no /usr/bin/gh"; }
+	env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh "$work/install-fake-gh.sh" --reinstall --version "$new_v" --verify-with-installed >"$out/install-keep.log" 2>&1 ||
+		{ cat "$out/install-keep.log"; die "install.sh failed on a host with no /usr/bin/gh"; }
+	cmp -s "$update_to" /usr/local/bin/pullgate || err "install.sh did not install the build under test again"
 	kept="/usr/local/lib/pullgate/gh/$ghv/gh"
 	if [ ! -f "$kept" ] || [ -L "$kept" ]; then
 		cat "$out/install-keep.log"
@@ -861,7 +865,7 @@ FAKE
 	fi
 	[ "$(stat -c '%U %a' "$kept")" = "root 755" ] || err "the kept gh is $(stat -c '%U %a' "$kept"), want root 755"
 	[ "$(cat "/usr/local/lib/pullgate/gh/$ghv/gh.sha256")" = "$(sha256sum <"$kept" | cut -d ' ' -f 1)" ] || err "gh.sha256 is not the SHA-256 of the kept gh"
-	# A second check uses the kept copy, and downloads no gh.
+	# A check, as /update runs it, uses the kept copy, and downloads no gh.
 	env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh "$work/install-fake-gh.sh" --check-only --reinstall --version "$new_v" --verify-with-installed >"$out/install-keep2.log" 2>&1 ||
 		{ cat "$out/install-keep2.log"; die "the second install.sh --check-only failed"; }
 	grep -q -F "Using the kept pinned gh" "$out/install-keep2.log" || { cat "$out/install-keep2.log"; err "the second check did not use the kept gh"; }
@@ -874,7 +878,7 @@ FAKE
 		{ cat "$out/fetch-nogh.log"; die "pullgate recipe fetch with no --gh failed on a host with no /usr/bin/gh"; }
 	grep -q -F "Checking with the pinned gh $ghv that install.sh keeps at $kept" "$out/fetch-nogh.log" ||
 		{ cat "$out/fetch-nogh.log"; err "recipe fetch did not say that it uses the kept gh"; }
-	grep -q -F "kept attestation verify" "$out/gh-calls" || err "the kept gh did not check the recipe"
+	grep -q -F "pinned $kept attestation verify" "$out/gh-calls" || err "the kept gh did not check the recipe"
 	pullgate doctor >"$out/doctor-nogh.log" 2>&1 || true
 	grep -q -F "with the pinned gh $ghv that install.sh keeps at $kept" "$out/doctor-nogh.log" ||
 		{ cat "$out/doctor-nogh.log"; err "doctor does not name the kept gh"; }
