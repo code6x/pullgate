@@ -248,6 +248,15 @@ func TestAddWithATap(t *testing.T) {
 	if f.state().Done[name].SHA256 == "" {
 		t.Fatal("no done mark")
 	}
+	// The code works once: a second tap adds nothing.
+	f.tap(q.Code, "apply", owner)
+	f.run()
+	if len(f.runs) != 1 {
+		t.Fatal("a used code ran bootstrap again")
+	}
+	if ms := f.out(); len(ms) != 1 || !has(ms[0], "closed") {
+		t.Fatalf("want the notice of a closed question: %+v", ms)
+	}
 	// The done request is not asked again.
 	f.now = f.now.Add(time.Hour)
 	f.slash(owner)
