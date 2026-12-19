@@ -110,6 +110,17 @@ func TestPick(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, false, "holds no SHA-256", true},
+		{"a record with no newline", func(t *testing.T, r ghkeep.Rule, _ string) {
+			gh := ghkeeptest.Keep(t, r, good)
+			sum := filepath.Join(filepath.Dir(gh), "gh.sha256")
+			b, err := os.ReadFile(sum)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(sum, b[:64], 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, false, "holds no SHA-256", true},
 		{"a bad record", func(t *testing.T, r ghkeep.Rule, _ string) {
 			ghkeeptest.Keep(t, r, good)
 			if err := os.WriteFile(filepath.Join(r.Dir, ghkeep.Version, "gh.sha256"), []byte("not a sum\n"), 0o644); err != nil {

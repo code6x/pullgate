@@ -2433,10 +2433,25 @@ func TestInstallGhInTheKeptFolder(t *testing.T) {
 	if r := in.run("--reinstall", "--gh", kept); r.code != 0 {
 		t.Fatalf("a good kept copy as --gh: exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
 	}
+	// A version folder that is a link to a folder with a good-looking
+	// copy: refused, also though --gh resolves the link.
 	marker := filepath.Join(in.dir, "ran")
-	writeFile(t, kept, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)
+	other := filepath.Join(in.dir, "other")
+	mkdir(t, other, 0o755)
+	bad := []byte("#!/bin/sh\ntouch " + marker + "\n")
+	writeFile(t, filepath.Join(other, "gh"), bad, 0o755)
+	writeFile(t, filepath.Join(other, "gh.sha256"), fmt.Appendf(nil, "%x\n", sha256.Sum256(bad)), 0o644)
+	if err := os.Symlink(other, filepath.Join(in.keep, "2.102.1")); err != nil {
+		t.Fatal(err)
+	}
 	before := files(t, in.bin)
-	r := in.run("--reinstall", "--gh", kept)
+	r := in.run("--reinstall", "--gh", filepath.Join(in.keep, "2.102.1", "gh"))
+	in.checkFailed(r, 1, "is in the folder of the kept pinned gh, but it is not a kept copy that passes its checks", before)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a gh behind a linked version folder ran")
+	}
+	writeFile(t, kept, bad, 0o755)
+	r = in.run("--reinstall", "--gh", kept)
 	in.checkFailed(r, 1, "--gh "+kept+" is in the folder of the kept pinned gh, but it is not a kept copy that passes its checks", before)
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("a changed kept copy named by --gh ran")

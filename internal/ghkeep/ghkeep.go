@@ -251,8 +251,10 @@ func readSum(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	s := strings.TrimSuffix(string(b), "\n")
-	if len(s) != 64 || strings.Trim(s, "0123456789abcdef") != "" {
+	// Exactly 64 hex digits and a newline, as install.sh writes it and
+	// reads it.
+	s, ok := strings.CutSuffix(string(b), "\n")
+	if !ok || len(s) != 64 || strings.Trim(s, "0123456789abcdef") != "" {
 		return "", fmt.Errorf("%s holds no SHA-256", path)
 	}
 	return s, nil

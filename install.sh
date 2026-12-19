@@ -527,6 +527,7 @@ check_paths() {
 		if [ -L "$gh" ] || [ ! -f "$gh" ] || [ ! -x "$gh" ]; then
 			die "--gh $gh is not a program file; name the file itself, not a link"
 		fi
+		gh_named=$gh
 		gh_dir=${gh%/*}
 		real_dir "${gh_dir:-/}"
 		gh=${real%/}/${gh##*/}
@@ -987,6 +988,10 @@ keep_new_gh() {
 				return 1
 			fi
 		fi
+		if ! entry_safe "$kd" own; then
+			keep_why="a user other than $owners can change $kd"
+			return 1
+		fi
 	done
 	kept_root=$(cd -P -- "$gh_keep_dir" 2>/dev/null && pwd -P) || {
 		keep_why="cannot read $gh_keep_dir"
@@ -1108,13 +1113,17 @@ get_gh() {
 	fi
 	# A --gh in the folder of the kept gh is checked as a kept copy: a
 	# changed copy never runs, also when it is named.
-	case $gh in
-	"$gh_keep_dir"/*)
-		if ! kept_gh_ok || [ "$gh" != "$kept_gh" ]; then
-			die "--gh $gh is in the folder of the kept pinned gh, but it is not a kept copy that passes its checks${kept_why:+ ($kept_why)}; leave out --gh, or give another gh"
-		fi
-		;;
+	case $gh_named in
+	"$gh_keep_dir"/*) gh_in_keep=1 ;;
 	esac
+	case $gh in
+	"$gh_keep_dir"/*) gh_in_keep=1 ;;
+	esac
+	if [ -n "$gh_in_keep" ]; then
+		if ! kept_gh_ok || [ "$gh" != "$kept_gh" ] || [ "$gh_named" != "$kept_gh" ]; then
+			die "--gh $gh_named is in the folder of the kept pinned gh, but it is not a kept copy that passes its checks${kept_why:+ ($kept_why)}; leave out --gh, or give another gh"
+		fi
+	fi
 	gh_hint=" (check that $gh runs here and is gh $gh_min_version or newer)"
 	if [ -z "$gh" ] && kept_gh_ok; then
 		gh=$kept_gh
@@ -1296,6 +1305,8 @@ main() {
 	bin_dir=/usr/local/bin
 	want_version=
 	gh=
+	gh_named=
+	gh_in_keep=
 	host_gh_found=
 	reinstall=
 	check_only=
