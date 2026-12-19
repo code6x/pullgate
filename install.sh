@@ -934,7 +934,10 @@ kept_gh_ok() {
 		return 1
 	fi
 	kept_want=
-	IFS= read -r kept_want <"$kept_dir/gh.sha256" || :
+	if ! IFS= read -r kept_want <"$kept_dir/gh.sha256"; then
+		kept_why="$kept_dir/gh.sha256 holds no SHA-256"
+		return 1
+	fi
 	case $kept_want in
 	*[!0-9a-f]*) kept_want= ;;
 	esac
