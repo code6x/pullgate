@@ -1295,8 +1295,16 @@ func (d *doc) updatesGH(ctx context.Context, lc *config.Listener) {
 	ctx, cancel := context.WithTimeout(ctx, verifierGHLimit)
 	defer cancel()
 	if g := lc.Updates.GH; g != "" {
+		// A gh in the folder of the kept gh is checked as a kept copy, by
+		// the path as it is written, before any link is resolved.
+		r := verifierRule
+		r.UID = d.o.UID
+		err := r.CheckIfKept(g)
 		// install.sh resolves the folders of --gh (real_dir); so does this.
-		if err := verifygh.CheckGH(ctx, realFolder(g)); err != nil {
+		if err == nil {
+			err = verifygh.CheckGH(ctx, realFolder(g))
+		}
+		if err != nil {
 			d.problem(what, "/update checks each release with [updates] gh "+g+", but it cannot use it: "+err.Error()+". Fix: install gh "+verifygh.MinGH+" or newer there as a file of root, or remove gh from [updates] in "+d.o.Listener)
 			return
 		}
