@@ -700,6 +700,7 @@ func TestSameRepo(t *testing.T) {
 		{"git@github.com:o/r", "git@github.com:o/r.git/"},
 		{"/srv/git/r.git", "/srv/git/r"},
 		{"/srv/git/r", "file:///srv/git/r.git"},
+		{"ssh://git@github.com:22/o/r", "git@github.com:o/r"},
 	} {
 		if !sameRepo(c[0], c[1]) {
 			t.Errorf("%q and %q are the same repo", c[0], c[1])
@@ -835,5 +836,37 @@ func TestAddKeptKeyNeedsItsPub(t *testing.T) {
 	}
 	if ms := f.out(); len(ms) != 1 || !has(ms[0], "ssh-keygen -y") {
 		t.Fatalf("want the fix: %+v", ms)
+	}
+}
+
+// TestAddKnownHosts: a known_hosts file must be a safe file of root, is
+// shown in the question, and must not change before Apply.
+func TestAddKnownHosts(t *testing.T) {
+	f := newFix(t)
+	kh := filepath.Join(f.etc, "git.example.com.known_hosts")
+	if err := os.WriteFile(kh, []byte("git.example.com ssh-ed25519 AAAA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req(name+".toml", goodReq+"known_hosts = \""+kh+"\"\n")
+	q := f.ask()
+	if !has(q, "Host keys", kh) {
+		t.Fatalf("question: %s", q.Text)
+	}
+	if err := os.WriteFile(kh, []byte("git.example.com ssh-ed25519 BBBB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.tap(q.Code, "apply", owner)
+	f.run()
+	if len(f.runs) != 0 {
+		t.Fatal("bootstrap ran with changed host keys")
+	}
+
+	g := newFix(t)
+	kh = filepath.Join(g.etc, "kh")
+	_ = os.WriteFile(kh, []byte("x\n"), 0o600)
+	_ = os.Chmod(kh, 0o620)
+	g.req(name+".toml", goodReq+"known_hosts = \""+kh+"\"\n")
+	if res := g.run(); res != ResFailed {
+		t.Fatalf("a writable known_hosts was asked: %s", res)
 	}
 }

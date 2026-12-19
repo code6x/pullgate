@@ -2103,7 +2103,9 @@ add is worth as much as an update of pullgate.
   and checks at most 24 requests (a download and verify-gh each).
 - **The request or the recipe changes after the question.** At Apply,
   root reads the request again: the SHA-256 of its content must be the
-  one of the question, and the name must still be free. The recipe is
+  one of the question, and the name must still be free. A `known_hosts`
+  file of the request must be a safe file of root, and have the same
+  content as at the question. The recipe is
   fetched again and must match the pinned SHA-256 and pass verify-gh
   (section 20). A change adds nothing.
 - **A hostile recipe or a hostile repo.** The same as a recipe of
