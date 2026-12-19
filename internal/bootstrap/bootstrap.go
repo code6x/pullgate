@@ -131,7 +131,7 @@ func Parse(args []string) (*Options, error) {
 		PairTTL:       10 * time.Minute, RemoteWait: 30 * time.Minute, RemoteEvery: 10 * time.Second,
 		PollSeconds: 25,
 		Stdin:       os.Stdin, Out: io.Discard, Err: io.Discard, Now: time.Now,
-		Fetcher: &recipe.Fetcher{Dir: recipe.DefaultDir, GH: "/usr/bin/gh"},
+		Fetcher: &recipe.Fetcher{Dir: recipe.DefaultDir},
 	}
 	var cur *Instance
 	for i := 0; i < len(args); i++ {
@@ -225,7 +225,7 @@ func (o *Options) check() error {
 	if o.Add && (o.TokenStdin || o.APIURL != DefaultAPI) {
 		return errors.New("--add keeps the token and the Bot API of listener.toml: it takes no --token-stdin and no --api-url. Fix: leave them out, or run bootstrap without --add to pair again")
 	}
-	if o.Recipe == "" && (o.ReplaceConfig || o.Fetcher.Bundle != "" || o.Fetcher.Workflow != "" || (o.Fetcher.GH != "/usr/bin/gh" && !o.Manager)) {
+	if o.Recipe == "" && (o.ReplaceConfig || o.Fetcher.Bundle != "" || o.Fetcher.Workflow != "" || (o.Fetcher.GH != "" && !o.Manager)) {
 		return errors.New("--replace-config, --gh, --bundle and --signer-workflow go with --recipe URL (--gh also with --manager). Fix: give --recipe, or leave them out")
 	}
 	if err := o.checkManager(); err != nil {

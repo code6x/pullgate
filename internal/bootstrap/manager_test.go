@@ -9,7 +9,9 @@ import (
 	"testing"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/ghkeep/ghkeeptest"
 	"github.com/code6x/pullgate/internal/recipe/recipetest"
+	"github.com/code6x/pullgate/internal/testgit"
 )
 
 // managerFx is bootstrap --manager of the instance "manager" on the test
@@ -110,7 +112,7 @@ func TestBootstrapManagerRefuses(t *testing.T) {
 		"with --apply":        {func(f *setupFx) { f.o.Instances[0].Apply = "/usr/local/sbin/x" }, "leave --apply out"},
 		"a bad --allow":       {func(f *setupFx) { f.o.Allow = []string{"not a repo"} }, "not OWNER/REPO"},
 		"no gh":               {func(f *setupFx) { f.o.Fetcher.GH = filepath.Join(f.etc, "missing-gh") }, "Nothing was written"},
-		"--allow, no manager": {func(f *setupFx) { f.o.Manager, f.o.Fetcher.GH = false, "/usr/bin/gh" }, "go with --manager"},
+		"--allow, no manager": {func(f *setupFx) { f.o.Manager, f.o.Fetcher.GH = false, "" }, "go with --manager"},
 		"a second manager": {func(f *setupFx) {
 			_ = os.WriteFile(filepath.Join(f.etc, "other.toml"), []byte("[repo]\nurl = \""+f.r.Bare+"\"\ndir = \"other\"\n[commands]\napply = [\"/bin/true\"]\n[instances]\n"), 0o600)
 		}, "a host has one manager"},
@@ -143,5 +145,46 @@ func TestParseManager(t *testing.T) {
 	}
 	if !o.Manager || !o.AllowTestServer || !slices.Equal(o.Allow, []string{"a/b", "c/d"}) || o.Fetcher.GH != "/opt/gh" {
 		t.Fatalf("options %+v", o)
+	}
+}
+
+// With no --gh, bootstrap --recipe and --manager leave gh empty: the
+// fetch picks the host's gh, else the kept pinned gh (DESIGN.md section
+// 19), and the manager config gets no gh key.
+func TestParseNoGHIsTheRule(t *testing.T) {
+	for _, args := range [][]string{
+		{"--manager", "--allow", "a/b", "--instance", "m", "--repo", "/srv/host.git"},
+		{"--recipe", "https://github.com/a/b/releases/download/v1.0.0/b_1.0.0_recipe.tar.gz"},
+	} {
+		o, err := Parse(args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if o.Fetcher.GH != "" {
+			t.Errorf("%q: gh %q, want none", args, o.Fetcher.GH)
+		}
+	}
+}
+
+// bootstrap --manager with no --gh, on a host with no host gh: the check
+// uses the kept pinned gh, and the config gets no gh key, so each add
+// picks gh again by the rule, with the check of the kept copy's SHA-256.
+func TestBootstrapManagerNoGHWritesNoGH(t *testing.T) {
+	f := managerFx(t)
+	rule := ghkeeptest.Rule(t, testgit.PrivateDir(t))
+	ghkeeptest.Keep(t, rule, ghkeeptest.Script("2.102.0", ""))
+	f.o.Fetcher.GH, f.o.Fetcher.GHRule = "", rule
+	if err := f.pair(); err != nil {
+		t.Fatalf("bootstrap --manager: %v\n%s", err, f.out.String())
+	}
+	if c := f.wantManager(t); c.Instances.GH != "" {
+		t.Fatalf("[instances] gh %q, want none", c.Instances.GH)
+	}
+	b, err := os.ReadFile(filepath.Join(f.etc, "manager.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), "gh =") {
+		t.Fatalf("the manager config names a gh:\n%s", b)
 	}
 }

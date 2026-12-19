@@ -1601,16 +1601,18 @@ These steps have 8 minutes and `install.sh` then 12: together the 20
 minutes that `install.sh` had for its downloads before. Without
 `[updates] gh`, `install.sh` picks the gh as in section 16, step 10: the
 host's `/usr/bin/gh` when only root can change it and it is 2.93.0 or
-newer, else it downloads the pinned gh in these 12 minutes; on a slow
-link with no good `/usr/bin/gh`, set `[updates] gh`. `[updates] gh` is
+newer, else the copy of the pinned gh that it keeps (step 10b), else
+it downloads the pinned gh in these 12 minutes and keeps it. So a host
+with no good `/usr/bin/gh` downloads gh once, not on every check; on a
+slow link, set `[updates] gh`. `[updates] gh` is
 passed as `--gh`, as before. `pullgate doctor` shows which gh `/update`
 will use (section 18). Then root runs the
 built-in `install.sh --check-only --from-dir
 /var/lib/pullgate/_update/tmp/release --version X.Y.Z
 --verify-with-installed` with `TMPDIR=/var/lib/pullgate/_update/tmp`,
 and removes the folder after it. The script downloads no release file
-(only the pinned gh, when `[updates] gh` is not set and the host has no
-good `/usr/bin/gh`); it does
+(only the pinned gh, when `[updates] gh` is not set, the host has no
+good `/usr/bin/gh` and no good kept copy); it does
 the checks of section 16 on these files (the SHA-256 and the
 attestation; it does not run the new binary before the tap), installs
 nothing, and
@@ -1919,11 +1921,51 @@ download that stops in the middle runs nothing. The steps:
       another gh. If it passes, and `gh --version` says 2.93.0 or newer,
       the script uses it.
     - Else (no `/usr/bin/gh`, or it is older than 2.93.0, or prints no
-      version that the script can read; the script says which), gh
-      2.102.0, downloaded and checked against the SHA-256 for this CPU
-      that is written in the script.
+      version that the script can read; the script says which), the
+      kept copy of the pinned gh, `/usr/local/lib/pullgate/gh/2.102.0/gh`
+      (`gh_keep_dir` in the script), when it passes every check of step
+      10b. It is checked before it runs.
+    - Else gh 2.102.0, downloaded and checked against the SHA-256 for
+      this CPU that is written in the script. Only `bin/gh` is taken out
+      of its tarball.
 
     gh runs with no token and an empty config.
+
+10b. The kept pinned gh. At the end of a good run (an install, or a
+    `--check-only` that passed), a gh that this run downloaded and
+    checked in step 10 is kept as `/usr/local/lib/pullgate/gh/VERSION/gh`,
+    with the SHA-256 of that file in `gh.sha256` next to it. The script
+    writes a new folder `.new.XXXXXXXX` in `/usr/local/lib/pullgate/gh`
+    and renames it to `VERSION`, so a half copy is never used. The
+    folders are root's, mode 0755; `gh` is root's, 0755; `gh.sha256` is
+    root's, 0644. The folders above must pass the check of step 2. Then
+    the script removes the kept folders of other versions, and
+    `.new.*` and `.old.*` folders that a stopped run left, but only when
+    the copy of its own pin passes the checks below: a host always keeps
+    one good copy. The SHA-256 in `gh.sha256` is the one of `bin/gh` as
+    it came out of the checked tarball, taken before that file ran; the
+    copy is kept only when it has this SHA-256. A link in
+    `/usr/local/lib/pullgate/gh` or a folder above it is refused: nothing
+    is kept or used there. A failure to
+    keep is a warning, not a failure: the install is done, and the next
+    run tries again.
+
+    A kept copy is used (here, and by pullgate, section 19) only when the
+    folder, `gh` and `gh.sha256` are not links, only root can change them
+    and the folders above them, and the SHA-256 of `gh` is the one in
+    `gh.sha256`. Else it is not used and never runs: the script says why,
+    downloads the pinned gh, and replaces the copy. The SHA-256 of `gh`
+    finds a file that changed after it was kept; it does not prove more
+    than the download check did, because whoever can change the file as
+    root can change the record too.
+
+    Decision (code6x/pullgate#160): a host whose `/usr/bin/gh` is good
+    gets no kept copy. The host's gh comes first in every check, so a
+    copy would not be used. A host that loses its gh gets the copy at the
+    next check of a new release by `/update` (the daily check runs
+    `install.sh` only when a newer release is out), or at once from
+    `install.sh --check-only --reinstall` as root, which keeps the pinned
+    gh and installs nothing.
     The pin is moved by hand (docs/releasing.md, "Move the pinned gh"); a
     monthly workflow opens an issue when a newer gh is out.
 11. Check the attestation of the tarball with the bundle:
@@ -2207,15 +2249,19 @@ The checks:
 - **Verifiers** (section 29): one line for each verifier that pullgate
   ships, from the binary, even when the catalog replaces its entry or
   cannot be read (recipe fetch uses verify-gh in its own process): its
-  version and contract, and for verify-gh also its gh (`/usr/bin/gh`),
-  checked as a fetch checks it (owner, mode, folders, and a first line
-  `gh version X.Y.Z`), within 30 seconds, and never from `/doctor`; for
+  version and contract, and for verify-gh also the gh that a recipe
+  fetch with no `--gh` uses, and why ("with the host's gh /usr/bin/gh,
+  gh X.Y.Z", or "with the pinned gh 2.102.0 that install.sh keeps at …
+  (there is no /usr/bin/gh)"), picked and checked as a fetch does
+  (section 19, step 2), within 30 seconds, and never from `/doctor`; for
   verify-sigstore also its trusted root
   (`/etc/pullgate/sigstore-trusted-root.json`, read with the checks of a
   call; no root is fine, as verify-sigstore is not the default, but a
-  root that is bad or that others can change is a note). A gh
-  that is missing, too old, or that others can change is a note, not a
-  problem: only a recipe fetch needs it. A verifier of the catalog file
+  root that is bad or that others can change is a note). No gh that a
+  fetch can use is a note, not a problem: only a recipe fetch needs it.
+  Its fix names `/update` (no root shell) and `install.sh` as root. A
+  kept copy that is there but fails a check (a link, another user can
+  change it, or its file changed) is a problem. A verifier of the catalog file
   gets the checks of every plugin (section 27); its line shows its
   version from `describe`, except from `/doctor`, which does not call
   `describe`.
@@ -2223,8 +2269,9 @@ The checks:
   `/doctor`: one line `updates gh` that says which gh `install.sh` will
   use. With `[updates] gh`: that file, checked as verify-gh checks its
   gh; a check that fails is a problem. Without it, by the rule of
-  `install.sh`: no `/usr/bin/gh` is ok (the pinned gh, downloaded on each
-  check); a `/usr/bin/gh` that is not a regular file, that another user
+  `install.sh`: no `/usr/bin/gh` is ok (the kept pinned gh, "no
+  download", or the pinned gh "downloaded on the next check and then
+  kept"); a `/usr/bin/gh` that is not a regular file, that another user
   owns, or that others can change is a problem (`install.sh` stops); one
   that is too old or prints no version is a note (the pinned gh); else
   ok, the host's gh.
@@ -2275,6 +2322,38 @@ as root:
    directories (rule 6), version 2.93.0 or newer (the minimum of
    install.sh). It runs with only `PATH`, `LC_ALL`, an empty `HOME` and
    `GH_CONFIG_DIR`, so it has no token.
+
+   Without `--gh` (and without `gh =` in a manager's config), the gh
+   is picked by the rule of `install.sh` (section 16, step 10), in
+   `internal/ghkeep`:
+   - the host's `/usr/bin/gh` (its folder with links resolved), when it
+     passes the check above and says 2.93.0 or newer;
+   - a `/usr/bin/gh` that is there but is a link, not a regular file,
+     or that another user owns or can change stops the command, and no
+     other gh runs: that is a broken host;
+   - else (missing, too old, or no version that pullgate can read) the
+     copy of the pinned gh that `install.sh` keeps,
+     `/usr/local/lib/pullgate/gh/VERSION/gh`, VERSION being the pin of
+     the `install.sh` that this binary carries (a test checks that both
+     agree). When that folder is missing (after an update that moved
+     the pin, the `install.sh` of the old version kept its own pin), the
+     newest other kept version, 2.93.0 or newer, is used instead. It is
+     used only when it passes every check of section 16, step 10b (no links, only root can change it and its folders, and
+     its SHA-256 is the one in `gh.sha256`), and it is checked before it
+     runs. A copy that fails stops the command, and doctor shows it as a
+     problem;
+   - no kept copy stops the command with an error that names the fixes:
+     `/update` (no root shell: its check of the next release keeps the
+     pinned gh), or now, as root, `install.sh --check-only --reinstall`
+     (it keeps the pinned gh and installs nothing), or `--gh PATH`.
+
+   The fetch says which gh it uses, and why: "Checking with the host's
+   gh …" or "Checking with the pinned gh 2.102.0 that install.sh keeps at
+   … (there is no /usr/bin/gh)". The same rule is used by `recipe
+   update`, `bootstrap --recipe`, `bootstrap --manager`, the manager's
+   `apply` and verify-gh with no `gh` in its settings. A config repo
+   cannot choose the gh: `--gh` is a flag of root's command line, and
+   `[instances] gh` is in root's config.
 3. **Downloads**, through a release source (section 31): source-github
    in this process, or `--source ID` of the catalog (it must have the
    user root for `fetch`; another user, an ID that is not in the catalog
@@ -2714,19 +2793,27 @@ name. Before anything is written it checks gh as `recipe fetch` does
 (section 19 step 2), and that a kept `NAME.toml` is a manager. It writes:
 `mode = "ask"`, `on_failure = "pause"`, the four commands, `check_user =
 "pullgate-check-NAME"`, `apply_timeout = "60m"` (a setup alone may take
-30 minutes), and `[instances]` with `gh` and an `allow` entry for each
-`--allow`. `--allow-test-server` (`test_server = true`) is only for tests
+30 minutes), and `[instances]` with an `allow` entry for each
+`--allow`, and `gh` only when `--gh` is given. `--allow-test-server` (`test_server = true`) is only for tests
 with a fake release server.
 
 ```toml
 [instances]
-gh = "/usr/bin/gh"        # default; gh 2.93.0 or newer, a file of root
+# gh = "/opt/gh/bin/gh"   # optional; gh 2.93.0 or newer, a file of root
 allow = [
   { repo = "OWNER/REPO", signer_workflow = ".github/workflows/release.yml", min_version = "X.Y.Z" },
   { repo = "OWNER/OTHER", source = "example.tools/source-folder", base = "https://files.example.com/releases" },
 ]
 test_server = false       # only tests: recipes on http://127.0.0.1:PORT
 ```
+
+With no `gh`, the manager picks gh by the rule of section 19, step 2:
+the host's `/usr/bin/gh` when it passes, else the pinned gh that
+`install.sh` keeps. Decision (code6x/pullgate#160): `gh =
+"/usr/bin/gh"`, which `bootstrap --manager` wrote before, is read as no
+`gh`. It meant "the host's gh", and the rule still uses that gh when it
+passes; on a host that loses its gh, the kept copy now works instead
+of a failed add. Another path keeps its meaning.
 
 `signer_workflow` defaults to `.github/workflows/release.yml`;
 `min_version` is optional. **The host config of the release sources**
@@ -3832,7 +3919,8 @@ It runs `gh attestation verify --bundle EVIDENCE --repo OWNER/REPO
 --deny-self-hosted-runners --format json -- FILE`, with no token, an empty home
 and an empty config. It reads the claims of the first result whose
 statement names the file with its SHA-256 and that meets the policy. Settings: `gh`, the absolute path of gh
-(default `/usr/bin/gh`). gh must be a file that only the plugin's user
+(default: the rule of section 19, step 2: the host's `/usr/bin/gh`, else
+the pinned gh that `install.sh` keeps). gh must be a file that only the plugin's user
 or root can change, in safe folders, version 2.93.0 or newer. Its output
 is read up to 4 MiB. In root's own process (the default of `recipe
 fetch`) gh runs in its own process group, which is killed at the time
@@ -4636,8 +4724,8 @@ shipped source and its version (section 18). `pullgate update` finds
 each release of pullgate and gets its files through source-github in
 this process, and the built-in `install.sh --from-dir` checks them
 (sections 15 and 16): it downloads no release file then (only the
-pinned gh, when `[updates] gh` is not set and the host has no good
-`/usr/bin/gh`). `install.sh` downloads a release by itself only for a
+pinned gh, once, when `[updates] gh` is not set and the host has no
+good `/usr/bin/gh` and no good kept copy). `install.sh` downloads a release by itself only for a
 first install (where no pullgate and no plugin is on the host yet) and
 for a run by hand: one fixed release URL on github.com, checked with the
 host's gh, or the pinned gh on a host without one (section 16,

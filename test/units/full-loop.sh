@@ -41,6 +41,11 @@
 #    sink-http receiver on 127.0.0.1 with good signatures, delivered by
 #    pullgate-deliver@ as the user pullgate-sink, who cannot read root's
 #    queue or state.
+#    8e. With --update-to: a host with no /usr/bin/gh. The install.sh of
+#    the binary under test (its pin of gh moved to a fake gh tarball on
+#    the fake GitHub) downloads the pinned gh, checks its SHA-256 and
+#    keeps it in /usr/local/lib/pullgate/gh; then pullgate recipe fetch
+#    with no --gh checks a recipe with the kept gh, and doctor names it.
 #    8d. pullgate-boot@.service passes systemd-analyze verify, can be
 #    enabled, does nothing without a staged apply or without a reboot,
 #    and runs health and ends the apply after a boot (a state with
@@ -439,6 +444,9 @@ cleanup() {
 	if [ -f /usr/bin/curl.full-loop ]; then
 		mv -f /usr/bin/curl.full-loop /usr/bin/curl
 	fi
+	if [ -f /usr/bin/gh.full-loop ]; then
+		mv -f /usr/bin/gh.full-loop /usr/bin/gh
+	fi
 }
 trap cleanup EXIT
 i=0
@@ -811,6 +819,68 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % s
 	journalctl --no-pager -o cat -u pullgate-listen.service | grep -q -E 'msg="the channel passed its checks".* plugin=code6x.pullgate/channel-telegram' ||
 		err "after /update, pullgate-listen.service did not run channel-telegram through pullgate channel-exec"
 	listener_read_all "after /update"
+fi
+
+if [ -n "$update_to" ]; then
+	step "8e. No /usr/bin/gh: install.sh keeps the pinned gh, and recipe fetch uses it"
+	if [ -e /usr/bin/gh ] || [ -L /usr/bin/gh ]; then
+		mv -f /usr/bin/gh /usr/bin/gh.full-loop
+	fi
+	ghv="$(sed -n 's/^gh_version=//p' "$top/install.sh")"
+	[ -n "$ghv" ] || die "install.sh pins no gh_version"
+	# The pinned gh in its tarball, as the cli/cli release has it: a fake
+	# that checks the recipe as recipe-gh does, and a release of pullgate
+	# as the gh of /update does.
+	ghstage="$(mktemp -d)"
+	install -d -m 0755 "$ghstage/gh_${ghv}_linux_$arch/bin"
+	cat >"$ghstage/gh_${ghv}_linux_$arch/bin/gh" <<FAKE
+#!/bin/sh
+echo "kept \$*" >>"$out/gh-calls"
+case " \$* " in
+*" --repo example-org/example-recipe "*) exec "$rgh" "\$@" ;;
+esac
+exec "$lib/gh" "\$@"
+FAKE
+	chmod 0755 "$ghstage/gh_${ghv}_linux_$arch/bin/gh"
+	ghdl="$web/github.com/cli/cli/releases/download/v$ghv"
+	install -d -m 0755 "$ghdl"
+	tar --owner=0 --group=0 --numeric-owner -C "$ghstage" -czf "$ghdl/gh_${ghv}_linux_$arch.tar.gz" "gh_${ghv}_linux_$arch"
+	rm -rf "$ghstage"
+	ghsum="$(sha256sum <"$ghdl/gh_${ghv}_linux_$arch.tar.gz")"
+	ghsum="${ghsum%% *}"
+	# The install.sh of the binary under test, with only its pin of gh
+	# moved to the fake tarball. It runs as /update runs it: as root, the
+	# check of the newest release, checked by the installed pullgate.
+	sed "s/^gh_sha256_$arch=.*/gh_sha256_$arch=$ghsum/" "$top/install.sh" >"$work/install-fake-gh.sh"
+	env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh "$work/install-fake-gh.sh" --check-only --reinstall --version "$new_v" --verify-with-installed >"$out/install-keep.log" 2>&1 ||
+		{ cat "$out/install-keep.log"; die "install.sh --check-only failed on a host with no /usr/bin/gh"; }
+	kept="/usr/local/lib/pullgate/gh/$ghv/gh"
+	if [ ! -f "$kept" ] || [ -L "$kept" ]; then
+		cat "$out/install-keep.log"
+		die "install.sh did not keep the pinned gh at $kept"
+	fi
+	[ "$(stat -c '%U %a' "$kept")" = "root 755" ] || err "the kept gh is $(stat -c '%U %a' "$kept"), want root 755"
+	[ "$(cat "/usr/local/lib/pullgate/gh/$ghv/gh.sha256")" = "$(sha256sum <"$kept" | cut -d ' ' -f 1)" ] || err "gh.sha256 is not the SHA-256 of the kept gh"
+	# A second check uses the kept copy, and downloads no gh.
+	env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh "$work/install-fake-gh.sh" --check-only --reinstall --version "$new_v" --verify-with-installed >"$out/install-keep2.log" 2>&1 ||
+		{ cat "$out/install-keep2.log"; die "the second install.sh --check-only failed"; }
+	grep -q -F "Using the kept pinned gh" "$out/install-keep2.log" || { cat "$out/install-keep2.log"; err "the second check did not use the kept gh"; }
+	if grep -q -F "Downloading gh" "$out/install-keep2.log"; then
+		err "the second check downloaded gh again"
+	fi
+	# recipe fetch with no --gh: the kept gh checks the recipe.
+	install -d -m 0700 /root/pullgate-nogh-recipes
+	pullgate recipe fetch "$recipe_url" --dir /root/pullgate-nogh-recipes >"$out/fetch-nogh.log" 2>&1 ||
+		{ cat "$out/fetch-nogh.log"; die "pullgate recipe fetch with no --gh failed on a host with no /usr/bin/gh"; }
+	grep -q -F "Checking with the pinned gh $ghv that install.sh keeps at $kept" "$out/fetch-nogh.log" ||
+		{ cat "$out/fetch-nogh.log"; err "recipe fetch did not say that it uses the kept gh"; }
+	grep -q -F "kept attestation verify" "$out/gh-calls" || err "the kept gh did not check the recipe"
+	pullgate doctor >"$out/doctor-nogh.log" 2>&1 || true
+	grep -q -F "with the pinned gh $ghv that install.sh keeps at $kept" "$out/doctor-nogh.log" ||
+		{ cat "$out/doctor-nogh.log"; err "doctor does not name the kept gh"; }
+	if [ -f /usr/bin/gh.full-loop ]; then
+		mv -f /usr/bin/gh.full-loop /usr/bin/gh
+	fi
 fi
 
 # The drift report needs the binary under test and its units: a published
