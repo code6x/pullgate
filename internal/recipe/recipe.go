@@ -33,6 +33,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/ghkeep"
 	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/source"
 	"github.com/code6x/pullgate/internal/source/sourcegithub"
@@ -252,9 +253,15 @@ func (m *Manifest) CheckRequires(look LookPath) error {
 
 // Fetcher downloads, checks and unpacks a recipe.
 type Fetcher struct {
-	Dir      string // the recipes folder: /usr/local/lib/pullgate/recipes
-	UID      uint32 // root (the test user in tests)
-	GH       string // the gh program
+	Dir string // the recipes folder: /usr/local/lib/pullgate/recipes
+	UID uint32 // root (the test user in tests)
+	// GH is the gh program; "" is the rule of GHRule (DESIGN.md
+	// section 19): the host's gh when it passes, else the kept pinned gh.
+	GH string
+	// GHRule says where the host's gh and the kept copies are; the zero
+	// Rule is the host's. Its UID is set to UID.
+	GHRule   ghkeep.Rule
+	picked   string // the gh that CheckGH checked
 	Bundle   string // the bundle name; "" is FILE with .tar.gz replaced by .sigstore.json
 	Workflow string // the signer workflow; "" is DefaultWorkflow
 	Look     LookPath
@@ -444,25 +451,50 @@ func (f *Fetcher) checkGH(ctx context.Context) error { return f.CheckGH(ctx) }
 // that only root can change, in safe folders, version GHMinVersion or
 // newer. doctor and bootstrap --manager use it too.
 func (f *Fetcher) CheckGH(ctx context.Context) error {
-	if !filepath.IsAbs(f.GH) || filepath.Clean(f.GH) != f.GH {
-		return fmt.Errorf("--gh %q is not a clean absolute path", f.GH)
+	gh := f.GH
+	if gh == "" {
+		r := f.GHRule
+		r.UID = f.UID
+		c, err := r.Pick(ctx)
+		if err != nil {
+			return err
+		}
+		f.say("Checking with %s.", c.Why)
+		gh = c.Path
 	}
-	if err := safedir.CheckFile(f.GH, f.UID, false); err != nil {
+	if !filepath.IsAbs(gh) || filepath.Clean(gh) != gh {
+		return fmt.Errorf("--gh %q is not a clean absolute path", gh)
+	}
+	if err := safedir.CheckFile(gh, f.UID, false); err != nil {
 		return fmt.Errorf("--gh: %w", err)
 	}
-	if err := safedir.CheckParents(filepath.Dir(f.GH), f.UID); err != nil {
+	if err := safedir.CheckParents(filepath.Dir(gh), f.UID); err != nil {
 		return fmt.Errorf("--gh: %w", err)
 	}
+	if f.GH != "" {
+		r := f.GHRule
+		r.UID = f.UID
+		if err := r.CheckIfKept(gh); err != nil {
+			return fmt.Errorf("--gh: %w", err)
+		}
+	}
+	// GH stays as it was: "" is the rule, also in a config that
+	// bootstrap writes from these options.
+	f.picked = gh
 	out, err := f.gh(ctx, time.Minute, "", "--version")
 	if err != nil {
-		return fmt.Errorf("%s --version: %w. Fix: install gh %s or newer, or give it with --gh", f.GH, err, GHMinVersion)
+		return fmt.Errorf("%s --version: %w. Fix: install gh %s or newer, or give it with --gh", gh, err, GHMinVersion)
 	}
 	m := ghVersionRE.FindStringSubmatch(string(out) + " ")
 	if m == nil || !atLeast(m[1:], strings.Split(GHMinVersion, ".")) {
-		return fmt.Errorf("%s is not gh %s or newer. Fix: update gh, or give another with --gh", f.GH, GHMinVersion)
+		return fmt.Errorf("%s is not gh %s or newer. Fix: update gh, or give another with --gh", gh, GHMinVersion)
 	}
 	return nil
 }
+
+// GHPath is the gh that CheckGH checked: GH, or the one the rule picked.
+// It is "" before CheckGH.
+func (f *Fetcher) GHPath() string { return f.picked }
 
 func atLeast(have, want []string) bool {
 	for i := range 3 {
@@ -485,7 +517,10 @@ func (f *Fetcher) gh(ctx context.Context, max time.Duration, dir string, args ..
 	defer func() { _ = os.RemoveAll(home) }()
 	ctx, cancel := context.WithTimeout(ctx, max)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, f.GH, args...) //nolint:gosec // gh, checked in checkGH
+	if f.picked == "" {
+		return nil, errors.New("gh was not checked; this is a bug in pullgate")
+	}
+	cmd := exec.CommandContext(ctx, f.picked, args...) //nolint:gosec // gh, checked in checkGH
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "HOME=" + home, "GH_CONFIG_DIR=" + home, "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "NO_COLOR=1"}
 	cmd.Dir = home
 	// At the time limit the process group of gh is killed, and a child
@@ -552,7 +587,7 @@ func (f *Fetcher) verifier() (verify.Caller, string, json.RawMessage) {
 	if f.Verifier != nil {
 		return f.Verifier, f.VerifierID, nil
 	}
-	b, _ := json.Marshal(verifygh.Settings{GH: f.GH})
+	b, _ := json.Marshal(verifygh.Settings{GH: f.picked})
 	return verify.Local{ID: verify.GH, Impl: &verifygh.Impl{OwnGroup: true}}, verify.GH, b
 }
 

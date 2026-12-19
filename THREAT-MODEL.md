@@ -614,7 +614,17 @@ environment of root changes what `tar`, `curl` or `gh` do.
 - **The gh**: a gh that the owner gives with `--gh`; else the host's
   `/usr/bin/gh`, when only root can change it (and the folders above it)
   and it is 2.93.0 or newer; else the pinned gh, gh 2.102.0, checked
-  against a SHA-256 for each CPU that is written in the script. The
+  against a SHA-256 for each CPU that is written in the script, and kept
+  in `/usr/local/lib/pullgate/gh/2.102.0/gh` after a good run (a new
+  folder, renamed in one step; root's, 0755; the SHA-256 of the file in
+  `gh.sha256`). A later run, and pullgate's recipe checks (T35), use the
+  kept copy only when no other user can change it or a folder above it,
+  it and its folder are not links, and its SHA-256 is the recorded one;
+  else it is never run, and the script downloads and checks the pinned
+  gh again and replaces it. The record finds a changed file; it adds no
+  trust beyond the download check, since whoever can change the file as
+  root can change the record too, and such a user owns the host already.
+  The
   host's gh adds no new trust: root already trusts the package source
   that installed it, and recipe fetch already uses it. A `/usr/bin/gh`
   that another user owns or can change stops the script: the script
@@ -866,8 +876,9 @@ question showed (`--sha256`), so Apply installs only that file (rule 2). The
 attestation check is required. There is no setting that skips it.
 `[updates] gh` names the gh that checks, as `install.sh --gh` does; it must
 be gh 2.93.0 or newer and only root may change it. Without it, `install.sh`
-picks the host's gh, or the pinned gh on a host without one, by the rule
-of T17, and `pullgate doctor` shows which one. A release that fails a
+picks the host's gh, or the kept pinned gh (downloaded once when there is
+no good kept copy) on a host without one, by the rule of T17, and
+`pullgate doctor` shows which one. A release that fails a
 check gets a warning notice, never a question and never the "/update" hint.
 
 *Attack: a change of the release rules.* The rules that check the next
@@ -1644,6 +1655,21 @@ release may be used. The risks:
   which they read and run `install.sh`.
 - **A verifier that hangs or fails.** The catalog's time limit kills it.
   An error, a timeout or a bad answer is a refusal: nothing is used.
+- **The gh of verify-gh, when no gh is given.** `recipe fetch`, `recipe
+  update`, `bootstrap --recipe`, `bootstrap --manager`, the manager's
+  `apply` and verify-gh with no `gh` setting pick gh by the rule of T17:
+  the host's `/usr/bin/gh` when only root can change it and it is 2.93.0
+  or newer; a `/usr/bin/gh` that another user can change, or a link,
+  stops the command and no other gh runs; else the pinned gh that
+  `install.sh` keeps, used only after its checks (no links, only root can
+  change it and its folders, its SHA-256 is the one recorded). A kept
+  copy that fails a check never runs and is never "fixed" by running it:
+  the command stops, doctor shows a problem, and `/update` or
+  `install.sh` replaces it with a new download that passed the SHA-256
+  of the pin. The kept copy is the same file that `install.sh` already
+  trusted for a first install, so it adds no new trust anchor. A config
+  repo cannot choose the gh: `--gh` is root's flag, `[instances] gh` is
+  in root's config, and the kept folder is root's.
 
 - **Where it is used.** `pullgate recipe fetch` checks each recipe
   through a verifier: verify-gh in its own process by default, or

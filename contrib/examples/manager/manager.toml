@@ -28,7 +28,8 @@ apply_timeout = "60m"               # a recipe's setup alone may take 30 minutes
 # What the manager may add. Only root changes this, here: the host repo
 # cannot (an "allow" key in instances.toml is refused).
 [instances]
-gh = "/usr/bin/gh"                  # gh 2.93.0 or newer, a file of root
+# gh = "/opt/gh/bin/gh"             # optional; default: the host's /usr/bin/gh, else
+#                                   # the pinned gh that install.sh keeps
 allow = [
   { repo = "example-org/example-recipe", signer_workflow = ".github/workflows/release.yml", min_version = "1.0.0" },
   # A project on another release source (a plugin of plugins.toml) and
