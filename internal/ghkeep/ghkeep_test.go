@@ -93,6 +93,23 @@ func TestPick(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, false, "is a symlink", true},
+		{"a kept gh that is not a program", func(t *testing.T, r ghkeep.Rule, _ string) {
+			gh := ghkeeptest.Keep(t, r, good)
+			if err := os.Chmod(gh, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, false, "not a program", true},
+		{"a record with more lines", func(t *testing.T, r ghkeep.Rule, _ string) {
+			gh := ghkeeptest.Keep(t, r, good)
+			sum := filepath.Join(filepath.Dir(gh), "gh.sha256")
+			b, err := os.ReadFile(sum)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(sum, append(b, "more\n"...), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, false, "holds no SHA-256", true},
 		{"a bad record", func(t *testing.T, r ghkeep.Rule, _ string) {
 			ghkeeptest.Keep(t, r, good)
 			if err := os.WriteFile(filepath.Join(r.Dir, ghkeep.Version, "gh.sha256"), []byte("not a sum\n"), 0o644); err != nil {
@@ -207,4 +224,23 @@ func TestKeptAfterThePinMoved(t *testing.T) {
 			t.Fatalf("Pick: %v, want no kept copy", err)
 		}
 	})
+}
+
+// A gh that a flag names in the kept folder is checked as a kept copy;
+// another path passes.
+func TestCheckIfKept(t *testing.T) {
+	r := ghkeeptest.Rule(t, testgit.PrivateDir(t))
+	gh := ghkeeptest.Keep(t, r, ghkeeptest.Script("2.102.0", ""))
+	if err := r.CheckIfKept(gh); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CheckIfKept("/opt/gh/bin/gh"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(gh, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.CheckIfKept(gh); !errors.Is(err, ghkeep.ErrBadCopy) {
+		t.Fatalf("a changed copy named by a flag: %v", err)
+	}
 }

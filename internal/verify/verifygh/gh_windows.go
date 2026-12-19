@@ -16,6 +16,9 @@ import (
 // for all users in Program Files, found with the known folder API.
 var DefaultGH = programFilesGH()
 
+// checkKept: Windows keeps no pinned gh.
+func checkKept(string) error { return nil }
+
 // defaultGH is the gh when the settings name none: DefaultGH. Windows
 // keeps no pinned gh.
 func defaultGH(context.Context) (string, error) { return DefaultGH, nil }

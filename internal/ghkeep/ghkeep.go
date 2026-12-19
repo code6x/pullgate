@@ -183,6 +183,25 @@ func (r Rule) others() []string {
 
 var versionNameRE = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
 
+// CheckIfKept checks a gh that a flag or a config names: when it is a
+// file in a kept folder (Dir/X.Y.Z/gh), it must pass the checks of a kept
+// copy too, so a changed copy never runs, also when it is named. Any
+// other path passes.
+func (r Rule) CheckIfKept(gh string) error {
+	dir := filepath.Dir(gh)
+	if filepath.Dir(dir) != filepath.Clean(r.dir()) {
+		return nil
+	}
+	got, err := r.keptIn(dir)
+	if err != nil {
+		return err
+	}
+	if got != gh {
+		return fmt.Errorf("%s is in the folder of the kept pinned gh but is not its gh; give the kept gh or another path", gh)
+	}
+	return nil
+}
+
 func (r Rule) keptIn(dir string) (string, error) {
 	gh := filepath.Join(dir, "gh")
 	sumFile := filepath.Join(dir, "gh.sha256")
@@ -196,6 +215,9 @@ func (r Rule) keptIn(dir string) (string, error) {
 		if err := r.checkFile(f); err != nil {
 			return bad(err)
 		}
+	}
+	if fi, err := os.Lstat(gh); err != nil || fi.Mode().Perm()&0o111 == 0 {
+		return bad(errors.New("it is not a program (no x bit)"))
 	}
 	want, err := readSum(sumFile)
 	if err != nil {

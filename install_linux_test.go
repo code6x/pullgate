@@ -2318,6 +2318,16 @@ func TestInstallKeptGhDenies(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{"not a program", func(t *testing.T, _ *installer, dir, marker string) {
+			gh := filepath.Join(dir, "gh")
+			writeFile(t, gh, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o644)
+			writeFile(t, filepath.Join(dir, "gh.sha256"), fmt.Appendf(nil, "%x\n", sha256.Sum256(readFile(t, gh))), 0o644)
+		}},
+		{"a record with more lines", func(t *testing.T, _ *installer, dir, marker string) {
+			gh := filepath.Join(dir, "gh")
+			writeFile(t, gh, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)
+			writeFile(t, filepath.Join(dir, "gh.sha256"), fmt.Appendf(nil, "%x\nmore\n", sha256.Sum256(readFile(t, gh))), 0o644)
+		}},
 		{"a bad record", func(t *testing.T, _ *installer, dir, marker string) {
 			writeFile(t, filepath.Join(dir, "gh"), []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)
 			writeFile(t, filepath.Join(dir, "gh.sha256"), []byte("none\n"), 0o644)
@@ -2400,10 +2410,35 @@ func TestInstallKeptGhInALinkedFolder(t *testing.T) {
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("the gh in a linked keep folder ran")
 	}
-	if !strings.Contains(r.stdout, "Warning: the pinned gh is not kept: "+in.keep+" or a folder above it is a link") {
+	if !strings.Contains(r.stdout, "Warning: the pinned gh is not kept: "+in.keep+" is a link") {
 		t.Errorf("the output does not warn about the link:\n%s", r.stdout)
 	}
 	if got := files(t, filepath.Join(real, "2.102.0")); got["gh"] != "-rwxr-xr-x "+string(gh) {
 		t.Errorf("the linked folder was changed: %q", got)
+	}
+}
+
+// TestInstallGhInTheKeptFolder: a --gh in the folder of the kept gh is
+// checked as a kept copy, so a changed copy does not run when it is
+// named either.
+func TestInstallGhInTheKeptFolder(t *testing.T) {
+	in := newInstaller(t)
+	in.latest("v0.2.0")
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	in.pinFakeGh()
+	if r := in.run(); r.code != 0 {
+		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	}
+	kept := filepath.Join(in.keep, "2.102.0", "gh")
+	if r := in.run("--reinstall", "--gh", kept); r.code != 0 {
+		t.Fatalf("a good kept copy as --gh: exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	}
+	marker := filepath.Join(in.dir, "ran")
+	writeFile(t, kept, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)
+	before := files(t, in.bin)
+	r := in.run("--reinstall", "--gh", kept)
+	in.checkFailed(r, 1, "--gh "+kept+" is in the folder of the kept pinned gh, but it is not a kept copy that passes its checks", before)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a changed kept copy named by --gh ran")
 	}
 }

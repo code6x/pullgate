@@ -128,6 +128,9 @@ func checkGH(ctx context.Context, gh string, own bool) error {
 	if err := checkGHFile(gh); err != nil {
 		return fmt.Errorf("gh: %w", err)
 	}
+	if err := checkKept(gh); err != nil {
+		return fmt.Errorf("gh: %w", err)
+	}
 	out, err := run(ctx, own, gh, "--version")
 	if err != nil {
 		return fmt.Errorf("%s --version: %w; install gh %s or newer", gh, err, MinGH)

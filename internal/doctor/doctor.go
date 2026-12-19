@@ -1214,7 +1214,7 @@ func (d *doc) updatesGH(ctx context.Context, lc *config.Listener) {
 func (d *doc) pinnedGH() string {
 	r := verifierRule
 	r.UID = d.o.UID
-	if kept, err := r.Kept(); err == nil {
+	if kept, err := r.Kept(); err == nil && kept == r.KeptPath() {
 		return "the pinned gh that install.sh keeps at " + kept + " (no download)"
 	}
 	return "the pinned gh of install.sh, downloaded on the next check and then kept"
