@@ -67,6 +67,11 @@ commands:
   reboot         as root: /reboot, its question and the reboot after a tap,
                  and "Up again" after the boot (pullgate-reboot.service
                  runs it)
+  status --add   who may send /add, the open add question, and the
+                 requests that were skipped, failed or added
+  add            as root: add an instance from a request in
+                 /etc/pullgate/add after a tap (pullgate-add.service
+                 runs it)
   host-check [--after-apply NAME]   run the host check of [host_check]
                  in listener.toml, and report a change once; it changes
                  nothing (its timer and the apply start it, as root)
@@ -318,7 +323,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		return usageErr(stderr, "give a command: run, apply, drift, host-check, reboot, status, listen, update, units, bootstrap, doctor or version")
+		return usageErr(stderr, "give a command: run, apply, drift, host-check, reboot, add, status, listen, update, units, bootstrap, doctor or version")
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -346,12 +351,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return hostCheckCmd(ctx, log, rest[1:], *configDir, *stateDir, euid, stderr)
 	case "reboot":
 		return rebootCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stderr)
+	case "add":
+		return addCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
 	case "run", "apply", "status", "drift":
 		if cmd == "status" && len(rest) == 2 && rest[1] == "--host" {
 			return hostStatus(log.With("step", "status"), *configDir, *stateDir, euid, stdout)
 		}
 		if cmd == "status" && len(rest) == 2 && rest[1] == "--reboot" {
 			return rebootStatus(log.With("step", "status"), *configDir, *stateDir, *spoolDir, euid, stdout)
+		}
+		if cmd == "status" && len(rest) == 2 && rest[1] == "--add" {
+			return addStatus(log.With("step", "status"), *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
 		}
 		sf := flag.NewFlagSet(cmd, flag.ContinueOnError)
 		sf.SetOutput(io.Discard)

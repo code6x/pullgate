@@ -1,0 +1,15 @@
+# An add request of pullgate add (DESIGN.md section 34). Root writes it
+# as /etc/pullgate/add/NAME.toml (root, 0600); the file name is the
+# instance name. /add on Telegram, or pullgate-add.path, then asks a
+# question that shows the checked recipe; Apply adds the instance.
+name = "example-app"
+recipe = "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example-recipe_1.2.3_recipe.tar.gz"
+# The SHA-256 of the recipe file (sha256sum FILE).
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+# recipe_instance = "app"                    # the instance of the recipe's manifest
+# signer_workflow = ".github/workflows/release.yml"   # the default
+repo = "git@github.com:example-org/config-repo.git"
+# branch = "main"                            # the default
+# repo_dir = "hosts/example-host"            # [repo] dir: a folder of the repo
+# deploy_key = "/etc/pullgate/config-repo.key"   # share the key of another instance
+# known_hosts = "/etc/pullgate/git.example.com.known_hosts"   # a git host other than GitHub

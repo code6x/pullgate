@@ -10,7 +10,7 @@ goes into core and what goes into a recipe.
 ## Layout
 
 - `cmd/pullgate/` - the one binary. Subcommands: `run`, `listen`, `apply`,
-  `status`, `doctor`, `bootstrap`, `update`, `reboot`, `units`, `recipe`,
+  `status`, `doctor`, `bootstrap`, `update`, `reboot`, `add`, `units`, `recipe`,
   `instances`, `approver`, `channel-wake`, `version`.
 - `cmd/gh-pin-check/` - a CI tool, not shipped: the monthly check of the
   gh that `install.sh` pins (`.github/workflows/gh-pin.yml`). Its code is
@@ -81,6 +81,10 @@ goes into core and what goes into a recipe.
     passkey on the host.
   - `internal/selfupdate/` - `pullgate update`: the notice of a new release,
     `/update`, and the install with its units (DESIGN.md section 15).
+  - `internal/add/` - `pullgate add`: `/add` with a tap, the request
+    files of root in `/etc/pullgate/add`, the checks before the
+    question, and the add with the steps of `bootstrap --add --recipe`
+    (DESIGN.md section 34).
   - `internal/reboot/` - `pullgate reboot`: `/reboot` with a tap, the
     reboot command after the locks, "Up again" after the boot, and the
     notice "A reboot is needed" (DESIGN.md section 33).

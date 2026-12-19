@@ -34,6 +34,8 @@ var Enable = []string{
 	"pullgate-host-check.timer",
 	"pullgate-reboot.timer",
 	"pullgate-reboot.path",
+	"pullgate-add.timer",
+	"pullgate-add.path",
 }
 
 // Units returns the unit files of contrib/systemd/ of this version, by

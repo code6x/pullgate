@@ -272,7 +272,7 @@ func (l *Listener) Outbox(ctx context.Context) {
 	defer l.mu.Unlock()
 	names := append(slices.Clone(l.Cfg.Instances), spool.SelfName)
 	if !l.NoUpdate {
-		names = append(names, spool.RebootName)
+		names = append(names, spool.RebootName, spool.AddName)
 	}
 	if l.Cfg.HostCheck != nil {
 		names = append(names, spool.HostName)
@@ -340,7 +340,7 @@ instances:
 // removed without a send (DESIGN.md section 8). The updates of pullgate
 // itself have no receipts.
 func (l *Listener) receipt(d spool.Dirs, inst, name string, sent bool) {
-	if inst == spool.SelfName || inst == spool.HostName || inst == spool.RebootName {
+	if inst == spool.SelfName || inst == spool.HostName || inst == spool.RebootName || inst == spool.AddName {
 		return
 	}
 	if err := d.WriteReceipt(name, sent); err != nil {
@@ -363,6 +363,13 @@ func (l *Listener) badOutboxNotice(ctx context.Context, inst string) {
 	}
 	if inst == spool.RebootName {
 		text := "pullgate: a message about a reboot of the host could not be read and was removed. It may have been a question. To ask again, send <code>/reboot</code>."
+		if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, 0); err != nil {
+			l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
+		}
+		return
+	}
+	if inst == spool.AddName {
+		text := "pullgate: a message about an add of an instance could not be read and was removed. It may have been a question or a result. To see what happened, run as root: <code>pullgate status --add</code>. To ask again, send <code>/add</code>."
 		if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, 0); err != nil {
 			l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
 		}
@@ -394,6 +401,10 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			l.Log.Warn("a question expired before it could be sent, dropped", "instance", inst, "question", m.Question)
 			if inst == spool.SelfName {
 				_, err := l.TG.SendMessage(ctx, chat, "pullgate: a question about an update of pullgate expired before it could be sent. Send <code>/update</code> to ask again.", nil, 0)
+				return err
+			}
+			if inst == spool.AddName {
+				_, err := l.TG.SendMessage(ctx, chat, "pullgate: a question about an add of an instance expired before it could be sent. Nothing was added. Send <code>/add</code> to ask again.", nil, 0)
 				return err
 			}
 			if inst == spool.RebootName {
@@ -702,9 +713,11 @@ func (l *Listener) check(cq *telegram.CallbackQuery) (*Question, string, string)
 	switch {
 	case q.Instance == spool.SelfName && !l.commander(cq.From.ID):
 		return nil, "", "an update needs an approver with update = true"
+	case q.Instance == spool.AddName && !l.commander(cq.From.ID):
+		return nil, "", "an add needs an approver with update = true"
 	case q.Instance == spool.RebootName && !l.rebooter(cq.From.ID):
 		return nil, "", "a reboot needs an approver with reboot = true"
-	case q.Instance != spool.SelfName && q.Instance != spool.RebootName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
+	case q.Instance != spool.SelfName && q.Instance != spool.RebootName && q.Instance != spool.AddName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
 		return nil, "", "not an approver of this instance"
 	}
 	return q, action, ""
@@ -874,7 +887,7 @@ func (l *Listener) helpText() string {
 	}
 	lines := []string{"<b>pullgate</b> commands:"}
 	for _, c := range commands {
-		if !l.NoUpdate || (c.Do != doUpdate && c.Do != doReboot) {
+		if !l.NoUpdate || (c.Do != doUpdate && c.Do != doReboot && c.Do != doAdd) {
 			lines = append(lines, c.Help...)
 		}
 	}
@@ -935,6 +948,24 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 			l.sendReply(ctx, m, "/reboot is not supported on Windows.")
 		default:
 			l.reboot(ctx, m)
+		}
+		return
+	}
+	if why == doAdd {
+		switch {
+		case !l.commander(m.From.ID):
+			// Root checks it again: an add needs update = true.
+			l.Log.Info("message ignored", "reason", "/add needs an approver with update = true", "from", fromID(m))
+			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> in listener.toml may send /add.")
+		case l.NoUpdate:
+			l.sendReply(ctx, m, "/add is not supported on Windows.")
+		case m.Text != "/add":
+			// The fields of an add never come from a message: root
+			// writes the request on the host (DESIGN.md section 34).
+			l.Log.Info("message ignored", "reason", "/add with words", "from", fromID(m))
+			l.sendReply(ctx, m, addNoFields)
+		default:
+			l.add(ctx, m)
 		}
 		return
 	}
@@ -1127,6 +1158,32 @@ func (l *Listener) reboot(ctx context.Context, m *telegram.Message) {
 	l.lastCheck[spool.RebootName] = now
 	l.Log.Info("reboot request taken", "from", fromID(m))
 	l.sendReply(ctx, m, "Asking the host about a reboot…")
+}
+
+// addNoFields is the reply to /add with words after it.
+const addNoFields = "An add takes no fields from a message on this host. Root writes the request on the host, in <code>/etc/pullgate/add/NAME.toml</code>; then send <code>/add</code> alone, and a question shows the checked recipe before anything is added."
+
+// add writes the request of /add (DESIGN.md section 34): the fixed
+// command "add" and the approver's ID, nothing from the message. Root
+// looks at its own request files and asks; the listener adds nothing.
+func (l *Listener) add(ctx context.Context, m *telegram.Message) {
+	if l.lastCheck == nil {
+		l.lastCheck = map[string]time.Time{}
+	}
+	now := l.now()
+	if d := now.Sub(l.lastCheck[spool.AddName]); d < CheckGap && d > -CheckGap {
+		l.Log.Info("message ignored", "reason", "a second /add within a few seconds", "from", fromID(m))
+		l.sendReply(ctx, m, "A look for add requests was asked a few seconds ago. Wait for its answer.")
+		return
+	}
+	if err := l.dirs(spool.AddName).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
+		l.Log.Error("write the add request", "err", err)
+		l.sendReply(ctx, m, "Error: the /add request was not saved. pullgate-add.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-add.timer pullgate-add.path</code> and <code>systemctl start pullgate-add.service</code>, then send /add again.")
+		return
+	}
+	l.lastCheck[spool.AddName] = now
+	l.Log.Info("add request taken", "from", fromID(m))
+	l.sendReply(ctx, m, "Looking for add requests on the host…")
 }
 
 // rebootNotSaved is the reply when the request of /reboot cannot be

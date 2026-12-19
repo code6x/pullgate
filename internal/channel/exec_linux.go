@@ -164,7 +164,7 @@ func (e *Exec) Prepare(ctx context.Context) (*Prepared, error) {
 	}
 	p := &Prepared{Cred: cred, Request: req}
 	base := config.ChannelSpool(e.SpoolDir, i)
-	names := append(slices.Clone(in.Instances), spool.SelfName, spool.RebootName) // RebootName: /reboot (DESIGN.md section 33)
+	names := append(slices.Clone(in.Instances), spool.SelfName, spool.RebootName, spool.AddName) // /reboot and /add (DESIGN.md sections 33 and 34)
 	if in.HostCheck {
 		names = append(names, spool.HostName) // its notices (DESIGN.md section 32)
 	}

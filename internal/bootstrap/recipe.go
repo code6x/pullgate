@@ -338,6 +338,11 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 // replaced, and a backup kept. It says whether NAME.toml is now the
 // recipe's config.
 func (o *Options) recipeConfig(ctx context.Context, name string, rr *recipeRun) (bool, error) {
+	// A new instance (pullgate add) never keeps a config that came up
+	// while its setup ran.
+	if err := o.checkNew(name); err != nil {
+		return false, err
+	}
 	p := o.instanceConfig(name)
 	b := rr.configs[name]
 	old, err := os.ReadFile(p) //nolint:gosec // root's own config folder
@@ -451,4 +456,43 @@ func Diff(a, b string) string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+// Preview is what Preflight found: the recipe, checked and unpacked, and
+// the instance of its manifest that the new instance uses.
+type Preview struct {
+	Source   recipe.Source
+	SHA256   string
+	Dir      string // the version folder of the recipe
+	Instance string // the instance of the recipe's manifest
+	Workflow string // the signer workflow that the verifier checked
+}
+
+// Preflight runs the checks of Run for one instance from a recipe that
+// write nothing on the host but the recipe folder: the options, and the
+// recipe fetch (the URL, the gh, SHA256SUMS, the pinned SHA-256 and the
+// verifier), with the config made from the template and checked (DESIGN.md
+// section 20, steps 1 to 3). Nothing of the recipe runs. pullgate add
+// runs it before its question (DESIGN.md section 34).
+func Preflight(ctx context.Context, o *Options) (*Preview, error) {
+	if o.Recipe == "" || len(o.Instances) != 1 {
+		return nil, errors.New("preflight needs one instance and a recipe. This is a bug in pullgate")
+	}
+	if err := o.check(); err != nil {
+		return nil, err
+	}
+	rr, err := o.fetchRecipe(ctx)
+	if err != nil {
+		return nil, err
+	}
+	name := o.Instances[0].Name
+	ri := rr.picks[name]
+	if ri == nil {
+		return nil, fmt.Errorf("the recipe has no instance for %s. Fix: set recipe_instance", name)
+	}
+	wf := o.Fetcher.Workflow
+	if wf == "" {
+		wf = recipe.DefaultWorkflow
+	}
+	return &Preview{Source: rr.src, SHA256: rr.res.SHA256, Dir: rr.res.Dir, Instance: ri.Name, Workflow: wf}, nil
 }
