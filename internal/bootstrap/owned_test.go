@@ -114,3 +114,33 @@ func TestAddDoesNotAcceptListenerDrift(t *testing.T) {
 		t.Fatal("--add changed the baseline after refusing drift")
 	}
 }
+
+// TestKeyMadeIsRecorded: a key that is there is recorded only when
+// pullgate add made it for its question (KeyMade).
+func TestKeyMadeIsRecorded(t *testing.T) {
+	for _, made := range []bool{false, true} {
+		f := newSetupFx(t)
+		key := filepath.Join(f.etc, "config-repo.key")
+		if err := os.WriteFile(key, []byte("PRIVATE\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(key+".pub", []byte("ssh-ed25519 AAAA pullgate-config-repo\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.o.KeyMade = made
+		if err := os.MkdirAll(f.o.Setup.StateDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.o.deployKey(context.Background(), "config-repo", key); err != nil {
+			t.Fatal(err)
+		}
+		s := f.o.Setup
+		entries, err := owned.Load(s.StateDir, s.UID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := entries["config-repo.key"]; ok != made {
+			t.Fatalf("KeyMade %v: recorded %v", made, ok)
+		}
+	}
+}

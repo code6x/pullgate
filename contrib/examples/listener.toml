@@ -92,3 +92,10 @@ reboot = true          # may send /reboot and tap Reboot now (default false)
 # command = ["/usr/bin/systemctl", "reboot"]  # the default; a file of root
 # notice = true            # one notice "A reboot is needed" a day, while
 #                          # /run/reboot-required is there (default false)
+
+# /add (DESIGN.md section 34): who may send it is update = true of an
+# [[approver]] above. The fields of an add come from a request file of
+# root in /etc/pullgate/add, never from the chat. Optional.
+# [add]
+# test_server = true       # only for tests: allow a recipe on
+#                          # http://127.0.0.1:PORT (default false)

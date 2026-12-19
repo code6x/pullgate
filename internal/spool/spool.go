@@ -139,6 +139,12 @@ const HostName = "_host"
 // instance can have it.
 const RebootName = "_reboot"
 
+// AddName is the spool name of /add (DESIGN.md section 34): the check
+// request "add" (look at the add requests now), the inbox of the taps on
+// an add question, and its outbox. Like SelfName, no instance can have
+// it.
+const AddName = "_add"
+
 // CheckFile is the one name a check request has in the check directory.
 const CheckFile = "request"
 
@@ -423,6 +429,8 @@ func checkCommand(name string) string {
 		return CommandUpdate
 	case RebootName:
 		return CommandReboot
+	case AddName:
+		return CommandAdd
 	}
 	return CommandCheck
 }
@@ -551,6 +559,7 @@ const (
 	CommandDoctor   = "doctor"
 	CommandReapply  = "reapply"
 	CommandReboot   = "reboot" // only in the spool of /reboot (RebootName)
+	CommandAdd      = "add"    // only in the spool of /add (AddName)
 )
 
 // Command is the content of one request file: the command, which must
@@ -705,7 +714,7 @@ func ParseCommand(b []byte) (Command, error) {
 	if rest := b[dec.InputOffset():]; len(rest) > 0 && string(rest) != "\n" {
 		return Command{}, errors.New("not the content of a request: data after the object")
 	}
-	known := c.Command == CommandUpdate || c.Command == CommandReboot
+	known := c.Command == CommandUpdate || c.Command == CommandReboot || c.Command == CommandAdd
 	for _, v := range commandOf {
 		known = known || c.Command == v
 	}

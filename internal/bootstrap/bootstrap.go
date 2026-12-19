@@ -74,6 +74,14 @@ type Options struct {
 	// runs doctor and enables the units at the end. cmd/pullgate always
 	// sets it; nil leaves both steps out (the tests of the other steps).
 	Setup *Setup
+	// KeyMade: pullgate add made NAME.key for its question (DESIGN.md
+	// section 34), so the key is recorded as made by this bootstrap.
+	KeyMade bool
+	// New: each instance must be new, with no NAME.toml and no recipe
+	// record, checked before the recipe is fetched and again right before
+	// its setup runs (pullgate add, DESIGN.md section 34). A kept config
+	// is refused.
+	New bool
 
 	// Recipe is --recipe URL: the instances come from a checked recipe
 	// (DESIGN.md section 20). Fetcher downloads it.
@@ -315,8 +323,26 @@ func (o *Options) check() error {
 
 func (o *Options) instanceConfig(name string) string { return filepath.Join(o.EtcDir, name+".toml") }
 
+// checkNew refuses an instance that is not new, when o.New is set.
+func (o *Options) checkNew(name string) error {
+	if !o.New {
+		return nil
+	}
+	for _, p := range []string{o.instanceConfig(name), recipe.RecordPath(o.EtcDir, name)} {
+		if _, err := os.Lstat(p); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("instance %s is not new: %s exists. Nothing of the recipe ran. Fix: choose another name, or remove the old instance first", name, p)
+		}
+	}
+	return nil
+}
+
 // Run is one "pullgate bootstrap".
 func Run(ctx context.Context, o *Options) error {
+	for _, in := range o.Instances {
+		if err := o.checkNew(in.Name); err != nil {
+			return err
+		}
+	}
 	if err := o.check(); err != nil {
 		return err
 	}
@@ -368,6 +394,9 @@ func Run(ctx context.Context, o *Options) error {
 	}
 	if rr != nil {
 		for _, in := range o.Instances {
+			if err := o.checkNew(in.Name); err != nil {
+				return err
+			}
 			if err := o.runSetup(ctx, in.Name, rr); err != nil {
 				return err
 			}
@@ -829,7 +858,7 @@ func (o *Options) deployKey(ctx context.Context, name, key string) error {
 		if err := os.Chmod(key, 0o600); err != nil {
 			return err
 		}
-		if created && o.Setup != nil {
+		if (created || o.KeyMade) && o.Setup != nil {
 			hash, err := owned.FileHash(key, o.Setup.UID)
 			if err != nil {
 				return fmt.Errorf("%s cannot be recorded safely. Fix: check the deploy key, then run pullgate bootstrap again", key)

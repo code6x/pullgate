@@ -16,6 +16,7 @@ const (
 	doHelp   = "help"
 	doUpdate = "update"
 	doReboot = "reboot"
+	doAdd    = "add"
 )
 
 // botCommand is one command of the bot. The command handling, /help and
@@ -28,7 +29,7 @@ type botCommand struct {
 	// Aliases are older names that still work, without the "/". They are
 	// never shown.
 	Aliases []string
-	// Do is doCheck, doHelp, doUpdate, doReboot or the kind of a request file
+	// Do is doCheck, doHelp, doUpdate, doReboot, doAdd or the kind of a request file
 	// (spool.Request*).
 	Do string
 	// Bare is true for a command that takes no words after it.
@@ -67,6 +68,9 @@ var commands = []botCommand{
 	{Name: "reboot", Do: doReboot, Bare: true,
 		Help: []string{"<code>/reboot</code>: reboot the host; a question asks first, and a message says when it is up again"},
 		Menu: "Reboot the host, after a question"},
+	{Name: "add", Do: doAdd,
+		Help: []string{"<code>/add</code>: look now for add requests that root wrote on the host; each one asks a question before an instance is added"},
+		Menu: "Look for add requests of root on the host, after a question"},
 	{Name: "help", Do: doHelp, Bare: true,
 		Help: []string{"<code>/help</code>: this list"},
 		Menu: "The list of commands"},
@@ -108,7 +112,9 @@ func (l *Listener) setMenu(ctx context.Context) {
 	defer cancel()
 	want := menu()
 	if l.NoUpdate {
-		want = slices.DeleteFunc(want, func(c telegram.BotCommand) bool { return c.Command == "update" || c.Command == "reboot" })
+		want = slices.DeleteFunc(want, func(c telegram.BotCommand) bool {
+			return c.Command == "update" || c.Command == "reboot" || c.Command == "add"
+		})
 	}
 	// The configured chat, or with private_chats the private chat of each
 	// approver of the channel.

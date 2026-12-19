@@ -958,6 +958,17 @@ type Listener struct {
 	// Only root reads it. Who may ask is reboot = true of an
 	// [[approver]].
 	Reboot Reboot `toml:"reboot"`
+	// Add is the optional [add] table of pullgate add (DESIGN.md section
+	// 34). Only root reads it. Who may send /add is update = true of an
+	// [[approver]].
+	Add Add `toml:"add"`
+}
+
+// Add is the [add] table of the listener config (DESIGN.md section 34).
+type Add struct {
+	// TestServer allows recipe URLs on http://127.0.0.1:PORT in add
+	// requests: only for tests with a fake release server.
+	TestServer bool `toml:"test_server"`
 }
 
 // Reboot is the [reboot] table of the listener config (DESIGN.md section
