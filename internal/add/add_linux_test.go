@@ -794,3 +794,46 @@ func TestAddRequestChangedWhileAdding(t *testing.T) {
 		t.Fatalf("want the note of a partial add: %+v", ms)
 	}
 }
+
+// TestAddApplyNeedsEveryInbox: with a channel left out, or more taps
+// than one take reads, an Apply is not used and the question closes.
+func TestAddApplyNeedsEveryInbox(t *testing.T) {
+	f := newFix(t)
+	f.req(name+".toml", goodReq)
+	q := f.ask()
+	f.a.ChannelLeftOut = true
+	f.tap(q.Code, "apply", owner)
+	f.run()
+	if len(f.runs) != 0 || f.state().Question != nil {
+		t.Fatal("an Apply counted with a channel left out")
+	}
+	if ms := f.out(); len(ms) == 0 || !has(ms[0], "was not used", "/add") {
+		t.Fatalf("want the note: %+v", ms)
+	}
+
+	g := newFix(t)
+	g.req(name+".toml", goodReq)
+	q = g.ask()
+	for range 70 {
+		g.tap("AAAAAAAAAAAAAAAAAAAAAA", "apply", owner)
+	}
+	g.tap(q.Code, "apply", owner)
+	g.run()
+	if len(g.runs) != 0 {
+		t.Fatal("an Apply counted with taps left in the inbox")
+	}
+}
+
+// TestAddKeptKeyNeedsItsPub: a key that is there with no .pub is not
+// asked about (bootstrap needs the .pub).
+func TestAddKeptKeyNeedsItsPub(t *testing.T) {
+	f := newFix(t)
+	_ = os.WriteFile(filepath.Join(f.etc, name+".key"), []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nKept\n"), 0o600)
+	f.req(name+".toml", goodReq)
+	if res := f.run(); res != ResFailed {
+		t.Fatalf("got %s", res)
+	}
+	if ms := f.out(); len(ms) != 1 || !has(ms[0], "ssh-keygen -y") {
+		t.Fatalf("want the fix: %+v", ms)
+	}
+}

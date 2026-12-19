@@ -72,7 +72,8 @@ func adder(log *slog.Logger, configDir, stateDir, spoolDir string, euid uint32, 
 		for i := 1; i < len(cfg.Channels); i++ {
 			ow, err := gate.ResolveOwners(cfg.ChannelUser(i))
 			if err != nil {
-				log.Error("setup: a channel is left out: its user cannot be looked up", "channel", cfg.Channels[i].Name, "err", err)
+				log.Error("setup: a channel is left out: its user cannot be looked up, so no Apply of an add counts", "channel", cfg.Channels[i].Name, "err", err)
+				a.ChannelLeftOut = true
 				continue
 			}
 			a.Channels = append(a.Channels, add.Channel{Name: cfg.Channels[i].Name, Spool: spool.Dirs{Base: config.ChannelSpool(base, i), Name: spool.AddName}, Owners: ow})

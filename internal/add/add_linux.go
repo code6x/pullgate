@@ -93,6 +93,9 @@ type Adder struct {
 	// SSHKeygen is the ssh-keygen program; "" or a name that is not a
 	// full path is /usr/bin/ssh-keygen.
 	SSHKeygen string
+	// ChannelLeftOut: a channel of listener.toml is not in Channels (its
+	// user cannot be looked up), so its inbox is not read: no Apply.
+	ChannelLeftOut bool
 
 	noConfig bool
 }
@@ -228,7 +231,9 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	var decisions []pending
-	inboxErr := false
+	// A channel that is left out (its user cannot be looked up) may
+	// hold a Skip too.
+	inboxErr := a.ChannelLeftOut
 	for _, c := range a.Channels {
 		es, err := c.Spool.TakeApprovals(c.Owners.ListenerUID, 64)
 		for _, e := range es {
@@ -238,6 +243,9 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 			// A Skip may be in it: no Apply in this start.
 			inboxErr = true
 			a.Log.Error("the inbox of a channel cannot be read", "channel", c.Name, "err", err)
+		} else if c.Spool.HasInbox() {
+			// More taps than one take reads: the rest may hold a Skip.
+			inboxErr = true
 		}
 	}
 	res := ResNothing
@@ -607,6 +615,8 @@ func (a *Adder) questionKey(ctx context.Context, r *Request) (string, string, er
 		made = true
 	} else if err != nil {
 		return "", "", err
+	} else if _, perr := os.Lstat(key + ".pub"); perr != nil {
+		return "", "", fmt.Errorf("%s has no %s.pub, which the add needs. Fix: as root, run ssh-keygen -y -f %s > %s.pub, then send /add", key, key, key, key)
 	}
 	if err := safedir.CheckFile(key, a.UID, true); err != nil {
 		if made {
@@ -665,6 +675,11 @@ func (a *Adder) makeKey(ctx context.Context, prog, name, key string) error {
 	return nil
 }
 
+func sha256Of(b []byte) []byte {
+	h := sha256.Sum256(b)
+	return h[:]
+}
+
 // keyHash is the SHA-256 of the private key file that root made for a
 // question: Skip and expiry remove only that same file.
 func keyHash(path string) (string, error) {
@@ -683,8 +698,8 @@ func keyHash(path string) (string, error) {
 func (a *Adder) removeKey(name, hash string) {
 	key := filepath.Join(a.ConfigDir, name+".key")
 	if hash != "" {
-		if _, err := os.Lstat(filepath.Join(a.ConfigDir, name+".toml")); err == nil {
-			a.Log.Warn("the deploy key made for the question is kept: an instance uses it now", "file", key)
+		if _, err := os.Lstat(filepath.Join(a.ConfigDir, name+".toml")); !errors.Is(err, fs.ErrNotExist) {
+			a.Log.Warn("the deploy key made for the question is kept: an instance may use it now", "file", key)
 			return
 		}
 		if h, err := keyHash(key); err != nil || h != hash {
@@ -893,8 +908,9 @@ func (a *Adder) decide(ctx context.Context, st *State, ps []pending, inboxErr bo
 	}
 	if inboxErr {
 		a.Log.Warn("Apply not used: an inbox could not be read, and it may hold a Skip", "question", q.ID)
-		a.reply(q.ID, "The Apply was not used: an inbox of the host could not be read, and it may hold a Skip. Nothing was added. Tap Apply again; if this stays, run pullgate doctor on the host.")
-		return ResNothing, nil
+		a.close(st, q, "not used: an inbox could not be read")
+		a.reply(q.ID, "The Apply was not used: an inbox of the host could not be read, and it may hold a Skip. Nothing was added. Send /add to ask again; if this stays, run pullgate doctor on the host.")
+		return ResNothing, a.save(st)
 	}
 	// The code works once.
 	st.Question = nil
@@ -958,13 +974,19 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 	}
 	done := q.Path + DoneSuffix
 	where := "The request is now " + message.Code(done) + "."
-	if g, gerr := ReadFile(q.Path, a.UID); gerr != nil || g.SHA256 != q.SHA256 {
-		// Root changed the file while the add ran: it is a new request.
-		where = "The request " + message.Code(q.Path) + " changed while the add ran; it is kept as a new request."
-		a.Log.Warn("the request changed while the add ran; it is not marked done", "file", q.Path)
-	} else if err := os.Rename(q.Path, done); err != nil {
+	// Rename first, then check what was renamed: a file that root
+	// changed while the add ran goes back as a new request.
+	if err := os.Rename(q.Path, done); err != nil {
 		where = "The request " + message.Code(q.Path) + " could not be renamed to .done; remove it as root."
 		a.Log.Error("mark the request as done", "file", q.Path, "err", err)
+	} else if b, rerr := os.ReadFile(done); rerr != nil || hex.EncodeToString(sha256Of(b)) != q.SHA256 { //nolint:gosec // root's own folder
+		where = "The request " + message.Code(q.Path) + " changed while the add ran; it is kept as a new request."
+		a.Log.Warn("the request changed while the add ran; it is not marked done", "file", q.Path)
+		if _, lerr := os.Lstat(q.Path); errors.Is(lerr, fs.ErrNotExist) {
+			if err := os.Rename(done, q.Path); err != nil {
+				a.Log.Error("put the changed request back", "file", done, "err", err)
+			}
+		}
 	}
 	if st.Done == nil {
 		st.Done = map[string]Mark{}
