@@ -55,7 +55,14 @@ func newFix(t *testing.T) *fix {
 	}
 	keygen := filepath.Join(d, "bin", "ssh-keygen")
 	// A fake ssh-keygen: the file after -f, and its .pub.
-	script := "#!/bin/sh\nwhile [ $# -gt 1 ]; do shift; done\nprintf 'PRIVATE\\n' >\"$1\"\nprintf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample pullgate-example-app\\n' >\"$1.pub\"\n"
+	// With -y: a public line made from the second line of the key.
+	script := `#!/bin/sh
+for a; do [ "$a" = -y ] && y=1; done
+while [ $# -gt 1 ]; do shift; done
+if [ -n "$y" ]; then printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample%s pullgate\n' "$(sed -n 2p "$1")"; exit 0; fi
+printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\nMADE\n' >"$1"
+printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleMADE pullgate-example-app\n' >"$1.pub"
+`
 	if err := os.WriteFile(keygen, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -198,11 +205,11 @@ func TestAddWithATap(t *testing.T) {
 	if !has(q, "add of an instance", "example-host", "⚠ add <b>example-app</b>", "example-org/example-recipe v1.2.3",
 		"run as root", sum, "verify-gh passed", ".github/workflows/release.yml", "refs/heads/main",
 		"git@github.com:example-org/example-app-config.git", "hosts/example-host", p,
-		"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample", "do not tick Allow write access",
+		"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleMADE", "do not tick Allow write access",
 		"https://github.com/example-org/example-app-config/settings/keys/new") {
 		t.Fatalf("question text:\n%s", q.Text)
 	}
-	if strings.Contains(q.Text, "PRIVATE") {
+	if strings.Contains(q.Text, "PRIVATE KEY") {
 		t.Fatal("the private key shows in the question")
 	}
 	key := filepath.Join(f.etc, name+".key")
@@ -572,11 +579,12 @@ func TestAddSharedKeyAndKeptKey(t *testing.T) {
 
 	g := newFix(t)
 	key := filepath.Join(g.etc, name+".key")
-	_ = os.WriteFile(key, []byte("PRIVATE\n"), 0o600)
-	_ = os.WriteFile(key+".pub", []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKept kept\n"), 0o600)
+	_ = os.WriteFile(key, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nKept\n"), 0o600)
+	// A .pub of another key is never shown: the line comes from the key.
+	_ = os.WriteFile(key+".pub", []byte("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOther other\n"), 0o600)
 	g.req(name+".toml", goodReq)
 	q = g.ask()
-	if !has(q, "AAAAC3NzaC1lZDI1NTE5AAAAIKept") {
+	if !has(q, "AAAAC3NzaC1lZDI1NTE5AAAAIExampleKept") || has(q, "IOther") {
 		t.Fatalf("question: %s", q.Text)
 	}
 	g.tap(q.Code, "skip", owner)
@@ -691,6 +699,7 @@ func TestSameRepo(t *testing.T) {
 		{"git@github.com:o/r.git", "ssh://git@github.com/o/r"},
 		{"git@github.com:o/r", "git@github.com:o/r.git/"},
 		{"/srv/git/r.git", "/srv/git/r"},
+		{"/srv/git/r", "file:///srv/git/r.git"},
 	} {
 		if !sameRepo(c[0], c[1]) {
 			t.Errorf("%q and %q are the same repo", c[0], c[1])
@@ -706,5 +715,82 @@ func TestSameRepo(t *testing.T) {
 	}
 	if nested("a", "ab") || nested("a/b", "a/c") {
 		t.Error("not nested")
+	}
+}
+
+// TestAddKeyChangedBeforeApply: Apply refuses when the key made for the
+// question is not the same file any more.
+func TestAddKeyChangedBeforeApply(t *testing.T) {
+	f := newFix(t)
+	f.req(name+".toml", goodReq)
+	q := f.ask()
+	if err := os.WriteFile(filepath.Join(f.etc, name+".key"), []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nSWAP\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.tap(q.Code, "apply", owner)
+	f.run()
+	if len(f.runs) != 0 {
+		t.Fatal("bootstrap ran with a swapped key")
+	}
+	if ms := f.out(); len(ms) == 0 || !has(ms[0], "Not added", "deploy key") {
+		t.Fatalf("want 'Not added': %+v", ms)
+	}
+}
+
+// TestAddKeyRaceKeepsTheOtherKey: a key that comes up while ssh-keygen
+// runs is never replaced or removed.
+func TestAddKeyRaceKeepsTheOtherKey(t *testing.T) {
+	f := newFix(t)
+	key := filepath.Join(f.etc, name+".key")
+	slow := filepath.Join(f.dir, "bin", "slow-keygen")
+	script := "#!/bin/sh\nfor a; do [ \"$a\" = -y ] && exit 1; done\nprintf 'OTHER\\n' >" + key + "\nexec " + f.a.SSHKeygen + " \"$@\"\n"
+	if err := os.WriteFile(slow, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.a.SSHKeygen = slow
+	f.req(name+".toml", goodReq)
+	if res := f.run(); res != ResFailed {
+		t.Fatalf("want not asked, got %s", res)
+	}
+	if b, err := os.ReadFile(key); err != nil || string(b) != "OTHER\n" {
+		t.Fatalf("the other key was changed or removed: %q %v", b, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(f.etc, ".add-key-*")); len(left) != 0 {
+		t.Fatalf("a temporary key folder is left: %v", left)
+	}
+}
+
+// TestAddRequestChangedWhileAdding: a request that root changed while
+// the add ran is not marked done; a late failure says what is left.
+func TestAddRequestChangedWhileAdding(t *testing.T) {
+	f := newFix(t)
+	p := f.req(name+".toml", goodReq)
+	q := f.ask()
+	f.a.RunBootstrap = func(context.Context, *bootstrap.Options) error {
+		f.req(name+".toml", goodReq+"branch = \"prod\"\n")
+		return nil
+	}
+	f.tap(q.Code, "apply", owner)
+	if res := f.run(); res != ResAdded && res != ResFailed && res != ResAsked { // the fake bootstrap wrote no config, so the new request is asked
+		t.Fatalf("got %s", res)
+	}
+	if !exists(p) || exists(p+DoneSuffix) {
+		t.Fatal("a changed request was marked done")
+	}
+	if ms := f.out(); len(ms) == 0 || !has(ms[0], "changed while the add ran") {
+		t.Fatalf("want the note: %+v", ms)
+	}
+
+	g := newFix(t)
+	g.req(name+".toml", goodReq)
+	q = g.ask()
+	g.a.RunBootstrap = func(context.Context, *bootstrap.Options) error {
+		_ = os.WriteFile(filepath.Join(g.etc, name+".toml"), []byte("x"), 0o600)
+		return errors.New("doctor found a problem")
+	}
+	g.tap(q.Code, "apply", owner)
+	g.run()
+	if ms := g.out(); len(ms) == 0 || !has(ms[0], "Some steps were done", "pullgate doctor") {
+		t.Fatalf("want the note of a partial add: %+v", ms)
 	}
 }
