@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -184,6 +185,9 @@ func (a *Adder) ensure() error {
 	}
 	if !fi.IsDir() {
 		return fmt.Errorf("%s is not a directory. Fix: remove it", p)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != a.UID {
+		return fmt.Errorf("%s is not owned by root. Fix: as root, remove it (an open add question is lost), then start pullgate-add.service", p)
 	}
 	if err := os.Chmod(p, 0o700); err != nil {
 		return err
@@ -650,13 +654,23 @@ func (a *Adder) questionKey(ctx context.Context, r *Request) (string, string, er
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C"}
 	out, err := cmd.Output()
 	line := strings.TrimSpace(string(out))
-	if err != nil || strings.ContainsAny(line, "\n\r") || len(line) > 512 || !strings.HasPrefix(line, "ssh-") {
+	if err != nil || len(line) > 2048 || !strings.HasPrefix(line, "ssh-") || !plainLine(line) {
 		if made {
 			a.removeKey(r.Name, hash)
 		}
 		return "", "", fmt.Errorf("the public key of %s cannot be read (ssh-keygen -y). Fix: check the key, or remove %s and %s.pub as root, then send /add", key, key, key)
 	}
 	return line, hash, nil
+}
+
+// plainLine is true for printable ASCII; spaces are allowed.
+func plainLine(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < ' ' || s[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // makeKey makes the key pair in a new private folder next to key, then
@@ -781,6 +795,10 @@ func (a *Adder) ask(st *State, f *File, pv *bootstrap.Preview, key, hash string,
 	return ResAsked, nil
 }
 
+// full shows a value of the request in full, in <code>: Parse let only
+// short printable ASCII through, so nothing is cut.
+func full(s string) string { return "<code>" + html.EscapeString(s) + "</code>" }
+
 // questionText is the question, without the head: what the tap adds.
 func (a *Adder) questionText(q *Question, r *Request, pv *bootstrap.Preview, key string) string {
 	src := pv.Source
@@ -791,24 +809,24 @@ func (a *Adder) questionText(q *Question, r *Request, pv *bootstrap.Preview, key
 	}
 	lines := []string{
 		"⚠ add <b>" + esc(r.Name) + "</b>: " + esc(src.Slug()) + " v" + esc(src.Version) + " (its setup and apply run as root)",
-		"Recipe: " + message.Code(r.Recipe),
+		"Recipe: " + full(r.Recipe),
 		"File: " + message.Code(src.File) + ", SHA-256 " + message.Code(pv.SHA256),
-		"Verifier: code6x.pullgate/verify-gh passed: repo " + message.Code(src.Slug()) + ", signer workflow " + message.Code(pv.Workflow) + ", ref " + message.Code("refs/heads/main"),
+		"Verifier: code6x.pullgate/verify-gh passed: repo " + full(src.Slug()) + ", signer workflow " + full(pv.Workflow) + ", ref " + full("refs/heads/main"),
 		"Recipe instance: " + message.Code(pv.Instance),
-		"Repo: " + message.Code(r.Repo) + ", branch " + message.Code(r.Branch) + ", folder " + esc(dir),
+		"Repo: " + full(r.Repo) + ", branch " + full(r.Branch) + ", folder " + esc(dir),
 	}
 	if r.KnownHosts != "" {
-		lines = append(lines, "Host keys: "+message.Code(r.KnownHosts))
+		lines = append(lines, "Host keys: "+full(r.KnownHosts))
 	}
 	lines = append(lines, "Request: "+message.Code(q.Path))
 	switch {
 	case key != "":
-		lines = append(lines, "", "Add this deploy key on the git host first, <b>read-only: do not tick Allow write access</b>:", message.Code(key))
+		lines = append(lines, "", "Add this deploy key on the git host first, <b>read-only: do not tick Allow write access</b>:", full(key))
 		if u := deployKeyURL(r.Repo); u != "" {
 			lines = append(lines, "GitHub: "+esc(u))
 		}
 	case r.DeployKey != "":
-		lines = append(lines, "", "Shared key: "+message.Code(r.DeployKey)+", no new key.")
+		lines = append(lines, "", "Shared key: "+full(r.DeployKey)+", no new key.")
 	default:
 		lines = append(lines, "", "A local repo: no deploy key.")
 	}
@@ -965,8 +983,10 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 			err = errors.New(why)
 		}
 	}
+	var hosts []byte
 	if err == nil && f.Request.KnownHosts != "" {
-		if b, kerr := os.ReadFile(f.Request.KnownHosts); kerr != nil || hex.EncodeToString(sha256Of(b)) != q.HostsSum {
+		var kerr error
+		if hosts, kerr = os.ReadFile(f.Request.KnownHosts); kerr != nil || hex.EncodeToString(sha256Of(hosts)) != q.HostsSum {
 			err = errors.New("the known_hosts file changed after the question")
 		}
 	}
@@ -990,6 +1010,23 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 	a.Log.Info("adding", "name", q.Name, "approver", who, "request", q.Path)
 	o := a.options(f.Request)
 	o.KeyMade = q.KeyMade
+	if hosts != nil {
+		// Bootstrap reads the host keys that the owner approved, from a
+		// private copy, not the file that root may change meanwhile.
+		tmp, terr := os.MkdirTemp(a.ConfigDir, ".add-hosts-")
+		if terr == nil {
+			defer func() { _ = os.RemoveAll(tmp) }()
+			kh := filepath.Join(tmp, "known_hosts")
+			if terr = os.WriteFile(kh, hosts, 0o600); terr == nil { //nolint:gosec // a new private folder of root
+				o.Instances[0].KnownHosts = kh
+			}
+		}
+		if terr != nil {
+			a.Log.Error("copy the approved known_hosts", "err", terr)
+			a.reply(q.ID, "Not added: the approved host keys could not be copied: "+message.Reason(terr.Error())+". Send /add to ask again.")
+			return ResRefused, a.save(st)
+		}
+	}
 	if err := run(ctx, o); err != nil {
 		if st.Failed == nil {
 			st.Failed = map[string]Mark{}
@@ -1096,7 +1133,17 @@ func (a *Adder) load() (*State, error) {
 	s := &State{}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(s); err != nil {
+	err = dec.Decode(s)
+	if err == nil && dec.More() {
+		err = errors.New("data after the object")
+	}
+	if err == nil {
+		var extra json.RawMessage
+		if derr := dec.Decode(&extra); !errors.Is(derr, io.EOF) {
+			err = errors.New("data after the object")
+		}
+	}
+	if err != nil {
 		return nil, fmt.Errorf("the add state %s is broken: %w. Fix: remove it; an open add question then stops working", a.stateFile(), err)
 	}
 	if s.NextID < 1 {

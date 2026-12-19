@@ -615,10 +615,16 @@ func TestParse(t *testing.T) {
 		"a relative key":          goodReq + "deploy_key = \"x.key\"\n",
 		"a known_hosts not clean": goodReq + "known_hosts = \"/etc/../x\"\n",
 		"a bad recipe instance":   strings.Replace(goodReq, `recipe_instance = "app"`, `recipe_instance = "A B"`, 1),
+		"a repo with a password":  strings.Replace(goodReq, "git@github.com:example-org/example-app-config.git", "ssh://git:hunter2@git.example.com/x.git", 1),
+		"a repo too long":         strings.Replace(goodReq, "example-app-config", strings.Repeat("x", MaxField), 1),
+		"a repo with a space":     strings.Replace(goodReq, "example-app-config", "example app", 1),
+		"a repo_dir not ASCII":    strings.Replace(goodReq, "hosts/example-host", "hosts/é", 1),
 	}
 	for what, b := range bad {
 		if _, err := Parse("x", []byte(b)); err == nil {
 			t.Errorf("%s: parsed", what)
+		} else if strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%s: the error shows the password", what)
 		}
 	}
 }
@@ -626,7 +632,7 @@ func TestParse(t *testing.T) {
 // TestAddBrokenState: a state file with an unknown field or broken JSON
 // stops the start, with how to fix it; nothing is asked.
 func TestAddBrokenState(t *testing.T) {
-	for _, b := range []string{"{", `{"next_id":1,"extra":true}`} {
+	for _, b := range []string{"{", `{"next_id":1,"extra":true}`, `{"next_id":1}{"next_id":2}`, `{"next_id":1} x`} {
 		f := newFix(t)
 		f.req(name+".toml", goodReq)
 		if err := os.WriteFile(f.a.stateFile(), []byte(b), 0o600); err != nil {
@@ -868,5 +874,50 @@ func TestAddKnownHosts(t *testing.T) {
 	g.req(name+".toml", goodReq+"known_hosts = \""+kh+"\"\n")
 	if res := g.run(); res != ResFailed {
 		t.Fatalf("a writable known_hosts was asked: %s", res)
+	}
+}
+
+// TestAddKnownHostsCopy: bootstrap reads the approved host keys from a
+// private copy, and the copy is gone after the add.
+func TestAddKnownHostsCopy(t *testing.T) {
+	f := newFix(t)
+	kh := filepath.Join(f.etc, "git.example.com.known_hosts")
+	if err := os.WriteFile(kh, []byte("git.example.com ssh-ed25519 AAAA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.req(name+".toml", goodReq+"known_hosts = \""+kh+"\"\n")
+	q := f.ask()
+	var seen, used string
+	f.a.RunBootstrap = func(_ context.Context, o *bootstrap.Options) error {
+		used = o.Instances[0].KnownHosts
+		b, _ := os.ReadFile(used)
+		seen = string(b)
+		return nil
+	}
+	f.tap(q.Code, "apply", owner)
+	if res := f.run(); res != ResAdded {
+		t.Fatalf("got %s", res)
+	}
+	if used == kh || !strings.Contains(used, ".add-hosts-") || seen != "git.example.com ssh-ed25519 AAAA\n" {
+		t.Fatalf("bootstrap read %q: %q", used, seen)
+	}
+	if exists(used) {
+		t.Fatal("the private copy is left")
+	}
+}
+
+// TestAddLongKeyIsShownInFull: an RSA public line is not cut.
+func TestAddLongKeyIsShownInFull(t *testing.T) {
+	f := newFix(t)
+	long := "ssh-rsa " + strings.Repeat("A", 700) + " pullgate"
+	keygen := filepath.Join(f.dir, "bin", "rsa-keygen")
+	script := "#!/bin/sh\nfor a; do [ \"$a\" = -y ] && { echo '" + long + "'; exit 0; }; done\nexec " + f.a.SSHKeygen + " \"$@\"\n"
+	if err := os.WriteFile(keygen, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.a.SSHKeygen = keygen
+	f.req(name+".toml", goodReq)
+	if q := f.ask(); !has(q, long) {
+		t.Fatalf("the key is cut: %s", q.Text)
 	}
 }

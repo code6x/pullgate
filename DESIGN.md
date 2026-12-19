@@ -5198,7 +5198,10 @@ known_hosts = "/etc/pullgate/git.example.com.known_hosts"   # optional
 ```
 
 These are the fields of an entry of `instances.toml` (section 23) and of
-`bootstrap --add --recipe` (section 20). A request with a test server
+`bootstrap --add --recipe` (section 20). Each value is at most 300
+characters of printable ASCII with no space, so the question shows it in
+full; a URL with a password (`user:password@`) is refused and never
+shown. A request with a test server
 URL (`http://127.0.0.1:PORT`) is refused unless `listener.toml` has
 `[add] test_server = true`, for tests only.
 
@@ -5275,7 +5278,8 @@ requests and the taps of every channel. Then:
    inbox may hold a Skip): the question closes, and `/add` asks again.
    Then it runs the steps
    of `bootstrap --add --recipe` with the request's fields and the
-   pinned SHA-256, and the instance must be new (no `NAME.toml`, no
+   pinned SHA-256, the host keys of the question (from a private copy of
+   the approved `known_hosts`), and the instance must be new (no `NAME.toml`, no
    record; checked again right before the setup): the recipe is fetched
    and checked again, the users,
    the setup of the recipe as root, the config, doctor, and the units.

@@ -80,6 +80,20 @@ func Parse(what string, b []byte) (*Request, error) {
 	if r.Branch == "" {
 		r.Branch = "main"
 	}
+	// Each field is shown in full in the question, so it must be short
+	// and plain: printable ASCII, no space. A URL with a password is
+	// refused, and never shown.
+	for _, f := range []struct{ key, v string }{
+		{"recipe", r.Recipe}, {"repo", r.Repo}, {"branch", r.Branch}, {"repo_dir", r.RepoDir},
+		{"deploy_key", r.DeployKey}, {"known_hosts", r.KnownHosts}, {"signer_workflow", r.SignerWorkflow},
+	} {
+		if len(f.v) > MaxField || !plain(f.v) {
+			return nil, fmt.Errorf("%s: %s is longer than %d characters or has a character that is not printable ASCII (or a space). Fix: give a plain value", what, f.key, MaxField)
+		}
+	}
+	if hasPassword(r.Repo) || hasPassword(r.Recipe) {
+		return nil, fmt.Errorf("%s: a URL holds a password (user:password@). Fix: use a deploy key, and remove the password from the file", what)
+	}
 	if r.SignerWorkflow == "" {
 		r.SignerWorkflow = recipe.DefaultWorkflow
 	}
@@ -122,6 +136,31 @@ func Parse(what string, b []byte) (*Request, error) {
 		}
 	}
 	return &r, nil
+}
+
+// MaxField is the most characters of one field of a request: the
+// question shows each one in full.
+const MaxField = 300
+
+// plain is true for printable ASCII with no space.
+func plain(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] <= ' ' || s[i] >= 0x7f {
+			return false
+		}
+	}
+	return true
+}
+
+// hasPassword is true for a URL with user:password@ before its host.
+func hasPassword(u string) bool {
+	rest := u
+	if _, after, ok := strings.Cut(u, "://"); ok {
+		rest = after
+	}
+	host, _, _ := strings.Cut(rest, "/")
+	user, _, ok := strings.Cut(host, "@")
+	return ok && strings.Contains(user, ":")
 }
 
 // File is a request file as root read it: its path, its content, the
