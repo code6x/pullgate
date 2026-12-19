@@ -51,6 +51,14 @@ gh_sha256_arm64=7862c86c72f43df3a2d93ddde6f473285b4e2af61b494849846827e513ef6484
 # it is there but another user can change it, the script stops.
 host_gh=/usr/bin/gh
 
+# The folder where the script keeps the pinned gh that it downloaded and
+# checked: $gh_keep_dir/$gh_version/gh, with the SHA-256 of that file in
+# gh.sha256 next to it (DESIGN.md section 16). pullgate checks a recipe
+# with this copy when the host has no good gh, and the script uses it
+# instead of a new download. The folders and the files are root's, and
+# only root can change them. internal/ghkeep reads the same folder.
+gh_keep_dir=/usr/local/lib/pullgate/gh
+
 # The oldest gh that --gh, or the gh of the host, may be. Older versions have known bugs in
 # gh attestation verify (GHSA-fgw4-v983-mgp8, GHSA-8xvp-7hj6-mcj9). Newer
 # advisories (GHSA-mm27-mwq9-fr5g, GHSA-wjmr-j3rp-mh2g, GHSA-4mq3-hpgx-9cx8)
@@ -165,6 +173,9 @@ cleanup() {
 	fi
 	if [ -n "$tmp" ]; then
 		rm -rf "$tmp" || :
+	fi
+	if [ -n "$keep_tmp" ]; then
+		rm -rf "$keep_tmp" || :
 	fi
 	return 0
 }
@@ -845,6 +856,215 @@ read_gh_version() {
 	fi
 }
 
+# entry_safe is check_entry that returns 1 instead of stopping the
+# script. The kept gh uses it: a kept copy that fails a check is not used,
+# and the script downloads the pinned gh instead.
+entry_safe() {
+	es_stat=$(stat -c '%u %a' "$1" 2>/dev/null) || return 1
+	es_owner=${es_stat%% *}
+	es_mode=${es_stat#* }
+	case $es_owner$es_mode in
+	'' | *[!0-9]*) return 1 ;;
+	esac
+	if [ "$es_owner" != 0 ] && [ "$es_owner" != "$uid" ]; then
+		return 1
+	fi
+	if [ "$((0$es_mode & 022))" != 0 ]; then
+		if [ "$2" != shared ] || [ ! -d "$1" ] || [ "$((0$es_mode & 01000))" = 0 ]; then
+			return 1
+		fi
+	fi
+	return 0
+}
+
+# tree_safe is check_tree that returns 1 instead of stopping the script.
+tree_safe() {
+	ts_path=$1
+	entry_safe "$ts_path" "$2" || return 1
+	while [ "$ts_path" != / ]; do
+		ts_path=${ts_path%/*}
+		if [ -z "$ts_path" ]; then
+			ts_path=/
+		fi
+		entry_safe "$ts_path" shared || return 1
+	done
+}
+
+# kept_gh_ok reports whether the kept copy of the pinned gh can be used,
+# and runs nothing: the folder $gh_keep_dir/$gh_version and its files gh
+# and gh.sha256 are not links, only $owners can change them and the
+# folders above them, and the SHA-256 of gh is the one recorded in
+# gh.sha256 when it was kept. It sets kept_gh to the path of gh, or
+# kept_why to the reason why the copy is not used.
+kept_gh_ok() {
+	kept_gh=
+	kept_why=
+	if [ ! -d "$gh_keep_dir" ]; then
+		kept_why="there is no $gh_keep_dir"
+		return 1
+	fi
+	kept_root=$(cd -P -- "$gh_keep_dir" 2>/dev/null && pwd -P) || {
+		kept_why="cannot read $gh_keep_dir"
+		return 1
+	}
+	if [ "$kept_root" != "$gh_keep_dir" ]; then
+		kept_why="$gh_keep_dir or a folder above it is a link; pullgate uses only a path with no links"
+		return 1
+	fi
+	kept_dir=$kept_root/$gh_version
+	if [ ! -e "$kept_dir" ] && [ ! -L "$kept_dir" ]; then
+		kept_why="there is no kept copy in $kept_dir"
+		return 1
+	fi
+	if [ -L "$kept_dir" ] || [ ! -d "$kept_dir" ] || [ -L "$kept_dir/gh" ] || [ ! -f "$kept_dir/gh" ] ||
+		[ -L "$kept_dir/gh.sha256" ] || [ ! -f "$kept_dir/gh.sha256" ]; then
+		kept_why="$kept_dir, its gh or its gh.sha256 is a link or missing"
+		return 1
+	fi
+	if ! tree_safe "$kept_dir/gh" own || ! entry_safe "$kept_dir" own || ! entry_safe "$kept_dir/gh.sha256" own; then
+		kept_why="a user other than $owners can change $kept_dir/gh or a folder above it"
+		return 1
+	fi
+	kept_want=
+	IFS= read -r kept_want <"$kept_dir/gh.sha256" || :
+	case $kept_want in
+	*[!0-9a-f]*) kept_want= ;;
+	esac
+	if [ "${#kept_want}" != 64 ]; then
+		kept_why="$kept_dir/gh.sha256 holds no SHA-256"
+		return 1
+	fi
+	kept_have=$(sha256sum <"$kept_dir/gh") || {
+		kept_why="cannot compute the SHA-256 of $kept_dir/gh"
+		return 1
+	}
+	if [ "${kept_have%% *}" != "$kept_want" ]; then
+		kept_why="the SHA-256 of $kept_dir/gh is not the one recorded in gh.sha256, so the file changed after it was kept"
+		return 1
+	fi
+	kept_gh=$kept_dir/gh
+}
+
+# keep_gh runs at the end of a good run. When this run downloaded the
+# pinned gh and checked its SHA-256, it keeps that file as
+# $gh_keep_dir/$gh_version/gh (keep_new_gh). Then it removes the kept
+# copies of other versions. A failure here is only a warning: the work
+# of the run is done, and the next run tries again.
+keep_gh() {
+	if [ -n "$gh_downloaded" ]; then
+		if ! keep_new_gh; then
+			say "Warning: the pinned gh is not kept: $keep_why. A recipe check on a host with no good gh fails until it is kept; the next check of /update, or this script, tries again."
+		fi
+	fi
+	remove_old_gh
+}
+
+# keep_new_gh writes the checked gh into a new folder in $gh_keep_dir
+# and renames that folder to $gh_version, so a half copy is never used.
+# A kept copy that failed kept_gh_ok is replaced; it never ran.
+keep_new_gh() {
+	keep_parent=${gh_keep_dir%/*}
+	for kd in "$keep_parent" "$gh_keep_dir"; do
+		if [ ! -d "$kd" ]; then
+			if [ -e "$kd" ] || [ -L "$kd" ] || ! mkdir -m 0755 "$kd"; then
+				keep_why="cannot make the folder $kd"
+				return 1
+			fi
+		fi
+	done
+	kept_root=$(cd -P -- "$gh_keep_dir" 2>/dev/null && pwd -P) || {
+		keep_why="cannot read $gh_keep_dir"
+		return 1
+	}
+	if [ "$kept_root" != "$gh_keep_dir" ]; then
+		keep_why="$gh_keep_dir or a folder above it is a link; make it a real folder of root"
+		return 1
+	fi
+	if ! tree_safe "$kept_root" own; then
+		keep_why="a user other than $owners can change $kept_root or a folder above it"
+		return 1
+	fi
+	keep_tmp=$(mktemp -d "$kept_root/.new.XXXXXXXX") || {
+		keep_why="cannot make a folder in $kept_root; check the free space"
+		keep_tmp=
+		return 1
+	}
+	if ! install -m 0755 "$gh" "$keep_tmp/gh"; then
+		keep_why="cannot copy gh into $keep_tmp; check the free space"
+		return 1
+	fi
+	keep_sum=$(sha256sum <"$keep_tmp/gh") || {
+		keep_why="cannot compute the SHA-256 of $keep_tmp/gh"
+		return 1
+	}
+	keep_sum=${keep_sum%% *}
+	if [ "$keep_sum" != "$gh_unpacked_sha256" ]; then
+		keep_why="the copy in $keep_tmp is not the file that was unpacked from the checked tarball"
+		return 1
+	fi
+	if ! printf '%s\n' "$keep_sum" >"$keep_tmp/gh.sha256" || ! chmod 0644 "$keep_tmp/gh.sha256" || ! chmod 0755 "$keep_tmp"; then
+		keep_why="cannot write $keep_tmp/gh.sha256"
+		return 1
+	fi
+	if [ "$uid" = 0 ] && ! chown 0:0 "$keep_tmp" "$keep_tmp/gh" "$keep_tmp/gh.sha256"; then
+		keep_why="cannot make $keep_tmp owned by root"
+		return 1
+	fi
+	sync -- "$keep_tmp/gh" "$keep_tmp/gh.sha256" 2>/dev/null || sync || :
+	kept_dir=$kept_root/$gh_version
+	if [ -e "$kept_dir" ] || [ -L "$kept_dir" ]; then
+		say "Replacing the kept gh in $kept_dir, which is not used: $kept_why."
+		keep_old=$(mktemp -d "$kept_root/.old.XXXXXXXX") || {
+			keep_why="cannot make a folder in $kept_root"
+			return 1
+		}
+		if ! mv -f -- "$kept_dir" "$keep_old/" || ! rm -rf -- "$keep_old"; then
+			keep_why="cannot remove the old $kept_dir"
+			return 1
+		fi
+	fi
+	if ! mv -T -- "$keep_tmp" "$kept_dir"; then
+		keep_why="cannot rename $keep_tmp to $kept_dir"
+		return 1
+	fi
+	keep_tmp=
+	sync -- "$kept_root" 2>/dev/null || sync || :
+	say "Kept the pinned gh $gh_version as $kept_dir/gh (SHA-256 $keep_sum)."
+}
+
+# remove_old_gh removes the kept copies of other versions of gh, and
+# folders that a run that stopped left behind. It runs only at the end of
+# a good run, and only when the kept copy of this pin passes
+# kept_gh_ok: so a host always keeps one good copy. A pullgate whose own
+# pin has no copy uses the newest other one (DESIGN.md section 19).
+remove_old_gh() {
+	if ! kept_gh_ok; then
+		return 0
+	fi
+	if ! tree_safe "$kept_root" own; then
+		return 0
+	fi
+	for ro in "$kept_root"/* "$kept_root"/.new.* "$kept_root"/.old.*; do
+		ro_name=${ro##*/}
+		if [ ! -e "$ro" ] && [ ! -L "$ro" ]; then
+			continue
+		fi
+		case $ro_name in
+		.new.???????? | .old.????????) ;;
+		*)
+			if ! is_version "$ro_name" || [ "$ro_name" = "$gh_version" ]; then
+				continue
+			fi
+			;;
+		esac
+		if rm -rf -- "$ro"; then
+			say "Removed $ro: pullgate now uses the pinned gh $gh_version."
+		else
+			say "Warning: cannot remove $ro; remove it as root."
+		fi
+	done
+}
+
 # get_gh sets gh to the gh that checks the attestation: the one of --gh,
 # which check_paths checked; else the gh of the host, which check_paths
 # checked, when it is $gh_min_version or newer; else gh $gh_version,
@@ -871,9 +1091,17 @@ get_gh() {
 		gh=
 	fi
 	gh_hint=" (check that $gh runs here and is gh $gh_min_version or newer)"
+	if [ -z "$gh" ] && kept_gh_ok; then
+		gh=$kept_gh
+		gh_kind="the kept pinned gh"
+		gh_hint=" (as root, remove ${kept_gh%/gh} and run the script again)"
+	elif [ -z "$gh" ] && [ -e "$gh_keep_dir/$gh_version" ]; then
+		say "Not using the kept gh: $kept_why."
+	fi
 	if [ -z "$gh" ]; then
 		gh_kind="the pinned gh"
 		gh_hint=" (if programs cannot run in $tmp_parent, use --gh, or $tmp_fix)"
+		gh_downloaded=1
 		gh_tarball=gh_${gh_version}_linux_${arch}.tar.gz
 		say "Downloading gh $gh_version to check the attestation."
 		download "https://github.com/cli/cli/releases/download/v$gh_version/$gh_tarball" "$tmp/$gh_tarball" "$max_big" ||
@@ -885,9 +1113,13 @@ get_gh() {
 		tar --no-same-owner -xzf "$tmp/$gh_tarball" -C "$tmp/gh" "gh_${gh_version}_linux_${arch}/bin/gh" </dev/null ||
 			die "cannot take gh out of $gh_tarball; check the free space in $tmp_parent, or give a gh with --gh"
 		gh=$tmp/gh/gh_${gh_version}_linux_${arch}/bin/gh
-		if [ ! -f "$gh" ] || [ ! -x "$gh" ]; then
+		if [ ! -f "$gh" ] || [ ! -x "$gh" ] || [ -L "$gh" ]; then
 			die "$gh_tarball holds no program gh; give a gh with --gh"
 		fi
+		# The SHA-256 of the file as it came out of the checked tarball,
+		# before it runs: keep_new_gh keeps only this file.
+		gh_unpacked_sha256=$(sha256sum <"$gh") || die "cannot compute the SHA-256 of $gh; check that sha256sum works"
+		gh_unpacked_sha256=${gh_unpacked_sha256%% *}
 	fi
 	read_gh_version
 	if [ -z "$gh_ran" ]; then
@@ -1051,6 +1283,9 @@ main() {
 	tarball_sha256=
 	tmp=
 	tmp_target=
+	keep_tmp=
+	gh_downloaded=
+	gh_unpacked_sha256=
 	renaming=
 	renamed=
 	trap cleanup EXIT
@@ -1093,9 +1328,11 @@ main() {
 		fi
 		tell checked "$version" "$tarball_sha256" "$security"
 		say "Every check of pullgate $version passed. --check-only installs nothing."
+		keep_gh
 		exit 0
 	fi
 	install_new
+	keep_gh
 	print_restart
 }
 

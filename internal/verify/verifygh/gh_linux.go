@@ -1,16 +1,27 @@
 package verifygh
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
 
+	"github.com/code6x/pullgate/internal/ghkeep"
 	"github.com/code6x/pullgate/internal/safedir"
 )
 
-// DefaultGH is the path of gh when the settings name none.
-const DefaultGH = "/usr/bin/gh"
+// DefaultGH is the gh of the host. When the settings name no gh,
+// verify-gh uses it when it passes the rule of install.sh, else the kept
+// pinned gh (defaultGH).
+const DefaultGH = ghkeep.HostGH
+
+// defaultGH picks the gh when the settings name none: the host's gh, else
+// the pinned gh that install.sh keeps (DESIGN.md section 19).
+func defaultGH(ctx context.Context) (string, error) {
+	c, err := ghkeep.Rule{UID: uint32(os.Getuid())}.Pick(ctx) //nolint:gosec // a uid fits
+	return c.Path, err
+}
 
 // checkGHFile checks that gh is a regular file of root or of the plugin's
 // user, that no other user can change, in safe folders.

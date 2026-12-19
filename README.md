@@ -65,7 +65,14 @@ the release (with `gh attestation verify`), and the version that the new
 binary prints. It needs `curl`, `tar`, `gzip`, `sed` and GNU coreutils. Without
 `--gh`, it uses the host's `/usr/bin/gh` when only root can change it and
 it is gh 2.93.0 or newer. When `/usr/bin/gh` is missing, older, or prints
-no version, it downloads a pinned gh and checks its SHA-256. When
+no version, it uses the pinned gh that it keeps in
+`/usr/local/lib/pullgate/gh/VERSION/gh`; when there is no good kept copy,
+it downloads the pinned gh, checks its SHA-256, and keeps it there after
+a good run (root's, mode 0755, with its SHA-256 in `gh.sha256`; older
+versions are removed). A kept copy that changed, that is a link, or that
+another user can change is never used: the script downloads gh again and
+replaces it. pullgate checks recipes with the same gh (section
+[Recipes](#recipes)). When
 `/usr/bin/gh` is there but another user owns it or can change it, the
 script stops: fix its owner and mode (`chown root:root`, `chmod go-w`).
 The output names the gh it uses. Distribution packages of gh are often
@@ -424,7 +431,7 @@ The settings, in `/etc/pullgate/listener.toml` (all optional):
 check = false               # no daily look and no notices; /update still works
 listener_user = "pullgate"  # the user of the listener (default "pullgate")
 gh = "/usr/bin/gh"          # the gh that checks the attestation, as install.sh --gh
-                            # (default: the host's /usr/bin/gh, or the pinned gh)
+                            # (default: the host's /usr/bin/gh, or the kept pinned gh)
 ```
 
 `pullgate update` finds the release and gets its files through the
@@ -433,9 +440,9 @@ release source `code6x.pullgate/source-github`
 so the host must reach `api.github.com`, `github.com` and GitHub's
 release storage, where `github.com` redirects the downloads (directly,
 or through the proxy of `https_proxy`). Without `gh`, `install.sh` uses
-the host's `/usr/bin/gh` by the rule of the install above, and
-downloads the pinned gh on each check only when the host has no good
-one; `pullgate doctor` shows which gh `/update` will use (the line
+the host's `/usr/bin/gh` by the rule of the install above, else the
+pinned gh that it keeps; it downloads the pinned gh only when it has no
+good kept copy, and then keeps it, so the next checks download no gh; `pullgate doctor` shows which gh `/update` will use (the line
 `updates gh`). On a slow link with no good `/usr/bin/gh`, set `gh`. Then
 the built-in `install.sh --from-dir` checks those files and downloads no
 release file (only the pinned gh, when it needs it). `install.sh`
@@ -564,8 +571,18 @@ prints is the folder of the recipe.
   and `--deny-self-hosted-runners`, and the signed statement must name
   `FILE.tar.gz` with its SHA-256. `--signer-workflow .github/workflows/NAME.yml`
   names another workflow of the same repo. No flag skips a check.
-  gh must be 2.93.0 or newer, a file of root that only root can change:
-  `/usr/bin/gh`, or `--gh PATH`. gh runs with no token and an empty config.
+  gh must be 2.93.0 or newer, a file of root that only root can change.
+  Without `--gh PATH`, it is the host's `/usr/bin/gh` when it passes,
+  else the pinned gh that `install.sh` keeps in
+  `/usr/local/lib/pullgate/gh/VERSION/gh`, checked against its recorded
+  SHA-256 before it runs. A `/usr/bin/gh` that another user can change
+  stops the fetch. The output says which gh it uses. On a host with no
+  gh and no kept copy, send `/update` in Telegram (its check of the next
+  release keeps the pinned gh, no root shell), or now, as root, run
+  `install.sh --check-only --reinstall` (it keeps the pinned gh and
+  installs nothing).
+  `pullgate recipe update` and `bootstrap --recipe` use the same rule.
+  gh runs with no token and an empty config.
   This check is the verifier `code6x.pullgate/verify-gh`, run as root.
   `--verifier ID` uses another verifier of `/etc/pullgate/plugins.toml`
   instead. It needs `listener.toml`, and the verifier must have
@@ -797,7 +814,8 @@ mode, `on_failure = "pause"`, the commands `pullgate instances check`,
 
 ```toml
 [instances]
-gh = "/usr/bin/gh"   # gh 2.93.0 or newer, a file of root (--gh PATH)
+# gh = "/opt/gh/bin/gh"   # optional (--gh PATH); default: the host's /usr/bin/gh,
+#                         # else the pinned gh that install.sh keeps
 allow = [
   { repo = "example-org/example-recipe", signer_workflow = ".github/workflows/release.yml" },
 ]
@@ -1730,8 +1748,10 @@ The plugins that pullgate ships need no entry: they are the pullgate
 binary itself, and `pullgate update` updates them with it. Add an entry
 only for another plugin, or to change the user or the limits of a shipped
 one. `pullgate doctor` checks each plugin and prints one line for it,
-also for each shipped verifier, with its version (and for verify-gh, a
-note when `/usr/bin/gh` is missing or too old).
+also for each shipped verifier, with its version (and for verify-gh, the
+gh that a recipe fetch uses and why: "the host's gh", or "the pinned gh
+… that install.sh keeps"; a note when neither can be used, and a problem
+when the kept copy changed).
 The rules: [DESIGN.md section 27](DESIGN.md#27-plugins-etcpullgatepluginstoml).
 
 The shipped plugins are the sinks `sink-http` and `sink-github`, the

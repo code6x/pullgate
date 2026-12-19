@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/ghkeep"
+	"github.com/code6x/pullgate/internal/ghkeep/ghkeeptest"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/testgit"
 )
@@ -53,44 +55,57 @@ func TestPluginCatalog(t *testing.T) {
 	}
 }
 
+// The line of verify-gh names the gh that a recipe fetch with no --gh
+// uses, and why: the host's gh, or the pinned gh that install.sh keeps.
+// No gh is a note; a kept copy that changed is a problem, and never runs.
 func TestBuiltinVerifierGH(t *testing.T) {
 	f := newFix(t)
-	old := verifierGH
-	t.Cleanup(func() { verifierGH = old })
-	verifierGH = filepath.Join(f.base, "no-gh")
-	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "a recipe fetch cannot use its gh") {
-		t.Fatalf("a missing gh: %d problems:\n%s", n, f.out.String())
-	}
+	old := verifierRule
+	t.Cleanup(func() { verifierRule = old })
 	dir := testgit.PrivateDir(t)
-	verifierGH = filepath.Join(dir, "gh")
-	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\necho 'gh version 2.100.0 (2026-01-01)'\n"), 0o700); err != nil {
+	verifierRule = ghkeeptest.Rule(t, dir)
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "but a recipe fetch cannot use a gh: no gh can check a recipe: there is no "+verifierRule.HostGH+", and there is no kept copy of the pinned gh") || !strings.Contains(f.out.String(), "Fix: send /update in Telegram") {
+		t.Fatalf("no gh: %d problems:\n%s", n, f.out.String())
+	}
+	good := ghkeeptest.Script("2.100.0", "")
+	kept := ghkeeptest.Keep(t, verifierRule, good)
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "recipe fetch checks each recipe with it, with the pinned gh "+ghkeep.Version+" that install.sh keeps at "+kept+" (there is no "+verifierRule.HostGH+")") {
+		t.Fatalf("the kept gh: %d problems:\n%s", n, f.out.String())
+	}
+	ghkeeptest.Host(t, verifierRule, good)
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "recipe fetch checks each recipe with it, with the host's gh "+verifierRule.HostGH+", gh 2.100.0") {
+		t.Fatalf("a good host gh: %d problems:\n%s", n, f.out.String())
+	}
+	// A host gh that is too old: the kept gh.
+	ghkeeptest.Host(t, verifierRule, ghkeeptest.Script("2.0.0", ""))
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "with the pinned gh "+ghkeep.Version+" that install.sh keeps at "+kept+" (the host's gh "+verifierRule.HostGH+" is gh 2.0.0, older than 2.93.0)") {
+		t.Fatalf("an old host gh: %d problems:\n%s", n, f.out.String())
+	}
+	// A kept copy that changed is a problem, and does not run.
+	if err := os.Remove(verifierRule.HostGH); err != nil {
 		t.Fatal(err)
-	}
-	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "recipe fetch checks each recipe with it, with gh "+verifierGH) {
-		t.Fatalf("a good gh: %d problems:\n%s", n, f.out.String())
-	}
-	// Too old, or writable by others: a note, and no problem.
-	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\necho 'gh version 2.0.0 (2020-01-01)'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "is not gh 2.93.0 or newer") {
-		t.Fatalf("an old gh: %d problems:\n%s", n, f.out.String())
 	}
 	marker := filepath.Join(dir, "ran")
-	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\ntouch "+marker+"\necho 'gh version 2.100.0 (2026-01-01)'\n"), 0o700); err != nil {
+	if err := os.WriteFile(kept, []byte(ghkeeptest.Script("2.100.0", "")+"touch "+marker+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(verifierGH, 0o777); err != nil {
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  verifier code6x.pullgate/verify-gh: ") || !strings.Contains(f.out.String(), "the file changed after it was kept") {
+		t.Fatalf("a changed kept gh: %d problems:\n%s", n, f.out.String())
+	}
+	// A host gh that others can write: a note, and it does not run.
+	ghkeeptest.Keep(t, verifierRule, good)
+	ghkeeptest.Host(t, verifierRule, ghkeeptest.Script("2.100.0", "touch "+marker))
+	if err := os.Chmod(verifierRule.HostGH, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "cannot use its gh: gh: ") {
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "cannot use a gh: the host's gh cannot be used") {
 		t.Fatalf("a gh others can write: %d problems:\n%s", n, f.out.String())
 	}
 	if _, err := os.Stat(marker); err == nil {
-		t.Fatal("a gh that others can write was run")
+		t.Fatal("a gh that fails a check was run")
 	}
 	// The public doctor (/doctor) never runs gh.
-	if err := os.Chmod(verifierGH, 0o700); err != nil {
+	if err := os.Chmod(verifierRule.HostGH, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	_ = RunPublic(context.Background(), f.o)
@@ -102,13 +117,12 @@ func TestBuiltinVerifierGH(t *testing.T) {
 // A gh that hangs does not hold doctor longer than its time limit.
 func TestBuiltinVerifierGHHangs(t *testing.T) {
 	f := newFix(t)
-	oldGH, oldLimit := verifierGH, verifierGHLimit
-	t.Cleanup(func() { verifierGH, verifierGHLimit = oldGH, oldLimit })
-	verifierGH, verifierGHLimit = filepath.Join(testgit.PrivateDir(t), "gh"), 300*time.Millisecond
-	started := filepath.Join(filepath.Dir(verifierGH), "started")
-	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\ntouch "+started+"\nsleep 30\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	oldRule, oldLimit := verifierRule, verifierGHLimit
+	t.Cleanup(func() { verifierRule, verifierGHLimit = oldRule, oldLimit })
+	dir := testgit.PrivateDir(t)
+	verifierRule, verifierGHLimit = ghkeeptest.Rule(t, dir), 300*time.Millisecond
+	started := filepath.Join(dir, "started")
+	ghkeeptest.Host(t, verifierRule, "#!/bin/sh\ntouch "+started+"\nsleep 30\n")
 	start := time.Now()
 	f.run()
 	if d := time.Since(start); d > 10*time.Second {
@@ -117,7 +131,7 @@ func TestBuiltinVerifierGHHangs(t *testing.T) {
 	if _, err := os.Stat(started); err != nil {
 		t.Fatal("the fake gh did not start: the test does not test the time limit")
 	}
-	if !strings.Contains(f.out.String(), "a recipe fetch cannot use its gh: "+verifierGH+" --version: ") {
+	if !strings.Contains(f.out.String(), "a recipe fetch cannot use a gh: no gh can check a recipe: the host's gh "+verifierRule.HostGH+" prints no version") {
 		t.Fatal(f.out.String())
 	}
 }

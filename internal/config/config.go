@@ -310,9 +310,10 @@ const MaxSinkSettings = 4096
 // Instances is the [instances] block of a manager instance. Only root's
 // config holds it: the host repo cannot change what may be added.
 type Instances struct {
-	// GH is the gh that checks the attestation of a recipe; default
-	// /usr/bin/gh.
-	GH string `toml:"gh"`
+	// GH is the gh that checks the attestation of a recipe; "" (or
+	// OldManagerGH) is the rule of the host: its gh when it passes, else
+	// the pinned gh that install.sh keeps.
+	GH string `toml:"gh,omitempty"`
 	// Allow lists the projects whose recipes the manager may add.
 	Allow []Allow `toml:"allow"`
 	// TestServer allows recipe URLs on http://127.0.0.1:PORT: only for
@@ -389,8 +390,11 @@ func testBase(b string) bool {
 // an allow entry names none.
 const DefaultSignerWorkflow = ".github/workflows/release.yml"
 
-// DefaultManagerGH is the gh of a manager when [instances] gh is not set.
-const DefaultManagerGH = "/usr/bin/gh"
+// OldManagerGH is the gh that bootstrap --manager wrote into
+// [instances] gh before pullgate kept its pinned gh. It is read as no gh:
+// the rule of the host (DESIGN.md section 19), which uses this gh when it
+// passes, and the kept pinned gh when it is missing or too old.
+const OldManagerGH = "/usr/bin/gh"
 
 var (
 	slugPartRE = regexp.MustCompile(`^[A-Za-z0-9_+-][A-Za-z0-9_.+-]*$`)
@@ -409,11 +413,11 @@ func (c *Instance) validateInstances() error {
 	if m == nil {
 		return nil
 	}
-	if m.GH == "" {
-		m.GH = DefaultManagerGH
+	if m.GH == OldManagerGH {
+		m.GH = ""
 	}
-	if !filepath.IsAbs(m.GH) || filepath.Clean(m.GH) != m.GH {
-		return c.errf("[instances] gh", "%q is not a clean absolute path. Fix: give the path of gh 2.93.0 or newer, like %q", m.GH, DefaultManagerGH)
+	if m.GH != "" && (!filepath.IsAbs(m.GH) || filepath.Clean(m.GH) != m.GH) {
+		return c.errf("[instances] gh", "%q is not a clean absolute path. Fix: give the path of gh 2.93.0 or newer, or remove the key: then the manager uses the host's gh, else the pinned gh that install.sh keeps", m.GH)
 	}
 	if c.Repo.Dir == "" {
 		return c.errf("[repo] dir", "a manager instance ([instances]) needs its own folder of the host repo. Fix: set dir = \"%s\", the folder with instances.toml", c.Name)

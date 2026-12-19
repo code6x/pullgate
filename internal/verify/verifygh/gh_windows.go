@@ -1,6 +1,7 @@
 package verifygh
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"os/exec"
@@ -13,9 +14,13 @@ import (
 
 // DefaultGH is the path of gh when the settings name none: GitHub CLI
 // for all users in Program Files, found with the known folder API.
-var DefaultGH = defaultGH()
+var DefaultGH = programFilesGH()
 
-func defaultGH() string {
+// defaultGH is the gh when the settings name none: DefaultGH. Windows
+// keeps no pinned gh.
+func defaultGH(context.Context) (string, error) { return DefaultGH, nil }
+
+func programFilesGH() string {
 	dir, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
 	if err != nil {
 		// The usual path; checkGHFile still checks it.
