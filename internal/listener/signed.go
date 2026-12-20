@@ -110,7 +110,9 @@ func (l *Listener) signed(ctx context.Context, m *telegram.Message) {
 		why = "expired"
 	case q.Instance == spool.SelfName && !l.commander(m.From.ID):
 		why = "an update needs an approver with update = true"
-	case q.Instance != spool.SelfName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
+	case q.Instance == spool.RebootName && !l.rebooter(m.From.ID):
+		why = "a reboot needs an approver with reboot = true"
+	case q.Instance != spool.SelfName && q.Instance != spool.RebootName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
 		why = "not an approver of this instance"
 	}
 	if why != "" {

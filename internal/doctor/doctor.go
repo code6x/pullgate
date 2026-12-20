@@ -194,6 +194,7 @@ func Run(ctx context.Context, o *Options) int {
 	}
 	if lc != nil {
 		d.hostCheck(ctx, lc)
+		d.reboot(lc)
 	}
 	d.plugins(ctx, lc, names)
 	for _, n := range names {

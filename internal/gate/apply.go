@@ -396,26 +396,63 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 	if err := e.Dir.Save(st); err != nil {
 		return "", true, err
 	}
-	e.closeOthers(q, a.channel)
+	// The last decision, for pullgate status and the reply after the
+	// apply: the name of the approver, never an ID of a channel. It is
+	// only a record: an error is logged, and the decision goes on.
+	rec := state.Decision{Action: a.Action, SHA: q.SHA, Approver: who, Channel: a.channel, At: now}
+	if a.auto {
+		rec.Channel = ""
+	}
+	if err := e.Dir.SaveDecision(rec); err != nil {
+		// An old record must not name the approver of this decision.
+		e.Log.Error("write the record of the decision", "err", err)
+		if err := os.Remove(e.Dir.DecisionFile()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			e.Log.Error("remove the old record of the decision", "err", err)
+		}
+	}
+	e.closeOthers(q, a.channel, who)
 	if a.Action == "skip" && q.Reapply {
 		e.Log.Info("skipped: the applied commit is not applied again", "sha", q.SHA)
-		e.reply(q.ID, "Skipped. "+code(q.SHA)+" is not applied again. A new drift notice comes when the drift changes.")
-		e.emit(sink.Skipped, sink.Data{SHA: q.SHA, OldSHA: q.SHA})
+		e.reply(q.ID, "Skipped"+by(who)+". "+code(q.SHA)+" is not applied again. A new drift notice comes when the drift changes.")
+		e.emit(sink.Skipped, sink.Data{SHA: q.SHA, OldSHA: q.SHA, Approver: who})
 		return Skipped, false, nil
 	}
 	if a.Action == "skip" {
 		st.SetMark(q.SHA, state.MarkSkipped, now)
 		e.Log.Info("skipped", "sha", q.SHA)
-		e.reply(q.ID, "Skipped "+code(q.SHA)+". "+e.skipHint())
+		e.reply(q.ID, "Skipped "+code(q.SHA)+by(who)+". "+e.skipHint())
 		if err := e.Dir.Save(st); err != nil {
 			return Skipped, false, err
 		}
-		e.emit(sink.Skipped, sink.Data{SHA: q.SHA, OldSHA: st.Applied})
+		e.emit(sink.Skipped, sink.Data{SHA: q.SHA, OldSHA: st.Applied, Approver: who})
 		return Skipped, false, nil
 	}
 	r, err := e.applySHA(ctx, st, q)
 	ran := r != Ignored && r != Refused
 	return r, ran || err != nil, err
+}
+
+// by is " by NAME" for the name of an approver, and "" for root's own
+// auto approval. NAME is a checked name of listener.toml.
+func by(who string) string {
+	if who == "" {
+		return ""
+	}
+	return " by " + who
+}
+
+// approverOf is the name of the approver whose decision applies sha, or
+// "" (mode = "auto", no record, or a record of another commit).
+func (e *Env) approverOf(sha string) string {
+	d, err := e.Dir.LastDecision()
+	if err != nil {
+		e.Log.Warn("the record of the last decision", "err", err)
+		return ""
+	}
+	if d != nil && d.SHA == sha && d.Action == "apply" {
+		return d.Approver
+	}
+	return ""
 }
 
 // applySHA applies the SHA of question q, taken from root's own state.
@@ -469,8 +506,9 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 	}
 	// The events are queued after the state save of their step: a crash
 	// before it loses the event, and the next start sends cut_off.
-	e.emit(sink.Approved, sink.Data{SHA: sha, OldSHA: old})
-	e.emit(sink.ApplyStarted, sink.Data{SHA: sha, OldSHA: old, Deployment: dep})
+	who := e.approverOf(sha)
+	e.emit(sink.Approved, sink.Data{SHA: sha, OldSHA: old, Approver: who})
+	e.emit(sink.ApplyStarted, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Approver: who})
 	t, err := e.newTrees()
 	if err != nil {
 		return "", err
@@ -498,6 +536,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		booted = " Health after the boot passed."
 	}
 	dep := deployment(st.InProgress)
+	who := by(e.approverOf(sha))
 	if err == nil {
 		st.Applied, st.AppliedAt = sha, e.now()
 		st.InProgress, st.Held, st.Broken = nil, "", nil
@@ -516,10 +555,10 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		e.emit(sink.Applied, ev)
 		e.Log.Info("applied", "sha", sha)
 		if wasBroken != nil {
-			e.reply(qid, e.withHost(ctx, withReport("✅ Applied "+code(sha)+"."+booted+" The fix forward worked: the instance is no longer broken.", report)))
+			e.reply(qid, e.withHost(ctx, withReport("✅ Applied "+code(sha)+who+"."+booted+" The fix forward worked: the instance is no longer broken.", report)))
 			return Applied, nil
 		}
-		e.reply(qid, e.withHost(ctx, withReport("✅ Applied "+code(sha)+"."+booted, report)))
+		e.reply(qid, e.withHost(ctx, withReport("✅ Applied "+code(sha)+who+"."+booted, report)))
 		return Applied, nil
 	}
 

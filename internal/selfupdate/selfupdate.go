@@ -703,12 +703,14 @@ func (u *Updater) decided(ctx context.Context, st *State, a spool.Approval, ch s
 	if err := u.save(st); err != nil {
 		return "", err
 	}
+	name := ""
 	if u.Cfg != nil {
 		// Only the decision that counts is logged as one.
 		who, _ := u.Cfg.UpdateApprover(ch, a.Approver)
+		name = who.Name
 		u.Log.Info("decision", "question", q.ID, "action", a.Action, "approver", who.Name, "channel", ch, "signed", len(a.Evidence) > 0)
 	}
-	u.closeOthers(q, ch)
+	u.closeOthers(q, ch, name)
 	if a.Action == "skip" {
 		u.Log.Info("update skipped", "version", q.Version)
 		u.reply(q.ID, "Skipped: nothing was installed. Send <code>/update</code> to ask again.")
@@ -1016,12 +1018,16 @@ func (u *Updater) sendQuestion(q *Question, first bool) error {
 
 // closeOthers tells every other channel that the update question was
 // decided on the channel ch.
-func (u *Updater) closeOthers(q *Question, ch string) {
+func (u *Updater) closeOthers(q *Question, ch, who string) {
+	by := ""
+	if who != "" {
+		by = " by " + who
+	}
 	for _, c := range u.outChans() {
 		if c.Name == ch || ch == "" {
 			continue
 		}
-		if _, err := c.Spool.Send(c.Owners.ListenerGID, spool.Message{Kind: spool.KindEdit, Question: q.ID, Text: u.head() + "\nThis question about " + message.Code(q.Version) + " was decided on the channel " + ch + "."}); err != nil {
+		if _, err := c.Spool.Send(c.Owners.ListenerGID, spool.Message{Kind: spool.KindEdit, Question: q.ID, Text: u.head() + "\nThis question about " + message.Code(q.Version) + " was decided" + by + " on the channel " + ch + "."}); err != nil {
 			u.Log.Error("write to the outbox", "kind", spool.KindEdit, "channel", c.Name, "err", err)
 		}
 	}

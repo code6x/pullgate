@@ -40,9 +40,9 @@ func FileHash(path string, uid uint32) (string, error) {
 }
 
 // ListenerHash hashes listener.toml without its comments and without the
-// [updates] and [host_check] tables: the owner may edit them by hand
-// (DESIGN.md sections 15 and 32), so they are not drift. Doctor checks
-// their values instead.
+// [updates], [host_check] and [reboot] tables: the owner may edit them by
+// hand (DESIGN.md sections 15, 32 and 33), so they are not drift. Doctor
+// checks their values instead.
 func ListenerHash(data []byte) (string, error) {
 	var t map[string]any
 	if _, err := toml.Decode(string(data), &t); err != nil {
@@ -50,6 +50,7 @@ func ListenerHash(data []byte) (string, error) {
 	}
 	delete(t, "updates")
 	delete(t, "host_check")
+	delete(t, "reboot")
 	var b bytes.Buffer
 	if err := toml.NewEncoder(&b).Encode(t); err != nil {
 		return "", err
@@ -74,6 +75,7 @@ func ListenerHashes(data []byte) ([]string, error) {
 	}
 	delete(t, "updates")
 	delete(t, "host_check")
+	delete(t, "reboot")
 	if !oldForm(t) {
 		return []string{h}, nil
 	}
@@ -99,7 +101,7 @@ func oldForm(t map[string]any) bool {
 	id, _ := ap["id"].(string)
 	owner, err := strconv.ParseInt(id, 10, 64)
 	if ch["name"] != config.LegacyChannel || ch["plugin"] != config.ChannelTelegram || !okChat || err != nil || owner <= 0 ||
-		strconv.FormatInt(owner, 10) != id || ap["name"] != config.LegacyApprover || ap["channel"] != config.LegacyChannel || ap["update"] != true || len(ap) != 4 {
+		strconv.FormatInt(owner, 10) != id || ap["name"] != config.LegacyApprover || ap["channel"] != config.LegacyChannel || ap["update"] != true || !ownerKeys(ap) {
 		return false
 	}
 	for k := range ch {
@@ -122,6 +124,16 @@ func oldForm(t map[string]any) bool {
 		t["token_file"] = f
 	}
 	return true
+}
+
+// ownerKeys: the approver of the old keys has name, channel, id and
+// update = true, and, as the new form writes it since /reboot (DESIGN.md
+// section 33), reboot = true.
+func ownerKeys(ap map[string]any) bool {
+	if r, ok := ap["reboot"]; ok {
+		return r == true && len(ap) == 5
+	}
+	return len(ap) == 4
 }
 
 // ListenerFileHashes is ListenerHashes of a file, read as FileHash reads.

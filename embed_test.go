@@ -145,3 +145,38 @@ func TestHostCheckUnitsHaveTheDriftSandbox(t *testing.T) {
 		t.Error("pullgate-host-check.timer is not in Enable, so /update does not enable it")
 	}
 }
+
+// TestRebootUnits: the units of /reboot (DESIGN.md section 33): the
+// service runs pullgate reboot as root, the path unit watches only the
+// request and the inbox of /reboot, the timer runs after a boot, and both
+// are in Enable, so bootstrap and /update enable them.
+func TestRebootUnits(t *testing.T) {
+	units := Units()
+	svc := unitKeys(units["pullgate-reboot.service"])
+	if !slices.Equal(svc["ExecStart"], []string{"/usr/local/bin/pullgate reboot"}) || !slices.Equal(svc["Type"], []string{"oneshot"}) {
+		t.Errorf("pullgate-reboot.service: %q", svc)
+	}
+	for _, k := range []string{"User", "ExecStartPre", "ExecStartPost", "ExecStopPost", "Environment"} {
+		if len(svc[k]) > 0 {
+			t.Errorf("pullgate-reboot.service: %s is set", k)
+		}
+	}
+	path := unitKeys(units["pullgate-reboot.path"])
+	if !slices.Equal(path["PathExists"], []string{"/var/spool/pullgate/_reboot/check/request"}) ||
+		!slices.Equal(path["DirectoryNotEmpty"], []string{"/var/spool/pullgate/_reboot/inbox"}) ||
+		!slices.Equal(path["Unit"], []string{"pullgate-reboot.service"}) || len(path["TriggerLimitBurst"]) != 1 {
+		t.Errorf("pullgate-reboot.path: %q", path)
+	}
+	timer := unitKeys(units["pullgate-reboot.timer"])
+	if len(timer["OnBootSec"]) != 1 || len(timer["OnUnitInactiveSec"]) != 1 || len(timer["Unit"]) != 0 {
+		t.Errorf("pullgate-reboot.timer: %q", timer)
+	}
+	for _, u := range []string{"pullgate-reboot.timer", "pullgate-reboot.path"} {
+		if !slices.Contains(Enable, u) {
+			t.Errorf("%s is not in Enable, so bootstrap and /update do not enable it", u)
+		}
+	}
+	if slices.Contains(Enable, "pullgate-reboot.service") {
+		t.Error("pullgate-reboot.service must not be enabled: its path and timer start it")
+	}
+}

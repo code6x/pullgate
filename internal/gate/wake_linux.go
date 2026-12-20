@@ -54,6 +54,10 @@ func Wake(configDir, spoolDir string, uid uint32, start func(unit string) error,
 		if u.HasInbox() || u.HasCheck() {
 			units["pullgate-update.service"] = true
 		}
+		rb := spool.Dirs{Base: base, Name: spool.RebootName}
+		if rb.HasInbox() || rb.HasCheck() {
+			units["pullgate-reboot.service"] = true
+		}
 	}
 	var failed []string
 	for _, unit := range slices.Sorted(maps.Keys(units)) {

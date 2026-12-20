@@ -31,6 +31,15 @@ name = "owner"
 channel = "telegram"
 id = "123456789"       # your Telegram user ID, as a string
 update = true          # may send /update and approve an update
+reboot = true          # may send /reboot and tap Reboot now (default false)
+
+# A second admin who may only reboot the host, and tap the questions of
+# the instances that allow them:
+# [[approver]]
+# name = "second-admin"
+# channel = "telegram"
+# id = "987654321"
+# reboot = true
 
 # The old keys owner_id, chat_id, api_url and token_file at the top still
 # work until at least 2027-06-30; pullgate doctor prints this form for them.
@@ -76,3 +85,10 @@ update = true          # may send /update and approve an update
 # mode 0600, one https URL. The URL is a secret: pullgate never prints it.
 # heartbeat_url_file = "/etc/pullgate/heartbeat-url"
 # heartbeat_fail_url_file = "/etc/pullgate/heartbeat-fail-url"
+
+# /reboot (DESIGN.md section 33): who may send it is reboot = true of an
+# [[approver]] above. Optional. Keep it in this file, never in a repo.
+# [reboot]
+# command = ["/usr/bin/systemctl", "reboot"]  # the default; a file of root
+# notice = true            # one notice "A reboot is needed" a day, while
+#                          # /run/reboot-required is there (default false)

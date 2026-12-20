@@ -144,7 +144,7 @@ func TestFirstDecisionWins(t *testing.T) {
 	}
 	closed := false
 	for _, m := range f.outbox() {
-		if m.Kind == spool.KindEdit && m.Question == q.Question && strings.Contains(m.Text, "decided on the channel mail") {
+		if m.Kind == spool.KindEdit && m.Question == q.Question && strings.Contains(m.Text, "decided by helper on the channel mail.") {
 			closed = true
 		}
 	}
@@ -197,6 +197,17 @@ func TestSkipWinsInOneBatch(t *testing.T) {
 			}
 			if r := f.apply(); r == Applied {
 				t.Fatal("the Apply of the batch must not apply later")
+			}
+			// The Skip's approver and channel are named, not the Apply's.
+			who, ch := "helper", "mail"
+			if skipOn == "telegram" {
+				who, ch = "owner", "telegram"
+			}
+			if d := f.decision(); d == nil || d.Action != "skip" || d.Approver != who || d.Channel != ch {
+				t.Fatalf("the decision must be the Skip of %s on %s: %+v", who, ch, d)
+			}
+			if !contains(f.outbox(), "Skipped "+code(tip)+" by "+who+".") && !contains(f.drain(f.second()), "Skipped "+code(tip)+" by "+who+".") {
+				t.Fatal("the reply must name the approver of the Skip")
 			}
 		})
 	}

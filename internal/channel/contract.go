@@ -65,6 +65,8 @@ type Approver struct {
 	Name   string `json:"name"`
 	ID     string `json:"id"`
 	Update bool   `json:"update,omitempty"`
+	// Reboot: the approver may send /reboot (DESIGN.md section 33).
+	Reboot bool `json:"reboot,omitempty"`
 }
 
 // ServeIn is the data of serve. channel-exec builds it from root's
@@ -133,7 +135,7 @@ func ServeInFor(l *config.Listener, name string) (ServeIn, error) {
 	}
 	for _, a := range l.Approvers {
 		if a.Channel == name {
-			in.Approvers = append(in.Approvers, Approver{Name: a.Name, ID: a.ID, Update: a.Update})
+			in.Approvers = append(in.Approvers, Approver{Name: a.Name, ID: a.ID, Update: a.Update, Reboot: a.Reboot})
 		}
 	}
 	return in, nil
