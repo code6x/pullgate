@@ -176,3 +176,13 @@ func TestPauseWithoutApprovers(t *testing.T) {
 		}
 	}
 }
+
+// TestRunningState: pullgate approver pair starts a unit again unless it
+// was inactive or failed, so also a unit that waits to restart.
+func TestRunningState(t *testing.T) {
+	for out, want := range map[string]bool{"active\n": true, "activating\n": true, "reloading": true, "deactivating": true, "": true, "inactive\n": false, "failed\n": false} {
+		if got := runningState(out); got != want {
+			t.Errorf("runningState(%q) = %v, want %v", out, got, want)
+		}
+	}
+}

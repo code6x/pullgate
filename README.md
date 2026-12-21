@@ -1074,6 +1074,30 @@ Each approver must send `/start` to the bot once, so that the bot may
 write to them. `pullgate doctor --telegram` checks each chat. Do not run
 two channels with the same bot: taps get lost.
 
+**Add and remove an approver.** As root on the host:
+
+```sh
+pullgate approver pair second-admin              # --channel telegram, --update
+pullgate approver remove second-admin            # --channel telegram
+```
+
+`pair` stops the channel for at most 10 minutes, prints a one-time
+code, and waits for it in a private chat with the bot (never a group).
+The person who sends it becomes the approver `second-admin`: nobody
+types an ID. Without `--update` they cannot approve `/update`.
+`remove` takes out the `[[approver]]` and its `[[passkey]]` tables. It
+refuses while an instance config names the person in `approvers`, and
+says which file. `pair` starts the channel again if it ran before, and
+`remove` restarts the running channels. If you edit `listener.toml`
+by hand, restart the channel units after it
+(`systemctl restart pullgate-listen.service`, and
+`pullgate-channel@NAME.service` for each other channel).
+
+**What a group shows.** In a group, every member sees each question,
+each reply and each name of an approver, and anyone who can add members
+can add more readers. Only approvers can tap or command, but the others
+can read. Use private chats when that matters.
+
 **Who tapped.** In a group, Telegram does not show who tapped a button.
 So pullgate names the approver (the `name` of the `[[approver]]`, never
 the ID): the question changes to "Apply tapped by second-admin.", the

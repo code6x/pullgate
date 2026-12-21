@@ -107,7 +107,8 @@ type Channel struct {
 	// Plugin is the full plugin ID. For now only ChannelTelegram.
 	Plugin string `toml:"plugin"`
 	// SecretFile is the channel's secret (the bot token), a file that
-	// only the channel's user can read. Root never reads it. Empty: the
+	// only the channel's user can read. Root never reads it, except
+	// during pullgate approver pair (DESIGN.md section 30). Empty: the
 	// systemd credential bot-token of the unit.
 	SecretFile string `toml:"secret_file,omitempty"`
 	// Settings go to the channel as they are. channel-telegram knows

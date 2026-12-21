@@ -74,7 +74,7 @@ goes into core and what goes into a recipe.
     and the sign counts under the host-wide lock. `passkeytest/` is a
     made-up authenticator for tests.
   - `internal/enroll/` - `pullgate approver add`: the enrollment of a
-    passkey on the host.
+    passkey on the host; `pullgate approver pair` and `remove`.
   - `internal/selfupdate/` - `pullgate update`: the notice of a new release,
     `/update`, and the install with its units (DESIGN.md section 15).
   - `internal/reboot/` - `pullgate reboot`: `/reboot` with a tap, the
