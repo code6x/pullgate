@@ -273,9 +273,14 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 	}
 	look := false
 	if first != "" {
-		// A request from the chat was taken: it is a look, as /add.
+		// A request from the chat was taken: it is a look, as /add, and
+		// counts for the gap of a minute.
 		look = true
 		reqs.names = tby
+		st.LookAt = a.now()
+		if err := a.save(st); err != nil {
+			return "", err
+		}
 	} else if reqs.count > 0 {
 		now := a.now()
 		if d := now.Sub(st.LookAt); d < LookGap && d > -LookGap {
@@ -786,6 +791,14 @@ func (a *Adder) ask(st *State, f *File, pv *bootstrap.Preview, key, hash string,
 		return "", err
 	}
 	now := a.now()
+	if a.FromTelegram(f.Path) {
+		// The Telegram line names who sent the fields, from root's
+		// record of the take, not who sent a later /add.
+		by = []string{"an unknown approver"}
+		if m, ok := st.FromChat[f.Request.Name]; ok && m.SHA256 == f.SHA256 {
+			by = []string{m.Why}
+		}
+	}
 	q := &Question{ID: st.NextID, Code: c, Asked: now, Expires: now.Add(QuestionTTL), Name: f.Request.Name, Path: f.Path, SHA256: f.SHA256, KeyMade: made, KeyHash: hash, HostsSum: hostsSum, By: by}
 	for _, ch := range a.outChans() {
 		q.Channels = append(q.Channels, ch.Name)
@@ -1142,6 +1155,9 @@ type State struct {
 	Skipped  map[string]Mark `json:"skipped,omitempty"`
 	Failed   map[string]Mark `json:"failed,omitempty"`
 	Done     map[string]Mark `json:"done,omitempty"`
+	// FromChat records the requests from the chat by name: the SHA-256
+	// of the fields and, in Why, the approver who sent them.
+	FromChat map[string]Mark `json:"from_chat,omitempty"`
 }
 
 func recentAsks(st *State, now time.Time) []time.Time { return recentTimes(st.Asks, now) }

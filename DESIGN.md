@@ -5511,7 +5511,8 @@ passkey signature is not built yet.
 
 **Root's state**, `/var/lib/pullgate/_add/state.json` (root, 0600,
 unknown fields refused): `question`, `asks` (the questions of the last 24
-hours), `checks` (the checks before a question, of the last 24 hours), `look_at`, and the `skipped`, `failed` and `done` marks by name.
+hours), `checks` (the checks before a question, of the last 24 hours), `look_at`, the `skipped`, `failed` and `done` marks by name, and
+`from_chat` (who sent each request from the chat).
 `pullgate status --add` prints who may send `/add`, the folder of the
 requests, the open question, and the marks. Each step logs one line
 (`asked`, `decision`, `adding`, `added`, `add failed`, and each refusal
@@ -5543,6 +5544,8 @@ it, and bootstrap and doctor do not count a hand edit of `[add]` as drift
 (as `[updates]`, `[host_check]` and `[reboot]`). `telegram = true` needs
 at least one entry (at most 32); each `repo` is `OWNER/REPO` of GitHub
 and matches exactly, with the signer workflow. Windows refuses it.
+`pullgate doctor` shows a note while it is on, with the projects, and
+one for `[add] test_server`.
 
 The message is `/add`, a new line, and then the lines of a request file:
 
@@ -5562,19 +5565,26 @@ repo = "git@github.com:example-org/config-repo.git"
   approver's ID, as `_add/check/add-request`
   (`{"approver":"ID","request":"…"}`); one waits at a time. Its reply
   says "Sent to root". It never logs the text.
-- **Root** takes that file under its lock (a regular file of the
-  listener user, not a link, strict JSON, at most 4096 bytes of fields).
-  It checks again, with its own `listener.toml`: the switch is on; the
-  approver has `update = true` on that channel; no question is open; the
-  last look was a minute ago or more; the fields pass the same parser
+- **Root**, with its switch off, removes that file unread and sends the
+  fixed notice. With the switch on, it takes the file under its lock (a
+  regular file of the listener user, not a link, strict JSON, at most
+  4096 bytes of fields). It checks again, with its own `listener.toml`:
+  the approver has `update = true` on that channel; no question is open;
+  the last look was a minute ago or more (a request from the chat counts
+  as a look); the host is not at the level `signed`; the daily limits of
+  checks and questions are not reached; the fields pass the same parser
   and limits as a request file; the recipe's `OWNER/REPO` and signer
   workflow are in `telegram_allow`; no request file of root has the
   name; and the name is free. A refusal adds nothing, keeps nothing, and
-  sends one notice "❌ Not taken" with the reason. A request that passes
+  sends one notice "❌ Not taken" with the reason; the log gets only a
+  fixed class of the reason, never the text of the message. A request
+  that passes
   becomes root's file `/var/lib/pullgate/_add/telegram/NAME.toml` (root,
   0600, in root's 0700 state folder), and then everything goes as for a
   file: the checks before the question, the deploy key, the question,
-  the limits, Apply.
+  the limits, Apply. Root records who sent it (`from_chat` in its state,
+  by name, with the SHA-256 of the fields), and the question names that
+  approver.
 - **The question** starts with a fixed line before the add:
 
   ```

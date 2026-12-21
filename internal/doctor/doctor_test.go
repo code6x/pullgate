@@ -336,6 +336,26 @@ func TestNotesAreNotProblems(t *testing.T) {
 	}
 }
 
+// [add] telegram and test_server are notes, not problems: root turned
+// them on by hand (DESIGN.md section 34).
+func TestAddOptInIsANote(t *testing.T) {
+	f := newFix(t)
+	b, err := os.ReadFile(f.o.Listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/listener.toml", string(b)+"\n[add]\ntest_server = true\ntelegram = true\ntelegram_allow = [{ repo = \"example-org/example-recipe\" }]\n", 0o600)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	out := f.out.String()
+	for _, w := range []string{"[add] test_server is on", "[add] telegram is on", "example-org/example-recipe (.github/workflows/release.yml)"} {
+		if !strings.Contains(out, w) {
+			t.Fatalf("no %q:\n%s", w, out)
+		}
+	}
+}
+
 // [updates] test_server is a note, not a problem: it is for tests only.
 func TestUpdatesTestServerIsANote(t *testing.T) {
 	f := newFix(t)

@@ -102,7 +102,11 @@ func Parse(what string, b []byte) (*Request, error) {
 	}
 	switch {
 	case !config.ValidName(r.Name) || config.ReservedName(r.Name):
-		return bad("name", "%q is not a free instance name. Fix: use [a-z0-9][a-z0-9-]{0,31}, not listener or plugins", r.Name)
+		shown := fmt.Sprintf("%q", r.Name)
+		if len(r.Name) > 40 || !plain(r.Name) {
+			shown = "its value" // it may hold anything: not shown
+		}
+		return bad("name", "%s is not a free instance name. Fix: use [a-z0-9][a-z0-9-]{0,31}, not listener or plugins", shown)
 	case r.Recipe == "":
 		return bad("recipe", "it is missing. Fix: give the URL of the recipe file of a GitHub release")
 	case !sumRE.MatchString(r.SHA256):

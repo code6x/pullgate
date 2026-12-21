@@ -3,10 +3,12 @@ package add
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/spool"
@@ -107,6 +109,26 @@ func TestTelegramRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, []string{"a request file of root names"}},
+		{"the level signed", owner, goodReq, func(f *fix) { f.a.Level = config.LevelSigned }, []string{"level signed"}},
+		{"the daily questions", owner, goodReq, func(f *fix) {
+			st := f.state()
+			for i := 0; i < MaxQuestionsPerDay; i++ {
+				st.Asks = append(st.Asks, f.now.Add(-time.Hour))
+			}
+			if err := f.a.save(st); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"at most 6 add questions"}},
+		{"the daily checks", owner, goodReq, func(f *fix) {
+			st := f.state()
+			for i := 0; i < MaxChecksPerDay; i++ {
+				st.Checks = append(st.Checks, f.now.Add(-time.Hour))
+			}
+			if err := f.a.save(st); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"at most 24 add requests"}},
+		{"a long bad name is not shown", owner, strings.Replace(goodReq, `"example-app"`, `"`+strings.Repeat("Z", 100)+`"`, 1), nil, []string{"its value is not a free instance name"}},
 		{"a look less than a minute ago", owner, goodReq, func(f *fix) {
 			st := f.state()
 			st.LookAt = f.now.Add(-LookGap / 2)
@@ -266,5 +288,49 @@ func TestTelegramBadSpoolFile(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.noTelegramAdd(body, "could not be read")
+	}
+}
+
+// TestTelegramGap: a second /add with fields less than a minute after the
+// first is refused: each one is a download and a verify-gh.
+func TestTelegramGap(t *testing.T) {
+	f := newFix(t)
+	f.optIn()
+	f.preErr = errors.New("verify-gh failed")
+	f.fields(owner, goodReq)
+	if res := f.run(); res != ResFailed {
+		t.Fatalf("want failed, got %q", res)
+	}
+	f.out()
+	f.now = f.now.Add(LookGap / 2)
+	f.fields(owner, strings.ReplaceAll(goodReq, name, "example-two"))
+	f.run()
+	if ms := f.out(); len(ms) != 1 || !has(ms[0], "Not taken", "less than a minute ago") {
+		t.Fatalf("want the refusal: %+v", ms)
+	}
+	if f.preflight != 1 || exists(filepath.Join(f.a.TelegramDir(), "example-two.toml")) {
+		t.Fatal("the second request was checked or kept")
+	}
+}
+
+// TestTelegramLineNamesTheSender: a request from the chat that failed
+// its check and is asked again after /add of another approver still
+// names who sent the fields.
+func TestTelegramLineNamesTheSender(t *testing.T) {
+	f := newFix(t)
+	f.optIn()
+	f.a.Cfg.Approvers = append(f.a.Cfg.Approvers, config.Approver{Name: "second-admin", Channel: "telegram", ID: "444", Update: true})
+	f.preErr = errors.New("verify-gh failed")
+	f.fields(owner, goodReq)
+	if res := f.run(); res != ResFailed {
+		t.Fatalf("want failed, got %q", res)
+	}
+	f.out()
+	f.preErr = nil
+	f.now = f.now.Add(2 * LookGap)
+	f.slash("444")
+	q := f.ask()
+	if !has(q, TelegramLine+": the fields came from a message of <b>owner</b>") || has(q, "second-admin") {
+		t.Fatalf("the Telegram line must name the sender: %s", q.Text)
 	}
 }

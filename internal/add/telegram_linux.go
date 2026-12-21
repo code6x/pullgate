@@ -10,7 +10,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"time"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/spool"
@@ -59,11 +62,23 @@ func (a *Adder) telegramNotAllowed(r *Request) string {
 // channel with update = true, for a project in telegram_allow. A request
 // that passes is written as root's file TelegramDir/NAME.toml, and its
 // path is returned, with the name of its approver. A refused one is
-// removed with a notice: nothing of it is kept.
+// removed with a notice: nothing of it is kept. With the switch off,
+// root removes the file without reading it.
 func (a *Adder) takeTelegram(st *State) (string, []string, error) {
 	first := ""
 	var by []string
 	for _, c := range a.Channels {
+		if a.noConfig || a.Cfg == nil || !a.Cfg.Add.Telegram {
+			there, err := c.Spool.RemoveAddRequest()
+			if err != nil {
+				a.Log.Error("remove an /add with fields", "channel", c.Name, "err", err)
+			}
+			if there {
+				a.Log.Warn("an /add with fields refused, unread", "channel", c.Name, "reason", "[add] telegram is off")
+				a.notice(telegramOff)
+			}
+			continue
+		}
 		ar, err := c.Spool.TakeAddRequest(c.Owners.ListenerUID)
 		if err != nil {
 			a.Log.Warn("a bad /add with fields, removed", "channel", c.Name, "err", err)
@@ -73,14 +88,12 @@ func (a *Adder) takeTelegram(st *State) (string, []string, error) {
 		if ar == nil {
 			continue
 		}
-		p, who, why := a.takeOneTelegram(st, c.Name, ar, first != "")
+		p, who, why, class := a.takeOneTelegram(st, c.Name, ar, first != "")
 		if why != "" {
-			a.Log.Warn("an /add with fields refused", "channel", c.Name, "reason", why)
-			if why == telegramOff {
-				a.notice(why)
-			} else {
-				a.notice("❌ Not taken: an /add with fields: " + message.Reason(why) + "\nNothing was added.")
-			}
+			// The reason may quote the message: the log gets only its
+			// class, the owner gets the cleaned reason.
+			a.Log.Warn("an /add with fields refused", "channel", c.Name, "reason", class)
+			a.notice("❌ Not taken: an /add with fields: " + message.Reason(why) + "\nNothing was added.")
 			continue
 		}
 		a.Log.Info("an /add with fields taken", "channel", c.Name, "approver", who, "request", p)
@@ -90,47 +103,58 @@ func (a *Adder) takeTelegram(st *State) (string, []string, error) {
 }
 
 // takeOneTelegram checks one request from the chat and writes it. It
-// returns the path and the approver, or why it is refused.
-func (a *Adder) takeOneTelegram(st *State, ch string, ar *spool.AddRequest, another bool) (string, string, string) {
-	if a.noConfig || a.Cfg == nil || !a.Cfg.Add.Telegram {
-		return "", "", telegramOff
+// returns the path and the approver, or why it is refused and a fixed
+// class of the reason for the log.
+func (a *Adder) takeOneTelegram(st *State, ch string, ar *spool.AddRequest, another bool) (path, who, why, class string) {
+	if w := a.allow(ch, spool.CommandAdd, ar.Approver); w != "" {
+		return "", "", w, "not an approver with update = true"
 	}
-	if why := a.allow(ch, spool.CommandAdd, ar.Approver); why != "" {
-		return "", "", why
+	ap, _ := a.Cfg.UpdateApprover(ch, ar.Approver)
+	now := a.now()
+	switch {
+	case another:
+		return "", "", "another /add with fields came in the same moment; send this one again later", "two at once"
+	case st.Question != nil:
+		return "", "", "an add question is open already. Answer it, or wait until it expires at " + clock(st.Question.Expires) + ", then send this one again", "a question is open"
+	case now.Sub(st.LookAt) < LookGap && now.Sub(st.LookAt) > -LookGap:
+		return "", "", "a look for add requests ran less than a minute ago; send this one again in a minute", "within a minute"
+	case a.Level == config.LevelSigned:
+		return "", "", "this host is at the level signed, and an add with a passkey signature is not built yet", "level signed"
 	}
-	who, _ := a.Cfg.UpdateApprover(ch, ar.Approver)
-	if another {
-		return "", "", "another /add with fields came in the same moment; send this one again later"
+	if recent := recentTimes(st.Checks, now); len(recent) >= MaxChecksPerDay {
+		return "", "", "pullgate checks at most " + strconv.Itoa(MaxChecksPerDay) + " add requests in 24 hours. Send it again after " + recent[0].Add(24*time.Hour).UTC().Format("2006-01-02 15:04") + " UTC", "daily checks"
 	}
-	if q := st.Question; q != nil {
-		return "", "", "an add question is open already. Answer it, or wait until it expires at " + clock(q.Expires) + ", then send this one again"
-	}
-	if d := a.now().Sub(st.LookAt); d < LookGap && d > -LookGap {
-		return "", "", "a look for add requests ran less than a minute ago; send this one again in a minute"
+	if recent := recentAsks(st, now); len(recent) >= MaxQuestionsPerDay {
+		return "", "", "pullgate asks at most " + strconv.Itoa(MaxQuestionsPerDay) + " add questions in 24 hours. Send it again after " + recent[0].Add(24*time.Hour).UTC().Format("2006-01-02 15:04") + " UTC", "daily questions"
 	}
 	r, err := Parse("the /add message", []byte(ar.Request))
 	if err != nil {
-		return "", "", err.Error()
+		return "", "", err.Error(), "the fields do not parse as a request"
 	}
-	if why := a.telegramNotAllowed(r); why != "" {
-		return "", "", why
+	if w := a.telegramNotAllowed(r); w != "" {
+		return "", "", w, "not in telegram_allow"
 	}
 	if _, err := os.Lstat(filepath.Join(a.RequestDir(), r.Name+Suffix)); !errors.Is(err, fs.ErrNotExist) {
-		return "", "", "a request file of root names " + r.Name + " already: " + filepath.Join(a.RequestDir(), r.Name+Suffix)
+		return "", "", "a request file of root names " + r.Name + " already: " + filepath.Join(a.RequestDir(), r.Name+Suffix), "a request file has the name"
 	}
-	if why := a.taken(r); why != "" {
-		return "", "", why
+	if w := a.taken(r); w != "" {
+		return "", "", w, "the name is taken"
 	}
 	p, err := a.writeTelegram(r.Name, []byte(ar.Request))
 	if err != nil {
-		return "", "", "root could not save it: " + err.Error()
+		return "", "", "root could not save it: " + err.Error(), "save failed"
 	}
 	// A new request from the chat is asked, also after a skipped or
-	// failed one of the same name.
+	// failed one of the same name. Root records who sent it.
 	delete(st.Skipped, r.Name)
 	delete(st.Failed, r.Name)
 	delete(st.Done, r.Name)
-	return p, who.Name, ""
+	if st.FromChat == nil {
+		st.FromChat = map[string]Mark{}
+	}
+	sum := sha256.Sum256([]byte(ar.Request))
+	st.FromChat[r.Name] = Mark{SHA256: hex.EncodeToString(sum[:]), Why: ap.Name, At: now}
+	return p, ap.Name, "", ""
 }
 
 // writeTelegram writes the request from the chat as root's file
@@ -156,6 +180,10 @@ func (a *Adder) writeTelegram(name string, b []byte) (string, error) {
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
 	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
 		return "", err
 	}

@@ -736,3 +736,28 @@ func TestAddRequestFile(t *testing.T) {
 		t.Fatal("a file of another user was read")
 	}
 }
+
+// TestRemoveAddRequest: root removes the request of /add with fields
+// unread, only in the spool of /add.
+func TestRemoveAddRequest(t *testing.T) {
+	d := dirs(t)
+	ad := Dirs{Base: d.Base, Name: AddName}
+	if err := ad.Ensure(uint32(os.Geteuid()), Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
+		t.Fatal(err)
+	}
+	if there, err := ad.RemoveAddRequest(); there || err != nil {
+		t.Fatalf("none: %v %v", there, err)
+	}
+	if err := ad.WriteAddRequest("111", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if there, err := d.RemoveAddRequest(); there || err != nil {
+		t.Fatal("only in the spool of /add")
+	}
+	if there, err := ad.RemoveAddRequest(); !there || err != nil {
+		t.Fatalf("remove: %v %v", there, err)
+	}
+	if _, err := os.Lstat(filepath.Join(ad.CheckDir(), AddRequestFile)); err == nil {
+		t.Fatal("not removed")
+	}
+}

@@ -749,6 +749,30 @@ func (d Dirs) WriteAddRequest(approver, body string) error {
 	return err
 }
 
+// RemoveAddRequest removes the request of /add with fields without
+// reading it (root, when its opt-in is off). It reports whether one was
+// there.
+func (d Dirs) RemoveAddRequest() (bool, error) {
+	if d.Name != AddName {
+		return false, nil
+	}
+	root, err := openSpoolRoot(d.CheckDir())
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("open the check directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.Remove(AddRequestFile); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return true, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), AddRequestFile, err)
+	}
+	return true, nil
+}
+
 // TakeAddRequest reads and removes the request of /add with fields
 // (root): a regular file of the listener user, at most MaxCheck bytes,
 // one strict AddRequest with a valid approver and at most
