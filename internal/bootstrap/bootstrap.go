@@ -748,18 +748,20 @@ func sshHost(raw string) (string, error) {
 // text, one "type fingerprint" per key. A line that is not a key is an error.
 func Fingerprints(text string) ([]string, error) {
 	var out []string
-	for _, l := range strings.Split(text, "\n") {
+	// The errors name the line number only: the file may be a wrong one,
+	// and its text must not reach a log or a message.
+	for i, l := range strings.Split(text, "\n") {
 		l = strings.TrimSpace(l)
 		if l == "" || strings.HasPrefix(l, "#") {
 			continue
 		}
 		f := strings.Fields(l)
 		if len(f) < 3 {
-			return nil, fmt.Errorf("the line %q is not a known_hosts line (host type key)", l)
+			return nil, fmt.Errorf("line %d is not a known_hosts line (host type key)", i+1)
 		}
 		blob, err := base64.StdEncoding.DecodeString(f[2])
 		if err != nil {
-			return nil, fmt.Errorf("the key of the line for %q is not base64", f[0])
+			return nil, fmt.Errorf("the key of line %d is not base64", i+1)
 		}
 		sum := sha256.Sum256(blob)
 		out = append(out, f[1]+" SHA256:"+base64.RawStdEncoding.EncodeToString(sum[:]))

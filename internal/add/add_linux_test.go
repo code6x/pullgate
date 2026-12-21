@@ -715,6 +715,7 @@ func TestSameRepo(t *testing.T) {
 		{"git@github.com:o/r", "git@github.com:o/r.git/"},
 		{"/srv/git/r.git", "/srv/git/r"},
 		{"/srv/git/r", "file:///srv/git/r.git"},
+		{"git@github.com:/o/r.git", "git@github.com:o/r"},
 		{"ssh://git@github.com:22/o/r", "git@github.com:o/r"},
 	} {
 		if !sameRepo(c[0], c[1]) {

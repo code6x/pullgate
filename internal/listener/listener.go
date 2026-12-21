@@ -1240,7 +1240,7 @@ const addNoFields = "An add takes no fields from a message on this host: <code>[
 
 // addFieldsForm is the reply to /add with words that are not key =
 // value lines on the lines after /add.
-const addFieldsForm = "Not sent: put the fields on the lines after <code>/add</code>, one <code>key = value</code> per line, as in a request file: <code>name</code>, <code>recipe</code>, <code>sha256</code>, <code>repo</code>, and the optional <code>recipe_instance</code>, <code>signer_workflow</code>, <code>branch</code>, <code>repo_dir</code>, <code>deploy_key</code>, <code>known_hosts</code>."
+const addFieldsForm = "Not sent: put the fields on the lines after <code>/add</code>, one <code>key = value</code> per line, as in a request file: <code>name</code>, <code>recipe</code>, <code>sha256</code>, <code>repo</code>, and the optional <code>recipe_instance</code>, <code>signer_workflow</code>, <code>branch</code> and <code>repo_dir</code>."
 
 // addFields writes the request of /add with fields (the opt-in [add]
 // telegram, DESIGN.md section 34): the lines after /add, as they came,

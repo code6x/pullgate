@@ -1435,6 +1435,12 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % s
 	git -C "$awork" add -A
 	git -C "$awork" -c user.name=test -c user.email=test@example.com commit -q -m 'the data of the added instances'
 	git -C "$awork" push -q "$add_repo" main
+	# The second add needs a repo of its own: a repo and folder that
+	# another instance uses is taken.
+	add_repo2="$src/add2.git"
+	git init -q --bare "$add_repo2"
+	git -C "$add_repo2" symbolic-ref HEAD refs/heads/main
+	git -C "$awork" push -q "$add_repo2" main
 	rm -rf "$awork"
 	cp -p /etc/pullgate/listener.toml "$out/listener-before-add"
 	# The recipe is on the fake release server on 127.0.0.1: only
@@ -1471,7 +1477,7 @@ EOF
 	listener_polls
 	systemctl restart pullgate-listen.service || err "the listener did not restart with [add]"
 	listener_polls
-	fields="$(printf '/add\nname = "example-chat"\nrecipe = "%s"\nsha256 = "%s"\nrecipe_instance = "%s"\nrepo = "%s"' "$recipe_url" "$rsum" "$name" "$add_repo")"
+	fields="$(printf '/add\nname = "example-chat"\nrecipe = "%s"\nsha256 = "%s"\nrecipe_instance = "%s"\nrepo = "%s"' "$recipe_url" "$rsum" "$name" "$add_repo2")"
 	say "$fields"
 	wait_text "telegram</code> is off" 60 || err "/add with fields was not refused with the opt-in off"
 	if [ -e /etc/pullgate/example-chat.toml ]; then

@@ -622,7 +622,8 @@ func repoKey(u string) string {
 		}
 		u = rest
 	} else if at, path, ok := strings.Cut(u, ":"); ok && !strings.Contains(at, "/") {
-		u = at + "/" + path
+		// host:path and host:/path are one repo.
+		u = at + "/" + strings.TrimLeft(path, "/")
 	}
 	u = strings.TrimSuffix(strings.TrimRight(u, "/"), ".git")
 	return strings.ToLower(u)
