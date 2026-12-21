@@ -628,6 +628,7 @@ func TestParse(t *testing.T) {
 		"a repo too long":         strings.Replace(goodReq, "example-app-config", strings.Repeat("x", MaxField), 1),
 		"a repo with a space":     strings.Replace(goodReq, "example-app-config", "example app", 1),
 		"a repo_dir not ASCII":    strings.Replace(goodReq, "hosts/example-host", "hosts/é", 1),
+		"a percent-encoded repo":  strings.Replace(goodReq, "example-app-config", "example-app-%63onfig", 1),
 	}
 	for what, b := range bad {
 		if _, err := Parse("x", []byte(b)); err == nil {

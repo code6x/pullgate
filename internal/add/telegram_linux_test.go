@@ -352,3 +352,29 @@ func TestTelegramLocalRepoOnlyForTests(t *testing.T) {
 		t.Fatalf("question: %s", q.Text)
 	}
 }
+
+// TestTelegramWhileOpenThenSkip: an /add with fields that came while a
+// question was open is refused, also when a Skip in the same start
+// closes that question.
+func TestTelegramWhileOpenThenSkip(t *testing.T) {
+	f := newFix(t)
+	f.optIn()
+	f.req(name+".toml", goodReq)
+	q := f.ask()
+	f.now = f.now.Add(2 * LookGap)
+	f.tap(q.Code, "skip", owner)
+	f.fields(owner, strings.ReplaceAll(goodReq, name, "example-two"))
+	if res := f.run(); res == ResAsked {
+		t.Fatal("the request from the chat was asked")
+	}
+	if exists(filepath.Join(f.a.TelegramDir(), "example-two.toml")) {
+		t.Fatal("the request from the chat was kept")
+	}
+	found := false
+	for _, m := range f.out() {
+		found = found || has(m, "Not taken", "is open already")
+	}
+	if !found {
+		t.Fatal("no refusal")
+	}
+}

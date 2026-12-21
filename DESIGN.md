@@ -5409,7 +5409,8 @@ These are the fields of an entry of `instances.toml` (section 23) and of
 `bootstrap --add --recipe` (section 20). Each value is at most 300
 characters of printable ASCII with no space, so the question shows it in
 full; a URL with a password (`user:password@`) is refused and never
-shown. A request with a test server
+shown, and so is a repo with a `%` (git decodes it, so one repo could
+have two names). A request with a test server
 URL (`http://127.0.0.1:PORT`) is refused unless `listener.toml` has
 `[add] test_server = true`, for tests only.
 
@@ -5569,7 +5570,9 @@ repo = "git@github.com:example-org/config-repo.git"
   (`{"approver":"ID","request":"…"}`); one waits at a time. Its reply
   says "Sent to root". It never logs the text.
 - **Root**, with its switch off, removes that file unread and sends the
-  fixed notice. With the switch on, it takes the file under its lock (a
+  fixed notice. With the switch on, it takes the file under its lock,
+  before the taps of the same start (so a request that came while a
+  question was open is refused, even when a tap closes that question) (a
   regular file of the listener user, not a link, strict JSON, at most
   4096 bytes of fields). It checks again, with its own `listener.toml`:
   the approver has `update = true` on that channel; no question is open;

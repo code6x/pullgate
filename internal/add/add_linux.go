@@ -260,6 +260,20 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 			return "", err
 		}
 	}
+	// The requests from the chat are taken before the decisions: one
+	// that came while a question was open is refused, also when a tap in
+	// this start closes that question.
+	first, tby, err := a.takeTelegram(st)
+	if err != nil {
+		return "", err
+	}
+	if first != "" {
+		// It counts for the gap of a minute, as /add.
+		st.LookAt = a.now()
+		if err := a.save(st); err != nil {
+			return "", err
+		}
+	}
 	if len(decisions) > 0 {
 		dres, err := a.decide(ctx, st, decisions, inboxErr)
 		if err != nil {
@@ -269,20 +283,11 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 			res = dres
 		}
 	}
-	first, tby, err := a.takeTelegram(st)
-	if err != nil {
-		return "", err
-	}
 	look := false
 	if first != "" {
-		// A request from the chat was taken: it is a look, as /add, and
-		// counts for the gap of a minute.
+		// A request from the chat was taken: it is a look, as /add.
 		look = true
 		reqs.names = tby
-		st.LookAt = a.now()
-		if err := a.save(st); err != nil {
-			return "", err
-		}
 	} else if reqs.count > 0 {
 		now := a.now()
 		if d := now.Sub(st.LookAt); d < LookGap && d > -LookGap {

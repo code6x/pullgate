@@ -126,6 +126,11 @@ func Parse(what string, b []byte) (*Request, error) {
 	if _, err := gitx.LocalPath(r.Repo); err != nil {
 		return bad("repo", "%v", err)
 	}
+	if strings.ContainsRune(r.Repo, '%') {
+		// Git decodes %XX in a URL: one repo could have two names, and
+		// the check of the repos of the other instances would miss it.
+		return bad("repo", "it has a %% (a percent-encoded character). Fix: write the URL without percent-encoding")
+	}
 	if strings.HasPrefix(r.Repo, "-") || strings.ContainsAny(r.Repo, "\n\r\x00") {
 		return bad("repo", "it is not a git URL. Fix: give a URL like git@github.com:OWNER/REPO.git")
 	}
