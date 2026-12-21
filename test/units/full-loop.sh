@@ -1491,7 +1491,11 @@ EOF
 	if [ -e /etc/pullgate/example-chat.toml ]; then
 		err "/add with fields added an instance with the opt-in off"
 	fi
-	printf 'telegram = true\ntelegram_allow = [{ repo = "example-org/example-recipe" }]\n' >>/etc/pullgate/listener.toml
+	# The add wrote listener.toml again, with [add] before other tables:
+	# the lines go into [add], not at the end.
+	sed -i '/^\[add\]$/a telegram = true' /etc/pullgate/listener.toml
+	sed -i '/^\[add\]$/a telegram_allow = [{ repo = "example-org/example-recipe" }]' /etc/pullgate/listener.toml
+	grep -q '^telegram = true$' /etc/pullgate/listener.toml || die "the opt-in is not in listener.toml"
 	listener_polls
 	systemctl restart pullgate-listen.service || err "the listener did not restart with [add] telegram"
 	listener_polls
