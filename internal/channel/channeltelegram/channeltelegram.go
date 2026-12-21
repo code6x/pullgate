@@ -38,8 +38,9 @@ func Describe() plugin.Description {
 
 // settings are the settings of channel-telegram in [[channel]].
 type settings struct {
-	ChatID int64  `json:"chat_id"`
-	APIURL string `json:"api_url"`
+	ChatID       int64  `json:"chat_id"`
+	PrivateChats bool   `json:"private_chats"`
+	APIURL       string `json:"api_url"`
 }
 
 // Config is the listener config that serve builds from its data. It
@@ -50,11 +51,14 @@ func Config(in channel.ServeIn) (*config.Listener, error) {
 	dec := json.NewDecoder(bytes.NewReader(in.Settings))
 	dec.DisallowUnknownFields()
 	if len(in.Settings) == 0 || dec.Decode(&s) != nil {
-		return nil, errors.New("the settings of the channel are not chat_id and api_url. Fix: set [channel.settings] chat_id in listener.toml")
+		return nil, errors.New("the settings of the channel are not chat_id (or private_chats) and api_url. Fix: set [channel.settings] chat_id in listener.toml")
 	}
 	chat := s.ChatID
-	if chat == 0 {
-		return nil, errors.New("the setting chat_id is not a number, or is 0. Fix: set chat_id in [channel.settings] of listener.toml")
+	switch {
+	case s.PrivateChats && chat != 0:
+		return nil, errors.New("the settings chat_id and private_chats = true are both set. Fix: keep one in [channel.settings] of listener.toml")
+	case !s.PrivateChats && chat == 0:
+		return nil, errors.New("the setting chat_id is not a number, or is 0. Fix: set chat_id in [channel.settings] of listener.toml, or private_chats = true")
 	}
 	if s.APIURL == "" {
 		s.APIURL = "https://api.telegram.org"
@@ -66,7 +70,7 @@ func Config(in channel.ServeIn) (*config.Listener, error) {
 		return nil, errors.New("the channel has no secret_file. Fix: set secret_file in the [[channel]] of listener.toml, or give the unit a systemd credential named bot-token")
 	}
 	c := &config.Listener{
-		TokenFile: in.SecretFile, ChatID: chat, APIURL: s.APIURL,
+		TokenFile: in.SecretFile, ChatID: chat, PrivateChats: s.PrivateChats, APIURL: s.APIURL,
 		Instances: in.Instances, SpoolDir: in.SpoolDir, StateFile: in.StateFile,
 		Channels: []config.Channel{{Name: in.Channel, Plugin: channel.Telegram}},
 	}

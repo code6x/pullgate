@@ -389,6 +389,11 @@ func TestDriftNotices(t *testing.T) {
 		!strings.Contains(ms[0].Text, "<pre>PLAY a / TASK b</pre>") || !strings.Contains(ms[0].Text, "Found: 2026-11-11 12:") {
 		t.Fatalf("one drift notice: %+v", ms)
 	}
+	// A notice without its button names the approvers of the instance
+	// too: with private_chats, only they get it (code6x/pullgate#164).
+	if len(ms[0].Approvers) != 1 || ms[0].Approvers[0] != fixtureApprover {
+		t.Fatalf("the drift notice must name the approvers of the instance: %+v", ms[0])
+	}
 	if ms := step("1", "PLAY a / TASK b\n"); len(ms) != 0 {
 		t.Fatalf("the same drift again sends nothing: %+v", ms)
 	}
