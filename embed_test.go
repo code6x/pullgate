@@ -197,7 +197,7 @@ func TestAddUnits(t *testing.T) {
 		}
 	}
 	path := unitKeys(units["pullgate-add.path"])
-	if !slices.Equal(path["PathExists"], []string{"/var/spool/pullgate/_add/check/request"}) ||
+	if !slices.Equal(path["PathExists"], []string{"/var/spool/pullgate/_add/check/request", "/var/spool/pullgate/_add/check/add-request"}) ||
 		!slices.Equal(path["DirectoryNotEmpty"], []string{"/var/spool/pullgate/_add/inbox"}) ||
 		!slices.Equal(path["PathChanged"], []string{"/etc/pullgate/add"}) ||
 		!slices.Equal(path["Unit"], []string{"pullgate-add.service"}) || len(path["TriggerLimitBurst"]) != 1 {

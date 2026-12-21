@@ -1,5 +1,6 @@
 # Starts pullgate-add.service when the listener writes a request for
-# /add, or a tap on the add question, and when root writes a request
+# /add (or /add with fields, the opt-in), or a tap on the add question,
+# and when root writes a request
 # file in /etc/pullgate/add (DESIGN.md section 34). "_add" is not a valid
 # instance name, so no instance can use these directories.
 [Unit]
@@ -7,6 +8,7 @@ Description=pullgate add: /add, taps and add requests
 
 [Path]
 PathExists=/var/spool/pullgate/_add/check/request
+PathExists=/var/spool/pullgate/_add/check/add-request
 DirectoryNotEmpty=/var/spool/pullgate/_add/inbox
 PathChanged=/etc/pullgate/add
 Unit=pullgate-add.service
