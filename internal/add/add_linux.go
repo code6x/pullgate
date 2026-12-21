@@ -1124,7 +1124,7 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 		if terr == nil {
 			defer func() { _ = os.RemoveAll(tmp) }()
 			kh := filepath.Join(tmp, "known_hosts")
-			if terr = os.WriteFile(kh, hosts, 0o600); terr == nil { //nolint:gosec // a new private folder of root
+			if terr = os.WriteFile(kh, hosts, 0o600); terr == nil {
 				o.Instances[0].KnownHosts = kh
 			}
 		}
