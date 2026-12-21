@@ -764,10 +764,11 @@ func (d Dirs) RemoveAddRequest() (bool, error) {
 		return false, fmt.Errorf("open the check directory: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	if err := root.Remove(AddRequestFile); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, nil
-		}
+	if _, err := root.Lstat(AddRequestFile); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	// A folder by that name goes too, so it never starts the unit again.
+	if err := root.RemoveAll(AddRequestFile); err != nil {
 		return true, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), AddRequestFile, err)
 	}
 	return true, nil

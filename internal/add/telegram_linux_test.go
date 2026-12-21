@@ -109,6 +109,8 @@ func TestTelegramRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, []string{"a request file of root names"}},
+		{"a deploy_key", owner, goodReq + "deploy_key = \"/etc/pullgate/bot-token\"\n", nil, []string{"may not name deploy_key or known_hosts"}},
+		{"a known_hosts", owner, goodReq + "known_hosts = \"/etc/pullgate/config-repo.key\"\n", nil, []string{"may not name deploy_key or known_hosts"}},
 		{"the level signed", owner, goodReq, func(f *fix) { f.a.Level = config.LevelSigned }, []string{"level signed"}},
 		{"the daily questions", owner, goodReq, func(f *fix) {
 			st := f.state()

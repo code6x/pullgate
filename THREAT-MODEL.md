@@ -2209,9 +2209,10 @@ add is worth as much as an update of pullgate.
   with a fixed `⚠ asked from Telegram` line, so the owner sees that the
   fields did not come from root; and every check before the question
   (SHA-256, verify-gh, the template) and every limit still runs. A
-  request from the chat may name the path of a shared `deploy_key` or a
-  `known_hosts` file of root, as a request file may; it reads them only
-  as bootstrap would, and the question shows them. The bot token alone
+  request from the chat may not name `deploy_key` or `known_hosts`: they
+  are paths of root's files, and a chat must never make root read a file
+  of its choice (an error could quote it). Only a request file of root
+  names them. The bot token alone
   cannot send as an approver (T1): Telegram sets the sender. A listener
   that was taken over (T2) can write such a request with the switch on,
   but it cannot do more than with the switch off plus naming an allowed

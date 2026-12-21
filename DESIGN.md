@@ -5441,7 +5441,8 @@ requests and the taps of every channel. Then:
    same repo (`user@host:path` and `ssh://user@host/path` are one repo)
    with the same folder, a folder inside it, or one that holds it. At
    most 24 of these checks run in 24 hours. A `known_hosts` file must be
-   a file of root that group and others cannot write, in safe folders;
+   a file of root that group and others cannot write, in safe folders,
+   at most 64 KiB;
    the question shows its path, and Apply needs the same content. Then
    the steps 1
    to 3 of section 20: the recipe URL, the gh (section 19), SHA256SUMS,
@@ -5502,7 +5503,9 @@ requests and the taps of every channel. Then:
    says so: run doctor and fix it, or remove the instance by hand.
 6. **Skip and expiry** add nothing, remove the key that root made for
    the question (only when it is still that file, by its SHA-256, and no
-   `NAME.toml` uses it; never a key that was there), and mark the request
+   `NAME.toml` uses it, no other instance config names it as its
+   `deploy_key`, and every config can be read; never a key that was
+   there), and mark the request
    skipped. The timer does not ask about it again until the file
    changes; `/add` asks again.
 
@@ -5573,6 +5576,8 @@ repo = "git@github.com:example-org/config-repo.git"
   the last look was a minute ago or more (a request from the chat counts
   as a look); the host is not at the level `signed`; the daily limits of
   checks and questions are not reached; the fields pass the same parser
+  (and name no `deploy_key` and no `known_hosts`: those are paths of
+  root's files, so only a request file of root may name them)
   and limits as a request file; the recipe's `OWNER/REPO` and signer
   workflow are in `telegram_allow`; no request file of root has the
   name; and the name is free. A refusal adds nothing, keeps nothing, and

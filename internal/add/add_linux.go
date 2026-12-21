@@ -51,6 +51,8 @@ const (
 	// MaxChecksPerDay is the most checks of a recipe before a question
 	// (each a download and verify-gh) in 24 hours.
 	MaxChecksPerDay = 24
+	// MaxKnownHosts is the largest known_hosts file of a request.
+	MaxKnownHosts = 64 << 10
 	// RemoteWait is how long the Apply waits for the deploy key on the
 	// git host: it should be there before the tap.
 	RemoteWait = 2 * time.Minute
@@ -541,6 +543,9 @@ func (a *Adder) refusedRequest(f *File) string {
 		if err := safedir.CheckFile(r.KnownHosts, a.UID, false); err != nil {
 			return "known_hosts " + r.KnownHosts + ": " + err.Error()
 		}
+		if fi, err := os.Lstat(r.KnownHosts); err != nil || fi.Size() > MaxKnownHosts {
+			return "known_hosts " + r.KnownHosts + ": it cannot be read, or it is larger than " + strconv.Itoa(MaxKnownHosts) + " bytes. Fix: keep only the host keys of the git host in it"
+		}
 	}
 	if t, err := recipe.ParseURL(r.Recipe); err != nil || (t.Test && (a.Cfg == nil || !a.Cfg.Add.TestServer)) {
 		return "the recipe is on a test server; only [add] test_server = true in listener.toml allows that, for tests"
@@ -761,6 +766,10 @@ func (a *Adder) removeKey(name, hash string) {
 			a.Log.Warn("the deploy key made for the question is kept: it changed", "file", key)
 			return
 		}
+		if other := a.keyUser(key); other != "" {
+			a.Log.Warn("the deploy key made for the question is kept: another instance may use it", "file", key, "instance", other)
+			return
+		}
 	}
 	for _, p := range []string{key, key + ".pub"} {
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -769,12 +778,58 @@ func (a *Adder) removeKey(name, hash string) {
 	}
 }
 
+// readBounded reads the file p, not through a link, and refuses one of
+// more than max bytes.
+func readBounded(p string, max int64) ([]byte, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|syscallNoFollow, 0) //nolint:gosec // root's file, checked
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(b)) > max {
+		return nil, fmt.Errorf("%s is larger than %d bytes", p, max)
+	}
+	return b, nil
+}
+
+// keyUser is the name of an instance whose config names key as its
+// deploy_key, or "?" when a config cannot be read (the key is kept), or
+// "" for none.
+func (a *Adder) keyUser(key string) string {
+	names, err := config.InstanceNames(a.ConfigDir)
+	if err != nil {
+		return "?"
+	}
+	for _, n := range names {
+		var c struct {
+			Repo struct {
+				DeployKey string `toml:"deploy_key"`
+			} `toml:"repo"`
+		}
+		b, err := os.ReadFile(filepath.Join(a.ConfigDir, n+".toml")) //nolint:gosec // root's config folder
+		if err != nil {
+			return "?"
+		}
+		if _, err := toml.Decode(string(b), &c); err != nil {
+			return "?"
+		}
+		if c.Repo.DeployKey != "" && filepath.Clean(c.Repo.DeployKey) == key {
+			return n
+		}
+	}
+	return ""
+}
+
 // ask records the question in the state, then writes it to the outbox.
 func (a *Adder) ask(st *State, f *File, pv *bootstrap.Preview, key, hash string, by []string) (Result, error) {
 	made := hash != ""
 	hostsSum := ""
 	if p := f.Request.KnownHosts; p != "" {
-		b, err := os.ReadFile(p) //nolint:gosec // root's file, checked
+		b, err := readBounded(p, MaxKnownHosts)
 		if err != nil {
 			if made {
 				a.removeKey(f.Request.Name, hash)
@@ -1032,7 +1087,7 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 	var hosts []byte
 	if err == nil && f.Request.KnownHosts != "" {
 		var kerr error
-		if hosts, kerr = os.ReadFile(f.Request.KnownHosts); kerr != nil || hex.EncodeToString(sha256Of(hosts)) != q.HostsSum {
+		if hosts, kerr = readBounded(f.Request.KnownHosts, MaxKnownHosts); kerr != nil || hex.EncodeToString(sha256Of(hosts)) != q.HostsSum {
 			err = errors.New("the known_hosts file changed after the question")
 		}
 	}
@@ -1075,7 +1130,15 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 		}
 		if terr != nil {
 			a.Log.Error("copy the approved known_hosts", "err", terr)
-			a.reply(q.ID, "Not added: the approved host keys could not be copied: "+message.Reason(terr.Error())+". Send /add to ask again.")
+			if q.KeyMade {
+				a.removeKey(q.Name, q.KeyHash)
+			}
+			again := "Send /add to ask again."
+			if a.FromTelegram(q.Path) {
+				a.removeTelegram(q.Path, q.SHA256)
+				again = "The request from the chat is removed; send it again to ask again."
+			}
+			a.reply(q.ID, "Not added: the approved host keys could not be copied: "+message.Reason(terr.Error())+". "+again)
 			return ResRefused, a.save(st)
 		}
 	}

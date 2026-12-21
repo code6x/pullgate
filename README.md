@@ -973,7 +973,9 @@ repo = "git@github.com:example-org/config-repo.git"
 ```
 
 Root checks it as a request file (the same parser, size and rules), and
-also that the project and signer workflow are in `telegram_allow`. If
+also that the project and signer workflow are in `telegram_allow`. The
+chat may not name `deploy_key` or `known_hosts` (paths of root's
+files): for those, root writes a request file. If
 anything is wrong, a "❌ Not taken" message says why and nothing is kept.
 Else the question comes as above, with a first line `⚠ asked from
 Telegram`. Skip or expiry removes the request; send it again to ask

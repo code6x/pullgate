@@ -884,6 +884,42 @@ func TestAddKnownHosts(t *testing.T) {
 	if res := g.run(); res != ResFailed {
 		t.Fatalf("a writable known_hosts was asked: %s", res)
 	}
+
+	// A known_hosts file that is too large is refused before any check.
+	h := newFix(t)
+	kh = filepath.Join(h.etc, "kh")
+	if err := os.WriteFile(kh, make([]byte, MaxKnownHosts+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.req(name+".toml", goodReq+"known_hosts = \""+kh+"\"\n")
+	if res := h.run(); res != ResFailed || h.preflight != 0 {
+		t.Fatalf("a large known_hosts was checked: %s %d", res, h.preflight)
+	}
+}
+
+// TestAddKeyKeptWhenShared: Skip keeps the key made for the question when
+// the config of another instance names it as its deploy_key now, or when
+// a config cannot be read.
+func TestAddKeyKeptWhenShared(t *testing.T) {
+	for _, other := range []string{
+		"[repo]\nurl = \"git@github.com:example-org/b.git\"\ndeploy_key = \"KEY\"\n",
+		"not toml = = =\n",
+	} {
+		f := newFix(t)
+		f.req(name+".toml", goodReq)
+		q := f.ask()
+		key := filepath.Join(f.etc, name+".key")
+		if err := os.WriteFile(filepath.Join(f.etc, "other.toml"), []byte(strings.ReplaceAll(other, "KEY", key)), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.tap(q.Code, "skip", owner)
+		if res := f.run(); res != ResSkipped {
+			t.Fatalf("want skipped, got %q", res)
+		}
+		if !exists(key) {
+			t.Fatalf("%q: the key was removed", other)
+		}
+	}
 }
 
 // TestAddKnownHostsCopy: bootstrap reads the approved host keys from a

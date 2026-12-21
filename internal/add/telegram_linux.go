@@ -46,6 +46,11 @@ func (a *Adder) telegramNotAllowed(r *Request) string {
 	if a.noConfig || a.Cfg == nil || !a.Cfg.Add.Telegram {
 		return "the request came from the chat, and [add] telegram is off in listener.toml"
 	}
+	if r.DeployKey != "" || r.KnownHosts != "" {
+		// Paths of root's files: the chat never names one, so it can
+		// never make root read a file of its choice.
+		return "a request from the chat may not name deploy_key or known_hosts: they are paths of root's files. Fix: root writes a request file with them"
+	}
 	src, err := recipe.ParseURL(r.Recipe)
 	if err != nil {
 		return err.Error()

@@ -760,4 +760,14 @@ func TestRemoveAddRequest(t *testing.T) {
 	if _, err := os.Lstat(filepath.Join(ad.CheckDir(), AddRequestFile)); err == nil {
 		t.Fatal("not removed")
 	}
+	// A folder by that name, with a file in it, goes too.
+	if err := os.MkdirAll(filepath.Join(ad.CheckDir(), AddRequestFile, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if there, err := ad.RemoveAddRequest(); !there || err != nil {
+		t.Fatalf("remove a folder: %v %v", there, err)
+	}
+	if _, err := os.Lstat(filepath.Join(ad.CheckDir(), AddRequestFile)); err == nil {
+		t.Fatal("the folder was not removed")
+	}
 }
