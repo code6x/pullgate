@@ -930,7 +930,8 @@ root to look now. Only an `[[approver]]` with `update = true` may send
 
 A question is open for one hour, one at a time, at most 6 in 24 hours. A
 check that fails, a failed add, or a Skip is not asked again until the
-file changes; `/add` asks again. `/add` with words after it is refused.
+file changes; `/add` asks again. `/add` with words after it is refused,
+unless root turned on the opt-in below.
 At the level `signed`, nothing is asked for now. `[add] test_server =
 true` in `listener.toml` allows a recipe on `http://127.0.0.1:PORT`, for
 tests only.
@@ -945,6 +946,43 @@ install, run `systemctl enable --now pullgate-add.timer pullgate-add.path`
 and `systemctl start pullgate-add.service`. How it works:
 [DESIGN.md](DESIGN.md) section 34; what it trusts:
 [THREAT-MODEL.md](THREAT-MODEL.md) T40.
+
+### The opt-in: `/add` with fields from the chat
+
+On a host with no manager and no instance that writes request files, a
+request file still needs a root shell. As root, you can let the chat
+send the fields instead. It is **off by default**. Turn it on in
+`/etc/pullgate/listener.toml`, then restart `pullgate-listen.service`:
+
+```toml
+[add]
+telegram = true
+# Only recipes of these projects, signed by this workflow (the default
+# is .github/workflows/release.yml):
+telegram_allow = [{ repo = "example-org/example-recipe" }]
+```
+
+Then send `/add` with the fields of a request file on the next lines:
+
+```
+/add
+name = "example-app"
+recipe = "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example-recipe_1.2.3_recipe.tar.gz"
+sha256 = "<the SHA-256 of the recipe file>"
+repo = "git@github.com:example-org/config-repo.git"
+```
+
+Root checks it as a request file (the same parser, size and rules), and
+also that the project and signer workflow are in `telegram_allow`. If
+anything is wrong, a "❌ Not taken" message says why and nothing is kept.
+Else the question comes as above, with a first line `⚠ asked from
+Telegram`. Skip or expiry removes the request; send it again to ask
+again.
+
+**The risk:** whoever controls the Telegram account of an approver with
+`update = true` can then add an instance from any release of a listed
+project, and run its setup as root after a tap (THREAT-MODEL.md, T40).
+List only projects you trust as much as root.
 
 ## Config
 

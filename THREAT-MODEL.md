@@ -131,7 +131,9 @@ about, cannot pass the time limit, and cannot replay a used code. It can name
 any approver ID of its channel: at the level `chat` root believes the
 listener about who tapped (DESIGN.md section 30); it still refuses an ID
 that is not an approver of the instance, and an update or an add
-(T40) from an approver without `update = true`. Root reads
+(T40) from an approver without `update = true`. It can write an `/add`
+with fields, but root reads it only when root's own `[add] telegram` is
+on, checks it as a request file, and still asks (T40). Root reads
 inbox files with `O_NOFOLLOW`, caps their size, needs the listener as owner,
 and rejects unknown fields. The forward-only rule still holds. The listener
 user can write in the outbox and the inbox. Root never follows a path there:
@@ -2181,14 +2183,40 @@ add is worth as much as an update of pullgate.
   The listener drops the others early; root checks the flag again for
   each request and each tap, with `listener.toml` read again under its
   lock. A tap of anyone else leaves the question open.
-- **The message names the instance, the recipe or the repo.** It
-  cannot. The listener writes only `{"command":"add","approvers":[ID]}`
-  in `_add/check/request`; `/add` with words writes nothing. Root takes
-  only that command in that spool. Every field of the add comes from a
-  request file of root in `/etc/pullgate/add`: a regular file of root,
-  not a link, that group and others cannot write, in folders that pass
-  rule 6, at most 4096 bytes, strict TOML with no unknown key. Who can
-  write there is root already.
+- **The message names the instance, the recipe or the repo.** With the
+  opt-in `[add] telegram` off (the default), it cannot. The listener
+  writes only `{"command":"add","approvers":[ID]}` in
+  `_add/check/request`; `/add` with words writes nothing. Root takes
+  only that command in that spool, and does not read the spool file of
+  `/add` with fields while its own switch is off. Every field of the add
+  comes from a request file of root in `/etc/pullgate/add`: a regular
+  file of root, not a link, that group and others cannot write, in
+  folders that pass rule 6, at most 4096 bytes, strict TOML with no
+  unknown key. Who can write there is root already.
+- **The opt-in `/add` with fields.** When root turns `[add] telegram` on,
+  the chat can name the fields, so whoever controls the Telegram account
+  of an approver with `update = true` can ask for an add of a recipe of an
+  allowed project, and can also tap Apply. That is root code from a
+  release that matches its pinned SHA-256 and passes verify-gh for a
+  project and signer workflow in root's `telegram_allow`: the same power
+  as a writer of a manager's host repo plus the tap (T26). This is why it
+  is off by default, and why the project list is root's and is exact.
+  What still holds: the switch and the list are only in root's
+  `listener.toml` (no commit of any instance changes them); root checks
+  them again when it takes the request and again at Apply; the fields go
+  through the parser, the size limit and the name checks of a request
+  file; a refused one is removed and never kept; the question starts
+  with a fixed `⚠ asked from Telegram` line, so the owner sees that the
+  fields did not come from root; and every check before the question
+  (SHA-256, verify-gh, the template) and every limit still runs. A
+  request from the chat may name the path of a shared `deploy_key` or a
+  `known_hosts` file of root, as a request file may; it reads them only
+  as bootstrap would, and the question shows them. The bot token alone
+  cannot send as an approver (T1): Telegram sets the sender. A listener
+  that was taken over (T2) can write such a request with the switch on,
+  but it cannot do more than with the switch off plus naming an allowed
+  recipe: root still asks, and a question with the Telegram line still
+  needs the tap.
 - **A listener that was taken over** (T2), or a channel plugin user with
   an approver that has the flag, can write `/add`, read the question with
   its code from the outbox, and write Apply for that approver. So such a
@@ -2237,7 +2265,10 @@ add is worth as much as an update of pullgate.
 
 **What is left.** An approver with `update = true` (or a stolen Telegram
 account of one, or a listener that was taken over) can add an instance
-that root wrote a request for. Leave no request in `/etc/pullgate/add`
+that root wrote a request for. With the opt-in on, they can also add one
+from any release of a project in `telegram_allow`: list only projects you
+trust as much as root, and keep the opt-in off when a request file is
+enough. Leave no request in `/etc/pullgate/add`
 that should not be added; the `.done` files are the record of what was.
 
 ## 6. Out of scope
@@ -2245,7 +2276,9 @@ that should not be added; the `.done` files are the record of what was.
 - An attacker who is root on the host.
 - A program that a command runs and that pullgate did not check (for
   example a tool that `apply` calls by name). The owner writes `apply`.
-- An attacker who controls the owner's Telegram account.
+- An attacker who controls the owner's Telegram account. (With the
+  opt-in `[add] telegram` on, such an attacker can add an instance from
+  an allowed project: T40.)
 - A bad change that the owner approves on purpose.
 - Signed commits (planned later).
 

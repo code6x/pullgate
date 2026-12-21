@@ -95,7 +95,16 @@ reboot = true          # may send /reboot and tap Reboot now (default false)
 
 # /add (DESIGN.md section 34): who may send it is update = true of an
 # [[approver]] above. The fields of an add come from a request file of
-# root in /etc/pullgate/add, never from the chat. Optional.
+# root in /etc/pullgate/add. Optional.
 # [add]
 # test_server = true       # only for tests: allow a recipe on
 #                          # http://127.0.0.1:PORT (default false)
+# telegram = true          # the opt-in (default false): /add with
+#                          # key = value lines from the chat is a request
+#                          # too. Whoever controls an approver's Telegram
+#                          # can then add an instance of a listed project
+#                          # (THREAT-MODEL.md T40).
+# telegram_allow = [       # the projects it may name; needed with telegram
+#   { repo = "example-org/example-recipe" },  # signer_workflow defaults
+#                                             # to .github/workflows/release.yml
+# ]

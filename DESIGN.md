@@ -2185,8 +2185,9 @@ config tool, for example Ansible run by an instance, must not write them.
 
 Bootstrap records the SHA-256 of each of those files it writes and the
 effective mode of each instance config it writes. For `listener.toml`
-the hash leaves out comments and the `[updates]` table, which the owner
-edits by hand (section 15). It saves the baseline
+the hash leaves out comments and the `[updates]`, `[host_check]`,
+`[reboot]` and `[add]` tables, which the owner edits by hand (sections
+15, 32, 33 and 34). It saves the baseline
 atomically in `/var/lib/pullgate/bootstrap-owned.json`, owned by root,
 mode 0600. It holds the update lock for each write and its baseline update.
 `--add` updates the listener hash after adding the instance names. If a
@@ -2845,7 +2846,9 @@ pullgate bootstrap --manager [--add] [--token-stdin] --instance NAME --repo URL
 ```
 
 It sets the manager up as root: the only step of the host that needs a
-root shell after the first install. On a new host it pairs, as section
+root shell after the first install. (One instance can also be added with
+no root shell: `/add`, section 34, from a request file of root, or with
+the opt-in `[add] telegram`, from the chat.) On a new host it pairs, as section
 17; on a paired host, `--add`. It takes one `--instance`, no `--apply`
 and no `--recipe`; the folder is `--repo-dir`, by default the instance
 name. Before anything is written it checks gh as `recipe fetch` does
@@ -5372,9 +5375,12 @@ and rebooting other hosts.
 Adding an instance from a recipe was a root shell step: `pullgate
 bootstrap --add --recipe URL`. `/add` lets the owner add one from the
 chat, with the same gate as an update: a checked recipe, a question, and
-a tap. The fields of the new instance never come from a message. Root
-writes them in a request file on the host; `/add` only says "look now".
-What it trusts: THREAT-MODEL.md, T40.
+a tap. By default the fields of the new instance never come from a
+message. Root writes them in a request file on the host; `/add` only says
+"look now". Root may turn on an opt-in, `[add] telegram`, that also takes
+the fields from `/add` with `key = value` lines, for recipes of the
+projects that root lists ("The opt-in" below). What it trusts:
+THREAT-MODEL.md, T40.
 
 **Who may add.** Only an `[[approver]]` of `listener.toml` with
 `update = true`: the flag of `/update`, because an add runs the setup of a
@@ -5412,9 +5418,11 @@ an approver of the channel with `update = true`, in the chat of the
 channel, not edited. It writes the check request `_add/check/request`
 with the fixed command `add` and the approver's ID, nothing else. At most
 one in 10 seconds; it replies "Looking for add requests on the host…".
-`/add` with any words after it writes nothing and gets a fixed reply:
-the fields come from root's request file. Another approver gets "Only an
-approver with `update = true` may send /add."; a stranger gets nothing.
+With the opt-in off (the default), `/add` with any words after it writes
+nothing and gets one fixed reply: the fields come from root's request
+file, and root can turn the opt-in on with `[add] telegram = true` and
+`telegram_allow`. Another approver gets "Only an approver with `update =
+true` may send /add."; a stranger gets nothing.
 Root takes only `{"command":"add",…}` in the spool `_add`. On Windows
 there is no `/add`.
 
@@ -5509,7 +5517,7 @@ requests, the open question, and the marks. Each step logs one line
 (`asked`, `decision`, `adding`, `added`, `add failed`, and each refusal
 with its reason) with the step `add`.
 
-**The units.** `pullgate-add.path` (the request and the inbox of `_add`,
+**The units.** `pullgate-add.path` (the requests and the inbox of `_add`,
 and a change in `/etc/pullgate/add`) and `pullgate-add.timer` (5 minutes
 after a boot, then every 10 minutes: the expiry, and a missed request)
 are in the `Enable` list, so bootstrap enables them and `/update` enables
@@ -5517,9 +5525,71 @@ them as new units. `pullgate-add.service` runs as root with a light
 sandbox, as the update unit: it makes users and units. `pullgate
 channel-wake` starts it for the files of a channel after the first.
 
-**Not built yet**: an add with the fields in the message (an opt-in in
-`listener.toml`), an add at the level `signed`, and the removal of an
-instance.
+**The opt-in: `/add` with fields** (off by default). On a host with no
+manager and no instance that may write a request file, a request file
+still needs a root shell. So root may let the chat send the fields:
+
+```toml
+[add]
+telegram = true
+telegram_allow = [
+  { repo = "example-org/example-recipe" },   # signer_workflow: the default .github/workflows/release.yml
+  { repo = "example-org/other-recipe", signer_workflow = ".github/workflows/build.yml" },
+]
+```
+
+It is in root's `listener.toml` only. No commit of any instance changes
+it, and bootstrap and doctor do not count a hand edit of `[add]` as drift
+(as `[updates]`, `[host_check]` and `[reboot]`). `telegram = true` needs
+at least one entry (at most 32); each `repo` is `OWNER/REPO` of GitHub
+and matches exactly, with the signer workflow. Windows refuses it.
+
+The message is `/add`, a new line, and then the lines of a request file:
+
+```
+/add
+name = "example-app"
+recipe = "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example-recipe_1.2.3_recipe.tar.gz"
+sha256 = "<64 hex digits>"
+repo = "git@github.com:example-org/config-repo.git"
+```
+
+- **The listener** takes it only when the switch is on (root passes the
+  switch to a channel plugin as `add_fields` of its serve data), from an
+  approver with `update = true`, in the chat, not edited, with the fields
+  on the lines after `/add`, at most 4096 bytes, at most one in 10
+  seconds. It does not parse them. It writes them as they came, with the
+  approver's ID, as `_add/check/add-request`
+  (`{"approver":"ID","request":"…"}`); one waits at a time. Its reply
+  says "Sent to root". It never logs the text.
+- **Root** takes that file under its lock (a regular file of the
+  listener user, not a link, strict JSON, at most 4096 bytes of fields).
+  It checks again, with its own `listener.toml`: the switch is on; the
+  approver has `update = true` on that channel; no question is open; the
+  last look was a minute ago or more; the fields pass the same parser
+  and limits as a request file; the recipe's `OWNER/REPO` and signer
+  workflow are in `telegram_allow`; no request file of root has the
+  name; and the name is free. A refusal adds nothing, keeps nothing, and
+  sends one notice "❌ Not taken" with the reason. A request that passes
+  becomes root's file `/var/lib/pullgate/_add/telegram/NAME.toml` (root,
+  0600, in root's 0700 state folder), and then everything goes as for a
+  file: the checks before the question, the deploy key, the question,
+  the limits, Apply.
+- **The question** starts with a fixed line before the add:
+
+  ```
+  ⚠ asked from Telegram: the fields came from a message of owner, not from a file of root
+  ⚠ add example-app: example-org/example-recipe v1.2.3 (its setup and apply run as root)
+  ```
+
+- **At Apply** root checks the switch and `telegram_allow` again: a
+  request from the chat that they no longer allow is not added. A
+  request from the chat is asked once: Skip, expiry, or a refused Apply
+  remove it (and the key made for it); to ask again, send it again.
+  After a good add it becomes `NAME.toml.done` in that folder.
+
+**Not built yet**: an add at the level `signed`, the switch as a flag of
+`pullgate bootstrap`, and the removal of an instance.
 
 ## Windows
 
