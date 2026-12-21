@@ -1398,11 +1398,18 @@ pullgate status "$mgr"
 pullgate status "$app"
 rm -rf "$hwork"
 
-# /add needs the binary under test and its units, as /reboot.
-if [ -n "$installed" ] && [ -z "$update_to" ]; then
-	step "13. /add: skipped, pullgate $installed may not have pullgate add. Use --update-to"
+# /add needs the binary under test and its units, and the kept pinned gh
+# of 8e: pullgate add checks a recipe with the gh of the host, and the
+# fake recipe passes only the fake gh.
+if [ -z "$update_to" ]; then
+	step "13. /add: skipped, it needs the kept gh of step 8e. Use --update-to"
 else
 	step "13. /add: a request of root, a tap, and the new instance; then /add with fields (the opt-in)"
+	# As in 8e: no /usr/bin/gh, so the kept pinned gh (the fake) checks.
+	if [ -e /usr/bin/gh ] || [ -L /usr/bin/gh ]; then
+		mv -f /usr/bin/gh /usr/bin/gh.full-loop
+	fi
+	gh_before="$(grep -c -F 'attestation verify' "$out/gh-calls" || true)"
 	# say TEXT: the fake owner sends TEXT.
 	say() {
 		python3 -I -c 'import json, sys, urllib.request
@@ -1465,6 +1472,7 @@ EOF
 	q="$(grep -F "add <b>example-file</b>" "$texts")"
 	printf '%s\n' "$q" | grep -q -F "$rsum" || err "the add question does not show the SHA-256"
 	printf '%s\n' "$q" | grep -q -F "verify-gh passed" || err "the add question does not show the verifier result"
+	[ "$(grep -c -F 'attestation verify' "$out/gh-calls" || true)" -gt "$gh_before" ] || err "the kept gh did not check the recipe of the add"
 	printf '%s\n' "$q" | grep -q -F "A local repo: no deploy key." || err "the add question does not say what key it uses"
 	if printf '%s\n' "$q" | grep -q -F "asked from Telegram"; then
 		err "a request of root is shown as from Telegram"
@@ -1499,6 +1507,9 @@ EOF
 		err "pullgate-add.service logged an error (above)"
 	fi
 	listener_read_all "after /add"
+	if [ -f /usr/bin/gh.full-loop ]; then
+		mv -f /usr/bin/gh.full-loop /usr/bin/gh
+	fi
 fi
 
 if [ "$fail" -ne 0 ]; then
