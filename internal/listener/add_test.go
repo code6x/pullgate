@@ -2,12 +2,14 @@ package listener
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/spool"
 )
 
@@ -158,5 +160,89 @@ func TestAddQuestionTaps(t *testing.T) {
 	m = f.tg.Messages()[len(f.tg.Messages())-1]
 	if len(m.Buttons) != 0 || !strings.Contains(m.Text, "Nothing was added") {
 		t.Fatalf("an expired add question has no buttons: %+v", m)
+	}
+}
+
+// addOptIn turns the opt-in [add] telegram on in the listener's config.
+func addOptIn(f *lfix) {
+	f.l.Cfg.Add = config.Add{Telegram: true, TelegramAllow: []config.AddAllow{{Repo: "example-org/example-recipe", SignerWorkflow: config.DefaultSignerWorkflow}}}
+}
+
+const addBody = "name = \"example-app\"\nrecipe = \"https://github.com/example-org/example-recipe/releases/download/v1.2.3/example-recipe_1.2.3_recipe.tar.gz\"\nsha256 = \"" + "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" + "\"\nrepo = \"git@github.com:example-org/example-app-config.git\"\n"
+
+// TestAddFieldsOff: with the opt-in off, /add with fields is refused with
+// the fixed line that says how to turn it on, and writes nothing.
+func TestAddFieldsOff(t *testing.T) {
+	f, ad := newAdd(t)
+	f.say(owner, chat, "/add\n"+addBody, false)
+	ms := f.tg.Messages()
+	if len(ms) != 1 || ms[0].Text != addNoFields || !strings.Contains(addNoFields, "[add] telegram = true") {
+		t.Fatalf("want the fixed line: %+v", ms)
+	}
+	if got := rebootFiles(t, ad); len(got) != 0 {
+		t.Fatalf("must write nothing: %v", got)
+	}
+}
+
+// TestAddFields: with the opt-in on, only /add and key = value lines
+// from an approver with update = true, in the chat, not edited, at most
+// the size of a request file, is passed to root, as it came.
+func TestAddFields(t *testing.T) {
+	f, ad := newAdd(t)
+	addOptIn(f)
+	for _, tt := range []struct {
+		name       string
+		from, chat int64
+		text       string
+		edited     bool
+		reply      string
+	}{
+		{"a stranger", 999, chat, "/add\n" + addBody, false, ""},
+		{"an approver without update = true", helper, chat, "/add\n" + addBody, false, "update = true"},
+		{"another chat", owner, chat + 1, "/add\n" + addBody, false, ""},
+		{"edited", owner, chat, "/add\n" + addBody, true, ""},
+		{"fields on the same line", owner, chat, "/add " + addBody, false, "on the lines after"},
+		{"no fields", owner, chat, "/add\n \n", false, "on the lines after"},
+		{"too large", owner, chat, "/add\n" + addBody + "#" + strings.Repeat("x", spool.MaxAddRequestBody), false, "larger than 4096"},
+		{"another bot", owner, chat, "/add@otherbot\n" + addBody, false, "Not a command"},
+	} {
+		n := len(f.tg.Messages())
+		f.say(tt.from, tt.chat, tt.text, tt.edited)
+		if got := rebootFiles(t, ad); len(got) != 0 {
+			t.Fatalf("%s: must write nothing: %v", tt.name, got)
+		}
+		ms := f.tg.Messages()[n:]
+		if tt.reply == "" && len(ms) != 0 || tt.reply != "" && (len(ms) != 1 || !strings.Contains(ms[0].Text, tt.reply)) {
+			t.Fatalf("%s: replies: %+v", tt.name, ms)
+		}
+	}
+	n := len(f.tg.Messages())
+	f.say(owner, chat, "/add\n"+addBody, false)
+	got := rebootFiles(t, ad)
+	want, _ := json.Marshal(spool.AddRequest{Approver: strconv.Itoa(owner), Request: addBody})
+	if len(got) != 1 || got[spool.AddRequestFile] != string(want)+"\n" {
+		t.Fatalf("the request must hold the approver and the fields as they came: %v", got)
+	}
+	if ms := f.tg.Messages()[n:]; len(ms) != 1 || !strings.Contains(ms[0].Text, "Sent to root") {
+		t.Fatalf("the reply: %+v", ms)
+	}
+	// A second one before root read the first: refused, the first stays.
+	f.now = f.now.Add(2 * CheckGap)
+	f.say(owner, chat, "/add\n"+strings.Replace(addBody, "example-app", "example-two", 1), false)
+	if got2 := rebootFiles(t, ad); len(got2) != 1 || got2[spool.AddRequestFile] != got[spool.AddRequestFile] {
+		t.Fatalf("the first request must stay: %v", got2)
+	}
+	if ms := f.tg.Messages(); !strings.Contains(ms[len(ms)-1].Text, "waits for root already") {
+		t.Fatalf("the reply: %+v", ms[len(ms)-1])
+	}
+	// Root takes it; plain /add still only says "look now".
+	r, err := ad.TakeAddRequest(os.Geteuid())
+	if err != nil || r == nil || r.Request != addBody || r.Approver != strconv.Itoa(owner) {
+		t.Fatalf("root must read it back: %+v %v", r, err)
+	}
+	f.now = f.now.Add(2 * CheckGap)
+	f.say(owner, chat, "/add", false)
+	if got := rebootFiles(t, ad); len(got) != 1 || got[spool.CheckFile] == "" {
+		t.Fatalf("plain /add keeps its meaning: %v", got)
 	}
 }

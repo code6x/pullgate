@@ -642,6 +642,10 @@ func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, err
 	}
 	var bad []error
 	for _, name := range names {
+		if d.Name == AddName && name == AddRequestFile {
+			// TakeAddRequest takes it.
+			continue
+		}
 		// Take the file first: rename it to root's one name, then read
 		// and remove that. A request that the channel writes meanwhile
 		// is a new file under the old name, for the next run; it is never
@@ -698,6 +702,102 @@ func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, err
 		*count++
 	}
 	return r, bad, nil
+}
+
+// AddRequestFile is the name of a request of /add with fields (the
+// Telegram opt-in of DESIGN.md section 34) in the check directory of
+// AddName. Root reads it only when root's own config has the opt-in on.
+const AddRequestFile = "add-request"
+
+// MaxAddRequestBody is the most bytes of the fields of one /add: the
+// size of a request file.
+const MaxAddRequestBody = 4096
+
+// AddRequest is the content of AddRequestFile: who sent it, and the
+// key = value lines after /add, as they came. Root parses them as a
+// request file.
+type AddRequest struct {
+	Approver string `json:"approver"`
+	Request  string `json:"request"`
+}
+
+// ErrAddWaiting is the error of WriteAddRequest when root has not read
+// the last one yet.
+var ErrAddWaiting = errors.New("an add request from the chat waits for root already")
+
+// WriteAddRequest writes the request of /add with fields (the listener).
+// Only one waits at a time: a second one before root read the first is
+// refused with ErrAddWaiting.
+func (d Dirs) WriteAddRequest(approver, body string) error {
+	if d.Name != AddName {
+		return errors.New("an add request goes only to the spool of /add")
+	}
+	if !validApprover(approver) {
+		return errors.New("bad approver ID: it must be 1 to 128 printable ASCII characters")
+	}
+	if len(body) > MaxAddRequestBody {
+		return fmt.Errorf("the add request is larger than %d bytes", MaxAddRequestBody)
+	}
+	if _, err := os.Lstat(filepath.Join(d.CheckDir(), AddRequestFile)); err == nil {
+		return ErrAddWaiting
+	}
+	b, err := json.Marshal(AddRequest{Approver: approver, Request: body})
+	if err != nil {
+		return err
+	}
+	_, err = writeIn(d.CheckDir(), append(b, '\n'), 0o600, -1, AddRequestFile)
+	return err
+}
+
+// TakeAddRequest reads and removes the request of /add with fields
+// (root): a regular file of the listener user, at most MaxCheck bytes,
+// one strict AddRequest with a valid approver and at most
+// MaxAddRequestBody bytes of fields. No file is (nil, nil). A bad file is
+// removed and is an error.
+func (d Dirs) TakeAddRequest(listenerUID int) (*AddRequest, error) {
+	if d.Name != AddName {
+		return nil, nil
+	}
+	root, err := openSpoolRoot(d.CheckDir())
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("open the check directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	if _, err := root.Lstat(AddRequestFile); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err := root.RemoveAll(takenName); err != nil {
+		return nil, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), takenName, err)
+	}
+	if err := root.Rename(AddRequestFile, takenName); err != nil {
+		return nil, fmt.Errorf("the add request: cannot take it: %w. Fix: remove %s/%s as root", err, d.CheckDir(), AddRequestFile)
+	}
+	b, err := readOne(root, takenName, MaxCheck, listenerUID)
+	if rerr := root.RemoveAll(takenName); rerr != nil && err == nil {
+		err = fmt.Errorf("cannot remove it after the take: %w. Fix: remove %s/%s as root", rerr, d.CheckDir(), takenName)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the add request: %w", err)
+	}
+	var r AddRequest
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&r); err != nil {
+		return nil, errors.New("the add request: not one JSON object with the keys approver and request")
+	}
+	if rest := b[dec.InputOffset():]; len(rest) > 0 && string(rest) != "\n" {
+		return nil, errors.New("the add request: data after the object")
+	}
+	if !validApprover(r.Approver) {
+		return nil, errors.New("the add request: a bad approver ID")
+	}
+	if len(r.Request) > MaxAddRequestBody {
+		return nil, fmt.Errorf("the add request: its fields are larger than %d bytes", MaxAddRequestBody)
+	}
+	return &r, nil
 }
 
 // ParseCommand parses the content of a request file strictly: one JSON

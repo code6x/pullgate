@@ -1025,11 +1025,14 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> in listener.toml may send /add.")
 		case l.NoUpdate:
 			l.sendReply(ctx, m, "/add is not supported on Windows.")
-		case m.Text != "/add":
-			// The fields of an add never come from a message: root
-			// writes the request on the host (DESIGN.md section 34).
-			l.Log.Info("message ignored", "reason", "/add with words", "from", fromID(m))
+		case m.Text != "/add" && !l.Cfg.Add.Telegram:
+			// With the opt-in off, the fields of an add never come
+			// from a message: root writes the request on the host
+			// (DESIGN.md section 34).
+			l.Log.Info("message ignored", "reason", "/add with words, and [add] telegram is off", "from", fromID(m))
 			l.sendReply(ctx, m, addNoFields)
+		case m.Text != "/add":
+			l.addFields(ctx, m)
 		default:
 			l.add(ctx, m)
 		}
@@ -1231,8 +1234,54 @@ func (l *Listener) reboot(ctx context.Context, m *telegram.Message) {
 	l.sendReply(ctx, m, "Asking the host about a reboot…")
 }
 
-// addNoFields is the reply to /add with words after it.
-const addNoFields = "An add takes no fields from a message on this host. Root writes the request on the host, in <code>/etc/pullgate/add/NAME.toml</code>; then send <code>/add</code> alone, and a question shows the checked recipe before anything is added."
+// addNoFields is the reply to /add with words after it, when the opt-in
+// [add] telegram is off.
+const addNoFields = "An add takes no fields from a message on this host: <code>[add] telegram</code> is off. Root writes the request on the host, in <code>/etc/pullgate/add/NAME.toml</code>; then send <code>/add</code> alone, and a question shows the checked recipe before anything is added. To allow <code>/add</code> with fields, root sets <code>[add] telegram = true</code> and <code>telegram_allow</code> in listener.toml (DESIGN.md section 34)."
+
+// addFieldsForm is the reply to /add with words that are not key =
+// value lines on the lines after /add.
+const addFieldsForm = "Not sent: put the fields on the lines after <code>/add</code>, one <code>key = value</code> per line, as in a request file: <code>name</code>, <code>recipe</code>, <code>sha256</code>, <code>repo</code>, and the optional <code>recipe_instance</code>, <code>signer_workflow</code>, <code>branch</code>, <code>repo_dir</code>, <code>deploy_key</code>, <code>known_hosts</code>."
+
+// addFields writes the request of /add with fields (the opt-in [add]
+// telegram, DESIGN.md section 34): the lines after /add, as they came,
+// and the approver's ID. The listener checks only the form and the size;
+// root checks the opt-in, the approver, telegram_allow and every field
+// with the parser of a request file.
+func (l *Listener) addFields(ctx context.Context, m *telegram.Message) {
+	body, ok := strings.CutPrefix(m.Text, "/add\n")
+	switch {
+	case !ok || strings.TrimSpace(body) == "":
+		l.Log.Info("message ignored", "reason", "/add with words that are not fields", "from", fromID(m))
+		l.sendReply(ctx, m, addFieldsForm)
+		return
+	case len(body) > spool.MaxAddRequestBody:
+		l.Log.Info("message ignored", "reason", "/add with fields that are too large", "from", fromID(m))
+		l.sendReply(ctx, m, "Not sent: the fields are larger than "+strconv.Itoa(spool.MaxAddRequestBody)+" bytes, the most of a request file.")
+		return
+	}
+	if l.lastCheck == nil {
+		l.lastCheck = map[string]time.Time{}
+	}
+	now := l.now()
+	if d := now.Sub(l.lastCheck[spool.AddName]); d < CheckGap && d > -CheckGap {
+		l.Log.Info("message ignored", "reason", "a second /add within a few seconds", "from", fromID(m))
+		l.sendReply(ctx, m, "An /add was sent a few seconds ago. Wait for its answer.")
+		return
+	}
+	err := l.dirs(spool.AddName).WriteAddRequest(strconv.FormatInt(m.From.ID, 10), body)
+	switch {
+	case errors.Is(err, spool.ErrAddWaiting):
+		l.sendReply(ctx, m, "Not sent: an /add with fields waits for root already. Wait for its answer.")
+		return
+	case err != nil:
+		l.Log.Error("write the add request", "err", err)
+		l.sendReply(ctx, m, "Error: the /add request was not saved. pullgate-add.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-add.timer pullgate-add.path</code> and <code>systemctl start pullgate-add.service</code>, then send /add again.")
+		return
+	}
+	l.lastCheck[spool.AddName] = now
+	l.Log.Info("add request with fields taken", "from", fromID(m), "bytes", len(body))
+	l.sendReply(ctx, m, "Sent to root. Root checks the fields and the recipe; then a question shows what Apply adds.")
+}
 
 // add writes the request of /add (DESIGN.md section 34): the fixed
 // command "add" and the approver's ID, nothing from the message. Root

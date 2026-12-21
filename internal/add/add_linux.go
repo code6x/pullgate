@@ -267,8 +267,16 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 			res = dres
 		}
 	}
+	first, tby, err := a.takeTelegram(st)
+	if err != nil {
+		return "", err
+	}
 	look := false
-	if reqs.count > 0 {
+	if first != "" {
+		// A request from the chat was taken: it is a look, as /add.
+		look = true
+		reqs.names = tby
+	} else if reqs.count > 0 {
 		now := a.now()
 		if d := now.Sub(st.LookAt); d < LookGap && d > -LookGap {
 			a.Log.Info("a second /add within a minute, dropped", "approvers", strings.Join(reqs.names, ", "))
@@ -282,7 +290,7 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 			}
 		}
 	}
-	lres, err := a.lookAt(ctx, st, look, reqs.names)
+	lres, err := a.lookAt(ctx, st, look, reqs.names, first)
 	if err != nil || lres != ResNothing {
 		return lres, err
 	}
@@ -346,20 +354,24 @@ func (a *Adder) allow(ch, cmd, approver string) string {
 // requestFiles lists the request files NAME.toml in RequestDir, by name.
 // A missing folder is no request.
 func (a *Adder) requestFiles() ([]string, error) {
-	ents, err := os.ReadDir(a.RequestDir())
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
 	var out []string
-	for _, e := range ents {
-		if n, ok := strings.CutSuffix(e.Name(), Suffix); ok && !strings.HasPrefix(n, ".") {
-			out = append(out, filepath.Join(a.RequestDir(), e.Name()))
+	for _, dir := range []string{a.TelegramDir(), a.RequestDir()} {
+		ents, err := os.ReadDir(dir)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
 		}
+		if err != nil {
+			return nil, err
+		}
+		var some []string
+		for _, e := range ents {
+			if n, ok := strings.CutSuffix(e.Name(), Suffix); ok && !strings.HasPrefix(n, ".") {
+				some = append(some, filepath.Join(dir, e.Name()))
+			}
+		}
+		sort.Strings(some)
+		out = append(out, some...)
 	}
-	sort.Strings(out)
 	return out, nil
 }
 
@@ -367,7 +379,7 @@ func (a *Adder) requestFiles() ([]string, error) {
 // one that is not done, skipped or failed (with the same content) gets
 // its checks and the question. With look (/add), skipped and failed ones
 // count again, and the owner hears why nothing was asked.
-func (a *Adder) lookAt(ctx context.Context, st *State, look bool, by []string) (Result, error) {
+func (a *Adder) lookAt(ctx context.Context, st *State, look bool, by []string, first string) (Result, error) {
 	if q := st.Question; q != nil {
 		if look {
 			a.reply(q.ID, "An add question is open already. Answer it, or wait until it expires at "+clock(q.Expires)+".")
@@ -384,6 +396,10 @@ func (a *Adder) lookAt(ctx context.Context, st *State, look bool, by []string) (
 			a.notice("The add requests cannot be read: " + message.Reason(err.Error()))
 		}
 		return ResNothing, nil
+	}
+	if i := slices.Index(files, first); i > 0 {
+		// The request that just came from the chat is asked first.
+		files = append([]string{first}, slices.Delete(files, i, i+1)...)
 	}
 	asked, failed := false, false
 	for _, p := range files {
@@ -475,7 +491,7 @@ func (a *Adder) prepare(ctx context.Context, st *State, f *File, by []string) (R
 		a.notice("❌ Not asked: add of <b>" + html.EscapeString(r.Name) + "</b> (" + message.Code(f.Path) + "): " + message.Reason(why) + "\nNothing was added. Fix the request or the host, then send /add to look again.")
 		return ResFailed, a.save(st)
 	}
-	if why := a.refusedRequest(r); why != "" {
+	if why := a.refusedRequest(f); why != "" {
 		return fail(why)
 	}
 	st.Checks = append(recentTimes(st.Checks, a.now()), a.now())
@@ -498,10 +514,18 @@ func (a *Adder) prepare(ctx context.Context, st *State, f *File, by []string) (R
 	return a.ask(st, f, pv, key, hash, by)
 }
 
-// refusedRequest says why root does not add the request r now, or "":
-// the name is taken, or the recipe is on a test server without the
-// opt-in. It runs before the question and again at Apply.
-func (a *Adder) refusedRequest(r *Request) string {
+// refusedRequest says why root does not add the request f now, or "":
+// the name is taken, the recipe is on a test server without the opt-in,
+// or a request from the chat is not allowed by [add] telegram and
+// telegram_allow (any more). It runs before the question and again at
+// Apply.
+func (a *Adder) refusedRequest(f *File) string {
+	r := f.Request
+	if a.FromTelegram(f.Path) {
+		if why := a.telegramNotAllowed(r); why != "" {
+			return why
+		}
+	}
 	if why := a.taken(r); why != "" {
 		return why
 	}
@@ -807,14 +831,18 @@ func (a *Adder) questionText(q *Question, r *Request, pv *bootstrap.Preview, key
 	if dir == "" {
 		dir = "the top of the repo"
 	}
-	lines := []string{
-		"⚠ add <b>" + esc(r.Name) + "</b>: " + esc(src.Slug()) + " v" + esc(src.Version) + " (its setup and apply run as root)",
-		"Recipe: " + full(r.Recipe),
-		"File: " + message.Code(src.File) + ", SHA-256 " + message.Code(pv.SHA256),
-		"Verifier: code6x.pullgate/verify-gh passed: repo " + full(src.Slug()) + ", signer workflow " + full(pv.Workflow) + ", ref " + full("refs/heads/main"),
-		"Recipe instance: " + message.Code(pv.Instance),
-		"Repo: " + full(r.Repo) + ", branch " + full(r.Branch) + ", folder " + esc(dir),
+	var lines []string
+	if a.FromTelegram(q.Path) {
+		lines = append(lines, TelegramLine+": the fields came from a message of <b>"+esc(strings.Join(q.By, ", "))+"</b>, not from a file of root")
 	}
+	lines = append(lines,
+		"⚠ add <b>"+esc(r.Name)+"</b>: "+esc(src.Slug())+" v"+esc(src.Version)+" (its setup and apply run as root)",
+		"Recipe: "+full(r.Recipe),
+		"File: "+message.Code(src.File)+", SHA-256 "+message.Code(pv.SHA256),
+		"Verifier: code6x.pullgate/verify-gh passed: repo "+full(src.Slug())+", signer workflow "+full(pv.Workflow)+", ref "+full("refs/heads/main"),
+		"Recipe instance: "+message.Code(pv.Instance),
+		"Repo: "+full(r.Repo)+", branch "+full(r.Branch)+", folder "+esc(dir),
+	)
 	if r.KnownHosts != "" {
 		lines = append(lines, "Host keys: "+full(r.KnownHosts))
 	}
@@ -877,6 +905,11 @@ func (a *Adder) close(st *State, q *Question, why string) {
 	}
 	st.Skipped[q.Name] = Mark{SHA256: q.SHA256, Why: why, At: a.now()}
 	st.Question = nil
+	if a.FromTelegram(q.Path) {
+		// A request from the chat is asked once: to ask again, it is
+		// sent again.
+		a.removeTelegram(q.Path, q.SHA256)
+	}
 }
 
 // refused checks one decision for the open question: only an approver
@@ -979,7 +1012,7 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 		err = errors.New("the request names another instance")
 	}
 	if err == nil {
-		if why := a.refusedRequest(f.Request); why != "" {
+		if why := a.refusedRequest(f); why != "" {
 			err = errors.New(why)
 		}
 	}
@@ -1000,7 +1033,13 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 			a.removeKey(q.Name, q.KeyHash)
 		}
 		a.Log.Warn("not added: the request is not the one of the question", "name", q.Name, "err", err)
-		a.reply(q.ID, "Not added: "+message.Reason(err.Error())+". Nothing was added. The request is looked at again (send /add).")
+		again := "The request is looked at again (send /add)."
+		if a.FromTelegram(q.Path) {
+			// A request from the chat is asked once.
+			a.removeTelegram(q.Path, q.SHA256)
+			again = "The request from the chat is removed; send it again to ask again."
+		}
+		a.reply(q.ID, "Not added: "+message.Reason(err.Error())+". Nothing was added. "+again)
 		return ResRefused, a.save(st)
 	}
 	run := a.RunBootstrap
