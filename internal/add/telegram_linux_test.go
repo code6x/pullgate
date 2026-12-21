@@ -12,6 +12,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/testgit"
 )
 
 // optIn turns [add] telegram on, for the project of recURL.
@@ -111,6 +112,8 @@ func TestTelegramRefused(t *testing.T) {
 		}, []string{"a request file of root names"}},
 		{"a deploy_key", owner, goodReq + "deploy_key = \"/etc/pullgate/bot-token\"\n", nil, []string{"may not name deploy_key or known_hosts"}},
 		{"a known_hosts", owner, goodReq + "known_hosts = \"/etc/pullgate/config-repo.key\"\n", nil, []string{"may not name deploy_key or known_hosts"}},
+		{"a local repo", owner, strings.Replace(goodReq, "git@github.com:example-org/example-app-config.git", "/etc", 1), nil, []string{"may not name a local repo"}},
+		{"a local repo as a file URL", owner, strings.Replace(goodReq, "git@github.com:example-org/example-app-config.git", "file:///root/private.git", 1), nil, []string{"may not name a local repo"}},
 		{"the level signed", owner, goodReq, func(f *fix) { f.a.Level = config.LevelSigned }, []string{"level signed"}},
 		{"the daily questions", owner, goodReq, func(f *fix) {
 			st := f.state()
@@ -334,5 +337,18 @@ func TestTelegramLineNamesTheSender(t *testing.T) {
 	q := f.ask()
 	if !has(q, TelegramLine+": the fields came from a message of <b>owner</b>") || has(q, "second-admin") {
 		t.Fatalf("the Telegram line must name the sender: %s", q.Text)
+	}
+}
+
+// TestTelegramLocalRepoOnlyForTests: [add] test_server, the switch for
+// tests, allows a local repo from the chat.
+func TestTelegramLocalRepoOnlyForTests(t *testing.T) {
+	f := newFix(t)
+	f.optIn()
+	f.a.Cfg.Add.TestServer = true
+	f.fields(owner, strings.Replace(goodReq, "git@github.com:example-org/example-app-config.git", testgit.PrivateDir(t), 1))
+	q := f.ask()
+	if !has(q, TelegramLine, "A local repo: no deploy key.") {
+		t.Fatalf("question: %s", q.Text)
 	}
 }

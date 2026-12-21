@@ -5576,8 +5576,9 @@ repo = "git@github.com:example-org/config-repo.git"
   the last look was a minute ago or more (a request from the chat counts
   as a look); the host is not at the level `signed`; the daily limits of
   checks and questions are not reached; the fields pass the same parser
-  (and name no `deploy_key` and no `known_hosts`: those are paths of
-  root's files, so only a request file of root may name them)
+  (and name no `deploy_key`, no `known_hosts` and no local repo: those
+  are paths of root's files, so only a request file of root may name
+  them; `[add] test_server`, for tests only, allows a local repo)
   and limits as a request file; the recipe's `OWNER/REPO` and signer
   workflow are in `telegram_allow`; no request file of root has the
   name; and the name is free. A refusal adds nothing, keeps nothing, and

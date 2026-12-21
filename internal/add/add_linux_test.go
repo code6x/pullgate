@@ -904,13 +904,16 @@ func TestAddKnownHosts(t *testing.T) {
 func TestAddKeyKeptWhenShared(t *testing.T) {
 	for _, other := range []string{
 		"[repo]\nurl = \"git@github.com:example-org/b.git\"\ndeploy_key = \"KEY\"\n",
+		"[repo]\nurl = \"git@github.com:example-org/b.git\"\ndeploy_key = \"LINK\"\n",
 		"not toml = = =\n",
 	} {
 		f := newFix(t)
 		f.req(name+".toml", goodReq)
 		q := f.ask()
 		key := filepath.Join(f.etc, name+".key")
-		if err := os.WriteFile(filepath.Join(f.etc, "other.toml"), []byte(strings.ReplaceAll(other, "KEY", key)), 0o600); err != nil {
+		link := filepath.Join(f.dir, "link.key")
+		_ = os.Symlink(key, link)
+		if err := os.WriteFile(filepath.Join(f.etc, "other.toml"), []byte(strings.ReplaceAll(strings.ReplaceAll(other, "KEY", key), "LINK", link)), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		f.tap(q.Code, "skip", owner)

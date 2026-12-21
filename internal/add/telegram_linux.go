@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/spool"
@@ -50,6 +51,11 @@ func (a *Adder) telegramNotAllowed(r *Request) string {
 		// Paths of root's files: the chat never names one, so it can
 		// never make root read a file of its choice.
 		return "a request from the chat may not name deploy_key or known_hosts: they are paths of root's files. Fix: root writes a request file with them"
+	}
+	if p, err := gitx.LocalPath(r.Repo); err != nil || (p != "" && !a.Cfg.Add.TestServer) {
+		// A local repo is a path of root's files too. Only the test
+		// switch allows one, for tests on 127.0.0.1.
+		return "a request from the chat may not name a local repo: it is a path of root's files. Fix: root writes a request file with it"
 	}
 	src, err := recipe.ParseURL(r.Recipe)
 	if err != nil {

@@ -818,7 +818,19 @@ func (a *Adder) keyUser(key string) string {
 		if _, err := toml.Decode(string(b), &c); err != nil {
 			return "?"
 		}
-		if c.Repo.DeployKey != "" && filepath.Clean(c.Repo.DeployKey) == key {
+		if c.Repo.DeployKey == "" {
+			continue
+		}
+		if filepath.Clean(c.Repo.DeployKey) == key {
+			return n
+		}
+		// The same file by another path (a link): kept too.
+		fa, err1 := os.Stat(c.Repo.DeployKey)
+		fb, err2 := os.Stat(key)
+		if err2 != nil {
+			return "?"
+		}
+		if err1 == nil && os.SameFile(fa, fb) {
 			return n
 		}
 	}
