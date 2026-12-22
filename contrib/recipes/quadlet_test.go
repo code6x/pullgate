@@ -33,6 +33,8 @@ esac
 const fakeSystemctl = `#!/bin/sh
 printf 'systemctl %s [%s]\n' "$*" "$(ls "$FAKE_DEST" 2>/dev/null | tr '\n' ' ')" >>"$FAKE_LOG"
 case "$1" in
+daemon-reload) [ -z "$FAKE_CRASH" ] || kill -KILL "$PPID" ;;
+start|restart) [ "$3" != "$FAKE_FAIL_UNIT" ] || exit 1; [ -z "$FAKE_BLOCK" ] || mkdir -p "$FAKE_BLOCK"; echo active >"$FAKE_ACTIVE/$3" ;;
 is-active) for a; do u=$a; done; if [ -f "$FAKE_ACTIVE/$u" ]; then cat "$FAKE_ACTIVE/$u"; else echo active; fi ;;
 is-enabled) echo "${FAKE_TIMER:-disabled}" ;;
 show) for a; do u=$a; done
@@ -603,5 +605,109 @@ func TestQuadletFetch(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(res.Dir, p)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestQuadletRetryFailedStart(t *testing.T) {
+	q := newQuadletHost(t, "")
+	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")}), "PULLGATE_SHA": sha1, "FAKE_FAIL_UNIT": "web.service"}
+	if out, c := q.run("apply", env); c == 0 {
+		t.Fatalf("accepted failed start: %s", out)
+	}
+	delete(env, "FAKE_FAIL_UNIT")
+	for i := 0; i < 2; i++ {
+		write(t, filepath.Join(q.env["FAKE_ACTIVE"], "web.service"), "failed\n", 0o644)
+		q.resetLogs()
+		if out, c := q.run("apply", env); c != 0 || !strings.Contains(q.dockerLog(), "systemctl start -- web.service") {
+			t.Fatalf("retry %d: %s\n%s", i, out, q.dockerLog())
+		}
+	}
+}
+
+func TestQuadletPending(t *testing.T) {
+	for _, failure := range []string{"restart", "crash"} {
+		t.Run(failure, func(t *testing.T) {
+			q := newQuadletHost(t, "")
+			q.env["TMPDIR"] = q.base
+			run := func(api, web string, fail bool) {
+				t.Helper()
+				q.resetLogs()
+				env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"api.container": ctr(api, ""), "web.container": ctr(web, "")}), "PULLGATE_SHA": sha1}
+				if fail {
+					if failure == "restart" {
+						env["FAKE_FAIL_UNIT"] = "api.service"
+					} else {
+						env["FAKE_CRASH"] = "1"
+					}
+				}
+				if out, c := q.run("apply", env); (c != 0) != fail {
+					t.Fatalf("exit %d: %s", c, out)
+				}
+			}
+			run(d1, d1, false)
+			run(d2, d2, true)
+			if strings.Contains(q.dockerLog(), "restart -- web.service") || !strings.Contains(string(must(os.ReadFile(filepath.Join(q.dest, "web.container")))), d2) {
+				t.Fatal("expected interrupted apply after install")
+			}
+			run(d3, d2, false)
+			if !strings.Contains(q.dockerLog(), "restart -- web.service") {
+				t.Fatal(q.dockerLog())
+			}
+			run(d3, d2, false)
+			if strings.Contains(q.dockerLog(), "restart --") {
+				t.Fatal(q.dockerLog())
+			}
+		})
+	}
+}
+
+func TestQuadletPendingScope(t *testing.T) {
+	q := newQuadletHost(t, "")
+	pending := filepath.Join(q.state, "example", "pending")
+	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"api.container": ctr(d1, ""), "web.container": ctr(d1, "")}), "PULLGATE_SHA": sha1}
+	for _, bad := range []string{"stop api.service\n", "start api.service\nrestart api.service\n", "\xff\n"} {
+		write(t, pending, bad, 0o600)
+		if out, c := q.run("apply", env); c == 0 || !strings.Contains(out, "pending") || !strings.Contains(out, "Fix: ") || strings.Contains(q.dockerLog(), "daemon-reload") {
+			t.Fatalf("%q: exit %d: %s", bad, c, out)
+		}
+	}
+	write(t, pending, "restart other.service\n", 0o600)
+	env["FAKE_FAIL_UNIT"] = "web.service"
+	if out, c := q.run("apply", env); c == 0 || strings.Contains(q.dockerLog(), "other.service") {
+		t.Fatal(out)
+	}
+	if got := string(must(os.ReadFile(pending))); got != "start web.service\n" {
+		t.Fatalf("unexpected pending actions %q", got)
+	}
+}
+
+// When the pending file cannot be written, apply fails: before the first
+// unit file, or after the start whose entry it cannot take out.
+func TestQuadletPendingNotWritable(t *testing.T) {
+	q := newQuadletHost(t, "")
+	block := filepath.Join(q.state, "example", "pending.tmp")
+	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")}), "PULLGATE_SHA": sha1, "FAKE_BLOCK": block}
+	if out, c := q.run("apply", env); c == 0 || !strings.Contains(out, "pending could not be updated") {
+		t.Fatalf("exit %d: %s", c, out)
+	}
+	env["PULLGATE_TREE"] = q.tree(map[string]string{"web.container": ctr(d2, "")})
+	q.resetLogs()
+	if out, c := q.run("apply", env); c == 0 || !strings.Contains(out, "could not write") || strings.Contains(q.dockerLog(), "daemon-reload") {
+		t.Fatalf("exit %d: %s", c, out)
+	}
+	if got := string(must(os.ReadFile(filepath.Join(q.dest, "web.container")))); !strings.Contains(got, d1) {
+		t.Fatalf("a unit file was written: %s", got)
+	}
+}
+
+// A crash after the files are written but before the owned list is: the
+// unit may run already (a reboot starts it), so a new file restarts it.
+func TestQuadletPendingBeforeOwned(t *testing.T) {
+	q := newQuadletHost(t, "")
+	write(t, filepath.Join(q.state, "example", "pending"), "start web.service\n", 0o600)
+	write(t, filepath.Join(q.dest, "web.container"), ctr(d1, ""), 0o644)
+	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d2, "")}), "PULLGATE_SHA": sha1}
+	if out, c := q.run("apply", env); c != 0 || !strings.Contains(q.dockerLog(), "systemctl restart -- web.service") {
+		t.Fatalf("exit %d: %s\n%s", c, out, q.dockerLog())
 	}
 }

@@ -68,7 +68,7 @@ same format and rules as every recipe that pullgate ships (README
 | `unit_dir` | `"/etc/containers/systemd"` | `apply` writes the files to `UNIT_DIR/pullgate-NAME/` |
 | `quadlet_dirs` | `["/usr/share/containers/systemd", "/run/containers/systemd"]` | other Quadlet folders, checked for names that are used already |
 | `system_unit_dirs` | the systemd unit folders | checked for unit names that are used already |
-| `state_dir` | `"/var/lib/pullgate-quadlet"` | `NAME/owned`: the list of the files of this instance |
+| `state_dir` | `"/var/lib/pullgate-quadlet"` | `NAME/owned`: the list of the files of this instance; `NAME/pending`: the starts and restarts that apply still has to do |
 | `health_timeout`, `health_interval` | `300`, `5` | seconds |
 
 ## check (the check user, data only)
@@ -156,7 +156,11 @@ Telegram.
 2. `podman pull` of every image by digest. A failed pull changes no file.
    In a rollback, an image that is on the host is not pulled.
 3. `systemctl stop` of each unit whose file is gone, before its file goes.
-4. It writes the files to `/etc/containers/systemd/pullgate-NAME/` (a
+4. Before installing files, root saves the planned starts and restarts in
+   `state_dir/NAME/pending`. It removes each entry after systemctl succeeds.
+   After a failure or crash, the next apply retries unfinished work for
+   units still in the approved tree, even if their files already match.
+   It writes the files to `/etc/containers/systemd/pullgate-NAME/` (a
    temporary name, then a rename), removes the files that are gone, and
    writes the list of the files of this instance.
 5. `systemctl daemon-reload`: the Quadlet generator makes the units.
@@ -164,7 +168,7 @@ Telegram.
    `.network`, `.volume` or `.pod` file that changed; `systemctl start`
    of each new unit. Units with `[Install]` are enabled by the generator.
    Template units (`name@.container`) are written but not started. Then
-   it starts every unit of the instance that is not active (for example
+   it starts each inactive or failed unit of the instance (for example
    one that a failed apply stopped before a rollback).
 7. The report of the `applied` message: what was started, restarted and
    stopped, and a line if `podman-auto-update.timer` is on (it does

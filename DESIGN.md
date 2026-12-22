@@ -2977,7 +2977,10 @@ file or unit name that the host or another instance uses; `apply` checks
 again as root, pulls each digest, stops the units that are gone, writes
 the files to `/etc/containers/systemd/pullgate-NAME/`, reloads systemd
 and restarts what changed. `/var/lib/pullgate-quadlet/NAME/owned` lists
-the files of each instance.
+the files of each instance. Apply also starts inactive and failed units.
+Before installing files, root saves starts and restarts in `pending` next
+to `owned`. It clears each successful action. The next apply includes
+unfinished actions for units still in the tree.
 
 `ansible` ([contrib/recipes/ansible/](contrib/recipes/ansible/README.md)):
 the playbooks of the repo, on the host itself. `check` and `summary` run
