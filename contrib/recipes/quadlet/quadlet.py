@@ -9,7 +9,8 @@ README.md of the recipe says what each rule is for. Run it with python3 -I.
   quadlet.py images   --tree T
   quadlet.py summary  --old T --tree T
   quadlet.py plan     --tree T --dest DIR --owned FILE  (what apply does)
-  quadlet.py install  --tree T --dest DIR --owned FILE
+  quadlet.py install  --tree T --dest DIR --owned FILE --plan PLAN
+  quadlet.py done     --owned FILE --unit UNIT
   quadlet.py units    --tree T
 """
 
@@ -18,6 +19,7 @@ import os
 import re
 import stat
 import sys
+import tempfile
 
 MAX_FILE = 1 << 20
 MAX_FILES = 500
@@ -467,6 +469,35 @@ def uses(lines):
     return out
 
 
+def read_pending(path):
+    try:
+        with open(path) as fh:
+            pending = {}
+            for line in fh:
+                verb, _, unit = line.rstrip("\n").partition(" ")
+                if verb not in ("start", "restart") or not re.fullmatch(r"[A-Za-z0-9_.@-]+\.service", unit) or unit in pending:
+                    raise Refuse("Invalid %s. Restore the pending list and retry." % path)
+                pending[unit] = verb
+            return pending
+    except FileNotFoundError:
+        return {}
+
+
+def save_pending(path, pending):
+    directory = os.path.dirname(path)
+    with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as fh:
+        for unit, verb in pending.items():
+            fh.write("%s %s\n" % (verb, unit))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(fh.name, path)
+    fd = os.open(directory, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def plan(tree, dest, owned_file):
     new = read_tree_loose(tree)
     owned = read_owned(owned_file)
@@ -485,15 +516,18 @@ def plan(tree, dest, owned_file):
         if "@." not in f:
             print("stop %s" % service_name(f))
     # A unit restarts when its file changed, or a file it uses changed.
-    restart = set()
-    for f in new:
-        if f in changed or uses(parse_loose(f, new[f])) & changed:
-            restart.add(f)
-    for f in sorted(restart):
+    pending = read_pending(os.path.join(os.path.dirname(owned_file), "pending"))
+    for f in sorted(new):
         if "@." in f:
             continue
-        verb = "restart" if f in owned else "start"
-        print("%s %s" % (verb, service_name(f)))
+        unit = service_name(f)
+        if f in changed or uses(parse_loose(f, new[f])) & changed:
+            verb = "restart" if f in owned else "start"
+        elif unit in pending:
+            verb = pending[unit]
+        else:
+            continue
+        print("%s %s" % (verb, unit))
     for f in removed:
         print("removed %s" % f)
     for f in sorted(changed & set(owned)):
@@ -559,6 +593,8 @@ def main(argv):
     ap.add_argument("--changed")
     ap.add_argument("--dest")
     ap.add_argument("--owned")
+    ap.add_argument("--plan")
+    ap.add_argument("--unit")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "rules":
@@ -573,7 +609,18 @@ def main(argv):
         elif a.cmd == "plan":
             plan(a.tree, a.dest, a.owned)
         elif a.cmd == "install":
+            with open(a.plan) as fh:
+                actions = (line.split() for line in fh)
+                pending = {unit: verb for verb, unit in actions if verb in ("start", "restart")}
+            save_pending(os.path.join(os.path.dirname(a.owned), "pending"), pending)
             install(a.tree, a.dest, a.owned)
+        elif a.cmd == "done":
+            path = os.path.join(os.path.dirname(a.owned), "pending")
+            pending = read_pending(path)
+            if a.unit not in pending:
+                raise Refuse("Missing action in %s. Restore the pending list and retry." % path)
+            del pending[a.unit]
+            save_pending(path, pending)
         elif a.cmd == "units":
             units(a.tree)
         elif a.cmd == "names":

@@ -33,6 +33,7 @@ esac
 const fakeSystemctl = `#!/bin/sh
 printf 'systemctl %s [%s]\n' "$*" "$(ls "$FAKE_DEST" 2>/dev/null | tr '\n' ' ')" >>"$FAKE_LOG"
 case "$1" in
+daemon-reload) [ -z "$FAKE_CRASH" ] || kill -KILL "$PPID" ;;
 start|restart) [ "$3" != "$FAKE_FAIL_UNIT" ] || exit 1; echo active >"$FAKE_ACTIVE/$3" ;;
 is-active) for a; do u=$a; done; if [ -f "$FAKE_ACTIVE/$u" ]; then cat "$FAKE_ACTIVE/$u"; else echo active; fi ;;
 is-enabled) echo "${FAKE_TIMER:-disabled}" ;;
@@ -620,5 +621,60 @@ func TestQuadletRetryFailedStart(t *testing.T) {
 		if out, c := q.run("apply", env); c != 0 || !strings.Contains(q.dockerLog(), "systemctl start -- web.service") {
 			t.Fatalf("retry %d: %s\n%s", i, out, q.dockerLog())
 		}
+	}
+}
+
+func TestQuadletPending(t *testing.T) {
+	for _, failure := range []string{"restart", "crash"} {
+		t.Run(failure, func(t *testing.T) {
+			q := newQuadletHost(t, "")
+			q.env["TMPDIR"] = q.base
+			run := func(api, web string, fail bool) {
+				t.Helper()
+				q.resetLogs()
+				env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"api.container": ctr(api, ""), "web.container": ctr(web, "")}), "PULLGATE_SHA": sha1}
+				if fail {
+					if failure == "restart" {
+						env["FAKE_FAIL_UNIT"] = "api.service"
+					} else {
+						env["FAKE_CRASH"] = "1"
+					}
+				}
+				if out, c := q.run("apply", env); (c != 0) != fail {
+					t.Fatalf("exit %d: %s", c, out)
+				}
+			}
+			run(d1, d1, false)
+			run(d2, d2, true)
+			if strings.Contains(q.dockerLog(), "restart -- web.service") || !strings.Contains(string(must(os.ReadFile(filepath.Join(q.dest, "web.container")))), d2) {
+				t.Fatal("expected interrupted apply after install")
+			}
+			run(d3, d2, false)
+			if !strings.Contains(q.dockerLog(), "restart -- web.service") {
+				t.Fatal(q.dockerLog())
+			}
+			run(d3, d2, false)
+			if strings.Contains(q.dockerLog(), "restart --") {
+				t.Fatal(q.dockerLog())
+			}
+		})
+	}
+}
+
+func TestQuadletPendingScope(t *testing.T) {
+	q := newQuadletHost(t, "")
+	pending := filepath.Join(q.state, "example", "pending")
+	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"api.container": ctr(d1, ""), "web.container": ctr(d1, "")}), "PULLGATE_SHA": sha1}
+	write(t, pending, "stop api.service\n", 0o600)
+	if out, c := q.run("apply", env); c == 0 || !strings.Contains(out, "pending") || strings.Contains(q.dockerLog(), "daemon-reload") {
+		t.Fatal(out)
+	}
+	write(t, pending, "restart other.service\n", 0o600)
+	env["FAKE_FAIL_UNIT"] = "web.service"
+	if out, c := q.run("apply", env); c == 0 || strings.Contains(q.dockerLog(), "other.service") {
+		t.Fatal(out)
+	}
+	if got := string(must(os.ReadFile(pending))); got != "start web.service\n" {
+		t.Fatalf("unexpected pending actions %q", got)
 	}
 }
