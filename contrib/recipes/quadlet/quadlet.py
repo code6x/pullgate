@@ -10,7 +10,7 @@ README.md of the recipe says what each rule is for. Run it with python3 -I.
   quadlet.py summary  --old T --tree T
   quadlet.py plan     --tree T --dest DIR --owned FILE  (what apply does)
   quadlet.py install  --tree T --dest DIR --owned FILE --plan PLAN
-  quadlet.py done     --owned FILE --unit UNIT
+  quadlet.py complete --owned FILE --unit UNIT
   quadlet.py units    --tree T
 """
 
@@ -614,7 +614,7 @@ def main(argv):
                 pending = {unit: verb for verb, unit in actions if verb in ("start", "restart")}
             save_pending(os.path.join(os.path.dirname(a.owned), "pending"), pending)
             install(a.tree, a.dest, a.owned)
-        elif a.cmd == "done":
+        elif a.cmd == "complete":
             path = os.path.join(os.path.dirname(a.owned), "pending")
             pending = read_pending(path)
             if a.unit not in pending:
