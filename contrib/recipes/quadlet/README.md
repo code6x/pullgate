@@ -164,7 +164,7 @@ Telegram.
    `.network`, `.volume` or `.pod` file that changed; `systemctl start`
    of each new unit. Units with `[Install]` are enabled by the generator.
    Template units (`name@.container`) are written but not started. Then
-   it starts every unit of the instance that is not active (for example
+   it starts each inactive or failed unit of the instance (for example
    one that a failed apply stopped before a rollback).
 7. The report of the `applied` message: what was started, restarted and
    stopped, and a line if `podman-auto-update.timer` is on (it does

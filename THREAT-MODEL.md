@@ -1333,7 +1333,8 @@ and systemd do. Only a short list of `[Unit]`, `[Service]` and
 `ServiceName=`, `Alias=`, relative host paths, `.kube`, `.build` and
 `.image` files, and every file or unit name that another instance, another
 Quadlet folder or the host's unit folders use. `apply` runs the same
-rules again as root, where it can read every folder. The summary puts
+rules again as root, where it can read every folder. It retries failed
+units only from this checked tree. The summary puts
 `WARN: ` lines first for `PodmanArgs=`, capabilities, host namespaces,
 `[Service] Exec…=` lines and bind mounts of host paths.
 

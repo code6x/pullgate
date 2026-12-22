@@ -33,6 +33,7 @@ esac
 const fakeSystemctl = `#!/bin/sh
 printf 'systemctl %s [%s]\n' "$*" "$(ls "$FAKE_DEST" 2>/dev/null | tr '\n' ' ')" >>"$FAKE_LOG"
 case "$1" in
+start|restart) [ "$3" != "$FAKE_FAIL_UNIT" ] || exit 1; echo active >"$FAKE_ACTIVE/$3" ;;
 is-active) for a; do u=$a; done; if [ -f "$FAKE_ACTIVE/$u" ]; then cat "$FAKE_ACTIVE/$u"; else echo active; fi ;;
 is-enabled) echo "${FAKE_TIMER:-disabled}" ;;
 show) for a; do u=$a; done
@@ -602,6 +603,22 @@ func TestQuadletFetch(t *testing.T) {
 	for _, p := range []string{"check", "summary", "apply", "health", "setup", "lib/common.sh", "quadlet.py", "quadlet.sh"} {
 		if _, err := os.Stat(filepath.Join(res.Dir, p)); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestQuadletRetryFailedStart(t *testing.T) {
+	q := newQuadletHost(t, "")
+	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")}), "PULLGATE_SHA": sha1, "FAKE_FAIL_UNIT": "web.service"}
+	if out, c := q.run("apply", env); c == 0 {
+		t.Fatalf("accepted failed start: %s", out)
+	}
+	delete(env, "FAKE_FAIL_UNIT")
+	for i := 0; i < 2; i++ {
+		write(t, filepath.Join(q.env["FAKE_ACTIVE"], "web.service"), "failed\n", 0o644)
+		q.resetLogs()
+		if out, c := q.run("apply", env); c != 0 || !strings.Contains(q.dockerLog(), "systemctl start -- web.service") {
+			t.Fatalf("retry %d: %s\n%s", i, out, q.dockerLog())
 		}
 	}
 }
