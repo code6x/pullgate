@@ -57,7 +57,7 @@ done
 set +f
 
 # 3. What changes: the units that are gone stop before their files go.
-ql_py plan --tree "$PULLGATE_TREE" --dest "$DEST" --owned "$OWNED" >"$QL_TMP/plan" || pg_die "apply: check the pending file in $STATE_DIR/$NAME and retry."
+ql_py plan --tree "$PULLGATE_TREE" --dest "$DEST" --owned "$OWNED" >"$QL_TMP/plan" || pg_die "apply: could not plan the changes (see above). No file was changed. Fix: correct what the line above says, then apply again."
 while read -r verb unit; do
 	if [ "$verb" = stop ]; then
 		"$SYSTEMCTL" stop -- "$unit" || pg_die "apply: systemctl stop $unit failed."
@@ -66,7 +66,7 @@ done <"$QL_TMP/plan"
 
 # 4. Write the files (a temporary name, then a rename) and the list of
 # the files of this instance.
-ql_py install --plan "$QL_TMP/plan" --tree "$PULLGATE_TREE" --dest "$DEST" --owned "$OWNED" || pg_die "apply: check space and permissions in $DEST and $STATE_DIR/$NAME and retry."
+ql_py install --plan "$QL_TMP/plan" --tree "$PULLGATE_TREE" --dest "$DEST" --owned "$OWNED" || pg_die "apply: could not write the files to $DEST, or the lists in $STATE_DIR/$NAME. Fix: check the free space and the permissions there, then apply again."
 
 # 5. The Quadlet generator makes the units again.
 "$SYSTEMCTL" daemon-reload || pg_die "apply: systemctl daemon-reload failed."
@@ -77,7 +77,7 @@ while read -r verb unit; do
 	case $verb in
 	restart | start)
 		"$SYSTEMCTL" "$verb" -- "$unit" || pg_die "apply: systemctl $verb $unit failed."
-		ql_py complete --owned "$OWNED" --unit="$unit" || pg_die "apply: check space and permissions in $STATE_DIR/$NAME and retry."
+		ql_py complete --owned "$OWNED" --unit="$unit" || pg_die "apply: $unit is up, but $STATE_DIR/$NAME/pending could not be updated. Fix: check the free space and the permissions there, then apply again."
 		pg_report "$verb $unit"
 		;;
 	stop) pg_report "stop $unit" ;;

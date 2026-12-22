@@ -19,7 +19,6 @@ import os
 import re
 import stat
 import sys
-import tempfile
 
 MAX_FILE = 1 << 20
 MAX_FILES = 500
@@ -476,7 +475,8 @@ def read_pending(path):
             for line in fh:
                 verb, _, unit = line.rstrip("\n").partition(" ")
                 if verb not in ("start", "restart") or not re.fullmatch(r"[A-Za-z0-9_.@-]+\.service", unit) or unit in pending:
-                    raise Refuse("Invalid %s. Restore the pending list and retry." % path)
+                    raise Refuse("%s has a line that is not 'start UNIT.service' or 'restart UNIT.service', or a unit twice. "
+                                 "Fix: remove the file, apply again, then restart the units of the instance by hand" % path)
                 pending[unit] = verb
             return pending
     except FileNotFoundError:
@@ -484,14 +484,14 @@ def read_pending(path):
 
 
 def save_pending(path, pending):
-    directory = os.path.dirname(path)
-    with tempfile.NamedTemporaryFile(mode="w", dir=directory, delete=False) as fh:
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
         for unit, verb in pending.items():
             fh.write("%s %s\n" % (verb, unit))
         fh.flush()
         os.fsync(fh.fileno())
-    os.replace(fh.name, path)
-    fd = os.open(directory, os.O_DIRECTORY)
+    os.replace(tmp, path)
+    fd = os.open(os.path.dirname(path), os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
@@ -522,7 +522,9 @@ def plan(tree, dest, owned_file):
             continue
         unit = service_name(f)
         if f in changed or uses(parse_loose(f, new[f])) & changed:
-            verb = "restart" if f in owned else "start"
+            # A pending unit may run already, although a crash came
+            # before the owned list was written.
+            verb = "restart" if f in owned or unit in pending else "start"
         elif unit in pending:
             verb = pending[unit]
         else:
@@ -617,9 +619,7 @@ def main(argv):
         elif a.cmd == "complete":
             path = os.path.join(os.path.dirname(a.owned), "pending")
             pending = read_pending(path)
-            if a.unit not in pending:
-                raise Refuse("Missing action in %s. Restore the pending list and retry." % path)
-            del pending[a.unit]
+            pending.pop(a.unit, None)
             save_pending(path, pending)
         elif a.cmd == "units":
             units(a.tree)

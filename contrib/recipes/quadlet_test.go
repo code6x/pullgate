@@ -678,3 +678,15 @@ func TestQuadletPendingScope(t *testing.T) {
 		t.Fatalf("unexpected pending actions %q", got)
 	}
 }
+
+// A crash after the files are written but before the owned list is: the
+// unit may run already (a reboot starts it), so a new file restarts it.
+func TestQuadletPendingBeforeOwned(t *testing.T) {
+	q := newQuadletHost(t, "")
+	write(t, filepath.Join(q.state, "example", "pending"), "start web.service\n", 0o600)
+	write(t, filepath.Join(q.dest, "web.container"), ctr(d1, ""), 0o644)
+	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d2, "")}), "PULLGATE_SHA": sha1}
+	if out, c := q.run("apply", env); c != 0 || !strings.Contains(q.dockerLog(), "systemctl restart -- web.service") {
+		t.Fatalf("exit %d: %s\n%s", c, out, q.dockerLog())
+	}
+}

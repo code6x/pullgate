@@ -68,7 +68,7 @@ same format and rules as every recipe that pullgate ships (README
 | `unit_dir` | `"/etc/containers/systemd"` | `apply` writes the files to `UNIT_DIR/pullgate-NAME/` |
 | `quadlet_dirs` | `["/usr/share/containers/systemd", "/run/containers/systemd"]` | other Quadlet folders, checked for names that are used already |
 | `system_unit_dirs` | the systemd unit folders | checked for unit names that are used already |
-| `state_dir` | `"/var/lib/pullgate-quadlet"` | `NAME/owned`: the list of the files of this instance |
+| `state_dir` | `"/var/lib/pullgate-quadlet"` | `NAME/owned`: the list of the files of this instance; `NAME/pending`: the starts and restarts that apply still has to do |
 | `health_timeout`, `health_interval` | `300`, `5` | seconds |
 
 ## check (the check user, data only)
