@@ -76,7 +76,7 @@ ql_py install --plan "$QL_TMP/plan" --tree "$PULLGATE_TREE" --dest "$DEST" --own
 while read -r verb unit; do
 	case $verb in
 	restart | start)
-		"$SYSTEMCTL" "$verb" -- "$unit" || pg_die "apply: systemctl $verb $unit failed."
+		"$SYSTEMCTL" "$verb" -- "$unit" || pg_die "apply: systemctl $verb $unit failed. Fix: look at 'journalctl -u $unit', correct the cause, then apply again."
 		ql_py complete --owned "$OWNED" --unit="$unit" || pg_die "apply: $unit is up, but $STATE_DIR/$NAME/pending could not be updated. Fix: check the free space and the permissions there, then apply again."
 		pg_report "$verb $unit"
 		;;
@@ -90,7 +90,7 @@ ql_py units --tree "$PULLGATE_TREE" >"$QL_TMP/units" || pg_die "apply: could not
 while read -r unit _; do
 	case "$("$SYSTEMCTL" is-active -- "$unit" 2>/dev/null || true)" in
 	inactive | failed)
-		"$SYSTEMCTL" start -- "$unit" || pg_die "apply: systemctl start $unit failed."
+		"$SYSTEMCTL" start -- "$unit" || pg_die "apply: systemctl start $unit failed. Fix: look at 'journalctl -u $unit', correct the cause, then apply again."
 		pg_report "start $unit"
 		;;
 	esac

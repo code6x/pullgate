@@ -481,6 +481,9 @@ def read_pending(path):
             return pending
     except FileNotFoundError:
         return {}
+    except (OSError, UnicodeDecodeError) as e:
+        raise Refuse("cannot read %s (%s). Fix: check its permissions; if it is damaged, remove it, apply again, "
+                     "then restart the units of the instance by hand" % (path, e.__class__.__name__))
 
 
 def save_pending(path, pending):

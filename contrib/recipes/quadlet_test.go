@@ -34,7 +34,7 @@ const fakeSystemctl = `#!/bin/sh
 printf 'systemctl %s [%s]\n' "$*" "$(ls "$FAKE_DEST" 2>/dev/null | tr '\n' ' ')" >>"$FAKE_LOG"
 case "$1" in
 daemon-reload) [ -z "$FAKE_CRASH" ] || kill -KILL "$PPID" ;;
-start|restart) [ "$3" != "$FAKE_FAIL_UNIT" ] || exit 1; echo active >"$FAKE_ACTIVE/$3" ;;
+start|restart) [ "$3" != "$FAKE_FAIL_UNIT" ] || exit 1; [ -z "$FAKE_BLOCK" ] || mkdir -p "$FAKE_BLOCK"; echo active >"$FAKE_ACTIVE/$3" ;;
 is-active) for a; do u=$a; done; if [ -f "$FAKE_ACTIVE/$u" ]; then cat "$FAKE_ACTIVE/$u"; else echo active; fi ;;
 is-enabled) echo "${FAKE_TIMER:-disabled}" ;;
 show) for a; do u=$a; done
@@ -665,9 +665,11 @@ func TestQuadletPendingScope(t *testing.T) {
 	q := newQuadletHost(t, "")
 	pending := filepath.Join(q.state, "example", "pending")
 	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"api.container": ctr(d1, ""), "web.container": ctr(d1, "")}), "PULLGATE_SHA": sha1}
-	write(t, pending, "stop api.service\n", 0o600)
-	if out, c := q.run("apply", env); c == 0 || !strings.Contains(out, "pending") || strings.Contains(q.dockerLog(), "daemon-reload") {
-		t.Fatal(out)
+	for _, bad := range []string{"stop api.service\n", "start api.service\nrestart api.service\n", "\xff\n"} {
+		write(t, pending, bad, 0o600)
+		if out, c := q.run("apply", env); c == 0 || !strings.Contains(out, "pending") || !strings.Contains(out, "Fix: ") || strings.Contains(q.dockerLog(), "daemon-reload") {
+			t.Fatalf("%q: exit %d: %s", bad, c, out)
+		}
 	}
 	write(t, pending, "restart other.service\n", 0o600)
 	env["FAKE_FAIL_UNIT"] = "web.service"
@@ -676,6 +678,25 @@ func TestQuadletPendingScope(t *testing.T) {
 	}
 	if got := string(must(os.ReadFile(pending))); got != "start web.service\n" {
 		t.Fatalf("unexpected pending actions %q", got)
+	}
+}
+
+// When the pending file cannot be written, apply fails: before the first
+// unit file, or after the start whose entry it cannot take out.
+func TestQuadletPendingNotWritable(t *testing.T) {
+	q := newQuadletHost(t, "")
+	block := filepath.Join(q.state, "example", "pending.tmp")
+	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")}), "PULLGATE_SHA": sha1, "FAKE_BLOCK": block}
+	if out, c := q.run("apply", env); c == 0 || !strings.Contains(out, "pending could not be updated") {
+		t.Fatalf("exit %d: %s", c, out)
+	}
+	env["PULLGATE_TREE"] = q.tree(map[string]string{"web.container": ctr(d2, "")})
+	q.resetLogs()
+	if out, c := q.run("apply", env); c == 0 || !strings.Contains(out, "could not write") || strings.Contains(q.dockerLog(), "daemon-reload") {
+		t.Fatalf("exit %d: %s", c, out)
+	}
+	if got := string(must(os.ReadFile(filepath.Join(q.dest, "web.container")))); !strings.Contains(got, d1) {
+		t.Fatalf("a unit file was written: %s", got)
 	}
 }
 
