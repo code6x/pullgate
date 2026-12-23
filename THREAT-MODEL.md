@@ -1436,6 +1436,11 @@ of the apply, as the output of the migration tool does.
 `prune` of the shipped adapters removes only files with the exact backup
 name in the folder of the instance.
 
+The MySQL backup requires a TCP host and refuses socket URLs. The dump
+uses TCP, and the printed restore command asks for TCP, even for
+`localhost`: the client could otherwise ignore the port and use a
+different server on the local socket.
+
 *Left.* The warnings are text matches; they also fire on words in
 comments and strings, so they are hard to hide, but SQL built at run time
 can still miss them. A migration runs as the database user of the URL,

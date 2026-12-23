@@ -296,9 +296,14 @@ The shipped ones and how to restore:
 | `backup` | how | restore |
 |---|---|---|
 | `postgres` | `pg_dump --format=custom` | `pg_restore --clean --if-exists -d DATABASE FILE` |
-| `mysql` | `mysqldump --single-transaction --comments` (a dump with no `-- Dump completed` line fails `verify`) | `mysql DATABASE < FILE` |
+| `mysql` | `mysqldump --single-transaction --comments` (a dump with no `-- Dump completed` line fails `verify`) | `mysql --protocol=tcp --host=HOST --port=PORT DATABASE < FILE` |
 | `sqlite` | `sqlite3 DB ".backup FILE"` (a file with no SQLite header fails `verify`) | stop the app, then copy `FILE` over the database file |
 | `command` | your program, with `BACKUP_FILE` and `DATABASE_URL` | as your program says |
+
+For MySQL, use a TCP host in the URL. The default port is 3306.
+Socket URLs and protocol options are refused. For restore, replace HOST,
+PORT and DATABASE with the values in the receipt. Keep `--protocol=tcp`
+even for `localhost`, or the client may use a socket and ignore the port.
 
 ## The conformance suite
 
