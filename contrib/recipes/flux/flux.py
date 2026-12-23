@@ -25,7 +25,7 @@ import urllib.parse
 import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
-from warnlines import HOST_DIR, OTHER_DIR, ROOT, STRONG, cut, warn_lines  # noqa: E402
+from warnlines import HOST_DIR, OTHER_DIR, ROOT, STRONG, cut, one_line, warn_lines  # noqa: E402
 
 MAX_FILE = 4 << 20
 MAX_FILES = 2000
@@ -558,13 +558,29 @@ def walk_keys(o, found, path=()):
             walk_keys(v, found, path)
 
 
+def url_text(url, short=False):
+    """A url for the question. The host is what counts, so a user or a
+    password before it only leaves a mark, and never pushes it out. A short
+    one has the end of a long host."""
+    m = re.match(r"([A-Za-z][A-Za-z0-9+.-]{0,15}://)([^/?#]*)(.*)", str(url), re.S)
+    if not m:
+        return cut(url, 80)
+    _, at, name = m.group(2).rpartition("@")
+    if short:
+        name = one_line(name)
+        return ("…" + name[-29:] if len(name) > 30 else name) + cut(m.group(3), 16)
+    return m.group(1) + cut(name, 80) + cut(m.group(3), 80) + (" (with a user)" if at else "")
+
+
 def flux_detail(doc):
     """Where a Flux source or Kustomization points: the owner must judge it,
     as the content behind it is not checked here."""
     s = spec(doc)
     r = s.get("ref") if isinstance(s.get("ref"), dict) else {}
     parts = []
-    for key, val in (("url", s.get("url")), ("commit", r.get("commit")), ("digest", r.get("digest")),
+    if s.get("url"):
+        parts.append("url " + url_text(s["url"]))
+    for key, val in (("commit", r.get("commit")), ("digest", r.get("digest")),
                      ("tag", r.get("tag")), ("branch", r.get("branch")), ("chart", s.get("chart") if isinstance(s.get("chart"), str) else None),
                      ("version", s.get("version")), ("path", s.get("path"))):
         if val:
@@ -594,13 +610,10 @@ def cmd_summary(a):
     changed = sorted(k for k in set(new) & set(old) if new_x[k][1] != old_x[k][1])
     warns = []
 
-    def warn(rank, key, text, kind, detail=""):
+    def warn(rank, key, text, kind, detail="", url=None):
         # In a joined line only the first part of the detail (the url) fits. It
         # comes first there: a long name must not hide the host.
-        first = detail.split(", ")[0].lstrip(": ")
-        m = re.match(r"url ([a-z0-9+.-]+://)(?:[^/?#]*@)?([^/?#@]+)(.*)", first, re.S)
-        if m:  # the host is what counts, not a user before it
-            first = "url %s%s%s" % (m.group(1), cut(m.group(2), 28), cut(m.group(3), 20))
+        first = "url " + url_text(url, short=True) if url else detail.split(", ")[0].lstrip(": ")
         warns.append((rank, label(key) + text + detail, kind, (first + " of " if first else "") + label(key)))
     for key in added + changed:
         doc = new[key]
@@ -612,7 +625,7 @@ def cmd_summary(a):
         if key[0] == "Secret" and key in changed:
             warn(OTHER_DIR, key, " changed (its values are not shown)", "changed Secrets (their values are not shown)")
         if FLUX in str(doc.get("apiVersion", "")):
-            warn(STRONG, key, f" is a Flux object ({what})", f"Flux objects ({what})", flux_detail(doc))
+            warn(STRONG, key, f" is a Flux object ({what})", f"Flux objects ({what})", flux_detail(doc), spec(doc).get("url"))
         found = set()
         walk_keys(doc, found)
         for f in sorted(found):

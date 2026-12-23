@@ -390,6 +390,7 @@ def warnings(f, lines, repo_files=()):
     """The warnings of a file: (rank, line, kind, item) for warn_lines."""
     out = []
     types = [v.lower() for sec, k, v in lines if sec == "Volume" and k == "Type"]
+    options = " ".join(v.lower() for sec, k, v in lines if sec == "Volume" and k == "Options")
 
     def warn(rank, text, kind=None, detail=""):
         out.append((rank, "%s: %s" % (f, text), kind or text, "%s (%s)" % (f, detail) if detail else f))
@@ -415,8 +416,8 @@ def warnings(f, lines, repo_files=()):
             src, bind = mount_source(v)
             names = [p.partition("=")[0].strip().lower() for p in v.split(",")]
             twice = sum(n in ("source", "src") for n in names) > 1 or names.count("type") > 1
-            if '"' in v or "'" in v or twice or bind and not src:
-                warn(ROOT, "Mount= that pullgate cannot read for sure (quotes, or no single source)")
+            if '"' in v or "'" in v or twice or bind and not (src or "").startswith("/"):
+                warn(ROOT, "Mount= that pullgate cannot read for sure (quotes, or no single absolute source)")
             elif not bind:
                 t = mount_type(v)
                 if t == "glob" and src and src.startswith("/"):
@@ -455,11 +456,12 @@ def warnings(f, lines, repo_files=()):
             # A disk, a folder of the host (with Options=bind), or a server.
             if v.startswith("/") and not v.startswith("//"):
                 p = os.path.normpath(v)
-                bad = ".." in v.split("/") or p.startswith("/dev/") or mount_rank(p) == ROOT
+                bad = ".." in v.split("/") or p.startswith("/dev/") or mount_rank(p) == ROOT or any(t not in ("none", "bind") for t in types)
             else:
-                # Another type, such as proc or overlay, can show the host.
-                bad = not types or any(t not in ("nfs", "nfs4", "cifs", "tmpfs") for t in types)
-            bad = bad or re.search(r"[%\"']", v)
+                # Another type, such as proc or overlay, can show the host,
+                # and with bind the type does not count.
+                bad = not types or any(t not in ("nfs", "nfs4", "cifs", "tmpfs") for t in types) or "bind" in options
+            bad = bad or re.search(r"[%\"']", v + options)
             warn(ROOT if bad else STRONG, "Device=%s (the volume is a host device or path)" % v, "volumes that are a host device or path", v)
     return out
 

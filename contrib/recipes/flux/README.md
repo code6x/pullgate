@@ -310,7 +310,7 @@ name only, never a value), `hostPath`, `privileged: true`,
 `hostNetwork: true`, and every Flux object. For a Flux object the line
 also shows where it points (`url`, `commit`, `digest`, `tag`, `branch`,
 `version`, `path`, its source and chart; a joined line has only the first
-of them): the recipe does not read the content behind another source, so
+of them, and a user in the `url` shows only as "with a user"): the recipe does not read the content behind another source, so
 the owner must judge it. A last line says that Flux
 applies this with its own variable substitution and decryption
 (`postBuild`, SOPS), so the cluster sees more than this list.

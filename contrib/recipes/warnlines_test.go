@@ -78,6 +78,7 @@ func TestQuadletRanksWhatReachesTheHost(t *testing.T) {
 		{`Mount=type=bind,"source=/",destination=/h`, "Mount= that pullgate cannot read"},
 		{`Mount=type=bind,source="/",destination=/h`, "Mount= that pullgate cannot read"},
 		{"Mount=type=bind,source=/srv/a,src=/,destination=/h", "Mount= that pullgate cannot read"},
+		{"Mount=type=bind,source=etc,destination=/h", "Mount= that pullgate cannot read"},
 		{"Mount=type=odd,source=/x,destination=/h", "Mount= of type odd"},
 		{"Network=ns:/proc/1/ns/net", "Network=ns:/proc/1/ns/net"},
 		{"UserNS=ns:/proc/1/ns/user", "UserNS=ns:/proc/1/ns/user"},
@@ -92,7 +93,7 @@ func TestQuadletRanksWhatReachesTheHost(t *testing.T) {
 			t.Errorf("%s: code %d, the first line is %q", c.line, code, first)
 		}
 	}
-	for _, c := range []struct{ dev, typ string }{{"/", "none"}, {"proc", "proc"}, {"overlay", "overlay"}, {`"/"`, "none"}} {
+	for _, c := range []struct{ dev, typ string }{{"/", "none"}, {"proc", "proc"}, {"overlay", "overlay"}, {`"/"`, "none"}, {"/srv/a", "overlay"}, {"etc", "tmpfs"}, {"//etc", "tmpfs"}} {
 		vol := map[string]string{"web.container": ctr(d1, noise), "z.volume": "[Volume]\nDevice=" + c.dev + "\nType=" + c.typ + "\nOptions=bind\n"}
 		out, code := q.run("summary", map[string]string{"PULLGATE_TREE": q.tree(vol), "PULLGATE_OLD_TREE": old})
 		if first, _, _ := strings.Cut(out, "\n"); code != 0 || !strings.HasPrefix(first, "WARN: z.volume: Device="+c.dev+" ") {
@@ -167,7 +168,7 @@ func TestFluxWorstWarningsFirst(t *testing.T) {
 	built := deploy("web", "a")
 	for i := range 15 {
 		built += doc("apiextensions.k8s.io/v1", "CustomResourceDefinition", fmt.Sprintf("a%02d.example.com", i))
-		built += doc("source.toolkit.fluxcd.io/v1", "GitRepository", fmt.Sprintf("a%02d-%s", i, strings.Repeat("n", 40))) + "  namespace: flux-system\nspec:\n  url: ssh://" + strings.Repeat("u", 60) + "@git.example.com/a\n"
+		built += doc("source.toolkit.fluxcd.io/v1", "GitRepository", fmt.Sprintf("a%02d-%s", i, strings.Repeat("n", 40))) + "  namespace: flux-system\nspec:\n  url: ssh://" + strings.Repeat("u", 120) + "@git.example.com/a\n"
 	}
 	built += doc("rbac.authorization.k8s.io/v1", "ClusterRoleBinding", "z") +
 		doc("v1", "Pod", "z") + "  namespace: example\nspec:\n  hostNetwork: true\n  containers:\n  - name: c\n    securityContext:\n      privileged: true\n"
@@ -177,7 +178,33 @@ func TestFluxWorstWarningsFirst(t *testing.T) {
 		t.Fatalf("code %d:\n%s", code, out)
 	}
 	worstFirst(t, out, "ClusterRoleBinding z (new)", "Pod example/z uses hostNetwork: true", "Pod example/z uses privileged: true", "Namespace legacy is removed",
-		"Flux objects (new): url ssh://git.example.com/a of", "CustomResourceDefinition (new): CustomResourceDefinition a00.example.com")
+		"Flux objects (new): url git.example.com/a of", "CustomResourceDefinition (new): CustomResourceDefinition a00.example.com")
+}
+
+// TestFluxShowsTheHost: a user or a long name before the real host of a url
+// does not hide it, in a line of its own and in a joined one.
+func TestFluxShowsTheHost(t *testing.T) {
+	f := newFluxHost(t, "")
+	src := func(name, url string) string {
+		return "---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: " + name + "\n  namespace: flux-system\nspec:\n  url: " + url + "\n"
+	}
+	old := f.fluxTree("", deploy("web", "a"), nil)
+	for _, c := range []struct{ url, own, joined string }{
+		{"https://git.example.com:" + strings.Repeat("a", 90) + "@other.example.org/x", "url https://other.example.org/x (with a user)", "url other.example.org/x of "},
+		{"https://git.example.com." + strings.Repeat("a", 60) + ".other.example.org/x", ".other.example.org (", ".other.example.org/x of "},
+	} {
+		one := deploy("web", "a") + src("a", c.url)
+		many := one
+		for i := range 12 {
+			many += src(fmt.Sprintf("b%02d", i), "https://git.example.com/b")
+		}
+		for built, want := range map[string]string{one: c.own, many: c.joined} {
+			out, code := f.run("summary", map[string]string{"PULLGATE_TREE": f.fluxTree("", built, nil), "PULLGATE_OLD_TREE": old})
+			if first, _, _ := strings.Cut(out, "\n"); code != 0 || !strings.Contains(first, want) {
+				t.Errorf("code %d, no %q in %q", code, want, first)
+			}
+		}
+	}
 }
 
 func TestMigrateWorstWarningsFirst(t *testing.T) {

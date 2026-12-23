@@ -311,7 +311,7 @@ func TestFluxSummary(t *testing.T) {
 	for _, w := range []string{
 		"WARN: ClusterRole admin2 (new)", "WARN: ClusterRoleBinding admin2 (new)", "WARN: CustomResourceDefinition x.example.com (new)",
 		"WARN: Namespace legacy is removed", "WARN: Secret example/token changed (its values are not shown)",
-		"WARN: Flux objects (new): url ssh://git.example.com/config-repo of GitRepository flux-system/side, path ./x of Kustomization flux-system/other", "WARN: Pod example/p uses hostNetwork: true",
+		"WARN: Flux objects (new): url git.example.com/config-repo of GitRepository flux-system/side, path ./x of Kustomization flux-system/other", "WARN: Pod example/p uses hostNetwork: true",
 		"WARN: Pod example/p uses hostPath", "WARN: Pod example/p uses privileged: true",
 		"WARN: GitRepository flux-system/gone-src is a Flux object (removed)",
 		"New (8):", "Deployment example/new", "Removed (3):", "Deployment example/gone", "Changed (2):", "Deployment example/web",
