@@ -949,9 +949,12 @@ count), saves, and replies that nothing was applied, with the reason. Then:
 - The branch has a newer commit: runs act only on the tip, so the SHA is
   not asked again, and the reply says so.
 - A re-apply question: the next drift run sends its button again.
-- The state cannot be saved either: the reply says so and names
-  `--ask-again`. The question on disk is then as before the tap, until
-  `--ask-again` or its expiry ends it.
+- The state cannot be saved either: the reply says so, and for the tip it
+  names `--ask-again`. When already the save of step 3 failed, the state
+  file still holds the question with its old code until it expires (for the
+  tip, `--ask-again` ends it too). When a later save failed, the file holds
+  the mark `asked` with no question, and only `--ask-again` or a new commit
+  ends that.
 
 `pullgate apply` does at most one apply. Approvals after it stay in the
 inbox for the next start. After an apply, every open question whose `base`

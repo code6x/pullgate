@@ -559,12 +559,13 @@ func (e *Env) notStarted(st *state.State, q state.Question, err error) error {
 	}
 	if serr := e.Dir.Save(st); serr != nil {
 		e.Log.Error("save the state after an apply that did not start", "sha", q.SHA, "err", serr)
-		next = "The state could not be saved either. Check the free disk space of the host. "
-		if q.Reapply {
-			next += "This question ends when its time is up; if the drift stays, the next drift run after that sends its notice with the button again."
-		} else {
-			next += "It may not be asked again by itself: then run as root: <code>pullgate status " + e.Cfg.Name + " --ask-again</code>"
+		switch {
+		case q.Reapply:
+			next = "A new notice with the button may come only when the drift changes."
+		case q.SHA == st.LastTip:
+			next = "It may not be asked again by itself: then run as root: <code>pullgate status " + e.Cfg.Name + " --ask-again</code>"
 		}
+		next = "The state could not be saved either. Check the free disk space of the host. " + next
 	}
 	e.Log.Error("the apply did not start; nothing was applied", "question", q.ID, "sha", q.SHA, "err", err)
 	e.reply(q.ID, "❌ "+code(q.SHA)+" could not be applied: "+message.Reason(err.Error())+". Nothing was applied. "+next)

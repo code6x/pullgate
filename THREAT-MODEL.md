@@ -471,7 +471,7 @@ fails after a tap and before the apply starts, nothing is applied; root
 tells the owner, and the next run asks again with a new code (DESIGN.md
 section 9). Only when the state cannot be saved at all (a full disk) does
 root's file still hold the question with its old code, for the SHA that the
-owner approved, until it expires or `--ask-again` ends it.
+owner approved, until it expires.
 
 ### T10. A crash between apply and the state write
 
