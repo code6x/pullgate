@@ -127,7 +127,9 @@ on the last line) when:
   `.:/app`): a container could change the files that compose reads;
 - a volume that compose reads as a Windows path (`c:/data:/data`, also
   with a one-letter volume name);
-- `require_healthcheck = true`, and a service has no healthcheck.
+- `require_healthcheck = true`, and a service has no healthcheck or turns
+  it off with `disable: true`, `test: NONE` or `test: ["NONE"]`. The rule
+  checks each file and each service, including a service used by `extends:`.
 
 These rules run **before** any compose tool reads the files: a compose
 tool follows `include:` by itself, even to a path outside the repo or a
