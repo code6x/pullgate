@@ -68,7 +68,7 @@ func TestRunRefusesTooMuchOutput(t *testing.T) {
 	if err := os.WriteFile(big, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := run(context.Background(), true, big); err == nil || !strings.Contains(err.Error(), "over") {
+	if _, err := run(context.Background(), true, nil, big); err == nil || !strings.Contains(err.Error(), "over") {
 		t.Fatalf("err = %v, want a refusal of too much output", err)
 	}
 }
@@ -84,7 +84,7 @@ func TestRunKillsTheProcessGroup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	if _, err := run(ctx, true, hang); err == nil {
+	if _, err := run(ctx, true, nil, hang); err == nil {
 		t.Fatal("a gh that hangs gave no error")
 	}
 	if d := time.Since(start); d > 3*time.Second {
@@ -101,11 +101,11 @@ func TestRunGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	mine := strconv.Itoa(syscall.Getpgrp())
-	out, err := run(context.Background(), false, pg)
+	out, err := run(context.Background(), false, nil, pg)
 	if err != nil || strings.TrimSpace(string(out)) != mine {
 		t.Fatalf("without own group: pgid %q, want %s (%v)", out, mine, err)
 	}
-	out, err = run(context.Background(), true, pg)
+	out, err = run(context.Background(), true, nil, pg)
 	if err != nil || strings.TrimSpace(string(out)) == mine {
 		t.Fatalf("with own group: pgid %q, the same as this process (%v)", out, err)
 	}

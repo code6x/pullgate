@@ -202,8 +202,7 @@ func verifyRelease(ctx context.Context, log *slog.Logger, args []string, euid ui
 	settings, _ := json.Marshal(verifygh.Settings{GH: *gh})
 	ctx, cancel := context.WithTimeout(ctx, verify.BuiltinTimeout)
 	defer cancel()
-	c := verify.Local{ID: verify.GH, Impl: &verifygh.Impl{OwnGroup: true}}
-	claims, err := selfupdate.VerifyRelease(ctx, c, verify.GH, settings, *file, *bundle, *sum, euid)
+	claims, err := selfupdate.VerifyRelease(ctx, selfupdate.ReleaseVerifier(), verify.GH, settings, *file, *bundle, *sum, euid)
 	if err != nil {
 		log.Error("verify-release", "err", err)
 		return 1

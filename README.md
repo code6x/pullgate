@@ -445,7 +445,10 @@ release source `code6x.pullgate/source-github`
 ([DESIGN.md section 31](DESIGN.md#31-release-sources-source-plugins)),
 so the host must reach `api.github.com`, `github.com` and GitHub's
 release storage, where `github.com` redirects the downloads (directly,
-or through the proxy of `https_proxy`). Without `gh`, `install.sh` uses
+or through the proxy of `https_proxy`, which `gh` gets too). `gh` must
+reach `tuf-repo-cdn.sigstore.dev` for the trusted keys of Sigstore, in
+the same way. pullgate 0.15.0 and older give `gh` no proxy, so on such a
+host `/update` fails: run `install.sh` once by hand. Without `gh`, `install.sh` uses
 the host's `/usr/bin/gh` by the rule of the install above, else the
 pinned gh that it keeps; it downloads the pinned gh only when it has no
 good kept copy, and then keeps it, so the next checks download no gh; `pullgate doctor` shows which gh `/update` will use (the line
