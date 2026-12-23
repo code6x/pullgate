@@ -118,7 +118,7 @@ func TestJoinedLineKeepsItsCount(t *testing.T) {
 
 // TestSQLWarningNameWithAColon: a name cannot lift a harmless warning.
 func TestSQLWarningNameWithAColon(t *testing.T) {
-	out, err := exec.Command("python3", "-I", "-c", `import sys; sys.path.insert(0, "lib"); import sqlwarn, warnlines
+	out, err := exec.Command("python3", "-I", "-B", "-c", `import sys; sys.path.insert(0, "lib"); import sqlwarn, warnlines
 print("\n".join(warnlines.warn_lines([sqlwarn.warning("%d: b.sql: RENAME" % i) for i in range(12)] + [sqlwarn.warning("odd %d: new text" % i) for i in range(12)] + [sqlwarn.warning("z.sql: DROP")])))`).CombinedOutput()
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
 	if err != nil || len(lines) != 3 || !strings.HasPrefix(lines[0], "WARN: other warnings of the adapter: odd 0: new text, ") || lines[1] != "WARN: z.sql: DROP" || !strings.HasPrefix(lines[2], "WARN: RENAME: 0: b.sql, ") {
