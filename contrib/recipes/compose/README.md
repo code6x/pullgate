@@ -249,8 +249,10 @@ it has a healthcheck, is `healthy`. It looks at least twice, so a
 container that crashes right after the start fails. A container that
 restarts in that time fails. A service with `restart: "no"` (the default)
 or `"on-failure"` that exited with 0 is done (a one-shot service). A
-service of a profile, or with 0 replicas, is not waited for. On failure,
-the services that are not well come last.
+service of a profile, or with 0 replicas (`scale` or `deploy.replicas`), is
+not waited for. These keys, and `restart`, count as in compose: also from
+another file or from a service that is extended (`extends`). In an unclear
+case it waits. On failure, the services that are not well come last.
 
 It reads the containers by their label `com.docker.compose.project`, with
 `RUNTIME ps` and `RUNTIME inspect`, the same for Docker and Podman.
