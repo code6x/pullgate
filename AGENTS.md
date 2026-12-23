@@ -39,6 +39,10 @@ goes into core and what goes into a recipe.
     17 and 20).
   - `internal/recipe/recipetest/` - a fake release server and a fake gh,
     for tests.
+  - `internal/ghkeep/` - the gh that checks a recipe when no gh is
+    given: the host's `/usr/bin/gh`, else the pinned gh that
+    `install.sh` keeps (DESIGN.md sections 16 and 19). `ghkeeptest/`
+    makes both as fakes, for tests.
   - `internal/recipe/` - `pullgate recipe fetch`: a recipe from a GitHub
     release, checked and unpacked (DESIGN.md section 19).
   - `internal/instances/` - `instances.toml` of a manager instance, the

@@ -26,6 +26,7 @@ import (
 	"github.com/code6x/pullgate/internal/channel"
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
+	"github.com/code6x/pullgate/internal/ghkeep"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/instances"
 	"github.com/code6x/pullgate/internal/passkey"
@@ -949,11 +950,15 @@ func (d *doc) manager(ctx context.Context, what string, cfg *config.Instance) {
 	} else {
 		d.ok(what, "a manager: it adds instances from "+cfg.Repo.Dir+"/instances.toml of the host repo, in ask mode with on_failure = \"pause\"")
 	}
-	f := &recipe.Fetcher{GH: m.GH, UID: d.o.UID}
+	f := &recipe.Fetcher{GH: m.GH, UID: d.o.UID, GHRule: verifierRule}
 	if err := f.CheckGH(ctx); err != nil {
-		d.problem(what, "the manager checks each recipe with gh: "+err.Error()+". Fix: install gh "+recipe.GHMinVersion+" or newer as a file of root, and set [instances] gh to its path")
+		fix := ". Fix: install gh " + recipe.GHMinVersion + " or newer as a file of root, and set [instances] gh to its path"
+		if m.GH == "" {
+			fix = ""
+		}
+		d.problem(what, "the manager checks each recipe with gh: "+err.Error()+fix)
 	} else {
-		d.ok(what, "gh "+m.GH+" can check the recipes, through the verifier "+verify.GH+" "+verifygh.Version)
+		d.ok(what, "gh "+f.GHPath()+" can check the recipes, through the verifier "+verify.GH+" "+verifygh.Version)
 	}
 	var allowed []string
 	for _, a := range m.Allow {
@@ -1255,18 +1260,30 @@ func (d *doc) verifierSigstore(what, text string) {
 // give another.
 var verifierSigstoreRoot = verifysigstore.DefaultTrustedRoot
 
-// verifierGH checks the gh of verify-gh, as a fetch checks it, within
-// 30 seconds (25 for gh, and at most 5 for its pipes to close). A gh that
-// is missing or too old is a note, not a problem: only a recipe fetch
-// needs it.
+// verifierGH says which gh a recipe fetch with no --gh uses, and why:
+// the host's gh, or the pinned gh that install.sh keeps (DESIGN.md
+// section 19). It checks that gh as a fetch does, within 30 seconds (25
+// for gh, and at most 5 for its pipes to close). No gh is a note, not a
+// problem: only a recipe fetch needs one. A kept copy that is there but
+// fails a check (a link, another user can change it, or its file
+// changed) is a problem.
 func (d *doc) verifierGH(ctx context.Context, what, text string) {
 	ctx, cancel := context.WithTimeout(ctx, verifierGHLimit)
 	defer cancel()
-	if err := verifygh.CheckGH(ctx, verifierGH); err != nil {
-		d.note(what, text+", but a recipe fetch cannot use its gh: "+err.Error()+". Fix: install it as a file of root at "+verifierGH+", or give recipe fetch --gh PATH")
-		return
+	r := verifierRule
+	r.UID = d.o.UID
+	c, err := r.Pick(ctx)
+	if err == nil {
+		err = verifygh.CheckGH(ctx, c.Path)
 	}
-	d.ok(what, text+", with gh "+verifierGH)
+	switch {
+	case errors.Is(err, ghkeep.ErrBadCopy):
+		d.problem(what, text+", but a recipe fetch cannot use a gh: "+err.Error())
+	case err != nil:
+		d.note(what, text+", but a recipe fetch cannot use a gh: "+err.Error())
+	default:
+		d.ok(what, text+", with "+c.Why)
+	}
 }
 
 // updatesGH says which gh /update gives install.sh (DESIGN.md section
@@ -1280,8 +1297,16 @@ func (d *doc) updatesGH(ctx context.Context, lc *config.Listener) {
 	ctx, cancel := context.WithTimeout(ctx, verifierGHLimit)
 	defer cancel()
 	if g := lc.Updates.GH; g != "" {
+		// A gh in the folder of the kept gh is checked as a kept copy, by
+		// the path as it is written, before any link is resolved.
+		r := verifierRule
+		r.UID = d.o.UID
+		err := r.CheckIfKept(g)
 		// install.sh resolves the folders of --gh (real_dir); so does this.
-		if err := verifygh.CheckGH(ctx, realFolder(g)); err != nil {
+		if err == nil {
+			err = verifygh.CheckGH(ctx, realFolder(g))
+		}
+		if err != nil {
 			d.problem(what, "/update checks each release with [updates] gh "+g+", but it cannot use it: "+err.Error()+". Fix: install gh "+verifygh.MinGH+" or newer there as a file of root, or remove gh from [updates] in "+d.o.Listener)
 			return
 		}
@@ -1290,7 +1315,7 @@ func (d *doc) updatesGH(ctx context.Context, lc *config.Listener) {
 	}
 	host := updatesHostGH
 	if _, err := os.Lstat(host); errors.Is(err, fs.ErrNotExist) {
-		d.ok(what, "/update checks each release with the pinned gh of install.sh, downloaded on each check (there is no "+host+")")
+		d.ok(what, "/update checks each release with "+d.pinnedGH()+" (there is no "+host+")")
 		return
 	}
 	host = realFolder(host)
@@ -1306,10 +1331,22 @@ func (d *doc) updatesGH(ctx context.Context, lc *config.Listener) {
 		return
 	}
 	if err := verifygh.CheckGH(ctx, host); err != nil {
-		d.note(what, "/update checks each release with the pinned gh of install.sh, downloaded on each check, because the host's gh cannot be used: "+err.Error()+". Fix: install gh "+verifygh.MinGH+" or newer from GitHub's package repository, or leave it as it is")
+		d.note(what, "/update checks each release with "+d.pinnedGH()+", because the host's gh cannot be used: "+err.Error()+". Fix: install gh "+verifygh.MinGH+" or newer from GitHub's package repository, or leave it as it is")
 		return
 	}
 	d.ok(what, "/update checks each release with the host's gh "+host)
+}
+
+// pinnedGH says how install.sh gets the pinned gh for /update: the copy
+// that it keeps, when that copy passes its checks; else a download, which
+// it then keeps.
+func (d *doc) pinnedGH() string {
+	r := verifierRule
+	r.UID = d.o.UID
+	if kept, err := r.Kept(); err == nil && kept == r.KeptPath() {
+		return "the pinned gh that install.sh keeps at " + kept + " (no download)"
+	}
+	return "the pinned gh of install.sh, downloaded on the next check and then kept"
 }
 
 // realFolder returns path with the links in its folder resolved, as
@@ -1327,10 +1364,11 @@ func realFolder(path string) string {
 // [updates] gh is not set (host_gh in install.sh); tests give a fake.
 var updatesHostGH = verifygh.DefaultGH
 
-// verifierGH is the gh of verify-gh, and verifierGHLimit the time limit
-// of its check; tests give a fake and a short limit.
+// verifierRule is where the gh of the host and the kept pinned gh are,
+// and verifierGHLimit the time limit of the check; tests give fakes and a
+// short limit.
 var (
-	verifierGH      = verifygh.DefaultGH
+	verifierRule    ghkeep.Rule
 	verifierGHLimit = 25 * time.Second
 )
 

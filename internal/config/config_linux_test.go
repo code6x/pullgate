@@ -353,8 +353,16 @@ func TestInstancesBlock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Instances.GH != DefaultManagerGH || c.Instances.Allow[0].SignerWorkflow != DefaultSignerWorkflow || c.Instances.Allow[0].MinVersion != "1.2.0" || c.Instances.TestServer {
+	if c.Instances.GH != "" || c.Instances.Allow[0].SignerWorkflow != DefaultSignerWorkflow || c.Instances.Allow[0].MinVersion != "1.2.0" || c.Instances.TestServer {
 		t.Fatalf("defaults: %+v", c.Instances)
+	}
+	// gh = "/usr/bin/gh", which an older bootstrap --manager wrote, is
+	// read as no gh: the rule of the host. Another path keeps its meaning.
+	for gh, want := range map[string]string{OldManagerGH: "", "/opt/gh/bin/gh": "/opt/gh/bin/gh"} {
+		c, err := Load(write(t, mgr+"[instances]\ngh = \""+gh+"\"\n", 0o600), "x", uid())
+		if err != nil || c.Instances.GH != want {
+			t.Fatalf("gh = %q: %v, %+v, want %q", gh, err, c, want)
+		}
 	}
 	for name, body := range map[string]string{
 		"no dir":             good + "[instances]\n",

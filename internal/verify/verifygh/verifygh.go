@@ -76,6 +76,13 @@ func (i *Impl) Verify(ctx context.Context, in verify.In) verify.Out {
 	if err != nil {
 		return refuse("%v", err)
 	}
+	if s.GH == "" {
+		// No gh in the settings: the rule of the host (DESIGN.md
+		// section 19).
+		if s.GH, err = defaultGH(ctx); err != nil {
+			return refuse("%v", err)
+		}
+	}
 	if err := checkGH(ctx, s.GH, i.OwnGroup); err != nil {
 		return refuse("%v", err)
 	}
@@ -105,9 +112,6 @@ func settings(raw json.RawMessage) (Settings, error) {
 			return s, fmt.Errorf("the settings of verify-gh: %w; the only key is gh", err)
 		}
 	}
-	if s.GH == "" {
-		s.GH = DefaultGH
-	}
 	return s, nil
 }
 
@@ -122,6 +126,9 @@ func checkGH(ctx context.Context, gh string, own bool) error {
 		return fmt.Errorf("gh %q is not a clean absolute path; fix the setting gh", gh)
 	}
 	if err := checkGHFile(gh); err != nil {
+		return fmt.Errorf("gh: %w", err)
+	}
+	if err := checkKept(gh); err != nil {
 		return fmt.Errorf("gh: %w", err)
 	}
 	out, err := run(ctx, own, gh, "--version")

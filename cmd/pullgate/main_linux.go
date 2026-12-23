@@ -184,7 +184,7 @@ func verifyRelease(ctx context.Context, log *slog.Logger, args []string, euid ui
 	file := vf.String("file", "", "")
 	bundle := vf.String("bundle", "", "")
 	sum := vf.String("sha256", "", "")
-	gh := vf.String("gh", "/usr/bin/gh", "")
+	gh := vf.String("gh", "", "")
 	if err := vf.Parse(args); err != nil || vf.NArg() > 0 || *file == "" || *bundle == "" || *sum == "" {
 		return usageErr(stderr, "give pullgate verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]")
 	}
@@ -567,7 +567,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		rf := flag.NewFlagSet("recipe", flag.ContinueOnError)
 		rf.SetOutput(io.Discard)
 		f := &recipe.Fetcher{Dir: recipe.DefaultDir, UID: 0, Out: stdout}
-		rf.StringVar(&f.GH, "gh", "/usr/bin/gh", "")
+		rf.StringVar(&f.GH, "gh", "", "")
 		rf.StringVar(&f.Bundle, "bundle", "", "")
 		rf.StringVar(&f.Workflow, "signer-workflow", "", "")
 		rf.StringVar(&f.Dir, "dir", f.Dir, "")
@@ -735,7 +735,7 @@ func recipeUpdate(ctx context.Context, log *slog.Logger, args []string, configDi
 		rf.StringVar(&u.Version, "version", "", "")
 		rf.StringVar(&u.URL, "url", "", "")
 		rf.BoolVar(&u.Reinstall, "reinstall", false, "")
-		rf.StringVar(&u.Fetcher.GH, "gh", "/usr/bin/gh", "")
+		rf.StringVar(&u.Fetcher.GH, "gh", "", "")
 	}
 	if err := rf.Parse(flags); err != nil || rf.NArg() > 0 || (!u.Use && (u.Version == "") == (u.URL == "")) {
 		return usageErr(stderr, "usage: "+strings.ReplaceAll(bootstrap.UpdateUsage, "\n", " or "))

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/ghkeep/ghkeeptest"
 	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/passkey/passkeytest"
 	"github.com/code6x/pullgate/internal/plugin"
@@ -69,6 +70,10 @@ func newFix(t *testing.T) *fix {
 	// the gh of the machine that runs the tests never counts.
 	updatesHostGH = filepath.Join(f.base, "host-gh")
 	t.Cleanup(func() { updatesHostGH = verifygh.DefaultGH })
+	// No gh of the machine that runs the tests counts.
+	oldRule := verifierRule
+	verifierRule = ghkeeptest.Rule(t, testgit.PrivateDir(t))
+	t.Cleanup(func() { verifierRule = oldRule })
 	r := testgit.New(t)
 	f.remote = r
 	r.Commit("first", map[string]string{"value": "1\n"})
@@ -559,8 +564,16 @@ func TestUpdatesGH(t *testing.T) {
 	}
 	// Too old: a note, the pinned gh.
 	f.write("host-gh", "#!/bin/sh\necho 'gh version 2.45.0 (2024-01-01)'\n", 0o755)
-	if n := f.run(); n != 0 || !strings.Contains(line(), "the pinned gh of install.sh, downloaded on each check, because the host's gh cannot be used") {
+	if n := f.run(); n != 0 || !strings.Contains(line(), "the pinned gh of install.sh, downloaded on the next check and then kept, because the host's gh cannot be used") {
 		t.Fatalf("an old gh: %d problems, line %q", n, line())
+	}
+	// With a kept copy of the pinned gh: no download.
+	kept := ghkeeptest.Keep(t, verifierRule, "#!/bin/sh\necho 'gh version 2.102.0 (2026-09-30)'\n")
+	if n := f.run(); n != 0 || !strings.Contains(line(), "the pinned gh that install.sh keeps at "+kept+" (no download), because the host's gh cannot be used") {
+		t.Fatalf("a kept gh: %d problems, line %q", n, line())
+	}
+	if err := os.RemoveAll(verifierRule.Dir); err != nil {
+		t.Fatal(err)
 	}
 	// Others can change it: a problem, as install.sh stops.
 	f.write("host-gh", "#!/bin/sh\necho 'gh version 2.106.1 (2026-12-04)'\n", 0o755)
