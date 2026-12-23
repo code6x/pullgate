@@ -12,12 +12,12 @@ import (
 	"github.com/code6x/pullgate/internal/state"
 )
 
-var shaRE = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
+var fullSHA = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
 
 // showsID says if text holds id outside of the commit SHAs, whose digits
 // change in each run and can hold any ID.
 func showsID(text, id string) bool {
-	return strings.Contains(shaRE.ReplaceAllString(text, "SHA"), id)
+	return strings.Contains(fullSHA.ReplaceAllString(text, "SHA"), id)
 }
 
 func TestShowsID(t *testing.T) {
