@@ -34,6 +34,8 @@ import urllib.parse
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
 import dburl  # noqa: E402
+import sqlwarn  # noqa: E402
+from warnlines import warn_lines  # noqa: E402
 
 CONTRACT = "pullgate-migrate-adapter/1"
 BACKUP_CONTRACT = "pullgate-migrate-backup/1"
@@ -46,6 +48,8 @@ MAX_FILES = 10000
 MAX_RESULT = 4 << 20
 MAX_LINE = 1000
 MAX_LINES = 5000
+# The ranks of the fixed WARN: lines: before each rank of lib/warnlines.py.
+FIXED = -3
 CALL_TIMEOUT = 300
 TYPES = {"string": str, "program": str, "bool": bool, "int": int, "list": list, "argv": list}
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -308,8 +312,8 @@ def digest(m):
 
 
 def rules(plan, a):
-    """Every rule of check: (the approved migrations, the recipe's WARN
-    lines, the adapter's question lines)."""
+    """Every rule of check: (the approved migrations, the recipe's
+    warnings for warn_lines, the adapter's question lines)."""
     d = a.dir
     new_files = listing(a.tree, d)
     old_files = listing(a.old, d) if a.old else {}
@@ -357,7 +361,8 @@ def rules(plan, a):
         if m["run"] == "repeatable" and n["run"] == "repeatable":
             if not a.allow_repeatable_changes:
                 raise Refuse("%s/%s is a repeatable migration that was applied and changed. Fix: set allow_repeatable_changes = true in the settings to allow it, or add a new file instead" % (d, first))
-            warn.append("WARN: the repeatable migration %s changed (sha256 %s, was %s): it runs again" % (n["id"], digest(n)[:16], digest(m)[:16]))
+            warn.append((FIXED + 2, "the repeatable migration %s changed (sha256 %s, was %s): it runs again" % (n["id"], digest(n)[:16], digest(m)[:16]),
+                         "changed repeatable migrations, which run again", n["id"]))
             changed.append(n["id"])
             continue
         for p in sorted(was):
@@ -381,15 +386,17 @@ def rules(plan, a):
 
 def summary(plan, a):
     approved, warn, question = rules(plan, a)
-    out = []
     # The fixed lines first, in this order; no adapter can remove them.
+    first = []
     if a.backup == "none":
-        out.append("WARN: no backup before this migration (backup = \"none\")")
+        w = "no backup before this migration (backup = \"none\")"
+        first.append((FIXED, w, w, ""))
     code = sum(1 for m in approved if m["kind"] == "code")
     if code:
-        out.append("WARN: %d code migration%s: pullgate does not check what %s" % (code, "" if code == 1 else "s", "it does" if code == 1 else "they do"))
-    out += warn
-    out += [q for q in question if q.startswith("WARN: ")]
+        w = "%d code migration%s: pullgate does not check what %s" % (code, "" if code == 1 else "s", "it does" if code == 1 else "they do")
+        first.append((FIXED + 1, w, w, ""))
+    # Then those of the adapter, the worst first.
+    out = warn_lines(first + warn + [sqlwarn.warning(q[len("WARN: "):]) for q in question if q.startswith("WARN: ")])
     out += [q for q in question if not q.startswith("WARN: ")]
     if a.backup != "none":
         out += preview(a)

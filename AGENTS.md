@@ -96,7 +96,8 @@ goes into core and what goes into a recipe.
   `signed` (DESIGN.md section 30). Its code is tested with node by
   `internal/passkey/signing_page_test.go`.
 - `contrib/recipes/` - the recipes that pullgate ships (DESIGN.md section
-  24): one folder per recipe, shared code in `lib/`, `build.sh` for the
+  24): one folder per recipe, shared code in `lib/` (`warnlines.py`: the
+  order of the `WARN: ` lines), `build.sh` for the
   release and CI, and the tests in `recipes_test.go`.
 - `install.sh` - installs or updates a release on a host, after its checks
   (DESIGN.md section 16). Its tests are `install_linux_test.go`, at the

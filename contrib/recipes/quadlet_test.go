@@ -251,13 +251,23 @@ func TestQuadletSummary(t *testing.T) {
 		"web.container": ctr(d1, "Environment=PASSWORD=hunter2\n"),
 		"gone.network":  "[Network]\n",
 	})
-	tr := q.tree(map[string]string{
+	files := map[string]string{
 		"web.container": ctr(d2, "Environment=PASSWORD=s3cret-new\nPublishPort=80:80\nNetwork=othernet\nVolume=systemd-other-db:/db\n"),
 		"root.container": ctr(d3, "PodmanArgs=--privileged\nAddCapability=NET_ADMIN\nSecurityLabelDisable=true\nNetwork=host\nUserNS=host\n"+
-			"Volume=/:/host\nVolume=/etc:/hetc:ro\nVolume=/root:/r\nMount=type=bind,source=/run/podman/podman.sock,destination=/p\n") +
-			"[Service]\nExecStartPre=/bin/true\nExecStartPost=/bin/true\nExecStop=/bin/true\nExecReload=/bin/true\n",
-	})
-	out, code := q.run("summary", map[string]string{"PULLGATE_TREE": tr, "PULLGATE_OLD_TREE": old})
+			"") + "[Service]\nExecStartPre=/bin/true\nExecStartPost=/bin/true\nExecStop=/bin/true\nExecReload=/bin/true\n",
+	}
+	out, code := q.run("summary", map[string]string{"PULLGATE_TREE": q.tree(files), "PULLGATE_OLD_TREE": old})
+	// The mounts in a summary of their own: more than 10 warnings are joined.
+	files = map[string]string{"web.container": files["web.container"], "mounts.container": ctr(d3, "Volume=/:/host\nVolume=/etc:/hetc:ro\nVolume=/root:/r\nMount=type=bind,source=/run/podman/podman.sock,destination=/p\n")}
+	out2, code2 := q.run("summary", map[string]string{"PULLGATE_TREE": q.tree(files), "PULLGATE_OLD_TREE": old})
+	if code2 != 0 {
+		t.Fatalf("code %d:\n%s", code2, out2)
+	}
+	for _, want := range []string{"/\n", "/etc\n", "/root\n", "/run/podman/podman.sock\n"} {
+		if !strings.Contains(out2, "WARN: mounts.container: a bind mount of "+want) {
+			t.Errorf("no mount of %q in:\n%s", want, out2)
+		}
+	}
 	if code != 0 {
 		t.Fatalf("code %d:\n%s", code, out)
 	}
@@ -275,10 +285,6 @@ func TestQuadletSummary(t *testing.T) {
 		"WARN: root.container: [Service] ExecStartPost=",
 		"WARN: root.container: [Service] ExecStop=",
 		"WARN: root.container: [Service] ExecReload=",
-		"WARN: root.container: a bind mount of /\n",
-		"WARN: root.container: a bind mount of /etc",
-		"WARN: root.container: a bind mount of /root",
-		"WARN: root.container: a bind mount of /run/podman/podman.sock",
 		"WARN: web.container: Network=othernet (not a file of the repo)",
 		"WARN: web.container: Volume=systemd-other-db:... (a named volume that is not a file of the repo)",
 	} {

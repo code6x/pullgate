@@ -20,6 +20,9 @@ import re
 import stat
 import sys
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+from warnlines import OTHER_DIR, ROOT, STRONG, TOTAL, mount_rank, warn_lines  # noqa: E402
+
 MAX_FILE = 1 << 20
 MAX_FILES = 500
 KINDS = ("container", "network", "volume", "pod")
@@ -367,47 +370,58 @@ def short(img):
 
 
 def warnings(f, lines, repo_files=()):
+    """The warnings of a file: (rank, line, kind, item) for warn_lines."""
     out = []
+
+    def warn(rank, text, kind=None, detail=""):
+        out.append((rank, "%s: %s" % (f, text), kind or text, "%s (%s)" % (f, detail) if detail else f))
+
+    def mount(src):
+        p = os.path.normpath("/" + src.lstrip("/"))
+        # The kernel follows links before "..": nobody can say where it ends.
+        warn(ROOT if ".." in src.split("/") else mount_rank(p), "a bind mount of %s" % p, "a bind mount of %s" % p if p in TOTAL else "bind mounts of the host", p)
     for sec, k, v in lines:
         if k in ("Network", "UserNS", "Pod") and v not in repo_files and v not in ("none", "private", "host") and not v.startswith("container:"):
-            out.append("%s=%s (not a file of the repo)" % (k, v))
+            # host:OPTIONS is the host's too.
+            warn(ROOT if v.startswith("host") else OTHER_DIR, "%s=%s (not a file of the repo)" % (k, v), "%s= that is not a file of the repo" % k, v)
         if k == "Volume":
             src = host_side(v)
             if src and not src.startswith("/") and src not in repo_files:
-                out.append("Volume=%s:... (a named volume that is not a file of the repo)" % src)
+                warn(OTHER_DIR, "Volume=%s:... (a named volume that is not a file of the repo)" % src, "named volumes that are not a file of the repo", src)
         if k in ("Unmask", "SeccompProfile", "SecurityLabelType", "SecurityLabelLevel", "SecurityLabelFileType", "SecurityLabelNested", "Mask", "Sysctl"):
-            out.append("%s=" % k)
+            warn(STRONG, "%s=" % k)
         if k == "NoNewPrivileges" and v.lower() in ("false", "no", "0", "off"):
-            out.append("NoNewPrivileges=false")
+            warn(STRONG, "NoNewPrivileges=false")
         if k == "Mount":
             src, bind = mount_source(v)
             if not bind:
-                out.append("Mount= of type %s" % (dict(p.split("=", 1) for p in v.split(",") if "=" in p).get("type", "volume")))
+                t = dict(p.split("=", 1) for p in v.split(",") if "=" in p).get("type", "volume")
+                warn(OTHER_DIR, "Mount= of type %s" % t)
         if k in ("PodmanArgs", "GlobalArgs", "ContainersConfModule"):
-            out.append("%s= (it can pass any flag to podman)" % k)
+            warn(ROOT, "%s= (it can pass any flag to podman)" % k)
         elif k in ("AddCapability", "AddDevice"):
-            out.append("%s=%s" % (k, v))
+            warn(STRONG, "%s=%s" % (k, v), "%s=" % k, v)
         elif k == "SecurityLabelDisable" and v.lower() in ("true", "yes", "1", "on"):
-            out.append("SecurityLabelDisable=true")
+            warn(STRONG, "SecurityLabelDisable=true")
         elif k in ("Network", "UserNS", "Pod") and v == "host":
-            out.append("%s=host" % k)
+            warn(ROOT, "%s=host" % k)
         elif k in ("Network",) and v.startswith("container:"):
-            out.append("Network=%s (another container's network)" % v.split(":", 1)[0])
+            warn(STRONG, "Network=%s (another container's network)" % v.split(":", 1)[0])
         elif sec == "Service" and k.startswith("Exec"):
-            out.append("[Service] %s= (it runs on the host as root)" % k)
+            warn(ROOT, "[Service] %s= (it runs on the host as root)" % k)
         elif k == "Volume":
             src = host_side(v)
             if src and src.startswith("/"):
-                out.append("a bind mount of %s" % os.path.normpath("/" + src.lstrip("/")))
+                mount(src)
         elif k == "Mount":
             src, bind = mount_source(v)
             if bind and src and src.startswith("/"):
-                out.append("a bind mount of %s" % os.path.normpath("/" + src.lstrip("/")))
+                mount(src)
         elif k == "EnvironmentFile":
-            out.append("EnvironmentFile=%s (a host file)" % v)
+            warn(OTHER_DIR, "EnvironmentFile=%s (a host file)" % v, "EnvironmentFile= of the host", v)
         elif sec == "Volume" and k == "Device":
-            out.append("Device= (the volume is a host device or path)")
-    return ["WARN: %s: %s" % (f, w) for w in out]
+            warn(STRONG, "Device= (the volume is a host device or path)")
+    return out
 
 
 def keys(lines):
@@ -443,7 +457,7 @@ def summary(old, tree):
             warn += warnings(f, new_f[f], new_f)
             if f.endswith(".network") or f.endswith(".volume"):
                 lines.append("  note: Podman keeps a %s that exists already as it is; the change counts only after you remove it on the host" % f.rsplit(".", 1)[1])
-    for w in warn:
+    for w in warn_lines(warn):
         print(w)
     print("quadlet: %d files" % len(new_f))
     for line in lines or ["no change to the Quadlet files"]:

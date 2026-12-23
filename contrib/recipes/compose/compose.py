@@ -14,7 +14,6 @@ recipe says what each rule is for. Run it with python3 -I.
 """
 
 import argparse
-import html
 import json
 import os
 import re
@@ -22,6 +21,9 @@ import stat
 import sys
 
 import yaml
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+from warnlines import LABEL, ROOT, SHOWN, STRONG, TOTAL, cut, host_path, mount_rank, names_line  # noqa: E402
 
 MAX_FILE = 1 << 20
 MAX_NODES = 200000
@@ -619,10 +621,6 @@ def short(img):
     return parse_image(img)[1][:12]
 
 
-def host_path(p):
-    return os.path.normpath("/" + p.lstrip("/"))
-
-
 def named_volume(v):
     """The name of the named volume of a service volume, or None."""
     if isinstance(v, str):
@@ -683,13 +681,6 @@ def restart_of(project, name):
     return {"none": "no", "any": "always"}.get(str(condition), str(condition))
 
 
-def cut(v, most=60):
-    """A name or path of the commit for one line of the question: a long one
-    must not push the rest of the line out, or start a line of its own."""
-    v = "".join(c if c.isprintable() else "?" for c in str(v))
-    return v if len(v) <= most else "%s…%s (%d characters)" % (v[: most // 2], v[-(most // 2):], len(v))
-
-
 def host_networks(project):
     """The names of the top-level networks that are the host's network."""
     if project.host_nets is not None:
@@ -705,33 +696,6 @@ def host_networks(project):
             out[n] = True
     project.host_nets = list(out)
     return project.host_nets
-
-
-# How dangerous a warning is: the question shows only the first ones, so
-# the worst come first, over all services.
-ROOT, STRONG, HOST_DIR, OTHER_DIR, LABEL = range(5)
-
-# Root shows this many WARN: lines and counts the rest (DESIGN.md section 12).
-SHOWN = 10
-
-# Folders of the host in which a container can take over the host.
-HOST_DIRS = ("bin", "boot", "dev", "etc", "home", "lib", "lib64", "proc", "root", "run", "sbin", "sys", "usr", "var/run", "var/spool")
-
-# Whole folders, and the sockets of the runtimes, that are as good as "/".
-AS_ROOT = re.compile(r"^(?:|dev|etc|home|lib|proc|proc/(?:self|thread-self|[0-9]+)(?:/.*)?|root|run|sys|usr|var|var/lib|var/run|(?:etc|var/lib|var/spool)/pullgate[^/]*(?:/.*)?|var/lib/(?:docker|containerd|containers)(?:/.*)?|(?:.*/)?(?:docker|containerd|podman|crio)[^/]*\.sock)$")
-
-
-# The mounts that keep a line of their own when others are joined.
-TOTAL = {"/"} | {d + s for d in ("/run", "/var/run") for s in ("/docker.sock", "/podman/podman.sock", "/containerd/containerd.sock")}
-
-
-def mount_rank(path):
-    p = host_path(str(path)).strip("/")
-    if AS_ROOT.match(p):
-        return ROOT
-    if "/" not in p or any(p == d or p.startswith(d + "/") for d in HOST_DIRS):
-        return HOST_DIR
-    return OTHER_DIR
 
 
 # File systems whose source is a disk, a server or nothing. For any other
@@ -943,17 +907,6 @@ def top_warnings(project):
     out = [(rank, None, "volume %s: it %s" % (cut(n, 40), text), path) for n, text, rank, path in volume_devices(project)]
     out += [(ROOT, None, "network %s: the host network" % cut(n), "") for n in host_networks(project)]
     return list(dict.fromkeys(out))
-
-
-def names_line(names, most):
-    """The names that fit in one line, and how many do not. Root cuts a
-    line after the escape for HTML, so count that length."""
-    out = []
-    for n in names:
-        if out and len(html.escape(", ".join(out + [n]))) > most:
-            return "%s and %d more" % (", ".join(out), len(names) - len(out))
-        out.append(n)
-    return ", ".join(out)
 
 
 def warn_lines(warn, most):

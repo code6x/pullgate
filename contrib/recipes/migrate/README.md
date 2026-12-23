@@ -140,7 +140,10 @@ order (after pullgate's own head lines):
    each allowed repeatable change.
 
 Then the adapter's text: its `WARN: ` lines first, then the list of new
-migrations and what they do. Last the backup adapter's line (its
+migrations and what they do. The recipe sorts these `WARN: ` lines: a text
+that the recipe does not know, and what deletes data or reaches the host,
+come before `RENAME`, `ALTER … TYPE`, `PRAGMA` and a contract step. With
+more than 10 `WARN: ` lines, those of one kind are joined in one line. Last the backup adapter's line (its
 `preview`), for example `backup: postgres, before the migration (pg_dump
 --format=custom of the database; the last 5 are kept in DIR)`.
 
