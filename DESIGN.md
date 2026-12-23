@@ -262,6 +262,27 @@ missing `apply` is an error. Every error names the file, the key and the fix.
 There is no default for `on_failure` in the example configs: each example
 sets it. The code default is `pause`, because it is the safe choice.
 
+**The `[watch]` patterns** are paths of the repo, relative to its top (or
+to `[repo] dir`): `"policy/**"`, never `"policy/"` or `"./policy/**"`. An
+empty or absolute pattern is a config error. A pattern with an empty, `.`
+or `..` part, or one that is broken (`"gate/[a"`), can match no path:
+
+- `pullgate bootstrap`, a manager instance and `pullgate recipe update` do
+  not write such a config. The error shows the right form.
+- A config that is on a host already still loads, so an update of pullgate
+  never stops an instance. pullgate reads the pattern as one that covers
+  at least what was meant: `"gate/"` as `"gate/**"`, `"gate/[a"` as
+  `"gate/**"`, `"x/../gate/**"` as `"gate/**"`. The head of each question
+  about a new commit says so,
+  `pullgate doctor` calls it a problem and shows the right form, and
+  `pullgate status` and the journal of each run name it. A later release
+  refuses it.
+
+`"gate"` alone matches only a file of that name. When it is a folder of
+the applied commit, doctor has a note. Doctor also has a note for a
+pattern with `{a,b}`, a leading `!`, a space at an end, or the name of
+`[repo] dir` in front: they are legal, but do not do what they seem to.
+
 **The repo URL.** `ssh://…` and `user@host:path` use SSH (section 6). A path
 that starts with `/`, or a `file://` URL, is a local repo. root runs git in
 it too (`git-upload-pack`), so a local repo must pass the same check as the
@@ -492,7 +513,8 @@ used again.
    so the reason (most tools print it last) is shown. A line longer than
    300 characters keeps its start and its end, with `…` between.
 8. Run `summary` as `check_user`, and build the message (section 12).
-   If `summary` fails, the question says so (section 12), unless
+   If `summary` fails, or prints more than the 64 KiB that root keeps,
+   the head of the question says so (section 12), unless
    `summary_required = true` in `[commands]`: then no question is sent,
    the commit is marked "check failed" with a notice, as a failed check,
    and it is not checked again. Use it when the summary carries lines the
@@ -696,7 +718,11 @@ still counts (rule 2). The listener forgets a code when it handles the
 Every list entry is removed when it is answered or expires.
 
 **The listener** calls `deleteWebhook` at start and then `getUpdates` with
-`allowed_updates = ["callback_query", "message"]`. It keeps the last 200
+`allowed_updates = ["callback_query", "message"]` and `limit = 20`. Anyone
+can write to a bot, so 20 of the longest messages must fit the 4 MiB that
+the client reads of one answer (it leaves about 200 KB for each). An
+answer that is longer has its own error, and the client asks again with
+`limit = 1`. It keeps the last 200
 `update_id`s that it handled in its state file. An update with one of them
 was handled before: it is ignored, a tap and a message alike. A lower ID
 that is not in the list still counts, because Telegram may start the IDs
@@ -1288,6 +1314,9 @@ pullgate on <b>HOST</b>, instance <b>NAME</b>
 Reason: <code>reason</code>                (both only when broken, section 10)
 ⚠ The last apply (SHA) failed.            (only when a SHA is held)
 ⚠ This commit is not a descendant of …     (only with allow_older)
+⚠ The summary command failed, so its warnings are missing: <code>reason</code>
+⚠ The summary output was cut at 64 KiB; warnings may be missing.
+⚠ [watch] in the host config is wrong: …   (section 5)
 Apply this commit?
 <code>SHORT SHA</code>
 First apply: there is no applied commit yet. All N files are listed.
@@ -1339,8 +1368,14 @@ characters like any repo text. A CRLF line end is not part of the text,
 and a `WARN: ` line with no text is dropped. At most 10 such lines are shown; more give
 one line "⚠ N more warnings from the summary". A summary with only `WARN: `
 lines has no "Summary:" block. When `summary` failed, its output is not
-used, so no warning comes from it; with `summary_required = true` no
-question is sent at all (section 7). A summary without `WARN: ` lines gives
+used, so no warning comes from it; the head says "⚠ The summary command
+failed, so its warnings are missing", with the reason. pullgate keeps the
+first 64 KiB of the output; when there was more, the head says "⚠ The
+summary output was cut at 64 KiB; warnings may be missing." Both lines are
+fixed lines of the head: no number of files, subjects or warnings pushes
+them out. A summary should print its `WARN: ` lines first. With
+`summary_required = true` no question is sent at all for a failed summary
+or a cut output (section 7). A summary without `WARN: ` lines gives
 the same message as before.
 
 The message must fit one Telegram message (4096 characters). pullgate cuts
@@ -2157,6 +2192,10 @@ The checks:
   a gh that is missing or older than 2.93.0 is a problem; an empty allow
   list or `test_server` is a note. A deploy key
   that several instances use is a note: a new key for one breaks all.
+- **`[watch]` patterns** (section 5). One that can match no path is a
+  problem. The plain name of a folder of the applied commit, `{a,b}`, a
+  leading `!`, a space at an end, and a pattern that starts with
+  `[repo] dir` are notes.
 - **Changes to bootstrap files.** Local doctor compares the recorded
   hashes and the instance mode with the current values. A changed,
   missing or unreadable recorded `listener.toml` or `bot-token` is a
@@ -2962,8 +3001,11 @@ They follow sections 19 to 21 like any other recipe. The frame:
 
 The recipes: `compose` ([contrib/recipes/compose/](contrib/recipes/compose/README.md)):
 images pinned by digest; `check` refuses `build:`, `include:`,
-`extends: file:`, an image with no digest, and paths that leave the tree
-before any compose tool reads the files, and `$` outside a few keys;
+`extends: file:`, an image with no digest, paths that leave the tree, and
+a volume that binds a relative path, before any compose tool reads the
+files, and `$` outside a few keys; `summary` warns for every option of a
+named volume that brings in more than its own folder, and for `runtime`,
+`gpus` and `annotations`;
 `apply` checks again, copies the tree to a new folder
 `/var/lib/pullgate-compose/NAME/SHA-TIME-PID/`, checks the copy, pulls,
 moves `current`, and runs `up --pull never`.

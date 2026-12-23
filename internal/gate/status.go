@@ -93,6 +93,9 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 	show("mode", e.Cfg.Mode)
 	show("on_failure", e.Cfg.OnFailure)
 	e.showRecipe(show)
+	if p := e.Cfg.Watch.ProblemText(); p != "" {
+		show("watch", "⚠ a wrong pattern: "+p+". Run pullgate doctor to see the fix")
+	}
 	show("applied", orNone(st.Applied))
 	if e.Cfg.Repo.Dir != "" {
 		show("dir", e.Cfg.Repo.Dir)

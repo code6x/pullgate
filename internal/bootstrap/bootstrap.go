@@ -532,7 +532,7 @@ func Pair(ctx context.Context, tg *telegram.Client, p PairOptions) (int64, int64
 	}
 	// Messages from before the code cannot carry it: skip them.
 	offset := int64(0)
-	for range 1000 { // a batch has at most 100 updates
+	for range 5000 { // a batch has at most 20 updates (telegram.GetUpdates)
 		old, err := tg.GetUpdates(ctx, offset, 0)
 		if err != nil {
 			return 0, 0, fmt.Errorf("read the updates: %w. Fix: stop the unit of the channel (pullgate-listen.service) while %s runs", err, p.Again)
