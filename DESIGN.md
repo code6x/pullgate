@@ -947,6 +947,26 @@ Else it reads the approvals in name order. For each one:
    `allow_older`, or there is no applied SHA). Else reply "refused" and
    ignore. Then apply it (section 10).
 
+**An error before the apply starts** (code6x/pullgate#196). When step 5
+fails before `in_progress` is saved (a git error or timeout in the check of
+the SHA or of a fix forward, or the state cannot be written), no command
+ran. Root ends the start with the error, and does not try the SHA again by
+itself. It removes the mark `asked` of the SHA (its failed tries still
+count), saves, and replies that nothing was applied, with the reason. Then:
+
+- The SHA is the tip: the next run asks again with a new question and a new
+  code, by the rules of section 7, and only a tap on that one applies it.
+  The old code stays used. In `auto` mode the next run tries again.
+- The branch has a newer commit: runs act only on the tip, so the SHA is
+  not asked again, and the reply says so.
+- A re-apply question: the next drift run sends its button again.
+- The state cannot be saved either: the reply says so, and for the tip it
+  names `--ask-again`. When already the save of step 3 failed, the state
+  file still holds the question with its old code until it expires (for the
+  tip, `--ask-again` ends it too). When a later save failed, the file holds
+  the mark `asked` with no question, and only `--ask-again` or a new commit
+  ends that.
+
 `pullgate apply` does at most one apply. Approvals after it stay in the
 inbox for the next start. After an apply, every open question whose `base`
 is no longer the applied SHA is closed ("the applied commit changed"), and
