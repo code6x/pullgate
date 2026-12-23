@@ -260,3 +260,44 @@ func TestFullDiskDoesNotHoldOtherInstances(t *testing.T) {
 		t.Fatal("the question stays, the notice goes")
 	}
 }
+
+// TestFullDiskPastTheExpiry: a question that was sent is never reported as
+// "expired before it could be sent", also when its file stayed.
+func TestFullDiskPastTheExpiry(t *testing.T) {
+	f := newL(t)
+	end := f.noSave()
+	file := f.put(f.d, spool.Message{Kind: spool.KindAsk, Question: 1, Code: code, Expires: f.now.Add(time.Hour), Text: "Apply?"})
+	f.l.Outbox(context.Background())
+	f.now = f.now.Add(2 * time.Hour)
+	f.l.Outbox(context.Background())
+	end()
+	f.l.Outbox(context.Background())
+	if ms := f.tg.Messages(); len(ms) != 1 || ms[0].Text != "Apply?" {
+		t.Fatalf("only the question: %+v", ms)
+	}
+	if sent, found := f.d.PeekReceipt(os.Geteuid(), file); !sent || !found {
+		t.Fatalf("receipt: sent %v, found %v", sent, found)
+	}
+}
+
+// TestDroppedAfterADay: one chat fails for a day. The file goes, and the
+// receipt says sent only when another chat got the message.
+func TestDroppedAfterADay(t *testing.T) {
+	for _, some := range []bool{true, false} {
+		f := newPrivate(t)
+		f.tg.RefuseChats = map[int64]int{helper: 502}
+		if !some {
+			f.tg.RefuseChats[owner] = 502
+		}
+		file := f.put(f.d, spool.Message{Kind: spool.KindNotice, Approvers: []string{strconv.Itoa(owner), strconv.Itoa(helper)}, Text: "x"})
+		f.l.Outbox(context.Background())
+		old := time.Now().Add(-25 * time.Hour)
+		if err := os.Chtimes(filepath.Join(f.d.Outbox(), file), old, old); err != nil {
+			t.Fatal(err)
+		}
+		f.l.Outbox(context.Background())
+		if sent, found := f.d.PeekReceipt(os.Geteuid(), file); sent != some || !found || f.d.OutboxHas(file) {
+			t.Fatalf("got by some %v: receipt sent %v, found %v", some, sent, found)
+		}
+	}
+}

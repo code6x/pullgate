@@ -332,7 +332,9 @@ instances:
 			case errors.As(err, &ae) && ae.Permanent():
 				l.Log.Warn("telegram refused a message, dropped", "instance", inst, "kind", f.Message.Kind, "err", err)
 			case f.Age > 24*time.Hour:
-				l.Log.Warn("a message could not be sent for a day, dropped", "instance", inst, "kind", f.Message.Kind, "err", err)
+				// "failed" is for a message that no chat got.
+				sent = len(l.delivered[fileKey(inst, f.Name)]) > 0 || f.Message.Kind == spool.KindAsk && l.find(inst, f.Message.Question) != nil
+				l.Log.Warn("a message could not be sent for a day, dropped", "instance", inst, "kind", f.Message.Kind, "sent_to_some", sent, "err", err)
 			default:
 				l.Log.Warn("send failed, will try again", "instance", inst, "kind", f.Message.Kind, "err", err)
 				continue instances // keep the order of this instance: try this one again first
@@ -448,9 +450,10 @@ func (l *Listener) send(ctx context.Context, inst, file string, m spool.Message)
 	note := func(text string) error { return deliver(text, nil) }
 	switch m.Kind {
 	case spool.KindAsk:
-		if q := l.find(inst, m.Question); q != nil && l.Cfg.PrivateChats && len(q.Copies) > 0 && !l.now().Before(m.Expires) {
-			// private_chats: some copies were sent, and a missing one
-			// never could be: the question was sent (no notice).
+		if q := l.find(inst, m.Question); q != nil && (!l.Cfg.PrivateChats || len(q.Copies) > 0) && !l.now().Before(m.Expires) {
+			// It was sent, and its file stayed: the state could not be
+			// saved, or with private_chats a missing copy never could be
+			// sent. No "expired" notice: it would not be true.
 			return nil
 		}
 		if len(m.Code) != 22 || !l.now().Before(m.Expires) {

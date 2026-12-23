@@ -574,7 +574,8 @@ back the messages of the others.
 outbox file it handled, the listener writes `receipts/NAME`, where NAME
 is the name of the outbox file: `sent\n` when Telegram took the message,
 `failed\n` when it removed the file without a send (it could not read or
-parse it, Telegram refused it for good, or it was a day old). It writes
+parse it, Telegram refused it for good, or it was a day old and no chat
+got it). It writes
 the receipt before it removes the outbox file. A receipt holds nothing
 from the message. The spool of updates (`_update`) has no receipts.
 
@@ -4672,10 +4673,14 @@ private_chats = true          # instead of chat_id
   edit: while one chat fails for a while, the outbox file stays (at most a
   day), and the next round goes only to the chats that did not get it. For
   these, the listener keeps in memory who got the file, not in its state.
-  So after a restart in that time, a chat can get a notice or a reply a
-  second time: a second copy is better than a lost one. When a drift
-  notice was tapped in one chat before another chat got its copy, that
-  copy is not sent (one tap per notice).
+  So after a restart in that time, a chat can get a notice, a reply or a
+  drift notice (with a new button) a second time: a second copy is better
+  than a lost one, and the button only makes a request, which root checks
+  by its own drift record. Without a restart, a drift notice that was
+  tapped in one chat before another chat got its copy is not sent there
+  (one tap per notice). The later messages of that instance wait in this
+  time, for every approver, so that their order stays; the messages of
+  other instances do not wait.
 - **A switch from `chat_id`.** A question or a drift notice that was
   sent to the old chat has no copies: it can no longer be tapped or
   edited (fail closed). Ask again with `pullgate status NAME
