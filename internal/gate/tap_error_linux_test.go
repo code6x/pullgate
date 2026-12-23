@@ -148,3 +148,115 @@ func TestSaveErrorAtTap(t *testing.T) {
 		t.Fatal("applied")
 	}
 }
+
+// TestGitErrorAtTapWhenTheTipIsAnother: the newer commit has nothing for
+// this host, so the older question is still open. A run acts only on the
+// tip, so the reply must not promise a new question.
+func TestGitErrorAtTapWhenTheTipIsAnother(t *testing.T) {
+	f := newFixture(t, "", "")
+	one := f.applyNew("one")
+	f.commit("x", "two", nil)
+	f.run()
+	q := f.ask()
+	tip := f.commit("docs", "two", map[string]string{"nothing-here": "1"})
+	if r := f.run(); r != NothingToDo {
+		t.Fatalf("run: %s", r)
+	}
+	out := gitErrorAtTap(t, f, q.Code)
+	if len(out) != 1 || !strings.Contains(out[0].Text, "Nothing was applied. The branch is at <code>"+tip[:12]) || strings.Contains(out[0].Text, "asks again") {
+		t.Fatalf("got %+v", out)
+	}
+	if r := f.run(); r != Nothing || f.state().Applied != one {
+		t.Fatalf("run: %s", r)
+	}
+}
+
+// TestGitErrorAtTapKeepsTheTries: the failed tries of a commit still
+// count for max_failed_tries.
+func TestGitErrorAtTapKeepsTheTries(t *testing.T) {
+	f := newFixture(t, `on_failure = "rollback"`, "[limits]\nmax_failed_tries = 2\n")
+	f.applyNew("one")
+	f.commit("bad", "two", map[string]string{"fail-health": "1"})
+	for i := range 2 {
+		if r := f.run(); r != Sent {
+			t.Fatalf("try %d: run: %s", i+1, r)
+		}
+		if i == 1 {
+			gitErrorAtTap(t, f, f.ask().Code)
+			if r := f.run(); r != Sent {
+				t.Fatalf("asked again: %s", r)
+			}
+		}
+		f.tap(f.ask().Code, "apply")
+		if r := f.apply(); r != RolledBack {
+			t.Fatalf("try %d: apply: %s", i+1, r)
+		}
+		f.outbox()
+	}
+	if r := f.run(); r != Nothing {
+		t.Fatalf("two failed tries are the most: %s", r)
+	}
+}
+
+// TestGitErrorInAutoMode: no tap in this mode, so the next run tries again.
+func TestGitErrorInAutoMode(t *testing.T) {
+	f := newFixture(t, `mode = "auto"`, "")
+	f.commit("one", "one", nil)
+	f.run()
+	if r := f.apply(); r != Applied {
+		t.Fatalf("apply: %s", r)
+	}
+	f.outbox()
+	sha := f.commit("two", "two", nil)
+	f.run()
+	head := filepath.Join(f.env.Dir.Repo(), "HEAD")
+	if err := os.Chmod(head, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.env.Apply(context.Background())
+	if cerr := os.Chmod(head, 0o600); cerr != nil {
+		t.Fatal(cerr)
+	}
+	if out := f.outbox(); err == nil || !contains(out, "Nothing was applied. The next run tries again.") {
+		t.Fatalf("err %v, messages %+v", err, out)
+	}
+	if r := f.run(); r != AutoQueued {
+		t.Fatalf("run: %s", r)
+	}
+	if r := f.apply(); r != Applied || f.state().Applied != sha {
+		t.Fatalf("apply: %s", r)
+	}
+}
+
+// TestSaveErrorAtReapply: in_progress cannot be saved. No command runs,
+// and the reply does not name --ask-again, which never asks about the
+// applied commit.
+func TestSaveErrorAtReapply(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	f, _ := reapplyFixture(t, "", "")
+	f.later()
+	f.requestReapply()
+	f.run()
+	f.ask()
+	st, log := f.state(), f.read("log")
+	q := st.Remove(len(st.Questions) - 1)
+	if !q.Reapply {
+		t.Fatalf("not a re-apply question: %+v", q)
+	}
+	if err := os.Chmod(f.env.Dir.Path, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.env.applySHA(context.Background(), st, q)
+	if cerr := os.Chmod(f.env.Dir.Path, 0o700); cerr != nil {
+		t.Fatal(cerr)
+	}
+	out := f.outbox()
+	if err == nil || st.InProgress != nil || f.read("log") != log {
+		t.Fatalf("err %v, in_progress %+v", err, st.InProgress)
+	}
+	if len(out) != 1 || !strings.Contains(out[0].Text, "Nothing was applied.") || strings.Contains(out[0].Text, "--ask-again") {
+		t.Fatalf("got %+v", out)
+	}
+}

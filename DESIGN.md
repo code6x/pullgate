@@ -940,13 +940,18 @@ Else it reads the approvals in name order. For each one:
 fails before `in_progress` is saved (a git error or timeout in the check of
 the SHA or of a fix forward, or the state cannot be written), no command
 ran. Root ends the start with the error, and does not try the SHA again by
-itself: the question is gone and its code stays used. It removes the mark
-`asked` of the SHA, saves, and replies that nothing was applied, with the
-reason. The next run asks again with a new question and a new code, by the
-rules of section 7, and only a tap on that one applies it (in `auto` mode,
-the next run tries again; for a re-apply question, the next drift run sends
-its button again). When the state cannot be saved either, the reply names
-`--ask-again`.
+itself. It removes the mark `asked` of the SHA (its failed tries still
+count), saves, and replies that nothing was applied, with the reason. Then:
+
+- The SHA is the tip: the next run asks again with a new question and a new
+  code, by the rules of section 7, and only a tap on that one applies it.
+  The old code stays used. In `auto` mode the next run tries again.
+- The branch has a newer commit: runs act only on the tip, so the SHA is
+  not asked again, and the reply says so.
+- A re-apply question: the next drift run sends its button again.
+- The state cannot be saved either: the reply says so and names
+  `--ask-again`. The question on disk is then as before the tap, until
+  `--ask-again` or its expiry ends it.
 
 `pullgate apply` does at most one apply. Approvals after it stay in the
 inbox for the next start. After an apply, every open question whose `base`
