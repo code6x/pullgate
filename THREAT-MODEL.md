@@ -1402,7 +1402,10 @@ Quadlet folder or the host's unit folders use. `apply` runs the same
 rules again as root, where it can read every folder. It retries failed
 units only from this checked tree. The root-owned `pending` file records
 unfinished starts and restarts before install. Only unit names generated
-from the checked tree can be started or restarted on retry. The summary puts
+from the checked tree can be started or restarted on retry. The root-owned
+`owned` list names each file before it is written, so a rollback finds it;
+`apply` stops only a unit that systemd made from a file of the instance.
+The summary puts
 `WARN: ` lines first for `PodmanArgs=`, capabilities, host namespaces,
 `[Service] Exec…=` lines and bind mounts of host paths.
 
