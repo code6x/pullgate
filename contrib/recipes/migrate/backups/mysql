@@ -6,6 +6,7 @@ at its end is not finished."""
 
 import os
 import sys
+import urllib.parse
 
 sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import filebackup as fb  # noqa: E402
@@ -18,8 +19,21 @@ SETTINGS = dict(fb.COMMON, mysqldump=("program", "/usr/bin/mysqldump"))
 DESCRIBE = fb.describe("one database")
 
 
-def covers(req):
+def tcp_url():
     u = fb.url()
+    try:
+        host = urllib.parse.unquote(fb.dburl.part(u, "host"))
+        query = urllib.parse.parse_qsl(urllib.parse.urlsplit(u).query, keep_blank_values=True)
+        if (not host.strip() or "/" in host or "(" in host or
+                any(key.lower() in ("socket", "unix", "unix_socket", "unixsocket", "socketpath", "unix_socket_path", "protocol") for key, _ in query)):
+            raise ValueError
+    except ValueError:
+        raise fb.kit.Fail("the mysql backup needs a TCP address. Fix: use a TCP host and port in the URL file and remove socket or protocol options") from None
+    return u
+
+
+def covers(req):
+    u = tcp_url()
     return "mysql database %s on %s:%s" % (fb.dburl.part(u, "db"), fb.dburl.part(u, "host"), fb.dburl.part(u, "port") or "3306")
 
 
@@ -30,14 +44,13 @@ def q(s):
 
 
 def dump(req, work, tmp):
-    u = fb.url()
+    u = tcp_url()
     cnf = os.path.join(work.dir, "my.cnf")
-    port = fb.dburl.part(u, "port")
+    port = fb.dburl.part(u, "port") or "3306"
     with open(cnf, "w") as f:
         os.chmod(cnf, 0o600)
-        f.write("[client]\nhost=%s\n" % q(fb.dburl.part(u, "host")))
-        if port:
-            f.write("port=%s\n" % port)
+        f.write("[client]\nprotocol=tcp\nhost=%s\n" % q(fb.dburl.part(u, "host")))
+        f.write("port=%s\n" % port)
         f.write("user=%s\npassword=%s\n" % (q(fb.dburl.part(u, "user")), q(fb.dburl.part(u, "password"))))
     rc, _ = work.run([req["settings"]["mysqldump"], "--defaults-extra-file=" + cnf, "--single-transaction", "--comments",
                       "--result-file=" + tmp, "--", fb.dburl.part(u, "db")])
@@ -52,7 +65,7 @@ def finished(path):
 
 
 def restore(path):
-    return ["mysql DATABASE < %s" % path]
+    return ["mysql --protocol=tcp --host=HOST --port=PORT DATABASE < %s" % path]
 
 
 fb.ops(sys.modules[__name__])

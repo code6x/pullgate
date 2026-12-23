@@ -623,6 +623,8 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 	if !bad {
 		d.ok(what, "the owners and the modes of the state and the spool, as read back, are right")
 	}
+	// The state file is a regular file of root, so it is safe to read.
+	d.watch(ctx, what, cfg, env, !bad)
 	d.outbox(ctx, name, sp, l)
 	d.github(env)
 	d.drift(ctx, what, cfg, env, sd)

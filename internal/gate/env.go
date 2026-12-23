@@ -15,6 +15,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
@@ -134,7 +135,7 @@ func (e *Env) now() time.Time {
 const CheckMount = "/run/pullgate-check"
 
 // MaxCmdOutput is the most output kept from a command.
-const MaxCmdOutput = 64 << 10
+const MaxCmdOutput = message.SummaryMax
 
 // cmdEnv is the environment of a command (DESIGN.md section 11).
 type cmdEnv struct {

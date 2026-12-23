@@ -151,6 +151,9 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	e.drainUnused()   // also when paused: its files would start the run again and again
 	e.promoSeen = nil // the promotion rule asks GitHub again in each run
 	e.sinkAlerts()
+	for _, p := range e.Cfg.Watch.Problems() {
+		e.Log.Warn("[watch] paths of the config has a wrong pattern; a later release refuses it. Fix: use the pattern of read_as", "file", e.Cfg.Path, "pattern", p.Pattern, "read_as", p.Read)
+	}
 	paused, off := e.Dir.Paused(), e.Cfg.Mode == config.ModeOff
 	if (paused || off) && !e.hasCheck() {
 		if paused {
@@ -545,7 +548,7 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	}
 	p.env.Failed = failedSHA(st)
 	if argv := e.Cfg.Commands.Check; len(argv) > 0 {
-		out, err := e.runSandboxed(ctx, argv, p.env)
+		out, _, err := e.runSandboxed(ctx, argv, p.env)
 		if exitCode(err) == CheckExitNothing && st.Broken == nil {
 			// The check says this commit changes nothing on this host.
 			// No message, and the applied SHA stays, so that the next
@@ -566,7 +569,7 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	}
 	q := &message.Question{
 		Host: e.Cfg.Host, Instance: e.Cfg.Name, SHA: tip, Applied: st.Applied,
-		Held: st.Held, Broken: brokenReason(st), NotDescendant: notDesc, Files: p.files, Watch: e.Cfg.Watch.Paths,
+		Held: st.Held, Broken: brokenReason(st), NotDescendant: notDesc, Files: p.files, Watch: e.Cfg.Watch.Patterns(), WatchProblem: e.Cfg.Watch.ProblemText(),
 		Submodules: p.tree.Submodules, Promotion: e.promoHead(st, tip),
 	}
 	for _, s := range p.tree.Symlinks {
@@ -577,7 +580,11 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 		return "", err
 	}
 	if argv := e.Cfg.Commands.Summary; len(argv) > 0 {
-		out, err := e.runSandboxed(ctx, argv, p.env)
+		out, cut, err := e.runSandboxed(ctx, argv, p.env)
+		if err == nil && cut && e.Cfg.Commands.SummaryRequired {
+			// A line that the owner must see may be in the lost part.
+			err = fmt.Errorf("its output is longer than %d KiB, so its end is lost. Fix: make the summary print less, its WARN: lines first", MaxCmdOutput>>10)
+		}
 		if err != nil && e.Cfg.Commands.SummaryRequired {
 			// The owner must never approve without the lines that only
 			// the summary gives (summary_required, DESIGN.md section 7).
@@ -589,7 +596,7 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 		if err != nil {
 			q.SummaryFailed = err.Error()
 		} else {
-			q.Summary = out
+			q.Summary, q.SummaryCut = out, cut
 		}
 	}
 	return e.askQuestion(ctx, st, tip, q.Text(), ask, false)

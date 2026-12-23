@@ -828,7 +828,8 @@ func Load(dir, name string, uid uint32) (*Instance, error) {
 
 // Parse checks the text of the instance config NAME, as Load does, but
 // not the file: bootstrap checks a config before it writes it. path is
-// only for the errors.
+// only for the errors. It also refuses a [watch] pattern that can match no
+// path, which Load takes (Watch.Patterns).
 func Parse(path, name string, b []byte) (*Instance, error) {
 	if !ValidName(name) {
 		return nil, fmt.Errorf("%q is not an instance name. Fix: use [a-z0-9][a-z0-9-]{0,31}", name)
@@ -839,6 +840,9 @@ func Parse(path, name string, b []byte) (*Instance, error) {
 	}
 	c.defaults()
 	if err := c.validate(); err != nil {
+		return nil, err
+	}
+	if err := c.checkNewWatch(); err != nil {
 		return nil, err
 	}
 	return c, nil

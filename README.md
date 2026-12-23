@@ -910,7 +910,7 @@ check = ["/path/to/check"]       # optional; runs as check_user; a failure means
                                  # exit 3 means "nothing to apply on this host": no question, no message
 summary = ["/path/to/summary"]   # optional; runs as check_user; its output is in the question;
                                  # a line that starts with "WARN: " is shown at the top of the question
-summary_required = false         # true: a failed summary sends no question (as a failed check)
+summary_required = false         # true: a failed summary, or one longer than 64 KiB, sends no question (as a failed check)
 apply = ["/path/to/apply"]       # required; runs as root after Apply; the first 10 lines it
                                  # writes to $PULLGATE_REPORT_FILE are added to the applied/failed message
 health = ["/path/to/health"]     # optional; runs as root after apply
@@ -926,7 +926,9 @@ check_sandbox = "default"        # "default" or "systemd": a transient unit for 
 # check_tasks = 256              # only with "systemd": the most processes and threads, 8 to 65536
 
 [watch]
-paths = ["policy/**", "*.toml"]  # a warning for each changed path that matches
+# A warning for each changed path that matches: "gate/**" for all of the
+# folder gate, not "gate/" or "gate". pullgate doctor checks the patterns.
+paths = ["policy/**", "*.toml"]
 
 [limits]
 questions_per_day = 10

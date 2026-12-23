@@ -158,6 +158,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		if out == nil {
 			out = []telegram.Update{}
 		}
+		// Like Telegram: "limit" updates, 1 to 100, 100 without it.
+		limit := int(num("limit"))
+		if limit < 1 || limit > 100 {
+			limit = 100
+		}
+		out = out[:min(len(out), limit)]
 		writeJSON(w, map[string]any{"ok": true, "result": out})
 	case "sendMessage", "editMessageText":
 		s.mu.Lock()

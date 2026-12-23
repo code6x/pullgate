@@ -284,6 +284,12 @@ or during the review.
   "N more warnings from the summary" count; the owner's `summary` should
   print its own warnings first. They change nothing that root checks: the tap is bound to
   the code and the SHA in root's state.
+- **Warnings that go missing.** The commit is the input of `summary`, so
+  it can make `summary` fail, or make its output longer than the 64 KiB
+  that root keeps, and the `WARN: ` lines are then not shown. The question
+  says each of the two in the fixed part of its head, before the list of
+  commits and files, so the commit cannot push that line out. With
+  `summary_required = true` such a commit is not asked at all.
 - **The report file of `apply`.** `apply` runs as root and is the owner's
   own command, but it may copy text from the tree. Root makes the file
   itself, in its own trees directory, and reads it only when it is still
@@ -353,7 +359,11 @@ new owner ID, no watch list) is approved by mistake.
 once per process, so the running apply and its rollback use the gate of
 the process that started them. The owner should keep the gate files out of
 the repo, or list them in `watch`, so the question shows "⚠ Watched path
-changed" for them. The listener's owner ID and chat ID are in a separate
+changed" for them. A `watch` pattern that can match no path (`"gate/"`,
+`"gate/[a"`) would give no warning, so a new config with one is refused,
+and in a config that is there already it is read as the folder that it
+names, with a line in every question and a problem in doctor (DESIGN.md
+section 5). The listener's owner ID and chat ID are in a separate
 file that `apply` should not touch.
 
 Local doctor compares bootstrap-owned files and instance modes with the
@@ -856,8 +866,22 @@ which every question shows too (with the `host` value). It never repeats the tex
 The `/help` reply and the "Not a command" reply are each sent at most
 once per minute.
 
+*Many or long messages from a stranger.* Anyone can write to a Telegram
+bot. These messages get no answer, change nothing and approve nothing.
+They also cannot stop the taps and commands: `getUpdates` asks for at most
+20 updates, so the largest answer stays far below the 4 MiB that the
+client reads, and an answer that is still too long is asked again for one
+update alone. So the listener handles every update and moves on. One
+update alone that is longer than 4 MiB would hold it up: it never skips an
+update that it did not read. A message of Telegram is far smaller, and the
+journal would name the error.
+
 *Left.* Someone with the bot token can read the help, as they can read
-every question.
+every question. Telegram gives the updates in order, so a tap or a
+`/pause` that comes after a very large number of messages waits until the
+listener has read them. `pullgate status NAME --pause` on the host does
+not wait. A stranger who sends wrong codes while a pairing runs can make
+that pairing stop (T21); then nothing is written.
 
 ### T20. The update of pullgate itself (`/update`)
 
@@ -1302,27 +1326,44 @@ an image by tag (the registry serves another image after the tap), an
 an `env_file` or a secret file of `/etc/shadow`, a symlink in the repo to
 a host file, a `$VAR` in a path, a mode or an image that `.env` fills in
 only at apply time, a `COMPOSE_FILE` in `.env`, a `provider:` that runs a
-host program, or a key twice so that two readers see two values. Or a
+host program, or a key twice so that two readers see two values. Or it
+uses two compose files, or `extends:`, so that the recipe and the compose
+tool join them in different ways. Or a
 container that mounts the project rewrites the compose file that root
 runs at the next rollback. Or it hides a `privileged: true` among other
 changes.
 
 *Defense.* `check` reads the files as data with PyYAML's safe loader
-(no tags, a key twice is refused, a limit on size and on the number of
-values) and refuses all of the above **before** any compose tool reads
+(no tags, a key twice is refused, line ends that readers do not agree on
+are refused, a limit on size and on the number of values) and refuses all of the above **before** any compose tool reads
 the files. Then `compose config --no-interpolate` may check the model; it
 needs no daemon. `apply` runs the same rules again as root, because
 `check` is not trusted (T3), copies the tree to a new folder for every
 apply (never one that a container could have changed), and checks that
-copy too. A bind mount of a compose file or `.env` is refused. Images must carry a digest, so the approved
-commit fixes what runs; with `verify` on, `cosign verify` checks each
+copy too. A bind mount of a compose file or `.env` is refused. Every
+`image:` of every file must carry a digest, also one that another file or
+service replaces, so the approved commit fixes what runs. The image in
+the question and in `cosign verify` is worked out as compose does it:
+`extends:` inside each file first, then the files in their order; with `verify` on, `cosign verify` checks each
 digest against a policy in the host settings. The summary shows names and
 keys, never values, and puts its `WARN: ` lines for risky settings first.
+It works out the changed keys and the warnings for each file and each
+service of `extends:` on its own, so a harmless value in one file never
+hides a risky one in another. The worst warnings come first, over all
+services, and more than the 10 that the question shows are joined, so many
+harmless ones do not push out `privileged: true` or a mount of `/`. Each
+option of a named volume counts on its own (`device`, the folders in `o`,
+the type, the driver), and two names of one volume share their warnings,
+so no option hides another. A relative or empty `device` of a bind is refused:
+compose makes it a path in the repo, where a symlink can lead anywhere. It compares the text
+of numbers, because YAML readers do not agree on them. When it cannot read
+the applied files, a warning says so and every service counts as new.
 
 *Left.* After the tap, the containers run what the images hold, as the
 compose file says: a privileged container or a bind mount of `/` is root
 on the host. The warnings name the common ones; the owner must read
-them. A rollback brings back the old images, never the old data.
+them. The recipe reads only the files, so it cannot see the options of a
+volume that is already on the host, or of an external one. A rollback brings back the old images, never the old data.
 
 ### T28. A hostile Quadlet file (the `quadlet` recipe)
 
@@ -1446,6 +1487,11 @@ check finds no secret in it; the adapter's stderr itself goes to the log
 of the apply, as the output of the migration tool does.
 `prune` of the shipped adapters removes only files with the exact backup
 name in the folder of the instance.
+
+The MySQL backup requires a TCP host and refuses socket URLs. The dump
+uses TCP, and the printed restore command asks for TCP, even for
+`localhost`: the client could otherwise ignore the port and use a
+different server on the local socket.
 
 *Left.* The warnings are text matches; they also fire on words in
 comments and strings, so they are hard to hide, but SQL built at run time
