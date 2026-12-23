@@ -609,10 +609,11 @@ That only delays; it never applies.
 ships code to root on every host that installs it.
 
 *Defense.* A release is the merge of the release pull request on `main`
-(docs/releasing.md). Only the release App can create a `v*` tag, nobody can
-move one, releases are immutable, and the `release` environment needs the
-owner's approval. The build job is read-only and checks that the tag is the
-commit of the run. Each tarball has a SHA-256 in `SHA256SUMS` and a build
+(docs/releasing.md); only the owner merges it. Only the release App can
+create a `v*` tag, nobody can move one, releases are immutable, and only
+runs on `main` can use the `release` environment, which holds the key of
+the App. The build job is read-only and checks that the tag is the commit
+of the run. Each tarball has a SHA-256 in `SHA256SUMS` and a build
 provenance attestation tied to `release.yml` on `main`. Check both before
 you install (docs/releasing.md, "Verify a download"), or let `install.sh`
 check them (T17).
