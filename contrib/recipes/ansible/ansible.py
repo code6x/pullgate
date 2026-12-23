@@ -19,6 +19,9 @@ import sys
 
 import yaml
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+from warnlines import LABEL, ROOT, STRONG, one_line, warn_lines  # noqa: E402
+
 MAX_FILE = 1 << 20
 MAX_NODES = 200000
 VAULT_HEADER = b"$ANSIBLE_VAULT;"
@@ -431,30 +434,36 @@ def changed_between(old, tree):
 
 
 def code_warnings(tree, changed, use_tree_config, inventory):
+    """The warnings of code that Ansible loads: (rank, line, kind, item) for
+    warn_lines."""
     out = []
+
+    def program(path):
+        out.append((ROOT, "the inventory %s is a program: Ansible runs it, as root" % path, "inventories that are programs, which Ansible runs as root", path))
     for c in changed:
         parts = c.split("/")
         if c == "ansible.cfg" and use_tree_config:
-            out.append("ansible.cfg changed; apply uses it (use_tree_config = true)")
+            w = "ansible.cfg changed; apply uses it (use_tree_config = true)"
+            out.append((ROOT, w, w, c))
         if c == "requirements.yml" or c.endswith("/requirements.yml"):
-            out.append("%s changed; this recipe never runs ansible-galaxy, so collections must be on the host or in the repo" % c)
+            out.append((LABEL, "%s changed; this recipe never runs ansible-galaxy, so collections must be on the host or in the repo" % c,
+                        "changed requirements.yml files (this recipe never runs ansible-galaxy)", c))
         for i, p in enumerate(parts[:-1]):
             if p in CODE_DIRS or p.endswith("_plugins"):
-                w = "%s/ changed: Ansible loads code from it, as root" % "/".join(parts[: i + 1])
-                if w not in out:
-                    out.append(w)
+                d = "/".join(parts[: i + 1]) + "/"
+                out.append((ROOT, "%s changed: Ansible loads code from it, as root" % d, "changed folders from which Ansible loads code, as root", d))
                 break
     if "," not in inventory:
         p = os.path.join(tree, inventory)
         if os.path.isfile(p) and not os.path.islink(p) and os.stat(p).st_mode & 0o111:
-            out.append("the inventory %s is a program: Ansible runs it, as root" % inventory)
+            program(inventory)
         elif os.path.isdir(p):
             for dirpath, _, filenames in os.walk(p):
                 for f in filenames:
                     st = os.lstat(os.path.join(dirpath, f))
                     if stat.S_ISREG(st.st_mode) and st.st_mode & 0o111:
-                        out.append("the inventory %s is a program: Ansible runs it, as root" % os.path.relpath(os.path.join(dirpath, f), tree))
-    return ["WARN: " + w for w in out]
+                        program(os.path.relpath(os.path.join(dirpath, f), tree))
+    return out
 
 
 def flat(v, prefix=""):
@@ -509,7 +518,8 @@ def var_changes(old, tree, changed, show_values):
         keys = sorted(k for k in set(nf) | set(of) if nf.get(k) != of.get(k))
         for k in keys:
             if k in nf and has_jinja(nf[k]):
-                warn.append("WARN: vars %s: %s holds a Jinja expression ({{ or {%%}); it runs as root at apply time" % (c, k))
+                warn.append((STRONG, "vars %s: %s holds a Jinja expression ({{ or {%%}); it runs as root at apply time" % (c, k),
+                             "vars with a Jinja expression, which runs as root at apply time", "%s: %s" % (c, k)))
         if not keys:
             if n is None and o is not None:
                 lines.append("vars %s: removed" % c)
@@ -537,15 +547,16 @@ def summary(old, tree, playbooks, inventory, limit, show_values, use_tree_config
     warn = code_warnings(tree, changed, use_tree_config, inventory)
     why, _ = reasons(tree, playbooks, inventory, limit, changed)
     vlines, vwarn = var_changes(old, tree, changed, show_values)
-    for w in warn + vwarn:
+    for w in warn_lines(warn + vwarn):
         print(w)
+    # A file name of the repo never starts a line of its own.
     for pb in playbooks:
         if why[pb]:
-            print("playbook %s: may run (%s)" % (pb, "; ".join(why[pb])))
+            print(one_line("playbook %s: may run (%s)" % (pb, "; ".join(why[pb]))))
         else:
-            print("playbook %s: nothing that it reads changed" % pb)
+            print(one_line("playbook %s: nothing that it reads changed" % pb))
     for line in vlines:
-        print(line)
+        print(one_line(line))
     if dry_run_first:
         print("Ansible's dry run (--check --diff) runs as root after Apply, before the real run.")
 

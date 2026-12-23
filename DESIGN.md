@@ -1405,7 +1405,10 @@ failed, so its warnings are missing", with the reason. pullgate keeps the
 first 64 KiB of the output; when there was more, the head says "⚠ The
 summary output was cut at 64 KiB; warnings may be missing." Both lines are
 fixed lines of the head: no number of files, subjects or warnings pushes
-them out. A summary should print its `WARN: ` lines first. With
+them out. A summary should print its `WARN: ` lines first, and the most
+important one at the top: at most 10 are shown, in the order of the
+output, so many harmless ones would push a bad one out. Join the lines of
+one kind when there are more. With
 `summary_required = true` no question is sent at all for a failed summary
 or a cut output (section 7). A summary without `WARN: ` lines gives
 the same message as before.
@@ -3178,6 +3181,13 @@ They follow sections 19 to 21 like any other recipe. The frame:
   because `check` is not trusted (THREAT-MODEL T3). `PULLGATE_REPORT_FILE`
   is written only when it is set (`pg_report`), so a rollback never fails
   on it.
+- **Warnings.** The question shows at most 10 `WARN: ` lines (section 12).
+  `lib/warnlines.py` gives each warning a rank (root on the host or the
+  cluster, or deleted data, first), sorts them, and joins those of one
+  kind when there are more than 10, the least bad kinds first. The
+  `ansible`, `flux`, `migrate` and `quadlet` recipes use it; `compose` has
+  its own join, with the same ranks for host paths. The fixed lines of
+  `migrate` stay first.
 - **Tests.** `contrib/recipes/recipes_test.go` builds the tarballs with
   `build.sh`, runs the scripts with the environment of section 11 and
   fake tools, and takes a tarball through `recipe fetch` from the fake

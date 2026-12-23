@@ -133,7 +133,9 @@ It exits 3 when no Quadlet file at the top of the repo changed.
 Per file: new, removed, or changed. For a `.container`: the image
 (`old → new`, 12 characters of each digest) and the names of the changed
 keys (`Container.Environment`), never their values. `WARN: ` lines come
-first, for `PodmanArgs=`, `GlobalArgs=`, `ContainersConfModule=`,
+first, the most important at the top; with more than 10, those of one kind
+are joined in one line. They are for `PodmanArgs=`, `GlobalArgs=`,
+`ContainersConfModule=`,
 `AddCapability=`, `AddDevice=`, `SecurityLabelDisable=true`,
 `Network=host`, `UserNS=host`, `Network=container:…`, a `[Service]`
 section with `ExecStartPre=`, `ExecStartPost=`, `ExecStop=`,
