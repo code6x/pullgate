@@ -270,8 +270,11 @@ func TestFullDiskPastTheExpiry(t *testing.T) {
 	end := f.noSave()
 	file := f.put(f.d, spool.Message{Kind: spool.KindAsk, Question: 1, Code: code, Expires: f.now.Add(time.Hour), Text: "Apply?"})
 	f.l.Outbox(context.Background())
-	f.now = f.now.Add(2 * time.Hour)
-	f.l.Outbox(context.Background())
+	// Also more than a day after the expiry, when a save would drop it.
+	for range 3 {
+		f.now = f.now.Add(20 * time.Hour)
+		f.l.Outbox(context.Background())
+	}
 	end()
 	f.l.Outbox(context.Background())
 	if ms := f.tg.Messages(); len(ms) != 1 || ms[0].Text != "Apply?" {

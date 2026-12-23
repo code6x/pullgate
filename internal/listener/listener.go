@@ -121,7 +121,8 @@ type Listener struct {
 	// delivered: in memory, the copies that were sent (or edited) of an
 	// outbox file that is still there, by fileKey. A new try skips these
 	// chats, so a chat that failed, a state that cannot be saved or a
-	// file that cannot be removed never sends a message twice.
+	// file that cannot be removed never sends a message twice (until a
+	// restart, DESIGN.md section 30).
 	delivered map[string][]Copy
 }
 
@@ -161,26 +162,33 @@ func (l *Listener) Load() error {
 }
 
 func (l *Listener) save() error {
-	// Drop questions a day after they expire.
-	keep := l.st.Questions[:0]
+	// Drop questions a day after they expire. The memory changes only
+	// after a good write: while no save works, Outbox must still know
+	// that a question was sent.
+	st := l.st
+	var keep []Question
 	for _, q := range l.st.Questions {
 		if l.now().Before(q.Expires.Add(24 * time.Hour)) {
 			keep = append(keep, q)
 		}
 	}
-	l.st.Questions = keep
+	st.Questions = keep
 	var drift []DriftNotice
 	for _, d := range l.st.Drift {
 		if l.now().Before(d.Expires.Add(24 * time.Hour)) {
 			drift = append(drift, d)
 		}
 	}
-	l.st.Drift = drift
-	b, err := json.Marshal(&l.st)
+	st.Drift = drift
+	b, err := json.Marshal(&st)
 	if err != nil {
 		return err
 	}
-	return state.WriteFileAtomic(l.Cfg.StateFile, b, 0o600)
+	if err := state.WriteFileAtomic(l.Cfg.StateFile, b, 0o600); err != nil {
+		return err
+	}
+	l.st = st
+	return nil
 }
 
 func (l *Listener) find(inst string, id int64) *Question {
@@ -332,8 +340,12 @@ instances:
 			case errors.As(err, &ae) && ae.Permanent():
 				l.Log.Warn("telegram refused a message, dropped", "instance", inst, "kind", f.Message.Kind, "err", err)
 			case f.Age > 24*time.Hour:
-				// "failed" is for a message that no chat got.
-				sent = len(l.delivered[fileKey(inst, f.Name)]) > 0 || f.Message.Kind == spool.KindAsk && l.find(inst, f.Message.Question) != nil
+				// "failed" is for a message that no chat got. For a
+				// question, delivered holds only its "expired" notice.
+				sent = len(l.delivered[fileKey(inst, f.Name)]) > 0
+				if f.Message.Kind == spool.KindAsk {
+					sent = l.find(inst, f.Message.Question) != nil
+				}
 				l.Log.Warn("a message could not be sent for a day, dropped", "instance", inst, "kind", f.Message.Kind, "sent_to_some", sent, "err", err)
 			default:
 				l.Log.Warn("send failed, will try again", "instance", inst, "kind", f.Message.Kind, "err", err)
