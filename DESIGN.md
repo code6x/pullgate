@@ -1667,6 +1667,13 @@ the proxy of `https_proxy` (else `all_proxy`) and `no_proxy`, as curl in
 `install.sh` did (a host name in `no_proxy` also matches its subdomains),
 so a host that reaches GitHub only through a proxy can still update
 (TLS, the SHA-256 and the attestation protect what comes through it).
+`verify-release` gives gh the same proxy (`https_proxy`, `http_proxy` and
+`no_proxy`, with the values that curl would pick; `all_proxy` becomes
+`https_proxy` and `http_proxy`, because gh does not know it) and no other
+variable of its environment: gh gets the trusted root of Sigstore online.
+A value that is not a plain proxy URL is refused, and the login of the
+proxy is removed from the errors of gh. Recipe fetches give gh no proxy
+(section 19).
 These steps have 8 minutes and `install.sh` then 12: together the 20
 minutes that `install.sh` had for its downloads before. Without
 `[updates] gh`, `install.sh` picks the gh as in section 16, step 10: the
@@ -1688,7 +1695,8 @@ attestation; it does not run the new binary before the tap), installs
 nothing, and
 prints lines that start with `@pullgate ` for root: `version X.Y.Z
 security|normal`, `up-to-date X.Y.Z`, `fetched X.Y.Z`, `checked X.Y.Z
-SHA256 security|normal`, and `notes X.Y.Z` (below). Root itself checks
+SHA256 security|normal`, `attestation-failed X.Y.Z`, and `notes X.Y.Z`
+(below). Root itself checks
 again that the version is newer than its own. `install.sh` prints
 `fetched` after it took the files from the folder and has gh: a failure
 before that line (a folder or file that is not safe, no gh) counts as
@@ -1737,7 +1745,10 @@ Then:
 - **A release that failed a check** (after its files were downloaded):
   one warning notice per release ("failed a check, so it is not
   offered"), with the reason from `install.sh`. It never gets a question
-  or the "/update" hint. For `/update`, the warning comes each time.
+  or the "/update to install it" hint. When the check of the attestation
+  failed (`attestation-failed`), the notice says that it can be a network
+  error of this host or a release that is not genuine: gh needs the
+  network for it, and its errors have no stable form. For `/update`, the warning comes each time.
 - **No answer from GitHub** (before the download): a log line; for
   `/update`, a notice. A build from the source (`pullgate dev`) does
   nothing and says so: it cannot know which release is newer.
@@ -2566,7 +2577,27 @@ The order:
    those of a kept config), and `check_user` (`pullgate-check-NAME`, or
    that of a kept config). A kept config keeps its `[github]` block as it
    is (section 22), and its `approvers` and `approval_level`, so a
-   rewrite never widens who may approve. The result must pass the checks of section 5,
+   rewrite never widens who may approve. In full, a rewrite of a kept
+   config (`--replace-config`, `recipe update`, `recipe use`) keeps:
+   - the repo URL, branch and folder, the deploy key, the known hosts
+     and `check_user`;
+   - the `mode`, but only `recipe update` and `recipe use` (step 7);
+   - `approvers` and `approval_level`;
+   - `on_failure = "pause"` (also when the key is not set: it is the
+     default). An old `"rollback"` is not kept, so a `"pause"` of the
+     template always wins;
+   - each key of `[limits]` that the template does not set. When the
+     template sets another value, the value of the template counts, and
+     the output names the lost one. Two keys have a safe side:
+     `refuse_symlinks = true` is always kept, and `allow_older = true` is
+     not kept. The output names both, and an `allow_older = true` that
+     is new;
+   - `[listener] user`;
+   - the four sandbox keys, with `check_sandbox = "systemd"` (section 11);
+   - `[github]`, `[promotion]` and the `[[sink]]` blocks.
+
+   Every other key comes from the template: `host`, the commands and
+   their timeouts, `[watch]` and `[drift]`. The result must pass the checks of section 5,
    without the file checks. It is written with a header that names the
    recipe; comments of the template are not kept.
 4. **Users, directories, units**, then the token and the pairing, as
@@ -2662,7 +2693,10 @@ Both run as root, on an instance that has a record `NAME.recipe`
   URL, branch, folder (`[repo] dir`), deploy key path, known hosts and
   check user of `NAME.toml`, the
   `@HOST@` and the recipe instance of the record. The `mode` of
-  `NAME.toml` is kept (the owner may have set it). The old `NAME.toml` is
+  `NAME.toml` is kept (the owner may have set it), and so is all that
+  section 20 step 3 lists, for example `on_failure = "pause"` and the
+  `[limits]` that the template does not set. The output names each value
+  of `[limits]` that is lost. The old `NAME.toml` is
   kept as `NAME.toml.bak-YYYYMMDD-HHMMSS`. Then the record is written
   again, with the `managed_by` it had. The recipe's `setup` does not run: it runs only at the
   bootstrap.
@@ -3159,7 +3193,10 @@ named volume that brings in more than its own folder, and for `runtime`,
 `gpus` and `annotations`;
 `apply` checks again, copies the tree to a new folder
 `/var/lib/pullgate-compose/NAME/SHA-TIME-PID/`, checks the copy, pulls,
-moves `current`, and runs `up --pull never`.
+moves `current`, and runs `up --pull never`. `health` waits for every
+service that compose starts. It leaves one out only when `profiles`,
+`scale` or `deploy.replicas`, joined over the files and `extends:` as
+compose does it, turn it off; in an unclear case it waits.
 
 `quadlet` ([contrib/recipes/quadlet/](contrib/recipes/quadlet/README.md)):
 Podman Quadlet files at the top of the repo, images pinned by digest;
@@ -3170,7 +3207,13 @@ file or unit name that the host or another instance uses; `apply` checks
 again as root, pulls each digest, stops the units that are gone, writes
 the files to `/etc/containers/systemd/pullgate-NAME/`, reloads systemd
 and restarts what changed. `/var/lib/pullgate-quadlet/NAME/owned` lists
-the files of each instance. Apply also starts inactive and failed units.
+the files of each instance. It names a new file before the file is
+written, and a removed one until the file is gone, so the next apply or
+rollback also cleans up after an apply that stopped half way. A stop that
+fails is fine only when systemd does not know the unit or refuses its file,
+and the unit does not run. A unit of that name from another source is not
+stopped. An `owned` list that cannot be read stops the apply. Apply also
+starts inactive and failed units.
 Before installing files, root saves starts and restarts in `pending` next
 to `owned`. It clears each successful action. The next apply includes
 unfinished actions for units still in the tree.

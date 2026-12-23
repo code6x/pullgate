@@ -707,7 +707,9 @@ is not on it, or one that acts before the first line runs (such as
 root's environment controls root already; to be sure, start the script
 with `env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh install.sh`. The proxy
 variables stay on purpose: TLS and the attestation protect what comes
-through a proxy. The old binary runs once, as root, to print its version; only
+through a proxy. `verify-release` gives them to gh, and nothing else of
+its environment; a proxy can stop the check, and then nothing is
+installed. The old binary runs once, as root, to print its version; only
 root can change it, so this gives nothing new to an attacker. The script
 restarts nothing.
 
@@ -1127,7 +1129,9 @@ attacker cannot bring back an older signed version with a known bug;
 `update` has every check of the first install, and `use` takes only a
 root folder that matches its own record of the unpack, with the same
 template checks. Both keep the repo, folder (`[repo] dir`), key, host
-keys, check user, mode and `[github]` block of `NAME.toml`, and only for a recipe of the same `OWNER/REPO` as the
+keys, check user, mode and `[github]` block of `NAME.toml`, `on_failure =
+"pause"`, `refuse_symlinks = true`, and the limits that the template does
+not set (DESIGN.md section 20 step 3), and only for a recipe of the same `OWNER/REPO` as the
 record. A rollback does not undo a `recipe use` (forward only).
 For an instance that a manager added through another release source
 (its record has `source` and `base`, no URL), both take the source, the
@@ -1142,7 +1146,8 @@ the record; to move the instance to another source, set it up again.
 *Left.* The recipe's `apply`, `check`, `health` and `setup` are its own
 code, and `setup` runs as root once, at the setup. A template may still
 pick the programs, the limits (for example `allow_older`) and the watch
-list. Read the template, or the config it writes, as you would read an
+list. An update names an `allow_older = true` that is new, and each limit
+of the owner that is lost, in its output. Read the template, or the config it writes, as you would read an
 install script.
 
 ### T24. The GitHub token and the deployment reports (`sink-github`)
@@ -1369,6 +1374,9 @@ so no option hides another. A relative or empty `device` of a bind is refused:
 compose makes it a path in the repo, where a symlink can lead anywhere. It compares the text
 of numbers, because YAML readers do not agree on them. When it cannot read
 the applied files, a warning says so and every service counts as new.
+`health` works out in the same way which services are off (`profiles`, no
+replicas) and which may exit; in an unclear case it waits, and then fails,
+so a commit does not hide a service that did not start.
 
 *Left.* After the tap, the containers run what the images hold, as the
 compose file says: a privileged container or a bind mount of `/` is root
@@ -1399,7 +1407,10 @@ Quadlet folder or the host's unit folders use. `apply` runs the same
 rules again as root, where it can read every folder. It retries failed
 units only from this checked tree. The root-owned `pending` file records
 unfinished starts and restarts before install. Only unit names generated
-from the checked tree can be started or restarted on retry. The summary puts
+from the checked tree can be started or restarted on retry. The root-owned
+`owned` list names each file before it is written, so a rollback finds it;
+`apply` stops only a unit that systemd made from a file of the instance.
+The summary puts
 `WARN: ` lines first for `PodmanArgs=`, capabilities, host namespaces,
 `[Service] Exec…=` lines and bind mounts of host paths.
 

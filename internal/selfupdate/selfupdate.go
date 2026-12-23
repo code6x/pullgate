@@ -730,6 +730,7 @@ type found struct {
 	Version  string // the newest release; "" when it is not known
 	Security bool
 	Fetched  bool // the files were downloaded: a failure after this is a failed check
+	Unproven bool // the attestation check failed: a bad release, or a network error of gh
 	Checked  bool // every check passed
 	SHA256   string
 	Upto     bool     // the installed version is the newest
@@ -770,6 +771,7 @@ func (u *Updater) checkRelease(ctx context.Context) found {
 		f.Version, f.Security = v[0], v[1] == "security"
 	}
 	_, f.Fetched = tell["fetched"]
+	_, f.Unproven = tell["attestation-failed"]
 	if err != nil {
 		f.Err, f.Reason = err, reason
 		return f
@@ -858,8 +860,14 @@ func (u *Updater) look(ctx context.Context, st *State, requested bool) (Result, 
 			if f.Version != "" {
 				name = "pullgate " + message.Code(f.Version)
 			}
-			u.notice("⚠ " + name + " failed a check, so it is not offered: " + message.Code(f.Reason) +
-				". Do not install it by hand. See the journal: <code>journalctl -u pullgate-update.service</code>")
+			text := "⚠ " + name + " failed a check, so it is not offered: " + message.Code(f.Reason) + ". Do not install it by hand."
+			if f.Unproven {
+				// gh gets the trusted keys of Sigstore online. Its errors
+				// have no stable form, so the notice names both causes.
+				text = "⚠ The build attestation of " + name + " could not be checked, so it is not offered: " + message.Code(f.Reason) +
+					". This can be a network error of this host (gh gets the keys of Sigstore online), or a release that is not genuine. Do not install it by hand. Send <code>/update</code> to try again."
+			}
+			u.notice(text + " See the journal: <code>journalctl -u pullgate-update.service</code>")
 		}
 		return ResNoticed, u.save(st)
 	case f.Upto:
@@ -1080,7 +1088,7 @@ func (c *capBuf) Write(p []byte) (int, error) {
 func command(ctx context.Context, path string, extra []string, name string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // /bin/sh with the built-in install.sh, or the binary that install.sh checked
 	cmd.Env = append([]string{"PATH=" + path, "LC_ALL=C"}, extra...)
-	for _, k := range []string{"https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"} {
+	for _, k := range []string{"https_proxy", "HTTPS_PROXY", "http_proxy", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"} {
 		if v, ok := os.LookupEnv(k); ok {
 			cmd.Env = append(cmd.Env, k+"="+v)
 		}
