@@ -430,7 +430,7 @@ def warnings(f, lines, repo_files=()):
         if k in ("PodmanArgs", "GlobalArgs", "ContainersConfModule"):
             warn(ROOT, "%s= (it can pass any flag to podman)" % k)
         elif k == "AddCapability":
-            strong = any(c.upper().removeprefix("CAP_") in ROOT_CAPS or re.search(r"[^A-Za-z_]", c) for c in re.split(r"[\s,]+", v))
+            strong = any(re.sub("^CAP_", "", c.upper()) in ROOT_CAPS or re.search(r"[^A-Za-z_]", c) for c in re.split(r"[\s,]+", v))
             warn(ROOT if strong else STRONG, "%s=%s" % (k, v), "%s=" % k, v)
         elif k == "AddDevice":
             warn(STRONG if all(SAFER_DEVICE.match(d) for d in v.split()) else ROOT, "%s=%s" % (k, v), "%s=" % k, v)

@@ -35,7 +35,7 @@ import urllib.parse
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
 import dburl  # noqa: E402
 import sqlwarn  # noqa: E402
-from warnlines import warn_lines  # noqa: E402
+from warnlines import ROOT, warn_lines  # noqa: E402
 
 CONTRACT = "pullgate-migrate-adapter/1"
 BACKUP_CONTRACT = "pullgate-migrate-backup/1"
@@ -395,11 +395,12 @@ def summary(plan, a):
     if code:
         w = "%d code migration%s: pullgate does not check what %s" % (code, "" if code == 1 else "s", "it does" if code == 1 else "they do")
         first.append((FIXED + 1, w, w, ""))
-    # Then those of the adapter, the worst first.
-    out = warn_lines(first + warn + [sqlwarn.warning(q[len("WARN: "):]) for q in question if q.startswith("WARN: ")])
+    text = preview(a) if a.backup != "none" else []
+    backup = [q[len("WARN: "):] for q in text if q.startswith("WARN: ")]
+    # Then those of the adapters, the worst first.
+    out = warn_lines(first + warn + [(ROOT, q, "warnings of the backup", q) for q in backup] + [sqlwarn.warning(q[len("WARN: "):]) for q in question if q.startswith("WARN: ")])
     out += [q for q in question if not q.startswith("WARN: ")]
-    if a.backup != "none":
-        out += preview(a)
+    out += [q for q in text if not q.startswith("WARN: ")]
     out.append("A failed migration is held, never rolled back: fix it forward, or restore the backup by hand.")
     for line in out:
         print(line)

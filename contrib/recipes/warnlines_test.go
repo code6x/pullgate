@@ -124,6 +124,36 @@ func TestJoinedLineKeepsItsCount(t *testing.T) {
 	}
 }
 
+// TestMigrateBackupWarningIsNotPushedOut: a warning of the backup adapter
+// comes before many harmless ones of the migrations.
+func TestMigrateBackupWarningIsNotPushedOut(t *testing.T) {
+	h, _ := backupHost(t)
+	h.env["TESTBACKUP_BUG"] = "preview-warn"
+	files := map[string]string{"migrations/20261101120000_init.sql": "CREATE TABLE users (id int);"}
+	old := h.tree(files)
+	for i := range 15 {
+		files[fmt.Sprintf("migrations/202611021200%02d_a.sql", i)] = "ALTER TABLE users RENAME COLUMN a TO b;\n"
+	}
+	out, code := h.run("summary", map[string]string{"PULLGATE_TREE": h.tree(files), "PULLGATE_OLD_TREE": old})
+	if code != 0 {
+		t.Fatalf("code %d:\n%s", code, out)
+	}
+	worstFirst(t, out, "the backup leaves out one schema", "RENAME: 20261102120000_a.sql")
+	if !strings.Contains(out, "\nbackup: a test-remote snapshot, before the migration\n") {
+		t.Errorf("the preview line is lost:\n%s", out)
+	}
+}
+
+// TestLongValueKeepsTheOtherWarnings: pullgate keeps 64 KiB of a summary.
+func TestLongValueKeepsTheOtherWarnings(t *testing.T) {
+	q := newQuadletHost(t, "")
+	files := map[string]string{"web.container": ctr(d1, ""), "a.volume": "[Volume]\nDevice=" + strings.Repeat("/", 65536) + "\n", "z.container": ctr(d1, "PodmanArgs=--privileged\n")}
+	out, code := q.run("summary", map[string]string{"PULLGATE_TREE": q.tree(files), "PULLGATE_OLD_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")})})
+	if at := strings.Index(out, "z.container: PodmanArgs="); code != 0 || at < 0 || at > 4096 {
+		t.Errorf("code %d, the warning is at %d", code, at)
+	}
+}
+
 // TestSQLWarningNameWithAColon: a name cannot lift a harmless warning.
 func TestSQLWarningNameWithAColon(t *testing.T) {
 	out, err := exec.Command("python3", "-I", "-B", "-c", `import sys; sys.path.insert(0, "lib"); import sqlwarn, warnlines
@@ -191,6 +221,7 @@ func TestFluxShowsTheHost(t *testing.T) {
 	old := f.fluxTree("", deploy("web", "a"), nil)
 	for _, c := range []struct{ url, own, joined string }{
 		{"https://git.example.com:" + strings.Repeat("a", 90) + "@other.example.org/x", "url https://other.example.org/x (with a user)", "url other.example.org/x of "},
+		{"https://git.example.com/" + strings.Repeat("p", 35) + "/prod/" + strings.Repeat("q", 35), "/prod/", "url git.example.com/"},
 		{"https://git.example.com." + strings.Repeat("a", 60) + ".other.example.org/x", ".other.example.org (", ".other.example.org/x of "},
 	} {
 		one := deploy("web", "a") + src("a", c.url)

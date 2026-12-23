@@ -569,7 +569,7 @@ def url_text(url, short=False):
     if short:
         name = one_line(name)
         return ("…" + name[-29:] if len(name) > 30 else name) + cut(m.group(3), 16)
-    return m.group(1) + cut(name, 80) + cut(m.group(3), 80) + (" (with a user)" if at else "")
+    return m.group(1) + cut(name, 80) + cut(m.group(3), max(40, 100 - len(m.group(1) + name))) + (" (with a user)" if at else "")
 
 
 def flux_detail(doc):

@@ -103,4 +103,6 @@ def warn_lines(warn, most=SHOWN):
             room = max(60, 170 - size(k[1]))
             total -= len(out[k]) - 1
             out[k] = ["%s: %s" % (k[1], names_line([cut(i, min(80, room - 20)) for i in items], room))]
-    return ["WARN: " + one_line(line) for lines in out.values() for line in lines]
+    # pullgate keeps only the first 64 KiB of a summary: a very long value
+    # must not push the lines after it out.
+    return ["WARN: " + one_line(line[:1000]) for lines in out.values() for line in lines]
