@@ -645,7 +645,7 @@ def truthy(v):
 def zero(v):
     """0 in each form that YAML has for a number: 0, 0.0, 0x0, 0e1. In a
     hex number an e is a digit: 0x0e1 is not 0."""
-    return re.match(r"[-+]?(?:0[xX][0_]+|(?:0[ob]?|\.0)[0_.]*(?:[eE][-+]?[0-9]+)?)\Z", str(v)) is not None
+    return re.match(r"[-+]?(?:0[xX][0_]+|(?:0[oObB]?|\.0)[0_.]*(?:[eE][-+]?[0-9]+)?)\Z", str(v)) is not None
 
 
 def turned_off(project, name):
@@ -656,7 +656,7 @@ def turned_off(project, name):
     then health waits."""
     profiles, counts = [], {}
     for _, svc in project.parts(name):
-        if isinstance(svc.get("profiles"), list):
+        if isinstance(svc.get("profiles"), list) and all(isinstance(p, str) for p in svc["profiles"]):
             profiles += svc["profiles"]
         deploy = svc.get("deploy")
         for k, v in (("scale", svc.get("scale")), ("replicas", deploy.get("replicas") if isinstance(deploy, dict) else None)):
@@ -665,6 +665,22 @@ def turned_off(project, name):
     if profiles and "" not in profiles:
         return True  # not started without --profile
     return bool(counts) and all(zero(v) for v in counts.values())
+
+
+def restart_of(project, name):
+    """The restart policy that compose gives the containers: the condition
+    of deploy.restart_policy, else restart. Each comes from the last part
+    that sets it."""
+    restart, condition = "no", None
+    for _, svc in project.parts(name):
+        if svc.get("restart") is not None:
+            restart = svc["restart"]
+        policy = svc["deploy"].get("restart_policy") if isinstance(svc.get("deploy"), dict) else None
+        if isinstance(policy, dict) and policy.get("condition") is not None:
+            condition = policy["condition"]
+    if condition is None:
+        return str(restart or "no").split(":")[0]
+    return {"none": "no", "any": "always"}.get(str(condition), str(condition))
 
 
 def cut(v, most=60):
@@ -1115,11 +1131,7 @@ def health(tree, files, inspect, baseline):
     for name in project.names():
         if turned_off(project, name):
             continue
-        restart = "no"
-        for _, svc in project.parts(name):
-            if svc.get("restart") is not None:
-                restart = svc["restart"]
-        want[name] = str(restart).split(":")[0]
+        want[name] = restart_of(project, name)
     containers = load_inspect(inspect)
     base = {}
     first = not os.path.exists(baseline)

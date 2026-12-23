@@ -978,6 +978,7 @@ func TestHealthOfServicesThatAreOff(t *testing.T) {
 		{"profiles: an empty name in a later file turns it on", x(", profiles: [debug]"), "  x: {profiles: [\"\"]}\n", true},
 		{"profiles: an empty list", x(", profiles: []"), "", true},
 		{"profiles: not a list", x(", profiles: debug"), "", true},
+		{"profiles: an entry that is not text", x(", profiles: [null]"), "", true},
 
 		{"scale in one file", x(", scale: 0"), "", false},
 		{"scale in a second file", x(", scale: 2"), "  x: {scale: 0}\n", false},
@@ -985,6 +986,7 @@ func TestHealthOfServicesThatAreOff(t *testing.T) {
 		{"scale: a later empty value changes nothing", x(", scale: 0"), "  x: {scale: }\n", false},
 		{"scale: turned on again by a later file", x(", scale: 0"), "  x: {scale: 1}\n", true},
 		{"scale: turned on again by the service that extends", ext(", scale: 0", ", scale: 1"), "", true},
+		{"scale: 0 with a prefix in upper case", ext(", scale: 0B0", ", deploy: {replicas: 0O0}"), "", false},
 		{"scale: a hex number that is not 0", x(", scale: 0xe1"), "", true},
 
 		{"replicas in one file", x(", deploy: {replicas: 0}"), "", false},
@@ -1022,15 +1024,35 @@ func TestHealthOfServicesThatAreOff(t *testing.T) {
 	}
 }
 
-// restart counts through extends too: a service that must run always and
-// that exited is not a one-shot service that is done.
-func TestHealthRestartOfAnExtendedService(t *testing.T) {
-	h := newHost(t, "")
-	h.env["FAKE_IDS"] = "id-web"
-	write(t, h.env["FAKE_INSPECT"], "["+inspect("web", "running", "", 0, 0, "")+","+inspect("base", "running", "", 0, 0, "")+","+inspect("x", "exited", "", 0, 0, "")+"]", 0o644)
-	out, code := h.run("health", map[string]string{"PULLGATE_TREE": h.tree(map[string]string{"compose.yaml": compose(web(d1) + "  base:\n    image: example/x@sha256:" + d2 + "\n    restart: always\n  x:\n    extends: base\n")})})
-	if code != 1 || !strings.Contains(out, "service x: exited with code 0") {
-		t.Fatalf("code %d, want 1:\n%s", code, out)
+// Only a service that may stop is done when it exited with 0. The restart
+// policy counts as in compose: through extends, and deploy.restart_policy
+// goes before restart.
+func TestHealthRestartPolicy(t *testing.T) {
+	img := "image: example/x@sha256:" + d2
+	policy := func(c string) string { return "deploy: {restart_policy: {condition: " + c + "}}" }
+	for _, c := range []struct {
+		name, base, x string
+		done          bool
+	}{
+		{"none", "", "", true},
+		{"no in the base", ", restart: \"no\"", "", true},
+		{"always in the base", ", restart: always", "", false},
+		{"always in the base, no in the service", ", restart: always", ", restart: \"no\"", true},
+		{"an empty restart is no", "", ", restart: \"\"", true},
+		{"a policy of the base goes before restart", ", " + policy("any"), ", restart: \"no\"", false},
+		{"a policy none goes before restart", ", restart: always", ", " + policy("none"), true},
+		{"a policy on-failure", "", ", " + policy("on-failure"), true},
+		{"a policy with no condition", ", restart: always", ", deploy: {restart_policy: {max_attempts: 2}}", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHost(t, "health_timeout = 30\n")
+			h.env["FAKE_IDS"] = "id-web"
+			write(t, h.env["FAKE_INSPECT"], "["+inspect("web", "running", "", 0, 0, "")+","+inspect("base", "running", "", 0, 0, "")+","+inspect("x", "exited", "", 0, 0, "")+"]", 0o644)
+			out, code := h.run("health", map[string]string{"PULLGATE_TREE": h.tree(map[string]string{"compose.yaml": compose(web(d1) + "  base: {" + img + c.base + "}\n  x: {extends: base" + c.x + "}\n")})})
+			if c.done && code != 0 || !c.done && (code != 1 || !strings.Contains(out, "service x: exited with code 0")) {
+				t.Fatalf("code %d, want done %v:\n%s", code, c.done, out)
+			}
+		})
 	}
 }
 
