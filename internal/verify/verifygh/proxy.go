@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -52,6 +53,7 @@ func proxyURL(v string) bool {
 // hideProxy removes the user and the password of a proxy URL of env from
 // s, the errors of gh: s goes to the journal.
 func hideProxy(s string, env []string) string {
+	var secrets []string
 	for _, kv := range env {
 		k, v, _ := strings.Cut(kv, "=")
 		at := strings.LastIndex(v, "@")
@@ -63,19 +65,23 @@ func hideProxy(s string, env []string) string {
 			login = rest
 		}
 		user, pass, _ := strings.Cut(login, ":")
-		secrets := []string{v, login, pass, user} // the longest first
+		secrets = append(secrets, v, login, pass, user)
 		for _, e := range []string{login, pass, user} {
 			if d, err := url.PathUnescape(e); err == nil {
 				secrets = append(secrets, d)
 			}
 		}
-		for _, x := range secrets {
-			if x != "" {
-				s = strings.ReplaceAll(s, x, "[proxy login]")
-			}
+	}
+	// The longest first, and in one pass: the text that is put in is not
+	// changed again.
+	slices.SortFunc(secrets, func(a, b string) int { return len(b) - len(a) })
+	var pairs []string
+	for _, x := range secrets {
+		if x != "" {
+			pairs = append(pairs, x, "[proxy login]")
 		}
 	}
-	return s
+	return strings.NewReplacer(pairs...).Replace(s)
 }
 
 // proxy is proxyEnv when the caller lets gh use the proxy, else nothing.

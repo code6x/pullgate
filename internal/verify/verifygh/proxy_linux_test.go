@@ -125,3 +125,12 @@ func TestErrorHidesTheProxyLogin(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestHideProxyInOnePass: a login that is a word of the mark does not
+// change the mark again.
+func TestHideProxyInOnePass(t *testing.T) {
+	got := hideProxy("lookup example.com: user proxy pass log", []string{"https_proxy=http://proxy:log@192.0.2.1:3128", "no_proxy=a@b"})
+	if want := "lookup example.com: user [proxy login] pass [proxy login]"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
