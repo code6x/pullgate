@@ -3159,7 +3159,10 @@ named volume that brings in more than its own folder, and for `runtime`,
 `gpus` and `annotations`;
 `apply` checks again, copies the tree to a new folder
 `/var/lib/pullgate-compose/NAME/SHA-TIME-PID/`, checks the copy, pulls,
-moves `current`, and runs `up --pull never`.
+moves `current`, and runs `up --pull never`. `health` waits for every
+service that compose starts. It leaves one out only when `profiles`,
+`scale` or `deploy.replicas`, joined over the files and `extends:` as
+compose does it, turn it off; in an unclear case it waits.
 
 `quadlet` ([contrib/recipes/quadlet/](contrib/recipes/quadlet/README.md)):
 Podman Quadlet files at the top of the repo, images pinned by digest;

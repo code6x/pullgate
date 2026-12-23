@@ -1369,6 +1369,9 @@ so no option hides another. A relative or empty `device` of a bind is refused:
 compose makes it a path in the repo, where a symlink can lead anywhere. It compares the text
 of numbers, because YAML readers do not agree on them. When it cannot read
 the applied files, a warning says so and every service counts as new.
+`health` works out in the same way which services are off (`profiles`, no
+replicas) and which may exit; in an unclear case it waits, and then fails,
+so a commit does not hide a service that did not start.
 
 *Left.* After the tap, the containers run what the images hold, as the
 compose file says: a privileged container or a bind mount of `/` is root
