@@ -958,6 +958,104 @@ func TestHealth(t *testing.T) {
 	}
 }
 
+// The health check waits for each service that compose starts, and for no
+// other one. The cases follow what "docker compose config" makes of them.
+func TestHealthOfServicesThatAreOff(t *testing.T) {
+	img := "image: example/x@sha256:" + d2
+	x := func(keys string) string { return "  x: {" + img + keys + "}\n" }
+	ext := func(baseKeys, keys string) string {
+		return "  base: {" + img + baseKeys + "}\n  x: {extends: base" + keys + "}\n"
+	}
+	cases := []struct {
+		name, first, second string
+		waits               bool
+	}{
+		{"profiles in one file", x(", profiles: [debug]"), "", false},
+		{"profiles in a second file", x(""), "  x: {profiles: [debug]}\n", false},
+		{"profiles in an extended service", ext(", profiles: [debug]", ""), "", false},
+		{"profiles: a later empty list does not take them away", x(", profiles: [debug]"), "  x: {profiles: []}\n", false},
+		{"profiles: an own empty list does not take away those of the base", ext(", profiles: [debug]", ", profiles: []"), "", false},
+		{"profiles: an empty name in a later file turns it on", x(", profiles: [debug]"), "  x: {profiles: [\"\"]}\n", true},
+		{"profiles: an empty list", x(", profiles: []"), "", true},
+		{"profiles: not a list", x(", profiles: debug"), "", true},
+		{"profiles: an entry that is not text", x(", profiles: [null]"), "", true},
+
+		{"scale in one file", x(", scale: 0"), "", false},
+		{"scale in a second file", x(", scale: 2"), "  x: {scale: 0}\n", false},
+		{"scale in an extended service", ext(", scale: 0", ""), "", false},
+		{"scale: a later empty value changes nothing", x(", scale: 0"), "  x: {scale: }\n", false},
+		{"scale: turned on again by a later file", x(", scale: 0"), "  x: {scale: 1}\n", true},
+		{"scale: turned on again by the service that extends", ext(", scale: 0", ", scale: 1"), "", true},
+		{"scale: 0 with a prefix in upper case", ext(", scale: 0B0", ", deploy: {replicas: 0O0}"), "", false},
+		{"scale: a hex number that is not 0", x(", scale: 0xe1"), "", true},
+
+		{"replicas in one file", x(", deploy: {replicas: 0}"), "", false},
+		{"replicas in a second file", x(", deploy: {replicas: 2}"), "  x: {deploy: {replicas: 0}}\n", false},
+		{"replicas in an extended service", ext(", deploy: {replicas: 0}", ""), "", false},
+		{"replicas: kept when a later file sets another key of deploy", x(", deploy: {replicas: 0}"), "  x: {deploy: {labels: {a: b}}}\n", false},
+		{"replicas: kept when the service that extends sets another key of deploy", ext(", deploy: {replicas: 0}", ", deploy: {labels: {a: b}}"), "", false},
+		{"replicas: turned on again by a later file", x(", deploy: {replicas: 0}"), "  x: {deploy: {replicas: 1}}\n", true},
+
+		{"scale and replicas are both 0", x(", scale: 0, deploy: {replicas: 0}"), "", false},
+		{"scale and replicas differ", x(", scale: 0"), "  x: {deploy: {replicas: 1}}\n", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			timeout := "30" // two looks always fit
+			if c.waits {
+				timeout = "1"
+			}
+			h := newHost(t, "files = [\"compose.yaml\", \"second.yaml\"]\nhealth_timeout = "+timeout+"\n")
+			h.env["FAKE_IDS"] = "id-web"
+			write(t, h.env["FAKE_INSPECT"], "["+inspect("web", "running", "", 0, 0, "")+","+inspect("base", "running", "", 0, 0, "")+"]", 0o644)
+			second := "{}\n"
+			if c.second != "" {
+				second = compose(c.second)
+			}
+			out, code := h.run("health", map[string]string{"PULLGATE_TREE": h.tree(map[string]string{"compose.yaml": compose(web(d1) + c.first), "second.yaml": second})})
+			if c.waits {
+				if code != 1 || !strings.Contains(out, "service x: no container yet") {
+					t.Fatalf("code %d, want 1 and a wait for x:\n%s", code, out)
+				}
+			} else if code != 0 || !strings.Contains(out, "is well") {
+				t.Fatalf("code %d, want 0:\n%s", code, out)
+			}
+		})
+	}
+}
+
+// Only a service that may stop is done when it exited with 0. The restart
+// policy counts as in compose: through extends, and deploy.restart_policy
+// goes before restart.
+func TestHealthRestartPolicy(t *testing.T) {
+	img := "image: example/x@sha256:" + d2
+	policy := func(c string) string { return "deploy: {restart_policy: {condition: " + c + "}}" }
+	for _, c := range []struct {
+		name, base, x string
+		done          bool
+	}{
+		{"none", "", "", true},
+		{"no in the base", ", restart: \"no\"", "", true},
+		{"always in the base", ", restart: always", "", false},
+		{"always in the base, no in the service", ", restart: always", ", restart: \"no\"", true},
+		{"an empty restart is no", "", ", restart: \"\"", true},
+		{"a policy of the base goes before restart", ", " + policy("any"), ", restart: \"no\"", false},
+		{"a policy none goes before restart", ", restart: always", ", " + policy("none"), true},
+		{"a policy on-failure", "", ", " + policy("on-failure"), true},
+		{"a policy with no condition", ", restart: always", ", deploy: {restart_policy: {max_attempts: 2}}", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHost(t, "health_timeout = 30\n")
+			h.env["FAKE_IDS"] = "id-web"
+			write(t, h.env["FAKE_INSPECT"], "["+inspect("web", "running", "", 0, 0, "")+","+inspect("base", "running", "", 0, 0, "")+","+inspect("x", "exited", "", 0, 0, "")+"]", 0o644)
+			out, code := h.run("health", map[string]string{"PULLGATE_TREE": h.tree(map[string]string{"compose.yaml": compose(web(d1) + "  base: {" + img + c.base + "}\n  x: {extends: base" + c.x + "}\n")})})
+			if c.done && code != 0 || !c.done && (code != 1 || !strings.Contains(out, "service x: exited with code 0")) {
+				t.Fatalf("code %d, want done %v:\n%s", code, c.done, out)
+			}
+		})
+	}
+}
+
 // --- rollback ---
 
 // TestRollback runs the steps of pullgate's rollback (DESIGN.md section
