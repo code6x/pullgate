@@ -466,7 +466,10 @@ code. A question lost in the outbox is not silent: the listener tells the
 owner when it removes an outbox file that it cannot read, and names the
 instance, but shows no part of the file. A tap on a superseded question that the
 listener took before it handled the close still applies the old SHA
-(rule 2); the forward-only check still holds then.
+(rule 2); the forward-only check still holds then. When git or the state
+fails after a tap and before the apply starts, nothing is applied and the
+used code stays used; root tells the owner, and the next run asks again
+with a new code (DESIGN.md section 9).
 
 ### T10. A crash between apply and the state write
 
