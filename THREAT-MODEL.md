@@ -373,7 +373,10 @@ baseline that bootstrap saves (DESIGN.md sections 17 and 18). It reports
 drift from later config tools. The baseline is root-owned, mode 0600, and
 holds file hashes and instance modes. Doctor never prints the hashes or
 the compared values. Telegram's `/doctor` skips the comparison. A process
-with root can change both the config and the baseline. This check is for
+with root can change both the config and the baseline. `pullgate listener
+accept` records a changed `listener.toml` (DESIGN.md section 17): it needs
+root and a terminal, shows every channel, approver and passkey, and asks,
+so that nobody accepts a planted approver without seeing it. This check is for
 diagnosis and does not change run or apply decisions. The listener hash leaves
 out the `[updates]` table, which the owner edits by hand, so a change of
 `[updates] gh` or `listener_user` is not reported.

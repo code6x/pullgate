@@ -39,6 +39,8 @@ import (
 	"github.com/code6x/pullgate/internal/telegram"
 	"github.com/code6x/pullgate/internal/verify"
 	"github.com/code6x/pullgate/internal/verify/verifygh"
+
+	"golang.org/x/sys/unix"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -95,6 +97,10 @@ commands:
   approver remove NAME [--channel CHANNEL] [--config FILE]
                  as root: remove the [[approver]] and [[passkey]] tables
                  of a person, and restart the running channel units
+  listener accept
+                 as root, in a terminal: after an edit of listener.toml by
+                 hand, show its settings, ask, and record the file as it is
+                 now, so doctor, bootstrap --add and /add accept it
   verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]
                  check a Linux tarball of a pullgate release with its
                  bundle, through verify-gh, against the release workflow
@@ -693,6 +699,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		_, _ = fmt.Fprintln(stdout, string(b))
 		return 0
+	case "listener":
+		if len(rest) != 2 || rest[1] != "accept" {
+			return usageErr(stderr, "give: pullgate listener accept")
+		}
+		if euid != 0 {
+			_, _ = fmt.Fprintln(stderr, "pullgate listener accept: run it as root: it writes the baseline of bootstrap (exit 77)")
+			return 77
+		}
+		a := &bootstrap.Accept{EtcDir: *configDir, StateDir: *stateDir, UID: euid, Terminal: isTerminal(os.Stdin) && isTerminal(os.Stdout), In: os.Stdin, Out: stdout}
+		if err := a.Run(ctx); err != nil {
+			_, _ = fmt.Fprintln(stderr, "pullgate listener accept:", err)
+			return 1
+		}
+		return 0
 	case "approver":
 		return approverCmd(rest[1:], *configDir, *stateDir, euid, stdout, stderr)
 	case "update":
@@ -944,6 +964,12 @@ func systemctl(log *slog.Logger) selfupdate.Systemctl {
 		}
 		return err
 	}
+}
+
+// isTerminal reports whether f is a terminal.
+func isTerminal(f *os.File) bool {
+	_, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
+	return err == nil
 }
 
 // approverCmd is "pullgate approver add NAME --channel CHANNEL --id ID"

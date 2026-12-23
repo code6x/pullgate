@@ -66,6 +66,9 @@ func TestDoctorReportsOwnedDrift(t *testing.T) {
 					found = true
 				}
 			}
+			if named := strings.Contains(f.out.String(), "run pullgate listener accept"); named != (tc.file == "listener.toml") {
+				t.Fatalf("the command that accepts an edit: named %v\n%s", named, f.out.String())
+			}
 			if !found || (n > 0) != tc.critical {
 				t.Fatal("wrong drift report or exit status")
 			}
