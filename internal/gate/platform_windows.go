@@ -48,8 +48,8 @@ func NewWindows(cfg *config.Instance, root, git string, log *slog.Logger, out io
 
 func (e *Env) takeAuto() (*spool.Approval, error) { return nil, nil }
 
-func (e *Env) runSandboxed(_ context.Context, _ []string, _ cmdEnv) (string, error) {
-	return "", errors.New("cannot sandbox a pre-approval command on Windows. Fix: remove check and summary")
+func (e *Env) runSandboxed(_ context.Context, _ []string, _ cmdEnv) (string, bool, error) {
+	return "", false, errors.New("cannot sandbox a pre-approval command on Windows. Fix: remove check and summary")
 }
 
 func (e *Env) runApplyCommand(ctx context.Context, argv []string, c cmdEnv, out io.Writer) error {

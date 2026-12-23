@@ -37,6 +37,7 @@ type fix struct {
 	t       *testing.T
 	o       *Options
 	base    string
+	remote  *testgit.Remote
 	out     strings.Builder
 	tg      *faketg.Server
 	enabled map[string]string // systemctl is-enabled answers
@@ -69,6 +70,7 @@ func newFix(t *testing.T) *fix {
 	updatesHostGH = filepath.Join(f.base, "host-gh")
 	t.Cleanup(func() { updatesHostGH = verifygh.DefaultGH })
 	r := testgit.New(t)
+	f.remote = r
 	r.Commit("first", map[string]string{"value": "1\n"})
 	b := f.base
 	for _, d := range []string{"etc", "units", "bin"} {
