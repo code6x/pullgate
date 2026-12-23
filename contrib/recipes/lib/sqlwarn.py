@@ -132,6 +132,7 @@ def lines(name, sql):
 
 
 CONTRACT_LINE = re.compile(r"(.*) is a contract step: it removes what the old app may still use\Z", re.S)
+KNOWN = sorted({name for _, name in TEXT_RISKS} | {"DROP", "TRUNCATE", "RENAME", "ALTER ... TYPE", "DELETE with no WHERE", "UPDATE with no WHERE"})
 LESS_BAD = {"RENAME": STRONG, "ALTER ... TYPE": STRONG, "PRAGMA": STRONG}
 
 
@@ -142,7 +143,8 @@ def warning(line):
     m = CONTRACT_LINE.match(line)
     if m:
         return (STRONG, line, "contract steps, which remove what the old app may still use", m.group(1))
-    name, sep, text = line.partition(": ")
-    if not sep:
-        return (ROOT, line, line, line)
-    return (LESS_BAD.get(text, ROOT), line, text, name)
+    # A name can hold ": ", so look for our texts at the end.
+    for text in KNOWN:
+        if line.endswith(": " + text):
+            return (LESS_BAD.get(text, ROOT), line, text, line[: -len(text) - 2])
+    return (ROOT, line, "other warnings of the adapter", line)

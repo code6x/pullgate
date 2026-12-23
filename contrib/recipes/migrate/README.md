@@ -137,7 +137,7 @@ order (after pullgate's own head lines):
 2. `WARN: N code migrations: pullgate does not check what they do`, when
    a new migration is of kind `code`;
 3. `WARN: the repeatable migration ID changed (sha256 NEW, was OLD)`, for
-   each allowed repeatable change.
+   each allowed repeatable change (a joined line has only the IDs).
 
 Then the adapter's text: its `WARN: ` lines first, then the list of new
 migrations and what they do. The recipe sorts these `WARN: ` lines: a text

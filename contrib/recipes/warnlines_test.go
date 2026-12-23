@@ -4,10 +4,13 @@ package recipes_test
 
 import (
 	"fmt"
+	"html"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // worstFirst checks a summary with too many warnings: at most 10 WARN:
@@ -58,6 +61,71 @@ func TestQuadletWorstWarningsFirst(t *testing.T) {
 	}
 }
 
+// TestQuadletRanksWhatReachesTheHost: each of these comes before 20 mounts
+// of a folder of the app, and not in one line with them.
+func TestQuadletRanksWhatReachesTheHost(t *testing.T) {
+	q := newQuadletHost(t, "")
+	old := q.tree(map[string]string{"web.container": ctr(d1, "")})
+	noise := ""
+	for i := range 20 {
+		noise += fmt.Sprintf("Volume=/srv/a%d:/a%d\nAddCapability=CHOWN\nMount=type=volume,source=v,destination=/v%d\n", i, i, i)
+	}
+	for _, c := range []struct{ line, want string }{
+		{"Volume=/%S/containers:/x", "/%S/containers"},
+		{"Mount=type=glob,src=/etc/*,destination=/h", "a bind mount of /etc/*"},
+		{"Mount=type=glob,src=/*,destination=/h", "a bind mount of /*"},
+		{`Mount="type=bind",src=/,destination=/h`, "Mount= with quotes"},
+		{"Mount=type=odd,source=/x,destination=/h", "Mount= of type odd"},
+		{"Network=ns:/proc/1/ns/net", "Network=ns:/proc/1/ns/net"},
+		{"UserNS=ns:/proc/1/ns/user", "UserNS=ns:/proc/1/ns/user"},
+		{"AddCapability=CHOWN CAP_SYS_ADMIN", "AddCapability=CHOWN CAP_SYS_ADMIN"},
+		{"AddCapability=all", "AddCapability=all"},
+		{"AddDevice=/dev/sda", "AddDevice=/dev/sda"},
+	} {
+		out, code := q.run("summary", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, noise+c.line+"\n")}), "PULLGATE_OLD_TREE": old})
+		if first, _, _ := strings.Cut(out, "\n"); code != 0 || !strings.HasPrefix(first, "WARN: ") || !strings.Contains(first, c.want) {
+			t.Errorf("%s: code %d, the first line is %q", c.line, code, first)
+		}
+	}
+	vol := map[string]string{"web.container": ctr(d1, noise), "z.volume": "[Volume]\nDevice=/\nType=none\nOptions=bind\n"}
+	out, code := q.run("summary", map[string]string{"PULLGATE_TREE": q.tree(vol), "PULLGATE_OLD_TREE": old})
+	if first, _, _ := strings.Cut(out, "\n"); code != 0 || !strings.HasPrefix(first, "WARN: z.volume: Device=/ ") {
+		t.Errorf("code %d, the first line is %q", code, first)
+	}
+}
+
+// TestJoinedLineKeepsItsCount: names that grow in the escape of root do not
+// push the count out of the line, and many kinds do not make it slow.
+func TestJoinedLineKeepsItsCount(t *testing.T) {
+	q := newQuadletHost(t, "")
+	vols := ""
+	for i := range 20 {
+		vols += fmt.Sprintf("Volume=/%s%d/docker.sock:/s%d\n", strings.Repeat("&", 40), i, i)
+	}
+	for i := range 40000 {
+		vols += fmt.Sprintf("Mount=type=t%d\n", i)
+	}
+	start := time.Now()
+	out, code := q.run("summary", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, vols)}), "PULLGATE_OLD_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")})})
+	if d := time.Since(start); code != 0 || d > 30*time.Second {
+		t.Fatalf("code %d after %s", code, d)
+	}
+	first, _, _ := strings.Cut(out, "\n")
+	if !strings.HasSuffix(first, " more") || len(html.EscapeString(first)) > 206 {
+		t.Errorf("%d characters after the escape: %q", len(html.EscapeString(first)), first)
+	}
+}
+
+// TestSQLWarningNameWithAColon: a name cannot lift a harmless warning.
+func TestSQLWarningNameWithAColon(t *testing.T) {
+	out, err := exec.Command("python3", "-I", "-c", `import sys; sys.path.insert(0, "lib"); import sqlwarn, warnlines
+print("\n".join(warnlines.warn_lines([sqlwarn.warning("%d: b.sql: RENAME" % i) for i in range(12)] + [sqlwarn.warning("odd %d: new text" % i) for i in range(12)] + [sqlwarn.warning("z.sql: DROP")])))`).CombinedOutput()
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if err != nil || len(lines) != 3 || !strings.HasPrefix(lines[0], "WARN: other warnings of the adapter: odd 0: new text, ") || lines[1] != "WARN: z.sql: DROP" || !strings.HasPrefix(lines[2], "WARN: RENAME: 0: b.sql, ") {
+		t.Errorf("%v:\n%s", err, out)
+	}
+}
+
 func TestAnsibleWorstWarningsFirst(t *testing.T) {
 	h := newAnsibleHost(t, "use_tree_config = true\n")
 	files := map[string]string{"library/mymod.py": "x", "ansible.cfg": "[defaults]\n"}
@@ -102,7 +170,7 @@ func TestFluxWorstWarningsFirst(t *testing.T) {
 		t.Fatalf("code %d:\n%s", code, out)
 	}
 	worstFirst(t, out, "ClusterRoleBinding z (new)", "Pod example/z uses hostNetwork: true", "Pod example/z uses privileged: true", "Namespace legacy is removed",
-		"CustomResourceDefinition (new): CustomResourceDefinition a00.example.com", "Flux objects (new): GitRepository flux-system/a00: url ssh://git.example.com/a")
+		"Flux objects (new): url ssh://git.example.com/a of GitRepository flux-system/a00", "CustomResourceDefinition (new): CustomResourceDefinition a00.example.com")
 }
 
 func TestMigrateWorstWarningsFirst(t *testing.T) {

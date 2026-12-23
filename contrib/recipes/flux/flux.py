@@ -25,7 +25,7 @@ import urllib.parse
 import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
-from warnlines import OTHER_DIR, ROOT, STRONG, warn_lines  # noqa: E402
+from warnlines import HOST_DIR, OTHER_DIR, ROOT, STRONG, warn_lines  # noqa: E402
 
 MAX_FILE = 4 << 20
 MAX_FILES = 2000
@@ -595,14 +595,17 @@ def cmd_summary(a):
     warns = []
 
     def warn(rank, key, text, kind, detail=""):
-        # In a joined line only the first part of the detail (the url) fits.
-        warns.append((rank, label(key) + text + detail, kind, label(key) + detail.split(", ")[0]))
+        # In a joined line only the first part of the detail (the url) fits. It
+        # comes first there: a long name must not hide the host.
+        first = detail.split(", ")[0].lstrip(": ")
+        warns.append((rank, label(key) + text + detail, kind, (first + " of " if first else "") + label(key)))
     for key in added + changed:
         doc = new[key]
         what = "new" if key in added else "changed"
         if key[0] in WARN_KINDS:
             # A role gives rights on the cluster; a definition only a type.
-            warn(STRONG if key[0] == "CustomResourceDefinition" else ROOT, key, f" ({what})", f"{key[0]} ({what})")
+            # So definitions are joined before the Flux objects.
+            warn(HOST_DIR if key[0] == "CustomResourceDefinition" else ROOT, key, f" ({what})", f"{key[0]} ({what})")
         if key[0] == "Secret" and key in changed:
             warn(OTHER_DIR, key, " changed (its values are not shown)", "changed Secrets (their values are not shown)")
         if FLUX in str(doc.get("apiVersion", "")):
@@ -615,7 +618,7 @@ def cmd_summary(a):
         if key[0] == "Namespace":
             warn(ROOT, key, " is removed (with prune, Flux deletes all in it)", "removed Namespaces (with prune, Flux deletes all in them)")
         elif FLUX in str(old[key].get("apiVersion", "")):
-            warn(STRONG, key, " is a Flux object (removed)", "Flux objects (removed)")
+            warn(HOST_DIR, key, " is a Flux object (removed)", "Flux objects (removed)")
         elif key[0] == "CustomResourceDefinition":
             warn(ROOT, key, " is removed", "removed CustomResourceDefinitions (the cluster deletes all objects of their kind)")
         elif key[0] in WARN_KINDS:

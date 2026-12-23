@@ -47,19 +47,37 @@ def one_line(v):
     return "".join(c if c.isprintable() else "?" for c in str(v))
 
 
+def size(s):
+    """The length of s as root counts it: UTF-16 units, after the escape
+    for HTML."""
+    return len(html.escape(s).encode("utf-16-le", "replace")) // 2
+
+
+def start(s, most):
+    """The first characters of s that fit in most."""
+    n = 0
+    for i, c in enumerate(s):
+        n += size(c)
+        if n > most:
+            return s[:i]
+    return s
+
+
 def cut(v, most=60):
     """A name or path of the commit for one line of the question: a long one
     must not push the rest of the line out, or start a line of its own."""
     v = one_line(v)
-    return v if len(v) <= most else "%s…%s (%d characters)" % (v[: most // 2], v[-(most // 2):], len(v))
+    if size(v) <= most:
+        return v
+    return "%s…%s (%d characters)" % (start(v, most // 2), start(v[::-1], most // 2)[::-1], len(v))
 
 
 def names_line(names, most):
-    """The names that fit in one line, and how many do not. Root cuts a
-    line after the escape for HTML, so count that length."""
+    """The names that fit in one line, and how many do not. The caller cuts
+    each name, so that the count at the end is not lost."""
     out = []
     for n in names:
-        if out and len(html.escape(", ".join(out + [n]))) > most:
+        if out and size(", ".join(out + [n])) > most:
             return "%s and %d more" % (", ".join(out), len(names) - len(out))
         out.append(n)
     return ", ".join(out)
@@ -75,11 +93,14 @@ def warn_lines(warn, most=SHOWN):
     for rank, line, kind, item in sorted(dict.fromkeys(warn), key=lambda w: w[0]):
         kinds.setdefault((rank, kind), {})[line] = item
     out = {k: list(lines) for k, lines in kinds.items()}
+    total = sum(len(v) for v in out.values())
     for k in reversed(list(kinds)):
-        if sum(len(v) for v in out.values()) <= most:
+        if total <= most:
             break
         items = list(dict.fromkeys(kinds[k].values()))
         if len(out[k]) > 1:
-            # Root cuts a line at 200 characters.
-            out[k] = ["%s: %s" % (k[1], names_line([cut(i, 80) for i in items], max(60, 170 - len(html.escape(k[1])))))]
+            # Root cuts a line at 200 characters: keep room for the count.
+            room = max(60, 170 - size(k[1]))
+            total -= len(out[k]) - 1
+            out[k] = ["%s: %s" % (k[1], names_line([cut(i, min(80, room - 20)) for i in items], room))]
     return ["WARN: " + one_line(line) for lines in out.values() for line in lines]

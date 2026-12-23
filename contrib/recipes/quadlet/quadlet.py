@@ -180,6 +180,23 @@ def host_side(value):
     return value.split(":", 1)[0]
 
 
+# Capabilities with which a container can take over the host.
+ROOT_CAPS = {"ALL", "SYS_ADMIN", "SYS_MODULE", "SYS_PTRACE", "SYS_RAWIO", "SYS_BOOT", "DAC_READ_SEARCH", "DAC_OVERRIDE",
+             "MKNOD", "BPF", "PERFMON", "MAC_ADMIN", "MAC_OVERRIDE", "SETFCAP"}
+
+# Devices that give no disk or memory of the host. All others rank as root.
+SAFER_DEVICE = re.compile(r"-?/dev/(?:null|zero|full|random|urandom|fuse|kvm|rfkill|dri(?:/[A-Za-z0-9_-]+)?|snd(?:/[A-Za-z0-9_-]+)?|net/tun|tty(?:USB|ACM|AMA|S)[0-9]+|serial/by-id/[A-Za-z0-9_.-]+|video[0-9]+)(?::.*)?\Z")
+
+
+def mount_type(value):
+    t = "volume"
+    for part in value.split(","):
+        k, _, v = part.partition("=")
+        if k.strip().lower() == "type":
+            t = v.strip()
+    return t
+
+
 def mount_source(value):
     opts = {}
     for part in value.split(","):
@@ -376,14 +393,15 @@ def warnings(f, lines, repo_files=()):
     def warn(rank, text, kind=None, detail=""):
         out.append((rank, "%s: %s" % (f, text), kind or text, "%s (%s)" % (f, detail) if detail else f))
 
-    def mount(src):
+    def mount(src, folder=None):
         p = os.path.normpath("/" + src.lstrip("/"))
-        # The kernel follows links before "..": nobody can say where it ends.
-        warn(ROOT if ".." in src.split("/") else mount_rank(p), "a bind mount of %s" % p, "a bind mount of %s" % p if p in TOTAL else "bind mounts of the host", p)
+        # The kernel follows links before "..", and systemd fills in %S or
+        # %h: nobody can say here where it ends.
+        warn(ROOT if ".." in src.split("/") or "%" in src else mount_rank(folder or p), "a bind mount of %s" % p, "a bind mount of %s" % p if p in TOTAL else "bind mounts of the host", p)
     for sec, k, v in lines:
         if k in ("Network", "UserNS", "Pod") and v not in repo_files and v not in ("none", "private", "host") and not v.startswith("container:"):
-            # host:OPTIONS is the host's too.
-            warn(ROOT if v.startswith("host") else OTHER_DIR, "%s=%s (not a file of the repo)" % (k, v), "%s= that is not a file of the repo" % k, v)
+            # host:OPTIONS is the host's too, and ns:PATH can be.
+            warn(ROOT if v.startswith(("host", "ns:")) or "%" in v else OTHER_DIR, "%s=%s (not a file of the repo)" % (k, v), "%s= that is not a file of the repo" % k, v)
         if k == "Volume":
             src = host_side(v)
             if src and not src.startswith("/") and src not in repo_files:
@@ -395,12 +413,23 @@ def warnings(f, lines, repo_files=()):
         if k == "Mount":
             src, bind = mount_source(v)
             if not bind:
-                t = dict(p.split("=", 1) for p in v.split(",") if "=" in p).get("type", "volume")
-                warn(OTHER_DIR, "Mount= of type %s" % t)
+                t = mount_type(v)
+                if '"' in v:
+                    warn(ROOT, "Mount= with quotes: pullgate cannot say what it mounts")
+                elif t == "glob" and src and src.startswith("/"):
+                    # A bind mount of each path that fits.
+                    mount(src, re.split(r"[*?\[{\\]", src)[0].rsplit("/", 1)[0] or "/")
+                elif t in ("volume", "tmpfs", "image", "devpts", "ramfs"):
+                    warn(OTHER_DIR, "Mount= of type %s" % t)
+                else:
+                    warn(ROOT, "Mount= of type %s" % t, "Mount= of a type that pullgate does not know", t)
         if k in ("PodmanArgs", "GlobalArgs", "ContainersConfModule"):
             warn(ROOT, "%s= (it can pass any flag to podman)" % k)
-        elif k in ("AddCapability", "AddDevice"):
-            warn(STRONG, "%s=%s" % (k, v), "%s=" % k, v)
+        elif k == "AddCapability":
+            strong = any(c.upper().removeprefix("CAP_") in ROOT_CAPS or "%" in c for c in re.split(r"[\s,]+", v))
+            warn(ROOT if strong else STRONG, "%s=%s" % (k, v), "%s=" % k, v)
+        elif k == "AddDevice":
+            warn(STRONG if SAFER_DEVICE.match(v) else ROOT, "%s=%s" % (k, v), "%s=" % k, v)
         elif k == "SecurityLabelDisable" and v.lower() in ("true", "yes", "1", "on"):
             warn(STRONG, "SecurityLabelDisable=true")
         elif k in ("Network", "UserNS", "Pod") and v == "host":
@@ -420,7 +449,10 @@ def warnings(f, lines, repo_files=()):
         elif k == "EnvironmentFile":
             warn(OTHER_DIR, "EnvironmentFile=%s (a host file)" % v, "EnvironmentFile= of the host", v)
         elif sec == "Volume" and k == "Device":
-            warn(STRONG, "Device= (the volume is a host device or path)")
+            # A disk, a folder of the host (with Options=bind), or a server.
+            p = os.path.normpath("/" + v.lstrip("/")) if v.startswith("/") else None
+            bad = p and (".." in v.split("/") or p.startswith("/dev/") or mount_rank(p) == ROOT) or "%" in v
+            warn(ROOT if bad else STRONG, "Device=%s (the volume is a host device or path)" % v, "volumes that are a host device or path", v)
     return out
 
 
