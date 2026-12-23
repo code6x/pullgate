@@ -556,15 +556,26 @@ A file the listener cannot read or parse is removed and logged. The owner
 also gets one notice per round for such files: "an outbox message of
 instance NAME could not be read and was removed", with the command
 `pullgate status NAME --ask-again`. The notice shows no part of the file,
-because it may be a question that the owner never saw. If Telegram refuses
-a message, the listener tries again on the next round, and drops it after
-one day with a log line.
+because it may be a question that the owner never saw. If a send fails for
+a while (a network error, 429, 5xx), the listener tries again on the next
+round, and drops the message after one day with a log line. A message that
+Telegram refuses for good is dropped at once, with a log line.
+
+After a send, the listener saves its state, then writes the receipt, then
+removes the file. When the state cannot be saved (for example a full disk),
+a question, an edit and a notice with a button keep their file until a save
+works, because a code that is not saved could never be answered after a
+restart; a notice and a reply change no state, so they go on to the receipt
+and the removal. The listener keeps in memory what it sent of a file that
+is still there, so no round sends it again, and one instance never holds
+back the messages of the others.
 
 **Receipts** (the listener writes, root reads and removes). For each
 outbox file it handled, the listener writes `receipts/NAME`, where NAME
 is the name of the outbox file: `sent\n` when Telegram took the message,
 `failed\n` when it removed the file without a send (it could not read or
-parse it, Telegram refused it for good, or it was a day old). It writes
+parse it, Telegram refused it for good, or it was a day old and no chat
+got it). It writes
 the receipt before it removes the outbox file. A receipt holds nothing
 from the message. The spool of updates (`_update`) has no receipts.
 
@@ -4657,8 +4668,19 @@ private_chats = true          # instead of chat_id
   at once, the listener saves them, and the outbox file stays: the next
   round sends only the missing copies. A chat that Telegram refuses for
   good (for example, the person blocked the bot) is logged and left
-  out. A notice or a reply counts as sent when one chat got it; a chat
-  that failed is logged.
+  out; it never makes the others lose the message, whatever the order of
+  the chats. The same holds for a notice, a reply, a drift notice and an
+  edit: while one chat fails for a while, the outbox file stays (at most a
+  day), and the next round goes only to the chats that did not get it. For
+  these, the listener keeps in memory who got the file, not in its state.
+  So after a restart in that time, a chat can get a notice, a reply or a
+  drift notice (with a new button) a second time: a second copy is better
+  than a lost one, and the button only makes a request, which root checks
+  by its own drift record. Without a restart, a drift notice that was
+  tapped in one chat before another chat got its copy is not sent there
+  (one tap per notice). The later messages of that instance wait in this
+  time, for every approver, so that their order stays; the messages of
+  other instances do not wait.
 - **A switch from `chat_id`.** A question or a drift notice that was
   sent to the old chat has no copies: it can no longer be tapped or
   edited (fail closed). Ask again with `pullgate status NAME
