@@ -607,3 +607,101 @@ func TestUseAndUpdateThroughASourceDeny(t *testing.T) {
 		t.Fatal("the config or the record changed")
 	}
 }
+
+// publish makes version v with head before its template and limits as its
+// [limits], and fetches it when use is true.
+func (f *updateFx) publish(v, head, limits string, use bool) {
+	f.t.Helper()
+	fs := version(v)
+	fs["example.toml.in"] = head + fs["example.toml.in"] + limits
+	url := f.rel.Publish(v, "example_"+v+"_recipe.tar.gz", recipetest.Tarball(f.t, fs))
+	if use {
+		if _, err := f.o.Fetcher.Fetch(context.Background(), url); err != nil {
+			f.t.Fatalf("fetch: %v", err)
+		}
+	}
+}
+
+// edit is the owner's edit of NAME.toml: head goes to the top, limits to
+// the end.
+func (f *updateFx) edit(head, limits string) {
+	f.t.Helper()
+	if err := os.WriteFile(f.o.instanceConfig("config-repo"), []byte(head+f.text()+limits), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *updateFx) config() *config.Instance {
+	f.t.Helper()
+	c, err := config.Load(f.etc, "config-repo", uint32(os.Geteuid()))
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	return c
+}
+
+// A rewrite never turns the owner's pause into a rollback, and a pause of
+// the template wins over an old rollback.
+func TestUpdateAndUseKeepOnFailurePause(t *testing.T) {
+	const pause, rollback = "on_failure = \"pause\"\n", "on_failure = \"rollback\"\n"
+	for _, use := range []bool{false, true} {
+		for _, c := range []struct {
+			name, old, tpl, want string
+			note                 bool
+		}{
+			{"the owner's pause", pause, rollback, "pause", true},
+			{"the default is pause", "", rollback, "pause", true},
+			{"pause in both", pause, pause, "pause", false},
+			{"pause, and nothing in the template", pause, "", "pause", false},
+			{"a pause of the template wins", rollback, pause, "pause", false},
+			{"rollback in both", rollback, rollback, "rollback", false},
+		} {
+			name := "update, " + c.name
+			if use {
+				name = "use, " + c.name
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newUpdateFx(t)
+				f.edit(c.old, "")
+				f.publish("1.2.7", c.tpl, "", use)
+				if err := f.update("1.2.7", use, false); err != nil {
+					t.Fatalf("%v\n%s", err, f.out.String())
+				}
+				if got := f.config().OnFailure; got != c.want {
+					t.Fatalf("on_failure = %q, want %q", got, c.want)
+				}
+				if got := strings.Contains(f.out.String(), `on_failure = "pause" is kept (the recipe has "rollback")`); got != c.note {
+					t.Fatalf("the output names the kept pause: %v, want %v:\n%s", got, c.note, f.out.String())
+				}
+			})
+		}
+	}
+}
+
+// The owner's [limits] stay where the template sets none; each one that
+// is lost is named.
+func TestUpdateAndUseKeepLimits(t *testing.T) {
+	for _, use := range []bool{false, true} {
+		f := newUpdateFx(t)
+		f.edit("", "\n[limits]\nsettle = \"30m\"\napproval_ttl = \"2h\"\nmax_files = 7\nquestions_per_day = 3\nallow_older = true\n")
+		f.publish("1.2.7", "", "\n[limits]\napproval_ttl = \"1h\"\nquestions_per_day = 3\nmax_failed_tries = 1\n", use)
+		if err := f.update("1.2.7", use, false); err != nil {
+			t.Fatalf("use %v: %v\n%s", use, err, f.out.String())
+		}
+		l := f.config().Limits
+		if l.Settle.Duration != 30*time.Minute || l.MaxFiles != 7 || l.QuestionsPerDay != 3 || l.ApprovalTTL.Duration != time.Hour || l.MaxFailedTries != 1 {
+			t.Fatalf("use %v: limits %+v", use, l)
+		}
+		if l.AllowOlder {
+			t.Fatalf("use %v: a rewrite kept allow_older = true", use)
+		}
+		for _, want := range []string{`[limits] approval_ttl = "2h" is lost: the recipe sets "1h"`, "[limits] allow_older = true is lost"} {
+			if !strings.Contains(f.out.String(), want) {
+				t.Fatalf("use %v: no %q in:\n%s", use, want, f.out.String())
+			}
+		}
+		if n := strings.Count(f.out.String(), " is lost"); n != 2 {
+			t.Fatalf("use %v: %d lost values are named, want 2:\n%s", use, n, f.out.String())
+		}
+	}
+}
