@@ -2,9 +2,11 @@ package listener
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -290,11 +292,13 @@ func TestDroppedAfterADay(t *testing.T) {
 			f.tg.RefuseChats[owner] = 502
 		}
 		file := f.put(f.d, spool.Message{Kind: spool.KindNotice, Approvers: []string{strconv.Itoa(owner), strconv.Itoa(helper)}, Text: "x"})
-		f.l.Outbox(context.Background())
-		old := time.Now().Add(-25 * time.Hour)
-		if err := os.Chtimes(filepath.Join(f.d.Outbox(), file), old, old); err != nil {
+		// The age is in the name of the file: NANOSECONDS-RANDOM.json.
+		_, rest, _ := strings.Cut(file, "-")
+		old := fmt.Sprintf("%020d-%s", time.Now().Add(-25*time.Hour).UnixNano(), rest)
+		if err := os.Rename(filepath.Join(f.d.Outbox(), file), filepath.Join(f.d.Outbox(), old)); err != nil {
 			t.Fatal(err)
 		}
+		file = old
 		f.l.Outbox(context.Background())
 		if sent, found := f.d.PeekReceipt(os.Geteuid(), file); sent != some || !found || f.d.OutboxHas(file) {
 			t.Fatalf("got by some %v: receipt sent %v, found %v", some, sent, found)
