@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -361,7 +362,7 @@ func (r *Remove) Run(ctx context.Context) error {
 	// The result must be exactly the old file without the person.
 	var lost []string
 	verify := func(nl *config.Listener) error {
-		if !slices.Equal(nl.Approvers, keepA) || !slices.Equal(nl.Passkeys, keepP) {
+		if !slices.Equal(nl.Approvers, keepA) || !slices.Equal(nl.Passkeys, keepP) || !reflect.DeepEqual(nl.Add, l.Add) {
 			return fmt.Errorf("%s: the file without the tables of %s is not the same file without that person, so nothing was written. Fix: remove the tables by hand, then restart the channel units", r.Path, r.Name)
 		}
 		lost = lostFlags(l, nl)
@@ -381,7 +382,11 @@ func (r *Remove) Run(ctx context.Context) error {
 	// Each running channel got its approvers when it started: a restart
 	// gives it the new list. Root reads the file again at each start.
 	for _, k := range lost {
-		_, _ = fmt.Fprintf(r.Out, "WARNING: no approver has %s = true any more, so nobody can approve /%s. Fix: set %s = true on another [[approver]] in %s, then restart the channel units.\n", k, k, k, r.Path)
+		what := "/" + k
+		if k == "update" {
+			what = "/update or /add" // an add needs the same flag (DESIGN.md section 34)
+		}
+		_, _ = fmt.Fprintf(r.Out, "WARNING: no approver has %s = true any more, so nobody can approve %s. Fix: set %s = true on another [[approver]] in %s, then restart the channel units.\n", k, what, k, r.Path)
 	}
 	if failed := r.restart(ctx, l); len(failed) > 0 {
 		return fmt.Errorf("the tables are removed, but %s did not restart, so it still takes the old approvers until it does. Fix: systemctl restart %s", strings.Join(failed, ", "), strings.Join(failed, " "))
@@ -435,7 +440,8 @@ func (r *Remove) checkInstances() error {
 
 // lostFlags names the flags (update, reboot) that some approver had in l
 // and none has in nl. The removal goes on (a lost phone must be easy to
-// remove), with a warning: nobody can approve /update or /reboot then.
+// remove), with a warning: nobody can approve /update, /add or
+// /reboot then.
 func lostFlags(l, nl *config.Listener) []string {
 	var lost []string
 	count := func(c *config.Listener, f func(config.Approver) bool) int {

@@ -415,3 +415,14 @@ func TestExistingKeyMustBeRootsFile(t *testing.T) {
 		t.Fatalf("a stray .pub: %v", err)
 	}
 }
+
+// TestFingerprintsDoNotQuote: an error of a bad known_hosts names the
+// line, never its text (the file may be a secret named by mistake).
+func TestFingerprintsDoNotQuote(t *testing.T) {
+	for _, text := range []string{"secret-value\n", "host ssh-ed25519 secret-value!\n"} {
+		_, err := Fingerprints(text)
+		if err == nil || strings.Contains(err.Error(), "secret-value") || !strings.Contains(err.Error(), "line 1") {
+			t.Fatalf("%q: %v", text, err)
+		}
+	}
+}

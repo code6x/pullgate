@@ -180,3 +180,39 @@ func TestRebootUnits(t *testing.T) {
 		t.Error("pullgate-reboot.service must not be enabled: its path and timer start it")
 	}
 }
+
+// TestAddUnits: the units of pullgate add (DESIGN.md section 34). The
+// service runs pullgate add as root, the path unit watches the request
+// and the inbox of /add and the folder of the add requests, the timer
+// runs after a boot, and both are in Enable.
+func TestAddUnits(t *testing.T) {
+	units := Units()
+	svc := unitKeys(units["pullgate-add.service"])
+	if !slices.Equal(svc["ExecStart"], []string{"/usr/local/bin/pullgate add"}) || !slices.Equal(svc["Type"], []string{"oneshot"}) {
+		t.Errorf("pullgate-add.service: %q", svc)
+	}
+	for _, k := range []string{"User", "ExecStartPre", "ExecStartPost", "ExecStopPost", "Environment"} {
+		if len(svc[k]) > 0 {
+			t.Errorf("pullgate-add.service: %s is set", k)
+		}
+	}
+	path := unitKeys(units["pullgate-add.path"])
+	if !slices.Equal(path["PathExists"], []string{"/var/spool/pullgate/_add/check/request", "/var/spool/pullgate/_add/check/add-request"}) ||
+		!slices.Equal(path["DirectoryNotEmpty"], []string{"/var/spool/pullgate/_add/inbox"}) ||
+		!slices.Equal(path["PathChanged"], []string{"/etc/pullgate/add"}) ||
+		!slices.Equal(path["Unit"], []string{"pullgate-add.service"}) || len(path["TriggerLimitBurst"]) != 1 {
+		t.Errorf("pullgate-add.path: %q", path)
+	}
+	timer := unitKeys(units["pullgate-add.timer"])
+	if len(timer["OnBootSec"]) != 1 || len(timer["OnUnitInactiveSec"]) != 1 || len(timer["Unit"]) != 0 {
+		t.Errorf("pullgate-add.timer: %q", timer)
+	}
+	for _, u := range []string{"pullgate-add.timer", "pullgate-add.path"} {
+		if !slices.Contains(Enable, u) {
+			t.Errorf("%s is not in Enable, so bootstrap and /update do not enable it", u)
+		}
+	}
+	if slices.Contains(Enable, "pullgate-add.service") {
+		t.Error("pullgate-add.service must not be enabled: its path and timer start it")
+	}
+}

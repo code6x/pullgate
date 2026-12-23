@@ -235,6 +235,31 @@ func TestUseRefusesAFolderWithABadRecord(t *testing.T) {
 	}
 }
 
+// TestUseTakesTheDefaultWorkflowByName: /add records the default signer
+// workflow by its name, a plain recipe fetch records none. Both checked
+// the same, so one can follow the other.
+func TestUseTakesTheDefaultWorkflowByName(t *testing.T) {
+	f := newUpdateFx(t)
+	if _, err := f.o.Fetcher.Fetch(context.Background(), strings.Replace(f.url, "1.2.3", "1.2.4", 2)); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(f.dir("1.2.4"), recipe.RecordName)
+	b, _ := os.ReadFile(p)
+	named := strings.Replace(string(b), `"sha256"`, `"signer_workflow": "`+recipe.DefaultWorkflow+`", "sha256"`, 1)
+	if named == string(b) {
+		t.Fatal("the record has no sha256")
+	}
+	if err := os.WriteFile(p, []byte(named), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.update("1.2.4", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if v := f.record().Version; v != "1.2.4" {
+		t.Fatalf("version %s", v)
+	}
+}
+
 func TestUpdateRefusesAnotherProject(t *testing.T) {
 	f := newUpdateFx(t)
 	u := &Update{EtcDir: f.etc, Name: "config-repo", URL: strings.Replace(strings.Replace(f.url, "1.2.3", "1.2.4", 2), recipetest.Owner, "other-org", 1), Fetcher: f.o.Fetcher, Out: f.out, Now: time.Now}

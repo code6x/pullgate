@@ -94,6 +94,10 @@ type ServeIn struct {
 	// folder _host (DESIGN.md section 32). Root makes that folder and
 	// lets the channel see it only then.
 	HostCheck bool `json:"host_check,omitempty"`
+	// AddFields is true when listener.toml has [add] telegram = true:
+	// the channel passes /add with key = value lines to root (DESIGN.md
+	// section 34). Root checks the opt-in again and decides.
+	AddFields bool `json:"add_fields,omitempty"`
 }
 
 // MaxServeIn is the largest request of serve on stdin.
@@ -110,6 +114,7 @@ func ServeInFor(l *config.Listener, name string) (ServeIn, error) {
 	// The notices of the host check go to the first channel only
 	// (DESIGN.md section 32).
 	in.HostCheck = i == 0 && l.HostCheck != nil
+	in.AddFields = l.Add.Telegram
 	if i > 0 {
 		// Never the secret of the first channel: its own secret_file,
 		// else the credential bot-token of its own unit.

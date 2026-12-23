@@ -126,7 +126,7 @@ func (r Rule) Pick(ctx context.Context) (Choice, error) {
 // new release; install.sh --check-only --reinstall, as root, keeps it at
 // once and installs nothing.
 const (
-	FixNoCopy  = "Fix: send /update in Telegram (with no root shell: its check of the next release keeps the pinned gh), or now, as root, run install.sh --check-only --reinstall (it keeps the pinned gh and installs nothing); or give --gh PATH"
+	FixNoCopy  = "Fix: send /update in Telegram (with no root shell: its check of the next release keeps the pinned gh), or now, as root, run install.sh --check-only --reinstall (it keeps the pinned gh and installs nothing). A command on the host also takes --gh PATH"
 	FixBadCopy = "Fix: as root, run install.sh --check-only --reinstall: it does not run this copy, and replaces it with a new download that passed the SHA-256 of the pin (the check of the next release by /update does the same)"
 )
 

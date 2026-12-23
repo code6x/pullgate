@@ -101,6 +101,7 @@ These rules come from issue #1. Each one has tests (section 14).
 | a sink plugin | the user of the catalog (default `pullgate-sink`) | `pullgate deliver` | its `secret_file` (section 28) |
 | `pullgate update` | root | a timer (`pullgate-update.timer`, daily), or a path unit (`pullgate-update.path`) for `/update` and a tap | the binary, the units, its own state (section 15) |
 | `pullgate reboot` | root | a timer (`pullgate-reboot.timer`, after a boot and every 5 minutes), or a path unit (`pullgate-reboot.path`) for `/reboot` and a tap | its own state; after "Reboot now" the lock of every instance, and it runs the reboot command (section 33) |
+| `pullgate add` | root | a timer (`pullgate-add.timer`, after a boot and every 10 minutes), or a path unit (`pullgate-add.path`) for `/add`, a tap and a new request in `/etc/pullgate/add` | its own state, `NAME.key` for the question; after Apply the steps of `bootstrap --add --recipe` (section 34) |
 
 Root and the listener never talk directly. They use a spool directory
 (section 8). Both units start the same `pullgate-run@NAME.service`, so a
@@ -2184,8 +2185,9 @@ config tool, for example Ansible run by an instance, must not write them.
 
 Bootstrap records the SHA-256 of each of those files it writes and the
 effective mode of each instance config it writes. For `listener.toml`
-the hash leaves out comments and the `[updates]` table, which the owner
-edits by hand (section 15). It saves the baseline
+the hash leaves out comments and the `[updates]`, `[host_check]`,
+`[reboot]` and `[add]` tables, which the owner edits by hand (sections
+15, 32, 33 and 34). It saves the baseline
 atomically in `/var/lib/pullgate/bootstrap-owned.json`, owned by root,
 mode 0600. It holds the update lock for each write and its baseline update.
 `--add` updates the listener hash after adding the instance names. If a
@@ -2473,7 +2475,9 @@ pullgate bootstrap [--add] --recipe URL [--gh PATH] [--bundle NAME] [--signer-wo
 ```
 
 It is section 17 with the config of each instance made from the recipe's
-template. The order:
+template. `pullgate add` (section 34) runs the same steps for one
+instance after a tap, from a request file of root, with no root shell.
+The order:
 
 1. **Checks** of section 17 step 1, and the recipe URL (section 19 step
    1). `--apply` is refused with `--recipe` (the template names the
@@ -2819,6 +2823,10 @@ host is needed, for any recipe whose setup needs no secret placed by
 hand. Updates are not part of this: an instance's own `apply` updates
 its recipe (section 21). A manager only **adds** instances.
 
+For one instance with its own repo, and no manager, `/add` (section 34)
+asks about a request file that root wrote, and adds the instance after a
+tap.
+
 **The host repo** has one folder for the manager, with only
 `instances.toml`, and one folder per instance with its data
 (`example-app/…`). All instances of the host use this one repo and one
@@ -2838,7 +2846,9 @@ pullgate bootstrap --manager [--add] [--token-stdin] --instance NAME --repo URL
 ```
 
 It sets the manager up as root: the only step of the host that needs a
-root shell after the first install. On a new host it pairs, as section
+root shell after the first install. (One instance can also be added with
+no root shell: `/add`, section 34, from a request file of root, or with
+the opt-in `[add] telegram`, from the chat.) On a new host it pairs, as section
 17; on a paired host, `--add`. It takes one `--instance`, no `--apply`
 and no `--recipe`; the folder is `--repo-dir`, by default the instance
 name. Before anything is written it checks gh as `recipe fetch` does
@@ -4621,14 +4631,17 @@ private_chats = true          # instead of chat_id
   IDs (from an older pullgate, when root could not load the approvers,
   or the notice about an outbox file that cannot be read) goes only to
   the approvers with `update = true`, never to every approver. A message about an update of pullgate
-  goes only to the approvers with `update = true`, one about a reboot
+  or an add of an instance (section 34) goes only to the approvers with
+  `update = true`, one about a reboot
   only to those with `reboot = true`, and a notice of the host check to
   every approver of the channel.
 - **Copies.** The channel keeps every copy of a question (and of a
   drift notice): the chat, the message ID and the SHA-256 of the text
   that Telegram gave back (`copies` in its state). A reply goes to each
   chat of the question, as a reply to the copy there; an edit changes
-  every copy.
+  every copy. A result of an update, a reboot or an add goes only to the
+  approvers who have the flag (`update` or `reboot`) when it is sent: a
+  person who lost the flag after the question gets no result.
 - **A tap counts only in the tapper's own private chat:** `chat.id` is
   `from.id` (a group's ID is below 0), on the copy that the channel sent
   to that chat, with all other checks of section 9. The first tap wins:
@@ -4723,7 +4736,8 @@ private_chats = true          # instead of chat_id
   loads for each run, so root refuses them at once.
 - When no approver with `update = true` (or `reboot = true`) is left, it
   still removes the person (a lost phone must be easy to remove) and
-  prints a warning: nobody can approve `/update` (or `/reboot`) then.
+  prints a warning: nobody can approve `/update` and `/add` (or
+  `/reboot`) then.
 
 After an edit of `listener.toml` by hand, restart the channel units.
 
@@ -5255,9 +5269,15 @@ runs every 5 minutes): "Expired: … Nothing was rebooted."
    then it could not tell that the host came back;
 2. takes the lock of every instance of the host (those of
    `listener.toml`, every instance config in `/etc/pullgate`, and every
-   folder of `/var/lib/pullgate` with an instance name), of the updates
+   folder of `/var/lib/pullgate` with an instance name), of the adds
+   (`_add/lock`, section 34: an add runs a setup as root), of the updates
    (`_update/lock`, which bootstrap takes too) and of the host check
-   (`_host/lock`). It waits for a busy lock, at most 5 minutes in all;
+   (`_host/lock`). The lock of the adds comes first. When root holds the
+   lock of the updates, it tries again each lock that had no file, and
+   lists the instances again, so an instance that was added while root
+   waited is locked too. When such a new lock is busy, it lets every
+   lock go and starts again: an add waits for the lock of the updates, so
+   root must not hold that one meanwhile. It waits for a busy lock, at most 5 minutes in all;
    then it refuses ("instance NAME is still busy after 5 minutes"). An
    instance that never ran has no lock file and nothing applied: it is
    skipped (code6x/pullgate#179 tracks the first run of a new
@@ -5359,6 +5379,262 @@ starts it for the files of a channel after the first.
 
 **Not built**: a reboot at the level `signed`, planned reboot windows,
 and rebooting other hosts.
+
+## 34. Add an instance with a tap (`/add`)
+
+Adding an instance from a recipe was a root shell step: `pullgate
+bootstrap --add --recipe URL`. `/add` lets the owner add one from the
+chat, with the same gate as an update: a checked recipe, a question, and
+a tap. By default the fields of the new instance never come from a
+message. Root writes them in a request file on the host; `/add` only says
+"look now". Root may turn on an opt-in, `[add] telegram`, that also takes
+the fields from `/add` with `key = value` lines, for recipes of the
+projects that root lists ("The opt-in" below). What it trusts:
+THREAT-MODEL.md, T40.
+
+**Who may add.** Only an `[[approver]]` of `listener.toml` with
+`update = true`: the flag of `/update`, because an add runs the setup of a
+recipe as root, as an update runs a new binary. An approver without it
+cannot send `/add` or tap an add question.
+
+**The request.** Root writes `/etc/pullgate/add/NAME.toml`: a regular
+file of root, not a link, that group and others cannot write, in folders
+that pass rule 6, at most 4096 bytes. TOML, keys in lower case, and no
+unknown key:
+
+```toml
+name = "example-app"                 # the new instance; the file is NAME.toml
+recipe = "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example-recipe_1.2.3_recipe.tar.gz"
+sha256 = "<64 hex digits>"           # the pinned SHA-256 of the recipe file
+recipe_instance = "app"              # optional: the instance of the manifest
+signer_workflow = ".github/workflows/release.yml"   # optional, this default
+repo = "git@github.com:example-org/config-repo.git"
+branch = "main"                      # optional, this default
+repo_dir = "hosts/example-host"      # optional: [repo] dir
+deploy_key = "/etc/pullgate/config-repo.key"   # optional: share a key
+known_hosts = "/etc/pullgate/git.example.com.known_hosts"   # optional
+```
+
+These are the fields of an entry of `instances.toml` (section 23) and of
+`bootstrap --add --recipe` (section 20). Each value is at most 300
+characters of printable ASCII with no space, so the question shows it in
+full; a repo URL with a `:` before its last `@` (`user:password@`), a URL that is not ssh
+with anything before an `@` (it may be a token), and a recipe URL with an
+`@`, a query or a fragment are refused and never shown, and so is a repo with a `%` (git decodes it, so one repo could
+have two names). A request with a test server
+URL (`http://127.0.0.1:PORT`) is refused unless `listener.toml` has
+`[add] test_server = true`, for tests only.
+
+**The listener** handles `/add` as `/update`: only exactly `/add`, from
+an approver of the channel with `update = true`, in the chat of the
+channel (with `private_chats`, the sender's own private chat, section
+30), not edited. It writes the check request `_add/check/request`
+with the fixed command `add` and the approver's ID, nothing else. At most
+one in 10 seconds; it replies "Looking for add requests on the host…".
+With the opt-in off (the default), `/add` with any words after it writes
+nothing and gets one fixed reply: the fields come from root's request
+file, and root can turn the opt-in on with `[add] telegram = true` and
+`telegram_allow`. Another approver gets "Only an approver with `update =
+true` may send /add."; a stranger gets nothing.
+Root takes only `{"command":"add",…}` in the spool `_add`. On Windows
+there is no `/add`.
+
+**Root**, `pullgate add` in `pullgate-add.service`, reads
+`listener.toml` again under its lock (`_add/lock`), and takes the
+requests and the taps of every channel. Then:
+
+1. **The look.** With no open question, it reads the request files in
+   name order. A file that was added (`.done`), skipped or failed with
+   the same content (by its SHA-256) is passed over; `/add` forgets the
+   skipped and failed marks, at most once a minute. A file that is not a
+   good request is not used; after `/add` the owner hears why.
+2. **The checks before the question.** The name must be free: no
+   `NAME.toml`, no `NAME.recipe`, not in `listener.toml`, no state or
+   spool folder left from an old instance. No other instance may name
+   `NAME.known_hosts` (the add writes it), and the check user
+   `pullgate-check-NAME` may not be the user of a channel. No other instance may use the
+   same repo (`user@host:path` and `ssh://user@host/path` are one repo)
+   with the same folder, a folder inside it, or one that holds it. At
+   most 24 of these checks run in 24 hours. A `known_hosts` file must be
+   a file of root that group and others cannot write, in safe folders,
+   at most 64 KiB;
+   the question shows its path, and Apply needs the same content. A
+   `listener.toml` that differs from what bootstrap recorded is refused
+   here too, because the add could not write the new name to it. That is
+   also the case after a wanted hand edit of a `[[channel]]` or an
+   `[[approver]]` (for example `private_chats = true`): for now, no
+   command accepts such an edit (`pullgate approver pair` and `remove`
+   record theirs). Then
+   the steps 1
+   to 3 of section 20: the recipe URL, the gh (section 19), SHA256SUMS,
+   the pinned SHA-256, verify-gh, the unpack, and the config made from
+   the template and checked. Nothing of the recipe runs, and nothing is
+   written but the recipe folder (and the lock file of the updates, when
+   it is not there). A check that fails tells the owner,
+   with the reason, and marks the request failed.
+3. **The deploy key.** For a repo on an ssh host with no `deploy_key`,
+   root makes `NAME.key` now (ssh-keygen, root, 0600), so the question
+   can show its public line. It makes the pair in a new private folder
+   and links it into place, so a key that came up in the meantime is
+   never replaced. A key that is there is shown and kept; it needs its
+   `NAME.key.pub`, a regular file of root and not a link, which bootstrap
+   reads and prints in its log. The public
+   line always comes from the private key (`ssh-keygen -y`), never from
+   a `.pub` file.
+4. **The question**, with Apply and Skip, to every channel with an
+   approver with `update = true`:
+
+   ```
+   pullgate on example-host, add of an instance
+   ⚠ add example-app: example-org/example-recipe v1.2.3 (its setup and apply run as root)
+   Recipe: https://github.com/…/example-recipe_1.2.3_recipe.tar.gz
+   File: example-recipe_1.2.3_recipe.tar.gz, SHA-256 <64 hex digits>
+   Verifier: code6x.pullgate/verify-gh passed: repo example-org/example-recipe, signer workflow .github/workflows/release.yml, ref refs/heads/main
+   Recipe instance: app
+   Repo: git@github.com:example-org/config-repo.git, branch main, folder hosts/example-host
+   Request: /etc/pullgate/add/example-app.toml
+
+   Add this deploy key on the git host first, read-only: do not tick Allow write access:
+   ssh-ed25519 AAAA… pullgate-example-app
+   GitHub: https://github.com/example-org/config-repo/settings/keys/new
+
+   Apply adds the instance: … The question expires at 08:00 UTC.
+   ```
+
+   One question is open at a time, for one hour (time to add the deploy
+   key). At most 6 questions in 24 hours.
+5. **Apply.** The code works once. Root reads the request file again:
+   it must pass the same checks and have the same SHA-256 as at the
+   question, and a key made for the question must still be that file
+   (its SHA-256), else nothing is added ("Not added"). If an inbox of a
+   channel cannot be read, still holds taps after one take, or belongs to
+   a channel whose user cannot be looked up, the Apply is not used (that
+   inbox may hold a Skip): the question closes, and `/add` asks again.
+   Then it runs the steps
+   of `bootstrap --add --recipe` with the request's fields and the
+   pinned SHA-256, the host keys of the question (from a private copy of
+   the approved `known_hosts`), and the instance must be new (no `NAME.toml`, no
+   record; checked again right before the setup): the recipe is fetched
+   and checked again, the users,
+   the setup of the recipe as root, the config, doctor, and the units.
+   It waits up to 2 minutes for the deploy key on the git host. On
+   success the request becomes `NAME.toml.done` (unless root changed it
+   while the add ran: then it stays as a new request) and the reply is
+   "✅ example-app is added". On a failure the reply is "❌ … was not
+   added" with the reason; the request is marked failed, and `/add` asks
+   again. When a late step failed and `NAME.toml` is there, the reply
+   says so: run doctor and fix it, or remove the instance by hand.
+6. **Skip and expiry** add nothing, remove the key that root made for
+   the question (only when it is still that file, by its SHA-256, and no
+   `NAME.toml` uses it, no other instance config names it as its
+   `deploy_key`, and every config can be read; never a key that was
+   there), and mark the request
+   skipped. The timer does not ask about it again until the file
+   changes; `/add` asks again.
+
+At the level `signed` (section 30) nothing is asked: an add with a
+passkey signature is not built yet.
+
+**Root's state**, `/var/lib/pullgate/_add/state.json` (root, 0600,
+unknown fields refused): `question`, `asks` (the questions of the last 24
+hours), `checks` (the checks before a question, of the last 24 hours), `look_at`, the `skipped`, `failed` and `done` marks by name, and
+`from_chat` (who sent each request from the chat).
+`pullgate status --add` prints who may send `/add`, the folder of the
+requests, the open question, and the marks. Each step logs one line
+(`asked`, `decision`, `adding`, `added`, `add failed`, and each refusal
+with its reason) with the step `add`.
+
+**The units.** `pullgate-add.path` (the requests and the inbox of `_add`,
+and a change in `/etc/pullgate/add`) and `pullgate-add.timer` (5 minutes
+after a boot, then every 10 minutes: the expiry, and a missed request)
+are in the `Enable` list, so bootstrap enables them and `/update` enables
+them as new units. `pullgate-add.service` runs as root with a light
+sandbox, as the update unit: it makes users and units. It may run for 3
+hours, longer than the limits of its steps together, so systemd does not
+stop a setup halfway. At the end the add restarts the listener and each
+other channel that runs (`try-restart`), because a channel sees only the
+instances that it read at its start; `bootstrap --add` does the same.
+`pullgate channel-wake` starts it for the files of a channel after the first.
+
+**The opt-in: `/add` with fields** (off by default). On a host with no
+manager and no instance that may write a request file, a request file
+still needs a root shell. So root may let the chat send the fields:
+
+```toml
+[add]
+telegram = true
+telegram_allow = [
+  { repo = "example-org/example-recipe" },   # signer_workflow: the default .github/workflows/release.yml
+  { repo = "example-org/other-recipe", signer_workflow = ".github/workflows/build.yml" },
+]
+```
+
+It is in root's `listener.toml` only. No commit of any instance changes
+it, and bootstrap and doctor do not count a hand edit of `[add]` as drift
+(as `[updates]`, `[host_check]` and `[reboot]`). `telegram = true` needs
+at least one entry (at most 32); each `repo` is `OWNER/REPO` of GitHub
+and matches exactly, with the signer workflow. Windows refuses it.
+`pullgate doctor` shows a note while it is on, with the projects, and
+one for `[add] test_server`.
+
+The message is `/add`, a new line, and then the lines of a request file:
+
+```
+/add
+name = "example-app"
+recipe = "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example-recipe_1.2.3_recipe.tar.gz"
+sha256 = "<64 hex digits>"
+repo = "git@github.com:example-org/config-repo.git"
+```
+
+- **The listener** takes it only when the switch is on (root passes the
+  switch to a channel plugin as `add_fields` of its serve data), from an
+  approver with `update = true`, in the chat, not edited, with the fields
+  on the lines after `/add`, at most 4096 bytes, at most one in 10
+  seconds. It does not parse them. It writes them as they came, with the
+  approver's ID, as `_add/check/add-request`
+  (`{"approver":"ID","request":"…"}`); one waits at a time. Its reply
+  says "Sent to root". It never logs the text.
+- **Root**, with its switch off, removes that file unread and sends the
+  fixed notice. With the switch on, it takes the file under its lock,
+  before the taps of the same start (so a request that came while a
+  question was open is refused, even when a tap closes that question) (a
+  regular file of the listener user, not a link, strict JSON, at most
+  4096 bytes of fields). It checks again, with its own `listener.toml`:
+  the approver has `update = true` on that channel; no question is open;
+  the last look was a minute ago or more (a request from the chat counts
+  as a look); the host is not at the level `signed`; the daily limits of
+  checks and questions are not reached; the fields pass the same parser
+  (and name no `deploy_key`, no `known_hosts` and no local repo: those
+  are paths of root's files, so only a request file of root may name
+  them; `[add] test_server`, for tests only, allows a local repo)
+  and limits as a request file; the recipe's `OWNER/REPO` and signer
+  workflow are in `telegram_allow`; no request file of root has the
+  name; and the name is free. A refusal adds nothing, keeps nothing, and
+  sends one notice "❌ Not taken" with the reason; the log gets only a
+  fixed class of the reason, never the text of the message. A request
+  that passes
+  becomes root's file `/var/lib/pullgate/_add/telegram/NAME.toml` (root,
+  0600, in root's 0700 state folder), and then everything goes as for a
+  file: the checks before the question, the deploy key, the question,
+  the limits, Apply. Root records who sent it (`from_chat` in its state,
+  by name, with the SHA-256 of the fields), and the question names that
+  approver.
+- **The question** starts with a fixed line before the add:
+
+  ```
+  ⚠ asked from Telegram: the fields came from a message of owner, not from a file of root
+  ⚠ add example-app: example-org/example-recipe v1.2.3 (its setup and apply run as root)
+  ```
+
+- **At Apply** root checks the switch and `telegram_allow` again: a
+  request from the chat that they no longer allow is not added. A
+  request from the chat is asked once: Skip, expiry, or a refused Apply
+  remove it (and the key made for it); to ask again, send it again.
+  After a good add it becomes `NAME.toml.done` in that folder.
+
+**Not built yet**: an add at the level `signed`, the switch as a flag of
+`pullgate bootstrap`, and the removal of an instance.
 
 ## Windows
 

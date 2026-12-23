@@ -18,6 +18,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/doctor"
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/spool"
@@ -395,6 +396,20 @@ func (o *Options) enable(ctx context.Context) error {
 	// A listener that ran before has the old listener.toml: restart it.
 	if _, err := s.Systemctl(ctx, "restart", "pullgate-listen.service"); err != nil {
 		return fmt.Errorf("systemctl restart pullgate-listen.service: %w. Fix: see journalctl -u pullgate-listen.service", err)
+	}
+	if o.Add {
+		// So did every other channel that runs: it sees the folders of
+		// the instances that it read when it started.
+		l, err := config.LoadListenerForUpdate(o.listenerPath(), s.UID)
+		if err != nil {
+			return fmt.Errorf("the instance is added and its units are enabled, but the other channels were not restarted, so they do not ask for it yet: %w. Fix: correct %s, run pullgate doctor, then restart pullgate-channel@NAME.service of each other channel", err, o.listenerPath())
+		}
+		for _, ch := range l.Channels[min(1, len(l.Channels)):] {
+			unit := "pullgate-channel@" + ch.Name + ".service"
+			if _, err := s.Systemctl(ctx, "try-restart", unit); err != nil {
+				return fmt.Errorf("systemctl try-restart %s: %w. Until it restarts, the channel %s does not ask for the new instance. Fix: see journalctl -u %s, then restart it", unit, err, ch.Name, unit)
+			}
+		}
 	}
 	o.say("Enabled and started: %s.", strings.Join(units, ", "))
 	o.say("Checking again, with the units running:")

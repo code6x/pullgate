@@ -1,0 +1,34 @@
+# pullgate add: add one instance from a checked recipe after a tap, with
+# no root shell (DESIGN.md section 34). Root writes the request in
+# /etc/pullgate/add/NAME.toml; pullgate add checks the recipe (its
+# SHA-256 and verify-gh), asks a question with Apply and Skip, and after
+# Apply runs the steps of pullgate bootstrap --add --recipe. It makes
+# users, folders and units and runs systemctl, so the sandbox here is
+# light, as for pullgate-update.service.
+[Unit]
+Description=pullgate add: add an instance after a tap
+Wants=network-online.target
+After=network-online.target pullgate-listen.service
+# A stuck inbox must not start this in a loop.
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/pullgate add
+SyslogIdentifier=pullgate
+UMask=0077
+# Longer than the limits of its steps together, so systemd never stops a
+# setup halfway: the setup of a recipe may take 30 minutes, each of its
+# six waits for the lock of the updates 15, the download 10, gh
+# attestation verify 5.
+TimeoutStartSec=3h
+KillMode=control-group
+PrivateTmp=yes
+ProtectHome=read-only
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native

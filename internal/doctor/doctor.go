@@ -156,7 +156,7 @@ func Run(ctx context.Context, o *Options) int {
 		d.lc = lc
 		d.legacyListener(lc)
 		if !slices.ContainsFunc(lc.Approvers, func(a config.Approver) bool { return a.Update }) {
-			d.note("listener config", "no [[approver]] has update = true, so nobody can send /update or approve an update of pullgate (the other commands work for every approver). Fix: to update from the chat, set update = true for the owner's [[approver]]")
+			d.note("listener config", "no [[approver]] has update = true, so nobody can send /update or /add, or approve an update of pullgate or an add of an instance (/reboot needs reboot = true; the other commands work for every approver). Fix: to update or add from the chat, set update = true for the owner's [[approver]]")
 		}
 		d.passkeys(lc)
 	}
@@ -189,6 +189,16 @@ func Run(ctx context.Context, o *Options) int {
 	}
 	if lc != nil && lc.Updates.TestServer != "" {
 		d.note("updates", "[updates] test_server is set: pullgate update asks "+lc.Updates.TestServer+" for releases, and whoever can listen on that port can hide new releases. Use it only for tests. Fix: remove test_server from "+o.Listener)
+	}
+	if lc != nil && lc.Add.TestServer {
+		d.note("add", "[add] test_server is on: /add may add recipes from http://127.0.0.1. Use it only for tests. Fix: remove test_server from the [add] table of "+o.Listener)
+	}
+	if lc != nil && lc.Add.Telegram {
+		var ps []string
+		for _, e := range lc.Add.TelegramAllow {
+			ps = append(ps, e.Repo+" ("+e.SignerWorkflow+")")
+		}
+		d.note("add", "[add] telegram is on: an approver with update = true may send the fields of an add from the chat, for recipes of "+strings.Join(ps, ", ")+". Whoever controls that Telegram account can add an instance of these projects after a tap (THREAT-MODEL.md T40). To turn it off, remove telegram from the [add] table of "+o.Listener)
 	}
 	if lc != nil && !o.Public {
 		d.updatesGH(ctx, lc)

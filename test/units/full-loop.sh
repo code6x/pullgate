@@ -56,6 +56,11 @@
 # 11. /doctor from Telegram.
 # 12. A manager instance (bootstrap --manager) adds an instance from a
 #    commit of a host repo and a tap, and the new instance asks.
+# 13. /add (DESIGN.md section 34): a request file of root, the question
+#    with the checked recipe, a tap, and the new instance is enabled and
+#    passes doctor. Then /add with fields from the fake chat: refused
+#    while [add] telegram is off, asked with the Telegram line and added
+#    when it is on.
 # After each loop, every message root wrote must have been read and sent
 # by the listener: the outbox is empty, and the listener logged no error
 # and no warning.
@@ -1078,6 +1083,12 @@ EOF
 	listener_polls
 	systemctl is-enabled --quiet pullgate-reboot.path || err "pullgate-reboot.path is not enabled"
 	systemctl is-enabled --quiet pullgate-reboot.timer || err "pullgate-reboot.timer is not enabled"
+	# The units of /add (DESIGN.md section 34) are new units too. With no
+	# request in /etc/pullgate/add, a run asks nothing and ends well.
+	systemctl is-enabled --quiet pullgate-add.path || err "pullgate-add.path is not enabled"
+	systemctl is-enabled --quiet pullgate-add.timer || err "pullgate-add.timer is not enabled"
+	systemctl start pullgate-add.service || err "pullgate-add.service failed with no request"
+	[ -d /var/lib/pullgate/_add ] || err "pullgate add made no state folder"
 	# One run makes the folders of /reboot, as the timer does after a boot.
 	systemctl start pullgate-reboot.service || err "pullgate-reboot.service failed before /reboot"
 	python3 -I -c 'import json, sys, urllib.request
@@ -1386,6 +1397,134 @@ done
 pullgate status "$mgr"
 pullgate status "$app"
 rm -rf "$hwork"
+
+# /add needs the binary under test and its units, and the kept pinned gh
+# of 8e: pullgate add checks a recipe with the gh of the host, and the
+# fake recipe passes only the fake gh.
+if [ -z "$update_to" ]; then
+	step "13. /add: skipped, it needs the kept gh of step 8e. Use --update-to"
+else
+	step "13. /add: a request of root, a tap, and the new instance; then /add with fields (the opt-in)"
+	# As in 8e: no /usr/bin/gh, so the kept pinned gh (the fake) checks.
+	if [ -e /usr/bin/gh ] || [ -L /usr/bin/gh ]; then
+		mv -f /usr/bin/gh /usr/bin/gh.full-loop
+	fi
+	gh_before="$(grep -c -F 'attestation verify' "$out/gh-calls" || true)"
+	# say TEXT: the fake owner sends TEXT.
+	say() {
+		python3 -I -c 'import json, sys, urllib.request
+urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % sys.argv[1], data=json.dumps({"text": sys.argv[2]}).encode(), method="POST"), timeout=5)' "$port" "$1"
+	}
+	# added APP: wait until /add added APP, then check its units and
+	# that its doctor passes.
+	added() {
+		if ! wait_text "<b>$1</b> is added" 240; then
+			journalctl --no-pager -o cat -u pullgate-add.service | tail -n 60 || true
+			pullgate status --add || true
+			die "/add did not add $1"
+		fi
+		grep -q "^instances = .*\"$1\"" /etc/pullgate/listener.toml || err "listener.toml does not list $1"
+		[ -f "/etc/pullgate/$1.recipe" ] || err "$1 has no recipe record"
+		systemctl is-enabled --quiet "pullgate-run@$1.timer" || err "the units of $1 are not enabled"
+		pullgate doctor "$1" >"$out/doctor-$1" 2>&1 || {
+			cat "$out/doctor-$1"
+			err "pullgate doctor $1 failed after /add"
+		}
+	}
+	rsum="$(cut -d ' ' -f 1 "$rweb/example-org/example-recipe/releases/download/v1.0.0/SHA256SUMS")"
+	add_repo="$src/add.git"
+	git init -q --bare "$add_repo"
+	git -C "$add_repo" symbolic-ref HEAD refs/heads/main
+	awork="$(mktemp -d)"
+	git -C "$awork" init -q
+	git -C "$awork" checkout -q -b main
+	printf 'a = 1\n' >"$awork/policy.toml"
+	git -C "$awork" add -A
+	git -C "$awork" -c user.name=test -c user.email=test@example.com commit -q -m 'the data of the added instances'
+	git -C "$awork" push -q "$add_repo" main
+	# The second add needs a repo of its own: a repo and folder that
+	# another instance uses is taken.
+	add_repo2="$src/add2.git"
+	git init -q --bare "$add_repo2"
+	git -C "$add_repo2" symbolic-ref HEAD refs/heads/main
+	git -C "$awork" push -q "$add_repo2" main
+	rm -rf "$awork"
+	cp -p /etc/pullgate/listener.toml "$out/listener-before-add"
+	# The recipe is on the fake release server on 127.0.0.1: only
+	# test_server allows that.
+	printf '\n[add]\ntest_server = true\n' >>/etc/pullgate/listener.toml
+	# 13a. A request file of root. The path unit starts pullgate add; the
+	# fake owner taps Apply on the question.
+	install -d -m 0700 /etc/pullgate/add
+	# First a request that is not root's: it is not used.
+	printf 'name = "example-other"\nrecipe = "%s"\nsha256 = "%s"\nrepo = "%s"\n' "$recipe_url" "$rsum" "$add_repo" >"$out/example-other.toml"
+	install -o nobody -m 0600 "$out/example-other.toml" /etc/pullgate/add/example-other.toml
+	systemctl start pullgate-add.service || err "pullgate-add.service failed on a request that is not root's"
+	journalctl --sync || true
+	journalctl --no-pager -o cat -u pullgate-add.service | grep -F "example-other.toml" | grep -q -F "is owned by uid" || err "a request that is not root's was not refused"
+	if pullgate status --add | grep -q -F "example-other"; then
+		err "a request that is not root's was looked at"
+	fi
+	rm -f /etc/pullgate/add/example-other.toml
+	cat >/etc/pullgate/add/example-file.toml.new <<EOF
+name = "example-file"
+recipe = "$recipe_url"
+sha256 = "$rsum"
+recipe_instance = "$name"
+repo = "$add_repo"
+EOF
+	chmod 0600 /etc/pullgate/add/example-file.toml.new
+	mv /etc/pullgate/add/example-file.toml.new /etc/pullgate/add/example-file.toml
+	if ! wait_text "add <b>example-file</b>: example-org/example-recipe v1.0.0 (its setup and apply run as root)" 120; then
+		journalctl --no-pager -o cat -u pullgate-add.path -u pullgate-add.service | tail -n 40 || true
+		die "no add question reached the fake Telegram"
+	fi
+	q="$(grep -F "add <b>example-file</b>" "$texts")"
+	printf '%s\n' "$q" | grep -q -F "$rsum" || err "the add question does not show the SHA-256"
+	printf '%s\n' "$q" | grep -q -F "verify-gh passed" || err "the add question does not show the verifier result"
+	[ "$(grep -c -F 'attestation verify' "$out/gh-calls" || true)" -gt "$gh_before" ] || err "the kept gh did not check the recipe of the add"
+	printf '%s\n' "$q" | grep -q -F "A local repo: no deploy key." || err "the add question does not say what key it uses"
+	if printf '%s\n' "$q" | grep -q -F "asked from Telegram"; then
+		err "a request of root is shown as from Telegram"
+	fi
+	added example-file
+	[ -f /etc/pullgate/add/example-file.toml.done ] || err "the done request was not marked done"
+	pullgate status --add | grep -q "example-file" || err "pullgate status --add does not show the add"
+	# 13b. The opt-in: /add with fields. Off first: refused with the
+	# fixed line, and nothing is asked.
+	listener_polls
+	systemctl restart pullgate-listen.service || err "the listener did not restart with [add]"
+	listener_polls
+	fields="$(printf '/add\nname = "example-chat"\nrecipe = "%s"\nsha256 = "%s"\nrecipe_instance = "%s"\nrepo = "%s"' "$recipe_url" "$rsum" "$name" "$add_repo2")"
+	say "$fields"
+	wait_text "telegram</code> is off" 60 || err "/add with fields was not refused with the opt-in off"
+	if [ -e /etc/pullgate/example-chat.toml ]; then
+		err "/add with fields added an instance with the opt-in off"
+	fi
+	# The add wrote listener.toml again, with [add] before other tables:
+	# the lines go into [add], not at the end.
+	sed -i '/^\[add\]$/a telegram = true' /etc/pullgate/listener.toml
+	sed -i '/^\[add\]$/a telegram_allow = [{ repo = "example-org/example-recipe" }]' /etc/pullgate/listener.toml
+	grep -q '^telegram = true$' /etc/pullgate/listener.toml || die "the opt-in is not in listener.toml"
+	listener_polls
+	systemctl restart pullgate-listen.service || err "the listener did not restart with [add] telegram"
+	listener_polls
+	say "$fields"
+	if ! wait_text "add <b>example-chat</b>: example-org/example-recipe v1.0.0" 120; then
+		journalctl --no-pager -o cat -u pullgate-add.service -u pullgate-listen.service | tail -n 40 || true
+		die "no add question for /add with fields reached the fake Telegram"
+	fi
+	grep -F "add <b>example-chat</b>" "$texts" | grep -q -F "⚠ asked from Telegram" || err "the question of /add with fields has no Telegram line"
+	added example-chat
+	journalctl --sync || true
+	if journalctl --no-pager -o cat -u pullgate-add.service | grep -E 'level=ERROR'; then
+		err "pullgate-add.service logged an error (above)"
+	fi
+	listener_read_all "after /add"
+	if [ -f /usr/bin/gh.full-loop ]; then
+		mv -f /usr/bin/gh.full-loop /usr/bin/gh
+	fi
+fi
 
 if [ "$fail" -ne 0 ]; then
 	exit 1

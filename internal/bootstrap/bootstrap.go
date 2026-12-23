@@ -74,6 +74,14 @@ type Options struct {
 	// runs doctor and enables the units at the end. cmd/pullgate always
 	// sets it; nil leaves both steps out (the tests of the other steps).
 	Setup *Setup
+	// KeyMade: pullgate add made NAME.key for its question (DESIGN.md
+	// section 34), so the key is recorded as made by this bootstrap.
+	KeyMade bool
+	// New: each instance must be new, with no NAME.toml and no recipe
+	// record, checked before the recipe is fetched and again right before
+	// its setup runs (pullgate add, DESIGN.md section 34). A kept config
+	// is refused.
+	New bool
 
 	// Recipe is --recipe URL: the instances come from a checked recipe
 	// (DESIGN.md section 20). Fetcher downloads it.
@@ -315,9 +323,30 @@ func (o *Options) check() error {
 
 func (o *Options) instanceConfig(name string) string { return filepath.Join(o.EtcDir, name+".toml") }
 
+// checkNew refuses an instance that is not new, when o.New is set.
+func (o *Options) checkNew(name string) error {
+	if !o.New {
+		return nil
+	}
+	for _, p := range []string{o.instanceConfig(name), recipe.RecordPath(o.EtcDir, name)} {
+		if _, err := os.Lstat(p); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("instance %s is not new: %s exists. Nothing of the recipe ran. Fix: choose another name, or remove the old instance first", name, p)
+		}
+	}
+	return nil
+}
+
 // Run is one "pullgate bootstrap".
 func Run(ctx context.Context, o *Options) error {
+	for _, in := range o.Instances {
+		if err := o.checkNew(in.Name); err != nil {
+			return err
+		}
+	}
 	if err := o.check(); err != nil {
+		return err
+	}
+	if err := o.checkBaseline(ctx); err != nil {
 		return err
 	}
 	if err := o.checkManagerGH(ctx); err != nil {
@@ -368,6 +397,9 @@ func Run(ctx context.Context, o *Options) error {
 	}
 	if rr != nil {
 		for _, in := range o.Instances {
+			if err := o.checkNew(in.Name); err != nil {
+				return err
+			}
 			if err := o.runSetup(ctx, in.Name, rr); err != nil {
 				return err
 			}
@@ -693,12 +725,12 @@ const GitHubKnownHosts = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnk
 const GitHubFingerprint = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"
 
 // sshHost is the host of an ssh URL (ssh://[user@]host[:port]/path or
-// user@host:path).
+// user@host:path). Its error never shows the URL: it may hold a password.
 func sshHost(raw string) (string, error) {
 	if strings.HasPrefix(raw, "ssh://") {
 		u, err := url.Parse(raw)
 		if err != nil || u.Hostname() == "" {
-			return "", fmt.Errorf("the url %q has no host", raw)
+			return "", errors.New("the repo URL has no good host. Fix: use ssh://user@host/path or user@host:path")
 		}
 		if p := u.Port(); p != "" && p != "22" {
 			return u.Hostname() + ":" + p, nil
@@ -710,7 +742,7 @@ func sshHost(raw string) (string, error) {
 		h = h[i+1:]
 	}
 	if h == "" {
-		return "", fmt.Errorf("the url %q has no host", raw)
+		return "", errors.New("the repo URL has no good host. Fix: use ssh://user@host/path or user@host:path")
 	}
 	return h, nil
 }
@@ -719,18 +751,20 @@ func sshHost(raw string) (string, error) {
 // text, one "type fingerprint" per key. A line that is not a key is an error.
 func Fingerprints(text string) ([]string, error) {
 	var out []string
-	for _, l := range strings.Split(text, "\n") {
+	// The errors name the line number only: the file may be a wrong one,
+	// and its text must not reach a log or a message.
+	for i, l := range strings.Split(text, "\n") {
 		l = strings.TrimSpace(l)
 		if l == "" || strings.HasPrefix(l, "#") {
 			continue
 		}
 		f := strings.Fields(l)
 		if len(f) < 3 {
-			return nil, fmt.Errorf("the line %q is not a known_hosts line (host type key)", l)
+			return nil, fmt.Errorf("line %d is not a known_hosts line (host type key)", i+1)
 		}
 		blob, err := base64.StdEncoding.DecodeString(f[2])
 		if err != nil {
-			return nil, fmt.Errorf("the key of the line for %q is not base64", f[0])
+			return nil, fmt.Errorf("the key of line %d is not base64", i+1)
 		}
 		sum := sha256.Sum256(blob)
 		out = append(out, f[1]+" SHA256:"+base64.RawStdEncoding.EncodeToString(sum[:]))
@@ -829,7 +863,7 @@ func (o *Options) deployKey(ctx context.Context, name, key string) error {
 		if err := os.Chmod(key, 0o600); err != nil {
 			return err
 		}
-		if created && o.Setup != nil {
+		if (created || o.KeyMade) && o.Setup != nil {
 			hash, err := owned.FileHash(key, o.Setup.UID)
 			if err != nil {
 				return fmt.Errorf("%s cannot be recorded safely. Fix: check the deploy key, then run pullgate bootstrap again", key)

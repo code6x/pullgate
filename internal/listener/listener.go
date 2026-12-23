@@ -282,7 +282,7 @@ func (l *Listener) Outbox(ctx context.Context) {
 	defer l.mu.Unlock()
 	names := append(slices.Clone(l.Cfg.Instances), spool.SelfName)
 	if !l.NoUpdate {
-		names = append(names, spool.RebootName)
+		names = append(names, spool.RebootName, spool.AddName)
 	}
 	if l.Cfg.HostCheck != nil {
 		names = append(names, spool.HostName)
@@ -350,7 +350,7 @@ instances:
 // removed without a send (DESIGN.md section 8). The updates of pullgate
 // itself have no receipts.
 func (l *Listener) receipt(d spool.Dirs, inst, name string, sent bool) {
-	if inst == spool.SelfName || inst == spool.HostName || inst == spool.RebootName {
+	if inst == spool.SelfName || inst == spool.HostName || inst == spool.RebootName || inst == spool.AddName {
 		return
 	}
 	if err := d.WriteReceipt(name, sent); err != nil {
@@ -373,6 +373,13 @@ func (l *Listener) badOutboxNotice(ctx context.Context, inst string) {
 	}
 	if inst == spool.RebootName {
 		text := "pullgate: a message about a reboot of the host could not be read and was removed. It may have been a question. To ask again, send <code>/reboot</code>."
+		if _, err := l.sendAll(ctx, l.recipients(inst, nil), text, nil, nil); err != nil {
+			l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
+		}
+		return
+	}
+	if inst == spool.AddName {
+		text := "pullgate: a message about an add of an instance could not be read and was removed. It may have been a question or a result. To see what happened, run as root: <code>pullgate status --add</code>. To ask again, send <code>/add</code>."
 		if _, err := l.sendAll(ctx, l.recipients(inst, nil), text, nil, nil); err != nil {
 			l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
 		}
@@ -421,6 +428,9 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			l.Log.Warn("a question expired before it could be sent, dropped", "instance", inst, "question", m.Question)
 			if inst == spool.SelfName {
 				return note("pullgate: a question about an update of pullgate expired before it could be sent. Send <code>/update</code> to ask again.")
+			}
+			if inst == spool.AddName {
+				return note("pullgate: a question about an add of an instance expired before it could be sent. Nothing was added. Send <code>/add</code> to ask again.")
 			}
 			if inst == spool.RebootName {
 				return note("pullgate: a question about a reboot of the host expired before it could be sent. Nothing was rebooted. Send <code>/reboot</code> to ask again.")
@@ -502,8 +512,12 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 		if q := l.find(inst, m.Question); q != nil {
 			cs = l.copies(q.MsgID, q.TextHash, q.Copies)
 		}
-		if len(cs) > 0 {
-			// The reply goes where the question went.
+		byFlag := inst == spool.AddName || inst == spool.SelfName || inst == spool.RebootName
+		if len(cs) > 0 && !byFlag {
+			// The reply goes where the question went. A result of an add,
+			// an update or a reboot goes to the approvers who have the
+			// flag now: one who lost it, or was removed, after the
+			// question gets no result.
 			chats = nil
 			for _, c := range cs {
 				chats = append(chats, c.Chat)
@@ -765,9 +779,11 @@ func (l *Listener) check(cq *telegram.CallbackQuery) (*Question, string, string)
 	switch {
 	case q.Instance == spool.SelfName && !l.commander(cq.From.ID):
 		return nil, "", "an update needs an approver with update = true"
+	case q.Instance == spool.AddName && !l.commander(cq.From.ID):
+		return nil, "", "an add needs an approver with update = true"
 	case q.Instance == spool.RebootName && !l.rebooter(cq.From.ID):
 		return nil, "", "a reboot needs an approver with reboot = true"
-	case q.Instance != spool.SelfName && q.Instance != spool.RebootName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
+	case q.Instance != spool.SelfName && q.Instance != spool.RebootName && q.Instance != spool.AddName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
 		return nil, "", "not an approver of this instance"
 	}
 	return q, action, ""
@@ -937,7 +953,7 @@ func (l *Listener) helpText() string {
 	}
 	lines := []string{"<b>pullgate</b> commands:"}
 	for _, c := range commands {
-		if !l.NoUpdate || (c.Do != doUpdate && c.Do != doReboot) {
+		if !l.NoUpdate || (c.Do != doUpdate && c.Do != doReboot && c.Do != doAdd) {
 			lines = append(lines, c.Help...)
 		}
 	}
@@ -1001,6 +1017,27 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 			l.sendReply(ctx, m, "/reboot is not supported on Windows.")
 		default:
 			l.reboot(ctx, m)
+		}
+		return
+	}
+	if why == doAdd {
+		switch {
+		case !l.commander(m.From.ID):
+			// Root checks it again: an add needs update = true.
+			l.Log.Info("message ignored", "reason", "/add needs an approver with update = true", "from", fromID(m))
+			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> in listener.toml may send /add.")
+		case l.NoUpdate:
+			l.sendReply(ctx, m, "/add is not supported on Windows.")
+		case m.Text != "/add" && !l.Cfg.Add.Telegram:
+			// With the opt-in off, the fields of an add never come
+			// from a message: root writes the request on the host
+			// (DESIGN.md section 34).
+			l.Log.Info("message ignored", "reason", "/add with words, and [add] telegram is off", "from", fromID(m))
+			l.sendReply(ctx, m, addNoFields)
+		case m.Text != "/add":
+			l.addFields(ctx, m)
+		default:
+			l.add(ctx, m)
 		}
 		return
 	}
@@ -1198,6 +1235,78 @@ func (l *Listener) reboot(ctx context.Context, m *telegram.Message) {
 	l.lastCheck[spool.RebootName] = now
 	l.Log.Info("reboot request taken", "from", fromID(m))
 	l.sendReply(ctx, m, "Asking the host about a reboot…")
+}
+
+// addNoFields is the reply to /add with words after it, when the opt-in
+// [add] telegram is off.
+const addNoFields = "An add takes no fields from a message on this host: <code>[add] telegram</code> is off. Root writes the request on the host, in <code>/etc/pullgate/add/NAME.toml</code>; then send <code>/add</code> alone, and a question shows the checked recipe before anything is added. To allow <code>/add</code> with fields, root sets <code>[add] telegram = true</code> and <code>telegram_allow</code> in listener.toml (DESIGN.md section 34)."
+
+// addFieldsForm is the reply to /add with words that are not key =
+// value lines on the lines after /add.
+const addFieldsForm = "Not sent: put the fields on the lines after <code>/add</code>, one <code>key = value</code> per line, as in a request file: <code>name</code>, <code>recipe</code>, <code>sha256</code>, <code>repo</code>, and the optional <code>recipe_instance</code>, <code>signer_workflow</code>, <code>branch</code> and <code>repo_dir</code>."
+
+// addFields writes the request of /add with fields (the opt-in [add]
+// telegram, DESIGN.md section 34): the lines after /add, as they came,
+// and the approver's ID. The listener checks only the form and the size;
+// root checks the opt-in, the approver, telegram_allow and every field
+// with the parser of a request file.
+func (l *Listener) addFields(ctx context.Context, m *telegram.Message) {
+	body, ok := strings.CutPrefix(m.Text, "/add\n")
+	switch {
+	case !ok || strings.TrimSpace(body) == "":
+		l.Log.Info("message ignored", "reason", "/add with words that are not fields", "from", fromID(m))
+		l.sendReply(ctx, m, addFieldsForm)
+		return
+	case len(body) > spool.MaxAddRequestBody:
+		l.Log.Info("message ignored", "reason", "/add with fields that are too large", "from", fromID(m))
+		l.sendReply(ctx, m, "Not sent: the fields are larger than "+strconv.Itoa(spool.MaxAddRequestBody)+" bytes, the most of a request file.")
+		return
+	}
+	if l.lastCheck == nil {
+		l.lastCheck = map[string]time.Time{}
+	}
+	now := l.now()
+	if d := now.Sub(l.lastCheck[spool.AddName]); d < CheckGap && d > -CheckGap {
+		l.Log.Info("message ignored", "reason", "a second /add within a few seconds", "from", fromID(m))
+		l.sendReply(ctx, m, "An /add was sent a few seconds ago. Wait for its answer.")
+		return
+	}
+	err := l.dirs(spool.AddName).WriteAddRequest(strconv.FormatInt(m.From.ID, 10), body)
+	switch {
+	case errors.Is(err, spool.ErrAddWaiting):
+		l.sendReply(ctx, m, "Not sent: an /add with fields waits for root already. Wait for its answer.")
+		return
+	case err != nil:
+		l.Log.Error("write the add request", "err", err)
+		l.sendReply(ctx, m, "Error: the /add request was not saved. pullgate-add.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-add.timer pullgate-add.path</code> and <code>systemctl start pullgate-add.service</code>, then send /add again.")
+		return
+	}
+	l.lastCheck[spool.AddName] = now
+	l.Log.Info("add request with fields taken", "from", fromID(m), "bytes", len(body))
+	l.sendReply(ctx, m, "Sent to root. Root checks the fields and the recipe; then a question shows what Apply adds.")
+}
+
+// add writes the request of /add (DESIGN.md section 34): the fixed
+// command "add" and the approver's ID, nothing from the message. Root
+// looks at its own request files and asks; the listener adds nothing.
+func (l *Listener) add(ctx context.Context, m *telegram.Message) {
+	if l.lastCheck == nil {
+		l.lastCheck = map[string]time.Time{}
+	}
+	now := l.now()
+	if d := now.Sub(l.lastCheck[spool.AddName]); d < CheckGap && d > -CheckGap {
+		l.Log.Info("message ignored", "reason", "a second /add within a few seconds", "from", fromID(m))
+		l.sendReply(ctx, m, "A look for add requests was asked a few seconds ago. Wait for its answer.")
+		return
+	}
+	if err := l.dirs(spool.AddName).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
+		l.Log.Error("write the add request", "err", err)
+		l.sendReply(ctx, m, "Error: the /add request was not saved. pullgate-add.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-add.timer pullgate-add.path</code> and <code>systemctl start pullgate-add.service</code>, then send /add again.")
+		return
+	}
+	l.lastCheck[spool.AddName] = now
+	l.Log.Info("add request taken", "from", fromID(m))
+	l.sendReply(ctx, m, "Looking for add requests on the host…")
 }
 
 // rebootNotSaved is the reply when the request of /reboot cannot be
