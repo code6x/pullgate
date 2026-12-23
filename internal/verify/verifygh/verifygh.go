@@ -89,14 +89,18 @@ func (i *Impl) Verify(ctx context.Context, in verify.In) verify.Out {
 			return refuse("%v", err)
 		}
 	}
-	if err := checkGH(ctx, s.GH, i.OwnGroup, i.proxy()); err != nil {
+	proxy, err := i.proxy()
+	if err != nil {
+		return refuse("%v", err)
+	}
+	if err := checkGH(ctx, s.GH, i.OwnGroup, proxy); err != nil {
 		return refuse("%v", err)
 	}
 	if err := verify.CheckIn(in); err != nil {
 		return refuse("%v", err)
 	}
 	// The file comes after "--", so gh never reads it as an option.
-	out, err := run(ctx, i.OwnGroup, i.proxy(), s.GH, "attestation", "verify", "--bundle", in.Evidence,
+	out, err := run(ctx, i.OwnGroup, proxy, s.GH, "attestation", "verify", "--bundle", in.Evidence,
 		"--repo", p.Repository, "--cert-identity", p.GitHubIdentity(), "--cert-oidc-issuer", p.Issuer,
 		"--deny-self-hosted-runners", "--format", "json", "--", in.File)
 	if err != nil {

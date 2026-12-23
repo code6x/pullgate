@@ -27,8 +27,30 @@ func TestProxyEnv(t *testing.T) {
 		{"https_proxy before all_proxy", map[string]string{"https_proxy": "http://a.example:1", "http_proxy": "http://h.example:1", "all_proxy": "http://c.example:1"},
 			[]string{"https_proxy=http://a.example:1", "http_proxy=http://h.example:1"}},
 	} {
-		if got := proxyEnv(func(k string) string { return tt.env[k] }); !slices.Equal(got, tt.want) {
-			t.Errorf("%s: got %q, want %q", tt.name, got, tt.want)
+		if got, err := proxyEnv(func(k string) string { return tt.env[k] }); err != nil || !slices.Equal(got, tt.want) {
+			t.Errorf("%s: got %q, %v, want %q", tt.name, got, err, tt.want)
+		}
+	}
+	for _, good := range []string{"proxy.example:3128", "http://u:p%40x@proxy.example:3128/", "socks5h://proxy.example:1080", "http://[::1]:3128"} {
+		if !proxyURL(good) {
+			t.Errorf("%q is refused", good)
+		}
+	}
+}
+
+// A proxy URL that Go cannot read, or reads in another way, never comes to
+// gh, and the error does not show it.
+func TestBadProxyIsRefused(t *testing.T) {
+	for _, bad := range []string{"http://made-up-user:p%zz@proxy.example:1", "http://made-up-user:12/34@proxy.example:3128", "http://made-up-user:12?4@proxy.example:1",
+		"http://made-up-user:12#4@proxy.example:1", "ftp://made-up-user@proxy.example:1", "http://"} {
+		t.Setenv("https_proxy", bad)
+		gh, dir := fakeGH(t, MinGH)
+		out := (&Impl{OwnGroup: true, Proxy: true}).Verify(context.Background(), verify.In{Policy: verifytest.GitHubPolicy, Settings: settingsOf(gh)})
+		if out.OK || !strings.Contains(out.Reason, "https_proxy is not a proxy URL") || strings.Contains(out.Reason, "made-up-user") {
+			t.Errorf("%q: %+v", bad, out)
+		}
+		if _, err := os.Stat(filepath.Join(dir, "env")); err == nil {
+			t.Errorf("%q: gh ran", bad)
 		}
 	}
 }
@@ -94,7 +116,7 @@ func TestErrorHidesTheProxyLogin(t *testing.T) {
 	if err == nil {
 		t.Fatal("no error")
 	}
-	for _, s := range []string{"p%40ss", "p@ss", "made-up-user:"} {
+	for _, s := range []string{"p%40ss", "p@ss", "made-up-user"} {
 		if strings.Contains(err.Error(), s) {
 			t.Fatalf("the error shows %q: %v", s, err)
 		}

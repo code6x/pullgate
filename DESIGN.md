@@ -1669,9 +1669,10 @@ so a host that reaches GitHub only through a proxy can still update
 (TLS, the SHA-256 and the attestation protect what comes through it).
 `verify-release` gives gh the same proxy (`https_proxy`, `http_proxy` and
 `no_proxy`, with the values that curl would pick; `all_proxy` becomes
-`https_proxy`, because gh does not know it) and no other variable of its
-environment: gh gets the trusted root of Sigstore online. An error of gh
-never shows the login of the proxy. Recipe fetches give gh no proxy
+`https_proxy` and `http_proxy`, because gh does not know it) and no other
+variable of its environment: gh gets the trusted root of Sigstore online.
+A value that is not a plain proxy URL is refused, and the login of the
+proxy is removed from the errors of gh. Recipe fetches give gh no proxy
 (section 19).
 These steps have 8 minutes and `install.sh` then 12: together the 20
 minutes that `install.sh` had for its downloads before. Without
