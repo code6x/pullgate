@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -350,6 +351,32 @@ func TestApproverRemove(t *testing.T) {
 	}
 }
 
+// TestRemoveKeepsAdd: remove keeps the [add] table of root as it is,
+// before and after the tables that it cuts.
+func TestRemoveKeepsAdd(t *testing.T) {
+	const add = "\n[add]\ntelegram = true\ntelegram_allow = [{ repo = \"example-org/example-recipe\" }]\n"
+	for _, first := range []bool{true, false} {
+		f := newPairFx(t, "")
+		if first {
+			f.write(f.read() + add)
+		}
+		f.withSecondAdmin()
+		if !first {
+			f.write(f.read() + add)
+		}
+		want := f.load().Add
+		if !want.Telegram || len(want.TelegramAllow) != 1 {
+			t.Fatalf("the test needs the opt-in on: %+v", want)
+		}
+		if err := f.remove("second-admin", ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.load().Add; !reflect.DeepEqual(got, want) || !strings.Contains(f.read(), add) {
+			t.Fatalf("[add] changed: %+v\n%s", got, f.read())
+		}
+	}
+}
+
 // TestApproverRemoveRefuses: a person whom an instance names, a name that
 // is not there, and tables that the command cannot cut write nothing and
 // restart nothing.
@@ -580,7 +607,8 @@ func TestApproverRemoveWarnsOfTheFlags(t *testing.T) {
 			if err := f.remove("second-admin", ""); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(f.out.String(), "WARNING: no approver has "+key+" = true") {
+			what := map[string]string{"update": "/update or /add.", "reboot": "/reboot."}[key]
+			if !strings.Contains(f.out.String(), "WARNING: no approver has "+key+" = true any more, so nobody can approve "+what) {
 				t.Fatalf("a warning:\n%s", f.out.String())
 			}
 			if _, ok := f.load().ApproverFor("telegram", "444"); ok {

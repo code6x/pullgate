@@ -37,8 +37,9 @@ func (l *Listener) chatOK(chat, from int64) bool {
 // message of an instance without them (root could not load the
 // approvers, an older pullgate, an outbox file that cannot be read) goes
 // only to the approvers with update = true, never to every approver. An
-// update and a reboot go only to the approvers with update = true and
-// reboot = true; a notice of the host check to every approver.
+// update and an add of an instance go only to the approvers with
+// update = true, a reboot only to those with reboot = true, and a notice
+// of the host check goes to every approver.
 func (l *Listener) recipients(inst string, ids []string) []int64 {
 	if !l.Cfg.PrivateChats {
 		return []int64{l.Cfg.ChatID}
@@ -48,9 +49,9 @@ func (l *Listener) recipients(inst string, ids []string) []int64 {
 		if a.Channel != l.channel() {
 			continue
 		}
-		instance := inst != spool.SelfName && inst != spool.RebootName && inst != spool.HostName
+		instance := inst != spool.SelfName && inst != spool.AddName && inst != spool.RebootName && inst != spool.HostName
 		switch {
-		case inst == spool.SelfName && !a.Update,
+		case (inst == spool.SelfName || inst == spool.AddName) && !a.Update,
 			inst == spool.RebootName && !a.Reboot,
 			instance && len(ids) > 0 && !slices.Contains(ids, a.ID),
 			instance && len(ids) == 0 && !a.Update:

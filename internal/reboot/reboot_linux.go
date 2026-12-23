@@ -716,56 +716,79 @@ func (c *capBuf) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// lockAll takes the lock of every instance, of the updates of pullgate
-// and of the host check. It waits for a busy lock at most LockWait in
+// lockAll takes the lock of every instance, of the adds of instances
+// (an add runs a recipe's setup as root), of the updates of pullgate and
+// of the host check. It waits for a busy lock at most LockWait in
 // all. why is "" when it holds them all and no apply is in progress; else
 // the caller closes the locks and reboots nothing. An instance that never
 // ran has no lock file yet, and nothing applied: it is skipped.
+// The lock of the adds comes first. When it holds the lock of the
+// updates, it tries again each lock that had no file before, and lists
+// the instances again: an add that started, or an instance that an add or
+// a bootstrap finished while root waited, is locked too.
 func (r *Rebooter) lockAll(ctx context.Context) ([]*os.File, string) {
 	until := time.Now().Add(durOr(r.LockWait, DefaultLockWait))
 	var locks []*os.File
 	type part struct{ dir, what string }
-	var parts []part
-	seen := map[string]bool{}
-	for _, n := range r.instances() {
-		seen[n] = true
-		parts = append(parts, part{n, "instance " + n})
-	}
-	parts = append(parts, part{spool.SelfName, "an update of pullgate"}, part{state.HostDirName, "the host check"})
-	for _, p := range parts {
+	held := map[string]bool{} // the folders whose lock it holds
+	lock := func(p part, instance bool) string {
+		if held[p.dir] {
+			return ""
+		}
 		sd := state.Dir{Path: filepath.Join(r.StateBase, p.dir)}
-		got := false
 		for {
 			l, err := sd.LockReadOnly()
 			if err == nil {
 				locks = append(locks, l)
-				got = true
+				held[p.dir] = true
 				break
 			}
 			if errors.Is(err, fs.ErrNotExist) {
 				break
 			}
 			if !errors.Is(err, state.ErrBusy) {
-				return locks, "the lock of " + p.what + " cannot be taken (" + err.Error() + ")"
+				return "the lock of " + p.what + " cannot be taken (" + err.Error() + ")"
 			}
 			if time.Now().After(until) {
-				return locks, p.what + " is still busy after " + durText(durOr(r.LockWait, DefaultLockWait)) + " (a run, an apply, an update or a host check holds its lock)"
+				return p.what + " is still busy after " + durText(durOr(r.LockWait, DefaultLockWait)) + " (a run, an apply, an add, an update or a host check holds its lock)"
 			}
 			select {
 			case <-ctx.Done():
-				return locks, "stopped while waiting for " + p.what
+				return "stopped while waiting for " + p.what
 			case <-time.After(200 * time.Millisecond):
 			}
 		}
-		if !got || !seen[p.dir] {
-			continue // no lock file, or not an instance
+		if !held[p.dir] || !instance {
+			return "" // no lock file, or not an instance
 		}
 		st, err := sd.Load()
 		if err != nil {
-			return locks, "the state of " + p.what + " cannot be read (" + err.Error() + ")"
+			return "the state of " + p.what + " cannot be read (" + err.Error() + ")"
 		}
 		if st.InProgress != nil {
-			return locks, "an apply of " + p.what + " is in progress, or was cut off (phase " + st.InProgress.Phase + "). Fix: see pullgate status " + p.dir + "; if that instance is gone, move " + sd.Path + " out of " + r.StateBase
+			return "an apply of " + p.what + " is in progress, or was cut off (phase " + st.InProgress.Phase + "). Fix: see pullgate status " + p.dir + "; if that instance is gone, move " + sd.Path + " out of " + r.StateBase
+		}
+		return ""
+	}
+	instances := func() string {
+		for _, n := range r.instances() {
+			if why := lock(part{n, "instance " + n}, true); why != "" {
+				return why
+			}
+		}
+		return ""
+	}
+	adds := func() string { return lock(part{spool.AddName, "an add of an instance"}, false) }
+	for _, step := range []func() string{
+		adds,
+		instances,
+		func() string { return lock(part{spool.SelfName, "an update of pullgate"}, false) },
+		adds,
+		instances,
+		func() string { return lock(part{state.HostDirName, "the host check"}, false) },
+	} {
+		if why := step(); why != "" {
+			return locks, why
 		}
 	}
 	return locks, ""

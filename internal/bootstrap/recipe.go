@@ -481,6 +481,9 @@ func Preflight(ctx context.Context, o *Options) (*Preview, error) {
 	if err := o.check(); err != nil {
 		return nil, err
 	}
+	if err := o.checkBaseline(ctx); err != nil {
+		return nil, err
+	}
 	rr, err := o.fetchRecipe(ctx)
 	if err != nil {
 		return nil, err

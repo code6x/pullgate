@@ -1188,8 +1188,8 @@ id = "987654321"
 Each approver of an instance then gets its questions, replies and
 notices in their own chat with the bot. A tap or a command counts only
 there. The first tap wins: every copy shows "Apply tapped by NAME." and
-loses its buttons. Messages about `/update` go only to approvers with
-`update = true`, and about `/reboot` only to those with `reboot = true`.
+loses its buttons. Messages about `/update` and `/add` go only to approvers
+with `update = true`, and about `/reboot` only to those with `reboot = true`.
 Each approver must send `/start` to the bot once, so that the bot may
 write to them. `pullgate doctor --telegram` checks each chat. Do not run
 two channels with the same bot: taps get lost.
@@ -1204,7 +1204,7 @@ pullgate approver remove second-admin            # --channel telegram
 `pair` stops the channel for at most 10 minutes, prints a one-time
 code, and waits for it in a private chat with the bot (never a group).
 The person who sends it becomes the approver `second-admin`: nobody
-types an ID. Without `--update` they cannot approve `/update`.
+types an ID. Without `--update` they cannot approve `/update` or `/add`.
 `remove` takes out the `[[approver]]` and its `[[passkey]]` tables. It
 refuses while an instance config names the person in `approvers`, and
 says which file. `pair` starts the channel again if it ran before, and

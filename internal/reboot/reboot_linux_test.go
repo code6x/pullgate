@@ -527,6 +527,68 @@ func TestUnlistedInstanceIsLocked(t *testing.T) {
 	}
 }
 
+// TestAnInstanceAddedWhileRootWaits: an instance that an add or a
+// bootstrap finished while the reboot waited for its lock is locked too,
+// so an apply of it holds the reboot back.
+func TestAnInstanceAddedWhileRootWaits(t *testing.T) {
+	for _, c := range []struct {
+		dir    string // the lock that root waits for
+		folder bool   // the new folder is there before, with no lock file
+		added  string // the folder that gets a busy lock meanwhile
+		what   string
+	}{
+		{spool.AddName, false, "web", "instance web"},
+		{spool.SelfName, false, "web", "instance web"},
+		{spool.SelfName, true, "web", "instance web"},
+		{spool.SelfName, false, spool.AddName, "an add of an instance"},
+	} {
+		dir := c.dir
+		f := newFix(t)
+		f.r.LockWait = 2 * time.Second
+		sd := state.Dir{Path: filepath.Join(f.r.StateBase, dir)}
+		if err := os.Mkdir(sd.Path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		nd := state.Dir{Path: filepath.Join(f.r.StateBase, c.added)}
+		if c.folder {
+			if err := os.Mkdir(nd.Path, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		q := f.ask(owner)
+		f.tap(q.Code, "apply", owner)
+		l, err := sd.Lock(false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		done := make(chan error, 1)
+		var web *os.File
+		go func() {
+			time.Sleep(400 * time.Millisecond)
+			var err error
+			if !c.folder {
+				err = os.Mkdir(nd.Path, 0o700)
+			}
+			if err == nil {
+				web, err = nd.Lock(false) // its first run
+			}
+			_ = l.Close()
+			done <- err
+		}()
+		res := f.run(context.Background())
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		_ = web.Close()
+		if res != ResRefused || len(f.commands()) != 0 {
+			t.Fatalf("%s: got %s", dir, res)
+		}
+		if ms := f.out(); len(ms) == 0 || !has(ms[len(ms)-1], c.what+" is still busy") {
+			t.Fatalf("%+v: the reply: %+v", c, ms)
+		}
+	}
+}
+
 // TestManyInstancesFit: a long list of busy instances is cut.
 func TestManyInstancesFit(t *testing.T) {
 	f := newFix(t)
@@ -616,10 +678,10 @@ func TestApplyInProgressIsRefused(t *testing.T) {
 	}
 }
 
-// TestUpdateAndHostCheckLocks: a running update of pullgate or host
-// check holds the reboot back too.
-func TestUpdateAndHostCheckLocks(t *testing.T) {
-	for _, dir := range []string{spool.SelfName, state.HostDirName} {
+// TestUpdateAddAndHostCheckLocks: a running update of pullgate, add of an
+// instance or host check holds the reboot back too.
+func TestUpdateAddAndHostCheckLocks(t *testing.T) {
+	for _, dir := range []string{spool.SelfName, spool.AddName, state.HostDirName} {
 		f := newFix(t)
 		sd := state.Dir{Path: filepath.Join(f.r.StateBase, dir)}
 		if err := os.Mkdir(sd.Path, 0o700); err != nil {

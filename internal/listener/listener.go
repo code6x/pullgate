@@ -380,7 +380,7 @@ func (l *Listener) badOutboxNotice(ctx context.Context, inst string) {
 	}
 	if inst == spool.AddName {
 		text := "pullgate: a message about an add of an instance could not be read and was removed. It may have been a question or a result. To see what happened, run as root: <code>pullgate status --add</code>. To ask again, send <code>/add</code>."
-		if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, text, nil, 0); err != nil {
+		if _, err := l.sendAll(ctx, l.recipients(inst, nil), text, nil, nil); err != nil {
 			l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
 		}
 		return
@@ -430,8 +430,7 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 				return note("pullgate: a question about an update of pullgate expired before it could be sent. Send <code>/update</code> to ask again.")
 			}
 			if inst == spool.AddName {
-				_, err := l.TG.SendMessage(ctx, chat, "pullgate: a question about an add of an instance expired before it could be sent. Nothing was added. Send <code>/add</code> to ask again.", nil, 0)
-				return err
+				return note("pullgate: a question about an add of an instance expired before it could be sent. Nothing was added. Send <code>/add</code> to ask again.")
 			}
 			if inst == spool.RebootName {
 				return note("pullgate: a question about a reboot of the host expired before it could be sent. Nothing was rebooted. Send <code>/reboot</code> to ask again.")
@@ -513,8 +512,12 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 		if q := l.find(inst, m.Question); q != nil {
 			cs = l.copies(q.MsgID, q.TextHash, q.Copies)
 		}
-		if len(cs) > 0 {
-			// The reply goes where the question went.
+		byFlag := inst == spool.AddName || inst == spool.SelfName || inst == spool.RebootName
+		if len(cs) > 0 && !byFlag {
+			// The reply goes where the question went. A result of an add,
+			// an update or a reboot goes to the approvers who have the
+			// flag now: one who lost it, or was removed, after the
+			// question gets no result.
 			chats = nil
 			for _, c := range cs {
 				chats = append(chats, c.Chat)

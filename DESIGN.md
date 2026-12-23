@@ -4631,14 +4631,17 @@ private_chats = true          # instead of chat_id
   IDs (from an older pullgate, when root could not load the approvers,
   or the notice about an outbox file that cannot be read) goes only to
   the approvers with `update = true`, never to every approver. A message about an update of pullgate
-  goes only to the approvers with `update = true`, one about a reboot
+  or an add of an instance (section 34) goes only to the approvers with
+  `update = true`, one about a reboot
   only to those with `reboot = true`, and a notice of the host check to
   every approver of the channel.
 - **Copies.** The channel keeps every copy of a question (and of a
   drift notice): the chat, the message ID and the SHA-256 of the text
   that Telegram gave back (`copies` in its state). A reply goes to each
   chat of the question, as a reply to the copy there; an edit changes
-  every copy.
+  every copy. A result of an update, a reboot or an add goes only to the
+  approvers who have the flag (`update` or `reboot`) when it is sent: a
+  person who lost the flag after the question gets no result.
 - **A tap counts only in the tapper's own private chat:** `chat.id` is
   `from.id` (a group's ID is below 0), on the copy that the channel sent
   to that chat, with all other checks of section 9. The first tap wins:
@@ -4733,7 +4736,8 @@ private_chats = true          # instead of chat_id
   loads for each run, so root refuses them at once.
 - When no approver with `update = true` (or `reboot = true`) is left, it
   still removes the person (a lost phone must be easy to remove) and
-  prints a warning: nobody can approve `/update` (or `/reboot`) then.
+  prints a warning: nobody can approve `/update` and `/add` (or
+  `/reboot`) then.
 
 After an edit of `listener.toml` by hand, restart the channel units.
 
@@ -5265,9 +5269,13 @@ runs every 5 minutes): "Expired: … Nothing was rebooted."
    then it could not tell that the host came back;
 2. takes the lock of every instance of the host (those of
    `listener.toml`, every instance config in `/etc/pullgate`, and every
-   folder of `/var/lib/pullgate` with an instance name), of the updates
+   folder of `/var/lib/pullgate` with an instance name), of the adds
+   (`_add/lock`, section 34: an add runs a setup as root), of the updates
    (`_update/lock`, which bootstrap takes too) and of the host check
-   (`_host/lock`). It waits for a busy lock, at most 5 minutes in all;
+   (`_host/lock`). The lock of the adds comes first. When root holds the
+   lock of the updates, it tries again each lock that had no file, and
+   lists the instances again, so an instance that was added while root
+   waited is locked too. It waits for a busy lock, at most 5 minutes in all;
    then it refuses ("instance NAME is still busy after 5 minutes"). An
    instance that never ran has no lock file and nothing applied: it is
    skipped (code6x/pullgate#179 tracks the first run of a new
@@ -5416,7 +5424,8 @@ URL (`http://127.0.0.1:PORT`) is refused unless `listener.toml` has
 
 **The listener** handles `/add` as `/update`: only exactly `/add`, from
 an approver of the channel with `update = true`, in the chat of the
-channel, not edited. It writes the check request `_add/check/request`
+channel (with `private_chats`, the sender's own private chat, section
+30), not edited. It writes the check request `_add/check/request`
 with the fixed command `add` and the approver's ID, nothing else. At most
 one in 10 seconds; it replies "Looking for add requests on the host…".
 With the opt-in off (the default), `/add` with any words after it writes
@@ -5444,7 +5453,9 @@ requests and the taps of every channel. Then:
    most 24 of these checks run in 24 hours. A `known_hosts` file must be
    a file of root that group and others cannot write, in safe folders,
    at most 64 KiB;
-   the question shows its path, and Apply needs the same content. Then
+   the question shows its path, and Apply needs the same content. A
+   `listener.toml` that differs from what bootstrap recorded is refused
+   here too, because the add could not write the new name to it. Then
    the steps 1
    to 3 of section 20: the recipe URL, the gh (section 19), SHA256SUMS,
    the pinned SHA-256, verify-gh, the unpack, and the config made from

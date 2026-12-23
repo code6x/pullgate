@@ -12,6 +12,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/owned"
+	"github.com/code6x/pullgate/internal/testgit"
 )
 
 func TestBootstrapRecordsOwnedFiles(t *testing.T) {
@@ -142,5 +143,54 @@ func TestKeyMadeIsRecorded(t *testing.T) {
 		if _, ok := entries["config-repo.key"]; ok != made {
 			t.Fatalf("KeyMade %v: recorded %v", made, ok)
 		}
+	}
+}
+
+// TestAddDriftStopsBeforeTheSetup: a listener.toml that differs from the
+// baseline stops the checks before the question of pullgate add, and a
+// bootstrap --add, before the recipe's setup runs.
+func TestAddDriftStopsBeforeTheSetup(t *testing.T) {
+	for name, run := range map[string]func(*Options) error{
+		"preflight": func(o *Options) error { _, err := Preflight(context.Background(), o); return err },
+		"run":       func(o *Options) error { return Run(context.Background(), o) },
+	} {
+		f := newRecipeFx(t, recipeFiles(), "--add")
+		f.o.TokenStdin, f.o.APIURL = false, DefaultAPI
+		f.paired()
+		dir := f.o.Setup.StateDir
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := owned.Save(dir, map[string]string{"listener.toml": strings.Repeat("0", 64)}); err != nil {
+			t.Fatal(err)
+		}
+		if err := run(f.o); err == nil || !strings.Contains(err.Error(), "differs from what bootstrap recorded") {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, p := range []string{filepath.Join(f.etc, "config-repo.toml"), filepath.Join(f.o.Fetcher.Dir, "..", "setup.out"), f.versionDir()} {
+			if _, err := os.Lstat(p); err == nil {
+				t.Fatalf("%s: %s was written", name, p)
+			}
+		}
+	}
+}
+
+// TestAddRefusesALinkedStateFolder: the check of the baseline writes
+// nothing behind a state folder that is a link.
+func TestAddRefusesALinkedStateFolder(t *testing.T) {
+	f := newRecipeFx(t, recipeFiles(), "--add")
+	f.o.TokenStdin, f.o.APIURL = false, DefaultAPI
+	f.paired()
+	target := t.TempDir()
+	link := filepath.Join(testgit.PrivateDir(t), "state")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	f.o.Setup.StateDir = link
+	if _, err := Preflight(context.Background(), f.o); err == nil {
+		t.Fatal("a linked state folder must be refused")
+	}
+	if es, err := os.ReadDir(target); err != nil || len(es) != 0 {
+		t.Fatalf("something was written behind the link: %v %v", es, err)
 	}
 }

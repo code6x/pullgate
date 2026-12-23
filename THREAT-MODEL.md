@@ -1905,8 +1905,8 @@ host never falls back to `chat` silently.
 
 - **Approvers have the owner's power.** An approver can approve every
   instance whose `approvers` holds them (by default every instance), and
-  can pause, resume and check them. Only `/update` needs `update = true`
-  and `/reboot` needs `reboot = true`. Each approver is one more phone
+  can pause, resume and check them. Only `/update` and `/add` need
+  `update = true`, and `/reboot` needs `reboot = true`. Each approver is one more phone
   that can approve a change that root applies. Keep the list short, and
   use `approvers` in an instance config to narrow it.
 - **A planted approver.** An `[[approver]]` typed by hand can carry an
@@ -1932,7 +1932,7 @@ host never falls back to `chat` silently.
   instance could no longer be approved (for example the only passkey of
   a `signed` instance), and names the file. It does not refuse when no
   approver with `update` or `reboot` is left (a lost phone must be easy
-  to remove): it warns that nobody can approve `/update` or `/reboot`
+  to remove): it warns that nobody can approve `/update`, `/add` or `/reboot`
   until one is set.
 - **A removed approver.** `pullgate approver remove` restarts the
   channel units, so the old buttons and commands of the person do
@@ -2134,7 +2134,7 @@ of the host for a while. The risks:
   can change `listener.toml` (T5).
 - **A reboot cuts an apply.** Root takes the lock of every instance of
   the host (of `listener.toml`, of each instance config, and of each
-  state folder), of the updates and of the host check; it waits at most
+  state folder), of the adds, of the updates and of the host check; it waits at most
   5 minutes, then refuses. An apply in progress, cut off, or staged for a
   boot refuses the reboot too. Root keeps the locks until the shutdown
   stops it. Two gaps remain, and in both the state of the cut apply
