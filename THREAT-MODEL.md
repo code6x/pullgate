@@ -1417,10 +1417,6 @@ runs as the user of the command (root for `apply` and `health`): it is
 trusted like the tool itself, so the owner pins an outside one by its
 SHA-256 and reads it first.
 
-The MySQL backup requires a TCP host and refuses socket URLs. Dump and
-restore use TCP even for `localhost`, where the client could otherwise
-ignore the port and use a different server on the local socket.
-
 *The backup adapters.* The same rules: a name (`backups/NAME`) or a path
 in the host settings, pinned by `backup_sha256`, never chosen by a commit.
 `preview` runs as the check user with no URL. `create` and `verify` run as
@@ -1439,6 +1435,11 @@ check finds no secret in it; the adapter's stderr itself goes to the log
 of the apply, as the output of the migration tool does.
 `prune` of the shipped adapters removes only files with the exact backup
 name in the folder of the instance.
+
+The MySQL backup requires a TCP host and refuses socket URLs. The dump
+uses TCP, and the printed restore command asks for TCP, even for
+`localhost`: the client could otherwise ignore the port and use a
+different server on the local socket.
 
 *Left.* The warnings are text matches; they also fire on words in
 comments and strings, so they are hard to hide, but SQL built at run time
