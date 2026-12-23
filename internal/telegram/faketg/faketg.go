@@ -43,6 +43,8 @@ type Server struct {
 	Refuse int
 	// RefuseChats makes sendMessage fail in one chat with an error code.
 	RefuseChats map[int64]int
+	// RefuseEdits is RefuseChats for editMessageText.
+	RefuseEdits map[int64]int
 	// NoChat makes getChat fail, as for a chat the bot cannot reach.
 	NoChat bool
 	// BotID is the ID that getMe gives; 0 is 1.
@@ -174,7 +176,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sent := Sent{Method: method, Chat: num("chat_id"), Text: str("text")}
-		if code := s.RefuseChats[sent.Chat]; code != 0 && method == "sendMessage" {
+		refuse := s.RefuseChats
+		if method == "editMessageText" {
+			refuse = s.RefuseEdits
+		}
+		if code := refuse[sent.Chat]; code != 0 {
 			s.mu.Unlock()
 			writeJSON(w, map[string]any{"ok": false, "error_code": code, "description": "refused by the fake for this chat"})
 			return

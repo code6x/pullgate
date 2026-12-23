@@ -118,7 +118,15 @@ type Listener struct {
 	// it. Not in the state file: an older pullgate refuses unknown
 	// fields there, so a downgrade still reads it.
 	decidedBy map[string]string
+	// delivered: in memory, the copies that were sent (or edited) of an
+	// outbox file that is still there, by fileKey. A new try skips these
+	// chats, so a chat that failed, a state that cannot be saved or a
+	// file that cannot be removed never sends a message twice.
+	delivered map[string][]Copy
 }
+
+// fileKey is the key of an outbox file in delivered.
+func fileKey(inst, file string) string { return inst + "/" + file }
 
 // qkey is the key of a question in decidedBy.
 func qkey(q *Question) string { return q.Instance + "/" + strconv.FormatInt(q.ID, 10) }
@@ -315,7 +323,7 @@ instances:
 				}
 				continue
 			}
-			err := l.send(ctx, inst, f.Message)
+			err := l.send(ctx, inst, f.Name, f.Message)
 			var ae *telegram.APIError
 			sent := err == nil
 			switch {
@@ -330,20 +338,34 @@ instances:
 				continue instances // keep the order of this instance: try this one again first
 			}
 			// Save first: a question whose code is not saved could never
-			// be answered. A repeated ask is safe (find skips it).
+			// be answered. A repeated try is safe (find and delivered skip
+			// what was sent). A message that changes no state does not
+			// wait for the save.
 			if err := l.save(); err != nil {
-				l.Log.Error("save the listener state", "err", err)
-				return
+				l.Log.Error("save the listener state. Fix: check the free disk space and the folder of state_file", "err", err)
+				if changesState(f.Message.Kind) {
+					continue instances // the file stays, and the order of this instance
+				}
 			}
 			// The receipt before the removal: root logs "asked" only after
 			// it. A receipt for a file that stays is written again, the
 			// same, next round.
 			l.receipt(d, inst, f.Name, sent)
-			if err := d.Done(f.Name); err != nil {
+			if err := d.Done(f.Name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				l.Log.Warn("remove an outbox file", "instance", inst, "err", err)
+				continue
 			}
+			delete(l.delivered, fileKey(inst, f.Name))
 		}
 	}
+}
+
+// changesState reports whether a message of the kind changes the
+// listener's state, so that its outbox file must stay until the state is
+// saved: a question, an edit (it closes a question) and a notice with a
+// button.
+func changesState(kind string) bool {
+	return kind != spool.KindNotice && kind != spool.KindReply
 }
 
 // receipt tells root that the outbox file name of inst was sent, or was
@@ -402,20 +424,28 @@ func (l *Listener) badOutboxNotice(ctx context.Context, inst string) {
 // its buttons: its receipt says failed.
 var errDropped = errors.New("the question was dropped")
 
-func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error {
+// send sends the message m of the outbox file of inst. An error that is
+// worth another try keeps the file; the next try goes only to the chats
+// that did not get the message (delivered).
+func (l *Listener) send(ctx context.Context, inst, file string, m spool.Message) error {
 	chats := l.recipients(inst, m.Approvers)
-	// once: a text without buttons counts as sent when one chat got it
-	// (a chat that failed is logged); else the outbox file is tried
-	// again, and the others would get it twice.
-	once := func(cs []Copy, err error) error {
-		if len(cs) > 0 {
+	key := fileKey(inst, file)
+	// deliver sends a text without buttons to the chats that did not get
+	// it yet. It counts as sent when one chat got it and no other chat is
+	// worth another try (a chat that refused for good is logged).
+	deliver := func(text string, replyTo func(chat int64) int64) error {
+		missing := without(chats, l.delivered[key])
+		if len(missing) == 0 && len(l.delivered[key]) > 0 {
+			return nil
+		}
+		cs, err := l.sendAll(ctx, missing, text, nil, replyTo)
+		l.got(key, cs...)
+		if l.retryable(err) == nil && len(l.delivered[key]) > 0 {
 			return nil
 		}
 		return err
 	}
-	note := func(text string) error {
-		return once(l.sendAll(ctx, chats, text, nil, nil))
-	}
+	note := func(text string) error { return deliver(text, nil) }
 	switch m.Kind {
 	case spool.KindAsk:
 		if q := l.find(inst, m.Question); q != nil && l.Cfg.PrivateChats && len(q.Copies) > 0 && !l.now().Before(m.Expires) {
@@ -506,7 +536,7 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 		// the decision that counted.
 		delete(l.decidedBy, qkey(q))
 		q.Text = m.Text
-		return l.editAll(ctx, l.copies(q.MsgID, q.TextHash, q.Copies), m.Text)
+		return l.editAll(ctx, l.copies(q.MsgID, q.TextHash, q.Copies), m.Text, key)
 	case spool.KindReply:
 		var cs []Copy
 		if q := l.find(inst, m.Question); q != nil {
@@ -523,14 +553,14 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 				chats = append(chats, c.Chat)
 			}
 		}
-		return once(l.sendAll(ctx, chats, m.Text, nil, func(chat int64) int64 {
+		return deliver(m.Text, func(chat int64) int64 {
 			for _, c := range cs {
 				if c.Chat == chat {
 					return c.MsgID
 				}
 			}
 			return 0
-		}))
+		})
 	case spool.KindNotice:
 		return note(m.Text)
 	case spool.KindDrift:
@@ -544,10 +574,22 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			// reboot question (DESIGN.md section 33).
 			button = telegram.Button{Text: "Reboot now", CallbackData: RebootData}
 		}
-		cs, err := l.sendAll(ctx, chats, m.Text, []telegram.Button{button}, nil)
+		had := l.delivered[key]
+		missing := without(chats, had)
+		if len(had) > 0 && (len(missing) == 0 || !l.hasDrift(inst, had[0].MsgID)) {
+			// Every chat has it, or its button was tapped already on a
+			// copy: one tap per notice, so no new button.
+			return nil
+		}
+		cs, err := l.sendAll(ctx, missing, m.Text, []telegram.Button{button}, nil)
 		if len(cs) == 0 {
+			if len(had) > 0 && l.retryable(err) == nil {
+				return nil
+			}
 			return err
 		}
+		l.got(key, cs...)
+		cs = slices.Clone(l.delivered[key])
 		d := DriftNotice{Instance: inst, MsgID: cs[0].MsgID, Text: m.Text, TextHash: cs[0].TextHash, Expires: m.Expires, Approvers: m.Approvers}
 		if l.Cfg.PrivateChats {
 			d.Copies = cs
@@ -559,7 +601,15 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			}
 		}
 		l.st.Drift = append(keep, d)
-		l.Log.Info("drift notice sent", "instance", inst)
+		l.Log.Info("drift notice sent", "instance", inst, "copies", len(cs))
+		// As for a question: the copies that were sent count now, and the
+		// next round sends the missing ones.
+		if err := l.retryable(err); err != nil {
+			if serr := l.save(); serr != nil {
+				l.Log.Error("save the listener state", "err", serr)
+			}
+			return err
+		}
 		return nil
 	default:
 		return &telegram.APIError{Method: "outbox", Code: 400, Desc: "unknown kind"}
@@ -650,7 +700,7 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 	l.Log.Info("tap taken", "instance", q.Instance, "question", q.ID, "action", action, "approver", who.Name)
 	q.Text = q.Text + "\n\n<b>" + note + "</b>"
 	// Every copy: the first tap wins, and no copy keeps its buttons.
-	if err := l.editAll(ctx, l.copies(q.MsgID, q.TextHash, q.Copies), q.Text); err != nil {
+	if err := l.editAll(ctx, l.copies(q.MsgID, q.TextHash, q.Copies), q.Text, ""); err != nil {
 		l.Log.Warn("edit the question", "err", err)
 	}
 }
@@ -704,7 +754,7 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 	cs := l.copies(d.MsgID, d.TextHash, d.Copies)
 	l.dropDrift(d)
 	l.Log.Info("re-apply tap taken", "instance", inst)
-	if err := l.editAll(ctx, cs, text); err != nil {
+	if err := l.editAll(ctx, cs, text, ""); err != nil {
 		l.Log.Warn("edit the drift notice", "err", err)
 	}
 	return "Re-apply asked."
@@ -1359,7 +1409,7 @@ func (l *Listener) rebootTap(ctx context.Context, cq *telegram.CallbackQuery) st
 	cs := l.copies(d.MsgID, d.TextHash, d.Copies)
 	l.dropDrift(d)
 	l.Log.Info("reboot request taken", "from", cq.From.ID, "via", "notice")
-	if err := l.editAll(ctx, cs, text); err != nil {
+	if err := l.editAll(ctx, cs, text, ""); err != nil {
 		l.Log.Warn("edit the reboot notice", "err", err)
 	}
 	return "Reboot asked."
