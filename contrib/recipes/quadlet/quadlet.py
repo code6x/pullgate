@@ -462,7 +462,10 @@ def warnings(f, lines, repo_files=()):
                 # and with bind the type does not count.
                 bad = not types or any(t not in ("nfs", "nfs4", "cifs", "tmpfs") for t in types) or "bind" in options
             bad = bad or re.search(r"[%\"']", v + options)
-            warn(ROOT if bad else STRONG, "Device=%s (the volume is a host device or path)" % v, "volumes that are a host device or path", v)
+            # Another form (USER:PASSWORD@HOST) can hold a secret.
+            plain = v.startswith("/") and not v.startswith("//") or re.fullmatch(r"(?://)?[A-Za-z0-9._-]+(?::?/[^@=%]*)?", v)
+            shown = v if plain else "(value not shown)"
+            warn(ROOT if bad else STRONG, "Device=%s (the volume is a host device or path)" % shown, "volumes that are a host device or path", shown)
     return out
 
 

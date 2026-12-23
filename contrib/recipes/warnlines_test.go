@@ -93,10 +93,17 @@ func TestQuadletRanksWhatReachesTheHost(t *testing.T) {
 			t.Errorf("%s: code %d, the first line is %q", c.line, code, first)
 		}
 	}
-	for _, c := range []struct{ dev, typ string }{{"/", "none"}, {"proc", "proc"}, {"overlay", "overlay"}, {`"/"`, "none"}, {"/srv/a", "overlay"}, {"etc", "tmpfs"}, {"//etc", "tmpfs"}} {
+	for _, c := range []struct{ dev, typ string }{{"/", "none"}, {"proc", "proc"}, {"overlay", "overlay"}, {`"/"`, "none"}, {"x#made-up:made-up-pass@ftp.example.com", "fuse"}, {"/srv/a", "overlay"}, {"etc", "tmpfs"}, {"//etc", "tmpfs"}} {
 		vol := map[string]string{"web.container": ctr(d1, noise), "z.volume": "[Volume]\nDevice=" + c.dev + "\nType=" + c.typ + "\nOptions=bind\n"}
 		out, code := q.run("summary", map[string]string{"PULLGATE_TREE": q.tree(vol), "PULLGATE_OLD_TREE": old})
-		if first, _, _ := strings.Cut(out, "\n"); code != 0 || !strings.HasPrefix(first, "WARN: z.volume: Device="+c.dev+" ") {
+		shown := c.dev
+		if strings.ContainsAny(c.dev, `"@`) {
+			shown = "(value not shown)"
+		}
+		if strings.Contains(out, "made-up") {
+			t.Errorf("Device= of type %s shows its login", c.typ)
+		}
+		if first, _, _ := strings.Cut(out, "\n"); code != 0 || !strings.HasPrefix(first, "WARN: z.volume: Device="+shown+" ") {
 			t.Errorf("Device=%s: code %d, the first line is %q", c.dev, code, first)
 		}
 	}
