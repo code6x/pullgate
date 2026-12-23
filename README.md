@@ -277,7 +277,8 @@ If a recorded file or mode differs, doctor names it and gives a fix.
 Changes to `listener.toml` or `bot-token` are problems. Changes to a deploy
 key, known hosts file or instance mode are notes. Find the tool that
 wrote it and restore the expected value. Or let bootstrap write it again:
-pair again without `--add` for the listener config and bot token; remove
+pair again without `--add` for the listener config and bot token (for your
+own edit of `listener.toml`, run `pullgate listener accept` instead); remove
 the key (and its `.pub`) for a new deploy key; any run for the known hosts
 file. Set a changed `mode` back to `"ask"` by hand.
 
@@ -935,8 +936,9 @@ root to look now. Only an `[[approver]]` with `update = true` may send
 what bootstrap recorded. `pullgate approver pair` and `remove` record
 their changes. A change of a `[[channel]]` or an `[[approver]]` by hand
 (for example to `private_chats = true`, or `update = true`) is not
-recorded, and for now no command accepts it. The tables `[updates]`,
-`[host_check]`, `[reboot]` and `[add]` may change.
+recorded: after it, run `pullgate listener accept` (see "Who may
+approve"). The tables `[updates]`, `[host_check]`, `[reboot]` and `[add]`
+may change.
 
 A question is open for one hour, one at a time, at most 6 in 24 hours. A
 check that fails, a failed add, or a Skip is not asked again until the
@@ -1222,6 +1224,21 @@ says which file. `pair` starts the channel again if it ran before, and
 by hand, restart the channel units after it
 (`systemctl restart pullgate-listen.service`, and
 `pullgate-channel@NAME.service` for each other channel).
+
+**After an edit of a `[[channel]]` or an `[[approver]]` by hand** (for
+example from `chat_id` to `private_chats = true`), `pullgate doctor`
+reports "bootstrap drift", and `bootstrap --add` and `/add` refuse the
+host, because the file is not the one that bootstrap recorded. When the
+edit is yours, accept it as root, in a terminal:
+
+```sh
+pullgate listener accept
+```
+
+It checks the file, shows its channels, approvers and other settings, and
+asks. After `yes` it records the file as it is now. It does not change
+`listener.toml`, and you do not pair again. If you did not make the edit,
+do not accept it: find what wrote the file.
 
 **What a group shows.** In a group, every member sees each question,
 each reply and each name of an approver, and anyone who can add members

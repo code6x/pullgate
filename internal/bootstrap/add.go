@@ -63,7 +63,7 @@ func (o *Options) checkBaseline(ctx context.Context) error {
 func (o *Options) sameListener(b []byte, entries map[string]string) error {
 	if want, ok := entries["listener.toml"]; ok {
 		if got, err := owned.ListenerHashes(b); err != nil || !slices.Contains(got, want) {
-			return fmt.Errorf("%s differs from what bootstrap recorded. Fix: find the tool that wrote it or run bootstrap without --add to pair again", o.listenerPath())
+			return fmt.Errorf("%s differs from what bootstrap recorded. Fix: if you made this edit yourself, run %s as root in a terminal, then run this again. If not, find the tool that wrote it, or run bootstrap without --add to pair again", o.listenerPath(), AcceptCommand)
 		}
 	}
 	return nil

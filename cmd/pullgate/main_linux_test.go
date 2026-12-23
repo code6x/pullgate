@@ -6,6 +6,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/code6x/pullgate/internal/testgit"
@@ -183,6 +184,29 @@ func TestRunningState(t *testing.T) {
 	for out, want := range map[string]bool{"active\n": true, "activating\n": true, "reloading": true, "deactivating": true, "": true, "inactive\n": false, "failed\n": false} {
 		if got := runningState(out); got != want {
 			t.Errorf("runningState(%q) = %v, want %v", out, got, want)
+		}
+	}
+}
+
+// TestIsTerminal: a device that is no terminal (a unit has /dev/null as
+// its stdin) is not one. pullgate listener accept needs one.
+func TestIsTerminal(t *testing.T) {
+	for path, want := range map[string]bool{"/dev/null": false, "/dev/ptmx": true} {
+		f, err := os.OpenFile(path, os.O_RDWR|syscall.O_NOCTTY, 0)
+		if err != nil {
+			t.Skip(err)
+		}
+		if got := isTerminal(f); got != want {
+			t.Errorf("%s: %v, want %v", path, got, want)
+		}
+		_ = f.Close()
+	}
+}
+
+func TestListenerAcceptUsage(t *testing.T) {
+	for _, args := range [][]string{{"listener"}, {"listener", "x"}, {"listener", "accept", "--yes"}} {
+		if code, _, _ := runArgs(t, args...); code != 2 && code != 64 {
+			t.Errorf("%v: exit %d", args, code)
 		}
 	}
 }

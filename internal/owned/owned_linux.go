@@ -45,6 +45,16 @@ func FileHash(path string, uid uint32) (string, error) {
 // drift. Doctor
 // checks their values instead.
 func ListenerHash(data []byte) (string, error) {
+	t, err := ListenerText(data)
+	if err != nil {
+		return "", err
+	}
+	return Hash([]byte(t)), nil
+}
+
+// ListenerText is the text that ListenerHash hashes: every setting of
+// listener.toml that the baseline covers, as TOML.
+func ListenerText(data []byte) (string, error) {
 	var t map[string]any
 	if _, err := toml.Decode(string(data), &t); err != nil {
 		return "", errors.New("not valid TOML")
@@ -57,7 +67,7 @@ func ListenerHash(data []byte) (string, error) {
 	if err := toml.NewEncoder(&b).Encode(t); err != nil {
 		return "", err
 	}
-	return Hash(b.Bytes()), nil
+	return b.String(), nil
 }
 
 // ListenerHashes are the hashes that match listener.toml: ListenerHash,

@@ -2208,6 +2208,27 @@ as-is, a shared deploy key supplied by path, and a mode carried over by
 a recipe update do not get a new baseline. Older installs without a
 baseline still use the regular doctor checks.
 
+**An edit of `listener.toml` by hand** (code6x/pullgate#202). `pullgate
+listener accept`, as root, records `CONFIG_DIR/listener.toml` as it is now,
+so that an edit that root wants (for example `private_chats = true`) needs
+no new pairing:
+
+- It takes only a file that the loader accepts, that root owns, that no
+  other user can write, and that is not a link, in safe folders.
+- It prints every setting that the baseline covers (the channels, the
+  approvers with their IDs, the passkeys, the instances). The baseline is
+  a hash and not a copy, so it cannot print only what changed.
+- It asks, and only `yes` goes on. It needs a terminal, and there is no
+  flag that skips the question: so a commit, a recipe, a unit or a channel
+  does not start it by accident. (A command that already runs as root can
+  write the baseline itself; this is no fence against it.)
+- Under the update lock it reads the file again. It records only the
+  bytes that it showed; a file that changed meanwhile is refused.
+- It changes only the entry `listener.toml` of the baseline, never the
+  file. Without that entry there is nothing to accept.
+
+The messages of doctor and of `bootstrap --add` name the command.
+
 ## 18. Doctor (`pullgate doctor`)
 
 `pullgate doctor [NAME] [--telegram] [--github] [--config FILE] [--unit-dir DIR]`
@@ -2259,7 +2280,8 @@ The checks:
   unsafe or unreadable baseline as a problem. It prints no file contents,
   hashes or mode values for this check. Each fix says: find the tool that
   wrote the file and restore the expected value, or pair again without
-  `--add` (listener config, token), remove the key and run bootstrap
+  `--add` (listener config, token), run `pullgate listener accept` (a
+  wanted edit of the listener config, section 17), remove the key and run bootstrap
   (a new deploy key), run bootstrap (known hosts), or set `mode = "ask"`.
   A missing state directory (before the first run) means no baseline.
   Telegram's `/doctor` skips this check because it reads secret files.
@@ -4685,6 +4707,8 @@ private_chats = true          # instead of chat_id
   sent to the old chat has no copies: it can no longer be tapped or
   edited (fail closed). Ask again with `pullgate status NAME
   --ask-again`.
+  This edit by hand is drift of bootstrap's baseline: after it, root runs
+  `pullgate listener accept` (section 17) and restarts the channel unit.
 - The command menu is set for the private chat of each approver.
 - `pullgate doctor --telegram` checks the chat of each approver (section
   18).
@@ -5484,9 +5508,9 @@ requests and the taps of every channel. Then:
    `listener.toml` that differs from what bootstrap recorded is refused
    here too, because the add could not write the new name to it. That is
    also the case after a wanted hand edit of a `[[channel]]` or an
-   `[[approver]]` (for example `private_chats = true`): for now, no
-   command accepts such an edit (`pullgate approver pair` and `remove`
-   record theirs). Then
+   `[[approver]]` (for example `private_chats = true`), until root runs
+   `pullgate listener accept` (section 17; `pullgate approver pair` and
+   `remove` record theirs). Then
    the steps 1
    to 3 of section 20: the recipe URL, the gh (section 19), SHA256SUMS,
    the pinned SHA-256, verify-gh, the unpack, and the config made from
