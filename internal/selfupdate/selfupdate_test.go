@@ -523,10 +523,11 @@ func TestUpdateDenyPaths(t *testing.T) {
 		name string
 		rel  release
 		gh   string // the exit of gh attestation verify
+		head string
 		want string
 	}{
-		{name: "wrong SHA-256", rel: release{version: "0.3.0", badSum: true}, want: "SHA-256"},
-		{name: "failed attestation", rel: release{version: "0.3.0"}, gh: "1", want: "attestation"},
+		{name: "wrong SHA-256", rel: release{version: "0.3.0", badSum: true}, head: "failed a check", want: "SHA-256"},
+		{name: "failed attestation", rel: release{version: "0.3.0"}, gh: "1", head: "could not be checked", want: "attestation"},
 	} {
 		t.Run(tt.name+" before the question", func(t *testing.T) {
 			r := newRig(t)
@@ -538,7 +539,7 @@ func TestUpdateDenyPaths(t *testing.T) {
 			if res != ResNoticed {
 				t.Fatalf("got %q: %+v", res, ms)
 			}
-			one(t, ms, spool.KindNotice, "failed a check", "not offered", tt.want)
+			one(t, ms, spool.KindNotice, tt.head, "not offered", tt.want)
 			if strings.Contains(ms[0].Text, "/update</code> to install") {
 				t.Fatal("a release that failed a check must never get the /update hint")
 			}

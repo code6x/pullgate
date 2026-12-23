@@ -222,8 +222,7 @@ func verifyRelease(ctx context.Context, args []string, out io.Writer) error {
 	settings, _ := json.Marshal(verifygh.Settings{GH: *gh})
 	ctx, cancel := context.WithTimeout(ctx, verify.BuiltinTimeout)
 	defer cancel()
-	c := verify.Local{ID: verify.GH, Impl: &verifygh.Impl{OwnGroup: true}}
-	claims, err := selfupdate.VerifyRelease(ctx, c, verify.GH, settings, *file, *bundle, *sum, 0)
+	claims, err := selfupdate.VerifyRelease(ctx, selfupdate.ReleaseVerifier(), verify.GH, settings, *file, *bundle, *sum, 0)
 	if err != nil {
 		return fmt.Errorf("verify-release: %w", err)
 	}

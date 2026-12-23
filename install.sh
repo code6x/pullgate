@@ -1203,6 +1203,9 @@ verify_with_installed() {
 	say "Checking the build attestation of $tarball with the installed $target (verify-release, gh $gh_have)."
 	if ! limited "$max_verify" "$target" verify-release --file "$tmp/$tarball" --bundle "$tmp/$bundle" \
 		--sha256 "$tarball_sha256" --gh "$gh" </dev/null; then
+		# Also a network error of gh ends here (it gets the trusted keys of
+		# Sigstore online): pullgate update must not blame the release alone.
+		tell attestation-failed "$version"
 		die "$target verify-release refused $tarball or ran longer than $max_verify seconds, so it is not proven that the release workflow built it; read its error above: after a network error, try again; else do not use this release, and report it at https://github.com/$repo/issues"
 	fi
 	say "The attestation is valid: the release workflow of $repo on main built this file."
