@@ -115,7 +115,7 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 	st.InProgress = &state.InProgress{Phase: "apply", SHA: sha, OldSHA: sha, Started: e.now(), Deployment: dep}
 	if err := e.Dir.Save(st); err != nil {
 		st.InProgress = nil
-		return "", err
+		return "", e.notStarted(st, q, err)
 	}
 	// The same events as an apply, with sha = old_sha (DESIGN.md section
 	// 28).
