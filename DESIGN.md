@@ -2577,8 +2577,11 @@ The order:
      template always wins;
    - each key of `[limits]` that the template does not set. When the
      template sets another value, the value of the template counts, and
-     the output names the lost one. `allow_older = true` is never kept,
-     because it makes the gate weaker; the output names it too;
+     the output names the lost one. Two keys have a safe side:
+     `refuse_symlinks = true` is always kept, and `allow_older = true` is
+     not kept. The output names both, and an `allow_older = true` that
+     is new;
+   - `[listener] user`;
    - the four sandbox keys, with `check_sandbox = "systemd"` (section 11);
    - `[github]`, `[promotion]` and the `[[sink]]` blocks.
 

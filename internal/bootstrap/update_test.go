@@ -705,3 +705,26 @@ func TestUpdateAndUseKeepLimits(t *testing.T) {
 		}
 	}
 }
+
+// The two limits with a safe side: a template does not take away the
+// owner's refuse_symlinks, and a new allow_older is named.
+func TestUpdateLimitsWithASafeSide(t *testing.T) {
+	f := newUpdateFx(t)
+	f.edit("", "\n[limits]\nrefuse_symlinks = true\n\n[listener]\nuser = \"example-listener\"\n")
+	f.publish("1.2.7", "", "\n[limits]\nrefuse_symlinks = false\nallow_older = true\n", false)
+	if err := f.update("1.2.7", false, false); err != nil {
+		t.Fatalf("%v\n%s", err, f.out.String())
+	}
+	c := f.config()
+	if !c.Limits.RefuseSymlinks {
+		t.Fatal("the update turned off refuse_symlinks")
+	}
+	if c.Listener.User != "example-listener" {
+		t.Fatalf("[listener] user = %q", c.Listener.User)
+	}
+	for _, want := range []string{"refuse_symlinks = true is kept (the recipe has false)", "allow_older = true is new"} {
+		if !strings.Contains(f.out.String(), want) {
+			t.Fatalf("no %q in:\n%s", want, f.out.String())
+		}
+	}
+}

@@ -316,6 +316,10 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 			cmds["check_tasks"] = int64(*k.CheckTasks)
 		}
 	}
+	if l.kept != nil && l.kept.Listener.User != config.DefaultListenerUser {
+		// Host config: the user whose approvals root takes.
+		t["listener"] = map[string]any{"user": l.kept.Listener.User}
+	}
 	if l.kept != nil && l.kept.GitHub != nil {
 		// Host config, not recipe config: a rewrite keeps it as it is.
 		t["github"] = l.kept.GitHub
@@ -377,22 +381,34 @@ func (l *local) keepSafety(t map[string]any, table func(string) (map[string]any,
 		notes = append(notes, fmt.Sprintf("on_failure = \"pause\" is kept (the recipe has %#v).", v))
 		t["on_failure"] = config.OnFailurePause
 	}
-	if len(l.limits) == 0 {
-		return notes, nil
-	}
 	limits, err := table("limits")
 	if err != nil {
 		return nil, err
+	}
+	if len(limits) == 0 {
+		defer func() {
+			if len(limits) == 0 {
+				delete(t, "limits") // table made it, and nothing came in
+			}
+		}()
+	}
+	if limits["allow_older"] == true && l.limits["allow_older"] != true {
+		notes = append(notes, "[limits] allow_older = true is new: the recipe sets it. The instance can now go to an older commit. Remove it from the file if you do not want this.")
 	}
 	for _, k := range slices.Sorted(maps.Keys(l.limits)) {
 		old := l.limits[k]
 		v, set := limits[k]
 		switch {
 		case set && v == old:
+		case k == "refuse_symlinks" && old == true:
+			limits[k] = old
+			if set {
+				notes = append(notes, fmt.Sprintf("[limits] refuse_symlinks = true is kept (the recipe has %#v).", v))
+			}
 		case set:
 			notes = append(notes, fmt.Sprintf("[limits] %s = %#v is lost: the recipe sets %#v. To use the old value, set it again in the file.", k, old, v))
 		case k == "allow_older":
-			// It makes the gate weaker, so only the owner's hand sets it.
+			// It makes the gate weaker, so a rewrite does not carry it on.
 			if old == true {
 				notes = append(notes, "[limits] allow_older = true is lost: a rewrite never keeps it. If you still need it, set it again in the file.")
 			}
