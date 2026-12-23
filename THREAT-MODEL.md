@@ -1127,7 +1127,9 @@ attacker cannot bring back an older signed version with a known bug;
 `update` has every check of the first install, and `use` takes only a
 root folder that matches its own record of the unpack, with the same
 template checks. Both keep the repo, folder (`[repo] dir`), key, host
-keys, check user, mode and `[github]` block of `NAME.toml`, and only for a recipe of the same `OWNER/REPO` as the
+keys, check user, mode and `[github]` block of `NAME.toml`, `on_failure =
+"pause"`, `refuse_symlinks = true`, and the limits that the template does
+not set (DESIGN.md section 20 step 3), and only for a recipe of the same `OWNER/REPO` as the
 record. A rollback does not undo a `recipe use` (forward only).
 For an instance that a manager added through another release source
 (its record has `source` and `base`, no URL), both take the source, the
@@ -1142,7 +1144,8 @@ the record; to move the instance to another source, set it up again.
 *Left.* The recipe's `apply`, `check`, `health` and `setup` are its own
 code, and `setup` runs as root once, at the setup. A template may still
 pick the programs, the limits (for example `allow_older`) and the watch
-list. Read the template, or the config it writes, as you would read an
+list. An update names an `allow_older = true` that is new, and each limit
+of the owner that is lost, in its output. Read the template, or the config it writes, as you would read an
 install script.
 
 ### T24. The GitHub token and the deployment reports (`sink-github`)

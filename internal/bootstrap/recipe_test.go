@@ -752,3 +752,25 @@ func TestRunNewRefusesAKeptConfig(t *testing.T) {
 		}
 	}
 }
+
+// bootstrap --replace-config keeps the owner's pause and limits too.
+func TestReplaceConfigKeepsPauseAndLimits(t *testing.T) {
+	files := recipeFiles()
+	files["example.toml.in"] = "on_failure = \"rollback\"\n" + files["example.toml.in"]
+	f := newRecipeFx(t, files)
+	old := f.keptConfig(f.r.Bare)
+	if err := os.WriteFile(f.o.instanceConfig("config-repo"), []byte("on_failure = \"pause\"\n"+old+"\n[limits]\nsettle = \"30m\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.o.ReplaceConfig = true
+	if err := f.pair(); err != nil {
+		t.Fatalf("bootstrap: %v\n%s", err, f.out.String())
+	}
+	c, err := config.Load(f.etc, "config-repo", uint32(os.Geteuid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.OnFailure != "pause" || c.Limits.Settle.Duration != 30*time.Minute || c.Mode != "ask" {
+		t.Fatalf("on_failure %q, settle %s, mode %q", c.OnFailure, c.Limits.Settle.Duration, c.Mode)
+	}
+}

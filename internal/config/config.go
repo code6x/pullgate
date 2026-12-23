@@ -243,6 +243,9 @@ const (
 	ReapplyAsk = "ask"
 )
 
+// DefaultListenerUser is the [listener] user when the config sets none.
+const DefaultListenerUser = "pullgate"
+
 // ListenerUser is the [listener] section of an instance.
 type ListenerUser struct {
 	User string `toml:"user"`
@@ -673,7 +676,7 @@ func (c *Instance) defaults() {
 		c.Limits.MaxTreeBytes = 1 << 30
 	}
 	if c.Listener.User == "" {
-		c.Listener.User = "pullgate"
+		c.Listener.User = DefaultListenerUser
 	}
 }
 

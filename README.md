@@ -698,8 +698,10 @@ pullgate recipe use NAME X.Y.Z
 
 `recipe update` fetches the new version with the same checks as the
 first install, writes `NAME.toml` again from the new template with the
-same values (repo, folder, key, host keys, check user, host; the `mode`
-stays),
+same values (repo, folder, key, host keys, check user, host). The `mode`
+stays, and so do `on_failure = "pause"`, who may approve, and each key of
+`[limits]` that the template does not set (but never `allow_older =
+true`); the output names each limit that is lost. It
 keeps the old one as `NAME.toml.bak-…`, and writes the record. It goes
 **forward only**: an older version is refused, and the same one needs
 `--reinstall`. The folder of the version before is kept until the next
