@@ -707,7 +707,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, "pullgate listener accept: run it as root: it writes the baseline of bootstrap (exit 77)")
 			return 77
 		}
-		a := &bootstrap.Accept{EtcDir: *configDir, StateDir: *stateDir, UID: euid, Terminal: isTerminal(os.Stdin), In: os.Stdin, Out: stdout}
+		a := &bootstrap.Accept{EtcDir: *configDir, StateDir: *stateDir, UID: euid, Terminal: isTerminal(os.Stdin) && isTerminal(os.Stdout), In: os.Stdin, Out: stdout}
 		if err := a.Run(ctx); err != nil {
 			_, _ = fmt.Fprintln(stderr, "pullgate listener accept:", err)
 			return 1

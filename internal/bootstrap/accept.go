@@ -28,7 +28,7 @@ type Accept struct {
 	EtcDir   string // the file is EtcDir/listener.toml, as for doctor
 	StateDir string // the folder of the baseline
 	UID      uint32
-	Terminal bool // In is a terminal
+	Terminal bool // In and Out are a terminal
 	In       io.Reader
 	Out      io.Writer
 }
@@ -72,13 +72,13 @@ func (a *Accept) Run(ctx context.Context) error {
 		return fmt.Errorf("%s: %w", p, err)
 	}
 	a.say("%s differs from what bootstrap recorded. These are all its settings now, without its comments and without [updates], [host_check], [reboot] and [add], which are never compared:\n\n%s", p, visible(text))
-	a.say("Check every [[channel]], [[approver]] and [[passkey]]: these people may approve commits that run as root. If you did not make this edit yourself, answer no, and find what wrote the file.")
+	a.say("Check every [[channel]], [[approver]] and [[passkey]] (in the old form: owner_id and chat_id): these people may approve commits that run as root. If you did not make this edit yourself, answer no, and find what wrote the file.")
 	_, _ = fmt.Fprint(a.Out, "Record it as it is now? Type yes: ")
 	answer, err := readLine(ctx, a.In)
 	if err != nil || strings.TrimSpace(answer) != "yes" {
 		return errors.New("the answer is not yes, so nothing was recorded")
 	}
-	o := &Options{Out: a.Out, Setup: &Setup{StateDir: a.StateDir, UID: a.UID}}
+	o := &Options{Out: a.Out, Setup: &Setup{StateDir: a.StateDir, UID: a.UID, Command: AcceptCommand}}
 	if err := o.withUpdateLock(ctx, func() error {
 		// Under the lock of every write of the file: only the bytes that
 		// were shown are recorded.
@@ -94,7 +94,15 @@ func (a *Accept) Run(ctx context.Context) error {
 			return err
 		}
 		entries["listener.toml"] = h
-		return owned.Save(a.StateDir, entries)
+		if err := owned.Save(a.StateDir, entries); err != nil {
+			// Its own fix names pullgate bootstrap, which would write
+			// listener.toml new.
+			if in := errors.Unwrap(err); in != nil {
+				err = in
+			}
+			return fmt.Errorf("the baseline was not written: %w. Fix: check the free disk space and %s, then run %s again", err, a.StateDir, AcceptCommand)
+		}
+		return nil
 	}); err != nil {
 		return err
 	}

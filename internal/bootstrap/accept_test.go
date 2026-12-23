@@ -245,3 +245,27 @@ func TestVisible(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// TestAcceptErrorsNameTheCommand: an error after the question must not
+// send root to pullgate bootstrap, which would write the file new.
+func TestAcceptErrorsNameTheCommand(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write everywhere")
+	}
+	f := newAcceptFx(t)
+	f.toPrivate()
+	before := f.entries()
+	if err := os.Chmod(f.a.StateDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	err := f.a.Run(context.Background())
+	if cerr := os.Chmod(f.a.StateDir, 0o700); cerr != nil {
+		t.Fatal(cerr)
+	}
+	if err == nil || !strings.Contains(err.Error(), AcceptCommand+" again") || strings.Contains(err.Error(), "bootstrap again") {
+		t.Fatalf("got %v", err)
+	}
+	if !maps.Equal(before, f.entries()) {
+		t.Fatal("the baseline changed")
+	}
+}

@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -61,6 +62,7 @@ type Setup struct {
 	// LockWait is the most time bootstrap waits for the lock of the
 	// updates; 0 is DefaultLockWait.
 	LockWait time.Duration
+	Command  string // the command that the errors name; "" is pullgate bootstrap
 }
 
 // DefaultLockWait is how long bootstrap waits for the lock of the
@@ -112,7 +114,7 @@ func (o *Options) withUpdateLock(ctx context.Context, fn func() error) error {
 			return fmt.Errorf("the lock %s: %w", filepath.Join(d, "lock"), err)
 		}
 		if !time.Now().Before(until) {
-			return fmt.Errorf("pullgate update or another bootstrap held %s for more than %s. Nothing more was written. Fix: wait until it ends (systemctl status pullgate-update.service; ps aux | grep pullgate), then run pullgate bootstrap again", filepath.Join(d, "lock"), wait)
+			return fmt.Errorf("pullgate update or another bootstrap held %s for more than %s. Nothing more was written. Fix: wait until it ends (systemctl status pullgate-update.service; ps aux | grep pullgate), then run %s again", filepath.Join(d, "lock"), wait, cmp.Or(s.Command, "pullgate bootstrap"))
 		}
 		if !said {
 			o.say("Waiting for %s: pullgate update or another bootstrap runs now…", filepath.Join(d, "lock"))

@@ -2218,7 +2218,8 @@ no new pairing:
 - It prints every setting that the baseline covers (the channels, the
   approvers with their IDs, the passkeys, the instances). The baseline is
   a hash and not a copy, so it cannot print only what changed.
-- It asks, and only `yes` goes on. It needs a terminal, and there is no
+- It asks, and only `yes` goes on. It needs a terminal (stdin
+  and stdout), and there is no
   flag that skips the question: so a commit, a recipe, a unit or a channel
   does not start it by accident. (A command that already runs as root can
   write the baseline itself; this is no fence against it.)
