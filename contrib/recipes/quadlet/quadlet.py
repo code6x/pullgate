@@ -315,6 +315,19 @@ def read_owned(path):
         return []
 
 
+def own_list(path):
+    """The files of this instance, for plan and install. One that cannot be
+    read is not an empty one: its files would stay on the host for ever."""
+    try:
+        with open(path) as fh:
+            return [x for x in fh.read().split("\n") if x]
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError) as e:
+        raise Refuse("cannot read %s (%s). Fix: check its permissions; if it is damaged, write the names of the files of the "
+                     "instance into it, one per line, then apply again" % (path, e.__class__.__name__))
+
+
 def relevant(tree, changed):
     with open(changed, "rb") as f:
         names = [n.decode("utf-8", "surrogateescape") for n in f.read().split(b"\0") if n]
@@ -486,24 +499,32 @@ def read_pending(path):
                      "then restart the units of the instance by hand" % (path, e.__class__.__name__))
 
 
-def save_pending(path, pending):
-    tmp = path + ".tmp"
-    with open(tmp, "w") as fh:
-        for unit, verb in pending.items():
-            fh.write("%s %s\n" % (verb, unit))
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(tmp, path)
-    fd = os.open(os.path.dirname(path), os.O_DIRECTORY)
+def sync_dir(path):
+    fd = os.open(path, os.O_DIRECTORY)
     try:
         os.fsync(fd)
     finally:
         os.close(fd)
 
 
+def save_lines(path, lines):
+    """Writes the file in one step that also a crash of the host keeps."""
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.write("".join("%s\n" % x for x in lines))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    sync_dir(os.path.dirname(path))
+
+
+def save_pending(path, pending):
+    save_lines(path, ["%s %s" % (verb, unit) for unit, verb in pending.items()])
+
+
 def plan(tree, dest, owned_file):
     new = read_tree_loose(tree)
-    owned = read_owned(owned_file)
+    owned = own_list(owned_file)
     changed = set()
     for f, text in new.items():
         p = os.path.join(dest, f)
@@ -517,7 +538,7 @@ def plan(tree, dest, owned_file):
     removed = sorted(f for f in owned if f not in new)
     for f in removed:
         if "@." not in f:
-            print("stop %s" % service_name(f))
+            print("stop %s %s" % (service_name(f), f))
     # A unit restarts when its file changed, or a file it uses changed.
     pending = read_pending(os.path.join(os.path.dirname(owned_file), "pending"))
     for f in sorted(new):
@@ -525,8 +546,8 @@ def plan(tree, dest, owned_file):
             continue
         unit = service_name(f)
         if f in changed or uses(parse_loose(f, new[f])) & changed:
-            # A pending unit may run already, although a crash came
-            # before the owned list was written.
+            # A pending unit may run already, also when the owned list
+            # does not name it.
             verb = "restart" if f in owned or unit in pending else "start"
         elif unit in pending:
             verb = pending[unit]
@@ -542,8 +563,11 @@ def plan(tree, dest, owned_file):
 
 def install(tree, dest, owned_file):
     new = read_tree_loose(tree)
-    owned = read_owned(owned_file)
+    owned = own_list(owned_file)
     os.makedirs(dest, mode=0o755, exist_ok=True)
+    # The old and the new names first: when this stops half way, the next
+    # apply or rollback still knows each file that it may have to remove.
+    save_lines(owned_file, sorted(set(owned) | set(new)))
     for f, text in sorted(new.items()):
         tmp = os.path.join(dest, ".%s.tmp" % f)
         with open(tmp, "w") as fh:
@@ -552,14 +576,13 @@ def install(tree, dest, owned_file):
         os.replace(tmp, os.path.join(dest, f))
     for f in owned:
         if f not in new and NAME.match(f):
-            try:
-                os.remove(os.path.join(dest, f))
-            except FileNotFoundError:
-                pass
-    tmp = owned_file + ".tmp"
-    with open(tmp, "w") as fh:
-        fh.write("".join("%s\n" % f for f in sorted(new)))
-    os.replace(tmp, owned_file)
+            for p in (f, ".%s.tmp" % f):
+                try:
+                    os.remove(os.path.join(dest, p))
+                except FileNotFoundError:
+                    pass
+    sync_dir(dest)
+    save_lines(owned_file, sorted(new))
 
 
 def units(tree):
@@ -616,7 +639,7 @@ def main(argv):
         elif a.cmd == "install":
             with open(a.plan) as fh:
                 actions = (line.split() for line in fh)
-                pending = {unit: verb for verb, unit in actions if verb in ("start", "restart")}
+                pending = {words[1]: words[0] for words in actions if words[0] in ("start", "restart")}
             save_pending(os.path.join(os.path.dirname(a.owned), "pending"), pending)
             install(a.tree, a.dest, a.owned)
         elif a.cmd == "complete":
