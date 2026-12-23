@@ -32,6 +32,8 @@ ql_load() {
 		*) pg_die "unit_dir and state_dir in $PG_SETTINGS must be absolute paths. Fix: use the defaults." ;;
 		esac
 	done
+	# As systemd shows it in SourcePath: no double slash, none at the end.
+	UNIT_DIR=$(printf '%s\n' "$UNIT_DIR" | sed -e 's://*:/:g' -e 's:\(.\)/$:\1:')
 	QUADLET_DIRS=$(pg_setting_list quadlet_dirs)
 	SYSTEM_DIRS=$(pg_setting_list system_unit_dirs)
 	DEST=$UNIT_DIR/pullgate-$NAME

@@ -837,3 +837,18 @@ func TestQuadletDoesNotStopAUnitOfTheHost(t *testing.T) {
 		t.Fatalf("owned: %q", got)
 	}
 }
+
+// unit_dir with slashes too many is the same folder: the unit of a removed
+// file is still ours, and it is stopped.
+func TestQuadletStopsWithSlashesInUnitDir(t *testing.T) {
+	q := newQuadletHost(t, "")
+	b := string(must(os.ReadFile(q.settings)))
+	write(t, q.settings, strings.Replace(b, `unit_dir = "`+q.unitDir+`"`, `unit_dir = "`+filepath.Dir(q.unitDir)+"//"+filepath.Base(q.unitDir)+`/"`, 1), 0o644)
+	write(t, filepath.Join(q.state, "example", "owned"), "old.container\nweb.container\n", 0o644)
+	write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.state"), "loaded\n", 0o644)
+	write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.src"), filepath.Join(q.dest, "old.container")+"\n", 0o644)
+	out, c := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")})})
+	if c != 0 || !strings.Contains(q.dockerLog(), "systemctl stop -- old.service") {
+		t.Fatalf("apply: %d\n%s\n%s", c, out, q.dockerLog())
+	}
+}
