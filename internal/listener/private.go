@@ -121,10 +121,49 @@ func copyAt(cs []Copy, chat, msgID int64) *Copy {
 	return nil
 }
 
+// worse is the error to return for several chats: an error that is worth
+// another try wins over a permanent one, in any order, so that a chat
+// that refuses for good never makes the others lose the message.
+func (l *Listener) worse(last, err error) error {
+	if last == nil || l.retryable(last) == nil {
+		return err
+	}
+	return last
+}
+
+// got records the copies of an outbox file that were sent.
+func (l *Listener) got(key string, cs ...Copy) {
+	if len(cs) == 0 {
+		return
+	}
+	if l.delivered == nil {
+		l.delivered = map[string][]Copy{}
+	}
+	l.delivered[key] = append(l.delivered[key], cs...)
+}
+
+// without are the chats that have none of the copies.
+func without(chats []int64, cs []Copy) []int64 {
+	var out []int64
+	for _, c := range chats {
+		if !slices.ContainsFunc(cs, func(x Copy) bool { return x.Chat == c }) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// hasDrift reports whether the notice of inst with the first message ID
+// msg still has its button.
+func (l *Listener) hasDrift(inst string, msg int64) bool {
+	return slices.ContainsFunc(l.st.Drift, func(d DriftNotice) bool { return d.Instance == inst && d.MsgID == msg })
+}
+
 // sendAll sends the text to each chat. replyTo gives the message to reply
 // to in a chat (0: none). It returns the copies that were sent, and the
-// last error of a chat that failed (also when others got it). A chat
-// that fails is logged: the others still get the message.
+// error of a chat that failed (also when others got it): one that is
+// worth another try, if there is one. A chat that fails is logged: the
+// others still get the message.
 func (l *Listener) sendAll(ctx context.Context, chats []int64, text string, buttons []telegram.Button, replyTo func(chat int64) int64) ([]Copy, error) {
 	var out []Copy
 	var last error
@@ -135,7 +174,7 @@ func (l *Listener) sendAll(ctx context.Context, chats []int64, text string, butt
 		}
 		msg, err := l.TG.SendMessage(ctx, c, text, buttons, to)
 		if err != nil {
-			last = err
+			last = l.worse(last, err)
 			if len(chats) > 1 {
 				l.Log.Warn("send to one chat", "chat", c, "err", err)
 			}
@@ -149,12 +188,24 @@ func (l *Listener) sendAll(ctx context.Context, chats []int64, text string, butt
 	return out, last
 }
 
-// editAll edits every copy to the text, without buttons.
-func (l *Listener) editAll(ctx context.Context, cs []Copy, text string) error {
+// editAll edits every copy to the text, without buttons. It returns an
+// error as sendAll. With the key of an outbox file, a new try leaves out
+// the copies that were edited; "" is an edit that is not tried again.
+func (l *Listener) editAll(ctx context.Context, cs []Copy, text, key string) error {
 	var last error
 	for _, c := range cs {
+		if key != "" && copyAt(l.delivered[key], c.Chat, c.MsgID) != nil {
+			continue
+		}
 		if err := l.TG.EditMessageText(ctx, c.Chat, c.MsgID, text); err != nil {
-			last = err
+			last = l.worse(last, err)
+			if len(cs) > 1 {
+				l.Log.Warn("edit in one chat", "chat", c.Chat, "err", err)
+			}
+			continue
+		}
+		if key != "" {
+			l.got(key, c)
 		}
 	}
 	return last

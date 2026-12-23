@@ -28,6 +28,9 @@ Read [DESIGN.md](DESIGN.md) for how it works and
 [docs/architecture.md](docs/architecture.md) says what belongs in the core
 of pullgate and what belongs in a recipe.
 
+Found a security problem? Report it in private: [SECURITY.md](SECURITY.md).
+Want to help? Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## How it works
 
 ```
@@ -1966,7 +1969,18 @@ block above has an `<!-- install-test:… -->` comment before it, and
 `test/units/full-loop.sh` runs those blocks as root, then a full loop
 under the units. Keep that comment when you change a block.
 
-The rules for changes are in [AGENTS.md](AGENTS.md).
+To send a change, read [CONTRIBUTING.md](CONTRIBUTING.md). The full rules
+for changes are in [AGENTS.md](AGENTS.md). To report a security problem in
+private, read [SECURITY.md](SECURITY.md).
+
+## How this project is made
+
+AI agents write most of the code, and other AI agents review it. A person
+decides what is built and released, and answers for it.
+
+You may use AI tools for your change too. You answer for what you send:
+understand it, run it, and keep it small. Say in the pull request which
+tool wrote a big part of it.
 
 ## License
 
