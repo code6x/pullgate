@@ -1372,6 +1372,9 @@ so no option hides another. A relative or empty `device` of a bind is refused:
 compose makes it a path in the repo, where a symlink can lead anywhere. It compares the text
 of numbers, because YAML readers do not agree on them. When it cannot read
 the applied files, a warning says so and every service counts as new.
+`health` works out in the same way which services are off (`profiles`, no
+replicas) and which may exit; in an unclear case it waits, and then fails,
+so a commit does not hide a service that did not start.
 
 *Left.* After the tap, the containers run what the images hold, as the
 compose file says: a privileged container or a bind mount of `/` is root
@@ -1402,7 +1405,10 @@ Quadlet folder or the host's unit folders use. `apply` runs the same
 rules again as root, where it can read every folder. It retries failed
 units only from this checked tree. The root-owned `pending` file records
 unfinished starts and restarts before install. Only unit names generated
-from the checked tree can be started or restarted on retry. The summary puts
+from the checked tree can be started or restarted on retry. The root-owned
+`owned` list names each file before it is written, so a rollback finds it;
+`apply` stops only a unit that systemd made from a file of the instance.
+The summary puts
 `WARN: ` lines first for `PodmanArgs=`, capabilities, host namespaces,
 `[Service] Exec…=` lines and bind mounts of host paths.
 

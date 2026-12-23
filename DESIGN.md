@@ -3182,7 +3182,10 @@ named volume that brings in more than its own folder, and for `runtime`,
 `gpus` and `annotations`;
 `apply` checks again, copies the tree to a new folder
 `/var/lib/pullgate-compose/NAME/SHA-TIME-PID/`, checks the copy, pulls,
-moves `current`, and runs `up --pull never`.
+moves `current`, and runs `up --pull never`. `health` waits for every
+service that compose starts. It leaves one out only when `profiles`,
+`scale` or `deploy.replicas`, joined over the files and `extends:` as
+compose does it, turn it off; in an unclear case it waits.
 
 `quadlet` ([contrib/recipes/quadlet/](contrib/recipes/quadlet/README.md)):
 Podman Quadlet files at the top of the repo, images pinned by digest;
@@ -3193,7 +3196,13 @@ file or unit name that the host or another instance uses; `apply` checks
 again as root, pulls each digest, stops the units that are gone, writes
 the files to `/etc/containers/systemd/pullgate-NAME/`, reloads systemd
 and restarts what changed. `/var/lib/pullgate-quadlet/NAME/owned` lists
-the files of each instance. Apply also starts inactive and failed units.
+the files of each instance. It names a new file before the file is
+written, and a removed one until the file is gone, so the next apply or
+rollback also cleans up after an apply that stopped half way. A stop that
+fails is fine only when systemd does not know the unit or refuses its file,
+and the unit does not run. A unit of that name from another source is not
+stopped. An `owned` list that cannot be read stops the apply. Apply also
+starts inactive and failed units.
 Before installing files, root saves starts and restarts in `pending` next
 to `owned`. It clears each successful action. The next apply includes
 unfinished actions for units still in the tree.
