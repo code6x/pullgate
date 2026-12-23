@@ -3170,7 +3170,10 @@ file or unit name that the host or another instance uses; `apply` checks
 again as root, pulls each digest, stops the units that are gone, writes
 the files to `/etc/containers/systemd/pullgate-NAME/`, reloads systemd
 and restarts what changed. `/var/lib/pullgate-quadlet/NAME/owned` lists
-the files of each instance. Apply also starts inactive and failed units.
+the files of each instance. It names a new file before the file is
+written, and a removed one until the file is gone, so the next apply or
+rollback also cleans up after an apply that stopped half way. Apply also
+starts inactive and failed units.
 Before installing files, root saves starts and restarts in `pending` next
 to `owned`. It clears each successful action. The next apply includes
 unfinished actions for units still in the tree.

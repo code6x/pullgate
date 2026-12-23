@@ -156,13 +156,18 @@ Telegram.
 2. `podman pull` of every image by digest. A failed pull changes no file.
    In a rollback, an image that is on the host is not pulled.
 3. `systemctl stop` of each unit whose file is gone, before its file goes.
+   A unit that systemd does not know, and that does not run, is fine: an
+   apply that stopped half way leaves such a unit.
 4. Before installing files, root saves the planned starts and restarts in
    `state_dir/NAME/pending`. It removes each entry after systemctl succeeds.
    After a failure or crash, the next apply retries unfinished work for
    units still in the approved tree, even if their files already match.
-   It writes the files to `/etc/containers/systemd/pullgate-NAME/` (a
-   temporary name, then a rename), removes the files that are gone, and
-   writes the list of the files of this instance.
+   It adds the new names to the list of the files of this instance
+   (`state_dir/NAME/owned`), writes the files to
+   `/etc/containers/systemd/pullgate-NAME/` (a temporary name, then a
+   rename), removes the files that are gone, and then takes their names
+   off the list. So after an apply that stopped half way, the next apply
+   or rollback removes each file that is not in its tree.
 5. `systemctl daemon-reload`: the Quadlet generator makes the units.
 6. `systemctl restart` of each unit whose file changed, or that uses a
    `.network`, `.volume` or `.pod` file that changed; `systemctl start`

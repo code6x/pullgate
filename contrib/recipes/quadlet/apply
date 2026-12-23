@@ -60,7 +60,7 @@ set +f
 ql_py plan --tree "$PULLGATE_TREE" --dest "$DEST" --owned "$OWNED" >"$QL_TMP/plan" || pg_die "apply: could not plan the changes (see above). No file was changed. Fix: correct what the line above says, then apply again."
 while read -r verb unit; do
 	if [ "$verb" = stop ]; then
-		"$SYSTEMCTL" stop -- "$unit" || pg_die "apply: systemctl stop $unit failed."
+		"$SYSTEMCTL" stop -- "$unit" || ql_unknown "$unit" || pg_die "apply: systemctl stop $unit failed. No file was changed. Fix: look at 'systemctl status $unit', correct the cause, then apply again."
 	fi
 done <"$QL_TMP/plan"
 

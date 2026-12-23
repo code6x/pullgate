@@ -47,6 +47,14 @@ ql_py() {
 	"$PY" -I -B "$RECIPE_DIR/quadlet.py" "$@"
 }
 
+# ql_unknown UNIT: systemd does not know the unit, and it does not run. An
+# apply that stopped before the daemon-reload leaves such a unit: there is
+# nothing to stop. Each other answer, also no answer, is a no.
+ql_unknown() {
+	[ "$("$SYSTEMCTL" show -p LoadState --value -- "$1" 2>/dev/null || true)" = not-found ] || return 1
+	[ "$("$SYSTEMCTL" show -p ActiveState --value -- "$1" 2>/dev/null || true)" = inactive ]
+}
+
 # ql_rules TREE: every rule of check on TREE, with the names that others
 # use on this host.
 ql_rules() {

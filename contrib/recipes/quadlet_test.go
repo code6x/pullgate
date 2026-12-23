@@ -35,11 +35,13 @@ printf 'systemctl %s [%s]\n' "$*" "$(ls "$FAKE_DEST" 2>/dev/null | tr '\n' ' ')"
 case "$1" in
 daemon-reload) [ -z "$FAKE_CRASH" ] || kill -KILL "$PPID" ;;
 start|restart) [ "$3" != "$FAKE_FAIL_UNIT" ] || exit 1; [ -z "$FAKE_BLOCK" ] || mkdir -p "$FAKE_BLOCK"; echo active >"$FAKE_ACTIVE/$3" ;;
+stop) case " $FAKE_NO_STOP " in *" $3 "*) echo "Failed to stop $3: Unit $3 not loaded." >&2; exit 5 ;; esac ;;
 is-active) for a; do u=$a; done; if [ -f "$FAKE_ACTIVE/$u" ]; then cat "$FAKE_ACTIVE/$u"; else echo active; fi ;;
 is-enabled) echo "${FAKE_TIMER:-disabled}" ;;
 show) for a; do u=$a; done
 	case " $* " in
 	*" LoadState "*) if [ -f "$FAKE_SHOW/$u.state" ]; then cat "$FAKE_SHOW/$u.state"; else echo not-found; fi ;;
+	*" ActiveState "*) if [ -f "$FAKE_SHOW/$u.active" ]; then cat "$FAKE_SHOW/$u.active"; else echo inactive; fi ;;
 	*" SourcePath "*) [ ! -f "$FAKE_SHOW/$u.src" ] || cat "$FAKE_SHOW/$u.src" ;;
 	esac ;;
 esac
@@ -709,5 +711,106 @@ func TestQuadletPendingBeforeOwned(t *testing.T) {
 	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d2, "")}), "PULLGATE_SHA": sha1}
 	if out, c := q.run("apply", env); c != 0 || !strings.Contains(q.dockerLog(), "systemctl restart -- web.service") {
 		t.Fatalf("exit %d: %s\n%s", c, out, q.dockerLog())
+	}
+}
+
+// An apply that stops after it wrote a new unit file and before the final
+// owned list: the rollback removes the file, although systemd never knew
+// its unit.
+func TestQuadletRollbackAfterAHalfInstall(t *testing.T) {
+	q := newQuadletHost(t, "")
+	old := map[string]string{"web.container": ctr(d1, "")}
+	if out, c := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(old)}); c != 0 {
+		t.Fatalf("apply: %d\n%s", c, out)
+	}
+	// The write of zz.container fails, after new.container and web.container.
+	block := filepath.Join(q.dest, ".zz.container.tmp")
+	if err := os.Mkdir(block, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	next := map[string]string{"new.container": ctr(d2, ""), "web.container": ctr(d2, ""), "zz.container": ctr(d2, "")}
+	if out, c := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(next)}); c == 0 {
+		t.Fatalf("the apply did not stop:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(q.dest, "new.container")); err != nil {
+		t.Fatalf("the test needs new.container on the host: %v", err)
+	}
+	if err := os.Remove(block); err != nil {
+		t.Fatal(err)
+	}
+	// What a kill in the middle of a write leaves.
+	write(t, block, "half", 0o644)
+
+	out, c := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(old), "PULLGATE_ROLLBACK": "1", "FAKE_NO_STOP": "new.service zz.service"})
+	if c != 0 {
+		t.Fatalf("rollback: %d\n%s", c, out)
+	}
+	if got := dirNames(t, q.dest); got != "web.container" {
+		t.Fatalf("files after the rollback: %q", got)
+	}
+	if got := string(must(os.ReadFile(filepath.Join(q.dest, "web.container")))); got != old["web.container"] {
+		t.Fatalf("web.container after the rollback:\n%s", got)
+	}
+	if got := string(must(os.ReadFile(filepath.Join(q.state, "example", "owned")))); got != "web.container\n" {
+		t.Fatalf("owned after the rollback: %q", got)
+	}
+}
+
+func dirNames(t *testing.T, dir string) string {
+	t.Helper()
+	es, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range es {
+		names = append(names, e.Name())
+	}
+	return strings.Join(names, " ")
+}
+
+// A stop that fails is fine only for a unit that systemd does not know
+// and that does not run.
+func TestQuadletStopFails(t *testing.T) {
+	for _, c := range []struct {
+		name, load, active string
+		ok                 bool
+	}{
+		{"not known", "not-found", "inactive", true},
+		{"loaded", "loaded", "active", false},
+		{"not known, but it runs", "not-found", "active", false},
+		{"no answer", "", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			q := newQuadletHost(t, "")
+			if out, code := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, ""), "old.container": ctr(d1, "")})}); code != 0 {
+				t.Fatalf("apply: %d\n%s", code, out)
+			}
+			write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.state"), c.load+"\n", 0o644)
+			write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.active"), c.active+"\n", 0o644)
+			out, code := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")}), "FAKE_NO_STOP": "old.service"})
+			want := "web.container"
+			if !c.ok {
+				want = "old.container web.container"
+			}
+			if (code == 0) != c.ok || dirNames(t, q.dest) != want {
+				t.Fatalf("code %d, files %q, want %q:\n%s", code, dirNames(t, q.dest), want, out)
+			}
+			if !c.ok && !strings.Contains(out, "systemctl stop old.service failed") {
+				t.Fatalf("output:\n%s", out)
+			}
+		})
+	}
+}
+
+// An owned list that cannot be read is not an empty one.
+func TestQuadletOwnedNotReadable(t *testing.T) {
+	q := newQuadletHost(t, "")
+	if err := os.MkdirAll(filepath.Join(q.state, "example", "owned"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, c := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")})})
+	if c == 0 || !strings.Contains(out, "cannot read") || dirNames(t, q.dest) != "" {
+		t.Fatalf("code %d:\n%s", c, out)
 	}
 }
