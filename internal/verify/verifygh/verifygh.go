@@ -46,6 +46,12 @@ type Impl struct {
 	// the catalog it is false: gh stays in the plugin's process group,
 	// which the catalog kills at its time limit.
 	OwnGroup bool
+	// Proxy gives gh the proxy of the environment (proxyEnv), and no
+	// other variable of it: only for the check of a release of pullgate
+	// (verify-release). gh gets the trusted root of Sigstore online, and
+	// a host may reach it only through a proxy. TLS and the signatures
+	// protect what comes through it. A recipe check uses no proxy.
+	Proxy bool
 }
 
 var _ verify.Impl = (*Impl)(nil)
@@ -83,14 +89,14 @@ func (i *Impl) Verify(ctx context.Context, in verify.In) verify.Out {
 			return refuse("%v", err)
 		}
 	}
-	if err := checkGH(ctx, s.GH, i.OwnGroup); err != nil {
+	if err := checkGH(ctx, s.GH, i.OwnGroup, i.proxy()); err != nil {
 		return refuse("%v", err)
 	}
 	if err := verify.CheckIn(in); err != nil {
 		return refuse("%v", err)
 	}
 	// The file comes after "--", so gh never reads it as an option.
-	out, err := run(ctx, i.OwnGroup, s.GH, "attestation", "verify", "--bundle", in.Evidence,
+	out, err := run(ctx, i.OwnGroup, i.proxy(), s.GH, "attestation", "verify", "--bundle", in.Evidence,
 		"--repo", p.Repository, "--cert-identity", p.GitHubIdentity(), "--cert-oidc-issuer", p.Issuer,
 		"--deny-self-hosted-runners", "--format", "json", "--", in.File)
 	if err != nil {
@@ -119,9 +125,9 @@ var ghVersionRE = regexp.MustCompile(`^gh version ([0-9]+)\.([0-9]+)\.([0-9]+)[ 
 
 // CheckGH checks gh: an absolute path, a file that only the plugin's
 // user (or root) can change, in safe folders, version MinGH or newer.
-func CheckGH(ctx context.Context, gh string) error { return checkGH(ctx, gh, true) }
+func CheckGH(ctx context.Context, gh string) error { return checkGH(ctx, gh, true, nil) }
 
-func checkGH(ctx context.Context, gh string, own bool) error {
+func checkGH(ctx context.Context, gh string, own bool, proxy []string) error {
 	if !filepath.IsAbs(gh) || filepath.Clean(gh) != gh {
 		return fmt.Errorf("gh %q is not a clean absolute path; fix the setting gh", gh)
 	}
@@ -131,7 +137,7 @@ func checkGH(ctx context.Context, gh string, own bool) error {
 	if err := checkKept(gh); err != nil {
 		return fmt.Errorf("gh: %w", err)
 	}
-	out, err := run(ctx, own, gh, "--version")
+	out, err := run(ctx, own, proxy, gh, "--version")
 	if err != nil {
 		return fmt.Errorf("%s --version: %w; install gh %s or newer", gh, err, MinGH)
 	}
@@ -153,9 +159,10 @@ func atLeast(have, want []string) bool {
 	return true
 }
 
-// run runs gh with no token, an empty home and an empty config. The
+// run runs gh with no token, an empty home, an empty config, and the
+// proxy variables of proxy (nil: none). The
 // plugin's time limit (the catalog) bounds it through ctx.
-func run(ctx context.Context, own bool, gh string, args ...string) ([]byte, error) {
+func run(ctx context.Context, own bool, proxy []string, gh string, args ...string) ([]byte, error) {
 	home, err := makeHome()
 	if err != nil {
 		return nil, err
@@ -163,6 +170,7 @@ func run(ctx context.Context, own bool, gh string, args ...string) ([]byte, erro
 	defer func() { _ = os.RemoveAll(home) }()
 	cmd := exec.CommandContext(ctx, gh, args...) //nolint:gosec // gh, checked in CheckGH
 	cmd.Env = append(ghEnv(home), "GH_CONFIG_DIR="+home, "GH_NO_UPDATE_NOTIFIER=1", "GH_PROMPT_DISABLED=1", "GH_TELEMETRY=false", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "NO_COLOR=1")
+	cmd.Env = append(cmd.Env, proxy...)
 	cmd.Dir = home
 	setGroup(cmd, own)
 	cmd.WaitDelay = 5 * time.Second
@@ -170,7 +178,7 @@ func run(ctx context.Context, own bool, gh string, args ...string) ([]byte, erro
 	out.max, errOut.max = maxOutput, 4096
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("%w: %s", err, plugin.CleanReason(strings.TrimSpace(errOut.String())))
+		return nil, fmt.Errorf("%w: %s", err, plugin.CleanReason(hideProxy(strings.TrimSpace(errOut.String()), proxy)))
 	}
 	if out.over {
 		return nil, fmt.Errorf("the output of gh is over %d bytes", maxOutput)

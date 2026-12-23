@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/code6x/pullgate/internal/verify"
+	"github.com/code6x/pullgate/internal/verify/verifygh"
 )
 
 // Repo is where the releases come from. install.sh and install.ps1 have
@@ -50,6 +51,13 @@ type ReleaseRules struct {
 var releaseRuleSets = []ReleaseRules{{Policy: ReleasePolicy, Name: releaseNameRE}}
 
 var sumRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// ReleaseVerifier is the caller of verify-gh in this process for
+// "pullgate verify-release": gh gets the proxy of the environment, as the
+// downloads of an update do.
+func ReleaseVerifier() verify.Caller {
+	return verify.Local{ID: verify.GH, Impl: &verifygh.Impl{OwnGroup: true, Proxy: true}}
+}
 
 // VerifyRelease checks file, a tarball of a release of pullgate, and its
 // Sigstore bundle with the verifier id through c, with ReleasePolicy

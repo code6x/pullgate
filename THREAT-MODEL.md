@@ -707,7 +707,9 @@ is not on it, or one that acts before the first line runs (such as
 root's environment controls root already; to be sure, start the script
 with `env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh install.sh`. The proxy
 variables stay on purpose: TLS and the attestation protect what comes
-through a proxy. The old binary runs once, as root, to print its version; only
+through a proxy. `verify-release` gives them to gh, and nothing else of
+its environment; a proxy can stop the check, and then nothing is
+installed. The old binary runs once, as root, to print its version; only
 root can change it, so this gives nothing new to an attacker. The script
 restarts nothing.
 

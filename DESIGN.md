@@ -1667,6 +1667,12 @@ the proxy of `https_proxy` (else `all_proxy`) and `no_proxy`, as curl in
 `install.sh` did (a host name in `no_proxy` also matches its subdomains),
 so a host that reaches GitHub only through a proxy can still update
 (TLS, the SHA-256 and the attestation protect what comes through it).
+`verify-release` gives gh the same proxy (`https_proxy`, `http_proxy` and
+`no_proxy`, with the values that curl would pick; `all_proxy` becomes
+`https_proxy`, because gh does not know it) and no other variable of its
+environment: gh gets the trusted root of Sigstore online. An error of gh
+never shows the login of the proxy. Recipe fetches give gh no proxy
+(section 19).
 These steps have 8 minutes and `install.sh` then 12: together the 20
 minutes that `install.sh` had for its downloads before. Without
 `[updates] gh`, `install.sh` picks the gh as in section 16, step 10: the
@@ -1688,7 +1694,8 @@ attestation; it does not run the new binary before the tap), installs
 nothing, and
 prints lines that start with `@pullgate ` for root: `version X.Y.Z
 security|normal`, `up-to-date X.Y.Z`, `fetched X.Y.Z`, `checked X.Y.Z
-SHA256 security|normal`, and `notes X.Y.Z` (below). Root itself checks
+SHA256 security|normal`, `attestation-failed X.Y.Z`, and `notes X.Y.Z`
+(below). Root itself checks
 again that the version is newer than its own. `install.sh` prints
 `fetched` after it took the files from the folder and has gh: a failure
 before that line (a folder or file that is not safe, no gh) counts as
@@ -1737,7 +1744,10 @@ Then:
 - **A release that failed a check** (after its files were downloaded):
   one warning notice per release ("failed a check, so it is not
   offered"), with the reason from `install.sh`. It never gets a question
-  or the "/update" hint. For `/update`, the warning comes each time.
+  or the "/update to install it" hint. When the check of the attestation
+  failed (`attestation-failed`), the notice says that it can be a network
+  error of this host or a release that is not genuine: gh needs the
+  network for it, and its errors have no stable form. For `/update`, the warning comes each time.
 - **No answer from GitHub** (before the download): a log line; for
   `/update`, a notice. A build from the source (`pullgate dev`) does
   nothing and says so: it cannot know which release is newer.
