@@ -3058,6 +3058,10 @@ password or a token is refused first. `backup = "none"` gives the first
 `WARN: ` line of the question. `conformance/backup_suite.py` is their
 suite.
 
+The MySQL backup requires a TCP host and refuses socket URLs. Dump and
+restore use TCP even for `localhost`, where the client could otherwise
+ignore the port and use a different server on the local socket.
+
 ## 25. The drift report (`pullgate drift`)
 
 pullgate knows which commit it applied. The drift report says whether the

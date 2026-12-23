@@ -172,10 +172,15 @@ its SHA-256 in `backup_sha256`; it can make a remote backup, as long as
 | `backup` | how | restore |
 |---|---|---|
 | `postgres` | `pg_dump --format=custom` | `pg_restore --clean --if-exists -d DATABASE FILE` |
-| `mysql` | `mysqldump --single-transaction` | `mysql DATABASE < FILE` |
+| `mysql` | `mysqldump --single-transaction` | `mysql --protocol=tcp --host=HOST --port=PORT DATABASE < FILE` |
 | `sqlite` | `sqlite3 DB ".backup FILE"` | stop the app, then copy `FILE` over the database file |
 | `command` | your program, with `BACKUP_FILE` and `DATABASE_URL` | as your program says |
 | `none` | no backup; every question has a `WARN: ` line | none |
+
+For MySQL, use a TCP host in the URL. The default port is 3306.
+Socket URLs and protocol options are refused. For restore, replace HOST,
+PORT and DATABASE with the values in the receipt. Keep `--protocol=tcp`
+even for `localhost`, or the client may use a socket and ignore the port.
 
 Stop the app before a restore, and check the restored database before you
 start it again. The backups stay on the host: copy them away with your

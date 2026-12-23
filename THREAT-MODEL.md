@@ -1417,6 +1417,10 @@ runs as the user of the command (root for `apply` and `health`): it is
 trusted like the tool itself, so the owner pins an outside one by its
 SHA-256 and reads it first.
 
+The MySQL backup requires a TCP host and refuses socket URLs. Dump and
+restore use TCP even for `localhost`, where the client could otherwise
+ignore the port and use a different server on the local socket.
+
 *The backup adapters.* The same rules: a name (`backups/NAME`) or a path
 in the host settings, pinned by `backup_sha256`, never chosen by a commit.
 `preview` runs as the check user with no URL. `create` and `verify` run as
