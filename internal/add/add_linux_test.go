@@ -538,6 +538,29 @@ func TestAddRequests(t *testing.T) {
 	}
 }
 
+// TestAddWhileAQuestionIsOpen: /add while a question is open asks
+// nothing new, and says so; the open question still works.
+func TestAddWhileAQuestionIsOpen(t *testing.T) {
+	f := newFix(t)
+	f.req(name+".toml", goodReq)
+	q := f.ask()
+	f.now = f.now.Add(2 * time.Minute)
+	f.slash(owner)
+	if res := f.run(); res != ResNothing {
+		t.Fatalf("got %s", res)
+	}
+	if ms := f.out(); len(ms) != 1 || ms[0].Kind != spool.KindReply || !has(ms[0], "open already") {
+		t.Fatalf("messages: %+v", ms)
+	}
+	if f.preflight != 1 {
+		t.Fatalf("%d preflights", f.preflight)
+	}
+	f.tap(q.Code, "apply", owner)
+	if res := f.run(); res != ResAdded || len(f.runs) != 1 {
+		t.Fatalf("got %s, %d runs", res, len(f.runs))
+	}
+}
+
 // TestAddLevelSigned: at the level signed nothing is asked.
 func TestAddLevelSigned(t *testing.T) {
 	f := newFix(t)
