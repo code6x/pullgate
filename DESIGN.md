@@ -3172,7 +3172,10 @@ the files to `/etc/containers/systemd/pullgate-NAME/`, reloads systemd
 and restarts what changed. `/var/lib/pullgate-quadlet/NAME/owned` lists
 the files of each instance. It names a new file before the file is
 written, and a removed one until the file is gone, so the next apply or
-rollback also cleans up after an apply that stopped half way. Apply also
+rollback also cleans up after an apply that stopped half way. A stop that
+fails is fine only when systemd does not know the unit or refuses its file,
+and the unit does not run. A unit of that name from another source is not
+stopped. An `owned` list that cannot be read stops the apply. Apply also
 starts inactive and failed units.
 Before installing files, root saves starts and restarts in `pending` next
 to `owned`. It clears each successful action. The next apply includes

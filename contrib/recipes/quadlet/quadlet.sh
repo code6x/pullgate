@@ -47,12 +47,25 @@ ql_py() {
 	"$PY" -I -B "$RECIPE_DIR/quadlet.py" "$@"
 }
 
-# ql_unknown UNIT: systemd does not know the unit, and it does not run. An
-# apply that stopped before the daemon-reload leaves such a unit: there is
-# nothing to stop. Each other answer, also no answer, is a no.
+# ql_unknown UNIT: systemd does not know the unit, or refuses its file, and
+# it does not run: "systemctl stop" fails for it, and there is nothing to
+# stop. An apply that stopped before the daemon-reload leaves such a unit.
+# Each other answer, also no answer, is a no.
 ql_unknown() {
-	[ "$("$SYSTEMCTL" show -p LoadState --value -- "$1" 2>/dev/null || true)" = not-found ] || return 1
+	case $("$SYSTEMCTL" show -p LoadState --value -- "$1" 2>/dev/null || true) in
+	not-found | bad-setting | error) ;;
+	*) return 1 ;;
+	esac
 	[ "$("$SYSTEMCTL" show -p ActiveState --value -- "$1" 2>/dev/null || true)" = inactive ]
+}
+
+# ql_foreign UNIT FILE: systemd loaded the unit from another source than
+# the file FILE of this instance. The owned list can name a file that an
+# apply did not come to write, and the host may have such a unit since.
+ql_foreign() {
+	[ "$("$SYSTEMCTL" show -p LoadState --value -- "$1" 2>/dev/null || true)" = loaded ] || return 1
+	_s=$("$SYSTEMCTL" show -p SourcePath --value -- "$1" 2>/dev/null) || return 1
+	[ "$_s" != "$DEST/$2" ]
 }
 
 # ql_rules TREE: every rule of check on TREE, with the names that others

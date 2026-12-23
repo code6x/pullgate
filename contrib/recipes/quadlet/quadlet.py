@@ -538,7 +538,7 @@ def plan(tree, dest, owned_file):
     removed = sorted(f for f in owned if f not in new)
     for f in removed:
         if "@." not in f:
-            print("stop %s" % service_name(f))
+            print("stop %s %s" % (service_name(f), f))
     # A unit restarts when its file changed, or a file it uses changed.
     pending = read_pending(os.path.join(os.path.dirname(owned_file), "pending"))
     for f in sorted(new):
@@ -639,7 +639,7 @@ def main(argv):
         elif a.cmd == "install":
             with open(a.plan) as fh:
                 actions = (line.split() for line in fh)
-                pending = {unit: verb for verb, unit in actions if verb in ("start", "restart")}
+                pending = {words[1]: words[0] for words in actions if words[0] in ("start", "restart")}
             save_pending(os.path.join(os.path.dirname(a.owned), "pending"), pending)
             install(a.tree, a.dest, a.owned)
         elif a.cmd == "complete":

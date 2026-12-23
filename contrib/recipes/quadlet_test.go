@@ -777,6 +777,9 @@ func TestQuadletStopFails(t *testing.T) {
 		ok                 bool
 	}{
 		{"not known", "not-found", "inactive", true},
+		{"a file that systemd refuses", "bad-setting", "inactive", true},
+		{"a file that cannot be loaded", "error", "inactive", true},
+		{"a refused file, but the unit runs", "bad-setting", "active", false},
 		{"loaded", "loaded", "active", false},
 		{"not known, but it runs", "not-found", "active", false},
 		{"no answer", "", "", false},
@@ -788,6 +791,7 @@ func TestQuadletStopFails(t *testing.T) {
 			}
 			write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.state"), c.load+"\n", 0o644)
 			write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.active"), c.active+"\n", 0o644)
+			write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.src"), filepath.Join(q.dest, "old.container")+"\n", 0o644)
 			out, code := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")}), "FAKE_NO_STOP": "old.service"})
 			want := "web.container"
 			if !c.ok {
@@ -812,5 +816,24 @@ func TestQuadletOwnedNotReadable(t *testing.T) {
 	out, c := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")})})
 	if c == 0 || !strings.Contains(out, "cannot read") || dirNames(t, q.dest) != "" {
 		t.Fatalf("code %d:\n%s", c, out)
+	}
+}
+
+// The owned list names a file that was never written, and the host has a
+// unit of that name since: apply does not stop it.
+func TestQuadletDoesNotStopAUnitOfTheHost(t *testing.T) {
+	q := newQuadletHost(t, "")
+	write(t, filepath.Join(q.state, "example", "owned"), "old.container\nweb.container\n", 0o644)
+	write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.state"), "loaded\n", 0o644)
+	write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.active"), "active\n", 0o644)
+	out, c := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")})})
+	if c != 0 {
+		t.Fatalf("apply: %d\n%s", c, out)
+	}
+	if strings.Contains(q.dockerLog(), "systemctl stop") {
+		t.Fatalf("a unit of the host was stopped:\n%s", q.dockerLog())
+	}
+	if got := string(must(os.ReadFile(filepath.Join(q.state, "example", "owned")))); got != "web.container\n" {
+		t.Fatalf("owned: %q", got)
 	}
 }

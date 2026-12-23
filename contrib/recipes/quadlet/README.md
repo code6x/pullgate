@@ -156,8 +156,9 @@ Telegram.
 2. `podman pull` of every image by digest. A failed pull changes no file.
    In a rollback, an image that is on the host is not pulled.
 3. `systemctl stop` of each unit whose file is gone, before its file goes.
-   A unit that systemd does not know, and that does not run, is fine: an
-   apply that stopped half way leaves such a unit.
+   A unit that systemd does not know, or whose file it refuses, and that
+   does not run, is fine: an apply that stopped half way leaves such a
+   unit. A unit of the same name from another source is not stopped.
 4. Before installing files, root saves the planned starts and restarts in
    `state_dir/NAME/pending`. It removes each entry after systemctl succeeds.
    After a failure or crash, the next apply retries unfinished work for
