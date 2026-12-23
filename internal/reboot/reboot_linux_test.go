@@ -589,6 +589,57 @@ func TestAnInstanceAddedWhileRootWaits(t *testing.T) {
 	}
 }
 
+// TestANewAddThatWaitsForTheUpdates: an add that starts while root waits
+// for the lock of the updates takes that lock too. Root lets its locks go,
+// so the add ends, and then root reboots.
+func TestANewAddThatWaitsForTheUpdates(t *testing.T) {
+	f := newFix(t)
+	f.r.LockWait = 10 * time.Second
+	up := state.Dir{Path: filepath.Join(f.r.StateBase, spool.SelfName)}
+	add := state.Dir{Path: filepath.Join(f.r.StateBase, spool.AddName)}
+	if err := os.Mkdir(up.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	q := f.ask(owner)
+	f.tap(q.Code, "apply", owner)
+	l, err := up.Lock(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- func() error {
+			time.Sleep(400 * time.Millisecond)
+			if err := os.Mkdir(add.Path, 0o700); err != nil {
+				return err
+			}
+			al, err := add.Lock(false)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = al.Close() }()
+			_ = l.Close()
+			time.Sleep(300 * time.Millisecond) // root takes the lock of the updates
+			for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(5 * time.Millisecond) {
+				if ul, err := up.Lock(false); err == nil {
+					return ul.Close()
+				}
+			}
+			return errors.New("the add never got the lock of the updates")
+		}()
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.runFn = func(context.Context, []string) error { cancel(); return nil }
+	res := f.run(ctx)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if res != ResRebooting || len(f.commands()) != 1 {
+		t.Fatalf("got %s, commands %v", res, f.commands())
+	}
+}
+
 // TestManyInstancesFit: a long list of busy instances is cut.
 func TestManyInstancesFit(t *testing.T) {
 	f := newFix(t)

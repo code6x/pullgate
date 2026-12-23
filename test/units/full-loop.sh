@@ -1456,6 +1456,15 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % s
 	# 13a. A request file of root. The path unit starts pullgate add; the
 	# fake owner taps Apply on the question.
 	install -d -m 0700 /etc/pullgate/add
+	# First a request that is not root's: it is not used.
+	printf 'name = "example-other"\nrecipe = "%s"\nsha256 = "%s"\nrepo = "%s"\n' "$recipe_url" "$rsum" "$add_repo" >"$out/example-other.toml"
+	install -o nobody -m 0600 "$out/example-other.toml" /etc/pullgate/add/example-other.toml
+	systemctl start pullgate-add.service || err "pullgate-add.service failed on a request that is not root's"
+	journalctl --no-pager -o cat -u pullgate-add.service | grep -F "example-other.toml" | grep -q -F "is owned by uid" || err "a request that is not root's was not refused"
+	if pullgate status --add | grep -q -F "example-other"; then
+		err "a request that is not root's was looked at"
+	fi
+	rm -f /etc/pullgate/add/example-other.toml
 	cat >/etc/pullgate/add/example-file.toml.new <<EOF
 name = "example-file"
 recipe = "$recipe_url"

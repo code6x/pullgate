@@ -5275,7 +5275,9 @@ runs every 5 minutes): "Expired: … Nothing was rebooted."
    (`_host/lock`). The lock of the adds comes first. When root holds the
    lock of the updates, it tries again each lock that had no file, and
    lists the instances again, so an instance that was added while root
-   waited is locked too. It waits for a busy lock, at most 5 minutes in all;
+   waited is locked too. When such a new lock is busy, it lets every
+   lock go and starts again: an add waits for the lock of the updates, so
+   root must not hold that one meanwhile. It waits for a busy lock, at most 5 minutes in all;
    then it refuses ("instance NAME is still busy after 5 minutes"). An
    instance that never ran has no lock file and nothing applied: it is
    skipped (code6x/pullgate#179 tracks the first run of a new
@@ -5416,8 +5418,9 @@ known_hosts = "/etc/pullgate/git.example.com.known_hosts"   # optional
 These are the fields of an entry of `instances.toml` (section 23) and of
 `bootstrap --add --recipe` (section 20). Each value is at most 300
 characters of printable ASCII with no space, so the question shows it in
-full; a URL with a password (`user:password@`) is refused and never
-shown, and so is a repo with a `%` (git decodes it, so one repo could
+full; a URL with a password (`user:password@`), a URL that is not ssh
+with anything before an `@` (it may be a token), and a recipe URL with an
+`@`, a query or a fragment are refused and never shown, and so is a repo with a `%` (git decodes it, so one repo could
 have two names). A request with a test server
 URL (`http://127.0.0.1:PORT`) is refused unless `listener.toml` has
 `[add] test_server = true`, for tests only.
@@ -5447,7 +5450,9 @@ requests and the taps of every channel. Then:
    good request is not used; after `/add` the owner hears why.
 2. **The checks before the question.** The name must be free: no
    `NAME.toml`, no `NAME.recipe`, not in `listener.toml`, no state or
-   spool folder left from an old instance. No other instance may use the
+   spool folder left from an old instance. No other instance may name
+   `NAME.known_hosts` (the add writes it), and the check user
+   `pullgate-check-NAME` may not be the user of a channel. No other instance may use the
    same repo (`user@host:path` and `ssh://user@host/path` are one repo)
    with the same folder, a folder inside it, or one that holds it. At
    most 24 of these checks run in 24 hours. A `known_hosts` file must be
@@ -5455,19 +5460,25 @@ requests and the taps of every channel. Then:
    at most 64 KiB;
    the question shows its path, and Apply needs the same content. A
    `listener.toml` that differs from what bootstrap recorded is refused
-   here too, because the add could not write the new name to it. Then
+   here too, because the add could not write the new name to it. That is
+   also the case after a wanted hand edit of a `[[channel]]` or an
+   `[[approver]]` (for example `private_chats = true`): for now, no
+   command accepts such an edit (`pullgate approver pair` and `remove`
+   record theirs). Then
    the steps 1
    to 3 of section 20: the recipe URL, the gh (section 19), SHA256SUMS,
    the pinned SHA-256, verify-gh, the unpack, and the config made from
    the template and checked. Nothing of the recipe runs, and nothing is
-   written but the recipe folder. A check that fails tells the owner,
+   written but the recipe folder (and the lock file of the updates, when
+   it is not there). A check that fails tells the owner,
    with the reason, and marks the request failed.
 3. **The deploy key.** For a repo on an ssh host with no `deploy_key`,
    root makes `NAME.key` now (ssh-keygen, root, 0600), so the question
    can show its public line. It makes the pair in a new private folder
    and links it into place, so a key that came up in the meantime is
    never replaced. A key that is there is shown and kept; it needs its
-   `NAME.key.pub`, which bootstrap reads. The public
+   `NAME.key.pub`, a regular file of root and not a link, which bootstrap
+   reads and prints in its log. The public
    line always comes from the private key (`ssh-keygen -y`), never from
    a `.pub` file.
 4. **The question**, with Apply and Skip, to every channel with an
@@ -5538,8 +5549,12 @@ and a change in `/etc/pullgate/add`) and `pullgate-add.timer` (5 minutes
 after a boot, then every 10 minutes: the expiry, and a missed request)
 are in the `Enable` list, so bootstrap enables them and `/update` enables
 them as new units. `pullgate-add.service` runs as root with a light
-sandbox, as the update unit: it makes users and units. `pullgate
-channel-wake` starts it for the files of a channel after the first.
+sandbox, as the update unit: it makes users and units. It may run for 2
+hours, longer than the limits of its steps together, so systemd does not
+stop a setup halfway. At the end the add restarts the listener and each
+other channel that runs (`try-restart`), because a channel sees only the
+instances that it read at its start; `bootstrap --add` does the same.
+`pullgate channel-wake` starts it for the files of a channel after the first.
 
 **The opt-in: `/add` with fields** (off by default). On a host with no
 manager and no instance that may write a request file, a request file

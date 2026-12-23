@@ -9,6 +9,7 @@ import (
 	"archive/tar"
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -745,7 +746,8 @@ func (f *Fetcher) Open(want Source) (*Result, error) {
 	if err != nil || (rec.URL == "" && want.URL != "") {
 		return nil, fmt.Errorf("%s has no good record of its unpack. Fix: move it away, then fetch it again with pullgate recipe fetch URL", final)
 	}
-	if rec.Bundle != f.Bundle || rec.Workflow != f.Workflow {
+	// "" is the default workflow: a fetch that names it checked the same.
+	if rec.Bundle != f.Bundle || cmp.Or(rec.Workflow, DefaultWorkflow) != cmp.Or(f.Workflow, DefaultWorkflow) {
 		return nil, fmt.Errorf("%s was fetched with --bundle %q and --signer-workflow %q, but the instance uses %q and %q. Fix: fetch it with the flags of the instance (move the folder away first)", final, rec.Bundle, rec.Workflow, f.Bundle, f.Workflow)
 	}
 	src := want

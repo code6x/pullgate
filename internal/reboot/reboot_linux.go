@@ -725,10 +725,30 @@ func (c *capBuf) Write(p []byte) (int, error) {
 // The lock of the adds comes first. When it holds the lock of the
 // updates, it tries again each lock that had no file before, and lists
 // the instances again: an add that started, or an instance that an add or
-// a bootstrap finished while root waited, is locked too.
+// a bootstrap finished while root waited, is locked too. It never waits
+// for such a new lock while it holds the lock of the updates, because an
+// add waits for that one: it lets every lock go, and starts again.
 func (r *Rebooter) lockAll(ctx context.Context) ([]*os.File, string) {
 	until := time.Now().Add(durOr(r.LockWait, DefaultLockWait))
-	var locks []*os.File
+	for {
+		locks, why, again := r.lockOnce(ctx, until)
+		if !again {
+			return locks, why
+		}
+		for _, l := range locks {
+			_ = l.Close()
+		}
+		select {
+		case <-ctx.Done():
+			return nil, "stopped while waiting for a new add or instance"
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+// lockOnce is one try of lockAll. again is true when a new lock is busy
+// while it holds the lock of the updates, and there is time left.
+func (r *Rebooter) lockOnce(ctx context.Context, until time.Time) (locks []*os.File, why string, again bool) {
 	type part struct{ dir, what string }
 	held := map[string]bool{} // the folders whose lock it holds
 	lock := func(p part, instance bool) string {
@@ -751,6 +771,10 @@ func (r *Rebooter) lockAll(ctx context.Context) ([]*os.File, string) {
 			}
 			if time.Now().After(until) {
 				return p.what + " is still busy after " + durText(durOr(r.LockWait, DefaultLockWait)) + " (a run, an apply, an add, an update or a host check holds its lock)"
+			}
+			if held[spool.SelfName] && p.dir != state.HostDirName {
+				again = true
+				return "a new lock is busy"
 			}
 			select {
 			case <-ctx.Done():
@@ -788,10 +812,10 @@ func (r *Rebooter) lockAll(ctx context.Context) ([]*os.File, string) {
 		func() string { return lock(part{state.HostDirName, "the host check"}, false) },
 	} {
 		if why := step(); why != "" {
-			return locks, why
+			return locks, why, again
 		}
 	}
-	return locks, ""
+	return locks, "", false
 }
 
 // instances are every instance of the host, sorted: those of

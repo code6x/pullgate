@@ -574,6 +574,16 @@ func (a *Adder) taken(r *Request) string {
 	if a.Cfg != nil && slices.Contains(a.Cfg.Instances, n) {
 		return "the name " + n + " is taken: listener.toml lists it"
 	}
+	if a.Cfg != nil {
+		// The check user of the instance must not be the user of a
+		// channel: a check could write decisions, so root would refuse
+		// every channel of the host (plugin.DistinctChannels).
+		for i := range a.Cfg.Channels {
+			if u := a.Cfg.ChannelUser(i); u == "pullgate-check-"+n {
+				return "the name " + n + " is not free: its check user " + u + " is the user of the channel " + a.Cfg.Channels[i].Name + ". Fix: use another name"
+			}
+		}
+	}
 	for _, base := range []string{a.StateBase, a.SpoolBase} {
 		if base == "" {
 			continue
@@ -590,15 +600,21 @@ func (a *Adder) taken(r *Request) string {
 	if err != nil {
 		return "the configs in " + a.ConfigDir + " cannot be listed, so the add cannot check the folders of the other instances: " + err.Error()
 	}
+	hosts := filepath.Join(a.ConfigDir, n+".known_hosts")
 	for _, other := range names {
 		var c struct {
 			Repo struct {
-				URL string `toml:"url"`
-				Dir string `toml:"dir"`
+				URL        string `toml:"url"`
+				Dir        string `toml:"dir"`
+				KnownHosts string `toml:"known_hosts"`
 			} `toml:"repo"`
 		}
 		if _, err := toml.DecodeFile(filepath.Join(a.ConfigDir, other+".toml"), &c); err != nil {
 			return "the config of " + other + " cannot be read, so the add cannot check its folder: " + err.Error()
+		}
+		if kh := c.Repo.KnownHosts; kh != "" && sameFile(kh, hosts) {
+			// The add writes this file.
+			return "the name " + n + " is not free: the instance " + other + " uses " + hosts + ". Fix: use another name"
 		}
 		od := c.Repo.Dir
 		if od == "" {
@@ -609,6 +625,19 @@ func (a *Adder) taken(r *Request) string {
 		}
 	}
 	return ""
+}
+
+// sameFile is true when two paths are one path, or one file (a link).
+func sameFile(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
 }
 
 // sameRepo is true when two repo URLs name the same repo: user@host:path
@@ -673,6 +702,10 @@ func (a *Adder) questionKey(ctx context.Context, r *Request) (string, string, er
 		return "", "", err
 	} else if _, perr := os.Lstat(key + ".pub"); perr != nil {
 		return "", "", fmt.Errorf("%s has no %s.pub, which the add needs. Fix: as root, run ssh-keygen -y -f %s > %s.pub, then send /add", key, key, key, key)
+	} else if perr := safedir.CheckFile(key+".pub", a.UID, false); perr != nil {
+		// Bootstrap prints this file in the log: never through a link,
+		// which could lead to the private key.
+		return "", "", fmt.Errorf("the public deploy key: %w", perr)
 	}
 	if err := safedir.CheckFile(key, a.UID, true); err != nil {
 		if made {

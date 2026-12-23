@@ -438,6 +438,12 @@ func TestAddNotAsked(t *testing.T) {
 			_ = os.WriteFile(filepath.Join(f.etc, "other.toml"), []byte("[repo]\nurl = \"ssh://git@github.com/example-org/example-app-config\"\ndir = \"hosts\"\n"), 0o600)
 		}, "folder of its own"},
 		"the preflight fails": {func(f *fix) { f.preErr = errors.New("verify-gh: the signer workflow does not match") }, "signer workflow does not match"},
+		"the check user is a channel's user": {func(f *fix) {
+			f.a.Cfg.Channels = append(f.a.Cfg.Channels, config.Channel{Name: "check-" + name, Plugin: config.ChannelTelegram})
+		}, "is the user of the channel"},
+		"another instance uses NAME.known_hosts": {func(f *fix) {
+			_ = os.WriteFile(filepath.Join(f.etc, "other.toml"), []byte("[repo]\nurl = \"git@git.example.com:a/b.git\"\nknown_hosts = \""+filepath.Join(f.etc, name+".known_hosts")+"\"\n"), 0o600)
+		}, "is not free: the instance other uses"},
 		"a test server without the opt-in": {func(f *fix) {
 			f.req(name+".toml", strings.Replace(goodReq, recURL, "http://127.0.0.1:8080/example-org/example-recipe/releases/download/v1.2.3/example-recipe_1.2.3_recipe.tar.gz", 1))
 		}, "test_server"},
@@ -473,6 +479,7 @@ func TestAddBadRequestFiles(t *testing.T) {
 		"an unknown key":        func(f *fix) { f.req(name+".toml", goodReq+"setup = \"rm -rf /\"\n") },
 		"the wrong file name":   func(f *fix) { f.req("other-app.toml", goodReq) },
 		"writable by the group": func(f *fix) { _ = os.Chmod(f.req(name+".toml", goodReq), 0o620) },
+		"writable by others":    func(f *fix) { _ = os.Chmod(f.req(name+".toml", goodReq), 0o602) },
 		"a link": func(f *fix) {
 			p := filepath.Join(f.dir, "elsewhere.toml")
 			_ = os.WriteFile(p, []byte(goodReq), 0o600)
@@ -625,6 +632,10 @@ func TestParse(t *testing.T) {
 		"a known_hosts not clean": goodReq + "known_hosts = \"/etc/../x\"\n",
 		"a bad recipe instance":   strings.Replace(goodReq, `recipe_instance = "app"`, `recipe_instance = "A B"`, 1),
 		"a repo with a password":  strings.Replace(goodReq, "git@github.com:example-org/example-app-config.git", "ssh://git:hunter2@git.example.com/x.git", 1),
+		"a repo with a token":     strings.Replace(goodReq, "git@github.com:example-org/example-app-config.git", "https://hunter2@git.example.com/x.git", 1),
+		"a bare token":            strings.Replace(goodReq, "git@github.com:example-org/example-app-config.git", "hunter2@git.example.com/x.git", 1),
+		"a recipe with a token":   strings.Replace(goodReq, "https://github.com/", "https://hunter2@github.com/", 1),
+		"a recipe with a query":   strings.Replace(goodReq, recURL, recURL+"?token=hunter2", 1),
 		"a repo too long":         strings.Replace(goodReq, "example-app-config", strings.Repeat("x", MaxField), 1),
 		"a repo with a space":     strings.Replace(goodReq, "example-app-config", "example app", 1),
 		"a repo_dir not ASCII":    strings.Replace(goodReq, "hosts/example-host", "hosts/é", 1),
@@ -634,7 +645,7 @@ func TestParse(t *testing.T) {
 		if _, err := Parse("x", []byte(b)); err == nil {
 			t.Errorf("%s: parsed", what)
 		} else if strings.Contains(err.Error(), "hunter2") {
-			t.Errorf("%s: the error shows the password", what)
+			t.Errorf("%s: the error shows the secret", what)
 		}
 	}
 }
@@ -853,6 +864,29 @@ func TestAddKeptKeyNeedsItsPub(t *testing.T) {
 	}
 	if ms := f.out(); len(ms) != 1 || !has(ms[0], "ssh-keygen -y") {
 		t.Fatalf("want the fix: %+v", ms)
+	}
+}
+
+// TestAddPubLinkToTheKey: bootstrap prints NAME.key.pub in the log, so a
+// link there (to the private key) is refused.
+func TestAddPubLinkToTheKey(t *testing.T) {
+	f := newFix(t)
+	key := filepath.Join(f.etc, name+".key")
+	if err := os.WriteFile(key, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nOLD\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(key, key+".pub"); err != nil {
+		t.Fatal(err)
+	}
+	f.req(name+".toml", goodReq)
+	if res := f.run(); res != ResFailed || len(f.runs) != 0 {
+		t.Fatalf("got %s, %d runs", res, len(f.runs))
+	}
+	if ms := f.out(); len(ms) != 1 || !has(ms[0], "Not asked", "public deploy key") {
+		t.Fatalf("messages: %+v", ms)
+	}
+	if !exists(key) {
+		t.Fatal("the key of root was removed")
 	}
 }
 

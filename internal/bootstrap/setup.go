@@ -396,6 +396,20 @@ func (o *Options) enable(ctx context.Context) error {
 	if _, err := s.Systemctl(ctx, "restart", "pullgate-listen.service"); err != nil {
 		return fmt.Errorf("systemctl restart pullgate-listen.service: %w. Fix: see journalctl -u pullgate-listen.service", err)
 	}
+	if o.Add {
+		// So did every other channel that runs: it sees the folders of
+		// the instances that it read when it started.
+		l, err := o.loadPaired()
+		if err != nil {
+			return err
+		}
+		for _, ch := range l.Channels[min(1, len(l.Channels)):] {
+			unit := "pullgate-channel@" + ch.Name + ".service"
+			if _, err := s.Systemctl(ctx, "try-restart", unit); err != nil {
+				return fmt.Errorf("systemctl try-restart %s: %w. Until it restarts, the channel %s does not ask for the new instance. Fix: see journalctl -u %s, then restart it", unit, err, ch.Name, unit)
+			}
+		}
+	}
 	o.say("Enabled and started: %s.", strings.Join(units, ", "))
 	o.say("Checking again, with the units running:")
 	if n := s.Doctor(ctx, false, names); n > 0 {

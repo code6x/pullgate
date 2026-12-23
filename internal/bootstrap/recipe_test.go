@@ -714,6 +714,7 @@ func TestPreflightDeny(t *testing.T) {
 		want  string
 	}{
 		{"wrong sha256", recipeFiles(), func(f *recipeFx) { f.o.Fetcher.WantSHA256 = strings.Repeat("0", 64) }, "SHA-256"},
+		{"another signer workflow", recipeFiles(), func(f *recipeFx) { f.o.Fetcher.Workflow = ".github/workflows/other.yml" }, "identity mismatch"},
 		{"a template that sets the mode", tpl, func(*recipeFx) {}, "sets mode"},
 		{"no such recipe instance", recipeFiles(), func(f *recipeFx) { f.o.Instances[0].From = "other" }, "other"},
 		{"two instances", recipeFiles(), func(f *recipeFx) { f.o.Instances = append(f.o.Instances, f.o.Instances[0]) }, "one instance"},

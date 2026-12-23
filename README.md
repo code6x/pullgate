@@ -894,8 +894,8 @@ trust as much as root (THREAT-MODEL.md, T26).
 ## Add an instance with a tap: `/add`
 
 `/add` adds one instance from a checked recipe, after a question and a
-tap, with no root shell for the add itself. The fields never come from
-the chat: root writes a request file on the host, and `/add` only asks
+tap, with no root shell for the add itself. By default the fields never
+come from the chat: root writes a request file on the host, and `/add` only asks
 root to look now. Only an `[[approver]]` with `update = true` may send
 `/add` and tap the question.
 
@@ -927,6 +927,13 @@ root to look now. Only an `[[approver]]` with `update = true` may send
    the config, doctor and the units. The reply says "✅ example-app is
    added", and the request becomes `NAME.toml.done`. **Skip** adds
    nothing and removes the key that root made for the question.
+
+`/add` and `bootstrap --add` refuse when `listener.toml` differs from
+what bootstrap recorded. `pullgate approver pair` and `remove` record
+their changes. A change of a `[[channel]]` or an `[[approver]]` by hand
+(for example to `private_chats = true`, or `update = true`) is not
+recorded, and for now no command accepts it. The tables `[updates]`,
+`[host_check]`, `[reboot]` and `[add]` may change.
 
 A question is open for one hour, one at a time, at most 6 in 24 hours. A
 check that fails, a failed add, or a Skip is not asked again until the

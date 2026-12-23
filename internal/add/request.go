@@ -91,8 +91,8 @@ func Parse(what string, b []byte) (*Request, error) {
 			return nil, fmt.Errorf("%s: %s is longer than %d characters or has a character that is not printable ASCII (or a space). Fix: give a plain value", what, f.key, MaxField)
 		}
 	}
-	if hasPassword(r.Repo) || hasPassword(r.Recipe) {
-		return nil, fmt.Errorf("%s: a URL holds a password (user:password@). Fix: use a deploy key, and remove the password from the file", what)
+	if hasSecret(r.Repo) || strings.ContainsAny(r.Recipe, "@?#") {
+		return nil, fmt.Errorf("%s: a URL may hold a password or a token (user:password@, https://TOKEN@, or a query in the recipe URL). Fix: use a deploy key and the plain URL, and remove the secret from the file", what)
 	}
 	if r.SignerWorkflow == "" {
 		r.SignerWorkflow = recipe.DefaultWorkflow
@@ -124,7 +124,9 @@ func Parse(what string, b []byte) (*Request, error) {
 		return bad("recipe", "%v", err)
 	}
 	if _, err := gitx.LocalPath(r.Repo); err != nil {
-		return bad("repo", "%v", err)
+		// The error of LocalPath shows the URL, which may hold a secret
+		// in a form that hasSecret does not know.
+		return bad("repo", "it is not an ssh URL or an absolute path. Fix: use ssh://user@host/path, user@host:path or /path")
 	}
 	if strings.ContainsRune(r.Repo, '%') {
 		// Git decodes %XX in a URL: one repo could have two names, and
@@ -161,11 +163,16 @@ func plain(s string) bool {
 	return true
 }
 
-// hasPassword is true for a URL with user:password@ before its host.
-func hasPassword(u string) bool {
+// hasSecret is true for a URL with user:password@ before its host, and
+// for a URL that is not ssh with anything@ before it: the user of an
+// https URL may be an access token.
+func hasSecret(u string) bool {
 	rest := u
-	if _, after, ok := strings.Cut(u, "://"); ok {
+	if scheme, after, ok := strings.Cut(u, "://"); ok {
 		rest = after
+		if host, _, _ := strings.Cut(rest, "/"); scheme != "ssh" && strings.Contains(host, "@") {
+			return true
+		}
 	}
 	host, _, _ := strings.Cut(rest, "/")
 	user, _, ok := strings.Cut(host, "@")

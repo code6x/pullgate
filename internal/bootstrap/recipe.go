@@ -469,7 +469,8 @@ type Preview struct {
 }
 
 // Preflight runs the checks of Run for one instance from a recipe that
-// write nothing on the host but the recipe folder: the options, and the
+// write nothing on the host but the recipe folder (and the lock file of
+// the updates): the options, the baseline of listener.toml, and the
 // recipe fetch (the URL, the gh, SHA256SUMS, the pinned SHA-256 and the
 // verifier), with the config made from the template and checked (DESIGN.md
 // section 20, steps 1 to 3). Nothing of the recipe runs. pullgate add
