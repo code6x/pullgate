@@ -402,7 +402,7 @@ func (o *Options) enable(ctx context.Context) error {
 		// the instances that it read when it started.
 		l, err := config.LoadListenerForUpdate(o.listenerPath(), s.UID)
 		if err != nil {
-			return fmt.Errorf("the instance is added and its units are enabled, but the other channels were not restarted: %w", err)
+			return fmt.Errorf("the instance is added and its units are enabled, but the other channels were not restarted, so they do not ask for it yet: %w. Fix: correct %s, run pullgate doctor, then restart pullgate-channel@NAME.service of each other channel", err, o.listenerPath())
 		}
 		for _, ch := range l.Channels[min(1, len(l.Channels)):] {
 			unit := "pullgate-channel@" + ch.Name + ".service"
