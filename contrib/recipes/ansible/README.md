@@ -80,8 +80,8 @@ exit 3. When unsure, it does not exit 3.
 **summary** shows:
 
 - `WARN: ` lines first, the most important at the top (with more than 10,
-  those of one kind are joined in one line), for code that Ansible loads from the repo at
-  apply time, when it changed: `ansible.cfg` (with `use_tree_config =
+  those of one kind are joined in one line), for code that Ansible loads
+  from the repo at apply time, when it changed: `ansible.cfg` (with `use_tree_config =
   true`), `library/`, `module_utils/`, every `*_plugins/` folder (also in
   roles), `collections/`, `requirements.yml`; and an inventory file that
   is a program.

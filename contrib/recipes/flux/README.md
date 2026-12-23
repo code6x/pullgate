@@ -304,13 +304,14 @@ commit, so a commit with the old objects must still be asked. Two values that Py
 
 The objects that are new, removed or changed (`kind namespace/name`).
 `WARN: ` lines come first, the most important at the top (with more than
-10, those of one kind are joined in one line): a `ClusterRole`, `ClusterRoleBinding` or
-`CustomResourceDefinition`, a removed `Namespace`, a changed `Secret` (by
+10, those of one kind are joined in one line): a `ClusterRole`,
+`ClusterRoleBinding` or `CustomResourceDefinition`, a removed `Namespace`, a changed `Secret` (by
 name only, never a value), `hostPath`, `privileged: true`,
 `hostNetwork: true`, and every Flux object. For a Flux object the line
 also shows where it points (`url`, `commit`, `digest`, `tag`, `branch`,
-`version`, `path`, its source and chart; a joined line has only the first of them): the recipe does not read the
-content behind another source, so the owner must judge it. A last line says that Flux
+`version`, `path`, its source and chart; a joined line has only the first
+of them): the recipe does not read the content behind another source, so
+the owner must judge it. A last line says that Flux
 applies this with its own variable substitution and decryption
 (`postBuild`, SOPS), so the cluster sees more than this list.
 
