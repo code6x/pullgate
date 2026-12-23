@@ -74,23 +74,30 @@ func TestQuadletRanksWhatReachesTheHost(t *testing.T) {
 		{"Volume=/%S/containers:/x", "/%S/containers"},
 		{"Mount=type=glob,src=/etc/*,destination=/h", "a bind mount of /etc/*"},
 		{"Mount=type=glob,src=/*,destination=/h", "a bind mount of /*"},
-		{`Mount="type=bind",src=/,destination=/h`, "Mount= with quotes"},
+		{`Mount="type=bind",src=/,destination=/h`, "Mount= that pullgate cannot read"},
+		{`Mount=type=bind,"source=/",destination=/h`, "Mount= that pullgate cannot read"},
+		{`Mount=type=bind,source="/",destination=/h`, "Mount= that pullgate cannot read"},
+		{"Mount=type=bind,source=/srv/a,src=/,destination=/h", "Mount= that pullgate cannot read"},
 		{"Mount=type=odd,source=/x,destination=/h", "Mount= of type odd"},
 		{"Network=ns:/proc/1/ns/net", "Network=ns:/proc/1/ns/net"},
 		{"UserNS=ns:/proc/1/ns/user", "UserNS=ns:/proc/1/ns/user"},
 		{"AddCapability=CHOWN CAP_SYS_ADMIN", "AddCapability=CHOWN CAP_SYS_ADMIN"},
 		{"AddCapability=all", "AddCapability=all"},
+		{`AddCapability="SYS_ADMIN"`, `AddCapability="SYS_ADMIN"`},
 		{"AddDevice=/dev/sda", "AddDevice=/dev/sda"},
+		{"AddDevice=/dev/null:/dev/null /dev/sda", "AddDevice=/dev/null:/dev/null /dev/sda"},
 	} {
 		out, code := q.run("summary", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, noise+c.line+"\n")}), "PULLGATE_OLD_TREE": old})
 		if first, _, _ := strings.Cut(out, "\n"); code != 0 || !strings.HasPrefix(first, "WARN: ") || !strings.Contains(first, c.want) {
 			t.Errorf("%s: code %d, the first line is %q", c.line, code, first)
 		}
 	}
-	vol := map[string]string{"web.container": ctr(d1, noise), "z.volume": "[Volume]\nDevice=/\nType=none\nOptions=bind\n"}
-	out, code := q.run("summary", map[string]string{"PULLGATE_TREE": q.tree(vol), "PULLGATE_OLD_TREE": old})
-	if first, _, _ := strings.Cut(out, "\n"); code != 0 || !strings.HasPrefix(first, "WARN: z.volume: Device=/ ") {
-		t.Errorf("code %d, the first line is %q", code, first)
+	for _, c := range []struct{ dev, typ string }{{"/", "none"}, {"proc", "proc"}, {"overlay", "overlay"}, {`"/"`, "none"}} {
+		vol := map[string]string{"web.container": ctr(d1, noise), "z.volume": "[Volume]\nDevice=" + c.dev + "\nType=" + c.typ + "\nOptions=bind\n"}
+		out, code := q.run("summary", map[string]string{"PULLGATE_TREE": q.tree(vol), "PULLGATE_OLD_TREE": old})
+		if first, _, _ := strings.Cut(out, "\n"); code != 0 || !strings.HasPrefix(first, "WARN: z.volume: Device="+c.dev+" ") {
+			t.Errorf("Device=%s: code %d, the first line is %q", c.dev, code, first)
+		}
 	}
 }
 
@@ -160,7 +167,7 @@ func TestFluxWorstWarningsFirst(t *testing.T) {
 	built := deploy("web", "a")
 	for i := range 15 {
 		built += doc("apiextensions.k8s.io/v1", "CustomResourceDefinition", fmt.Sprintf("a%02d.example.com", i))
-		built += doc("source.toolkit.fluxcd.io/v1", "GitRepository", fmt.Sprintf("a%02d", i)) + "  namespace: flux-system\nspec:\n  url: ssh://git.example.com/a\n"
+		built += doc("source.toolkit.fluxcd.io/v1", "GitRepository", fmt.Sprintf("a%02d-%s", i, strings.Repeat("n", 40))) + "  namespace: flux-system\nspec:\n  url: ssh://" + strings.Repeat("u", 60) + "@git.example.com/a\n"
 	}
 	built += doc("rbac.authorization.k8s.io/v1", "ClusterRoleBinding", "z") +
 		doc("v1", "Pod", "z") + "  namespace: example\nspec:\n  hostNetwork: true\n  containers:\n  - name: c\n    securityContext:\n      privileged: true\n"
@@ -170,7 +177,7 @@ func TestFluxWorstWarningsFirst(t *testing.T) {
 		t.Fatalf("code %d:\n%s", code, out)
 	}
 	worstFirst(t, out, "ClusterRoleBinding z (new)", "Pod example/z uses hostNetwork: true", "Pod example/z uses privileged: true", "Namespace legacy is removed",
-		"Flux objects (new): url ssh://git.example.com/a of GitRepository flux-system/a00", "CustomResourceDefinition (new): CustomResourceDefinition a00.example.com")
+		"Flux objects (new): url ssh://git.example.com/a of", "CustomResourceDefinition (new): CustomResourceDefinition a00.example.com")
 }
 
 func TestMigrateWorstWarningsFirst(t *testing.T) {

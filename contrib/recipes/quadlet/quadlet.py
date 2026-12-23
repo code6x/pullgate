@@ -185,7 +185,7 @@ ROOT_CAPS = {"ALL", "SYS_ADMIN", "SYS_MODULE", "SYS_PTRACE", "SYS_RAWIO", "SYS_B
              "MKNOD", "BPF", "PERFMON", "MAC_ADMIN", "MAC_OVERRIDE", "SETFCAP"}
 
 # Devices that give no disk or memory of the host. All others rank as root.
-SAFER_DEVICE = re.compile(r"-?/dev/(?:null|zero|full|random|urandom|fuse|kvm|rfkill|dri(?:/[A-Za-z0-9_-]+)?|snd(?:/[A-Za-z0-9_-]+)?|net/tun|tty(?:USB|ACM|AMA|S)[0-9]+|serial/by-id/[A-Za-z0-9_.-]+|video[0-9]+)(?::.*)?\Z")
+SAFER_DEVICE = re.compile(r"-?/dev/(?:null|zero|full|random|urandom|fuse|kvm|rfkill|dri(?:/[A-Za-z0-9_-]+)?|snd(?:/[A-Za-z0-9_-]+)?|net/tun|tty(?:USB|ACM|AMA|S)[0-9]+|serial/by-id/[A-Za-z0-9_.-]+|video[0-9]+)(?::[^\s%\x22\x27]*)?\Z")
 
 
 def mount_type(value):
@@ -389,6 +389,7 @@ def short(img):
 def warnings(f, lines, repo_files=()):
     """The warnings of a file: (rank, line, kind, item) for warn_lines."""
     out = []
+    types = [v.lower() for sec, k, v in lines if sec == "Volume" and k == "Type"]
 
     def warn(rank, text, kind=None, detail=""):
         out.append((rank, "%s: %s" % (f, text), kind or text, "%s (%s)" % (f, detail) if detail else f))
@@ -412,11 +413,13 @@ def warnings(f, lines, repo_files=()):
             warn(STRONG, "NoNewPrivileges=false")
         if k == "Mount":
             src, bind = mount_source(v)
-            if not bind:
+            names = [p.partition("=")[0].strip().lower() for p in v.split(",")]
+            twice = sum(n in ("source", "src") for n in names) > 1 or names.count("type") > 1
+            if '"' in v or "'" in v or twice or bind and not src:
+                warn(ROOT, "Mount= that pullgate cannot read for sure (quotes, or no single source)")
+            elif not bind:
                 t = mount_type(v)
-                if '"' in v:
-                    warn(ROOT, "Mount= with quotes: pullgate cannot say what it mounts")
-                elif t == "glob" and src and src.startswith("/"):
+                if t == "glob" and src and src.startswith("/"):
                     # A bind mount of each path that fits.
                     mount(src, re.split(r"[*?\[{\\]", src)[0].rsplit("/", 1)[0] or "/")
                 elif t in ("volume", "tmpfs", "image", "devpts", "ramfs"):
@@ -426,10 +429,10 @@ def warnings(f, lines, repo_files=()):
         if k in ("PodmanArgs", "GlobalArgs", "ContainersConfModule"):
             warn(ROOT, "%s= (it can pass any flag to podman)" % k)
         elif k == "AddCapability":
-            strong = any(c.upper().removeprefix("CAP_") in ROOT_CAPS or "%" in c for c in re.split(r"[\s,]+", v))
+            strong = any(c.upper().removeprefix("CAP_") in ROOT_CAPS or re.search(r"[^A-Za-z_]", c) for c in re.split(r"[\s,]+", v))
             warn(ROOT if strong else STRONG, "%s=%s" % (k, v), "%s=" % k, v)
         elif k == "AddDevice":
-            warn(STRONG if SAFER_DEVICE.match(v) else ROOT, "%s=%s" % (k, v), "%s=" % k, v)
+            warn(STRONG if all(SAFER_DEVICE.match(d) for d in v.split()) else ROOT, "%s=%s" % (k, v), "%s=" % k, v)
         elif k == "SecurityLabelDisable" and v.lower() in ("true", "yes", "1", "on"):
             warn(STRONG, "SecurityLabelDisable=true")
         elif k in ("Network", "UserNS", "Pod") and v == "host":
@@ -450,8 +453,13 @@ def warnings(f, lines, repo_files=()):
             warn(OTHER_DIR, "EnvironmentFile=%s (a host file)" % v, "EnvironmentFile= of the host", v)
         elif sec == "Volume" and k == "Device":
             # A disk, a folder of the host (with Options=bind), or a server.
-            p = os.path.normpath("/" + v.lstrip("/")) if v.startswith("/") else None
-            bad = p and (".." in v.split("/") or p.startswith("/dev/") or mount_rank(p) == ROOT) or "%" in v
+            if v.startswith("/") and not v.startswith("//"):
+                p = os.path.normpath(v)
+                bad = ".." in v.split("/") or p.startswith("/dev/") or mount_rank(p) == ROOT
+            else:
+                # Another type, such as proc or overlay, can show the host.
+                bad = not types or any(t not in ("nfs", "nfs4", "cifs", "tmpfs") for t in types)
+            bad = bad or re.search(r"[%\"']", v)
             warn(ROOT if bad else STRONG, "Device=%s (the volume is a host device or path)" % v, "volumes that are a host device or path", v)
     return out
 

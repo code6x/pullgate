@@ -25,7 +25,7 @@ import urllib.parse
 import yaml
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
-from warnlines import HOST_DIR, OTHER_DIR, ROOT, STRONG, warn_lines  # noqa: E402
+from warnlines import HOST_DIR, OTHER_DIR, ROOT, STRONG, cut, warn_lines  # noqa: E402
 
 MAX_FILE = 4 << 20
 MAX_FILES = 2000
@@ -598,6 +598,9 @@ def cmd_summary(a):
         # In a joined line only the first part of the detail (the url) fits. It
         # comes first there: a long name must not hide the host.
         first = detail.split(", ")[0].lstrip(": ")
+        m = re.match(r"url ([a-z0-9+.-]+://)(?:[^/?#]*@)?([^/?#@]+)(.*)", first, re.S)
+        if m:  # the host is what counts, not a user before it
+            first = "url %s%s%s" % (m.group(1), cut(m.group(2), 28), cut(m.group(3), 20))
         warns.append((rank, label(key) + text + detail, kind, (first + " of " if first else "") + label(key)))
     for key in added + changed:
         doc = new[key]
