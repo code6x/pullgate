@@ -634,6 +634,8 @@ func TestParse(t *testing.T) {
 		"a repo with a password":  strings.Replace(goodReq, "git@github.com:example-org/example-app-config.git", "ssh://git:hunter2@git.example.com/x.git", 1),
 		"a repo with a token":     strings.Replace(goodReq, "git@github.com:example-org/example-app-config.git", "https://hunter2@git.example.com/x.git", 1),
 		"a bare token":            strings.Replace(goodReq, "git@github.com:example-org/example-app-config.git", "hunter2@git.example.com/x.git", 1),
+		"a password with a /":     strings.Replace(goodReq, "git@github.com:example-org/example-app-config.git", "ssh://git:hunter2/x@git.example.com/x.git", 1),
+		"a password with a /, 2":  strings.Replace(goodReq, "git@github.com:example-org/example-app-config.git", "git:hunter2/x@git.example.com:x.git", 1),
 		"a recipe with a token":   strings.Replace(goodReq, "https://github.com/", "https://hunter2@github.com/", 1),
 		"a recipe with a query":   strings.Replace(goodReq, recURL, recURL+"?token=hunter2", 1),
 		"a repo too long":         strings.Replace(goodReq, "example-app-config", strings.Repeat("x", MaxField), 1),

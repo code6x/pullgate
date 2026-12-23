@@ -2245,7 +2245,10 @@ add is worth as much as an update of pullgate.
   with a config, a recipe record, an entry in `listener.toml`, or a state
   or spool folder left from an old instance, and a repo and folder that
   another instance uses (or holds), with the URL forms of one repo
-  counted as one. At Apply the instance must still be new, checked again
+  counted as one. It refuses a name whose `NAME.known_hosts` another
+  instance uses (the add writes that file), and one whose check user
+  would be the user of a channel: a check runs code of a commit before
+  the tap, and could write decisions. At Apply the instance must still be new, checked again
   right before the setup of the recipe runs. Two adds of the same name
   at the same moment (`/add` and a manager) are not locked against each
   other: a window remains while the first one runs its setup, before it
@@ -2255,6 +2258,11 @@ add is worth as much as an update of pullgate.
   the owner to add it read-only. Skip and expiry remove it only when it
   is still the same file (its SHA-256) and no `NAME.toml` uses it; a key
   that was there is never removed. The private key never leaves the host.
+  A `NAME.key.pub` that is a link is refused: bootstrap prints that file
+  in its log, and the link could lead to the private key.
+- **A secret in a URL.** A request with a repo or recipe URL that may
+  hold a password or a token is refused, and no message, log or state
+  shows the URL.
 - **Old taps and loops.** One question at a time, for one hour; its code
   works once. A skipped or failed request is not asked again by the
   timer until its file changes; `/add` asks again, at most once a minute.

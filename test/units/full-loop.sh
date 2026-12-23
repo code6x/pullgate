@@ -1460,6 +1460,7 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % s
 	printf 'name = "example-other"\nrecipe = "%s"\nsha256 = "%s"\nrepo = "%s"\n' "$recipe_url" "$rsum" "$add_repo" >"$out/example-other.toml"
 	install -o nobody -m 0600 "$out/example-other.toml" /etc/pullgate/add/example-other.toml
 	systemctl start pullgate-add.service || err "pullgate-add.service failed on a request that is not root's"
+	journalctl --sync || true
 	journalctl --no-pager -o cat -u pullgate-add.service | grep -F "example-other.toml" | grep -q -F "is owned by uid" || err "a request that is not root's was not refused"
 	if pullgate status --add | grep -q -F "example-other"; then
 		err "a request that is not root's was looked at"

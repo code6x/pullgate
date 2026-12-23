@@ -19,9 +19,10 @@ ExecStart=/usr/local/bin/pullgate add
 SyslogIdentifier=pullgate
 UMask=0077
 # Longer than the limits of its steps together, so systemd never stops a
-# setup halfway: the setup of a recipe may take 30 minutes, each wait for
-# the lock of the updates 15, gh attestation verify 5.
-TimeoutStartSec=2h
+# setup halfway: the setup of a recipe may take 30 minutes, each of its
+# six waits for the lock of the updates 15, the download 10, gh
+# attestation verify 5.
+TimeoutStartSec=3h
 KillMode=control-group
 PrivateTmp=yes
 ProtectHome=read-only

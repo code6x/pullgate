@@ -5418,7 +5418,7 @@ known_hosts = "/etc/pullgate/git.example.com.known_hosts"   # optional
 These are the fields of an entry of `instances.toml` (section 23) and of
 `bootstrap --add --recipe` (section 20). Each value is at most 300
 characters of printable ASCII with no space, so the question shows it in
-full; a URL with a password (`user:password@`), a URL that is not ssh
+full; a repo URL with a `:` before its last `@` (`user:password@`), a URL that is not ssh
 with anything before an `@` (it may be a token), and a recipe URL with an
 `@`, a query or a fragment are refused and never shown, and so is a repo with a `%` (git decodes it, so one repo could
 have two names). A request with a test server
@@ -5549,7 +5549,7 @@ and a change in `/etc/pullgate/add`) and `pullgate-add.timer` (5 minutes
 after a boot, then every 10 minutes: the expiry, and a missed request)
 are in the `Enable` list, so bootstrap enables them and `/update` enables
 them as new units. `pullgate-add.service` runs as root with a light
-sandbox, as the update unit: it makes users and units. It may run for 2
+sandbox, as the update unit: it makes users and units. It may run for 3
 hours, longer than the limits of its steps together, so systemd does not
 stop a setup halfway. At the end the add restarts the listener and each
 other channel that runs (`try-restart`), because a channel sees only the

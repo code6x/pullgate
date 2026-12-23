@@ -725,12 +725,12 @@ const GitHubKnownHosts = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnk
 const GitHubFingerprint = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"
 
 // sshHost is the host of an ssh URL (ssh://[user@]host[:port]/path or
-// user@host:path).
+// user@host:path). Its error never shows the URL: it may hold a password.
 func sshHost(raw string) (string, error) {
 	if strings.HasPrefix(raw, "ssh://") {
 		u, err := url.Parse(raw)
 		if err != nil || u.Hostname() == "" {
-			return "", fmt.Errorf("the url %q has no host", raw)
+			return "", errors.New("the repo URL has no good host. Fix: use ssh://user@host/path or user@host:path")
 		}
 		if p := u.Port(); p != "" && p != "22" {
 			return u.Hostname() + ":" + p, nil
@@ -742,7 +742,7 @@ func sshHost(raw string) (string, error) {
 		h = h[i+1:]
 	}
 	if h == "" {
-		return "", fmt.Errorf("the url %q has no host", raw)
+		return "", errors.New("the repo URL has no good host. Fix: use ssh://user@host/path or user@host:path")
 	}
 	return h, nil
 }

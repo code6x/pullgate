@@ -163,20 +163,23 @@ func plain(s string) bool {
 	return true
 }
 
-// hasSecret is true for a URL with user:password@ before its host, and
-// for a URL that is not ssh with anything@ before it: the user of an
-// https URL may be an access token.
+// hasSecret is true for a repo URL with a ':' before its last '@'
+// (user:password@; the password may hold a '/'), and for a URL that is
+// not ssh with an '@': the user of an https URL may be an access token.
+// It would rather refuse a rare path with an '@' than show a password.
 func hasSecret(u string) bool {
-	rest := u
-	if scheme, after, ok := strings.Cut(u, "://"); ok {
-		rest = after
-		if host, _, _ := strings.Cut(rest, "/"); scheme != "ssh" && strings.Contains(host, "@") {
-			return true
-		}
+	if strings.HasPrefix(u, "/") || strings.HasPrefix(u, "file://") {
+		return false // a local path
 	}
-	host, _, _ := strings.Cut(rest, "/")
-	user, _, ok := strings.Cut(host, "@")
-	return ok && strings.Contains(user, ":")
+	scheme, rest, ok := strings.Cut(u, "://")
+	if !ok {
+		rest = u
+	}
+	i := strings.LastIndex(rest, "@")
+	if i < 0 {
+		return false
+	}
+	return (ok && scheme != "ssh") || strings.Contains(rest[:i], ":")
 }
 
 // File is a request file as root read it: its path, its content, the

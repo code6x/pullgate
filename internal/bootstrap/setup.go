@@ -18,6 +18,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/doctor"
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/spool"
@@ -399,9 +400,9 @@ func (o *Options) enable(ctx context.Context) error {
 	if o.Add {
 		// So did every other channel that runs: it sees the folders of
 		// the instances that it read when it started.
-		l, err := o.loadPaired()
+		l, err := config.LoadListenerForUpdate(o.listenerPath(), s.UID)
 		if err != nil {
-			return err
+			return fmt.Errorf("the instance is added and its units are enabled, but the other channels were not restarted: %w", err)
 		}
 		for _, ch := range l.Channels[min(1, len(l.Channels)):] {
 			unit := "pullgate-channel@" + ch.Name + ".service"
