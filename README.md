@@ -922,6 +922,7 @@ root to look now. Only an `[[approver]]` with `update = true` may send
    # deploy_key = "/etc/pullgate/config-repo.key"   # optional: share a key
    # known_hosts = "/etc/pullgate/git.example.com.known_hosts"   # optional
    # signer_workflow = ".github/workflows/release.yml"   # optional, this default
+   # replace = true                           # move an instance that is there, see below
    ```
 
 2. `pullgate-add.path` sees the file (or send `/add`). Root checks the
@@ -964,6 +965,36 @@ and `systemctl start pullgate-add.service`. How it works:
 [DESIGN.md](DESIGN.md) section 34; what it trusts:
 [THREAT-MODEL.md](THREAT-MODEL.md) T40.
 
+### Move an instance with its own scripts to a recipe: `replace = true`
+
+An instance that you set up by hand can move to a recipe with a tap. Write
+the same request file, with the `name`, `repo`, `branch` and `repo_dir`
+that the instance has now, and with `replace = true`. Leave `deploy_key`
+and `known_hosts` out: the instance keeps its own.
+
+- The question starts with `⚠ replace NAME: OWNER/RECIPE vX.Y.Z (its setup
+  and apply run as root)`. It names the old commands that go away, and
+  each setting of the old config that the new one does not keep. An
+  argument that looks like a secret is not shown, but keep secrets out of
+  the commands anyway.
+- **Apply** does what `pullgate bootstrap --add --recipe URL
+  --replace-config` does. The repo, the deploy key, the host keys, the
+  check user, the approvers, `[github]`, `[promotion]`, the sinks,
+  `on_failure = "pause"` and the `[limits]` that the recipe does not set
+  stay (but never `allow_older = true`), and so does what was applied. The mode becomes `ask`. The old config is
+  copied to `NAME.toml.bak-…`; your old scripts stay on the disk.
+- While the instance has an open question or an apply runs, the replace
+  waits, and a message says so. Answer that question first.
+- When a step fails, the old config is there again and the instance runs
+  on. When the host stops in the middle, the next start of `pullgate add`
+  puts it back and tells you. What the setup of the recipe did to the host is not undone.
+- To go back after a good replace, run the command of the reply as root:
+  it copies `NAME.toml.bak-…` over `NAME.toml`, and puts back or removes
+  `NAME.recipe`. Skip an open question of the instance first.
+
+It works only from a request file of root, never from the chat. A manager
+instance, and an instance that a manager added, cannot be replaced.
+
 ### The opt-in: `/add` with fields from the chat
 
 On a host with no manager and no instance that writes request files, a
@@ -991,8 +1022,9 @@ repo = "git@github.com:example-org/config-repo.git"
 
 Root checks it as a request file (the same parser, size and rules), and
 also that the project and signer workflow are in `telegram_allow`. The
-chat may not name `deploy_key`, `known_hosts` or a local repo (paths
-of root's files): for those, root writes a request file. If
+chat may not set `replace`, and may not name `deploy_key`, `known_hosts`
+or a local repo (paths of root's files): for those, root writes a request
+file. If
 anything is wrong, a "❌ Not taken" message says why and nothing is kept.
 Else the question comes as above, with a first line `⚠ asked from
 Telegram`. Skip or expiry removes the request; send it again to ask

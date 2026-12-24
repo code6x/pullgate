@@ -203,7 +203,7 @@ func TestTelegramAsked(t *testing.T) {
 	f.fields(owner, goodReq)
 	q := f.ask()
 	p := filepath.Join(f.a.TelegramDir(), name+".toml")
-	if !strings.HasPrefix(q.Text, f.a.head()+"\n"+TelegramLine+": the fields came from a message of <b>owner</b>") {
+	if !strings.HasPrefix(q.Text, f.a.head(false)+"\n"+TelegramLine+": the fields came from a message of <b>owner</b>") {
 		t.Fatalf("the question must start with the Telegram line: %s", q.Text)
 	}
 	if !has(q, "⚠ add <b>example-app</b>: example-org/example-recipe v1.2.3", sum, "verify-gh passed", "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleMADE", p) {

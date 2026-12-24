@@ -4,6 +4,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -253,8 +255,11 @@ type ListenerUser struct {
 
 // Instance is one instance config.
 type Instance struct {
-	Name      string       `toml:"-"`
-	Path      string       `toml:"-"`
+	Name string `toml:"-"`
+	Path string `toml:"-"`
+	// SHA256 is the hash of the file that Load read, in hex; "" when the
+	// config did not come from Load.
+	SHA256    string       `toml:"-"`
 	Mode      string       `toml:"mode"`
 	OnFailure string       `toml:"on_failure"`
 	Host      string       `toml:"host"`
@@ -819,9 +824,15 @@ func Load(dir, name string, uid uint32) (*Instance, error) {
 		return nil, err
 	}
 	c := &Instance{Name: name, Path: path}
-	if err := decodeFile(path, c); err != nil {
+	b, err := os.ReadFile(path) //nolint:gosec // checked just above
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if err := decodeBytes(path, b, c); err != nil {
 		return nil, err
 	}
+	sum := sha256.Sum256(b)
+	c.SHA256 = hex.EncodeToString(sum[:])
 	c.defaults()
 	if err := c.validate(); err != nil {
 		return nil, err

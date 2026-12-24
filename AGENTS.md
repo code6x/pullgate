@@ -83,7 +83,8 @@ goes into core and what goes into a recipe.
     `/update`, and the install with its units (DESIGN.md section 15).
   - `internal/add/` - `pullgate add`: `/add` with a tap, the request
     files of root in `/etc/pullgate/add`, the checks before the
-    question, and the add with the steps of `bootstrap --add --recipe`
+    question, and the add with the steps of `bootstrap --add --recipe`;
+    `replace = true` moves an instance that is there to a recipe
     (DESIGN.md section 34).
   - `internal/reboot/` - `pullgate reboot`: `/reboot` with a tap, the
     reboot command after the locks, "Up again" after the boot, and the

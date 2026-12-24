@@ -4,12 +4,15 @@ package gate
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -120,6 +123,29 @@ func (e *Env) emitCutOff(ip *state.InProgress) {
 		sha, old = ip.OldSHA, ip.SHA
 	}
 	e.emit(sink.CutOff, sink.Data{SHA: sha, OldSHA: old, Deployment: deployment(ip), Outcome: sink.OutcomeStopped})
+}
+
+// configChanged reports whether NAME.toml is no longer the file that this
+// process loaded: it changed while the process waited for the lock (a
+// replace by pullgate add, DESIGN.md section 34). The caller holds the
+// lock. It then ends before it takes any file of the spool, and the path
+// unit or the timer starts it again with the config of now.
+func (e *Env) configChanged() bool {
+	if e.Cfg.SHA256 == "" || runtime.GOOS == "windows" {
+		// Not from config.Load (tests). Or the Windows agent: it reads the
+		// config once and keeps it until it restarts, and there is no
+		// pullgate add.
+		return false
+	}
+	b, err := os.ReadFile(e.Cfg.Path)
+	if err == nil {
+		sum := sha256.Sum256(b)
+		if hex.EncodeToString(sum[:]) == e.Cfg.SHA256 {
+			return false
+		}
+	}
+	e.Log.Info("busy: the config changed after this start read it; the next start reads it again", "file", e.Cfg.Path)
+	return true
 }
 
 func (e *Env) now() time.Time {

@@ -2273,6 +2273,29 @@ add is worth as much as an update of pullgate.
   at the same moment (`/add` and a manager) are not locked against each
   other: a window remains while the first one runs its setup, before it
   writes `NAME.toml`.
+- **A replace of an instance that is there** (`replace = true`). It takes
+  away commands and settings that root chose, for example a check, a
+  health command or a watch list, so the tap may make an instance weaker.
+  Only a request file of root can ask for it: a request from the chat with
+  `replace` is refused, whatever `[add]` says. The repo, branch and folder
+  must be exactly those of the instance, so a replace never points an
+  instance at another repo; its key, host keys, check user, approvers and
+  level stay, so it never widens who may approve. The question names every
+  command and setting that goes away, or is not asked. Apply is bound to
+  the SHA-256 of the old config, of its host keys and of the new config
+  that the question showed: a config that changed since is not replaced,
+  and a recipe that makes another one now is refused before its setup. Root holds the lock of the instance, and a run or an apply
+  that read the old config before it got the lock ends and starts again,
+  so no commit is asked with the old check and applied by a mix. It waits
+  for an open question, and removes older codes that have not expired
+  before the setup runs. Any step that fails leaves the old config, or
+  puts it back; after a kill, the next start does. *Left:* the
+  setup of the recipe runs as root before that, and what it did is not
+  undone; and after a kill the new config may count, before doctor
+  looked at it, until that next start. A question it asks in that time
+  keeps it in place. The question sends the old commands with their arguments to
+  the chat. Root hides an argument that looks like a secret, but it cannot
+  know every form, and the journal gets neither config: a secret does not belong in a command.
 - **The deploy key.** Root makes `NAME.key` for the question only when
   the request names no shared key, shows only its public line, and tells
   the owner to add it read-only. Skip and expiry remove it only when it
@@ -2291,7 +2314,8 @@ add is worth as much as an update of pullgate.
   enough there.
 - **Root's data in the messages.** The question shows the host name, the
   request path, the recipe URL and file, its SHA-256, the repo URL,
-  branch and folder, and the public deploy key line. Nothing else of the
+  branch and folder, and the public deploy key line. A replace also shows
+  the old commands and the settings that change. Nothing else of the
   host. A failure shows the error of the step, as bootstrap prints it.
 
 **What is left.** An approver with `update = true` (or a stolen Telegram

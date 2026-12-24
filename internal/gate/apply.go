@@ -30,6 +30,9 @@ func (e *Env) Apply(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	if e.configChanged() {
+		return Busy, nil
+	}
 	e.batch, e.loaded = nil, false
 	e.drainUnused()
 	st, err := e.Dir.Load()
