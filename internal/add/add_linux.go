@@ -461,6 +461,10 @@ func (a *Adder) lookAt(ctx context.Context, st *State, look bool, by []string, f
 			continue
 		}
 		if m, ok := st.Done[n]; ok && m.SHA256 == f.SHA256 {
+			if look && f.Request.Replace {
+				// Root may have gone back to the old config.
+				a.notice("Not asked: the replace of <b>" + html.EscapeString(n) + "</b> with this request was done already. To ask it again, for example after you went back, change the request file (a comment is enough), then send /add.")
+			}
 			continue
 		}
 		if f.Request.Replace && a.waits(st, f, look) {

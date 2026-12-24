@@ -245,6 +245,32 @@ func TestReplaceWithATap(t *testing.T) {
 	}
 }
 
+// TestReplaceDoneAlready: the same request is not asked again after a good
+// replace, and /add says how to ask it again.
+func TestReplaceDoneAlready(t *testing.T) {
+	f := newReplaceFix(t)
+	f.tap(f.ask().Code, "apply", owner)
+	if res := f.run(); res != ResReplaced {
+		t.Fatalf("got %s", res)
+	}
+	f.out()
+	f.write(f.cfgPath(), f.old()) // root went back
+	f.req(name+".toml", replaceReq)
+	if res := f.run(); res != ResNothing || len(f.out()) != 0 {
+		t.Fatalf("the timer: %s", res)
+	}
+	f.now = f.now.Add(2 * time.Minute)
+	f.slash(owner)
+	if res := f.run(); res != ResNothing {
+		t.Fatalf("/add: %s", res)
+	}
+	if ms := f.out(); len(ms) != 1 || !has(ms[0], "was done already", "change the request file") {
+		t.Fatalf("%+v", ms)
+	}
+	f.req(name+".toml", replaceReq+"# again\n")
+	f.ask()
+}
+
 // TestReplaceNotAsked: a replace that root refuses before any question.
 func TestReplaceNotAsked(t *testing.T) {
 	req := func(old, new string) func(f *fix) {

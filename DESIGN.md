@@ -5751,12 +5751,17 @@ add, with these differences:
   replace is asked or applied before. The end of a good replace is saved
   before the "✅" reply: a kill between the two keeps the new config, and
   only `pullgate status --add` and the journal show it.
+  When the old `NAME.toml` is still there, only a left-over record is put
+  right, whatever the instance did since. When the lock cannot be taken
+  for another reason than a run (root removed the instance, for example),
+  root puts nothing back, tells the owner the fix, and does not try again.
 - *After a good replace* the reply says how to go back: Skip an open
   question, then the command that copies `NAME.toml.bak-…` back, and
   `NAME.recipe.bak-…` when the instance had a record before (else it
   removes `NAME.recipe`). A commit that was
   asked, skipped or failed before is not asked again: the next new commit
-  gets the new checks.
+  gets the new checks. The same request file is not asked again either;
+  after `/add` the owner hears that a change of the file asks again.
 
 A `run`, `apply` or `drift` that read `NAME.toml` before it got the lock
 compares it again under the lock. When it changed, that start ends as busy
