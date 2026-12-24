@@ -5533,6 +5533,7 @@ branch = "main"                      # optional, this default
 repo_dir = "hosts/example-host"      # optional: [repo] dir
 deploy_key = "/etc/pullgate/config-repo.key"   # optional: share a key
 known_hosts = "/etc/pullgate/git.example.com.known_hosts"   # optional
+# replace = true                     # move an instance that is there ("Replace" below)
 ```
 
 These are the fields of an entry of `instances.toml` (section 23) and of
@@ -5568,9 +5569,10 @@ requests and the taps of every channel. Then:
    the same content (by its SHA-256) is passed over; `/add` forgets the
    skipped and failed marks, at most once a minute. A file that is not a
    good request is not used; after `/add` the owner hears why.
-2. **The checks before the question.** The name must be free: no
-   `NAME.toml`, no `NAME.recipe`, not in `listener.toml`, no state or
-   spool folder left from an old instance. No other instance may name
+2. **The checks before the question.** For a new instance (not
+   `replace`), the name must be free: no `NAME.toml`, no `NAME.recipe`,
+   not in `listener.toml`, no state or spool folder left from an old
+   instance. No other instance may name
    `NAME.known_hosts` (the add writes it), and the check user
    `pullgate-check-NAME` may not be the user of a channel. No other instance may use the
    same repo (`user@host:path` and `ssh://user@host/path` are one repo)
@@ -5655,13 +5657,124 @@ requests and the taps of every channel. Then:
 At the level `signed` (section 30) nothing is asked: an add with a
 passkey signature is not built yet.
 
+**Replace** (`replace = true`). An instance that was set up by hand, with
+its own scripts, moves to a recipe with a tap. It is the same way as an
+add, with these differences:
+
+- *What may be replaced.* `NAME.toml` must be there, load (section 5) and
+  be in `listener.toml`, and its `[repo]` `url`, `branch` and `dir` must
+  be exactly the `repo`, `branch` and `repo_dir` of the request (no
+  `repo_dir` means no `dir`). `deploy_key` and `known_hosts` may be left
+  out; when given, they must be the ones of the config. A manager
+  instance, and an instance that a manager added, are refused, and so is
+  a host or an instance with another listener user than `pullgate`. The
+  deploy key and the host keys that stay must be safe files of root, and
+  Apply needs the same host keys as at the question. Without
+  `replace`, a name that is there is refused as before.
+- *Only from a request file of root.* A request from the chat with
+  `replace` is refused, also with the opt-in on: the chat may add an
+  instance, but never take away the commands and checks that root gave
+  one.
+- *It waits* while the instance has an open question, or an apply that
+  runs, was cut off, or waits for a reboot, or a state that cannot be
+  read. The owner is told once ("⏳ … waits") and after each `/add`; each
+  start of `pullgate add` looks again. A request that waits is no failed
+  request and counts for no limit.
+- *What stays.* Root does what `bootstrap --add --recipe
+  --replace-config` does (section 20): the repo, the deploy key, the host
+  keys, the check user, `approvers`, `approval_level`, `[github]`,
+  `[promotion]`, the sinks, a systemd check sandbox, `on_failure =
+  "pause"` and the `[limits]` that the recipe does not set stay (section
+  20 step 3 has the full list). No key is
+  made. The state of the instance (what was applied, a pause) stays too.
+  The mode becomes `ask`.
+- *The question* starts with the replace line. It shows each old command
+  that differs from the recipe's (and says when the recipe has none), each
+  setting of the old config that the new one does not keep, with the old
+  and the new value, the settings that are new, and what is kept:
+
+  ```
+  pullgate on example-host, replace of an instance
+  ⚠ replace example-app: example-org/example-recipe v1.2.3 (its setup and apply run as root)
+  Recipe: … File: … Verifier: … Repo: … Request: …
+
+  Old commands that go away:
+  • apply: /usr/local/sbin/old-apply
+  • health: /usr/local/sbin/old-health (the recipe has none)
+
+  Old settings that go away or change:
+  • commands.check_timeout: "9m" → not set
+  • mode: "auto" → "ask"
+
+  New from the recipe: commands.summary, limits.max_files 7
+
+  Kept: the repo, the deploy key, the host keys, the check user, …
+  ```
+
+  A long value is cut in the middle, but every key is named. When they do
+  not fit in one message, nothing is asked: the reason names `bootstrap
+  --replace-config`, which prints the whole diff. An argument of a command
+  that looks like a secret, or follows an option that does, and the values
+  of `[github]`, `[promotion]` and the sinks show as "(not shown)". The
+  journal gets no diff of the two configs, for the same reason.
+- *Apply* needs the same request and the same `NAME.toml` (its SHA-256) as
+  at the question. Root takes the lock of the instance (it waits up to 2
+  minutes for a run to end) and holds it to the end, so no run or apply of
+  the instance sees a half-done replace. When the instance is busy, the
+  Apply changes nothing, the question is closed, and a later start asks
+  again. Then root removes every question of the instance from its state:
+  none is open, but a code that a newer question closed works until it
+  expires, and it would apply a commit that only the old checks saw. Then
+  the steps of `bootstrap` run. They check the SHA-256 of `NAME.toml`
+  before the fetch, right before the setup, and under the lock of the
+  updates right before the new config is written. A recipe that makes
+  another config now than the question showed (another host name or
+  pullgate) is refused before its setup runs.
+- *A failure in the middle.* Up to the write of the new config (the
+  checks, the units, git, the setup of the recipe) the old config was not
+  touched. When a later step fails (the record, `listener.toml`, doctor
+  before or after the enable, systemctl, a stop of the unit), root writes
+  the old `NAME.toml` and the old `NAME.recipe` back, or removes the new
+  record, so the old instance runs on. It never writes over a `NAME.toml`
+  that someone else changed meanwhile: then it keeps that file and the
+  copy, and says so. What the setup of the recipe changed on the host is
+  not undone; the reply says that too.
+- *A kill in the middle* (or a host that stops). Before the steps start,
+  root writes `replacing` in its state: the SHA-256 of the old and the new
+  config and of the recipe. The next start of `pullgate add` (after a boot
+  or at the next timer) finds it, puts the old config and record back from
+  their copies, tells the owner, and asks again. Until then `NAME.toml` is
+  one whole file, the old or the new one. Root puts nothing back when the
+  instance asked or applied with the new config since, or when
+  someone changed the file: it says so, with the fix. While a run holds
+  the lock of that instance, the next start tries again, and no other
+  replace is asked or applied before. The end of a good replace is saved
+  before the "✅" reply: a kill between the two keeps the new config, and
+  only `pullgate status --add` and the journal show it.
+  When the old `NAME.toml` is still there, only a left-over record is put
+  right, whatever the instance did since. When the lock cannot be taken
+  for another reason than a run (root removed the instance, for example),
+  root puts nothing back, tells the owner the fix, and does not try again.
+- *After a good replace* the reply says how to go back: Skip an open
+  question, then the command that copies `NAME.toml.bak-…` back, and
+  `NAME.recipe.bak-…` when the instance had a record before (else it
+  removes `NAME.recipe`). A commit that was
+  asked, skipped or failed before is not asked again: the next new commit
+  gets the new checks. The same request file is not asked again either;
+  after `/add` the owner hears that a change of the file asks again.
+
+A `run`, `apply` or `drift` that read `NAME.toml` before it got the lock
+compares it again under the lock. When it changed, that start ends as busy
+and takes nothing from the spool; the next start reads the new config.
+
 **Root's state**, `/var/lib/pullgate/_add/state.json` (root, 0600,
 unknown fields refused): `question`, `asks` (the questions of the last 24
-hours), `checks` (the checks before a question, of the last 24 hours), `look_at`, the `skipped`, `failed` and `done` marks by name, and
+hours), `checks` (the checks before a question, of the last 24 hours), `look_at`, the `skipped`, `failed`, `waiting` and `done` marks by name, `replacing`, and
 `from_chat` (who sent each request from the chat).
 `pullgate status --add` prints who may send `/add`, the folder of the
 requests, the open question, and the marks. Each step logs one line
-(`asked`, `decision`, `adding`, `added`, `add failed`, and each refusal
+(`asked`, `decision`, `adding`, `added`, `add failed`, `replacing`,
+`replaced`, `replace failed`, and each refusal
 with its reason) with the step `add`.
 
 **The units.** `pullgate-add.path` (the requests and the inbox of `_add`,
@@ -5725,7 +5838,7 @@ repo = "git@github.com:example-org/config-repo.git"
   the last look was a minute ago or more (a request from the chat counts
   as a look); the host is not at the level `signed`; the daily limits of
   checks and questions are not reached; the fields pass the same parser
-  (and name no `deploy_key`, no `known_hosts` and no local repo: those
+  (and set no `replace`, and name no `deploy_key`, no `known_hosts` and no local repo: those
   are paths of root's files, so only a request file of root may name
   them; `[add] test_server`, for tests only, allows a local repo)
   and limits as a request file; the recipe's `OWNER/REPO` and signer

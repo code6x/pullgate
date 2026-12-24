@@ -96,6 +96,9 @@ type Adder struct {
 	// SSHKeygen is the ssh-keygen program; "" or a name that is not a
 	// full path is /usr/bin/ssh-keygen.
 	SSHKeygen string
+	// BusyWait is how long the Apply of a replace waits for the lock of
+	// the instance; 0 is DefaultBusyWait.
+	BusyWait time.Duration
 	// ChannelLeftOut: a channel of listener.toml is not in Channels (its
 	// user cannot be looked up), so its inbox is not read: no Apply.
 	ChannelLeftOut bool
@@ -114,6 +117,9 @@ const (
 	ResAdded   Result = "added"
 	ResFailed  Result = "add failed"
 	ResRefused Result = "refused"
+	// ResReplaced and ResWaits are of a request with replace = true.
+	ResReplaced Result = "replaced"
+	ResWaits    Result = "waits"
 )
 
 func (a *Adder) now() time.Time {
@@ -129,8 +135,12 @@ func (a *Adder) Dir() string { return filepath.Join(a.StateBase, stateName) }
 // RequestDir is the folder of the requests: ConfigDir/add.
 func (a *Adder) RequestDir() string { return filepath.Join(a.ConfigDir, DirName) }
 
-func (a *Adder) head() string {
-	return "pullgate on <b>" + html.EscapeString(a.Host) + "</b>, add of an instance"
+func (a *Adder) head(replace bool) string {
+	what := "add"
+	if replace {
+		what = "replace"
+	}
+	return "pullgate on <b>" + html.EscapeString(a.Host) + "</b>, " + what + " of an instance"
 }
 
 // outChans are the channels with an approver with update = true.
@@ -147,8 +157,8 @@ func (a *Adder) outChans() []Channel {
 	return out
 }
 
-func (a *Adder) send(m spool.Message) bool {
-	m.Text = a.head() + "\n" + m.Text
+func (a *Adder) send(m spool.Message, replace bool) bool {
+	m.Text = a.head(replace) + "\n" + m.Text
 	name := spool.NewMessageName()
 	ok := false
 	for _, c := range a.outChans() {
@@ -161,14 +171,24 @@ func (a *Adder) send(m spool.Message) bool {
 	return ok
 }
 
-func (a *Adder) notice(text string) { a.send(spool.Message{Kind: spool.KindNotice, Text: text}) }
-
-func (a *Adder) reply(q int64, text string) {
-	a.send(spool.Message{Kind: spool.KindReply, Question: q, Text: text})
+func (a *Adder) notice(text string) {
+	a.send(spool.Message{Kind: spool.KindNotice, Text: text}, false)
 }
 
-func (a *Adder) edit(q int64, text string) {
-	a.send(spool.Message{Kind: spool.KindEdit, Question: q, Text: text})
+func (a *Adder) reply(q *Question, text string) {
+	a.send(spool.Message{Kind: spool.KindReply, Question: q.ID, Text: text}, q.Replace)
+}
+
+func (a *Adder) edit(q *Question, text string) {
+	a.send(spool.Message{Kind: spool.KindEdit, Question: q.ID, Text: text}, q.Replace)
+}
+
+// nothing says that a question changed nothing on the host.
+func (q *Question) nothing() string {
+	if q.Replace {
+		return "Nothing was changed: <b>" + html.EscapeString(q.Name) + "</b> runs on as before."
+	}
+	return "Nothing was added."
 }
 
 // ensure makes the state folder (root, 0700) and the spool of each
@@ -232,6 +252,12 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 		}
 		return "", err
 	}
+	if st.Replacing != nil {
+		// It may stay set: the instance is busy. Then no replace starts.
+		if err := a.cutOff(ctx, st); err != nil {
+			return "", err
+		}
+	}
 	reqs, err := a.takeRequests()
 	if err != nil {
 		return "", err
@@ -278,6 +304,10 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 		dres, err := a.decide(ctx, st, decisions, inboxErr)
 		if err != nil {
 			return dres, err
+		}
+		if dres == ResWaits {
+			// No new look now: it would ask again at once.
+			return dres, nil
 		}
 		if dres != ResNothing {
 			res = dres
@@ -394,7 +424,7 @@ func (a *Adder) requestFiles() ([]string, error) {
 func (a *Adder) lookAt(ctx context.Context, st *State, look bool, by []string, first string) (Result, error) {
 	if q := st.Question; q != nil {
 		if look {
-			a.reply(q.ID, "An add question is open already. Answer it, or wait until it expires at "+clock(q.Expires)+".")
+			a.reply(q, "An add question is open already. Answer it, or wait until it expires at "+clock(q.Expires)+".")
 		}
 		return ResNothing, nil
 	}
@@ -431,6 +461,17 @@ func (a *Adder) lookAt(ctx context.Context, st *State, look bool, by []string, f
 			continue
 		}
 		if m, ok := st.Done[n]; ok && m.SHA256 == f.SHA256 {
+			if look && f.Request.Replace {
+				// Root may have gone back to the old config.
+				a.notice("Not asked: the replace of <b>" + html.EscapeString(n) + "</b> with this request was done already. To ask it again, for example after you went back, change the request file (a comment is enough), then send /add.")
+			}
+			continue
+		}
+		if f.Request.Replace && a.waits(st, f, look) {
+			// Asked by a later look, when the instance is free.
+			if err := a.save(st); err != nil {
+				return "", err
+			}
 			continue
 		}
 		if a.Level == config.LevelSigned {
@@ -476,8 +517,9 @@ func (a *Adder) lookAt(ctx context.Context, st *State, look bool, by []string, f
 	return ResNothing, nil
 }
 
-// options is the bootstrap --add --recipe of the request.
-func (a *Adder) options(r *Request) *bootstrap.Options {
+// options is the bootstrap --add --recipe of the request. With old (a
+// replace) it is the one with --replace-config, bound to the config old.
+func (a *Adder) options(r *Request, old *config.Instance) *bootstrap.Options {
 	o := *a.Bootstrap
 	f := *a.Bootstrap.Fetcher
 	o.Fetcher = &f
@@ -486,6 +528,12 @@ func (a *Adder) options(r *Request) *bootstrap.Options {
 	f.Workflow, f.WantSHA256, f.Bundle = r.SignerWorkflow, r.SHA256, ""
 	o.RemoteWait, o.KeyMade, o.New = RemoteWait, false, true
 	o.Instances = []bootstrap.Instance{bootstrap.RequestInstance(r.Name, r.Repo, r.Branch, r.RecipeInstance, r.RepoDir, r.DeployKey, r.KnownHosts)}
+	if old != nil {
+		// The old config keeps its key and host keys: bootstrap writes
+		// neither.
+		o.New, o.ReplaceConfig, o.ReplaceSHA256 = false, true, old.SHA256
+		o.Instances[0].KnownHosts = old.Repo.KnownHosts
+	}
 	return &o
 }
 
@@ -500,7 +548,11 @@ func (a *Adder) prepare(ctx context.Context, st *State, f *File, by []string) (R
 		}
 		st.Failed[r.Name] = Mark{SHA256: f.SHA256, Why: why, At: a.now()}
 		a.Log.Warn("add request not asked", "name", r.Name, "file", f.Path, "reason", why)
-		a.notice("❌ Not asked: add of <b>" + html.EscapeString(r.Name) + "</b> (" + message.Code(f.Path) + "): " + message.Reason(why) + "\nNothing was added. Fix the request or the host, then send /add to look again.")
+		what, nothing := "add", "added"
+		if r.Replace {
+			what, nothing = "replace", "changed"
+		}
+		a.notice("❌ Not asked: " + what + " of <b>" + html.EscapeString(r.Name) + "</b> (" + message.Code(f.Path) + "): " + reason(why) + "\nNothing was " + nothing + ". Fix the request or the host, then send /add to look again.")
 		return ResFailed, a.save(st)
 	}
 	if why := a.refusedRequest(f); why != "" {
@@ -514,16 +566,30 @@ func (a *Adder) prepare(ctx context.Context, st *State, f *File, by []string) (R
 	if preflight == nil {
 		preflight = bootstrap.Preflight
 	}
-	o := a.options(r)
-	pv, err := preflight(ctx, o)
+	var old *config.Instance
+	var oldText []byte
+	if r.Replace {
+		var why string
+		if old, oldText, why = a.oldInstance(r); why != "" {
+			return fail(why)
+		}
+	}
+	pv, err := preflight(ctx, a.options(r, old))
 	if err != nil {
 		return fail(err.Error())
+	}
+	if old != nil {
+		text, err := a.replaceText(f, pv, old, oldText)
+		if err != nil {
+			return fail(err.Error())
+		}
+		return a.ask(st, f, pv, "", "", by, &replacing{hosts: old.Repo.KnownHosts, sum: old.SHA256, newSum: hex.EncodeToString(sha256Of(pv.Config)), text: text})
 	}
 	key, hash, err := a.questionKey(ctx, r)
 	if err != nil {
 		return fail(err.Error())
 	}
-	return a.ask(st, f, pv, key, hash, by)
+	return a.ask(st, f, pv, key, hash, by, nil)
 }
 
 // refusedRequest says why root does not add the request f now, or "":
@@ -538,7 +604,11 @@ func (a *Adder) refusedRequest(f *File) string {
 			return why
 		}
 	}
-	if why := a.taken(r); why != "" {
+	if r.Replace {
+		if _, _, why := a.oldInstance(r); why != "" {
+			return why
+		}
+	} else if why := a.taken(r); why != "" {
 		return why
 	}
 	if r.KnownHosts != "" {
@@ -566,7 +636,7 @@ func (a *Adder) taken(r *Request) string {
 		return !errors.Is(err, fs.ErrNotExist) // an error that is not "no such file" counts as there
 	}
 	if there(filepath.Join(a.ConfigDir, n+".toml")) {
-		return "the name " + n + " is taken: " + filepath.Join(a.ConfigDir, n+".toml") + " exists"
+		return "the name " + n + " is taken: " + filepath.Join(a.ConfigDir, n+".toml") + " exists. To move that instance to the recipe, root sets replace = true in a request file"
 	}
 	if there(recipe.RecordPath(a.ConfigDir, n)) {
 		return "the name " + n + " is taken: its recipe record " + recipe.RecordPath(a.ConfigDir, n) + " exists"
@@ -876,10 +946,14 @@ func (a *Adder) keyUser(key string) string {
 }
 
 // ask records the question in the state, then writes it to the outbox.
-func (a *Adder) ask(st *State, f *File, pv *bootstrap.Preview, key, hash string, by []string) (Result, error) {
+func (a *Adder) ask(st *State, f *File, pv *bootstrap.Preview, key, hash string, by []string, rep *replacing) (Result, error) {
 	made := hash != ""
 	hostsSum := ""
-	if p := f.Request.KnownHosts; p != "" {
+	hosts := f.Request.KnownHosts
+	if rep != nil {
+		hosts = rep.hosts
+	}
+	if p := hosts; p != "" {
 		b, err := readBounded(p, MaxKnownHosts)
 		if err != nil {
 			if made {
@@ -906,6 +980,9 @@ func (a *Adder) ask(st *State, f *File, pv *bootstrap.Preview, key, hash string,
 		}
 	}
 	q := &Question{ID: st.NextID, Code: c, Asked: now, Expires: now.Add(QuestionTTL), Name: f.Request.Name, Path: f.Path, SHA256: f.SHA256, KeyMade: made, KeyHash: hash, HostsSum: hostsSum, By: by}
+	if rep != nil {
+		q.Replace, q.ConfigSum, q.NewSum = true, rep.sum, rep.newSum
+	}
 	for _, ch := range a.outChans() {
 		q.Channels = append(q.Channels, ch.Name)
 	}
@@ -915,7 +992,14 @@ func (a *Adder) ask(st *State, f *File, pv *bootstrap.Preview, key, hash string,
 		}
 		return ResNothing, errors.New("no channel has an approver with update = true. Fix: set update = true for an [[approver]] in listener.toml")
 	}
+	text := ""
+	if rep != nil {
+		text = rep.text + clock(q.Expires) + "."
+	} else {
+		text = a.questionText(q, f.Request, pv, key)
+	}
 	before := st.Asks
+	delete(st.Waiting, q.Name)
 	st.NextID++
 	st.Question = q
 	st.Asks = append(recentAsks(st, now), now)
@@ -925,8 +1009,8 @@ func (a *Adder) ask(st *State, f *File, pv *bootstrap.Preview, key, hash string,
 		}
 		return "", err
 	}
-	m := spool.Message{Kind: spool.KindAsk, Question: q.ID, Code: q.Code, Expires: q.Expires, Text: a.questionText(q, f.Request, pv, key)}
-	if !a.send(m) {
+	m := spool.Message{Kind: spool.KindAsk, Question: q.ID, Code: q.Code, Expires: q.Expires, Text: text}
+	if !a.send(m, q.Replace) {
 		st.Question, st.Asks = nil, before
 		if made {
 			a.removeKey(q.Name, hash)
@@ -1007,7 +1091,7 @@ func (a *Adder) expire(st *State) bool {
 	if q == nil || a.now().Before(q.Expires) {
 		return false
 	}
-	a.edit(q.ID, "Expired: the add question was not answered in time. Nothing was added. Send /add to ask again.")
+	a.edit(q, "Expired: the add question was not answered in time. "+q.nothing()+" Send /add to ask again.")
 	a.Log.Info("the add question expired", "question", q.ID, "name", q.Name)
 	a.close(st, q, "expired")
 	return true
@@ -1096,18 +1180,18 @@ func (a *Adder) decide(ctx context.Context, st *State, ps []pending, inboxErr bo
 	a.Log.Info("decision", "question", q.ID, "action", p.Approval.Action, "approver", who.Name, "channel", p.ch, "name", q.Name)
 	if now.Before(q.Asked) || !now.Before(q.Expires) {
 		a.close(st, q, "expired")
-		a.reply(q.ID, "Expired: nothing was added. Send /add to ask again.")
+		a.reply(q, "Expired. "+q.nothing()+" Send /add to ask again.")
 		return ResNothing, a.save(st)
 	}
 	if p.Approval.Action == "skip" {
 		a.close(st, q, "skipped by "+who.Name)
-		a.reply(q.ID, "Skipped by <b>"+html.EscapeString(who.Name)+"</b>. Nothing was added. The timer does not ask about this request again until it changes; /add asks again.")
+		a.reply(q, "Skipped by <b>"+html.EscapeString(who.Name)+"</b>. "+q.nothing()+" The timer does not ask about this request again until it changes; /add asks again.")
 		return ResSkipped, a.save(st)
 	}
 	if inboxErr {
 		a.Log.Warn("Apply not used: an inbox could not be read, and it may hold a Skip", "question", q.ID)
 		a.close(st, q, "not used: an inbox could not be read")
-		a.reply(q.ID, "The Apply was not used: an inbox of the host could not be read, and it may hold a Skip. Nothing was added. Send /add to ask again; if this stays, run pullgate doctor on the host.")
+		a.reply(q, "The Apply was not used: an inbox of the host could not be read, and it may hold a Skip. "+q.nothing()+" Send /add to ask again; if this stays, run pullgate doctor on the host.")
 		return ResNothing, a.save(st)
 	}
 	// The code works once.
@@ -1135,10 +1219,29 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 			err = errors.New(why)
 		}
 	}
+	var old *config.Instance
+	if err == nil && f.Request.Replace != q.Replace {
+		err = errors.New("the request changed after the question")
+	}
+	if err == nil && q.Replace {
+		var why string
+		if old, _, why = a.oldInstance(f.Request); why != "" {
+			err = errors.New(why)
+		} else if old.SHA256 != q.ConfigSum {
+			err = errors.New("the config " + old.Path + " changed after the question")
+		}
+	}
 	var hosts []byte
-	if err == nil && f.Request.KnownHosts != "" {
+	hostsFile := ""
+	if err == nil {
+		hostsFile = f.Request.KnownHosts
+		if old != nil {
+			hostsFile = old.Repo.KnownHosts
+		}
+	}
+	if err == nil && hostsFile != "" {
 		var kerr error
-		if hosts, kerr = readBounded(f.Request.KnownHosts, MaxKnownHosts); kerr != nil || hex.EncodeToString(sha256Of(hosts)) != q.HostsSum {
+		if hosts, kerr = readBounded(hostsFile, MaxKnownHosts); kerr != nil || hex.EncodeToString(sha256Of(hosts)) != q.HostsSum {
 			err = errors.New("the known_hosts file changed after the question")
 		}
 	}
@@ -1158,15 +1261,22 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 			a.removeTelegram(q.Path, q.SHA256)
 			again = "The request from the chat is removed; send it again to ask again."
 		}
-		a.reply(q.ID, "Not added: "+message.Reason(err.Error())+". Nothing was added. "+again)
+		no := "Not added: "
+		if q.Replace {
+			no = "Not replaced: "
+		}
+		a.reply(q, no+reason(err.Error())+". "+q.nothing()+" "+again)
 		return ResRefused, a.save(st)
+	}
+	if q.Replace {
+		return a.replace(ctx, st, q, f, old, who)
 	}
 	run := a.RunBootstrap
 	if run == nil {
 		run = bootstrap.Run
 	}
 	a.Log.Info("adding", "name", q.Name, "approver", who, "request", q.Path)
-	o := a.options(f.Request)
+	o := a.options(f.Request, nil)
 	o.KeyMade = q.KeyMade
 	if hosts != nil {
 		// Bootstrap reads the host keys that the owner approved, from a
@@ -1189,7 +1299,7 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 				a.removeTelegram(q.Path, q.SHA256)
 				again = "The request from the chat is removed; send it again to ask again."
 			}
-			a.reply(q.ID, "Not added: the approved host keys could not be copied: "+message.Reason(terr.Error())+". "+again)
+			a.reply(q, "Not added: the approved host keys could not be copied: "+message.Reason(terr.Error())+". "+again)
 			return ResRefused, a.save(st)
 		}
 	}
@@ -1205,9 +1315,18 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 			// new /add refuses its name.
 			fix = "Some steps were done: " + message.Code(filepath.Join(a.ConfigDir, q.Name+".toml")) + " exists. Fix: as root, run <code>pullgate doctor</code> and fix what it says, or remove the instance by hand (its config, units, users and folders), then send /add."
 		}
-		a.reply(q.ID, "❌ <b>"+esc(q.Name)+"</b> was not added (Apply by <b>"+esc(who)+"</b>): "+message.Reason(err.Error())+"\n"+fix)
+		a.reply(q, "❌ <b>"+esc(q.Name)+"</b> was not added (Apply by <b>"+esc(who)+"</b>): "+message.Reason(err.Error())+"\n"+fix)
 		return ResFailed, a.save(st)
 	}
+	where := a.markDone(st, q, "added by "+who)
+	a.Log.Info("added", "name", q.Name, "approver", who)
+	a.reply(q, "✅ <b>"+esc(q.Name)+"</b> is added (Apply by <b>"+esc(who)+"</b>): its units are enabled and doctor passed. Its first question comes when its timer runs. "+where)
+	return ResAdded, a.save(st)
+}
+
+// markDone renames the request of q to NAME.toml.done and marks it done.
+// It returns the sentence about it for the reply.
+func (a *Adder) markDone(st *State, q *Question, why string) string {
 	done := q.Path + DoneSuffix
 	where := "The request is now " + message.Code(done) + "."
 	// Rename first, then check what was renamed: a file that root
@@ -1227,10 +1346,8 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 	if st.Done == nil {
 		st.Done = map[string]Mark{}
 	}
-	st.Done[q.Name] = Mark{SHA256: q.SHA256, Why: "added by " + who, At: a.now()}
-	a.Log.Info("added", "name", q.Name, "approver", who)
-	a.reply(q.ID, "✅ <b>"+esc(q.Name)+"</b> is added (Apply by <b>"+esc(who)+"</b>): its units are enabled and doctor passed. Its first question comes when its timer runs. "+where)
-	return ResAdded, a.save(st)
+	st.Done[q.Name] = Mark{SHA256: q.SHA256, Why: why, At: a.now()}
+	return where
 }
 
 func clock(t time.Time) string { return t.UTC().Format("15:04") + " UTC" }
@@ -1249,6 +1366,12 @@ type Question struct {
 	HostsSum string    `json:"hosts_sum,omitempty"` // the SHA-256 of the known_hosts file of the request
 	Channels []string  `json:"channels"`
 	By       []string  `json:"by,omitempty"`
+	// Replace: Apply moves the instance that is there to the recipe.
+	// ConfigSum is the SHA-256 of its NAME.toml at the question.
+	// NewSum is the SHA-256 of the config that the recipe makes.
+	Replace   bool   `json:"replace,omitempty"`
+	ConfigSum string `json:"config_sum,omitempty"`
+	NewSum    string `json:"new_sum,omitempty"`
 }
 
 // Mark is a request that was skipped, failed or done, by the SHA-256 of
@@ -1272,6 +1395,12 @@ type State struct {
 	// FromChat records the requests from the chat by name: the SHA-256
 	// of the fields and, in Why, the approver who sent them.
 	FromChat map[string]Mark `json:"from_chat,omitempty"`
+	// Waiting are the replace requests that wait for a question or an
+	// apply of their instance; the owner was told once.
+	Waiting map[string]Mark `json:"waiting,omitempty"`
+	// Replacing is set while a replace runs. A start that finds it knows
+	// that the one before was killed, and puts the old config back.
+	Replacing *Replacing `json:"replacing,omitempty"`
 }
 
 func recentAsks(st *State, now time.Time) []time.Time { return recentTimes(st.Asks, now) }
@@ -1353,7 +1482,7 @@ func (a *Adder) Status(st *State) string {
 	for _, kind := range []struct {
 		what  string
 		marks map[string]Mark
-	}{{"skipped", st.Skipped}, {"failed", st.Failed}, {"done", st.Done}} {
+	}{{"skipped", st.Skipped}, {"failed", st.Failed}, {"waiting", st.Waiting}, {"done", st.Done}} {
 		for _, n := range slices.Sorted(mapsKeys(kind.marks)) {
 			m := kind.marks[n]
 			fmt.Fprintf(&b, "%s: %s at %s: %s\n", kind.what, n, m.At.UTC().Format(time.RFC3339), m.Why)

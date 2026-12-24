@@ -101,6 +101,10 @@ func (o *Options) writeAddedInstances(gid int, entries map[string]string) error 
 			names = append(names, in.Name)
 		}
 	}
+	if o.ReplaceSHA256 != "" && len(names) == len(l.Instances) {
+		o.say("Kept %s: it lists the instance already.", p)
+		return nil
+	}
 	t["instances"] = names
 	var out bytes.Buffer
 	fmt.Fprintf(&out, header, o.Now().Format("2006-01-02"))

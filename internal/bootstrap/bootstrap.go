@@ -82,6 +82,19 @@ type Options struct {
 	// its setup runs (pullgate add, DESIGN.md section 34). A kept config
 	// is refused.
 	New bool
+	// ReplaceSHA256: the one instance must be there, and its NAME.toml
+	// must have this SHA-256 (pullgate add with replace = true, DESIGN.md
+	// section 34). It is checked before the recipe is fetched, right
+	// before its setup runs, and before the new config is written. A
+	// failure after that puts the old config and record back.
+	ReplaceSHA256 string
+	// ReplaceNewSHA256 is the SHA-256 of the config that the question
+	// showed. A recipe that makes another one now is refused, before its
+	// setup runs. Preflight does not look at it.
+	ReplaceNewSHA256 string
+	// Backup is set by Run: the copy of the old NAME.toml, "" for none.
+	// BackupRecord is the copy of the old NAME.recipe, of a replace.
+	Backup, BackupRecord string
 
 	// Recipe is --recipe URL: the instances come from a checked recipe
 	// (DESIGN.md section 20). Fetcher downloads it.
@@ -114,6 +127,7 @@ type Options struct {
 	local        map[string]*local
 	keepMode     bool // recipe update: the mode of the config stays
 	wasInstalled bool // at the checks, the running file was Setup.Binary
+	undo         *undo
 	// Probe replaces git ls-remote in tests (a fake git host that checks
 	// the key); nil is the real one.
 	Probe func(ctx context.Context, url, branch, key, knownHosts string) error
@@ -325,6 +339,9 @@ func (o *Options) instanceConfig(name string) string { return filepath.Join(o.Et
 
 // checkNew refuses an instance that is not new, when o.New is set.
 func (o *Options) checkNew(name string) error {
+	if o.ReplaceSHA256 != "" {
+		return o.checkOld(name)
+	}
 	if !o.New {
 		return nil
 	}
@@ -336,8 +353,21 @@ func (o *Options) checkNew(name string) error {
 	return nil
 }
 
-// Run is one "pullgate bootstrap".
+// Run is one "pullgate bootstrap". With ReplaceSHA256, a failure after
+// the new config was written puts the old one back.
 func Run(ctx context.Context, o *Options) error {
+	o.undo, o.Backup, o.BackupRecord = nil, "", ""
+	err := o.run(ctx)
+	if err == nil || o.undo == nil {
+		return err
+	}
+	return o.putBack(ctx, err)
+}
+
+func (o *Options) run(ctx context.Context) error {
+	if o.ReplaceSHA256 != "" && (len(o.Instances) != 1 || o.New || !o.ReplaceConfig || !o.Add || o.Recipe == "") {
+		return errors.New("a replace needs one instance, --add, --recipe and --replace-config. This is a bug in pullgate")
+	}
 	for _, in := range o.Instances {
 		if err := o.checkNew(in.Name); err != nil {
 			return err
@@ -357,6 +387,9 @@ func Run(ctx context.Context, o *Options) error {
 		var err error
 		if rr, err = o.fetchRecipe(ctx); err != nil {
 			return err
+		}
+		if o.ReplaceNewSHA256 != "" && owned.Hash(rr.configs[o.Instances[0].Name]) != o.ReplaceNewSHA256 {
+			return fmt.Errorf("instance %s is not replaced: the recipe makes another config now than the question showed (the host name or pullgate changed). Fix: ask again", o.Instances[0].Name)
 		}
 	}
 	if o.Setup != nil {

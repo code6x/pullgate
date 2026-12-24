@@ -431,6 +431,9 @@ func (o *Options) recipeConfig(ctx context.Context, name string, rr *recipeRun) 
 	}
 	p := o.instanceConfig(name)
 	b := rr.configs[name]
+	if o.ReplaceSHA256 != "" {
+		return true, o.replaceConfig(ctx, name, b)
+	}
 	old, err := os.ReadFile(p) //nolint:gosec // root's own config folder
 	if err == nil {
 		if bytes.Equal(old, b) {
@@ -555,6 +558,7 @@ type Preview struct {
 	Dir      string // the version folder of the recipe
 	Instance string // the instance of the recipe's manifest
 	Workflow string // the signer workflow that the verifier checked
+	Config   []byte // NAME.toml as it would be written
 }
 
 // Preflight runs the checks of Run for one instance from a recipe that
@@ -568,6 +572,10 @@ func Preflight(ctx context.Context, o *Options) (*Preview, error) {
 	if o.Recipe == "" || len(o.Instances) != 1 {
 		return nil, errors.New("preflight needs one instance and a recipe. This is a bug in pullgate")
 	}
+	name := o.Instances[0].Name
+	if err := o.checkNew(name); err != nil {
+		return nil, err
+	}
 	if err := o.check(); err != nil {
 		return nil, err
 	}
@@ -578,7 +586,10 @@ func Preflight(ctx context.Context, o *Options) (*Preview, error) {
 	if err != nil {
 		return nil, err
 	}
-	name := o.Instances[0].Name
+	// Again: the config above was made from the NAME.toml of now.
+	if err := o.checkNew(name); err != nil {
+		return nil, err
+	}
 	ri := rr.picks[name]
 	if ri == nil {
 		return nil, fmt.Errorf("the recipe has no instance for %s. Fix: set recipe_instance", name)
@@ -587,5 +598,5 @@ func Preflight(ctx context.Context, o *Options) (*Preview, error) {
 	if wf == "" {
 		wf = recipe.DefaultWorkflow
 	}
-	return &Preview{Source: rr.src, SHA256: rr.res.SHA256, Dir: rr.res.Dir, Instance: ri.Name, Workflow: wf}, nil
+	return &Preview{Source: rr.src, SHA256: rr.res.SHA256, Dir: rr.res.Dir, Instance: ri.Name, Workflow: wf, Config: rr.configs[name]}, nil
 }

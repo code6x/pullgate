@@ -60,7 +60,8 @@
 #    with the checked recipe, a tap, and the new instance is enabled and
 #    passes doctor. Then /add with fields from the fake chat: refused
 #    while [add] telegram is off, asked with the Telegram line and added
-#    when it is on.
+#    when it is on. Then a request with replace = true: an instance with
+#    its own apply script moves to the recipe with a tap.
 # After each loop, every message root wrote must have been read and sent
 # by the listener: the outbox is empty, and the listener logged no error
 # and no warning.
@@ -407,6 +408,7 @@ if grep -q '^fail' "\$PULLGATE_TREE/policy.toml"; then
 fi
 install -m 0644 "\$PULLGATE_TREE/policy.toml" /var/lib/pullgate-loop/policy.toml
 printf '%s\n' "\$PULLGATE_SHA" >/var/lib/pullgate-loop/applied-sha
+printf '%s\n' "\$PULLGATE_SHA" >"/var/lib/pullgate-loop/applied-sha.\$PULLGATE_INSTANCE"
 # The split form of a recipe update (DESIGN.md section 21): fetch the new
 # version, then use it. It counts from the next run.
 if [ -f "\$PULLGATE_TREE/recipe-version" ]; then
@@ -1516,6 +1518,76 @@ EOF
 	fi
 	grep -F "add <b>example-chat</b>" "$texts" | grep -q -F "⚠ asked from Telegram" || err "the question of /add with fields has no Telegram line"
 	added example-chat
+	# 13c. replace = true: an instance with its own apply script moves to
+	# the recipe. First the instance, set up by hand, with one applied
+	# commit.
+	# hand_applied SHA: wait until example-hand has applied SHA.
+	hand_applied() {
+		i=0
+		until pullgate status example-hand | grep -q "^applied: *$1"; do
+			systemctl start pullgate-run@example-hand.service || err "pullgate-run@example-hand.service failed"
+			i=$((i + 1))
+			[ "$i" -lt 60 ] || {
+				journalctl --no-pager -o cat -u pullgate-run@example-hand.service -u pullgate-apply@example-hand.service | tail -n 60 || true
+				pullgate status example-hand || true
+				die "example-hand did not apply $1"
+			}
+			sleep 2
+		done
+	}
+	add_repo3="$src/add3.git"
+	git init -q --bare "$add_repo3"
+	git -C "$add_repo3" symbolic-ref HEAD refs/heads/main
+	awork="$(mktemp -d)"
+	git clone -q "$add_repo" "$awork"
+	git -C "$awork" push -q "$add_repo3" main
+	cat >"$lib/hand-apply.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '%s\n' "$PULLGATE_SHA" >/var/lib/pullgate-loop/hand-applied
+EOF
+	chmod 0755 "$lib/hand-apply.sh"
+	pullgate bootstrap --add --instance example-hand --repo "$add_repo3" --apply "$lib/hand-apply.sh" || die "bootstrap --add of example-hand failed"
+	hand1="$(git -C "$awork" rev-parse HEAD)"
+	hand_applied "$hand1"
+	[ "$(cat /var/lib/pullgate-loop/hand-applied)" = "$hand1" ] || err "the script of example-hand did not run"
+	cp -p /etc/pullgate/example-hand.toml "$out/example-hand.toml"
+	cat >/etc/pullgate/add/example-hand.toml.new <<EOF
+name = "example-hand"
+recipe = "$recipe_url"
+sha256 = "$rsum"
+recipe_instance = "$name"
+repo = "$add_repo3"
+replace = true
+EOF
+	chmod 0600 /etc/pullgate/add/example-hand.toml.new
+	mv /etc/pullgate/add/example-hand.toml.new /etc/pullgate/add/example-hand.toml
+	if ! wait_text "<b>example-hand</b> is replaced" 300; then
+		journalctl --no-pager -o cat -u pullgate-add.path -u pullgate-add.service | tail -n 60 || true
+		pullgate status --add || true
+		die "/add did not replace example-hand"
+	fi
+	q="$(grep -F "replace <b>example-hand</b>: example-org/example-recipe v1.0.0 (its setup and apply run as root)" "$texts")" || err "the question of the replace is not there"
+	printf '%s\n' "$q" | grep -q -F "$lib/hand-apply.sh" || err "the question of the replace does not show the old apply"
+	grep -q "^ *apply = .*/example-org/example-recipe/1.0.0/apply.sh" /etc/pullgate/example-hand.toml || err "example-hand does not run the apply of the recipe"
+	[ -f /etc/pullgate/example-hand.recipe ] || err "example-hand has no recipe record"
+	cat /etc/pullgate/example-hand.toml.bak-* | cmp - "$out/example-hand.toml" || err "the copy of the old config is not the old config"
+	grep -q '^PULLGATE_INSTANCE=example-hand$' /var/lib/pullgate-loop/setup-env || err "the setup of the recipe did not run for example-hand"
+	[ -f /etc/pullgate/add/example-hand.toml.done ] || err "the request of the replace was not marked done"
+	pullgate status example-hand | grep -q "^applied: *$hand1" || err "the replace lost what example-hand had applied"
+	pullgate doctor example-hand >"$out/doctor-hand" 2>&1 || {
+		cat "$out/doctor-hand"
+		err "pullgate doctor example-hand failed after the replace"
+	}
+	# The next commit goes through the recipe, and not the old script.
+	printf 'b = 2\n' >"$awork/policy.toml"
+	git -C "$awork" -c user.name=test -c user.email=test@example.com commit -q -a -m 'a commit after the replace'
+	git -C "$awork" push -q "$add_repo3" HEAD:main
+	hand2="$(git -C "$awork" rev-parse HEAD)"
+	hand_applied "$hand2"
+	[ "$(cat /var/lib/pullgate-loop/applied-sha.example-hand)" = "$hand2" ] || err "the apply of the recipe did not run for example-hand"
+	[ "$(cat /var/lib/pullgate-loop/hand-applied)" = "$hand1" ] || err "the old script ran after the replace"
+	rm -rf "$awork"
 	journalctl --sync || true
 	if journalctl --no-pager -o cat -u pullgate-add.service | grep -E 'level=ERROR'; then
 		err "pullgate-add.service logged an error (above)"

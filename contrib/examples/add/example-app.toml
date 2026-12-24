@@ -13,3 +13,4 @@ repo = "git@github.com:example-org/config-repo.git"
 # repo_dir = "hosts/example-host"            # [repo] dir: a folder of the repo
 # deploy_key = "/etc/pullgate/config-repo.key"   # share the key of another instance
 # known_hosts = "/etc/pullgate/git.example.com.known_hosts"   # a git host other than GitHub
+# replace = true                             # move the instance NAME that is there to the recipe; repo, branch and repo_dir must be its own

@@ -148,6 +148,9 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	if e.configChanged() {
+		return Busy, nil
+	}
 	e.drainUnused()   // also when paused: its files would start the run again and again
 	e.promoSeen = nil // the promotion rule asks GitHub again in each run
 	e.sinkAlerts()

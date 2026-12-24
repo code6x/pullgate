@@ -52,6 +52,9 @@ type Request struct {
 	RepoDir        string `toml:"repo_dir"`
 	DeployKey      string `toml:"deploy_key"`
 	KnownHosts     string `toml:"known_hosts"`
+	// Replace moves an instance that is there to the recipe, instead of
+	// adding a new one. Only a request file of root may set it.
+	Replace bool `toml:"replace"`
 }
 
 var (
@@ -75,7 +78,7 @@ func Parse(what string, b []byte) (*Request, error) {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	if u := md.Undecoded(); len(u) > 0 {
-		return nil, fmt.Errorf("%s: unknown key %q. A request holds only name, recipe, sha256, recipe_instance, signer_workflow, repo, branch, repo_dir, deploy_key and known_hosts. Fix: remove the key", what, u[0].String())
+		return nil, fmt.Errorf("%s: unknown key %q. A request holds only name, recipe, sha256, recipe_instance, signer_workflow, repo, branch, repo_dir, deploy_key, known_hosts and replace. Fix: remove the key", what, u[0].String())
 	}
 	if r.Branch == "" {
 		r.Branch = "main"

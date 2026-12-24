@@ -47,6 +47,11 @@ func (a *Adder) telegramNotAllowed(r *Request) string {
 	if a.noConfig || a.Cfg == nil || !a.Cfg.Add.Telegram {
 		return "the request came from the chat, and [add] telegram is off in listener.toml"
 	}
+	if r.Replace {
+		// The chat may add a new instance, but never take away the
+		// commands and settings that root gave one.
+		return "a request from the chat may not set replace: only root moves an instance that is there to a recipe. Fix: root writes a request file with replace = true"
+	}
 	if r.DeployKey != "" || r.KnownHosts != "" {
 		// Paths of root's files: the chat never names one, so it can
 		// never make root read a file of its choice.
