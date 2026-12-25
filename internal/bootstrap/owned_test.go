@@ -143,6 +143,10 @@ func TestKeyMadeIsRecorded(t *testing.T) {
 		if _, ok := entries["config-repo.key"]; ok != made {
 			t.Fatalf("KeyMade %v: recorded %v", made, ok)
 		}
+		// No message is tried for a key that this run did not make.
+		if strings.Contains(f.out.String(), "Telegram") {
+			t.Fatalf("KeyMade %v: the key was sent\n%s", made, f.out.String())
+		}
 	}
 }
 

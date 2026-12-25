@@ -1,6 +1,7 @@
-// Package telegram is a small Bot API client. Only the listener uses it
-// (rule 4). The token is part of every URL, so no error from here ever
-// holds a URL or the token.
+// Package telegram is a small Bot API client. The listener uses it (rule
+// 4), and the commands of root that DESIGN.md section 30 names: bootstrap,
+// approver pair and doctor --telegram. The token is part of every URL, so
+// no error from here ever holds a URL or the token.
 package telegram
 
 import (

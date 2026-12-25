@@ -157,6 +157,16 @@ func TestAddSendsTheNewDeployKey(t *testing.T) {
 	}{
 		"chat_id":       {settings: "chat_id = 4343"},
 		"private_chats": {settings: "private_chats = true"},
+		"private_chats, no approver with update": {settings: "private_chats = true", edit: func(f *fx) {
+			p := filepath.Join(f.etc, "listener.toml")
+			b, err := os.ReadFile(p)
+			if err != nil {
+				f.t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte(strings.Replace(string(b), "update = true\n", "", 1)), 0o600); err != nil {
+				f.t.Fatal(err)
+			}
+		}},
 		"a token file that others can read": {settings: "chat_id = 4343", edit: func(f *fx) {
 			if err := os.Chmod(filepath.Join(f.etc, "bot-token"), 0o644); err != nil {
 				f.t.Fatal(err)
@@ -229,6 +239,28 @@ func TestAddSendsTheNewDeployKey(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The key goes to an approver of the first channel only, also when an
+// approver of another channel comes first in the file.
+func TestNewDeployKeyGoesToTheFirstChannel(t *testing.T) {
+	f := newKeyFx(t, sharedURL)
+	f.o.Add, f.o.TokenStdin, f.o.APIURL = true, false, DefaultAPI
+	text := "instances = [\"other\"]\n"
+	for _, c := range []string{"name = \"telegram\"\n", "name = \"second\"\nsecret_file = \"/etc/pullgate/second-token\"\n"} {
+		text += "[[channel]]\n" + c + "plugin = \"" + config.ChannelTelegram + "\"\nsettings = { private_chats = true, api_url = \"" + f.tg.URL + "\" }\n"
+	}
+	text += "[[approver]]\nname = \"helper\"\nchannel = \"second\"\nid = \"333\"\nupdate = true\n" +
+		"[[approver]]\nname = \"owner\"\nchannel = \"telegram\"\nid = \"4242\"\nupdate = true\n"
+	for n, b := range map[string]string{"bot-token": token + "\n", "listener.toml": text} {
+		if err := os.WriteFile(filepath.Join(f.etc, n), []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Run(context.Background(), f.o); err != nil {
+		t.Fatalf("%v\n%s", err, f.out.String())
+	}
+	f.wantKeyMessage(4242, "Compare it with the key on the terminal")
 }
 
 // A shared key is not sent.

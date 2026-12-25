@@ -228,3 +228,21 @@ func TestPromotionBlockRefused(t *testing.T) {
 		}
 	}
 }
+
+func TestDeployKeyURL(t *testing.T) {
+	const page = "https://github.com/example-org/config-repo/settings/keys/new"
+	for url, want := range map[string]string{
+		"git@github.com:example-org/config-repo.git":               page,
+		"ssh://git@github.com/example-org/config-repo":             page,
+		"ssh://git@ssh.github.com:443/example-org/config-repo.git": page,
+		"git@git.example.com:example-org/config-repo.git":          "",
+		"git@github.com:example-org":                               "",
+		"git@github.com:example-org/a/b":                           "",
+		"git@github.com:example-org/a?b=<c>":                       "",
+		"/srv/config-repo.git":                                     "",
+	} {
+		if got := DeployKeyURL(url); got != want {
+			t.Errorf("DeployKeyURL(%q) = %q, want %q", url, got, want)
+		}
+	}
+}

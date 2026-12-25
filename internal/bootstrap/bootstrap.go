@@ -1103,8 +1103,10 @@ func (o *Options) waitRemote(ctx context.Context, in Instance, key, kh string) e
 		if !said {
 			// The key again: the first line with it is far up by now.
 			again := ""
-			if pub, err := publicKey(key); key != "" && err == nil {
-				again = ":\n\n    " + pub + "\n"
+			if key != "" {
+				if pub, err := publicKey(key); err == nil {
+					again = ":\n\n    " + pub + "\n"
+				}
 			}
 			o.say("Instance %s: waiting until git can read the repo (add the deploy key now)…%s", in.Name, again)
 			said = true
