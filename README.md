@@ -162,11 +162,15 @@ pullgate bootstrap --instance config-repo --repo git@github.com:example/config-r
    to `/etc/systemd/system` (a changed unit is replaced; keep your changes
    in a drop-in), then runs `systemctl daemon-reload`.
 2. Make a Telegram bot with BotFather first. Bootstrap asks for its token
-   with `systemd-ask-password`: it does not show the token, does not keep
-   it in the shell history, and does not take it as an argument. It checks
+   with `systemd-ask-password`, in the terminal where it runs: it does not
+   show the token, does not keep it in the shell history, and does not
+   take it as an argument. When stdin is not a terminal, bootstrap stops
+   at once, before it writes anything (with ssh, use `ssh -t`). It checks
    the token with Telegram, and stores it as `/etc/pullgate/bot-token`
    (owner root, mode 0600). For automation, `--token-stdin` reads it from
-   the first line of stdin instead.
+   the first line of stdin instead. (Version 0.15.0 and older print no
+   prompt and wait. Then run `systemd-tty-ask-password-agent --query` as
+   root in a second session, and give the token there.)
 3. **Pairing.** Bootstrap prints a one-time code of 8 digits, valid for 10
    minutes. Send it to the bot, in your **private** chat with it.
    Bootstrap takes your user ID and the chat ID from that message, and
