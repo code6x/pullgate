@@ -18,12 +18,15 @@ func TestWindowsPolicy(t *testing.T) {
 		"[commands]",
 		"apply = ['C:\\ProgramData\\pullgate\\apply.ps1', 'example argument']",
 	}, "\n")
-	if _, err := Parse("example.toml", "example", []byte(base)); err != nil {
-		t.Fatal(err)
+	for _, text := range []string{base, base + "\ncheck = ['C:\\ProgramData\\pullgate\\check.ps1']\nsummary = ['C:\\ProgramData\\pullgate\\summary.ps1', 'argument']"} {
+		if _, err := Parse("example.toml", "example", []byte(text)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	for _, text := range []string{
 		"mode = 'auto'\n" + base,
-		base + "\ncheck = ['C:\\ProgramData\\pullgate\\check.ps1']",
+		base + "\ncheck = ['C:\\ProgramData\\pullgate\\check.exe']",
+		base + "\nsummary = ['summary.ps1']",
 		strings.ReplaceAll(base, "apply.ps1", "apply.exe"),
 	} {
 		if _, err := Parse("example.toml", "example", []byte(text)); err == nil {

@@ -30,6 +30,9 @@ func (e *Env) Apply(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	if e.configChanged() {
+		return Busy, nil
+	}
 	e.batch, e.loaded = nil, false
 	e.drainUnused()
 	st, err := e.Dir.Load()
@@ -394,7 +397,10 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 		return Ignored, false, e.Dir.Save(st)
 	}
 	if err := e.Dir.Save(st); err != nil {
-		return "", true, err
+		if a.Action == "skip" {
+			return "", true, err
+		}
+		return "", true, e.notStarted(st, q, err)
 	}
 	// The last decision, for pullgate status and the reply after the
 	// apply: the name of the approver, never an ID of a channel. It is
@@ -473,7 +479,7 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 		if ok {
 			var err error
 			if ok, err = e.Git.IsAncestor(ctx, b.SHA, sha); err != nil {
-				return "", err
+				return "", e.notStarted(st, q, err)
 			}
 		}
 		if !ok {
@@ -486,7 +492,7 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 	if st.Applied != "" && !e.Cfg.Limits.AllowOlder {
 		ok, err := e.Git.IsAncestor(ctx, st.Applied, sha)
 		if err != nil {
-			return "", err
+			return "", e.notStarted(st, q, err)
 		}
 		if !ok {
 			st.SetMark(sha, state.MarkRefused, now)
@@ -502,7 +508,7 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 		// The command never runs: the save at the end of Apply must not
 		// write in_progress, or the next start would see a cut-off.
 		st.InProgress = nil
-		return "", err
+		return "", e.notStarted(st, q, err)
 	}
 	// The events are queued after the state save of their step: a crash
 	// before it loses the event, and the next start sends cut_off.
@@ -524,6 +530,49 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 		return e.stage(ctx, st, state.PhaseBoot, q.ID, report, "")
 	}
 	return e.finishApply(ctx, st, t, q.ID, sha, old, report, err, wasBroken, false)
+}
+
+// notStarted ends an Apply that failed with err before in_progress was
+// saved: no command ran. The question is gone and its code is used, so
+// the mark "asked" is removed (else no later run asks this commit again),
+// and the owner is told. It never applies: that needs a new question and
+// a new tap (in mode = "auto", a new run). It returns err.
+func (e *Env) notStarted(st *state.State, q state.Question, err error) error {
+	if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
+		if m.Tries > 0 && st.Broken == nil && e.Cfg.OnFailure == config.OnFailureRollback && m.Tries < e.Cfg.Limits.MaxFailedTries {
+			// It failed before: decide asks it again by this mark, and
+			// its tries still count for max_failed_tries.
+			m.Mark = state.MarkFailed
+		} else {
+			delete(st.Marks, q.SHA)
+		}
+	}
+	next := "The next run asks again, with a new question."
+	switch open := st.Open(); {
+	case q.Reapply:
+		e.resendDrift() // the next drift run sends the button again
+		next = "If the drift stays, the next drift run sends its notice with the button again."
+	case open != nil:
+		next = "The question for " + code(open.SHA) + " is still open."
+	case q.SHA != st.LastTip:
+		// Runs act only on the tip: this commit is not asked again.
+		next = "The branch is at " + code(st.LastTip) + " now, so " + code(q.SHA) + " is not asked again. The next run looks at the branch. If it asks nothing, push a new commit."
+	case q.Auto:
+		next = "The next run tries again."
+	}
+	if serr := e.Dir.Save(st); serr != nil {
+		e.Log.Error("save the state after an apply that did not start", "sha", q.SHA, "err", serr)
+		switch {
+		case q.Reapply:
+			next = "A new notice with the button may come only when the drift changes."
+		case q.SHA == st.LastTip:
+			next = "It may not be asked again by itself: then run as root: <code>pullgate status " + e.Cfg.Name + " --ask-again</code>"
+		}
+		next = "The state could not be saved either. Check the free disk space of the host. " + next
+	}
+	e.Log.Error("the apply did not start; nothing was applied", "question", q.ID, "sha", q.SHA, "err", err)
+	e.reply(q.ID, "❌ "+code(q.SHA)+" could not be applied: "+message.Reason(err.Error())+". Nothing was applied. "+next)
+	return err
 }
 
 // finishApply ends an apply whose apply and health ran: right after

@@ -4,6 +4,8 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
@@ -243,6 +245,9 @@ const (
 	ReapplyAsk = "ask"
 )
 
+// DefaultListenerUser is the [listener] user when the config sets none.
+const DefaultListenerUser = "pullgate"
+
 // ListenerUser is the [listener] section of an instance.
 type ListenerUser struct {
 	User string `toml:"user"`
@@ -250,8 +255,11 @@ type ListenerUser struct {
 
 // Instance is one instance config.
 type Instance struct {
-	Name      string       `toml:"-"`
-	Path      string       `toml:"-"`
+	Name string `toml:"-"`
+	Path string `toml:"-"`
+	// SHA256 is the hash of the file that Load read, in hex; "" when the
+	// config did not come from Load.
+	SHA256    string       `toml:"-"`
 	Mode      string       `toml:"mode"`
 	OnFailure string       `toml:"on_failure"`
 	Host      string       `toml:"host"`
@@ -310,9 +318,10 @@ const MaxSinkSettings = 4096
 // Instances is the [instances] block of a manager instance. Only root's
 // config holds it: the host repo cannot change what may be added.
 type Instances struct {
-	// GH is the gh that checks the attestation of a recipe; default
-	// /usr/bin/gh.
-	GH string `toml:"gh"`
+	// GH is the gh that checks the attestation of a recipe; "" (or
+	// OldManagerGH) is the rule of the host: its gh when it passes, else
+	// the pinned gh that install.sh keeps.
+	GH string `toml:"gh,omitempty"`
 	// Allow lists the projects whose recipes the manager may add.
 	Allow []Allow `toml:"allow"`
 	// TestServer allows recipe URLs on http://127.0.0.1:PORT: only for
@@ -389,8 +398,11 @@ func testBase(b string) bool {
 // an allow entry names none.
 const DefaultSignerWorkflow = ".github/workflows/release.yml"
 
-// DefaultManagerGH is the gh of a manager when [instances] gh is not set.
-const DefaultManagerGH = "/usr/bin/gh"
+// OldManagerGH is the gh that bootstrap --manager wrote into
+// [instances] gh before pullgate kept its pinned gh. It is read as no gh:
+// the rule of the host (DESIGN.md section 19), which uses this gh when it
+// passes, and the kept pinned gh when it is missing or too old.
+const OldManagerGH = "/usr/bin/gh"
 
 var (
 	slugPartRE = regexp.MustCompile(`^[A-Za-z0-9_+-][A-Za-z0-9_.+-]*$`)
@@ -409,11 +421,11 @@ func (c *Instance) validateInstances() error {
 	if m == nil {
 		return nil
 	}
-	if m.GH == "" {
-		m.GH = DefaultManagerGH
+	if m.GH == OldManagerGH {
+		m.GH = ""
 	}
-	if !filepath.IsAbs(m.GH) || filepath.Clean(m.GH) != m.GH {
-		return c.errf("[instances] gh", "%q is not a clean absolute path. Fix: give the path of gh 2.93.0 or newer, like %q", m.GH, DefaultManagerGH)
+	if m.GH != "" && (!filepath.IsAbs(m.GH) || filepath.Clean(m.GH) != m.GH) {
+		return c.errf("[instances] gh", "%q is not a clean absolute path. Fix: give the path of gh 2.93.0 or newer, or remove the key: then the manager uses the host's gh, else the pinned gh that install.sh keeps", m.GH)
 	}
 	if c.Repo.Dir == "" {
 		return c.errf("[repo] dir", "a manager instance ([instances]) needs its own folder of the host repo. Fix: set dir = \"%s\", the folder with instances.toml", c.Name)
@@ -669,7 +681,7 @@ func (c *Instance) defaults() {
 		c.Limits.MaxTreeBytes = 1 << 30
 	}
 	if c.Listener.User == "" {
-		c.Listener.User = "pullgate"
+		c.Listener.User = DefaultListenerUser
 	}
 }
 
@@ -812,9 +824,15 @@ func Load(dir, name string, uid uint32) (*Instance, error) {
 		return nil, err
 	}
 	c := &Instance{Name: name, Path: path}
-	if err := decodeFile(path, c); err != nil {
+	b, err := os.ReadFile(path) //nolint:gosec // checked just above
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if err := decodeBytes(path, b, c); err != nil {
 		return nil, err
 	}
+	sum := sha256.Sum256(b)
+	c.SHA256 = hex.EncodeToString(sum[:])
 	c.defaults()
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -824,7 +842,8 @@ func Load(dir, name string, uid uint32) (*Instance, error) {
 
 // Parse checks the text of the instance config NAME, as Load does, but
 // not the file: bootstrap checks a config before it writes it. path is
-// only for the errors.
+// only for the errors. It also refuses a [watch] pattern that can match no
+// path, which Load takes (Watch.Patterns).
 func Parse(path, name string, b []byte) (*Instance, error) {
 	if !ValidName(name) {
 		return nil, fmt.Errorf("%q is not an instance name. Fix: use [a-z0-9][a-z0-9-]{0,31}", name)
@@ -835,6 +854,9 @@ func Parse(path, name string, b []byte) (*Instance, error) {
 	}
 	c.defaults()
 	if err := c.validate(); err != nil {
+		return nil, err
+	}
+	if err := c.checkNewWatch(); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -928,6 +950,11 @@ type Listener struct {
 	// Signing is the relying party of the passkeys (the level "signed",
 	// DESIGN.md section 30): [signing].
 	Signing *Signing `toml:"signing"`
+	// PrivateChats: the first channel asks each approver in their own
+	// private chat with the bot (the setting private_chats = true of
+	// channel-telegram), instead of the one chat ChatID. It is not a key
+	// of the file: the setting fills it, as ChatID.
+	PrivateChats bool `toml:"-"`
 	// Passkeys are the enrolled passkeys of the approvers: [[passkey]].
 	// pullgate approver add appends them.
 	Passkeys []Passkey `toml:"passkey"`
@@ -945,6 +972,78 @@ type Listener struct {
 	// Only root reads it. Who may ask is reboot = true of an
 	// [[approver]].
 	Reboot Reboot `toml:"reboot"`
+	// Add is the optional [add] table of pullgate add (DESIGN.md section
+	// 34). Only root reads it. Who may send /add is update = true of an
+	// [[approver]].
+	Add Add `toml:"add"`
+}
+
+// Add is the [add] table of the listener config (DESIGN.md section 34).
+type Add struct {
+	// TestServer allows recipe URLs on http://127.0.0.1:PORT in add
+	// requests: only for tests with a fake release server.
+	TestServer bool `toml:"test_server"`
+	// Telegram is the opt-in (off by default): /add with key = value
+	// lines is a request too, from an approver with update = true, for a
+	// recipe of a project in TelegramAllow only. Root checks it with the
+	// parser and the rules of a request file.
+	Telegram bool `toml:"telegram"`
+	// TelegramAllow lists the projects whose recipes /add with fields
+	// may ask for. It must not be empty when Telegram is on.
+	TelegramAllow []AddAllow `toml:"telegram_allow"`
+}
+
+// AddAllow is one project of [add] telegram_allow: the GitHub repo of
+// the recipe's release and the workflow that must have signed it.
+type AddAllow struct {
+	Repo           string `toml:"repo"`
+	SignerWorkflow string `toml:"signer_workflow"`
+}
+
+// MaxAddAllow is the most entries of [add] telegram_allow.
+const MaxAddAllow = 32
+
+// ValidSignerWorkflow is true for .github/workflows/NAME.yml (or .yaml).
+func ValidSignerWorkflow(s string) bool { return workflowRE.MatchString(s) }
+
+// TelegramAllows reports whether [add] telegram is on and lists the
+// project slug (OWNER/REPO) with the signer workflow.
+func (a Add) TelegramAllows(slug, workflow string) bool {
+	if !a.Telegram {
+		return false
+	}
+	for _, e := range a.TelegramAllow {
+		if e.Repo == slug && e.SignerWorkflow == workflow {
+			return true
+		}
+	}
+	return false
+}
+
+// validate checks [add], and fills the default signer workflow.
+func (a *Add) validate(path string) error {
+	if len(a.TelegramAllow) > MaxAddAllow {
+		return fmt.Errorf("%s: add.telegram_allow: more than %d entries. Fix: list fewer projects", path, MaxAddAllow)
+	}
+	for i := range a.TelegramAllow {
+		e := &a.TelegramAllow[i]
+		if e.SignerWorkflow == "" {
+			e.SignerWorkflow = DefaultSignerWorkflow
+		}
+		if !ValidSlug(e.Repo) {
+			return fmt.Errorf("%s: add.telegram_allow entry %d: repo %q is not OWNER/REPO of GitHub. Fix: give the repo of the recipe's releases, such as \"example-org/example-recipe\"", path, i+1, e.Repo)
+		}
+		if !ValidSignerWorkflow(e.SignerWorkflow) {
+			return fmt.Errorf("%s: add.telegram_allow entry %d: signer_workflow %q is not a workflow file. Fix: give .github/workflows/NAME.yml, or leave it out for %s", path, i+1, e.SignerWorkflow, DefaultSignerWorkflow)
+		}
+	}
+	if a.Telegram && len(a.TelegramAllow) == 0 {
+		return fmt.Errorf("%s: add.telegram = true, but add.telegram_allow is empty, so no /add with fields could pass. Fix: list the projects, such as telegram_allow = [{ repo = \"example-org/example-recipe\" }], or remove telegram", path)
+	}
+	if a.Telegram && runtime.GOOS == "windows" {
+		return fmt.Errorf("%s: add.telegram: /add is not supported on Windows. Fix: remove the [add] table", path)
+	}
+	return nil
 }
 
 // Reboot is the [reboot] table of the listener config (DESIGN.md section
@@ -1172,6 +1271,9 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 		if err := c.Reboot.validate(path); err != nil {
 			return nil, err
 		}
+	}
+	if err := c.Add.validate(path); err != nil {
+		return nil, err
 	}
 	if t := c.Updates.TestServer; t != "" && (!testServerRE.MatchString(t) || !validPort(strings.TrimPrefix(t, "http://127.0.0.1:"))) {
 		return nil, fmt.Errorf("%s: updates.test_server is not http://127.0.0.1:PORT (port 1-65535). Fix: remove the key; it is only for tests with a fake release server", path)

@@ -275,6 +275,19 @@ func (g *Git) FolderTree(ctx context.Context, sha string) (string, error) {
 	return "", nil
 }
 
+// Folders returns the path of every folder in the tree of sha (with
+// Folder: of every folder in it, relative to it).
+func (g *Git) Folders(ctx context.Context, sha string) ([]string, error) {
+	if !ValidSHA(sha) {
+		return nil, errors.New("folders: not a full SHA")
+	}
+	out, err := g.Run(ctx, "ls-tree", "-r", "-d", "-z", "--name-only", "--full-tree", g.treeish(sha))
+	if err != nil {
+		return nil, err
+	}
+	return strings.FieldsFunc(string(out), func(r rune) bool { return r == 0 }), nil
+}
+
 // ValidFolder checks [repo] dir: a relative path of the repo, with no
 // empty, ".", ".." or ".git" part, and only plain characters.
 func ValidFolder(d string) error {

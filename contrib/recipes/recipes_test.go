@@ -494,7 +494,7 @@ func TestCheckRefuses(t *testing.T) {
 		{"a key twice", map[string]string{"compose.yaml": compose(good + "    image: example/app@sha256:" + d2 + "\n")}, "", "is set twice"},
 		{"a compose file that is a symlink", map[string]string{"compose.yaml": "->real.yaml", "real.yaml": compose(good)}, "", "is a symlink"},
 		{".env sets COMPOSE_FILE", map[string]string{"compose.yaml": compose(good), ".env": "A=1\nCOMPOSE_FILE=/etc/x.yaml\n"}, "", "COMPOSE_FILE"},
-		{"a YAML tag", map[string]string{"compose.yaml": compose(good + "    command: !!python/object:os.system ls\n")}, "", "is not valid YAML"},
+		{"a YAML tag", map[string]string{"compose.yaml": compose(good + "    command: !!python/object:os.system ls\n")}, "", "the YAML tag tag:yaml.org,2002:python/object:os.system is not allowed"},
 		{"no healthcheck when required", map[string]string{"compose.yaml": compose(good)}, "require_healthcheck = true\n", "has no healthcheck"},
 		{"no compose file", map[string]string{"other.yaml": compose(good)}, "", "is not in the commit"},
 		{"a top-level volumes that is a list", map[string]string{"compose.yaml": compose(good) + "volumes: [v]\n"}, "model_check = false\n", "volumes must be a mapping"},
@@ -724,30 +724,27 @@ func TestSummary(t *testing.T) {
 		"+ new service root: example/root " + d3[:12],
 		"- removed service gone",
 		".env changed (values not shown)",
-		"WARN: service root: privileged: true",
-		"WARN: service root: cap_add",
-		"WARN: service root: network_mode: host",
-		"WARN: service root: pid: host",
-		"WARN: service root: ipc: host",
-		"WARN: service root: userns_mode: host",
-		"WARN: service root: devices",
-		"WARN: service root: security_opt: unconfined",
-		"WARN: service root: a bind mount of /\n",
-		"WARN: service root: a bind mount of /etc",
-		"WARN: service root: a bind mount of /root",
-		"WARN: service root: a bind mount of /var/run/docker.sock",
-		"WARN: service root: a bind mount of /run/podman/podman.sock",
-		"WARN: service root: a bind mount of /srv/data",
-		"WARN: service root: uts: host",
-		"WARN: service root: device_cgroup_rules",
-		"WARN: service root: volumes_from",
-		"WARN: service child: privileged: true",
-		"WARN: service child: a bind mount of /\n",
-		"WARN: volume rawdisk: it binds the host path /dev/sda",
-		"WARN: network hostnet: the host network",
+		"WARN: privileged: true: service base, service child, service root\n",
+		"WARN: a bind mount of /: service base, service child, service root\n",
+		"WARN: a bind mount of /var/run/docker.sock: service root\n",
+		"WARN: a bind mount of /run/podman/podman.sock: service root\n",
+		"WARN: cap_add: service root\n",
+		"WARN: network_mode: host: service root\n",
+		"WARN: pid: host: service root\n",
+		"WARN: ipc: host: service root\n",
+		"WARN: userns_mode: host: service root\n",
+		"WARN: uts: host: service root\n",
+		"WARN: devices: service root\n",
+		"WARN: device_cgroup_rules: service root\n",
+		"WARN: volumes_from: service root\n",
+		"WARN: security_opt: unconfined: service root\n",
+		"WARN: network_mode: another container's: service joiner\n",
+		"WARN: service root: mounts of the host: /etc, /root\n",
+		"WARN: service root: mounts of the host: /srv/data\n",
+		"WARN: service joiner: mounts of the host: /dev/sda\n",
+		"WARN: top-level volumes: mounts of the host: /dev/sda\n",
+		"WARN: the host network: network hostnet\n",
 		"~ changed top-level networks, volumes (values not shown)",
-		"WARN: service joiner: network_mode: another container's",
-		"WARN: service joiner: the volume rawdisk binds the host path /dev/sda",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("no %q in:\n%s", want, out)
@@ -956,6 +953,104 @@ func TestHealth(t *testing.T) {
 			}
 			if !strings.Contains(h.dockerLog(), "ps -a -q --filter label=com.docker.compose.project=example --filter label=com.docker.compose.oneoff=False") {
 				t.Fatalf("docker calls:\n%s", h.dockerLog())
+			}
+		})
+	}
+}
+
+// The health check waits for each service that compose starts, and for no
+// other one. The cases follow what "docker compose config" makes of them.
+func TestHealthOfServicesThatAreOff(t *testing.T) {
+	img := "image: example/x@sha256:" + d2
+	x := func(keys string) string { return "  x: {" + img + keys + "}\n" }
+	ext := func(baseKeys, keys string) string {
+		return "  base: {" + img + baseKeys + "}\n  x: {extends: base" + keys + "}\n"
+	}
+	cases := []struct {
+		name, first, second string
+		waits               bool
+	}{
+		{"profiles in one file", x(", profiles: [debug]"), "", false},
+		{"profiles in a second file", x(""), "  x: {profiles: [debug]}\n", false},
+		{"profiles in an extended service", ext(", profiles: [debug]", ""), "", false},
+		{"profiles: a later empty list does not take them away", x(", profiles: [debug]"), "  x: {profiles: []}\n", false},
+		{"profiles: an own empty list does not take away those of the base", ext(", profiles: [debug]", ", profiles: []"), "", false},
+		{"profiles: an empty name in a later file turns it on", x(", profiles: [debug]"), "  x: {profiles: [\"\"]}\n", true},
+		{"profiles: an empty list", x(", profiles: []"), "", true},
+		{"profiles: not a list", x(", profiles: debug"), "", true},
+		{"profiles: an entry that is not text", x(", profiles: [null]"), "", true},
+
+		{"scale in one file", x(", scale: 0"), "", false},
+		{"scale in a second file", x(", scale: 2"), "  x: {scale: 0}\n", false},
+		{"scale in an extended service", ext(", scale: 0", ""), "", false},
+		{"scale: a later empty value changes nothing", x(", scale: 0"), "  x: {scale: }\n", false},
+		{"scale: turned on again by a later file", x(", scale: 0"), "  x: {scale: 1}\n", true},
+		{"scale: turned on again by the service that extends", ext(", scale: 0", ", scale: 1"), "", true},
+		{"scale: 0 with a prefix in upper case", ext(", scale: 0B0", ", deploy: {replicas: 0O0}"), "", false},
+		{"scale: a hex number that is not 0", x(", scale: 0xe1"), "", true},
+
+		{"replicas in one file", x(", deploy: {replicas: 0}"), "", false},
+		{"replicas in a second file", x(", deploy: {replicas: 2}"), "  x: {deploy: {replicas: 0}}\n", false},
+		{"replicas in an extended service", ext(", deploy: {replicas: 0}", ""), "", false},
+		{"replicas: kept when a later file sets another key of deploy", x(", deploy: {replicas: 0}"), "  x: {deploy: {labels: {a: b}}}\n", false},
+		{"replicas: kept when the service that extends sets another key of deploy", ext(", deploy: {replicas: 0}", ", deploy: {labels: {a: b}}"), "", false},
+		{"replicas: turned on again by a later file", x(", deploy: {replicas: 0}"), "  x: {deploy: {replicas: 1}}\n", true},
+
+		{"scale and replicas are both 0", x(", scale: 0, deploy: {replicas: 0}"), "", false},
+		{"scale and replicas differ", x(", scale: 0"), "  x: {deploy: {replicas: 1}}\n", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			timeout := "30" // two looks always fit
+			if c.waits {
+				timeout = "1"
+			}
+			h := newHost(t, "files = [\"compose.yaml\", \"second.yaml\"]\nhealth_timeout = "+timeout+"\n")
+			h.env["FAKE_IDS"] = "id-web"
+			write(t, h.env["FAKE_INSPECT"], "["+inspect("web", "running", "", 0, 0, "")+","+inspect("base", "running", "", 0, 0, "")+"]", 0o644)
+			second := "{}\n"
+			if c.second != "" {
+				second = compose(c.second)
+			}
+			out, code := h.run("health", map[string]string{"PULLGATE_TREE": h.tree(map[string]string{"compose.yaml": compose(web(d1) + c.first), "second.yaml": second})})
+			if c.waits {
+				if code != 1 || !strings.Contains(out, "service x: no container yet") {
+					t.Fatalf("code %d, want 1 and a wait for x:\n%s", code, out)
+				}
+			} else if code != 0 || !strings.Contains(out, "is well") {
+				t.Fatalf("code %d, want 0:\n%s", code, out)
+			}
+		})
+	}
+}
+
+// Only a service that may stop is done when it exited with 0. The restart
+// policy counts as in compose: through extends, and deploy.restart_policy
+// goes before restart.
+func TestHealthRestartPolicy(t *testing.T) {
+	img := "image: example/x@sha256:" + d2
+	policy := func(c string) string { return "deploy: {restart_policy: {condition: " + c + "}}" }
+	for _, c := range []struct {
+		name, base, x string
+		done          bool
+	}{
+		{"none", "", "", true},
+		{"no in the base", ", restart: \"no\"", "", true},
+		{"always in the base", ", restart: always", "", false},
+		{"always in the base, no in the service", ", restart: always", ", restart: \"no\"", true},
+		{"an empty restart is no", "", ", restart: \"\"", true},
+		{"a policy of the base goes before restart", ", " + policy("any"), ", restart: \"no\"", false},
+		{"a policy none goes before restart", ", restart: always", ", " + policy("none"), true},
+		{"a policy on-failure", "", ", " + policy("on-failure"), true},
+		{"a policy with no condition", ", restart: always", ", deploy: {restart_policy: {max_attempts: 2}}", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHost(t, "health_timeout = 30\n")
+			h.env["FAKE_IDS"] = "id-web"
+			write(t, h.env["FAKE_INSPECT"], "["+inspect("web", "running", "", 0, 0, "")+","+inspect("base", "running", "", 0, 0, "")+","+inspect("x", "exited", "", 0, 0, "")+"]", 0o644)
+			out, code := h.run("health", map[string]string{"PULLGATE_TREE": h.tree(map[string]string{"compose.yaml": compose(web(d1) + "  base: {" + img + c.base + "}\n  x: {extends: base" + c.x + "}\n")})})
+			if c.done && code != 0 || !c.done && (code != 1 || !strings.Contains(out, "service x: exited with code 0")) {
+				t.Fatalf("code %d, want done %v:\n%s", code, c.done, out)
 			}
 		})
 	}

@@ -75,7 +75,7 @@ func (l *Listener) signed(ctx context.Context, m *telegram.Message) {
 	switch {
 	case m.From == nil || !l.approver(m.From.ID):
 		why = "not an approver of the channel"
-	case m.Chat.ID != l.Cfg.ChatID:
+	case !l.chatOK(m.Chat.ID, m.From.ID):
 		why = "not the configured chat"
 	case m.EditDate != 0:
 		why = "an edited message"
@@ -110,9 +110,11 @@ func (l *Listener) signed(ctx context.Context, m *telegram.Message) {
 		why = "expired"
 	case q.Instance == spool.SelfName && !l.commander(m.From.ID):
 		why = "an update needs an approver with update = true"
+	case q.Instance == spool.AddName && !l.commander(m.From.ID):
+		why = "an add needs an approver with update = true"
 	case q.Instance == spool.RebootName && !l.rebooter(m.From.ID):
 		why = "a reboot needs an approver with reboot = true"
-	case q.Instance != spool.SelfName && q.Instance != spool.RebootName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
+	case q.Instance != spool.SelfName && q.Instance != spool.AddName && q.Instance != spool.RebootName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
 		why = "not an approver of this instance"
 	}
 	if why != "" {
@@ -135,7 +137,11 @@ func (l *Listener) signed(ctx context.Context, m *telegram.Message) {
 		note = "Signed Skip sent."
 	}
 	l.Log.Info("signed decision taken", "instance", q.Instance, "question", q.ID, "action", s.Action)
-	if _, err := l.TG.SendMessage(ctx, l.Cfg.ChatID, note, nil, q.MsgID); err != nil {
+	to := int64(0)
+	if cp := l.chatCopy(q, m.Chat.ID); cp != nil {
+		to = cp.MsgID
+	}
+	if _, err := l.TG.SendMessage(ctx, m.Chat.ID, note, nil, to); err != nil {
 		l.Log.Warn("reply to the signed text", "err", err)
 	}
 }

@@ -170,7 +170,7 @@ func TestMigrateCheck(t *testing.T) {
 func TestMigrateSummary(t *testing.T) {
 	h := newMigrateHost(t, "")
 	old := h.tree(map[string]string{"migrations/20261101120000_init.sql": "CREATE TABLE users (id int);"})
-	tr := h.tree(map[string]string{
+	files := map[string]string{
 		"migrations/20261101120000_init.sql":      "CREATE TABLE users (id int);",
 		"migrations/20261107120000_updown.sql":    "-- migrate:up\nCREATE TABLE b (id int);\n-- migrate:down\nDROP TABLE b;\n",
 		"migrations/20261109120000_indented.sql":  "-- migrate:up\nCREATE TABLE c (id int);\n  -- migrate:down\nDROP TABLE users;\n",
@@ -181,10 +181,22 @@ func TestMigrateSummary(t *testing.T) {
 		"migrations/20261104120000_contract.sql": "-- pullgate: contract\nALTER TABLE users DROP COLUMN legacy;\n",
 		"migrations/20261105120000_hidden.sql":   "INSERT INTO t VALUES ('--'); TRUNCATE t2;\n/*! DELETE FROM x */;\n",
 		"migrations/20261106120000_host.sql":     "ATTACH DATABASE '/root/x' AS k;\nVACUUM INTO '/tmp/y';\nCOPY t TO PROGRAM 'id';\n",
-	})
+	}
+	tr := h.tree(files)
 	out, code := h.run("summary", map[string]string{"PULLGATE_TREE": tr, "PULLGATE_OLD_TREE": old})
 	if code != 0 {
 		t.Fatalf("code %d:\n%s", code, out)
+	}
+	// More than 10 warnings are joined, so read those of each file alone.
+	for n, sql := range files {
+		if strings.Contains(n, "_init") {
+			continue
+		}
+		one, code := h.run("summary", map[string]string{"PULLGATE_TREE": h.tree(map[string]string{"migrations/20261101120000_init.sql": files["migrations/20261101120000_init.sql"], n: sql}), "PULLGATE_OLD_TREE": old})
+		if code != 0 {
+			t.Fatalf("%s: code %d:\n%s", n, code, one)
+		}
+		out += one
 	}
 	for _, want := range []string{
 		"migrations: 8 new in migrations (dbmate)",

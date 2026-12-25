@@ -1,7 +1,6 @@
 package gate
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -116,9 +115,10 @@ func (e *Env) command(ctx context.Context, argv []string, c cmdEnv, sandbox bool
 	return cmd
 }
 
-// runSandboxed runs check or summary as check_user and returns its output.
+// runSandboxed runs check or summary as check_user and returns its output,
+// and whether the output was longer than MaxCmdOutput and lost its end.
 // With check_sandbox = "systemd", each runs in its own transient unit.
-func (e *Env) runSandboxed(parent context.Context, argv []string, c cmdEnv) (string, error) {
+func (e *Env) runSandboxed(parent context.Context, argv []string, c cmdEnv) (string, bool, error) {
 	if e.Cfg.Commands.Systemd() {
 		return e.runUnit(parent, argv, c)
 	}
@@ -131,12 +131,12 @@ func (e *Env) runSandboxed(parent context.Context, argv []string, c cmdEnv) (str
 	err := cmd.Run()
 	e.killSandbox()
 	if err != nil && parent.Err() != nil {
-		return "", fmt.Errorf("stopped: %w", parent.Err())
+		return "", false, fmt.Errorf("stopped: %w", parent.Err())
 	}
 	if ctx.Err() != nil && err != nil {
 		err = fmt.Errorf("timed out after %s", e.Cfg.Commands.CheckTimeout.Duration)
 	}
-	return out.b.String(), err
+	return out.b.String(), out.cut, err
 }
 
 // killSandbox stops every process of check_user, so that nothing of a
@@ -227,23 +227,4 @@ func (e *Env) showRecipe(show func(string, string)) {
 			show("recipe", fmt.Sprintf("the record %s cannot be read: %v", p, err))
 		}
 	}
-}
-
-type capBuf struct {
-	b   bytes.Buffer
-	cut bool
-}
-
-func (c *capBuf) Write(p []byte) (int, error) {
-	if room := MaxCmdOutput - c.b.Len(); room > 0 {
-		if len(p) > room {
-			c.b.Write(p[:room])
-			c.cut = true
-		} else {
-			c.b.Write(p)
-		}
-	} else {
-		c.cut = true
-	}
-	return len(p), nil
 }

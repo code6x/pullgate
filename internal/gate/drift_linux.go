@@ -57,6 +57,9 @@ func (e *Env) Drift(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	if e.configChanged() {
+		return Busy, nil
+	}
 	st, err := e.Dir.Load()
 	if err != nil {
 		return "", err
@@ -276,14 +279,15 @@ func (e *Env) driftNotice(rec *state.Drift, now time.Time, text string, button b
 		return false
 	}
 	m := spool.Message{Kind: spool.KindNotice, Text: e.head() + "\n" + text}
+	// The approvers of the instance on the channel: whose tap root takes,
+	// so that the channel leaves the button for them when someone else
+	// taps it, and, with private_chats, the only ones who get the notice
+	// (DESIGN.md section 30). Root checks the tap itself.
+	if e.Approval != nil {
+		m.Approvers = e.Approval.IDs(e.Approval.Inbox())
+	}
 	if button {
 		m.Kind, m.Expires = spool.KindDrift, now.Add(ReapplyMaxAge)
-		// The approvers whose tap root takes, so that the channel leaves
-		// the button for them when someone else taps it (DESIGN.md
-		// section 30). Root checks the tap itself.
-		if e.Approval != nil {
-			m.Approvers = e.Approval.IDs(e.Approval.Inbox())
-		}
 	}
 	if _, err := e.Spool.Send(e.Owners.ListenerGID, m); err != nil {
 		e.Log.Error("write a drift notice to the outbox", "err", err)

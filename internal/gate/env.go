@@ -3,18 +3,23 @@
 package gate
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
@@ -121,6 +126,29 @@ func (e *Env) emitCutOff(ip *state.InProgress) {
 	e.emit(sink.CutOff, sink.Data{SHA: sha, OldSHA: old, Deployment: deployment(ip), Outcome: sink.OutcomeStopped})
 }
 
+// configChanged reports whether NAME.toml is no longer the file that this
+// process loaded: it changed while the process waited for the lock (a
+// replace by pullgate add, DESIGN.md section 34). The caller holds the
+// lock. It then ends before it takes any file of the spool, and the path
+// unit or the timer starts it again with the config of now.
+func (e *Env) configChanged() bool {
+	if e.Cfg.SHA256 == "" || runtime.GOOS == "windows" {
+		// Not from config.Load (tests). Or the Windows agent: it reads the
+		// config once and keeps it until it restarts, and there is no
+		// pullgate add.
+		return false
+	}
+	b, err := os.ReadFile(e.Cfg.Path)
+	if err == nil {
+		sum := sha256.Sum256(b)
+		if hex.EncodeToString(sum[:]) == e.Cfg.SHA256 {
+			return false
+		}
+	}
+	e.Log.Info("busy: the config changed after this start read it; the next start reads it again", "file", e.Cfg.Path)
+	return true
+}
+
 func (e *Env) now() time.Time {
 	if e.Now != nil {
 		return e.Now()
@@ -134,7 +162,7 @@ func (e *Env) now() time.Time {
 const CheckMount = "/run/pullgate-check"
 
 // MaxCmdOutput is the most output kept from a command.
-const MaxCmdOutput = 64 << 10
+const MaxCmdOutput = message.SummaryMax
 
 // cmdEnv is the environment of a command (DESIGN.md section 11).
 type cmdEnv struct {
@@ -318,4 +346,25 @@ func (e *Env) prepare(ctx context.Context, t *trees, tag, sha, old string) (*pre
 		}
 	}
 	return p, nil
+}
+
+// capBuf keeps the first MaxCmdOutput bytes of the output of a command.
+type capBuf struct {
+	b     bytes.Buffer
+	extra int // room for what is not output of the command (StartMark)
+	cut   bool
+}
+
+func (c *capBuf) Write(p []byte) (int, error) {
+	if room := MaxCmdOutput + c.extra - c.b.Len(); room > 0 {
+		if len(p) > room {
+			c.b.Write(p[:room])
+			c.cut = true
+		} else {
+			c.b.Write(p)
+		}
+	} else {
+		c.cut = true
+	}
+	return len(p), nil
 }

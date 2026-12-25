@@ -99,6 +99,13 @@ func TestServeInFor(t *testing.T) {
 	if in, err := ServeInFor(l, "telegram"); err != nil || !in.HostCheck {
 		t.Fatalf("a [host_check] table: %+v %v", in, err)
 	}
+	if in.AddFields {
+		t.Fatal("add_fields is set with [add] telegram off")
+	}
+	l.Add.Telegram = true
+	if in, err := ServeInFor(l, "telegram"); err != nil || !in.AddFields {
+		t.Fatalf("[add] telegram = true: %+v %v", in, err)
+	}
 	if _, err := ServeInFor(l, "missing"); err == nil {
 		t.Fatal("an unknown channel")
 	}

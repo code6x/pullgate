@@ -16,6 +16,7 @@ const (
 	doHelp   = "help"
 	doUpdate = "update"
 	doReboot = "reboot"
+	doAdd    = "add"
 )
 
 // botCommand is one command of the bot. The command handling, /help and
@@ -28,7 +29,7 @@ type botCommand struct {
 	// Aliases are older names that still work, without the "/". They are
 	// never shown.
 	Aliases []string
-	// Do is doCheck, doHelp, doUpdate, doReboot or the kind of a request file
+	// Do is doCheck, doHelp, doUpdate, doReboot, doAdd or the kind of a request file
 	// (spool.Request*).
 	Do string
 	// Bare is true for a command that takes no words after it.
@@ -67,6 +68,9 @@ var commands = []botCommand{
 	{Name: "reboot", Do: doReboot, Bare: true,
 		Help: []string{"<code>/reboot</code>: reboot the host; a question asks first, and a message says when it is up again"},
 		Menu: "Reboot the host, after a question"},
+	{Name: "add", Do: doAdd,
+		Help: []string{"<code>/add</code>: look now for add requests that root wrote on the host; each one asks a question before an instance is added"},
+		Menu: "Look for add requests of root on the host, after a question"},
 	{Name: "help", Do: doHelp, Bare: true,
 		Help: []string{"<code>/help</code>: this list"},
 		Menu: "The list of commands"},
@@ -86,10 +90,37 @@ func lookup(text string) *botCommand {
 	return nil
 }
 
+// lacks is true when this host does not have what a command does (do).
+func (l *Listener) lacks(do string) bool {
+	switch do {
+	case doUpdate:
+		return l.NoUpdate
+	case doReboot, doAdd:
+		return l.NoUpdate || l.Windows
+	}
+	return false
+}
+
+// WindowsMissing is what pullgate does not have on Windows, for /help and
+// pullgate doctor there.
+const WindowsMissing = `mode = "auto", /reboot, /add, recipes, plugins, sinks, drift reports, a manager instance, the level "signed", check and summary on a PC in a domain`
+
+// WindowsCommands are the commands of the bot that work on Windows.
+func WindowsCommands() []string {
+	var out []string
+	for _, c := range (&Listener{Windows: true}).menu() {
+		out = append(out, "/"+c.Command)
+	}
+	return out
+}
+
 // menu is the command menu that the listener sets for the owner's chat.
-func menu() []telegram.BotCommand {
+func (l *Listener) menu() []telegram.BotCommand {
 	out := make([]telegram.BotCommand, 0, len(commands))
 	for _, c := range commands {
+		if l.lacks(c.Do) {
+			continue
+		}
 		out = append(out, telegram.BotCommand{Command: c.Name, Description: c.Menu})
 	}
 	return out
@@ -98,29 +129,31 @@ func menu() []telegram.BotCommand {
 // MenuTimeout bounds the two menu calls at start.
 const MenuTimeout = 30 * time.Second
 
-// setMenu sets the command menu for the owner's chat only, when it differs
+// setMenu sets the command menu for the configured chat only (with
+// private_chats, the chat of each approver), when it differs
 // from the one Telegram has. A menu of any other scope (for example one
 // set by hand in BotFather) is left alone. A failure is logged and never
 // stops the listener; the next start tries again.
 func (l *Listener) setMenu(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, MenuTimeout)
 	defer cancel()
-	want := menu()
-	if l.NoUpdate {
-		want = slices.DeleteFunc(want, func(c telegram.BotCommand) bool { return c.Command == "update" || c.Command == "reboot" })
+	want := l.menu()
+	// The configured chat, or with private_chats the private chat of each
+	// approver of the channel.
+	for _, chat := range l.recipients(spool.HostName, nil) { // every approver of the channel
+		have, err := l.TG.GetMyCommands(ctx, chat)
+		if err != nil {
+			l.Log.Warn("read the command menu of the chat; the menu is not set. pullgate tries again at the next start. Fix: if it says \"chat not found\", send /help to the bot once from the chat", "chat", chat, "err", err)
+			continue
+		}
+		if slices.Equal(have, want) {
+			l.Log.Info("the command menu is up to date", "commands", len(want), "chat", chat)
+			continue
+		}
+		if err := l.TG.SetMyCommands(ctx, chat, want); err != nil {
+			l.Log.Warn("set the command menu of the chat; the menu is not set. pullgate tries again at the next start. Fix: if it says \"chat not found\", send /help to the bot once from the chat", "chat", chat, "err", err)
+			continue
+		}
+		l.Log.Info("the command menu is set", "commands", len(want), "chat", chat)
 	}
-	have, err := l.TG.GetMyCommands(ctx, l.Cfg.ChatID)
-	if err != nil {
-		l.Log.Warn("read the command menu of the chat; the menu is not set. pullgate tries again at the next start. Fix: if it says \"chat not found\", send /help to the bot once from the chat", "err", err)
-		return
-	}
-	if slices.Equal(have, want) {
-		l.Log.Info("the command menu is up to date", "commands", len(want))
-		return
-	}
-	if err := l.TG.SetMyCommands(ctx, l.Cfg.ChatID, want); err != nil {
-		l.Log.Warn("set the command menu of the chat; the menu is not set. pullgate tries again at the next start. Fix: if it says \"chat not found\", send /help to the bot once from the chat", "err", err)
-		return
-	}
-	l.Log.Info("the command menu is set", "commands", len(want))
 }

@@ -97,6 +97,47 @@ func TestAddWaitsForTheUpdateLock(t *testing.T) {
 	}
 }
 
+// An --add restarts the other channels that run: a channel sees only the
+// instances that listener.toml had when it started.
+func TestAddRestartsEveryChannel(t *testing.T) {
+	f := newRecipeFx(t, recipeFiles(), "--add")
+	f.o.TokenStdin, f.o.APIURL = false, DefaultAPI
+	f.paired()
+	lp := filepath.Join(f.etc, "listener.toml")
+	if err := os.WriteFile(lp, []byte(`instances = ["other"]
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+[channel.settings]
+chat_id = 123456789
+[[channel]]
+name = "backup"
+plugin = "code6x.pullgate/channel-telegram"
+secret_file = "/etc/pullgate/channel-backup.secret"
+[channel.settings]
+chat_id = 123456789
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "123456789"
+update = true
+[[approver]]
+name = "owner"
+channel = "backup"
+id = "123456789"
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(context.Background(), f.o); err != nil {
+		t.Fatalf("bootstrap --add: %v\n%s", err, f.out.String())
+	}
+	if !slices.ContainsFunc(f.calls, func(c []string) bool {
+		return slices.Equal(c, []string{"try-restart", "pullgate-channel@backup.service"})
+	}) {
+		t.Fatalf("the other channel was not restarted: %v", f.calls)
+	}
+}
+
 // Two --add at the same time: both instances are in listener.toml.
 func TestTwoAddsAtTheSameTimeKeepBothInstances(t *testing.T) {
 	a := newRecipeFx(t, recipeFiles(), "--add")

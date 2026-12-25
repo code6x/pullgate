@@ -578,3 +578,29 @@ func TestLongBundleName(t *testing.T) {
 		t.Fatalf("fetch: %v", err)
 	}
 }
+
+// A recipe fetch uses no proxy by design, and its gh gets none.
+func TestFetchGivesGHNoProxy(t *testing.T) {
+	for _, k := range []string{"https_proxy", "HTTPS_PROXY", "http_proxy", "all_proxy", "no_proxy"} {
+		t.Setenv(k, "http://192.0.2.1:3128")
+	}
+	r := newRel(t, tarball(t, good()))
+	log := filepath.Join(filepath.Dir(r.f.GH), "gh-env")
+	b, err := os.ReadFile(r.f.GH)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(r.f.GH, []byte(strings.Replace(string(b), "#!/bin/sh\n", "#!/bin/sh\n{ echo \"$1\"; env; } >>'"+log+"'\n", 1)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.fetch(); err != nil {
+		t.Fatal(err)
+	}
+	b, err = os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(b), "attestation\n") || strings.Contains(strings.ToLower(string(b)), "proxy") {
+		t.Fatalf("the environment of gh:\n%s", b)
+	}
+}

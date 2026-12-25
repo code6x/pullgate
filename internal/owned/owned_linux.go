@@ -40,10 +40,21 @@ func FileHash(path string, uid uint32) (string, error) {
 }
 
 // ListenerHash hashes listener.toml without its comments and without the
-// [updates], [host_check] and [reboot] tables: the owner may edit them by
-// hand (DESIGN.md sections 15, 32 and 33), so they are not drift. Doctor
+// [updates], [host_check], [reboot] and [add] tables: the owner may edit
+// them by hand (DESIGN.md sections 15, 32, 33 and 34), so they are not
+// drift. Doctor
 // checks their values instead.
 func ListenerHash(data []byte) (string, error) {
+	t, err := ListenerText(data)
+	if err != nil {
+		return "", err
+	}
+	return Hash([]byte(t)), nil
+}
+
+// ListenerText is the text that ListenerHash hashes: every setting of
+// listener.toml that the baseline covers, as TOML.
+func ListenerText(data []byte) (string, error) {
 	var t map[string]any
 	if _, err := toml.Decode(string(data), &t); err != nil {
 		return "", errors.New("not valid TOML")
@@ -51,11 +62,12 @@ func ListenerHash(data []byte) (string, error) {
 	delete(t, "updates")
 	delete(t, "host_check")
 	delete(t, "reboot")
+	delete(t, "add")
 	var b bytes.Buffer
 	if err := toml.NewEncoder(&b).Encode(t); err != nil {
 		return "", err
 	}
-	return Hash(b.Bytes()), nil
+	return b.String(), nil
 }
 
 // ListenerHashes are the hashes that match listener.toml: ListenerHash,
@@ -76,6 +88,7 @@ func ListenerHashes(data []byte) ([]string, error) {
 	delete(t, "updates")
 	delete(t, "host_check")
 	delete(t, "reboot")
+	delete(t, "add")
 	if !oldForm(t) {
 		return []string{h}, nil
 	}

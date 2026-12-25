@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -190,7 +191,15 @@ func replaceStateFile(tmp, path string) error {
 	if err := winsecure.Check(tmp, false); err != nil {
 		return err
 	}
-	return moveStateFile(tmp, path, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+	// Another part of pullgate can have the old file open to read it, and
+	// Windows then refuses the rename: try again for a short time.
+	for i := 0; ; i++ {
+		err := moveStateFile(tmp, path, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+		if i >= 40 || (!errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION)) {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func moveStateFile(from, to string, flags uint32) error {

@@ -2,6 +2,8 @@ package bootstrap
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/owned"
+	"github.com/code6x/pullgate/internal/safedir"
 )
 
 func (o *Options) listenerPath() string { return filepath.Join(o.EtcDir, "listener.toml") }
@@ -27,6 +30,43 @@ func (o *Options) loadPaired() (*config.Listener, error) {
 		return nil, fmt.Errorf("--add: %s is missing: %w. Nothing was written. Fix: run bootstrap without --add to pair again", filepath.Join(o.EtcDir, "bot-token"), err)
 	}
 	return l, nil
+}
+
+// checkBaseline refuses --add when listener.toml is not the file that
+// bootstrap recorded, before anything is written or a setup runs. It
+// reads both files under the update lock, so a command that writes them
+// now is no drift. writeAddedInstances checks it again at the end.
+func (o *Options) checkBaseline(ctx context.Context) error {
+	if o.Setup == nil || !o.Add {
+		return nil
+	}
+	if _, err := os.Lstat(o.Setup.StateDir); errors.Is(err, os.ErrNotExist) {
+		return nil // no state yet, so no baseline
+	}
+	if err := safedir.CheckParents(o.Setup.StateDir, o.Setup.UID); err != nil {
+		return err
+	}
+	return o.withUpdateLock(ctx, func() error {
+		entries, err := owned.Load(o.Setup.StateDir, o.Setup.UID)
+		if err != nil {
+			return err
+		}
+		b, err := os.ReadFile(o.listenerPath())
+		if err != nil {
+			return err
+		}
+		return o.sameListener(b, entries)
+	})
+}
+
+// sameListener refuses a listener.toml that differs from the baseline.
+func (o *Options) sameListener(b []byte, entries map[string]string) error {
+	if want, ok := entries["listener.toml"]; ok {
+		if got, err := owned.ListenerHashes(b); err != nil || !slices.Contains(got, want) {
+			return fmt.Errorf("%s differs from what bootstrap recorded. Fix: if you made this edit yourself, run %s as root in a terminal, then run this again. If not, find the tool that wrote it, or run bootstrap without --add to pair again", o.listenerPath(), AcceptCommand)
+		}
+	}
+	return nil
 }
 
 // addInstances writes listener.toml again with the new instance names
@@ -48,10 +88,8 @@ func (o *Options) writeAddedInstances(gid int, entries map[string]string) error 
 	if err != nil {
 		return err
 	}
-	if want, ok := entries["listener.toml"]; ok {
-		if got, err := owned.ListenerHashes(b); err != nil || !slices.Contains(got, want) {
-			return fmt.Errorf("%s differs from what bootstrap recorded. Fix: find the tool that wrote it or run bootstrap without --add to pair again", p)
-		}
+	if err := o.sameListener(b, entries); err != nil {
+		return err
 	}
 	var t map[string]any
 	if _, err := toml.Decode(string(b), &t); err != nil {
@@ -62,6 +100,10 @@ func (o *Options) writeAddedInstances(gid int, entries map[string]string) error 
 		if !slices.Contains(names, in.Name) {
 			names = append(names, in.Name)
 		}
+	}
+	if o.ReplaceSHA256 != "" && len(names) == len(l.Instances) {
+		o.say("Kept %s: it lists the instance already.", p)
+		return nil
 	}
 	t["instances"] = names
 	var out bytes.Buffer

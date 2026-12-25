@@ -277,22 +277,22 @@ func CheckUserGroups(uid int) error {
 }
 
 // runUnit runs check or summary in its own transient unit and returns its
-// output. Exit status 3 stays 3 (systemd-run --wait gives the status of
-// the command).
-func (e *Env) runUnit(parent context.Context, argv []string, c cmdEnv) (string, error) {
+// output, and whether its end was lost (runSandboxed). Exit status 3 stays
+// 3 (systemd-run --wait gives the status of the command).
+func (e *Env) runUnit(parent context.Context, argv []string, c cmdEnv) (string, bool, error) {
 	// The notice gets the fixed reason only; the cause goes to the
 	// journal.
 	if err := checkUserGroups(e.Sandbox.UID); err != nil {
 		e.Log.Warn("sandbox: not started", "err", err)
-		return "", ErrSandboxStart
+		return "", false, ErrSandboxStart
 	}
 	if h := e.HiddenProgram(argv[0]); h != "" {
 		e.Log.Warn("sandbox: not started: the program is in a folder that the unit cannot see", "program", argv[0], "folder", h)
-		return "", ErrSandboxStart
+		return "", false, ErrSandboxStart
 	}
 	if err := runnable(argv[0]); err != nil {
 		e.Log.Warn("sandbox: not started", "err", err)
-		return "", ErrSandboxStart
+		return "", false, ErrSandboxStart
 	}
 	a := e.unitArgs("", argv, c)
 	cmdline := false
@@ -302,16 +302,16 @@ func (e *Env) runUnit(parent context.Context, argv []string, c cmdEnv) (string, 
 		}
 		if cmdline && strings.Contains(v, "${") {
 			e.Log.Warn("sandbox: not started: an argument holds ${, which systemd would expand")
-			return "", ErrSandboxStart
+			return "", false, ErrSandboxStart
 		}
 		if strings.HasPrefix(v, "--property=") && !safeProperty(v) {
 			e.Log.Warn("sandbox: not started: a path has a character that systemd would read in another way", "property", v)
-			return "", ErrSandboxStart
+			return "", false, ErrSandboxStart
 		}
 	}
 	unit, err := e.unitName("check")
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	// A unit that a killed pullgate left must not touch this command.
 	e.killSandbox()
@@ -327,46 +327,46 @@ func (e *Env) runUnit(parent context.Context, argv []string, c cmdEnv) (string, 
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
 	cmd.WaitDelay = 5 * time.Second
-	out, sys := &capBuf{}, &capBuf{}
+	out, sys := &capBuf{extra: len(StartMark)}, &capBuf{}
 	cmd.Stdout, cmd.Stderr = out, sys
 	start := time.Now()
 	err = cmd.Run()
 	e.killSandbox()
 	if err != nil && parent.Err() != nil {
-		return "", fmt.Errorf("stopped: %w", parent.Err())
+		return "", false, fmt.Errorf("stopped: %w", parent.Err())
 	}
 	if msg := strings.TrimSpace(sys.b.String()); msg != "" {
 		e.Log.Warn("sandbox: systemd-run said", "unit", unit, "text", msg)
 	}
 	if ctx.Err() != nil || time.Since(start) >= e.Cfg.Commands.CheckTimeout.Duration {
 		// RuntimeMaxSec= stopped the unit, or the context systemd-run.
-		return strings.TrimPrefix(out.b.String(), StartMark), fmt.Errorf("timed out after %s", e.Cfg.Commands.CheckTimeout.Duration)
+		return strings.TrimPrefix(out.b.String(), StartMark), out.cut, fmt.Errorf("timed out after %s", e.Cfg.Commands.CheckTimeout.Duration)
 	}
 	text, started := strings.CutPrefix(out.b.String(), StartMark)
 	if !started {
 		// The wrapper never ran: systemd did not start the unit.
 		e.Log.Warn("sandbox: the unit did not start", "unit", unit, "err", err)
-		return "", ErrSandboxStart
+		return "", false, ErrSandboxStart
 	}
 	if err == nil {
-		return text, nil
+		return text, out.cut, nil
 	}
 	code := exitCode(err)
 	switch {
 	case code < 0:
 		// systemd-run did not run, or it died.
 		e.Log.Warn("sandbox: systemd-run failed", "unit", unit, "err", err)
-		return "", ErrSandboxStart
+		return "", false, ErrSandboxStart
 	case code == 1 && sys.b.Len() > 0:
 		// systemd-run itself failed: it could not make the unit.
-		return "", ErrSandboxStart
+		return "", false, ErrSandboxStart
 	case code >= 200 && code <= 243:
 		// systemd's own exit statuses of a failed start (EXIT_USER,
 		// EXIT_NAMESPACE, ...): the command did not run.
 		e.Log.Warn("sandbox: the unit could not start the command", "unit", unit, "status", code)
-		return text, ErrSandboxStart
+		return text, out.cut, ErrSandboxStart
 	}
-	return text, err
+	return text, out.cut, err
 }
 
 // safeProperty reports whether a path property (BindReadOnlyPaths=,

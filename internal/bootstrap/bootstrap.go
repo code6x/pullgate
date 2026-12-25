@@ -1,5 +1,5 @@
 // Package bootstrap is "pullgate bootstrap": it reads the bot token
-// without echo, pairs the owner's private chat with a one-time code, and
+// without showing it, pairs the owner's private chat with a one-time code, and
 // sets up the deploy key, the host key and a minimal config of each
 // instance (DESIGN.md section 17). The owner and chat IDs come only from
 // the Telegram message that carries the code: no flag, file or variable
@@ -59,14 +59,14 @@ type Options struct {
 	APIURL        string
 	TokenStdin    bool
 	Instances     []Instance
-	AskPassword   []string // reads the token from the console, with no echo
+	AskPassword   []string // reads the token from the terminal, and does not show it
 	SSHKeygen     string
 	ListenerGroup string
 	PairTTL       time.Duration
 	RemoteWait    time.Duration
 	RemoteEvery   time.Duration
 	PollSeconds   int
-	Stdin         io.Reader
+	Stdin         io.Reader // a terminal, or the token with --token-stdin
 	Out           io.Writer // the console: the code, the keys, the steps
 	Err           io.Writer // the stderr of systemd-ask-password
 	Now           func() time.Time
@@ -74,6 +74,27 @@ type Options struct {
 	// runs doctor and enables the units at the end. cmd/pullgate always
 	// sets it; nil leaves both steps out (the tests of the other steps).
 	Setup *Setup
+	// KeyMade: pullgate add made NAME.key for its question (DESIGN.md
+	// section 34), so the key is recorded as made by this bootstrap.
+	KeyMade bool
+	// New: each instance must be new, with no NAME.toml and no recipe
+	// record, checked before the recipe is fetched and again right before
+	// its setup runs (pullgate add, DESIGN.md section 34). A kept config
+	// is refused.
+	New bool
+	// ReplaceSHA256: the one instance must be there, and its NAME.toml
+	// must have this SHA-256 (pullgate add with replace = true, DESIGN.md
+	// section 34). It is checked before the recipe is fetched, right
+	// before its setup runs, and before the new config is written. A
+	// failure after that puts the old config and record back.
+	ReplaceSHA256 string
+	// ReplaceNewSHA256 is the SHA-256 of the config that the question
+	// showed. A recipe that makes another one now is refused, before its
+	// setup runs. Preflight does not look at it.
+	ReplaceNewSHA256 string
+	// Backup is set by Run: the copy of the old NAME.toml, "" for none.
+	// BackupRecord is the copy of the old NAME.recipe, of a replace.
+	Backup, BackupRecord string
 
 	// Recipe is --recipe URL: the instances come from a checked recipe
 	// (DESIGN.md section 20). Fetcher downloads it.
@@ -106,6 +127,7 @@ type Options struct {
 	local        map[string]*local
 	keepMode     bool // recipe update: the mode of the config stays
 	wasInstalled bool // at the checks, the running file was Setup.Binary
+	undo         *undo
 	// Probe replaces git ls-remote in tests (a fake git host that checks
 	// the key); nil is the real one.
 	Probe func(ctx context.Context, url, branch, key, knownHosts string) error
@@ -131,7 +153,7 @@ func Parse(args []string) (*Options, error) {
 		PairTTL:       10 * time.Minute, RemoteWait: 30 * time.Minute, RemoteEvery: 10 * time.Second,
 		PollSeconds: 25,
 		Stdin:       os.Stdin, Out: io.Discard, Err: io.Discard, Now: time.Now,
-		Fetcher: &recipe.Fetcher{Dir: recipe.DefaultDir, GH: "/usr/bin/gh"},
+		Fetcher: &recipe.Fetcher{Dir: recipe.DefaultDir},
 	}
 	var cur *Instance
 	for i := 0; i < len(args); i++ {
@@ -225,7 +247,7 @@ func (o *Options) check() error {
 	if o.Add && (o.TokenStdin || o.APIURL != DefaultAPI) {
 		return errors.New("--add keeps the token and the Bot API of listener.toml: it takes no --token-stdin and no --api-url. Fix: leave them out, or run bootstrap without --add to pair again")
 	}
-	if o.Recipe == "" && (o.ReplaceConfig || o.Fetcher.Bundle != "" || o.Fetcher.Workflow != "" || (o.Fetcher.GH != "/usr/bin/gh" && !o.Manager)) {
+	if o.Recipe == "" && (o.ReplaceConfig || o.Fetcher.Bundle != "" || o.Fetcher.Workflow != "" || (o.Fetcher.GH != "" && !o.Manager)) {
 		return errors.New("--replace-config, --gh, --bundle and --signer-workflow go with --recipe URL (--gh also with --manager). Fix: give --recipe, or leave them out")
 	}
 	if err := o.checkManager(); err != nil {
@@ -297,6 +319,9 @@ func (o *Options) check() error {
 			return fmt.Errorf("--instance %s: pullgate knows the host keys of github.com only. Fix: run ssh-keyscan %s > FILE, compare the fingerprints with the ones your git host publishes, and give --known-hosts FILE", in.Name, host)
 		}
 	}
+	if !o.Add && !o.TokenStdin && o.terminal() == nil {
+		return fmt.Errorf("%w. Nothing was written. %s", errNoTerminal, fixNoTerminal)
+	}
 	if o.Add {
 		l, err := o.loadPaired()
 		if err != nil {
@@ -315,9 +340,46 @@ func (o *Options) check() error {
 
 func (o *Options) instanceConfig(name string) string { return filepath.Join(o.EtcDir, name+".toml") }
 
-// Run is one "pullgate bootstrap".
+// checkNew refuses an instance that is not new, when o.New is set.
+func (o *Options) checkNew(name string) error {
+	if o.ReplaceSHA256 != "" {
+		return o.checkOld(name)
+	}
+	if !o.New {
+		return nil
+	}
+	for _, p := range []string{o.instanceConfig(name), recipe.RecordPath(o.EtcDir, name)} {
+		if _, err := os.Lstat(p); err == nil || !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("instance %s is not new: %s exists. Nothing of the recipe ran. Fix: choose another name, or remove the old instance first", name, p)
+		}
+	}
+	return nil
+}
+
+// Run is one "pullgate bootstrap". With ReplaceSHA256, a failure after
+// the new config was written puts the old one back.
 func Run(ctx context.Context, o *Options) error {
+	o.undo, o.Backup, o.BackupRecord = nil, "", ""
+	err := o.run(ctx)
+	if err == nil || o.undo == nil {
+		return err
+	}
+	return o.putBack(ctx, err)
+}
+
+func (o *Options) run(ctx context.Context) error {
+	if o.ReplaceSHA256 != "" && (len(o.Instances) != 1 || o.New || !o.ReplaceConfig || !o.Add || o.Recipe == "") {
+		return errors.New("a replace needs one instance, --add, --recipe and --replace-config. This is a bug in pullgate")
+	}
+	for _, in := range o.Instances {
+		if err := o.checkNew(in.Name); err != nil {
+			return err
+		}
+	}
 	if err := o.check(); err != nil {
+		return err
+	}
+	if err := o.checkBaseline(ctx); err != nil {
 		return err
 	}
 	if err := o.checkManagerGH(ctx); err != nil {
@@ -328,6 +390,9 @@ func Run(ctx context.Context, o *Options) error {
 		var err error
 		if rr, err = o.fetchRecipe(ctx); err != nil {
 			return err
+		}
+		if o.ReplaceNewSHA256 != "" && owned.Hash(rr.configs[o.Instances[0].Name]) != o.ReplaceNewSHA256 {
+			return fmt.Errorf("instance %s is not replaced: the recipe makes another config now than the question showed (the host name or pullgate changed). Fix: ask again", o.Instances[0].Name)
 		}
 	}
 	if o.Setup != nil {
@@ -368,6 +433,9 @@ func Run(ctx context.Context, o *Options) error {
 	}
 	if rr != nil {
 		for _, in := range o.Instances {
+			if err := o.checkNew(in.Name); err != nil {
+				return err
+			}
 			if err := o.runSetup(ctx, in.Name, rr); err != nil {
 				return err
 			}
@@ -459,25 +527,56 @@ func (o *Options) listenerGID() (int, error) {
 
 var tokenRE = regexp.MustCompile(`^[0-9]{1,20}:[A-Za-z0-9_-]{20,100}$`)
 
-// readToken reads the token from systemd-ask-password (no echo, not in
-// the shell history, not an argument), or with --token-stdin from the
-// first line of stdin. The token is never printed.
+// errNoTerminal: systemd-ask-password asks on the terminal only when its
+// stdin is one. Else it gives the question to a password agent and waits,
+// with no end and no text here (issue 154).
+var errNoTerminal = errors.New("bootstrap asks for the bot token, but stdin is not a terminal")
+
+const fixNoTerminal = "Fix: run pullgate bootstrap in a terminal (with ssh: ssh -t), or give --token-stdin and the token as the first line of stdin"
+
+// readToken reads the token from systemd-ask-password on the terminal
+// (not shown, not in the shell history, not an argument), or with
+// --token-stdin from the first line of stdin. The token is never printed.
 func (o *Options) readToken(ctx context.Context) (string, error) {
+	tty := o.terminal()
+	if tty == nil && !o.TokenStdin {
+		return "", fmt.Errorf("%w. %s", errNoTerminal, fixNoTerminal)
+	}
+	if tty != nil {
+		putBack, err := hideInput(tty)
+		if err != nil {
+			return "", fmt.Errorf("turn off the echo of the terminal: %w. The token was not asked. Fix: give --token-stdin and the token through a pipe", err)
+		}
+		defer putBack()
+		o.say("Waiting for the bot token: paste it here (it is not shown), then press Enter…")
+	}
 	var raw []byte
 	if o.TokenStdin {
-		line, err := bufio.NewReader(io.LimitReader(o.Stdin, 256)).ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return "", fmt.Errorf("read the token from stdin: %w", err)
+		// Ctrl-C ends the wait: the read itself does not see it.
+		var line string
+		read := make(chan error, 1)
+		go func() {
+			var err error
+			line, err = bufio.NewReader(io.LimitReader(o.Stdin, 256)).ReadString('\n')
+			read <- err
+		}()
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("read the token from stdin: %w", ctx.Err())
+		case err := <-read:
+			if err != nil && !errors.Is(err, io.EOF) {
+				return "", fmt.Errorf("read the token from stdin: %w", err)
+			}
 		}
 		raw = []byte(line)
 	} else {
 		cmd := exec.CommandContext(ctx, o.AskPassword[0], o.AskPassword[1:]...) //nolint:gosec // fixed program
 		cmd.Env = childEnv()
-		cmd.Stderr = o.Err
+		cmd.Stdin, cmd.Stderr = tty, o.Err
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		if err := cmd.Run(); err != nil {
-			return "", fmt.Errorf("read the token with %s: %w. Fix: run pullgate bootstrap on a console, or use --token-stdin", o.AskPassword[0], err)
+			return "", fmt.Errorf("read the token with %s: %w. Fix: run pullgate bootstrap again in a terminal, or use --token-stdin", o.AskPassword[0], err)
 		}
 		raw = out.Bytes()
 	}
@@ -503,6 +602,26 @@ func newCode() (string, error) {
 // pair prints a one-time code and waits for it in a private chat with the
 // bot. It returns the user and the chat of the message that carries it.
 func (o *Options) pair(ctx context.Context, tg *telegram.Client, bot string) (int64, int64, error) {
+	return Pair(ctx, tg, PairOptions{Bot: bot, TTL: o.PairTTL, Poll: o.PollSeconds, Now: o.Now, Say: o.say, Again: "pullgate bootstrap"})
+}
+
+// PairOptions are the parts of one pairing.
+type PairOptions struct {
+	Bot   string                        // the bot's user name, for the text
+	TTL   time.Duration                 // how long the code works
+	Poll  int                           // the long poll, in seconds
+	Now   func() time.Time              // the clock
+	Say   func(format string, a ...any) // prints to the owner on the host
+	Again string                        // the command to run again, in errors
+}
+
+// Pair prints a one-time code and waits for it in a private chat with the
+// bot (DESIGN.md section 17). It returns the user and the chat of the
+// message that carries it. A wrong code (MaxWrong of them), a code from a
+// group, a channel or a bot, and a timeout are errors: the caller writes
+// nothing. Nobody types or pastes an ID. The listener must not poll the
+// same bot meanwhile.
+func Pair(ctx context.Context, tg *telegram.Client, p PairOptions) (int64, int64, error) {
 	code, err := newCode()
 	if err != nil {
 		return 0, 0, err
@@ -512,10 +631,10 @@ func (o *Options) pair(ctx context.Context, tg *telegram.Client, bot string) (in
 	}
 	// Messages from before the code cannot carry it: skip them.
 	offset := int64(0)
-	for range 1000 { // a batch has at most 100 updates
+	for range 5000 { // a batch has at most 20 updates (telegram.GetUpdates)
 		old, err := tg.GetUpdates(ctx, offset, 0)
 		if err != nil {
-			return 0, 0, fmt.Errorf("read the updates: %w. Fix: stop pullgate-listen.service while bootstrap runs", err)
+			return 0, 0, fmt.Errorf("read the updates: %w. Fix: stop the unit of the channel (pullgate-listen.service) while %s runs", err, p.Again)
 		}
 		if len(old) == 0 {
 			break
@@ -524,16 +643,16 @@ func (o *Options) pair(ctx context.Context, tg *telegram.Client, bot string) (in
 			offset = u.UpdateID + 1
 		}
 	}
-	deadline := o.Now().Add(o.PairTTL)
-	o.say("Pairing: in Telegram, open a private chat with @%s and send this code:\n\n    %s %s\n\nIt works once, until %s. Nobody needs to type an ID.",
-		bot, code[:4], code[4:], deadline.Format("15:04"))
+	deadline := p.Now().Add(p.TTL)
+	p.Say("Pairing: in Telegram, open a private chat with @%s and send this code:\n\n    %s %s\n\nIt works once, until %s. Nobody needs to type an ID.",
+		p.Bot, code[:4], code[4:], deadline.Format("15:04"))
 	wrong := 0
 	for {
-		left := deadline.Sub(o.Now())
+		left := deadline.Sub(p.Now())
 		if left <= 0 {
-			return 0, 0, errors.New("the code did not come in time. Nothing was written. Fix: run pullgate bootstrap again")
+			return 0, 0, fmt.Errorf("the code did not come in time. Nothing was written. Fix: run %s again", p.Again)
 		}
-		wait := min(o.PollSeconds, int(left/time.Second))
+		wait := min(p.Poll, int(left/time.Second))
 		ups, err := tg.GetUpdates(ctx, offset, wait)
 		if err != nil {
 			return 0, 0, fmt.Errorf("read the updates: %w. Nothing was written", err)
@@ -556,12 +675,12 @@ func (o *Options) pair(ctx context.Context, tg *telegram.Client, bot string) (in
 			if subtle.ConstantTimeCompare([]byte(got), []byte(code)) != 1 {
 				wrong++
 				if wrong >= MaxWrong {
-					return 0, 0, fmt.Errorf("%d wrong codes came. Someone else may be trying. Nothing was written. Fix: run pullgate bootstrap again", wrong)
+					return 0, 0, fmt.Errorf("%d wrong codes came. Someone else may be trying. Nothing was written. Fix: run %s again", wrong, p.Again)
 				}
 				continue
 			}
 			if m.Chat.Type != "private" || m.From == nil || m.From.IsBot || m.From.ID <= 0 || m.From.ID != m.Chat.ID {
-				return 0, 0, errors.New("the code came from a group or a channel, not from a private chat. The code is used up and nothing was written. Fix: run pullgate bootstrap again, and send the new code in the private chat with the bot")
+				return 0, 0, fmt.Errorf("the code came from a group or a channel, not from a private chat. The code is used up and nothing was written. Fix: run %s again, and send the new code in the private chat with the bot", p.Again)
 			}
 			// Confirm the updates, so the listener does not see the code.
 			_, _ = tg.GetUpdates(ctx, offset, 0)
@@ -673,12 +792,12 @@ const GitHubKnownHosts = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnk
 const GitHubFingerprint = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"
 
 // sshHost is the host of an ssh URL (ssh://[user@]host[:port]/path or
-// user@host:path).
+// user@host:path). Its error never shows the URL: it may hold a password.
 func sshHost(raw string) (string, error) {
 	if strings.HasPrefix(raw, "ssh://") {
 		u, err := url.Parse(raw)
 		if err != nil || u.Hostname() == "" {
-			return "", fmt.Errorf("the url %q has no host", raw)
+			return "", errors.New("the repo URL has no good host. Fix: use ssh://user@host/path or user@host:path")
 		}
 		if p := u.Port(); p != "" && p != "22" {
 			return u.Hostname() + ":" + p, nil
@@ -690,7 +809,7 @@ func sshHost(raw string) (string, error) {
 		h = h[i+1:]
 	}
 	if h == "" {
-		return "", fmt.Errorf("the url %q has no host", raw)
+		return "", errors.New("the repo URL has no good host. Fix: use ssh://user@host/path or user@host:path")
 	}
 	return h, nil
 }
@@ -699,18 +818,20 @@ func sshHost(raw string) (string, error) {
 // text, one "type fingerprint" per key. A line that is not a key is an error.
 func Fingerprints(text string) ([]string, error) {
 	var out []string
-	for _, l := range strings.Split(text, "\n") {
+	// The errors name the line number only: the file may be a wrong one,
+	// and its text must not reach a log or a message.
+	for i, l := range strings.Split(text, "\n") {
 		l = strings.TrimSpace(l)
 		if l == "" || strings.HasPrefix(l, "#") {
 			continue
 		}
 		f := strings.Fields(l)
 		if len(f) < 3 {
-			return nil, fmt.Errorf("the line %q is not a known_hosts line (host type key)", l)
+			return nil, fmt.Errorf("line %d is not a known_hosts line (host type key)", i+1)
 		}
 		blob, err := base64.StdEncoding.DecodeString(f[2])
 		if err != nil {
-			return nil, fmt.Errorf("the key of the line for %q is not base64", f[0])
+			return nil, fmt.Errorf("the key of line %d is not base64", i+1)
 		}
 		sum := sha256.Sum256(blob)
 		out = append(out, f[1]+" SHA256:"+base64.RawStdEncoding.EncodeToString(sum[:]))
@@ -809,7 +930,7 @@ func (o *Options) deployKey(ctx context.Context, name, key string) error {
 		if err := os.Chmod(key, 0o600); err != nil {
 			return err
 		}
-		if created && o.Setup != nil {
+		if (created || o.KeyMade) && o.Setup != nil {
 			hash, err := owned.FileHash(key, o.Setup.UID)
 			if err != nil {
 				return fmt.Errorf("%s cannot be recorded safely. Fix: check the deploy key, then run pullgate bootstrap again", key)

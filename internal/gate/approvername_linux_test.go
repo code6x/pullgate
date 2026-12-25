@@ -3,6 +3,7 @@ package gate
 import (
 	"bytes"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -10,6 +11,28 @@ import (
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
+
+var fullSHA = regexp.MustCompile(`\b[0-9a-f]{40}\b`)
+
+// showsID says if text holds id outside of the commit SHAs, whose digits
+// change in each run and can hold any ID.
+func showsID(text, id string) bool {
+	return strings.Contains(fullSHA.ReplaceAllString(text, "SHA"), id)
+}
+
+func TestShowsID(t *testing.T) {
+	const sha = "52d9ffce5ccdd381b332a3d6ad7be111efc3a07e" // it holds 111
+	for text, want := range map[string]bool{
+		"apply of " + sha + ", by owner":                  false,
+		"apply of " + sha + ", by 111":                    true,
+		"apply of " + sha + ", by owner (id111)":          true,
+		"apply of " + sha + ", by owner on telegram:111,": true,
+	} {
+		if got := showsID(text, "111"); got != want {
+			t.Errorf("showsID(%q) = %v, want %v", text, got, want)
+		}
+	}
+}
 
 // TestTheApproverIsNamed: after a tap, root's "Applied" reply, the
 // status, and the events approved and apply_started name the approver
@@ -42,7 +65,7 @@ func TestTheApproverIsNamed(t *testing.T) {
 	if !strings.Contains(b.String(), "decision:    apply of "+a+", by owner on the channel "+d.Channel+", at ") {
 		t.Fatalf("status must show the last decision:\n%s", b.String())
 	}
-	if strings.Contains(b.String(), fixtureApprover) {
+	if showsID(b.String(), fixtureApprover) {
 		t.Fatalf("status must not show the ID of the approver:\n%s", b.String())
 	}
 	seen := 0
@@ -180,5 +203,27 @@ func TestAFailedRecordNamesNobody(t *testing.T) {
 		if ev.Data.Approver != "" {
 			t.Fatalf("no event names an approver: %+v", ev.Data)
 		}
+	}
+}
+
+// TestRepliesNameTheApproversOfTheInstance: a reply, a notice and an
+// edit carry the IDs of the instance's approvers on the channel, as a
+// question does, so a channel with private_chats sends them only to
+// those approvers (code6x/pullgate#164).
+func TestRepliesNameTheApproversOfTheInstance(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.commit("first", "one", nil)
+	f.run()
+	f.tap(f.ask().Code, "apply")
+	f.apply()
+	kinds := map[string]bool{}
+	for _, m := range f.outbox() {
+		kinds[m.Kind] = true
+		if len(m.Approvers) != 1 || m.Approvers[0] != fixtureApprover {
+			t.Fatalf("%s must name the approvers of the instance: %+v", m.Kind, m)
+		}
+	}
+	if !kinds[spool.KindReply] {
+		t.Fatalf("no reply: %v", kinds)
 	}
 }
