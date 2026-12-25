@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -62,21 +63,24 @@ func TestWindowsPowerShell(t *testing.T) {
 	if err := e.runApplyCommand(ctx, []string{script, "one argument"}, cmdEnv{Tree: root, SHA: "example"}, io.Discard); err == nil {
 		t.Fatal("ran a script with two hard links")
 	}
+	if ctx.Err() != nil {
+		t.Fatal("the time ended before the check of the hard links")
+	}
 }
 
-// started closes seen at the first output of a command.
+// started sends the first output of a command to seen.
 type started struct {
-	seen chan struct{}
+	seen chan string
 	once sync.Once
 }
 
 func (s *started) Write(p []byte) (int, error) {
-	s.once.Do(func() { close(s.seen) })
+	s.once.Do(func() { s.seen <- string(p) })
 	return len(p), nil
 }
 
-// TestWindowsPowerShellHangs: an apply that hangs is stopped at the end of
-// its time, and it is an error.
+// TestWindowsPowerShellHangs: an apply that hangs is stopped when its
+// context ends, and that is an error.
 func TestWindowsPowerShellHangs(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "protected")
 	if err := winsecure.Mkdir(root); err != nil {
@@ -86,17 +90,25 @@ func TestWindowsPowerShellHangs(t *testing.T) {
 	e := &Env{WindowsRoot: root, Cfg: &config.Instance{Name: "example"}}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	out := &started{seen: make(chan struct{})}
+	out := &started{seen: make(chan string, 1)}
 	done := make(chan error, 1)
 	go func() {
 		done <- e.runApplyCommand(ctx, []string{script}, cmdEnv{Tree: root, SHA: "example"}, out)
 	}()
 	select {
-	case <-out.seen:
+	case first := <-out.seen:
+		if !strings.HasPrefix(first, "started") { // PowerShell's own error
+			t.Fatalf("the output of the script: %q", first)
+		}
 	case err := <-done:
 		t.Fatalf("the script ended: %v", err)
 	case <-time.After(powerShellLimit):
 		t.Fatal("the script did not start")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("the script did not hang: %v", err)
+	case <-time.After(time.Second):
 	}
 	cancel()
 	select {
