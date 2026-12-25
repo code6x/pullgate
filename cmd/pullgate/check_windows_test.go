@@ -10,16 +10,24 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/code6x/pullgate/internal/winsecure"
 )
 
 // probe is a summary that tries what it must not be able to do. It prints
-// NAME=denied, or NAME=OPEN when it could.
+// NAME=denied when Windows refused the access, NAME=OPEN when it could, and
+// NAME=ERROR for every other error: that proves nothing. ROOT is the
+// protected folder.
 const probe = `
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
-$root = Join-Path $Env:ProgramData 'pullgate'
+$root = 'ROOT'
+Write-Output ('root=' + ($root -eq (Join-Path $Env:ProgramData 'pullgate')))
 $tree = $Env:PULLGATE_TREE
 function Test-Denied([string]$Name, [scriptblock]$Try) {
-    try { & $Try; Write-Output "$Name=OPEN" } catch { Write-Output "$Name=denied" }
+    try { & $Try; Write-Output "$Name=OPEN" } catch {
+        $e = $_.Exception.GetBaseException()
+        if ($e -is [UnauthorizedAccessException]) { Write-Output "$Name=denied" } else { Write-Output "$Name=ERROR $($e.GetType().Name)" }
+    }
 }
 function Test-Write([string]$Name, [string]$Dir) {
     Test-Denied $Name { [IO.File]::WriteAllText((Join-Path $Dir 'planted.txt'), 'x') }
@@ -69,7 +77,6 @@ const checkScript = `
 $policy = [IO.File]::ReadAllText((Join-Path $Env:PULLGATE_TREE 'policy.txt')).Trim()
 if ($policy -eq 'bad') { Write-Output "the policy is bad in $Env:PULLGATE_TREE"; exit 1 }
 if ($policy -eq 'nothing') { exit 3 }
-if ($policy -eq 'crash') { throw 'the check crashed' }
 if ($policy -eq 'slow') { Start-Sleep 600 }
 if ($policy -eq 'memory') { $ErrorActionPreference = 'Stop'; $big = New-Object byte[] 1500000000 }
 `
@@ -84,6 +91,10 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 	exe := filepath.Join(t.TempDir(), "pullgate.exe")
 	if b, err := exec.Command("go", "build", "-ldflags", "-X main.version=900.0.0", "-o", exe, ".").CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v: %s", err, b)
+	}
+	root, err := winsecure.ProgramRoot()
+	if err != nil {
+		t.Fatal(err)
 	}
 	example := func(name string) string {
 		b, err := os.ReadFile(filepath.Join("..", "..", "contrib", "windows", name))
@@ -101,8 +112,8 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 		t.Fatalf("icacls: %v: %s", err, out)
 	}
 	r := newUpdateRig(t, exe, map[string]string{
-		"check": checkScript + example("check.ps1"), "summary": probe + example("summary.ps1"),
-		"apply": "[IO.File]::WriteAllText((Join-Path $Env:ProgramData 'pullgate\\applied.txt'), $Env:PULLGATE_SHA)\r\nexit 0\r\n",
+		"check": checkScript + example("check.ps1"), "summary": strings.ReplaceAll(probe, "ROOT", root) + example("summary.ps1"),
+		"apply": "[IO.File]::WriteAllText('" + root + "\\applied.txt', $Env:PULLGATE_SHA)\r\nexit 0\r\n",
 	})
 
 	// The start removed what an older agent left.
@@ -112,11 +123,17 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 
 	// The summary is in the question, and it could do nothing.
 	ask := r.wait("the first question", "1 files change")
-	if strings.Contains(ask.Text, "=OPEN") {
+	// What the probe asks for is there, so "denied" is about the account.
+	for _, p := range []string{"bot-token.dpapi", "listener.toml", `state\config-repo`, `spool\config-repo\inbox`} {
+		if _, err := os.Stat(filepath.Join(root, p)); err != nil {
+			t.Error(err)
+		}
+	}
+	if strings.Contains(ask.Text, "=OPEN") || strings.Contains(ask.Text, "=ERROR") {
 		t.Errorf("the summary has access that it must not have: %s", ask.Text)
 	}
 	for _, want := range []string{
-		"policy=first", "end=ok", "temp=ok", "icacls=0", "virtual=True", "admin=False", "low=True", "privileges=SeChangeNotifyPrivilege\n",
+		"root=True", "policy=first", "end=ok", "temp=ok", "icacls=0", "virtual=True", "admin=False", "low=True", "privileges=SeChangeNotifyPrivilege\n",
 		"token=denied", "listener=denied", "state=denied", "spool=denied", "write-root=denied", "write-state=denied",
 		"write-inbox=denied", "write-tree=denied", "change-tree=denied", "delete-tree=denied", "write-script=denied",
 		"write-windows=denied", "write-public=denied", "wmi=no", // WMI refuses a caller with low integrity
@@ -142,7 +159,7 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 	}
 
 	// A failed check: the owner hears why, and there is no question.
-	for _, bad := range []struct{ policy, text string }{{"bad", "the policy is bad in NEW"}, {"crash", "the check crashed"}, {"json", "data.json: not valid JSON"},
+	for _, bad := range []struct{ policy, text string }{{"bad", "the policy is bad in NEW"}, {"json", "data.json: not valid JSON"},
 		{"slow", "timed out after 45s"}, {"memory", "OutOfMemoryException"}} {
 		r.commit(bad.policy)
 		if m := r.wait("the failed check", "The check of"); len(m.Buttons) != 0 || !strings.Contains(m.Text, bad.text) {

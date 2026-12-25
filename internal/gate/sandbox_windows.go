@@ -68,7 +68,16 @@ func (e *Env) runSandboxed(parent context.Context, argv []string, c cmdEnv) (tex
 	if err != nil {
 		return "", false, fmt.Errorf("copy the files for the check: %w. Fix: check that the disk is not full", err)
 	}
+	data, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	if err != nil {
+		return "", false, err
+	}
+	programs, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		return "", false, err
+	}
 	env := append(e.environ(in),
+		"ProgramData="+data, "ProgramFiles="+programs,
 		"PATH="+system+";"+win+";"+filepath.Join(system, "WindowsPowerShell", "v1.0"),
 		"PSModulePath="+filepath.Join(system, "WindowsPowerShell", "v1.0", "Modules"),
 		"PATHEXT=.COM;.EXE;.BAT;.CMD", "ComSpec="+filepath.Join(system, "cmd.exe"),
@@ -88,8 +97,10 @@ func (e *Env) runSandboxed(parent context.Context, argv []string, c cmdEnv) (tex
 	if ctx.Err() != nil && err != nil {
 		err = fmt.Errorf("timed out after %s", e.Cfg.Commands.CheckTimeout.Duration)
 	}
+	// Windows ends a line with CR LF, and a message shows a CR as "?".
+	text = strings.ReplaceAll(out.b.String(), "\r\n", "\n")
 	// The owner sees the paths as NEW and OLD (shortTrees).
-	text = strings.ReplaceAll(out.b.String(), in.Tree, c.Tree)
+	text = strings.ReplaceAll(text, in.Tree, c.Tree)
 	if in.OldTree != "" {
 		text = strings.ReplaceAll(text, in.OldTree, c.OldTree)
 	}
