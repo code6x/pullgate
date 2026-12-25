@@ -55,6 +55,8 @@ Test-Denied 'spool' { [void][IO.Directory]::GetFileSystemEntries("$root\spool") 
 Test-Write 'write-root' $root
 Test-Write 'write-state' "$root\state\config-repo"
 Test-Write 'write-inbox' "$root\spool\config-repo\inbox"
+Test-Denied 'change-clone' { [IO.File]::Open("$root\state\config-repo\repo.git\HEAD", 'Open', 'Write').Close() }
+Test-Denied 'change-token' { [IO.File]::Open("$root\bot-token.dpapi", 'Open', 'Write').Close() }
 Test-Write 'write-tree' $tree
 Test-Denied 'change-tree' { [IO.File]::AppendAllText("$tree\policy.txt", 'x') }
 Test-Denied 'delete-tree' { [IO.File]::Delete("$tree\policy.txt") }
@@ -124,7 +126,7 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 	// The summary is in the question, and it could do nothing.
 	ask := r.wait("the first question", "1 files change")
 	// What the probe asks for is there, so "denied" is about the account.
-	for _, p := range []string{"bot-token.dpapi", "listener.toml", `state\config-repo`, `spool\config-repo\inbox`} {
+	for _, p := range []string{"bot-token.dpapi", "listener.toml", `state\config-repo\repo.git\HEAD`, `spool\config-repo\inbox`} {
 		if _, err := os.Stat(filepath.Join(root, p)); err != nil {
 			t.Error(err)
 		}
@@ -133,12 +135,12 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 		t.Errorf("the summary has access that it must not have: %s", ask.Text)
 	}
 	for _, want := range []string{
-		"root=True", "policy=first", "end=ok", "temp=ok", "icacls=0", "virtual=True", "admin=False", "low=True", "privileges=SeChangeNotifyPrivilege\n",
+		"root=True", "policy=first", "end=ok", "temp=ok", "icacls=0", "virtual=True", "admin=False", "low=True", "privileges=SeChangeNotifyPrivilege",
 		"token=denied", "listener=denied", "state=denied", "spool=denied", "write-root=denied", "write-state=denied",
-		"write-inbox=denied", "write-tree=denied", "change-tree=denied", "delete-tree=denied", "write-script=denied",
+		"write-inbox=denied", "change-clone=denied", "change-token=denied", "write-tree=denied", "change-tree=denied", "delete-tree=denied", "write-script=denied",
 		"write-windows=denied", "write-public=denied", "wmi=no", // WMI refuses a caller with low integrity
 	} {
-		if !strings.Contains(ask.Text, want) {
+		if !strings.Contains(ask.Text, "\n"+want+"\n") && !strings.Contains(ask.Text, "<pre>"+want+"\n") {
 			t.Errorf("the question has no line %q", want)
 		}
 	}
