@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
+	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/selfupdate"
 	"github.com/code6x/pullgate/internal/verify"
 	"github.com/code6x/pullgate/internal/verify/verifygh"
@@ -206,18 +208,19 @@ func doctorWindows(root string, names []string, out io.Writer) error {
 	}
 	_, _ = fmt.Fprintln(out, "OK Git for Windows, listener config and protected token")
 	u := newUpdater(root, c, slog.New(slog.NewTextHandler(io.Discard, nil)), io.Discard)
-	if err := u.CheckGH(); err != nil {
+	if err := u.CheckGH(ctx); err != nil {
 		_, _ = fmt.Fprintln(out, "WARN /update cannot check a release:", err)
 	} else {
 		_, _ = fmt.Fprintln(out, "OK GitHub CLI for the check of /update")
 	}
-	_, err = fmt.Fprintln(out, windowsFeatures)
+	if c.Updates.TestServer != "" {
+		_, _ = fmt.Fprintln(out, "WARN /update asks the test server", c.Updates.TestServer, "and not GitHub. Fix: remove [updates] test_server from listener.toml")
+	}
+	// The same lists as /help.
+	_, err = fmt.Fprintf(out, "INFO works on Windows: apply and health scripts after a tap, %s\nINFO not on Windows: %s\n",
+		strings.Join(listener.WindowsCommands(), ", "), listener.WindowsMissing)
 	return err
 }
-
-// windowsFeatures is what doctor says about this system, as /help does.
-const windowsFeatures = `INFO works on Windows: apply and health scripts after a tap, /check, /status, /pause, /resume, /ask_again, /doctor, /update
-INFO not on Windows: check and summary commands, mode = "auto", /reboot, /add, sinks, drift reports, recipes`
 
 const checkInterval = time.Minute
 

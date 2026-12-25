@@ -13,10 +13,10 @@ import (
 
 	"golang.org/x/sys/windows"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/state"
-	"github.com/code6x/pullgate/internal/winsecure"
 )
 
 // The phases of an update in the state (InProgress.Phase). "" is the
@@ -24,6 +24,7 @@ import (
 const (
 	phaseReady = "ready" // the checked files are staged; the update task goes on
 	phaseSwap  = "swap"  // pullgate.exe may be the new one
+	phaseBack  = "back"  // the new one failed; the old one comes back
 )
 
 // newExe is the checked new binary, and oldExe the copy of the old one,
@@ -76,7 +77,7 @@ func (u *Updater) stage(ctx context.Context, ip *InProgress, q *Question) error 
 	if err != nil {
 		return err
 	}
-	old, err := os.ReadFile(u.Bin)
+	old, err := readPrivate(u.Bin)
 	if err != nil {
 		return fmt.Errorf("cannot read the installed pullgate.exe: %w", err)
 	}
@@ -139,6 +140,9 @@ func (u *Updater) FinishUpdate(ctx context.Context) (Result, error) {
 }
 
 func (u *Updater) swap(ctx context.Context, st *State, ip *InProgress) (Result, error) {
+	if ip.Phase != phaseReady && ip.Phase != phaseSwap && ip.Phase != phaseBack {
+		return "", fmt.Errorf("the update state has the unknown step %q", ip.Phase)
+	}
 	// With the locks of all instances no apply runs, so none is cut off
 	// when the agent stops. They stay until the new agent is judged.
 	release, err := u.holdInstances(ctx)
@@ -148,7 +152,8 @@ func (u *Updater) swap(ctx context.Context, st *State, ip *InProgress) (Result, 
 		// stay, and the task goes on at the next boot. The same below.
 		return "", ctx.Err()
 	}
-	if ip.Phase == phaseReady {
+	switch ip.Phase {
+	case phaseReady:
 		if d := u.now().Sub(ip.Started); d > QuestionTTL || d < -QuestionTTL {
 			return u.failed(st, "the approval is too old")
 		}
@@ -171,16 +176,32 @@ func (u *Updater) swap(ctx context.Context, st *State, ip *InProgress) (Result, 
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
-			_ = u.Tasks.StartAgent(ctx)
+			u.startAnyAgent(ctx)
 			if errors.Is(err, errOther) {
 				return u.other(st)
 			}
 			return u.failed(st, plugin.CleanReason(err.Error()))
 		}
-	} else if _, err := readSum(u.Bin, ip.OldSHA256); err == nil {
-		// Cut off before the new file was in place.
-		_ = u.Tasks.StartAgent(ctx)
-		return u.failed(st, "it was cut off by a crash or a reboot")
+	case phaseSwap, phaseBack: // after a crash or a reboot
+		if err != nil {
+			return "", err // an apply runs: judge at the next boot
+		}
+		if ip.Phase == phaseBack {
+			return u.rollback(ctx, st, ip.Reason)
+		}
+		_, err := readSum(u.Bin, ip.NewSHA256)
+		if err == nil {
+			break
+		}
+		if _, oerr := readSum(u.Bin, ip.OldSHA256); oerr == nil {
+			u.startAnyAgent(ctx)
+			return u.failed(st, "it was cut off by a crash or a reboot")
+		}
+		if errors.Is(err, errSum) {
+			u.startAnyAgent(ctx)
+			return u.other(st)
+		}
+		return u.rollback(ctx, st, "pullgate.exe cannot be used: "+err.Error())
 	}
 	if err := u.startAgent(ctx, ip.Version); err != nil {
 		if ctx.Err() != nil {
@@ -199,24 +220,37 @@ func (u *Updater) swap(ctx context.Context, st *State, ip *InProgress) (Result, 
 	return ResInstalled, nil
 }
 
-// rollback puts the old binary back and starts its agent.
+// rollback puts the old binary back and starts its agent. When that does
+// not work, the state and the task stay, so it is tried again at the next
+// boot.
 func (u *Updater) rollback(ctx context.Context, st *State, reason string) (Result, error) {
 	ip := st.InProgress
+	reason = plugin.CleanReason(reason)
 	u.Log.Error("the update failed, rolling back", "version", ip.Version, "reason", reason)
+	ip.Phase, ip.Reason = phaseBack, reason
+	if err := u.save(st); err != nil {
+		return "", err
+	}
 	var problems []string
-	old, err := readSum(u.oldExe(), ip.OldSHA256)
-	if err == nil {
-		err = u.replace(ctx, old, ip.NewSHA256)
-	}
-	if ctx.Err() != nil {
-		return "", ctx.Err()
-	}
-	if errors.Is(err, errOther) {
-		_ = u.Tasks.StartAgent(ctx)
-		return u.other(st)
-	}
-	if err != nil {
-		problems = append(problems, "the old pullgate.exe was not put back: "+err.Error())
+	if _, cur := readSum(u.Bin, ip.OldSHA256); cur != nil {
+		want := ip.NewSHA256
+		if errors.Is(cur, os.ErrNotExist) {
+			want = "" // for example removed by a virus scanner
+		}
+		old, err := readSum(u.oldExe(), ip.OldSHA256)
+		if err == nil {
+			err = u.replace(ctx, old, want)
+		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		if errors.Is(err, errOther) {
+			u.startAnyAgent(ctx)
+			return u.other(st)
+		}
+		if err != nil {
+			problems = append(problems, "the old pullgate.exe was not put back: "+err.Error())
+		}
 	}
 	if err := u.startAgent(ctx, ip.From); err != nil {
 		if ctx.Err() != nil {
@@ -224,19 +258,19 @@ func (u *Updater) rollback(ctx context.Context, st *State, reason string) (Resul
 		}
 		problems = append(problems, err.Error())
 	}
+	failed := "❌ The update to " + message.Code(ip.Version) + " failed: " + message.Code(reason) + ". "
+	if len(problems) > 0 {
+		why := plugin.CleanReason(strings.Join(problems, "; "))
+		u.reply(ip.Question, failed+"The rollback to "+message.Code(ip.From)+" had problems: "+message.Code(why)+
+			". The PC tries again at its next boot. Fix: run "+message.Code("install.ps1 -Version "+ip.From)+" on the PC as an administrator.")
+		return "", errors.New("the rollback had problems: " + why)
+	}
 	st.InProgress = nil
 	if err := u.save(st); err != nil {
 		return "", err
 	}
 	_ = os.Remove(u.newExe())
-	why := message.Code(plugin.CleanReason(reason))
-	text := "❌ The update to " + message.Code(ip.Version) + " failed: " + why + ". pullgate " + message.Code(ip.From) + " is back."
-	if len(problems) > 0 {
-		u.Log.Error("the rollback had problems", "problems", strings.Join(problems, "; "))
-		text = "❌ The update to " + message.Code(ip.Version) + " failed: " + why + ". The rollback to " + message.Code(ip.From) + " had problems: " + message.Code(plugin.CleanReason(strings.Join(problems, "; "))) +
-			". Fix: run " + message.Code("install.ps1 -Version "+ip.From) + " on the PC as an administrator."
-	}
-	u.reply(ip.Question, text)
+	u.reply(ip.Question, failed+"pullgate "+message.Code(ip.From)+" is back.")
 	return ResFailed, nil
 }
 
@@ -259,7 +293,7 @@ func (u *Updater) other(st *State) (Result, error) {
 }
 
 // replace stops the agent and puts b in the place of pullgate.exe, which
-// must have the SHA-256 want. The agent holds the lock of Root while it
+// must have the SHA-256 want ("": must not be there). The agent holds the lock of Root while it
 // runs, and install-binary while it writes, so with this lock neither
 // runs. The rename is atomic: pullgate.exe is the old file or the new one.
 func (u *Updater) replace(ctx context.Context, b []byte, want string) error {
@@ -271,8 +305,13 @@ func (u *Updater) replace(ctx context.Context, b []byte, want string) error {
 		return fmt.Errorf("the pullgate agent did not stop: %w", err)
 	}
 	defer func() { _ = lock.Close() }()
-	if _, err := readSum(u.Bin, want); err != nil {
+	_, err = readSum(u.Bin, want)
+	switch {
+	case want == "" && errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, errSum):
 		return fmt.Errorf("%w: %w", errOther, err)
+	case err != nil:
+		return fmt.Errorf("cannot read pullgate.exe: %w", err)
 	}
 	if err := os.Remove(u.agentFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("cannot remove the old agent.json: %w", err)
@@ -291,8 +330,16 @@ func (u *Updater) replace(ctx context.Context, b []byte, want string) error {
 	}
 }
 
+// startAnyAgent starts the task of the agent until an agent of any version
+// runs, when no new version is in place to be judged.
+func (u *Updater) startAnyAgent(ctx context.Context) {
+	if err := u.startAgent(ctx, ""); err != nil {
+		u.Log.Error("start the agent", "err", err)
+	}
+}
+
 // startAgent starts the task of the agent, and returns nil when an agent
-// of version said that it started and still runs StayUp later.
+// of version ("": of any) said that it started and still runs StayUp later.
 func (u *Updater) startAgent(ctx context.Context, version string) error {
 	end := time.Now().Add(u.HealthWait)
 	var last error
@@ -306,12 +353,12 @@ func (u *Updater) startAgent(ctx context.Context, version string) error {
 		}
 		if a, h, ok := u.runningAgent(); ok {
 			defer func() { _ = windows.CloseHandle(h) }()
-			if a.Version != version {
+			if version != "" && a.Version != version {
 				return fmt.Errorf("the agent that started is pullgate %s, not %s", a.Version, version)
 			}
 			ev, err := windows.WaitForSingleObject(h, uint32(u.StayUp.Milliseconds())) //nolint:gosec // a few seconds
 			if err != nil || ev != uint32(windows.WAIT_TIMEOUT) {
-				return fmt.Errorf("the agent of pullgate %s stopped again at once", version)
+				return fmt.Errorf("the agent of pullgate %s stopped again at once", a.Version)
 			}
 			return nil
 		}
@@ -353,7 +400,7 @@ func (u *Updater) AgentStarted() error {
 // runningAgent is the agent of agent.json, if it still runs.
 func (u *Updater) runningAgent() (agentInfo, windows.Handle, bool) {
 	var a agentInfo
-	b, err := os.ReadFile(u.agentFile())
+	b, err := readPrivate(u.agentFile())
 	if err != nil || json.Unmarshal(b, &a) != nil || a.PID == 0 {
 		return a, 0, false
 	}
@@ -392,7 +439,19 @@ func (u *Updater) holdInstances(ctx context.Context) (func(), error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, u.LockWait)
 	defer cancel()
-	for _, n := range u.Cfg.Instances {
+	// Also an instance that listener.toml no longer names: the agent may
+	// still run it, with the list of its start.
+	names := slices.Clone(u.Cfg.Instances)
+	dirs, err := os.ReadDir(filepath.Join(u.Root, "state"))
+	if err != nil {
+		return release, fmt.Errorf("read the state folder: %w", err)
+	}
+	for _, e := range dirs {
+		if n := e.Name(); e.IsDir() && config.ValidName(n) && !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	for _, n := range names {
 		d := state.Dir{Path: filepath.Join(u.Root, "state", n)}
 		err := d.Ensure()
 		if err == nil {
@@ -431,17 +490,16 @@ func sleep(ctx context.Context, d time.Duration) bool {
 	}
 }
 
+var errSum = errors.New("the SHA-256")
+
 // readSum reads a protected file, and checks its SHA-256.
 func readSum(p, sum string) ([]byte, error) {
-	if err := winsecure.Check(p, false); err != nil {
-		return nil, err
-	}
-	b, err := os.ReadFile(p) //nolint:gosec // checked above, in a protected folder
+	b, err := readPrivate(p)
 	if err != nil {
 		return nil, err
 	}
 	if got := sumOf(b); sum == "" || got != sum {
-		return nil, fmt.Errorf("the SHA-256 of %s is %s, not %s", filepath.Base(p), got, sum)
+		return nil, fmt.Errorf("%w of %s is %s, not %s", errSum, filepath.Base(p), got, sum)
 	}
 	return b, nil
 }

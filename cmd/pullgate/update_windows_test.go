@@ -46,6 +46,8 @@ type updateRig struct {
 	tg   *faketg.Server
 	web  *sourcetest.Server
 	seen int // the messages before the last step
+	// installer is install.ps1.
+	installer string
 }
 
 // TestWindowsUpdate runs /update for real: the agent as SYSTEM in its
@@ -73,6 +75,7 @@ func TestWindowsUpdate(t *testing.T) {
 		from = build(".", first)
 	}
 	good, broken := build(".", "900.0.1"), build("./testdata/brokenagent", "900.0.2")
+	changed := build("./testdata/brokenagent", "900.0.4")
 
 	r := newUpdateRig(t, from)
 	r.publish("900.0.1", good, true)
@@ -80,7 +83,7 @@ func TestWindowsUpdate(t *testing.T) {
 	r.say("/update")
 	ask := r.wait("the update question", "Update pullgate to <code>900.0.1</code>?")
 	if len(ask.Buttons) != 2 || !strings.Contains(ask.Text, "Installed now: <code>"+first+"</code>") || !strings.Contains(ask.Text, "a new thing") {
-		t.Fatalf("the question is not complete: %+v", ask)
+		t.Fatalf("the question is not complete (%d buttons): %s", len(ask.Buttons), ask.Text)
 	}
 	// The tap of another user does nothing.
 	r.tg.Tap(updateOwner+1, updateOwner, ask.ID, ask.Buttons[0].CallbackData)
@@ -114,9 +117,11 @@ func TestWindowsUpdate(t *testing.T) {
 	r.publish("900.0.4", good, true)
 	r.say("/update")
 	ask = r.wait("the second question", "Update pullgate to <code>900.0.4</code>?")
-	r.publish("900.0.4", broken, true)
+	r.publish("900.0.4", changed, true) // it says the right version and has a good bundle
 	r.tg.Tap(updateOwner, updateOwner, ask.ID, ask.Buttons[0].CallbackData)
-	r.wait("the changed release", "Nothing was installed")
+	if m := r.wait("the changed release", "Nothing was installed"); !strings.Contains(m.Text, "of the question") {
+		t.Fatalf("the changed release was refused for another reason: %s", m.Text)
+	}
 	r.version("900.0.1")
 
 	// A new version whose agent does not start: the old one comes back.
@@ -133,6 +138,27 @@ func TestWindowsUpdate(t *testing.T) {
 	r.updateTaskGone()
 	r.say("/check")
 	r.wait("the old agent answers again", "Checking <b>config-repo</b>")
+
+	// install.ps1 -Remove also takes the update task away.
+	b, err := os.ReadFile(broken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stuck := filepath.Join(r.root, "state", "_update", "stuck.exe") // it ends at once and leaves its task
+	if err := state.WriteFileAtomic(stuck, b, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := (selfupdate.Schtasks{}).StartUpdate(context.Background(), stuck); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", r.installer, "-Remove").CombinedOutput(); err != nil {
+		t.Fatalf("install.ps1 -Remove: %v: %s", err, out)
+	}
+	for _, task := range []string{selfupdate.UpdateTask, selfupdate.AgentTask} {
+		if exec.Command("schtasks", "/Query", "/TN", task).Run() == nil {
+			t.Fatalf("the task %s is still there", task)
+		}
+	}
 }
 
 func newUpdateRig(t *testing.T, from string) *updateRig {
@@ -151,8 +177,12 @@ func newUpdateRig(t *testing.T, from string) *updateRig {
 			_ = exec.Command("schtasks", "/Delete", "/F", "/TN", task).Run()
 		}
 		if t.Failed() {
-			if b, err := os.ReadFile(filepath.Join(root, "state", "_update", "state.json")); err == nil {
-				t.Logf("state.json: %s", b)
+			// Never the whole state: it holds the code of an open question.
+			var st struct {
+				InProgress map[string]any `json:"in_progress"`
+			}
+			if b, err := os.ReadFile(filepath.Join(root, "state", "_update", "state.json")); err == nil && json.Unmarshal(b, &st) == nil {
+				t.Logf("the update in progress: %v", st.InProgress)
 			}
 			out, _ := exec.Command("schtasks", "/Query", "/V", "/FO", "LIST", "/TN", selfupdate.AgentTask).CombinedOutput()
 			t.Logf("the task: %s", out)
@@ -219,6 +249,7 @@ func newUpdateRig(t *testing.T, from string) *updateRig {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.installer = installer
 	if out, err := exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", driver,
 		"-Installer", installer, "-Executable", r.exe, "-Directory", root).CombinedOutput(); err != nil {
 		t.Fatalf("register the task: %v: %s", err, out)

@@ -116,7 +116,8 @@ func runAgent(ctx context.Context, root, git string, log *slog.Logger, out io.Wr
 // lc is nil when listener.toml cannot be read.
 func newUpdater(root string, lc *config.Listener, log *slog.Logger, out io.Writer) *selfupdate.Updater {
 	host, _ := os.Hostname()
-	u := &selfupdate.Updater{
+	var u *selfupdate.Updater
+	u = &selfupdate.Updater{
 		Cfg:      lc,
 		StateDir: filepath.Join(root, "state", spool.SelfName),
 		Spool:    spool.Dirs{Base: filepath.Join(root, "spool"), Name: spool.SelfName},
@@ -136,6 +137,7 @@ func newUpdater(root string, lc *config.Listener, log *slog.Logger, out io.Write
 				log.Warn("listener.toml cannot be read again, so every decision on an update is refused", "err", err)
 				return nil, config.LevelSigned
 			}
+			u.Base = c.Updates.TestServer
 			level, errs := c.UpdateLevel(0)
 			for _, e := range errs {
 				log.Warn("update level", "err", e)

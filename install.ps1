@@ -32,8 +32,12 @@ function Register-PullgateTask {
     $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero) `
         -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable `
         -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-    Register-ScheduledTask -TaskName $Name -TaskPath '\' -Action $action -Trigger $trigger `
-        -Principal $principal -Settings $settings | Out-Null
+    try {
+        Register-ScheduledTask -TaskName $Name -TaskPath '\' -Action $action -Trigger $trigger `
+            -Principal $principal -Settings $settings | Out-Null
+    } catch {
+        throw "The $Name task was not made, so pullgate does not start at boot: $_ Fix: run install.ps1 again."
+    }
 }
 
 # Assert-PullgateTrustedFile stops unless only SYSTEM, Administrators and
@@ -206,28 +210,42 @@ function Initialize-PullgateRoot {
     }
 }
 
-function Stop-PullgateTask {
-    # First the update task of /update, if one runs: it would put another
-    # version in place, or start the agent again.
-    $update = Get-ScheduledTask -TaskName 'pullgate-update' -TaskPath '\' -ErrorAction SilentlyContinue
-    if ($update) {
-        Stop-ScheduledTask -InputObject $update
-        Unregister-ScheduledTask -InputObject $update -Confirm:$false
-    }
-    $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
+# Stop-OneTask ends a task and waits until it does not run.
+function Stop-OneTask {
+    param([string]$Name)
+    $task = Get-ScheduledTask -TaskName $Name -TaskPath '\' -ErrorAction SilentlyContinue
     if ($task -and $task.State -eq 'Running') {
         Stop-ScheduledTask -InputObject $task
         for ($i = 0; $i -lt 30; $i++) {
-            $current = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
-            if ($current.State -ne 'Running') { return }
+            $current = Get-ScheduledTask -TaskName $Name -TaskPath '\' -ErrorAction SilentlyContinue
+            if (-not $current -or $current.State -ne 'Running') { return }
             Start-Sleep -Milliseconds 200
         }
-        throw 'The pullgate task did not stop. Stop it in Task Scheduler and retry.'
+        throw "The $Name task did not stop. Stop it in Task Scheduler and retry."
     }
 }
 
+# Stop-PullgateTask ends the agent. It first ends and removes the update
+# task of /update, which would put another version in place or start the
+# agent again. The agent can make that task until it is stopped, so it
+# looks again after it. It returns $true when there was an update task.
+function Stop-PullgateTask {
+    $found = $false
+    for ($try = 0; $try -lt 5; $try++) {
+        Stop-OneTask -Name 'pullgate-update'
+        $update = Get-ScheduledTask -TaskName 'pullgate-update' -TaskPath '\' -ErrorAction SilentlyContinue
+        if ($update) {
+            $found = $true
+            Unregister-ScheduledTask -InputObject $update -Confirm:$false
+        }
+        Stop-OneTask -Name $taskName
+        if (-not (Get-ScheduledTask -TaskName 'pullgate-update' -TaskPath '\' -ErrorAction SilentlyContinue)) { return $found }
+    }
+    throw 'An update of pullgate runs. Wait for its message, then retry.'
+}
+
 if ($Remove) {
-    Stop-PullgateTask
+    [void](Stop-PullgateTask)
     $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
     if ($task) {
         Unregister-ScheduledTask -InputObject $task -Confirm:$false
@@ -277,7 +295,9 @@ try {
         throw 'The binary version does not match the requested release. Fix: download and verify the archive of that version again, then run install.ps1 from it.'
     }
     $old = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
-    Stop-PullgateTask
+    # An update task may have stopped the agent for a moment: then the agent
+    # must start again here.
+    $updating = Stop-PullgateTask
     & $binary install-binary
     if ($LASTEXITCODE -ne 0) { throw 'The protected binary did not install. Read the pullgate error above and retry.' }
 
@@ -286,8 +306,10 @@ try {
     if (-not $old -or $old.State -eq 'Disabled') {
         Disable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
         Write-Output "Installed pullgate. Run setup and doctor, then enable and start the task."
-    } elseif ($old.State -eq 'Running') {
+    } elseif ($old.State -eq 'Running' -or $updating) {
         Start-ScheduledTask -TaskName $taskName -TaskPath '\'
+    } else {
+        Write-Output "Installed pullgate. The pullgate task did not run before, so it is not started. To start it: Start-ScheduledTask -TaskName pullgate"
     }
 } finally {
     Remove-Item -LiteralPath $stage -Recurse -Force

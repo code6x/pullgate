@@ -114,12 +114,37 @@ func (r *swapRig) finish(want Result, bin, text string) {
 		r.t.Fatalf("pullgate.exe is %q, want %q", b, bin)
 	}
 	files, err := r.u.Spool.ReadOutbox()
-	if err != nil || len(files) != 1 || !strings.Contains(files[0].Message.Text, text) {
+	if err != nil || len(files) == 0 || !strings.Contains(files[len(files)-1].Message.Text, text) {
 		r.t.Fatalf("the message: %+v, %v; want %q", files, err, text)
 	}
 	st, err := r.u.load()
 	if err != nil || st.InProgress != nil || !r.removed {
 		r.t.Fatalf("the update is not over: %+v, %v, task removed: %v", st, err, r.removed)
+	}
+}
+
+// stays runs the update task, which must fail and stay for the next boot.
+func (r *swapRig) stays() {
+	r.t.Helper()
+	if res, err := r.u.FinishUpdate(context.Background()); err == nil || r.removed {
+		r.t.Fatalf("the update ended: %q, task removed: %v", res, r.removed)
+	}
+	if st, err := r.u.load(); err != nil || st.InProgress == nil {
+		r.t.Fatalf("the update is not in the state any more: %+v, %v", st, err)
+	}
+}
+
+// TestUnsafeState: a state file that others can change is refused.
+func TestUnsafeState(t *testing.T) {
+	r := newSwapRig(t, phaseReady)
+	if out, err := exec.Command("icacls.exe", r.u.stateFile(), "/grant", "*S-1-5-32-545:(M)").CombinedOutput(); err != nil {
+		t.Fatalf("icacls: %v: %s", err, out)
+	}
+	if _, err := r.u.FinishUpdate(context.Background()); err == nil {
+		t.Fatal("a state file that every user can change was used")
+	}
+	if b, _ := os.ReadFile(r.u.Bin); string(b) != "old" {
+		t.Fatalf("pullgate.exe is %q", b)
 	}
 }
 
@@ -196,16 +221,72 @@ func TestSwap(t *testing.T) {
 		r.agent["new"] = func() { r.put(r.u.Bin, "newer") }
 		r.finish(ResFailed, "newer", "That one stays")
 	})
+	t.Run("the first start of another version is ignored", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		r.u.HealthWait = 15 * time.Second
+		r.stop = func() { r.put(r.u.Bin, "newer") }
+		starts := 0
+		r.agent["newer"] = func() {
+			if starts++; starts == 2 {
+				r.says("0.4.0")()
+			}
+		}
+		r.finish(ResFailed, "newer", "That one stays")
+		if starts != 2 {
+			t.Fatalf("the agent was started %d times, want 2", starts)
+		}
+	})
 	t.Run("an old approval", func(t *testing.T) {
 		r := newSwapRig(t, phaseReady)
 		r.u.Now = func() time.Time { return time.Now().Add(QuestionTTL + time.Hour) }
 		r.finish(ResFailed, "old", "the approval is too old")
 	})
-	t.Run("the rollback fails", func(t *testing.T) {
+	t.Run("the rollback fails, and works at the next boot", func(t *testing.T) {
 		r := newSwapRig(t, phaseReady)
+		old := r.agent["old"]
 		delete(r.agent, "old")
 		delete(r.agent, "new")
-		r.finish(ResFailed, "old", "had problems")
+		r.stays()
+		files, err := r.u.Spool.ReadOutbox()
+		if err != nil || len(files) != 1 || !strings.Contains(files[0].Message.Text, "had problems") {
+			t.Fatalf("no message about the rollback: %+v, %v", files, err)
+		}
+		r.agent["old"] = old
+		r.finish(ResFailed, "old", "<code>0.2.0</code> is back.")
+	})
+	t.Run("the new file is gone", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		r.agent["new"] = func() { _ = os.Remove(r.u.Bin) } // a virus scanner
+		r.finish(ResFailed, "old", "<code>0.2.0</code> is back.")
+	})
+	t.Run("a power cut in the rollback", func(t *testing.T) {
+		r := newSwapRig(t, phaseBack)
+		r.put(r.u.Bin, "new")
+		r.finish(ResFailed, "old", "<code>0.2.0</code> is back.")
+	})
+	t.Run("a power cut, then an apply runs", func(t *testing.T) {
+		r := newSwapRig(t, phaseSwap)
+		r.put(r.u.Bin, "new")
+		r.stop = func() { t.Error("the agent was stopped while an apply ran") }
+		delete(r.agent, "new")
+		l := r.lock(filepath.Join("state", "config-repo"))
+		defer func() { _ = l.Close() }()
+		r.stays()
+	})
+	t.Run("a power cut, then another version", func(t *testing.T) {
+		r := newSwapRig(t, phaseSwap)
+		r.put(r.u.Bin, "newer")
+		r.agent["newer"] = r.says("0.4.0")
+		r.finish(ResFailed, "newer", "That one stays")
+	})
+	t.Run("an unknown step", func(t *testing.T) {
+		newSwapRig(t, "other").stays()
+	})
+	t.Run("an apply of an instance that listener.toml no longer names", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		l := r.lock(filepath.Join("state", "old-repo"))
+		defer func() { _ = l.Close() }()
+		r.finish(ResFailed, "old", "old-repo is still busy")
 	})
 	t.Run("no listener.toml", func(t *testing.T) {
 		r := newSwapRig(t, phaseReady)

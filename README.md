@@ -2132,8 +2132,8 @@ What works on Windows: apply and health scripts after a tap, the modes
 `ask` and `off`, and the commands `/check`, `/status`, `/pause`,
 `/resume`, `/ask_again`, `/doctor` and `/update`. Not on Windows yet:
 `check` and `summary` commands, `mode = "auto"`, `/reboot`, `/add`,
-recipes, sinks, drift reports and the level `signed`. `/help` and
-`pullgate doctor` say the same.
+recipes, plugins, sinks, drift reports, a manager instance and the level
+`signed`. `/help` and `pullgate doctor` say the same.
 
 ### Update or remove
 

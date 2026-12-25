@@ -6007,8 +6007,9 @@ level, approvers and texts. What is different on Windows:
   makes a second task, `pullgate-update`: SYSTEM, the old binary, the
   command `update-install`. It starts now and at each boot until it is
   done, then it removes itself. It:
-  1. takes the lock of every instance, so no apply is cut off (it waits up
-     to one hour, else nothing is installed);
+  1. takes the lock of every instance (each one of `listener.toml`, and
+     each one with a state folder), so no apply is cut off (it waits up to
+     one hour, else nothing is installed);
   2. checks the SHA-256 of both files again;
   3. ends the `pullgate` task, and takes the lock that an agent holds
      while it runs (and `install-binary` while it writes), so no agent
@@ -6022,7 +6023,8 @@ level, approvers and texts. What is different on Windows:
      and 10 seconds more that this process still runs.
 
   When a step after 3 fails, the old binary comes back the same way and
-  its agent starts. The agent that runs then sends the report.
+  its agent starts. When that does not work either, the task and the state
+  stay, and the next boot tries again. The agent that runs then sends the report.
 - **`agent.json` is a contract between versions.** The agent writes it
   after it loaded the token and every config. The update task of the old
   version reads it, so each later version must write the same file, or

@@ -44,6 +44,8 @@ func (u *Updater) stillInstalling() bool { return false }
 
 func mkdirPrivate(p string) error { return os.Mkdir(p, 0o700) }
 
+func readPrivate(p string) ([]byte, error) { return os.ReadFile(p) } //nolint:gosec // a file of root in its own state folder
+
 func writePrivate(p string, b []byte) error { return os.WriteFile(p, b, 0o600) }
 
 // ensure makes the state directory (root, 0700), its tmp directory, and
@@ -163,28 +165,6 @@ func readNotes(p string) (string, bool) {
 		return "", false
 	}
 	return string(b), true
-}
-
-// capBuf keeps at most max bytes, and copies everything to w.
-type capBuf struct {
-	b   []byte
-	max int
-	w   io.Writer
-	cut bool
-}
-
-func (c *capBuf) Write(p []byte) (int, error) {
-	if c.w != nil {
-		_, _ = c.w.Write(p)
-	}
-	room := c.max - len(c.b)
-	if len(p) > room {
-		c.cut = true
-	}
-	if room > 0 {
-		c.b = append(c.b, p[:min(room, len(p))]...)
-	}
-	return len(p), nil
 }
 
 // command makes a command with an empty environment (PATH and LC_ALL

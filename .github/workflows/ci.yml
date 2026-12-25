@@ -107,12 +107,17 @@ jobs:
           gh release download --repo code6x/pullgate --pattern 'pullgate_*_windows_amd64.tar.gz' --dir $dir
           if ($LASTEXITCODE -ne 0) { throw 'Could not download the published release.' }
           $archive = @(Get-ChildItem $dir)[0]
+          gh attestation verify $archive.FullName --repo code6x/pullgate --cert-identity 'https://github.com/code6x/pullgate/.github/workflows/release.yml@refs/heads/main' --deny-self-hosted-runners
+          if ($LASTEXITCODE -ne 0) { throw 'The build attestation of the published release is not valid.' }
+          $Env:GH_TOKEN = '' # nothing of the release gets the token
           if ($archive.Name -notmatch '\Apullgate_([0-9]+\.[0-9]+\.[0-9]+)_windows_amd64\.tar\.gz\z') { throw 'Unexpected file name.' }
           $version = $Matches[1]
           & "$Env:SystemRoot\System32\tar.exe" -xf $archive.FullName -C $dir pullgate.exe
           if ($LASTEXITCODE -ne 0) { throw 'Could not extract the published release.' }
           $exe = Join-Path $dir 'pullgate.exe'
-          if (((& $exe help) -join "`n") -notmatch 'update-install') {
+          $usage = (& $exe help) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'The published pullgate.exe does not run.' }
+          if ($usage -notmatch 'update-install') {
             Write-Output "::notice::The published release $version has no /update on Windows yet, so this job tests nothing."
             exit 0
           }

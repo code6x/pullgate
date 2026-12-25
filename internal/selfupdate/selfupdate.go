@@ -943,3 +943,25 @@ func (u *Updater) questionText(f found) string {
 		applyLine)
 	return strings.Join(lines, "\n")
 }
+
+// capBuf keeps at most max bytes, and copies everything to w.
+type capBuf struct {
+	b   []byte
+	max int
+	w   io.Writer
+	cut bool
+}
+
+func (c *capBuf) Write(p []byte) (int, error) {
+	if c.w != nil {
+		_, _ = c.w.Write(p)
+	}
+	room := c.max - len(c.b)
+	if len(p) > room {
+		c.cut = true
+	}
+	if room > 0 {
+		c.b = append(c.b, p[:min(room, len(p))]...)
+	}
+	return len(p), nil
+}

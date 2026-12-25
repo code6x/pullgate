@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -50,6 +49,7 @@ type InProgress struct {
 	Phase     string `json:"phase,omitempty"`
 	NewSHA256 string `json:"new_sha256,omitempty"`
 	OldSHA256 string `json:"old_sha256,omitempty"`
+	Reason    string `json:"reason,omitempty"` // why the old one comes back
 }
 
 // State is /var/lib/pullgate/_update/state.json.
@@ -67,7 +67,7 @@ type State struct {
 func (u *Updater) stateFile() string { return filepath.Join(u.StateDir, "state.json") }
 
 func (u *Updater) load() (*State, error) {
-	b, err := os.ReadFile(u.stateFile())
+	b, err := readPrivate(u.stateFile())
 	if errors.Is(err, fs.ErrNotExist) {
 		// IDs from the clock: after the file was removed, a new question
 		// never has the ID of one that the listener still knows.

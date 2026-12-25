@@ -289,7 +289,7 @@ func TestUpdateOnWindows(t *testing.T) {
 		t.Fatalf("the menu on Windows: %v", names)
 	}
 	help := f.l.helpText()
-	if !strings.Contains(help, "<code>/update</code>") || !strings.Contains(help, "Not on Windows: /reboot, /add") {
+	if !strings.Contains(help, "<code>/update</code>") || !strings.Contains(help, "Not on Windows: check and summary commands, mode = &#34;auto&#34;, /reboot, /add,") {
 		t.Fatalf("/help on Windows: %s", help)
 	}
 	up := spool.Dirs{Base: f.l.Cfg.SpoolDir, Name: spool.SelfName}
@@ -324,5 +324,23 @@ func TestNoNetworkAtStart(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the agent did not stop")
+	}
+}
+
+// TestBadTokenOnWindows: a wrong bot token stops the Windows agent, so an
+// update to a version that reads it wrongly goes back.
+func TestBadTokenOnWindows(t *testing.T) {
+	f := newL(t)
+	f.l.Windows = true
+	f.l.TG = telegram.New(f.tg.URL, "123:not-the-token")
+	done := make(chan error, 1)
+	go func() { done <- f.l.Run(context.Background()) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("no error")
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("the agent goes on with a wrong bot token")
 	}
 }

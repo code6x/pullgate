@@ -97,6 +97,21 @@ func (u *Updater) HasWork() bool {
 
 func mkdirPrivate(p string) error { return winsecure.Mkdir(p) }
 
+// readPrivate reads a file that only SYSTEM and Administrators can
+// change. It checks the file that it opened, never follows a reparse
+// point, and refuses a second name (a hard link).
+func readPrivate(p string) ([]byte, error) {
+	f, err := os.OpenFile(p, os.O_RDONLY|int(windows.O_FILE_FLAG_OPEN_REPARSE_POINT), 0) //nolint:gosec // checked through the handle
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	if err := winsecure.CheckFileHandle(f); err != nil {
+		return nil, fmt.Errorf("check %s: %w. Fix: only SYSTEM and Administrators may have access to it", p, err)
+	}
+	return io.ReadAll(f)
+}
+
 func writePrivate(p string, b []byte) error {
 	f, err := winsecure.CreateExclusive(p)
 	if err != nil {
@@ -134,9 +149,12 @@ func (u *Updater) gh() string {
 	return verifygh.DefaultGH
 }
 
-// CheckGH says why /update cannot check a release on this PC, or nil.
-func (u *Updater) CheckGH() error {
-	if err := winsecure.CheckSystemPath(u.gh(), false); err != nil {
+// CheckGH says why /update cannot check a release on this PC, or nil: the
+// GitHub CLI must be 2.93.0 or newer, and only administrators may change it.
+func (u *Updater) CheckGH(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, runTimeout)
+	defer cancel()
+	if err := verifygh.CheckGH(ctx, u.gh()); err != nil {
 		return fmt.Errorf("no GitHub CLI that can check a release: %w. Fix: install GitHub CLI 2.93.0 or newer for all users in Program Files", err)
 	}
 	return nil
@@ -197,7 +215,7 @@ func (u *Updater) checkRelease(ctx context.Context) found {
 		f.Err, f.Reason = err, plugin.CleanReason(err.Error())
 		return f
 	}
-	if err := u.CheckGH(); err != nil {
+	if err := u.CheckGH(ctx); err != nil {
 		return fail(err)
 	}
 	ver, dir, err := u.getRelease(ctx, source.Latest)
@@ -290,9 +308,13 @@ func (u *Updater) binVersion(parent context.Context, file string) (string, error
 	cmd.Dir = u.StateDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.WaitDelay = 5 * time.Second
-	out, err := cmd.Output()
-	if err != nil {
+	out := &capBuf{max: 256}
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil {
 		return "", err
 	}
-	return strings.TrimSpace(string(out[:min(len(out), 256)])), nil
+	if out.cut {
+		return "", fmt.Errorf("%s version printed too much", filepath.Base(file))
+	}
+	return strings.TrimSpace(string(out.b)), nil
 }

@@ -213,8 +213,11 @@ func (l *Listener) Run(ctx context.Context) error {
 			break
 		}
 		err = fmt.Errorf("%w. Fix: check the bot token and the network", err)
-		if !l.Windows || ctx.Err() != nil {
-			return err // systemd starts the listener again
+		var refused *telegram.APIError
+		if !l.Windows || ctx.Err() != nil || (errors.As(err, &refused) && (refused.Code == 401 || refused.Code == 404)) {
+			// Linux: systemd starts the listener again. 401 and 404: the
+			// bot token is wrong, and waiting does not help.
+			return err
 		}
 		// The Windows agent also runs the instances, and starts at boot,
 		// maybe before the network: it must not stop for this.
@@ -1046,15 +1049,19 @@ func (l *Listener) helpText() string {
 	}
 	if l.Windows {
 		host[0] = "On the PC, as an administrator, with <code>pullgate.exe</code> in <code>%ProgramData%\\pullgate</code>:"
-		host = append(host, "", "Not on Windows: /reboot, /add, and the mode <code>auto</code>.")
+		host = append(host, "", "Not on Windows: "+html.EscapeString(WindowsMissing)+".")
 	}
-	return strings.Join(append(append(lines,
+	text := strings.Join(append(append(lines,
 		"",
 		"Instances: "+strings.Join(names, ", "),
 		"",
 		"A question has two buttons. <b>Apply</b> applies that one commit. <b>Skip</b> skips it; a newer commit is asked again (and the same one once more after <code>reask_after</code>, if the host config sets it).",
 		"",
 	), host...), "\n")
+	if l.Windows {
+		text = strings.ReplaceAll(text, "needs root", "needs an administrator")
+	}
+	return text
 }
 
 // command handles a message. Only a command of the fixed list from an
@@ -1289,6 +1296,10 @@ func (l *Listener) update(ctx context.Context, m *telegram.Message) {
 	}
 	if err := l.dirs(spool.SelfName).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
 		l.Log.Error("write the update request", "err", err)
+		if l.Windows {
+			l.sendReply(ctx, m, "Error: the /update request was not saved. Fix: on the PC, as an administrator, run <code>pullgate doctor</code>, restart the task <code>pullgate</code>, then send /update again.")
+			return
+		}
 		l.sendReply(ctx, m, "Error: the /update request was not saved. pullgate-update.service makes its directory on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-update.timer pullgate-update.path</code> and <code>systemctl start pullgate-update.service</code>, then send /update again.")
 		return
 	}

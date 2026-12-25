@@ -101,6 +101,19 @@ func (l *Listener) lacks(do string) bool {
 	return false
 }
 
+// WindowsMissing is what pullgate does not have on Windows, for /help and
+// pullgate doctor there.
+const WindowsMissing = `check and summary commands, mode = "auto", /reboot, /add, recipes, plugins, sinks, drift reports, a manager instance, the level "signed"`
+
+// WindowsCommands are the commands of the bot that work on Windows.
+func WindowsCommands() []string {
+	var out []string
+	for _, c := range (&Listener{Windows: true}).menu() {
+		out = append(out, "/"+c.Command)
+	}
+	return out
+}
+
 // menu is the command menu that the listener sets for the owner's chat.
 func (l *Listener) menu() []telegram.BotCommand {
 	out := make([]telegram.BotCommand, 0, len(commands))
