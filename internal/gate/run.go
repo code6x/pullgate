@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -52,21 +52,15 @@ const (
 func (e *Env) head() string { return message.Head(e.Cfg.Host, e.Cfg.Name) }
 
 func (e *Env) notice(text string) {
-	if _, err := e.Spool.Send(e.Owners.ListenerGID, spool.Message{Kind: spool.KindNotice, Text: e.head() + "\n" + text}); err != nil {
-		e.Log.Error("write a notice to the outbox", "err", err)
-	}
+	e.send(e.outChannels(), spool.Message{Kind: spool.KindNotice, Text: e.head() + "\n" + text}, "a notice")
 }
 
 func (e *Env) reply(q int64, text string) {
-	if _, err := e.Spool.Send(e.Owners.ListenerGID, spool.Message{Kind: spool.KindReply, Question: q, Text: e.head() + "\n" + text}); err != nil {
-		e.Log.Error("write a reply to the outbox", "err", err)
-	}
+	e.send(e.outChannels(), spool.Message{Kind: spool.KindReply, Question: q, Text: e.head() + "\n" + text}, "a reply")
 }
 
 func (e *Env) edit(q int64, text string) {
-	if _, err := e.Spool.Send(e.Owners.ListenerGID, spool.Message{Kind: spool.KindEdit, Question: q, Text: e.head() + "\n" + text}); err != nil {
-		e.Log.Error("write an edit to the outbox", "err", err)
-	}
+	e.send(e.outChannels(), spool.Message{Kind: spool.KindEdit, Question: q, Text: e.head() + "\n" + text}, "an edit")
 }
 
 // code shows a SHA in a message: short, in <code> (DESIGN.md section 12).
@@ -134,7 +128,7 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	}
 	lock, err := e.Dir.Lock(false)
 	if errors.Is(err, state.ErrBusy) {
-		if !e.Spool.HasCheck() {
+		if !e.hasCheck() {
 			e.Log.Info("busy: another run or apply holds the lock")
 			return Busy, nil
 		}
@@ -142,7 +136,7 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		// the path unit does not start the run again and again.
 		e.Log.Info("busy: a check request waits for the lock")
 		lock, err = e.Dir.Lock(true)
-		if err == nil && !e.Spool.HasCheck() {
+		if err == nil && !e.hasCheck() {
 			// Another run took the request (and replied, if it was a good one).
 			_ = lock.Close()
 			e.Log.Info("busy: the run before this one took the check request")
@@ -153,10 +147,17 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	if e.configChanged() {
+		return Busy, nil
+	}
+	e.drainUnused()   // also when paused: its files would start the run again and again
 	e.promoSeen = nil // the promotion rule asks GitHub again in each run
 	e.sinkAlerts()
+	for _, p := range e.Cfg.Watch.Problems() {
+		e.Log.Warn("[watch] paths of the config has a wrong pattern; a later release refuses it. Fix: use the pattern of read_as", "file", e.Cfg.Path, "pattern", p.Pattern, "read_as", p.Read)
+	}
 	paused, off := e.Dir.Paused(), e.Cfg.Mode == config.ModeOff
-	if (paused || off) && !e.Spool.HasCheck() {
+	if (paused || off) && !e.hasCheck() {
 		if paused {
 			e.Log.Info("paused: the pause file exists", "file", e.Dir.PauseFile())
 			return Paused, nil
@@ -164,7 +165,7 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		e.Log.Info("off: mode is off")
 		return Off, nil
 	}
-	if err := e.Spool.Ensure(e.UID, e.Owners); err != nil {
+	if err := e.ensureSpools(); err != nil {
 		return "", err
 	}
 	// Bad or refused files are removed and logged, and are no request.
@@ -549,7 +550,12 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	}
 	p.env.Failed = failedSHA(st)
 	if argv := e.Cfg.Commands.Check; len(argv) > 0 {
-		out, err := e.runSandboxed(ctx, argv, p.env)
+		out, _, err := e.runSandboxed(ctx, argv, p.env)
+		if err != nil && ctx.Err() != nil {
+			// pullgate stops: the commit is not judged, and the next run
+			// looks at it again.
+			return "", fmt.Errorf("the check of %s stopped: %w", tip, ErrStopped)
+		}
 		if exitCode(err) == CheckExitNothing && st.Broken == nil {
 			// The check says this commit changes nothing on this host.
 			// No message, and the applied SHA stays, so that the next
@@ -570,7 +576,7 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	}
 	q := &message.Question{
 		Host: e.Cfg.Host, Instance: e.Cfg.Name, SHA: tip, Applied: st.Applied,
-		Held: st.Held, Broken: brokenReason(st), NotDescendant: notDesc, Files: p.files, Watch: e.Cfg.Watch.Paths,
+		Held: st.Held, Broken: brokenReason(st), NotDescendant: notDesc, Files: p.files, Watch: e.Cfg.Watch.Patterns(), WatchProblem: e.Cfg.Watch.ProblemText(),
 		Submodules: p.tree.Submodules, Promotion: e.promoHead(st, tip),
 	}
 	for _, s := range p.tree.Symlinks {
@@ -581,7 +587,16 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 		return "", err
 	}
 	if argv := e.Cfg.Commands.Summary; len(argv) > 0 {
-		out, err := e.runSandboxed(ctx, argv, p.env)
+		out, cut, err := e.runSandboxed(ctx, argv, p.env)
+		if err != nil && ctx.Err() != nil {
+			// pullgate stops: the commit is not judged, and the next run
+			// looks at it again.
+			return "", fmt.Errorf("the summary of %s stopped: %w", tip, ErrStopped)
+		}
+		if err == nil && cut && e.Cfg.Commands.SummaryRequired {
+			// A line that the owner must see may be in the lost part.
+			err = fmt.Errorf("its output is longer than %d KiB, so its end is lost. Fix: make the summary print less, its WARN: lines first", MaxCmdOutput>>10)
+		}
 		if err != nil && e.Cfg.Commands.SummaryRequired {
 			// The owner must never approve without the lines that only
 			// the summary gives (summary_required, DESIGN.md section 7).
@@ -593,7 +608,7 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 		if err != nil {
 			q.SummaryFailed = err.Error()
 		} else {
-			q.Summary = out
+			q.Summary, q.SummaryCut = out, cut
 		}
 	}
 	return e.askQuestion(ctx, st, tip, q.Text(), ask, false)
@@ -654,8 +669,43 @@ func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, 
 		e.Log.Info("auto mode: apply queued", "sha", tip)
 		return AutoQueued, nil
 	}
-	if _, err := e.Spool.SendAs(e.Owners.ListenerGID, nq.Outbox, spool.Message{Kind: spool.KindAsk, Question: nq.ID, Code: c, Expires: nq.Expires, Text: text, Approvers: e.Approval.IDs(e.Approval.Inbox())}); err != nil {
-		return undo(err)
+	m := spool.Message{Kind: spool.KindAsk, Question: nq.ID, Code: c, Expires: nq.Expires, Text: text}
+	if e.Approval.Level == config.LevelSigned {
+		// The level "signed": the channel shows a link to the signing
+		// page with root's record (DESIGN.md section 30).
+		rec, err := commitRecord(nq)
+		if err != nil {
+			return undo(err)
+		}
+		m.Sign = passkey.SignLink(e.Approval.Page, e.Approval.Relying.RPID, rec, text)
+	}
+	// The question goes to each channel that root asks on, with the IDs
+	// of the instance's approvers on that channel (DESIGN.md section 30).
+	sent := 0
+	var written []string
+	for _, name := range nq.Channels {
+		ch := e.channel(name)
+		if ch == nil {
+			e.Log.Error("the channel of listener.toml has no spool here", "channel", name)
+			continue
+		}
+		m.Approvers = e.Approval.IDs(name)
+		if _, err := ch.Spool.SendAs(ch.Owners.ListenerGID, nq.Outbox, m); err != nil {
+			e.Log.Error("write the question to the outbox", "channel", name, "err", err)
+			continue
+		}
+		sent++
+		written = append(written, name)
+	}
+	if sent == 0 {
+		return undo(fmt.Errorf("the question could not be written to the outbox of any channel (%s). Fix: run pullgate doctor as root", strings.Join(nq.Channels, ", ")))
+	}
+	if i := st.FindCode(c); i >= 0 && len(written) < len(nq.Channels) {
+		// Root takes decisions only from the channels that got it.
+		st.Questions[i].Channels = written
+		if err := e.Dir.Save(st); err != nil {
+			return "", err
+		}
 	}
 	e.emit(sink.QuestionSent, sink.Data{SHA: tip, OldSHA: st.Applied})
 	st.AskTimes = append(st.AskTimes, now)
@@ -683,7 +733,8 @@ const CheckExitNothing = 3
 // exitCode is the exit status of a command that ran to its end and
 // failed, else -1 (no error, a timeout, a signal, or no start).
 func exitCode(err error) int {
-	var ee *exec.ExitError
+	// *exec.ExitError, or on Windows the exit status from the job.
+	var ee interface{ ExitCode() int }
 	if err == nil || !errors.As(err, &ee) {
 		return -1
 	}

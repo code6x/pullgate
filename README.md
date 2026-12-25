@@ -28,6 +28,9 @@ Read [DESIGN.md](DESIGN.md) for how it works and
 [docs/architecture.md](docs/architecture.md) says what belongs in the core
 of pullgate and what belongs in a recipe.
 
+Found a security problem? Report it in private: [SECURITY.md](SECURITY.md).
+Want to help? Start with [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## How it works
 
 ```
@@ -65,7 +68,14 @@ the release (with `gh attestation verify`), and the version that the new
 binary prints. It needs `curl`, `tar`, `gzip`, `sed` and GNU coreutils. Without
 `--gh`, it uses the host's `/usr/bin/gh` when only root can change it and
 it is gh 2.93.0 or newer. When `/usr/bin/gh` is missing, older, or prints
-no version, it downloads a pinned gh and checks its SHA-256. When
+no version, it uses the pinned gh that it keeps in
+`/usr/local/lib/pullgate/gh/VERSION/gh`; when there is no good kept copy,
+it downloads the pinned gh, checks its SHA-256, and keeps it there after
+a good run (root's, mode 0755, with its SHA-256 in `gh.sha256`; older
+versions are removed). A kept copy that changed, that is a link, or that
+another user can change is never used: the script downloads gh again and
+replaces it. pullgate checks recipes with the same gh (section
+[Recipes](#recipes)). When
 `/usr/bin/gh` is there but another user owns it or can change it, the
 script stops: fix its owner and mode (`chown root:root`, `chmod go-w`).
 The output names the gh it uses. Distribution packages of gh are often
@@ -152,11 +162,15 @@ pullgate bootstrap --instance config-repo --repo git@github.com:example/config-r
    to `/etc/systemd/system` (a changed unit is replaced; keep your changes
    in a drop-in), then runs `systemctl daemon-reload`.
 2. Make a Telegram bot with BotFather first. Bootstrap asks for its token
-   with `systemd-ask-password`: it does not show the token, does not keep
-   it in the shell history, and does not take it as an argument. It checks
+   with `systemd-ask-password`, in the terminal where it runs: it does not
+   show the token, does not keep it in the shell history, and does not
+   take it as an argument. When stdin is not a terminal, bootstrap stops
+   at once, before it writes anything (with ssh, use `ssh -t`). It checks
    the token with Telegram, and stores it as `/etc/pullgate/bot-token`
    (owner root, mode 0600). For automation, `--token-stdin` reads it from
-   the first line of stdin instead.
+   the first line of stdin instead. (Version 0.15.0 and older print no
+   prompt and wait. Then run `systemd-tty-ask-password-agent --query` as
+   root in a second session, and give the token there.)
 3. **Pairing.** Bootstrap prints a one-time code of 8 digits, valid for 10
    minutes. Send it to the bot, in your **private** chat with it.
    Bootstrap takes your user ID and the chat ID from that message, and
@@ -185,7 +199,11 @@ pullgate bootstrap --instance config-repo --repo git@github.com:example/config-r
    `pullgate-deliver@NAME.path` and `pullgate-deliver@NAME.timer` (the
    events for the sinks; they end at once without `[[sink]]`)
    and `pullgate-update.timer` and `pullgate-update.path` (release notices
-   and `/update`). A problem enables nothing: fix it, and run bootstrap
+   and `/update`), `pullgate-host-check.timer` (the host check; it ends
+   at once without `[host_check]`), and `pullgate-reboot.timer` and
+   `pullgate-reboot.path` (`/reboot` and "Up again" after a boot), and
+   `pullgate-add.timer` and `pullgate-add.path` (`/add` and the add
+   requests of root). A problem enables nothing: fix it, and run bootstrap
    again. Then it runs doctor again, with the units running; a problem
    there leaves the units running: fix it, and run `pullgate doctor`.
 
@@ -252,7 +270,9 @@ safe; the owners and modes of the state and the spool directories, as the
 kernel kept them; that the listener user can read the outbox (it tries it
 with a test file); and that git can read the branch with the deploy key.
 `--telegram` also asks Telegram whether the token works and the bot can
-reach your chat (it sends no message). `--github` reads the repo and its
+reach your chat (it sends no message), for every Telegram channel. Two
+channels with the same bot are a problem; a chat that is a group gets a
+note. `--github` reads the repo and its
 deployments with the token of each GitHub sink (GET only). Run it after the install, after an
 update, and whenever a question does not come. Before the first run, it
 notes the directories that the first run makes.
@@ -261,7 +281,8 @@ If a recorded file or mode differs, doctor names it and gives a fix.
 Changes to `listener.toml` or `bot-token` are problems. Changes to a deploy
 key, known hosts file or instance mode are notes. Find the tool that
 wrote it and restore the expected value. Or let bootstrap write it again:
-pair again without `--add` for the listener config and bot token; remove
+pair again without `--add` for the listener config and bot token (for your
+own edit of `listener.toml`, run `pullgate listener accept` instead); remove
 the key (and its `.pub`) for a new deploy key; any run for the known hosts
 file. Set a changed `mode` back to `"ask"` by hand.
 
@@ -333,8 +354,8 @@ usual Apply question, or "No new commit (the applied commit is …)", or
 ## Status and pause: `/status`, `/pause`, `/resume`, `/ask_again`
 
 - `/status` (all instances) or `/status NAME`: the mode, the applied
-  commit, the last tip, the open question, paused or not and why, broken
-  or not. It changes nothing. At most one answer per instance a minute.
+  commit, the last tip, the open question, the last decision (Apply or
+  Skip, who decided, and when), paused or not and why, broken or not. It changes nothing. At most one answer per instance a minute.
 - `/pause NAME`: pauses the instance. Nothing is fetched, asked or applied
   until you send `/resume NAME` (or root runs `pullgate status NAME --resume`). If it is
   paused already, the old pause stays as it is. A reason after NAME is not
@@ -420,7 +441,7 @@ The settings, in `/etc/pullgate/listener.toml` (all optional):
 check = false               # no daily look and no notices; /update still works
 listener_user = "pullgate"  # the user of the listener (default "pullgate")
 gh = "/usr/bin/gh"          # the gh that checks the attestation, as install.sh --gh
-                            # (default: the host's /usr/bin/gh, or the pinned gh)
+                            # (default: the host's /usr/bin/gh, or the kept pinned gh)
 ```
 
 `pullgate update` finds the release and gets its files through the
@@ -428,10 +449,13 @@ release source `code6x.pullgate/source-github`
 ([DESIGN.md section 31](DESIGN.md#31-release-sources-source-plugins)),
 so the host must reach `api.github.com`, `github.com` and GitHub's
 release storage, where `github.com` redirects the downloads (directly,
-or through the proxy of `https_proxy`). Without `gh`, `install.sh` uses
-the host's `/usr/bin/gh` by the rule of the install above, and
-downloads the pinned gh on each check only when the host has no good
-one; `pullgate doctor` shows which gh `/update` will use (the line
+or through the proxy of `https_proxy`, which `gh` gets too). `gh` must
+reach `tuf-repo-cdn.sigstore.dev` for the trusted keys of Sigstore, in
+the same way. pullgate 0.15.0 and older give `gh` no proxy, so on such a
+host `/update` fails: run `install.sh` once by hand. Without `gh`, `install.sh` uses
+the host's `/usr/bin/gh` by the rule of the install above, else the
+pinned gh that it keeps; it downloads the pinned gh only when it has no
+good kept copy, and then keeps it, so the next checks download no gh; `pullgate doctor` shows which gh `/update` will use (the line
 `updates gh`). On a slow link with no good `/usr/bin/gh`, set `gh`. Then
 the built-in `install.sh --from-dir` checks those files and downloads no
 release file (only the pinned gh, when it needs it). `install.sh`
@@ -449,6 +473,74 @@ version with `install.sh`, copy the units of `contrib/systemd/` again, run
 `systemctl enable --now pullgate-update.timer pullgate-update.path`.
 How it works: [DESIGN.md](DESIGN.md) section 15; what it trusts:
 [THREAT-MODEL.md](THREAT-MODEL.md) T20.
+
+## Reboot with a tap: `/reboot`
+
+A host with automatic reboots off needs a reboot by hand after each
+kernel or libc update. With `/reboot`, an approver reboots the host from
+Telegram and sees it come back, with no login to the host.
+
+Allow it per person in `/etc/pullgate/listener.toml`. It is off by
+default; the owner of the old keys (`owner_id`) has it (to turn it off
+there, move to the new form that `pullgate doctor` prints, and remove
+`reboot = true`). Only root's `listener.toml` can set it: never a repo, a
+recipe or an instance config.
+
+```toml
+[[approver]]
+name = "second-admin"
+channel = "telegram"
+id = "123456789"
+reboot = true                # may send /reboot and tap Reboot now
+```
+
+1. Send the bot `/reboot` (exactly that). The listener answers "Asking
+   the host about a reboot…". It writes only a request with a fixed
+   content; root decides.
+2. Root sends a question with **Reboot now** and **Cancel**: who asked,
+   whether a reboot is needed (and which packages, from
+   `/run/reboot-required.pkgs`), the state of each instance, the uptime,
+   and the reboot command. It expires after 10 minutes.
+3. On **Reboot now**, root waits up to 5 minutes for a running apply,
+   update or host check (it holds every lock, so no new apply starts),
+   then sends "Rebooting now" with who asked and who tapped, and runs the
+   reboot command. It refuses with a reason when an apply is still busy,
+   is in progress, or was cut off.
+4. After the boot, one message: "Up again after N s", who asked, the
+   state of each instance, and the result of the host check of this boot
+   when `[host_check]` is set (it waits for it up to 15 minutes after the
+   boot).
+
+Root asks at most once in 10 minutes, and starts at most one reboot in
+10 minutes and 3 in 24 hours. A tap of anyone without `reboot = true` leaves the question
+open. If the host does not come back, pullgate cannot say so: set up the
+heartbeat of the host check (see "Host check"). At the approval level
+`signed`, `/reboot` is refused for now: reboot such a host by hand.
+
+The settings (all optional):
+
+```toml
+[reboot]
+command = ["/usr/bin/systemctl", "reboot"]   # the default; a gate file, an argv list
+notice = true                                  # default false
+```
+
+With `notice = true`, root sends one notice "A reboot is needed" when
+`/run/reboot-required` appears (at most once a day while it stays), with
+a **Reboot now** button. The button only asks the question above; it
+never reboots by itself.
+
+The units: `pullgate-reboot.path` (the request and the taps) and
+`pullgate-reboot.timer` (after a boot and every 5 minutes: "Up again",
+the expiry of the question, the notice) start
+`pullgate-reboot.service`. `pullgate status --reboot` shows who may send
+`/reboot`, the command, an open question and the last reboot. On a host
+that runs an older version, `/update` enables the two new units; after a
+hand install, run
+`systemctl enable --now pullgate-reboot.timer pullgate-reboot.path` and
+`systemctl start pullgate-reboot.service` (it makes the folders that
+`/reboot` needs). How it works: [DESIGN.md](DESIGN.md) section 33; what
+it trusts: [THREAT-MODEL.md](THREAT-MODEL.md) T39.
 
 ## Recipes
 
@@ -492,8 +584,18 @@ prints is the folder of the recipe.
   and `--deny-self-hosted-runners`, and the signed statement must name
   `FILE.tar.gz` with its SHA-256. `--signer-workflow .github/workflows/NAME.yml`
   names another workflow of the same repo. No flag skips a check.
-  gh must be 2.93.0 or newer, a file of root that only root can change:
-  `/usr/bin/gh`, or `--gh PATH`. gh runs with no token and an empty config.
+  gh must be 2.93.0 or newer, a file of root that only root can change.
+  Without `--gh PATH`, it is the host's `/usr/bin/gh` when it passes,
+  else the pinned gh that `install.sh` keeps in
+  `/usr/local/lib/pullgate/gh/VERSION/gh`, checked against its recorded
+  SHA-256 before it runs. A `/usr/bin/gh` that another user can change
+  stops the fetch. The output says which gh it uses. On a host with no
+  gh and no kept copy, send `/update` in Telegram (its check of the next
+  release keeps the pinned gh, no root shell), or now, as root, run
+  `install.sh --check-only --reinstall` (it keeps the pinned gh and
+  installs nothing).
+  `pullgate recipe update` and `bootstrap --recipe` use the same rule.
+  gh runs with no token and an empty config.
   This check is the verifier `code6x.pullgate/verify-gh`, run as root.
   `--verifier ID` uses another verifier of `/etc/pullgate/plugins.toml`
   instead. It needs `listener.toml`, and the verifier must have
@@ -603,8 +705,10 @@ pullgate recipe use NAME X.Y.Z
 
 `recipe update` fetches the new version with the same checks as the
 first install, writes `NAME.toml` again from the new template with the
-same values (repo, folder, key, host keys, check user, host; the `mode`
-stays),
+same values (repo, folder, key, host keys, check user, host). The `mode`
+stays, and so do `on_failure = "pause"`, who may approve, and each key of
+`[limits]` that the template does not set (but never `allow_older =
+true`); the output names each limit that is lost. It
 keeps the old one as `NAME.toml.bak-…`, and writes the record. It goes
 **forward only**: an older version is refused, and the same one needs
 `--reinstall`. The folder of the version before is kept until the next
@@ -725,7 +829,8 @@ mode, `on_failure = "pause"`, the commands `pullgate instances check`,
 
 ```toml
 [instances]
-gh = "/usr/bin/gh"   # gh 2.93.0 or newer, a file of root (--gh PATH)
+# gh = "/opt/gh/bin/gh"   # optional (--gh PATH); default: the host's /usr/bin/gh,
+#                         # else the pinned gh that install.sh keeps
 allow = [
   { repo = "example-org/example-recipe", signer_workflow = ".github/workflows/release.yml" },
 ]
@@ -799,6 +904,141 @@ Who can merge to the host repo and gets one tap from you can run root
 code from any release of an allowed project: allow only projects you
 trust as much as root (THREAT-MODEL.md, T26).
 
+## Add an instance with a tap: `/add`
+
+`/add` adds one instance from a checked recipe, after a question and a
+tap, with no root shell for the add itself. By default the fields never
+come from the chat: root writes a request file on the host, and `/add` only asks
+root to look now. Only an `[[approver]]` with `update = true` may send
+`/add` and tap the question.
+
+1. As root, write `/etc/pullgate/add/NAME.toml` (root, 0600; the file
+   name is the instance name):
+
+   ```toml
+   name = "example-app"
+   recipe = "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example-recipe_1.2.3_recipe.tar.gz"
+   sha256 = "<the SHA-256 of the recipe file>"
+   recipe_instance = "app"                    # optional
+   repo = "git@github.com:example-org/config-repo.git"
+   # branch = "main"                          # optional, this default
+   # repo_dir = "hosts/example-host"          # optional: [repo] dir
+   # deploy_key = "/etc/pullgate/config-repo.key"   # optional: share a key
+   # known_hosts = "/etc/pullgate/git.example.com.known_hosts"   # optional
+   # signer_workflow = ".github/workflows/release.yml"   # optional, this default
+   # replace = true                           # move an instance that is there, see below
+   ```
+
+2. `pullgate-add.path` sees the file (or send `/add`). Root checks the
+   name, fetches the recipe, checks its SHA-256 and verify-gh, and makes
+   the config from the template. Nothing of the recipe runs yet. For a
+   repo on an ssh host with no `deploy_key`, root makes `NAME.key` now.
+3. The question shows the recipe, its version and SHA-256, what
+   verify-gh checked, the repo, branch and folder, and the public deploy
+   key with the GitHub page to add it. Add the key **read-only** first.
+4. **Apply** runs the steps of `pullgate bootstrap --add --recipe`: the
+   recipe is checked again, the setup of the recipe runs as root, then
+   the config, doctor and the units. The reply says "✅ example-app is
+   added", and the request becomes `NAME.toml.done`. **Skip** adds
+   nothing and removes the key that root made for the question.
+
+`/add` and `bootstrap --add` refuse when `listener.toml` differs from
+what bootstrap recorded. `pullgate approver pair` and `remove` record
+their changes. A change of a `[[channel]]` or an `[[approver]]` by hand
+(for example to `private_chats = true`, or `update = true`) is not
+recorded: after it, run `pullgate listener accept` (see "Who may
+approve"). The tables `[updates]`, `[host_check]`, `[reboot]` and `[add]`
+may change.
+
+A question is open for one hour, one at a time, at most 6 in 24 hours. A
+check that fails, a failed add, or a Skip is not asked again until the
+file changes; `/add` asks again. `/add` with words after it is refused,
+unless root turned on the opt-in below.
+At the level `signed`, nothing is asked for now. `[add] test_server =
+true` in `listener.toml` allows a recipe on `http://127.0.0.1:PORT`, for
+tests only.
+
+The units: `pullgate-add.path` (the request, the taps and the folder
+`/etc/pullgate/add`) and `pullgate-add.timer` (after a boot and every 10
+minutes: the expiry, and a missed request) start `pullgate-add.service`.
+`pullgate status --add` shows who may send `/add`, the open question and
+the requests that were skipped, failed or added. On a host that runs an
+older version, `/update` enables the two new units; after a hand
+install, run `systemctl enable --now pullgate-add.timer pullgate-add.path`
+and `systemctl start pullgate-add.service`. How it works:
+[DESIGN.md](DESIGN.md) section 34; what it trusts:
+[THREAT-MODEL.md](THREAT-MODEL.md) T40.
+
+### Move an instance with its own scripts to a recipe: `replace = true`
+
+An instance that you set up by hand can move to a recipe with a tap. Write
+the same request file, with the `name`, `repo`, `branch` and `repo_dir`
+that the instance has now, and with `replace = true`. Leave `deploy_key`
+and `known_hosts` out: the instance keeps its own.
+
+- The question starts with `⚠ replace NAME: OWNER/RECIPE vX.Y.Z (its setup
+  and apply run as root)`. It names the old commands that go away, and
+  each setting of the old config that the new one does not keep. An
+  argument that looks like a secret is not shown, but keep secrets out of
+  the commands anyway.
+- **Apply** does what `pullgate bootstrap --add --recipe URL
+  --replace-config` does. The repo, the deploy key, the host keys, the
+  check user, the approvers, `[github]`, `[promotion]`, the sinks,
+  `on_failure = "pause"` and the `[limits]` that the recipe does not set
+  stay (but never `allow_older = true`), and so does what was applied. The mode becomes `ask`. The old config is
+  copied to `NAME.toml.bak-…`; your old scripts stay on the disk.
+- While the instance has an open question or an apply runs, the replace
+  waits, and a message says so. Answer that question first.
+- When a step fails, the old config is there again and the instance runs
+  on. When the host stops in the middle, the next start of `pullgate add`
+  puts it back and tells you. What the setup of the recipe did to the host is not undone.
+- To go back after a good replace, run the command of the reply as root:
+  it copies `NAME.toml.bak-…` over `NAME.toml`, and puts back or removes
+  `NAME.recipe`. Skip an open question of the instance first.
+
+It works only from a request file of root, never from the chat. A manager
+instance, and an instance that a manager added, cannot be replaced.
+
+### The opt-in: `/add` with fields from the chat
+
+On a host with no manager and no instance that writes request files, a
+request file still needs a root shell. As root, you can let the chat
+send the fields instead. It is **off by default**. Turn it on in
+`/etc/pullgate/listener.toml`, then restart `pullgate-listen.service`:
+
+```toml
+[add]
+telegram = true
+# Only recipes of these projects, signed by this workflow (the default
+# is .github/workflows/release.yml):
+telegram_allow = [{ repo = "example-org/example-recipe" }]
+```
+
+Then send `/add` with the fields of a request file on the next lines:
+
+```
+/add
+name = "example-app"
+recipe = "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example-recipe_1.2.3_recipe.tar.gz"
+sha256 = "<the SHA-256 of the recipe file>"
+repo = "git@github.com:example-org/config-repo.git"
+```
+
+Root checks it as a request file (the same parser, size and rules), and
+also that the project and signer workflow are in `telegram_allow`. The
+chat may not set `replace`, and may not name `deploy_key`, `known_hosts`
+or a local repo (paths of root's files): for those, root writes a request
+file. If
+anything is wrong, a "❌ Not taken" message says why and nothing is kept.
+Else the question comes as above, with a first line `⚠ asked from
+Telegram`. Skip or expiry removes the request; send it again to ask
+again.
+
+**The risk:** whoever controls the Telegram account of an approver with
+`update = true` can then add an instance from any release of a listed
+project, and run its setup as root after a tap (THREAT-MODEL.md, T40).
+List only projects you trust as much as root.
+
 ## Config
 
 The instance config `/etc/pullgate/NAME.toml`:
@@ -820,7 +1060,8 @@ check = ["/path/to/check"]       # optional; runs as check_user; a failure means
                                  # exit 3 means "nothing to apply on this host": no question, no message
 summary = ["/path/to/summary"]   # optional; runs as check_user; its output is in the question;
                                  # a line that starts with "WARN: " is shown at the top of the question
-summary_required = false         # true: a failed summary sends no question (as a failed check)
+                                 # (at most 10 of them: print the most important first)
+summary_required = false         # true: a failed summary, or one longer than 64 KiB, sends no question (as a failed check)
 apply = ["/path/to/apply"]       # required; runs as root after Apply; the first 10 lines it
                                  # writes to $PULLGATE_REPORT_FILE are added to the applied/failed message
 health = ["/path/to/health"]     # optional; runs as root after apply
@@ -836,7 +1077,9 @@ check_sandbox = "default"        # "default" or "systemd": a transient unit for 
 # check_tasks = 256              # only with "systemd": the most processes and threads, 8 to 65536
 
 [watch]
-paths = ["policy/**", "*.toml"]  # a warning for each changed path that matches
+# A warning for each changed path that matches: "gate/**" for all of the
+# folder gate, not "gate/" or "gate". pullgate doctor checks the patterns.
+paths = ["policy/**", "*.toml"]
 
 [limits]
 questions_per_day = 10
@@ -952,13 +1195,17 @@ name = "owner"
 channel = "telegram"
 id = "123456789"             # the Telegram user ID, as a string
 update = true                # may send /update and approve an update
+reboot = true                # may send /reboot and tap Reboot now
 ```
 
 Add an `[[approver]]` for each other person who may tap Apply or Skip,
 or send commands (`/check`, `/status`, `/pause`, …), in that chat. Each
 command names who sent it, and an instance takes it only from one of its
 `approvers` (below). Only an approver with `update = true` may send
-`/update` and approve an update of pullgate.
+`/update` and approve an update of pullgate, and only one with
+`reboot = true` may send `/reboot` (see "Reboot with a tap"). Both are
+off by default; the owner of the old keys (`owner_id`) has both.
+`update = true` also allows `/add` (see "Add an instance with a tap").
 
 An instance config may allow only some of them, by name:
 
@@ -967,6 +1214,88 @@ approvers = ["owner"]        # default: every [[approver]]
 ```
 
 A tap of anyone else is refused and logged, and the question stays open.
+
+**Each person in their own private chat.** In a group, every member
+reads every question, also a member who is not an approver, and a group
+can get new members. To ask each approver in their own private chat
+with the same bot, set `private_chats = true` instead of `chat_id`:
+
+```toml
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+[channel.settings]
+private_chats = true
+
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "123456789"
+update = true
+
+[[approver]]
+name = "second-admin"
+channel = "telegram"
+id = "987654321"
+```
+
+Each approver of an instance then gets its questions, replies and
+notices in their own chat with the bot. A tap or a command counts only
+there. The first tap wins: every copy shows "Apply tapped by NAME." and
+loses its buttons. Messages about `/update` and `/add` go only to approvers
+with `update = true`, and about `/reboot` only to those with `reboot = true`.
+Each approver must send `/start` to the bot once, so that the bot may
+write to them. `pullgate doctor --telegram` checks each chat. Do not run
+two channels with the same bot: taps get lost.
+
+**Add and remove an approver.** As root on the host:
+
+```sh
+pullgate approver pair second-admin              # --channel telegram, --update
+pullgate approver remove second-admin            # --channel telegram
+```
+
+`pair` stops the channel for at most 10 minutes, prints a one-time
+code, and waits for it in a private chat with the bot (never a group).
+The person who sends it becomes the approver `second-admin`: nobody
+types an ID. Without `--update` they cannot approve `/update` or `/add`.
+`remove` takes out the `[[approver]]` and its `[[passkey]]` tables. It
+refuses while an instance config names the person in `approvers`, and
+says which file. `pair` starts the channel again if it ran before, and
+`remove` restarts the running channels. If you edit `listener.toml`
+by hand, restart the channel units after it
+(`systemctl restart pullgate-listen.service`, and
+`pullgate-channel@NAME.service` for each other channel).
+
+**After an edit of a `[[channel]]` or an `[[approver]]` by hand** (for
+example from `chat_id` to `private_chats = true`), `pullgate doctor`
+reports "bootstrap drift", and `bootstrap --add` and `/add` refuse the
+host, because the file is not the one that bootstrap recorded. When the
+edit is yours, accept it as root, in a terminal:
+
+```sh
+pullgate listener accept
+```
+
+It checks the file, shows its channels, approvers and other settings, and
+asks. After `yes` it records the file as it is now. It does not change
+`listener.toml`, and you do not pair again. If you did not make the edit,
+do not accept it: find what wrote the file.
+
+**What a group shows.** In a group, every member sees each question,
+each reply and each name of an approver, and anyone who can add members
+can add more readers. Only approvers can tap or command, but the others
+can read. Use private chats when that matters.
+
+**Who tapped.** In a group, Telegram does not show who tapped a button.
+So pullgate names the approver (the `name` of the `[[approver]]`, never
+the ID): the question changes to "Apply tapped by second-admin.", the
+answer of the host says "✅ Applied 1a2b3c4 by second-admin.", the
+other channels show "decided by second-admin on the channel telegram",
+and a later tap on the question answers "Already decided by
+second-admin.". `pullgate status NAME` shows the last decision on the
+line `decision:`, and the events `approved`, `skipped` and
+`apply_started` carry the name as `approver`.
 A command of anyone else (`/pause NAME`, `/check`, …) is dropped for that
 instance and logged on the host.
 A config that nobody can approve (an empty list, a name that is not an
@@ -978,8 +1307,46 @@ of `listener.toml` still work until at least 2027-06-30 (and for six
 releases after 0.12.0). `pullgate doctor` prints the exact
 `[[channel]]` and `[[approver]]` that replace them.
 
-`approval_level = "signed"` (a passkey signature) is not built yet: it is
-an error for now.
+**Signed approvals.** At the level `chat` (the default) the channel's
+word that an approver tapped is enough. At the level `signed` the
+approver signs each decision with a passkey (a security key, or the
+passkey of a phone), so a stolen chat account or a broken channel cannot
+approve. Root checks the signature against its own record of the
+question. To use it:
+
+1. Put the signing page (`contrib/signing-page/`: `index.html`,
+   `sign.js`, `sign.css`) on an https site that you control, for example
+   `https://approve.example.com/`. It is a static page; it sends nothing
+   to any server.
+2. Tell the host where it is, in `listener.toml`:
+
+   ```toml
+   [signing]
+   rp_id = "example.com"                      # your domain
+   origin = "https://approve.example.com"     # the site of the page
+   page = "https://approve.example.com/index.html"
+   # refuse_synced_passkeys = true            # only keys that cannot be copied
+   ```
+
+3. Enroll each approver's passkey on the host, as root:
+
+   ```sh
+   pullgate approver add owner --channel telegram --id 123456789
+   ```
+
+   It prints a link. Open it on the device with the passkey, make the
+   passkey, and paste the text that the page shows back into the
+   command. It prints the key's fingerprint and adds a `[[passkey]]` to
+   `listener.toml`. To revoke a key, remove its `[[passkey]]`.
+4. Set `approval_level = "signed"` in an instance config, or in
+   `listener.toml` for every instance.
+
+A question then has one button, "Sign with a passkey". It opens the page,
+which shows the host, the instance, the full commit and the text of the
+question. Tap "Sign apply" or "Sign skip", then send the text that the
+page shows to the chat. Apply and Skip taps count for nothing on such a
+question. `/update` needs `signed` when any instance on the host does.
+Commands (`/check`, `/pause`, …) never need a signature.
 
 **How the channel runs.** `pullgate-listen.service` starts
 `pullgate channel-exec` as root, inside the sandbox of the unit. It checks the channel plugin of
@@ -993,6 +1360,43 @@ privileges, and runs the channel. So the channel cannot read an instance
 config or root's state, whatever their modes. The journal of the unit
 shows "the channel passed its checks" at each start; `pullgate doctor`
 checks the same plugin.
+
+**More than one channel.** A host may have up to 4 `[[channel]]`
+tables, for example a second Telegram bot in another chat. The first
+one runs in `pullgate-listen.service`. Each other one needs a user of
+its own and its own unit. As root:
+
+1. Make its user: `useradd --system --no-create-home pullgate-backup`.
+2. Put its bot token in `/etc/pullgate/channel-backup.secret` (root,
+   mode 0600).
+3. Add the `[[channel]]` below to `listener.toml`.
+4. Start its unit: `systemctl enable --now pullgate-channel@backup.service`.
+
+The unit gives the channel `/etc/pullgate/channel-NAME.secret` as its
+credential. To use `secret_file` instead, clear `LoadCredential=` in a
+drop-in (`systemctl edit pullgate-channel@NAME.service`).
+
+```toml
+[[channel]]
+name = "backup"              # it runs as the user pullgate-backup
+plugin = "code6x.pullgate/channel-telegram"
+[channel.settings]
+chat_id = 987654321
+
+[[approver]]
+name = "helper"
+channel = "backup"
+id = "987654321"
+```
+
+Root asks each instance on every channel where it has an approver
+(drift notices go to the first channel only). The
+first valid decision wins, and the other channels show that it was
+decided there. A tap on a channel after the first takes up to about 10
+seconds more (`pullgate-channel-wake.timer` looks for it). When Apply
+and Skip come in at the same time, Skip wins.
+A later tap is refused. `pullgate doctor` checks the user and the unit
+of each channel.
 
 ## GitHub deployments (optional)
 
@@ -1017,6 +1421,13 @@ It is off by default. It is the shipped sink `code6x.pullgate/sink-github`
 changes a deploy: the events wait in a root-only queue and go out later,
 for up to 24 hours. The status of an apply may show on GitHub a little
 after the apply started.
+
+The description of a deployment names the approver who tapped Apply, for
+example "pullgate apply, approved by second-admin" (nothing in `auto`
+mode). It is the `name` of the `[[approver]]` in `listener.toml`, never
+the Telegram ID. Everyone who can read the deployments of the repo can
+read it, so for a public repo, everyone: choose names that you are fine
+to show, such as `owner` or `second-admin`.
 
 **1. Make a token.** On GitHub: Settings, Developer settings, Personal
 access tokens, **Fine-grained tokens**, Generate new token. Pick:
@@ -1256,6 +1667,117 @@ match, or the last drift run is old.
 
 Rules and details: [DESIGN.md section 25](DESIGN.md#25-the-drift-report-pullgate-drift).
 
+## Host check
+
+A host often runs several instances. Each instance's `health` checks
+only that instance's change. The **host check** checks the whole host:
+what all instances set up, and what can break between applies (a full
+disk, a crashed service, an expired certificate, a change by hand). It
+only reports. It never rolls back or holds a commit: that is the job of
+`health`.
+
+1. Write a check, as a file of root (for example
+   `/usr/local/sbin/host-check`). It runs as root, with no tree. It exits
+   **0** when all is well, **1** when there are problems (one per line),
+   and anything else when it cannot tell.
+2. Add the table to `/etc/pullgate/listener.toml` (by hand; it never
+   comes from a repo):
+
+   ```toml
+   [host_check]
+   command = ["/usr/local/sbin/host-check"]
+   timeout = "2m"            # the default; at most 25m
+   interval = "1h"           # the default; 5m to 168h, or "off"
+   notices_per_day = 3       # the default
+   ```
+
+3. As root: `systemctl restart pullgate-listen.service` (the listener
+   then reads the notices of the host check; with more than one
+   `[[channel]]`, only the first channel gets them) and
+   `systemctl enable --now pullgate-host-check.timer` (bootstrap and
+   `/update` enable it; without `[host_check]` each run does nothing).
+
+When it runs:
+
+- **After every apply and every rollback** of any instance, also after
+  the health after a boot. The message of the apply gets one more line:
+  `host check: OK`, or `⚠ host check: PROBLEMS (N)` with the first 5
+  lines. It never changes the result of the apply.
+- **Once after each boot** (3 minutes after the boot, when no apply waits
+  for its health after the boot), and then **every `interval`**. With
+  `interval = "off"`, only after applies and after boots.
+- **Never during an apply**: a timer run skips the time when a run or an
+  apply of any instance holds its lock, and tries again 5 minutes later.
+
+What you get on Telegram from the timer and boot runs: a notice only when
+the result changes (new problems, other problems, a failed check), one
+"host check: OK again" when the problems end, and at most
+`notices_per_day` in 24 hours. Problems that the message of an apply
+showed already are not sent again.
+
+Rules for the check, as for a drift command:
+
+- **Only read.** It runs in `pullgate-host-check.service`, where the file
+  system is read-only, but a command that asks systemd, Docker or Podman
+  to change something is not stopped. Never do that.
+- **Print names, not content**, and **stable text**: no times, no
+  counters, a fixed order.
+
+```sh
+#!/bin/sh
+# /usr/local/sbin/host-check
+out=$(
+	use=$(df --output=pcent /var | tail -n 1 | tr -dc 0-9)
+	[ "$use" -lt 90 ] || echo "/var is over 90% full"
+	systemctl is-active --quiet app.service || echo "app.service is not active"
+	systemctl --failed --plain --no-legend | awk '{print "failed unit: " $1}' | sort
+) || exit 2
+[ -z "$out" ] && exit 0
+printf '%s\n' "$out"
+exit 1
+```
+
+`pullgate status --host` shows the last result, its time and what started
+it, and the heartbeat. `pullgate doctor` checks the program and the URL
+files, that the timer is enabled, and says when the last run is older
+than 2 × `interval`.
+
+### The heartbeat (a dead-man's switch)
+
+A check on the host cannot say "the host is down", and a dead listener
+cannot send a notice. A watcher **outside** the host can: it waits for a
+ping and alerts on silence. Any service with push or cron monitors works,
+hosted or self-hosted.
+
+```toml
+[host_check]
+command = ["/usr/local/sbin/host-check"]
+interval = "1h"
+heartbeat_url_file = "/etc/pullgate/heartbeat-url"            # optional
+heartbeat_fail_url_file = "/etc/pullgate/heartbeat-fail-url"  # optional
+```
+
+- Each file holds one `https://` URL, such as
+  `https://monitor.example.invalid/ping/EXAMPLE`, and must be owned by
+  root with mode 0600 (`install -m 0600 /dev/null /etc/pullgate/heartbeat-url`,
+  then write the URL). The URL works as a password: whoever has it can
+  send "OK" pings and hide a dead host. pullgate never prints it, in the
+  journal, `status`, `doctor` or Telegram; it logs only its host name.
+- pullgate pings the URL (HTTPS GET, 10 seconds, no body, no redirects)
+  after a run that ended with exit 0, **and** only while the listener is
+  alive: `pullgate-listen.service` is active, and its last good poll of
+  Telegram is less than 10 minutes old.
+- On problems, a failed check or a dead listener it does not ping, so the
+  watcher alerts. With `heartbeat_fail_url_file` it pings that URL then,
+  for services that take an explicit fail ping.
+- A failed ping goes only to the journal. It never fails or blocks an
+  apply.
+- The heartbeat needs the timer: `doctor` reports a problem when a URL
+  file is set and `interval` is `"off"`. Set the watcher's period to
+  `interval` plus a grace time (for example 15 minutes).
+
+Rules and details: [DESIGN.md section 32](DESIGN.md#32-the-host-check-host_check).
+
 ## Applies that need a reboot
 
 Some changes run only after a reboot, for example a new OS image on an
@@ -1395,8 +1917,10 @@ The plugins that pullgate ships need no entry: they are the pullgate
 binary itself, and `pullgate update` updates them with it. Add an entry
 only for another plugin, or to change the user or the limits of a shipped
 one. `pullgate doctor` checks each plugin and prints one line for it,
-also for each shipped verifier, with its version (and for verify-gh, a
-note when `/usr/bin/gh` is missing or too old).
+also for each shipped verifier, with its version (and for verify-gh, the
+gh that a recipe fetch uses and why: "the host's gh", or "the pinned gh
+… that install.sh keeps"; a note when neither can be used, and a problem
+when the kept copy changed).
 The rules: [DESIGN.md section 27](DESIGN.md#27-plugins-etcpullgatepluginstoml).
 
 The shipped plugins are the sinks `sink-http` and `sink-github`, the
@@ -1434,9 +1958,14 @@ better):
 | unit | score | why |
 |---|---|---|
 | `pullgate-listen.service` | 1.2 OK | own user, no capabilities, read-only system |
+| `pullgate-channel-wake.service` | not measured | root, read-only, no network: every 10 seconds (its timer) it starts the apply, run or update unit for the files of a channel after the first |
+| `pullgate-channel@.service` | not measured | each channel after the first (see "More than one channel"); the same sandbox as `pullgate-listen.service`, and channel-exec drops to the channel's own user |
 | `pullgate-run@.service` | 2.4 OK | root, but only the capabilities it needs to run `check` as `check_user`, to stop it on a timeout, and to fix the spool; read-only system |
 | `pullgate-update.service` | not measured | it installs pullgate and its units as root, and restarts them, so its sandbox is light |
+| `pullgate-reboot.service` | not measured | `/reboot` (see "Reboot with a tap"): root, with the light sandbox of the update unit, as it must reach systemd to reboot |
+| `pullgate-add.service` | not measured | `/add` (see "Add an instance with a tap"): root, with the light sandbox of the update unit, as it makes users and units |
 | `pullgate-drift@.service` | not measured | root, so that the drift command can read root's files, but the file system is read-only, with no `CAP_SYS_ADMIN`, no mount calls and no `open_by_handle_at`; only the drift and trees folders and the outbox of the instance can be written |
+| `pullgate-host-check.service`, `pullgate-host-check@.service` | not measured | the host check (see "Host check"): the same sandbox as the drift unit; only the folder `/var/lib/pullgate/_host` and its outbox can be written. A fixed first step (`ExecStartPre=+`, `pullgate host-check --prepare`) makes these two folders outside the sandbox |
 | `pullgate-boot@.service` | not measured | health after the boot, only with `[commands] reboot` (see "Applies that need a reboot"); it runs your `health` command as root, with the same light sandbox as the apply unit. Give it the same drop-in |
 | `pullgate-apply@.service` | 7.9 EXPOSED | it runs your `apply` command as root, which must change the system. Add a drop-in for what your `apply` needs (`systemctl edit pullgate-apply@NAME.service`) |
 
@@ -1499,7 +2028,18 @@ block above has an `<!-- install-test:… -->` comment before it, and
 `test/units/full-loop.sh` runs those blocks as root, then a full loop
 under the units. Keep that comment when you change a block.
 
-The rules for changes are in [AGENTS.md](AGENTS.md).
+To send a change, read [CONTRIBUTING.md](CONTRIBUTING.md). The full rules
+for changes are in [AGENTS.md](AGENTS.md). To report a security problem in
+private, read [SECURITY.md](SECURITY.md).
+
+## How this project is made
+
+AI agents write most of the code, and other AI agents review it. A person
+decides what is built and released, and answers for it.
+
+You may use AI tools for your change too. You answer for what you send:
+understand it, run it, and keep it small. Say in the pull request which
+tool wrote a big part of it.
 
 ## License
 
@@ -1590,12 +2130,52 @@ The script runs only after a tap for the exact commit. It gets the same
 `PULLGATE_SHA`. It receives any arguments from the `[commands] apply`
 list after the absolute script path. Use `exit 0` for success and a
 nonzero code for failure. See the [example script](contrib/windows/apply.ps1).
-Windows supports ask and off modes and has no pre-approval check or
-summary command. Its listener runs as part of the SYSTEM agent.
+
+**Before the question: `check` and `summary`.** Both are optional. Copy the
+scripts into the protected folder as an administrator, and name them in
+`config-repo.toml`:
+
+```toml
+[commands]
+check = ['C:\ProgramData\pullgate\check.ps1']
+summary = ['C:\ProgramData\pullgate\summary.ps1']
+```
+
+Then restart the `pullgate` task. A check that fails stops the question, and
+you get its output. The lines of the summary are in the question. Start from
+the examples [check.ps1](contrib/windows/check.ps1) and
+[summary.ps1](contrib/windows/summary.ps1). The scripts never run as SYSTEM or
+as an administrator: each run has its own account that exists only for it. It
+can read copies of the files of the commit (`PULLGATE_TREE`) and what
+every user of the PC can read. It can write only in `$Env:TEMP`. It cannot
+read the bot token or other files of `C:\ProgramData\pullgate`, so put all
+code in the one script. `check_sandbox`, `check_network`, `check_memory` and
+`check_tasks` do not work on Windows. On a PC in a Windows domain, `check`
+and `summary` do not run.
+
+Its listener runs as part of the SYSTEM agent.
+
+What works on Windows: check and summary scripts before the question,
+apply and health scripts after a tap, the modes
+`ask` and `off`, and the commands `/check`, `/status`, `/pause`,
+`/resume`, `/ask_again`, `/doctor` and `/update`. Not on Windows yet:
+`mode = "auto"`, `/reboot`, `/add`, recipes, plugins, sinks, drift reports, a manager instance, the level
+`signed`, and `check` and `summary` on a PC in a domain. `/help` and `pullgate doctor` say the same.
 
 ### Update or remove
 
-To update, verify and extract `install.ps1` from the new release and run
+**From Telegram:** send `/update`. The PC looks for a new release, checks
+it (the SHA-256, and the build attestation with GitHub CLI), and asks.
+After a tap on Apply it checks the files again, waits for a running apply,
+replaces `pullgate.exe` and restarts the task. When the new version does
+not start, the old one comes back. A message says how it ended. An older
+version is never installed. Once a day the PC also looks for a new release
+and sends a notice; `[updates] check = false` in `listener.toml` stops
+that (an older `setup` wrote this line). `pullgate doctor` says if
+GitHub CLI is ready for `/update`. The first version that has `/update`
+must be installed on the PC, as below.
+
+**On the PC:** verify and extract `install.ps1` from the new release and run
 the install commands again with the new version. Wait for any apply to
 finish first. On an update, the installed `pullgate.exe` checks the new
 archive (`pullgate.exe verify-release`, with the release rules built into

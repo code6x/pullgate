@@ -4,12 +4,15 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +20,7 @@ import (
 	"github.com/BurntSushi/toml"
 
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/passkey"
 )
 
 // Modes and failure modes.
@@ -241,6 +245,9 @@ const (
 	ReapplyAsk = "ask"
 )
 
+// DefaultListenerUser is the [listener] user when the config sets none.
+const DefaultListenerUser = "pullgate"
+
 // ListenerUser is the [listener] section of an instance.
 type ListenerUser struct {
 	User string `toml:"user"`
@@ -248,8 +255,11 @@ type ListenerUser struct {
 
 // Instance is one instance config.
 type Instance struct {
-	Name      string       `toml:"-"`
-	Path      string       `toml:"-"`
+	Name string `toml:"-"`
+	Path string `toml:"-"`
+	// SHA256 is the hash of the file that Load read, in hex; "" when the
+	// config did not come from Load.
+	SHA256    string       `toml:"-"`
 	Mode      string       `toml:"mode"`
 	OnFailure string       `toml:"on_failure"`
 	Host      string       `toml:"host"`
@@ -308,9 +318,10 @@ const MaxSinkSettings = 4096
 // Instances is the [instances] block of a manager instance. Only root's
 // config holds it: the host repo cannot change what may be added.
 type Instances struct {
-	// GH is the gh that checks the attestation of a recipe; default
-	// /usr/bin/gh.
-	GH string `toml:"gh"`
+	// GH is the gh that checks the attestation of a recipe; "" (or
+	// OldManagerGH) is the rule of the host: its gh when it passes, else
+	// the pinned gh that install.sh keeps.
+	GH string `toml:"gh,omitempty"`
 	// Allow lists the projects whose recipes the manager may add.
 	Allow []Allow `toml:"allow"`
 	// TestServer allows recipe URLs on http://127.0.0.1:PORT: only for
@@ -387,8 +398,11 @@ func testBase(b string) bool {
 // an allow entry names none.
 const DefaultSignerWorkflow = ".github/workflows/release.yml"
 
-// DefaultManagerGH is the gh of a manager when [instances] gh is not set.
-const DefaultManagerGH = "/usr/bin/gh"
+// OldManagerGH is the gh that bootstrap --manager wrote into
+// [instances] gh before pullgate kept its pinned gh. It is read as no gh:
+// the rule of the host (DESIGN.md section 19), which uses this gh when it
+// passes, and the kept pinned gh when it is missing or too old.
+const OldManagerGH = "/usr/bin/gh"
 
 var (
 	slugPartRE = regexp.MustCompile(`^[A-Za-z0-9_+-][A-Za-z0-9_.+-]*$`)
@@ -407,11 +421,11 @@ func (c *Instance) validateInstances() error {
 	if m == nil {
 		return nil
 	}
-	if m.GH == "" {
-		m.GH = DefaultManagerGH
+	if m.GH == OldManagerGH {
+		m.GH = ""
 	}
-	if !filepath.IsAbs(m.GH) || filepath.Clean(m.GH) != m.GH {
-		return c.errf("[instances] gh", "%q is not a clean absolute path. Fix: give the path of gh 2.93.0 or newer, like %q", m.GH, DefaultManagerGH)
+	if m.GH != "" && (!filepath.IsAbs(m.GH) || filepath.Clean(m.GH) != m.GH) {
+		return c.errf("[instances] gh", "%q is not a clean absolute path. Fix: give the path of gh 2.93.0 or newer, or remove the key: then the manager uses the host's gh, else the pinned gh that install.sh keeps", m.GH)
 	}
 	if c.Repo.Dir == "" {
 		return c.errf("[repo] dir", "a manager instance ([instances]) needs its own folder of the host repo. Fix: set dir = \"%s\", the folder with instances.toml", c.Name)
@@ -667,7 +681,7 @@ func (c *Instance) defaults() {
 		c.Limits.MaxTreeBytes = 1 << 30
 	}
 	if c.Listener.User == "" {
-		c.Listener.User = "pullgate"
+		c.Listener.User = DefaultListenerUser
 	}
 }
 
@@ -810,9 +824,15 @@ func Load(dir, name string, uid uint32) (*Instance, error) {
 		return nil, err
 	}
 	c := &Instance{Name: name, Path: path}
-	if err := decodeFile(path, c); err != nil {
+	b, err := os.ReadFile(path) //nolint:gosec // checked just above
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if err := decodeBytes(path, b, c); err != nil {
 		return nil, err
 	}
+	sum := sha256.Sum256(b)
+	c.SHA256 = hex.EncodeToString(sum[:])
 	c.defaults()
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -822,7 +842,8 @@ func Load(dir, name string, uid uint32) (*Instance, error) {
 
 // Parse checks the text of the instance config NAME, as Load does, but
 // not the file: bootstrap checks a config before it writes it. path is
-// only for the errors.
+// only for the errors. It also refuses a [watch] pattern that can match no
+// path, which Load takes (Watch.Patterns).
 func Parse(path, name string, b []byte) (*Instance, error) {
 	if !ValidName(name) {
 		return nil, fmt.Errorf("%q is not an instance name. Fix: use [a-z0-9][a-z0-9-]{0,31}", name)
@@ -833,6 +854,9 @@ func Parse(path, name string, b []byte) (*Instance, error) {
 	}
 	c.defaults()
 	if err := c.validate(); err != nil {
+		return nil, err
+	}
+	if err := c.checkNewWatch(); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -920,10 +944,225 @@ type Listener struct {
 	// ChatID and APIURL hold the values of the Telegram channel.
 	Channels  []Channel  `toml:"channel"`
 	Approvers []Approver `toml:"approver"`
-	// ApprovalLevel is the floor of every instance: "chat" (default).
+	// ApprovalLevel is the floor of every instance: "chat" (default) or
+	// "signed".
 	ApprovalLevel string `toml:"approval_level"`
+	// Signing is the relying party of the passkeys (the level "signed",
+	// DESIGN.md section 30): [signing].
+	Signing *Signing `toml:"signing"`
+	// PrivateChats: the first channel asks each approver in their own
+	// private chat with the bot (the setting private_chats = true of
+	// channel-telegram), instead of the one chat ChatID. It is not a key
+	// of the file: the setting fills it, as ChatID.
+	PrivateChats bool `toml:"-"`
+	// Passkeys are the enrolled passkeys of the approvers: [[passkey]].
+	// pullgate approver add appends them.
+	Passkeys []Passkey `toml:"passkey"`
+	// creds are the Passkeys, checked: channel -> approver ID -> keys.
+	creds map[string]map[string][]passkey.Credential
 	// Legacy is set when the file uses the old keys.
 	Legacy bool `toml:"-"`
+	// HostCheck is the optional [host_check] table: one check of the
+	// whole host, after every apply, after a boot and on a timer
+	// (DESIGN.md section 32). Only root reads it; the listener only
+	// checks its form. nil: no host check.
+	HostCheck *HostCheck `toml:"host_check"`
+	// Reboot is the optional [reboot] table of /reboot (DESIGN.md
+	// section 33): the reboot command and the "reboot needed" notice.
+	// Only root reads it. Who may ask is reboot = true of an
+	// [[approver]].
+	Reboot Reboot `toml:"reboot"`
+	// Add is the optional [add] table of pullgate add (DESIGN.md section
+	// 34). Only root reads it. Who may send /add is update = true of an
+	// [[approver]].
+	Add Add `toml:"add"`
+}
+
+// Add is the [add] table of the listener config (DESIGN.md section 34).
+type Add struct {
+	// TestServer allows recipe URLs on http://127.0.0.1:PORT in add
+	// requests: only for tests with a fake release server.
+	TestServer bool `toml:"test_server"`
+	// Telegram is the opt-in (off by default): /add with key = value
+	// lines is a request too, from an approver with update = true, for a
+	// recipe of a project in TelegramAllow only. Root checks it with the
+	// parser and the rules of a request file.
+	Telegram bool `toml:"telegram"`
+	// TelegramAllow lists the projects whose recipes /add with fields
+	// may ask for. It must not be empty when Telegram is on.
+	TelegramAllow []AddAllow `toml:"telegram_allow"`
+}
+
+// AddAllow is one project of [add] telegram_allow: the GitHub repo of
+// the recipe's release and the workflow that must have signed it.
+type AddAllow struct {
+	Repo           string `toml:"repo"`
+	SignerWorkflow string `toml:"signer_workflow"`
+}
+
+// MaxAddAllow is the most entries of [add] telegram_allow.
+const MaxAddAllow = 32
+
+// ValidSignerWorkflow is true for .github/workflows/NAME.yml (or .yaml).
+func ValidSignerWorkflow(s string) bool { return workflowRE.MatchString(s) }
+
+// TelegramAllows reports whether [add] telegram is on and lists the
+// project slug (OWNER/REPO) with the signer workflow.
+func (a Add) TelegramAllows(slug, workflow string) bool {
+	if !a.Telegram {
+		return false
+	}
+	for _, e := range a.TelegramAllow {
+		if e.Repo == slug && e.SignerWorkflow == workflow {
+			return true
+		}
+	}
+	return false
+}
+
+// validate checks [add], and fills the default signer workflow.
+func (a *Add) validate(path string) error {
+	if len(a.TelegramAllow) > MaxAddAllow {
+		return fmt.Errorf("%s: add.telegram_allow: more than %d entries. Fix: list fewer projects", path, MaxAddAllow)
+	}
+	for i := range a.TelegramAllow {
+		e := &a.TelegramAllow[i]
+		if e.SignerWorkflow == "" {
+			e.SignerWorkflow = DefaultSignerWorkflow
+		}
+		if !ValidSlug(e.Repo) {
+			return fmt.Errorf("%s: add.telegram_allow entry %d: repo %q is not OWNER/REPO of GitHub. Fix: give the repo of the recipe's releases, such as \"example-org/example-recipe\"", path, i+1, e.Repo)
+		}
+		if !ValidSignerWorkflow(e.SignerWorkflow) {
+			return fmt.Errorf("%s: add.telegram_allow entry %d: signer_workflow %q is not a workflow file. Fix: give .github/workflows/NAME.yml, or leave it out for %s", path, i+1, e.SignerWorkflow, DefaultSignerWorkflow)
+		}
+	}
+	if a.Telegram && len(a.TelegramAllow) == 0 {
+		return fmt.Errorf("%s: add.telegram = true, but add.telegram_allow is empty, so no /add with fields could pass. Fix: list the projects, such as telegram_allow = [{ repo = \"example-org/example-recipe\" }], or remove telegram", path)
+	}
+	if a.Telegram && runtime.GOOS == "windows" {
+		return fmt.Errorf("%s: add.telegram: /add is not supported on Windows. Fix: remove the [add] table", path)
+	}
+	return nil
+}
+
+// Reboot is the [reboot] table of the listener config (DESIGN.md section
+// 33). It lives only in the host config: a commit or a recipe cannot set
+// the command, turn on the notice, or let anyone reboot.
+type Reboot struct {
+	// Command is the reboot command: an argv list, no shell, an absolute
+	// program that is a gate file. Default: systemctl reboot.
+	Command []string `toml:"command"`
+	// Notice: one notice "A reboot is needed" when /run/reboot-required
+	// is there, at most once a day, with a button that asks the reboot
+	// question. Default false.
+	Notice bool `toml:"notice"`
+}
+
+// validate checks the form of [reboot]. path is the listener config, for
+// the errors.
+func (r *Reboot) validate(path string) error {
+	if r.Command == nil {
+		return nil
+	}
+	if len(r.Command) == 0 || r.Command[0] == "" {
+		return fmt.Errorf("%s: reboot.command: it is empty. Fix: give the reboot command as an argv list, such as [\"/usr/bin/systemctl\", \"reboot\"], or remove the key for that default", path)
+	}
+	if p := r.Command[0]; !filepath.IsAbs(p) || filepath.Clean(p) != p {
+		return fmt.Errorf("%s: reboot.command: %q is not a clean absolute path. Fix: give the full path of the program", path, p)
+	}
+	for _, a := range r.Command {
+		if strings.ContainsRune(a, 0) {
+			return fmt.Errorf("%s: reboot.command: an argument has a NUL byte. Fix: remove it", path)
+		}
+	}
+	return nil
+}
+
+// HostCheck is the [host_check] table of the listener config (DESIGN.md
+// section 32). It lives only in the host config: a commit cannot change
+// or turn off the check that watches it (THREAT-MODEL.md T5).
+type HostCheck struct {
+	// Command is the check: an argv list, no shell, an absolute program
+	// that is a gate file (DESIGN.md section 4).
+	Command []string `toml:"command"`
+	// Timeout of one run; default 2m, at most 25m.
+	Timeout Duration `toml:"timeout"`
+	// Interval of the timer runs: a duration of 5m to 7 days, or "off"
+	// (only after applies and after a boot). Default "1h".
+	Interval string `toml:"interval"`
+	// NoticesPerDay is the most notices of the timer and boot runs in 24
+	// hours; default 3.
+	NoticesPerDay int `toml:"notices_per_day"`
+	// HeartbeatURLFile is a file of root, mode 0600, with one https URL:
+	// it is pinged after a good run while the listener is alive. The URL
+	// is a secret.
+	HeartbeatURLFile string `toml:"heartbeat_url_file"`
+	// HeartbeatFailURLFile is like HeartbeatURLFile, pinged when the
+	// heartbeat is not.
+	HeartbeatFailURLFile string `toml:"heartbeat_fail_url_file"`
+
+	// Every is Interval as a duration; 0 is "off".
+	Every time.Duration `toml:"-"`
+}
+
+// The limits of [host_check] (DESIGN.md section 32).
+const (
+	HostCheckDefaultTimeout  = 2 * time.Minute
+	HostCheckMaxTimeout      = 25 * time.Minute
+	HostCheckDefaultInterval = "1h"
+	HostCheckMinInterval     = 5 * time.Minute
+	HostCheckMaxInterval     = 7 * 24 * time.Hour
+	HostCheckDefaultNotices  = 3
+)
+
+// validate sets the defaults of [host_check] and checks its form. path
+// is the listener config, for the errors.
+func (h *HostCheck) validate(path string) error {
+	fix := func(key, format string, a ...any) error {
+		return fmt.Errorf("%s: host_check.%s: %s", path, key, fmt.Sprintf(format, a...))
+	}
+	if len(h.Command) == 0 || h.Command[0] == "" {
+		return fix("command", "it is missing. Fix: give the check as an argv list, such as [\"/usr/local/sbin/host-check\"], or remove the [host_check] table")
+	}
+	if p := h.Command[0]; !filepath.IsAbs(p) || filepath.Clean(p) != p {
+		return fix("command", "%q is not a clean absolute path. Fix: give the full path of the program", p)
+	}
+	if h.Timeout.Duration == 0 {
+		h.Timeout.Duration = HostCheckDefaultTimeout
+	}
+	if h.Timeout.Duration < time.Second || h.Timeout.Duration > HostCheckMaxTimeout {
+		return fix("timeout", "%s is out of range. Fix: use 1s to 25m", h.Timeout.Duration)
+	}
+	if h.Interval == "" {
+		h.Interval = HostCheckDefaultInterval
+	}
+	if h.Interval == "off" {
+		h.Every = 0
+	} else {
+		d, err := time.ParseDuration(h.Interval)
+		if err != nil || d < HostCheckMinInterval || d > HostCheckMaxInterval {
+			return fix("interval", "%q is not \"off\" or a duration of 5m to 168h. Fix: use for example \"1h\", or \"off\" for no timer runs", h.Interval)
+		}
+		h.Every = d
+	}
+	if h.NoticesPerDay == 0 {
+		h.NoticesPerDay = HostCheckDefaultNotices
+	}
+	if h.NoticesPerDay < 1 || h.NoticesPerDay > 100 {
+		return fix("notices_per_day", "%d is out of range. Fix: use 1 to 100", h.NoticesPerDay)
+	}
+	for key, f := range map[string]string{"heartbeat_url_file": h.HeartbeatURLFile, "heartbeat_fail_url_file": h.HeartbeatFailURLFile} {
+		if f != "" && (!filepath.IsAbs(f) || filepath.Clean(f) != f) {
+			// No value in the error: an owner may paste the URL itself
+			// here, and it is a secret (DESIGN.md section 32).
+			return fix(key, "it is not a clean absolute path (a URL here is a mistake: the URL goes into the file). Fix: give the full path of a file of root, mode 0600, such as /etc/pullgate/heartbeat-url")
+		}
+	}
+	if h.HeartbeatFailURLFile != "" && h.HeartbeatURLFile == "" {
+		return fix("heartbeat_fail_url_file", "it is set, but heartbeat_url_file is not. Fix: set heartbeat_url_file too, or remove heartbeat_fail_url_file")
+	}
+	return nil
 }
 
 // Updates is the [updates] table of the listener config: the updates of
@@ -993,11 +1232,48 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 			return nil, fmt.Errorf("%s: instances: %q is not an instance name", path, n)
 		}
 	}
+	if len(c.Channels) > 0 && c.Channels[0].User != "" && c.Channels[0].User != c.Updates.ListenerUser {
+		return nil, fmt.Errorf("%s: the first [[channel]] has user = %q, but it runs as updates.listener_user %q (pullgate-listen.service). Fix: remove its user", path, c.Channels[0].User, c.Updates.ListenerUser)
+	}
+	for i, ch := range c.Channels {
+		// The secret that the first channel really uses (its
+		// secret_file, the old token_file, or the default credential).
+		if i > 0 && ch.SecretFile != "" && c.TokenFile != "" && filepath.Clean(ch.SecretFile) == filepath.Clean(c.TokenFile) {
+			return nil, fmt.Errorf("%s: channel %d, secret_file: %s is the secret of the first channel. Fix: give each channel its own secret", path, i+1, ch.SecretFile)
+		}
+	}
+	users := map[string]string{}
+	for i, ch := range c.Channels {
+		u := c.ChannelUser(i)
+		if other, ok := users[u]; ok {
+			return nil, fmt.Errorf("%s: the channels %s and %s both run as the user %s. Fix: give each [[channel]] a user of its own (user = \"pullgate-%s\")", path, other, ch.Name, u, ch.Name)
+		}
+		users[u] = ch.Name
+	}
 	if !userRE.MatchString(c.Updates.ListenerUser) {
 		return nil, fmt.Errorf("%s: updates.listener_user: %q is not a user name. Fix: give the user of the listener, such as \"pullgate\"", path, c.Updates.ListenerUser)
 	}
 	if g := c.Updates.GH; g != "" && (!filepath.IsAbs(g) || filepath.Clean(g) != g || strings.HasPrefix(g, "-")) {
 		return nil, fmt.Errorf("%s: updates.gh: %q is not a clean absolute path. Fix: give the path of the gh program, such as \"/usr/bin/gh\", or remove the key", path, g)
+	}
+	if c.HostCheck != nil {
+		if runtime.GOOS == "windows" {
+			return nil, fmt.Errorf("%s: [host_check]: the host check is not supported on Windows yet. Fix: remove the [host_check] table", path)
+		}
+		if err := c.HostCheck.validate(path); err != nil {
+			return nil, err
+		}
+	}
+	if c.Reboot.Command != nil || c.Reboot.Notice {
+		if runtime.GOOS == "windows" {
+			return nil, fmt.Errorf("%s: [reboot]: /reboot is not supported on Windows. Fix: remove the [reboot] table", path)
+		}
+		if err := c.Reboot.validate(path); err != nil {
+			return nil, err
+		}
+	}
+	if err := c.Add.validate(path); err != nil {
+		return nil, err
 	}
 	if t := c.Updates.TestServer; t != "" && (!testServerRE.MatchString(t) || !validPort(strings.TrimPrefix(t, "http://127.0.0.1:"))) {
 		return nil, fmt.Errorf("%s: updates.test_server is not http://127.0.0.1:PORT (port 1-65535). Fix: remove the key; it is only for tests with a fake release server", path)

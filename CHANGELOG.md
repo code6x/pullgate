@@ -1,5 +1,49 @@
 # Changelog
 
+## [0.15.0](https://github.com/code6x/pullgate/compare/v0.14.0...v0.15.0) (2026-12-23)
+
+
+### Security
+
+* a [watch] pattern that can match no path is reported and still warns ([2c56d29](https://github.com/code6x/pullgate/commit/2c56d290ea9678bf689b814497b609020f7a7817))
+* the compose recipe wants a digest on every image of every file ([2c56d29](https://github.com/code6x/pullgate/commit/2c56d290ea9678bf689b814497b609020f7a7817))
+* the compose summary shows every option of a named volume that matters for the host ([2c56d29](https://github.com/code6x/pullgate/commit/2c56d290ea9678bf689b814497b609020f7a7817))
+* the compose summary shows the worst warnings first, for every file and every extended service ([2c56d29](https://github.com/code6x/pullgate/commit/2c56d290ea9678bf689b814497b609020f7a7817))
+* the head of the question says when warnings of the summary are missing ([2c56d29](https://github.com/code6x/pullgate/commit/2c56d290ea9678bf689b814497b609020f7a7817))
+* the listener reads Telegram updates in small batches, so taps and commands always get through ([2c56d29](https://github.com/code6x/pullgate/commit/2c56d290ea9678bf689b814497b609020f7a7817))
+
+
+### Features
+
+* /reboot with a tap, and an "Up again" message after the boot ([#185](https://github.com/code6x/pullgate/issues/185)) ([4133b08](https://github.com/code6x/pullgate/commit/4133b08612017ec19b9f5ac1058fa9df4e856cb7)), closes [#165](https://github.com/code6x/pullgate/issues/165)
+* a host check for the whole host, after every apply, after a boot and on a timer, with an optional heartbeat URL ([#169](https://github.com/code6x/pullgate/issues/169)) ([e7e38ba](https://github.com/code6x/pullgate/commit/e7e38bac08fdc7f1d97b72e4aec10f9d1338e4ff)), closes [#163](https://github.com/code6x/pullgate/issues/163)
+* ask each approver in their own private chat, with one bot (private_chats) ([#187](https://github.com/code6x/pullgate/issues/187)) ([12e4d9c](https://github.com/code6x/pullgate/commit/12e4d9cca8db2c3bce20dd243e96f19860def648))
+* doctor --telegram checks the bot and the chat of every channel ([#189](https://github.com/code6x/pullgate/issues/189)) ([c600d45](https://github.com/code6x/pullgate/commit/c600d455ed0e6e1a4a6c5954e7361ff950dc2442))
+* name the approver who decided, in the chat, the status and the events ([#186](https://github.com/code6x/pullgate/issues/186)) ([2d5453d](https://github.com/code6x/pullgate/commit/2d5453d638ca663c4d05200fb35c5902ae23b82e))
+* pullgate approver pair and remove ([#188](https://github.com/code6x/pullgate/issues/188)) ([f2b334c](https://github.com/code6x/pullgate/commit/f2b334c4bd37616828dd1c4a0c604cdd114da7ec))
+
+
+### Bug Fixes
+
+* force TCP for MySQL migration backups ([#203](https://github.com/code6x/pullgate/issues/203)) ([54dd2cf](https://github.com/code6x/pullgate/commit/54dd2cf9e80024dc89574d2acdc3da3271d3a3a9))
+* retry unfinished Quadlet restarts after a failed apply ([#199](https://github.com/code6x/pullgate/issues/199)) ([ffe60ce](https://github.com/code6x/pullgate/commit/ffe60ce02b498ef3b2b3e5fdbcd840462c2d0b96)), closes [#192](https://github.com/code6x/pullgate/issues/192)
+
+
+### Documentation
+
+* list the DBLift PostgreSQL adapter ([#180](https://github.com/code6x/pullgate/issues/180)) ([2fc0753](https://github.com/code6x/pullgate/commit/2fc07539787ac1d09c53692c670afc084ad21a98))
+
+## [0.14.0](https://github.com/code6x/pullgate/compare/v0.13.0...v0.14.0) (2026-12-15)
+
+
+### Features
+
+* a command names its approver, and root checks it against the instance's approvers ([#178](https://github.com/code6x/pullgate/issues/178)) ([132aa1f](https://github.com/code6x/pullgate/commit/132aa1fbc804f6c48890c5a9c89a55c5dfe5f7fa))
+* more than one approval channel ([#182](https://github.com/code6x/pullgate/issues/182)) ([617dd3e](https://github.com/code6x/pullgate/commit/617dd3e0224f320db91345938e99481d46800730))
+* pullgate channel-exec runs the approval channel, checked and isolated by root ([#177](https://github.com/code6x/pullgate/issues/177)) ([4e4032a](https://github.com/code6x/pullgate/commit/4e4032a558f1415f34daa5b39ca3aed2a0f3d1ff))
+* the approval level signed: passkey signatures checked by root ([#181](https://github.com/code6x/pullgate/issues/181)) ([710f4f8](https://github.com/code6x/pullgate/commit/710f4f8c1b0c368ec8cf4d031cb24cd148aef077))
+* the channel plugin contract and its conformance suite; channel-telegram is a builtin plugin ([#175](https://github.com/code6x/pullgate/issues/175)) ([0d83ef4](https://github.com/code6x/pullgate/commit/0d83ef40da80108116734b597da4684bdbb6f1eb))
+
 ## [0.13.0](https://github.com/code6x/pullgate/compare/v0.12.0...v0.13.0) (2026-12-10)
 
 

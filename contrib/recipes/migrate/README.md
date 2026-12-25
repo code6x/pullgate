@@ -137,10 +137,13 @@ order (after pullgate's own head lines):
 2. `WARN: N code migrations: pullgate does not check what they do`, when
    a new migration is of kind `code`;
 3. `WARN: the repeatable migration ID changed (sha256 NEW, was OLD)`, for
-   each allowed repeatable change.
+   each allowed repeatable change (a joined line has only the IDs).
 
 Then the adapter's text: its `WARN: ` lines first, then the list of new
-migrations and what they do. Last the backup adapter's line (its
+migrations and what they do. The recipe sorts these `WARN: ` lines: a text
+that the recipe does not know, and what deletes data or reaches the host,
+come before `RENAME`, `ALTER … TYPE`, `PRAGMA` and a contract step. With
+more than 10 `WARN: ` lines, those of one kind are joined in one line. Last the backup adapter's line (its
 `preview`), for example `backup: postgres, before the migration (pg_dump
 --format=custom of the database; the last 5 are kept in DIR)`.
 
@@ -296,9 +299,14 @@ The shipped ones and how to restore:
 | `backup` | how | restore |
 |---|---|---|
 | `postgres` | `pg_dump --format=custom` | `pg_restore --clean --if-exists -d DATABASE FILE` |
-| `mysql` | `mysqldump --single-transaction --comments` (a dump with no `-- Dump completed` line fails `verify`) | `mysql DATABASE < FILE` |
+| `mysql` | `mysqldump --single-transaction --comments` (a dump with no `-- Dump completed` line fails `verify`) | `mysql --protocol=tcp --host=HOST --port=PORT DATABASE < FILE` |
 | `sqlite` | `sqlite3 DB ".backup FILE"` (a file with no SQLite header fails `verify`) | stop the app, then copy `FILE` over the database file |
 | `command` | your program, with `BACKUP_FILE` and `DATABASE_URL` | as your program says |
+
+For MySQL, use a TCP host in the URL. The default port is 3306.
+Socket URLs and protocol options are refused. For restore, replace HOST,
+PORT and DATABASE with the values in the receipt. Keep `--protocol=tcp`
+even for `localhost`, or the client may use a socket and ignore the port.
 
 ## The conformance suite
 
@@ -363,9 +371,15 @@ adapters.
 An outside adapter may live in its own repo. It passes the conformance
 suite with its own profile and its own fake tool. Known outside adapters:
 
-- DBLift (PostgreSQL), expected (code6x/pullgate#99): `V__x.py`
-  migrations are kind `code`, `R__` files are `repeatable`, and the
-  adapter keeps the order with `--strict`.
+- [DBLift (PostgreSQL)](https://github.com/dblift/pullgate-adapter).
+  Adapter v0.1.6 passed the Pullgate 0.13.0 migrate recipe and conformance
+  tests with DBLift 5.3.0 and PostgreSQL 16. The conformance profile skips
+  `up_down_one_file` because DBLift uses a separate file for undo. Use one
+  migration writer per database.
+  Install the root-owned Python virtual environment at `/opt/dblift` on
+  the host. The adapter runs `/opt/dblift/bin/python`.
+  Versioned Python migrations are reported as `code`, and `R__` files
+  are `repeatable`. The adapter uses strict migration ordering.
 
 ## Not in this recipe
 

@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,6 +21,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
+	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/selfupdate"
 	"github.com/code6x/pullgate/internal/verify"
 	"github.com/code6x/pullgate/internal/verify/verifygh"
@@ -37,7 +39,8 @@ const usage = `usage: pullgate COMMAND
   doctor [NAME]  check the Windows setup
   status NAME [--ask-again] [--pause] [--resume]
   verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]
-                 check a release archive of pullgate (install.ps1)`
+                 check a release archive of pullgate (install.ps1)
+  update-install end an approved /update (the agent starts it in its own task)`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -84,6 +87,11 @@ func runWindows(ctx context.Context, args []string, out, errOut io.Writer) error
 			return errors.New("unexpected arguments. Fix: run pullgate agent")
 		}
 		return agent(ctx, root, log, errOut)
+	case "update-install":
+		if len(args) != 1 {
+			return errors.New("unexpected arguments. Fix: send /update to the bot; its update task runs this command")
+		}
+		return updateInstall(ctx, root, log, errOut)
 	case "doctor":
 		if len(args) > 2 {
 			return errors.New("unexpected arguments. Fix: run pullgate doctor [NAME]")
@@ -193,12 +201,30 @@ func doctorWindows(root string, names []string, out io.Writer) error {
 		return err
 	}
 	for _, name := range names {
-		if _, err := loadGate(root, name, "", true, slog.New(slog.NewTextHandler(io.Discard, nil)), io.Discard); err != nil {
+		e, err := loadGate(root, name, "", true, slog.New(slog.NewTextHandler(io.Discard, nil)), io.Discard)
+		if err != nil {
 			return err
+		}
+		if len(e.Cfg.Commands.Check) > 0 || len(e.Cfg.Commands.Summary) > 0 {
+			if err := winsecure.NotInDomain(); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
 		}
 		_, _ = fmt.Fprintln(out, "OK", name, "config and PowerShell script ACL")
 	}
-	_, err = fmt.Fprintln(out, "OK Git for Windows, listener config and protected token")
+	_, _ = fmt.Fprintln(out, "OK Git for Windows, listener config and protected token")
+	u := newUpdater(root, c, slog.New(slog.NewTextHandler(io.Discard, nil)), io.Discard)
+	if err := u.CheckGH(ctx); err != nil {
+		_, _ = fmt.Fprintln(out, "WARN /update cannot check a release:", err)
+	} else {
+		_, _ = fmt.Fprintln(out, "OK GitHub CLI for the check of /update")
+	}
+	if c.Updates.TestServer != "" {
+		_, _ = fmt.Fprintln(out, "WARN /update asks the test server", c.Updates.TestServer, "and not GitHub. Fix: remove [updates] test_server from listener.toml")
+	}
+	// The same lists as /help.
+	_, err = fmt.Fprintf(out, "INFO works on Windows: check and summary scripts before the question, apply and health scripts after a tap, %s\nINFO not on Windows: %s\n",
+		strings.Join(listener.WindowsCommands(), ", "), listener.WindowsMissing)
 	return err
 }
 
@@ -222,8 +248,7 @@ func verifyRelease(ctx context.Context, args []string, out io.Writer) error {
 	settings, _ := json.Marshal(verifygh.Settings{GH: *gh})
 	ctx, cancel := context.WithTimeout(ctx, verify.BuiltinTimeout)
 	defer cancel()
-	c := verify.Local{ID: verify.GH, Impl: &verifygh.Impl{OwnGroup: true}}
-	claims, err := selfupdate.VerifyRelease(ctx, c, verify.GH, settings, *file, *bundle, *sum, 0)
+	claims, err := selfupdate.VerifyRelease(ctx, selfupdate.ReleaseVerifier(), verify.GH, settings, *file, *bundle, *sum, 0)
 	if err != nil {
 		return fmt.Errorf("verify-release: %w", err)
 	}

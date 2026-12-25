@@ -1,5 +1,3 @@
-//go:build linux
-
 package selfupdate
 
 import (
@@ -367,6 +365,16 @@ func (u *Updater) restoreUnits(ctx context.Context, rep *unitReport) []string {
 // restartListener restarts the listener, and checks that it is still
 // active after ListenerWait.
 func (u *Updater) restartListener(ctx context.Context) error {
+	if u.Cfg != nil && len(u.Cfg.Channels) > 1 {
+		// Every channel but the first runs in its own unit
+		// (pullgate-channel@NAME.service, DESIGN.md section 30).
+		for _, ch := range u.Cfg.Channels[1:] {
+			unit := "pullgate-channel@" + ch.Name + ".service"
+			if err := u.Systemctl(ctx, "try-restart", unit); err != nil {
+				u.Log.Error("restart a channel", "unit", unit, "err", err)
+			}
+		}
+	}
 	if err := u.Systemctl(ctx, "restart", ListenerUnit); err != nil {
 		return fmt.Errorf("systemctl restart %s failed: %w", ListenerUnit, err)
 	}

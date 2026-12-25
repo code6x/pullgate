@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/doctor"
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/spool"
@@ -60,6 +62,7 @@ type Setup struct {
 	// LockWait is the most time bootstrap waits for the lock of the
 	// updates; 0 is DefaultLockWait.
 	LockWait time.Duration
+	Command  string // the command that the errors name; "" is pullgate bootstrap
 }
 
 // DefaultLockWait is how long bootstrap waits for the lock of the
@@ -111,7 +114,7 @@ func (o *Options) withUpdateLock(ctx context.Context, fn func() error) error {
 			return fmt.Errorf("the lock %s: %w", filepath.Join(d, "lock"), err)
 		}
 		if !time.Now().Before(until) {
-			return fmt.Errorf("pullgate update or another bootstrap held %s for more than %s. Nothing more was written. Fix: wait until it ends (systemctl status pullgate-update.service; ps aux | grep pullgate), then run pullgate bootstrap again", filepath.Join(d, "lock"), wait)
+			return fmt.Errorf("pullgate update or another bootstrap held %s for more than %s. Nothing more was written. Fix: wait until it ends (systemctl status pullgate-update.service; ps aux | grep pullgate), then run %s again", filepath.Join(d, "lock"), wait, cmp.Or(s.Command, "pullgate bootstrap"))
 		}
 		if !said {
 			o.say("Waiting for %s: pullgate update or another bootstrap runs now…", filepath.Join(d, "lock"))
@@ -395,6 +398,20 @@ func (o *Options) enable(ctx context.Context) error {
 	// A listener that ran before has the old listener.toml: restart it.
 	if _, err := s.Systemctl(ctx, "restart", "pullgate-listen.service"); err != nil {
 		return fmt.Errorf("systemctl restart pullgate-listen.service: %w. Fix: see journalctl -u pullgate-listen.service", err)
+	}
+	if o.Add {
+		// So did every other channel that runs: it sees the folders of
+		// the instances that it read when it started.
+		l, err := config.LoadListenerForUpdate(o.listenerPath(), s.UID)
+		if err != nil {
+			return fmt.Errorf("the instance is added and its units are enabled, but the other channels were not restarted, so they do not ask for it yet: %w. Fix: correct %s, run pullgate doctor, then restart pullgate-channel@NAME.service of each other channel", err, o.listenerPath())
+		}
+		for _, ch := range l.Channels[min(1, len(l.Channels)):] {
+			unit := "pullgate-channel@" + ch.Name + ".service"
+			if _, err := s.Systemctl(ctx, "try-restart", unit); err != nil {
+				return fmt.Errorf("systemctl try-restart %s: %w. Until it restarts, the channel %s does not ask for the new instance. Fix: see journalctl -u %s, then restart it", unit, err, ch.Name, unit)
+			}
+		}
 	}
 	o.say("Enabled and started: %s.", strings.Join(units, ", "))
 	o.say("Checking again, with the units running:")

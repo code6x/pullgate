@@ -2,6 +2,7 @@ package spool
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -631,3 +632,142 @@ func TestParseCommandQuotesNothing(t *testing.T) {
 const checkContent = `{"command":"check","approvers":["111"]}` + "\n"
 
 func allowAll(string, string) string { return "" }
+
+// TestAddRequestOnlyInItsSpool: the command add counts only in the spool
+// of /add, and the spool of /add takes no other command (DESIGN.md
+// section 34).
+func TestAddRequestOnlyInItsSpool(t *testing.T) {
+	d := dirs(t)
+	ad := Dirs{Base: d.Base, Name: AddName}
+	if err := ad.Ensure(uint32(os.Geteuid()), Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
+		t.Fatal(err)
+	}
+	write := func(dd Dirs, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dd.CheckDir(), CheckFile), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(d, `{"command":"add","approvers":["111"]}`+"\n")
+	if n, bad, err := d.TakeChecks(os.Geteuid(), allowAll); n != 0 || len(bad) != 1 || err != nil {
+		t.Fatalf("add in an instance spool: %d %v %v", n, bad, err)
+	}
+	write(ad, checkContent)
+	if n, bad, err := ad.TakeChecks(os.Geteuid(), allowAll); n != 0 || len(bad) != 1 || err != nil {
+		t.Fatalf("check in the spool of /add: %d %v %v", n, bad, err)
+	}
+	if err := ad.WriteCheck("111"); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if n, bad, err := ad.TakeChecks(os.Geteuid(), func(cmd, _ string) string { got = cmd; return "" }); n != 1 || len(bad) != 0 || err != nil || got != CommandAdd {
+		t.Fatalf("add in the spool of /add: %d %v %v %q", n, bad, err, got)
+	}
+}
+
+// TestAddRequestFile: the request of /add with fields (the opt-in of
+// DESIGN.md section 34) goes only to the spool of /add, one at a time,
+// at most MaxAddRequestBody bytes; TakeRequests leaves it, and
+// TakeAddRequest reads it strictly, once.
+func TestAddRequestFile(t *testing.T) {
+	d := dirs(t)
+	ad := Dirs{Base: d.Base, Name: AddName}
+	if err := ad.Ensure(uint32(os.Geteuid()), Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteAddRequest("111", "name = \"a\"\n"); err == nil {
+		t.Fatal("an add request in an instance spool")
+	}
+	if r, err := d.TakeAddRequest(os.Geteuid()); r != nil || err != nil {
+		t.Fatal("root reads add requests only in the spool of /add")
+	}
+	for _, bad := range []struct{ who, body string }{{"", "a"}, {"1 2", "a"}, {"111", strings.Repeat("x", MaxAddRequestBody+1)}} {
+		if err := ad.WriteAddRequest(bad.who, bad.body); err == nil {
+			t.Fatalf("written: %q", bad.who)
+		}
+	}
+	if err := ad.WriteAddRequest("111", "name = \"a\"\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ad.WriteAddRequest("111", "name = \"b\"\n"); !errors.Is(err, ErrAddWaiting) {
+		t.Fatalf("a second one must wait: %v", err)
+	}
+	if err := ad.WriteCheck("111"); err != nil {
+		t.Fatal(err)
+	}
+	if n, bad, err := ad.TakeChecks(os.Geteuid(), allowAll); n != 1 || len(bad) != 0 || err != nil {
+		t.Fatalf("TakeRequests must leave the add request: %d %v %v", n, bad, err)
+	}
+	r, err := ad.TakeAddRequest(os.Geteuid())
+	if err != nil || r == nil || r.Approver != "111" || r.Request != "name = \"a\"\n" {
+		t.Fatalf("take: %+v %v", r, err)
+	}
+	if r, err := ad.TakeAddRequest(os.Geteuid()); r != nil || err != nil {
+		t.Fatal("taken twice")
+	}
+	for _, content := range []string{
+		"x",
+		`{"approver":"111","request":"a","command":"add"}`,
+		`{"approver":"111","request":"a"} {}`,
+		`{"approver":"","request":"a"}`,
+		`{"approver":"111","request":"` + strings.Repeat("x", MaxAddRequestBody+1) + `"}`,
+	} {
+		if err := os.WriteFile(filepath.Join(ad.CheckDir(), AddRequestFile), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if r, err := ad.TakeAddRequest(os.Geteuid()); r != nil || err == nil {
+			t.Fatalf("%.40q: taken", content)
+		}
+		if _, err := os.Lstat(filepath.Join(ad.CheckDir(), AddRequestFile)); err == nil {
+			t.Fatalf("%.40q: a bad file must be removed", content)
+		}
+	}
+	// A link, or a file of another user, is not read.
+	if err := os.Symlink("/etc/hostname", filepath.Join(ad.CheckDir(), AddRequestFile)); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := ad.TakeAddRequest(os.Geteuid()); r != nil || err == nil {
+		t.Fatal("a link was read")
+	}
+	if err := ad.WriteAddRequest("111", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := ad.TakeAddRequest(os.Geteuid() + 1); r != nil || err == nil {
+		t.Fatal("a file of another user was read")
+	}
+}
+
+// TestRemoveAddRequest: root removes the request of /add with fields
+// unread, only in the spool of /add.
+func TestRemoveAddRequest(t *testing.T) {
+	d := dirs(t)
+	ad := Dirs{Base: d.Base, Name: AddName}
+	if err := ad.Ensure(uint32(os.Geteuid()), Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
+		t.Fatal(err)
+	}
+	if there, err := ad.RemoveAddRequest(); there || err != nil {
+		t.Fatalf("none: %v %v", there, err)
+	}
+	if err := ad.WriteAddRequest("111", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if there, err := d.RemoveAddRequest(); there || err != nil {
+		t.Fatal("only in the spool of /add")
+	}
+	if there, err := ad.RemoveAddRequest(); !there || err != nil {
+		t.Fatalf("remove: %v %v", there, err)
+	}
+	if _, err := os.Lstat(filepath.Join(ad.CheckDir(), AddRequestFile)); err == nil {
+		t.Fatal("not removed")
+	}
+	// A folder by that name, with a file in it, goes too.
+	if err := os.MkdirAll(filepath.Join(ad.CheckDir(), AddRequestFile, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if there, err := ad.RemoveAddRequest(); !there || err != nil {
+		t.Fatalf("remove a folder: %v %v", there, err)
+	}
+	if _, err := os.Lstat(filepath.Join(ad.CheckDir(), AddRequestFile)); err == nil {
+		t.Fatal("the folder was not removed")
+	}
+}

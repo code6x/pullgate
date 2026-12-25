@@ -68,7 +68,7 @@ same format and rules as every recipe that pullgate ships (README
 | `unit_dir` | `"/etc/containers/systemd"` | `apply` writes the files to `UNIT_DIR/pullgate-NAME/` |
 | `quadlet_dirs` | `["/usr/share/containers/systemd", "/run/containers/systemd"]` | other Quadlet folders, checked for names that are used already |
 | `system_unit_dirs` | the systemd unit folders | checked for unit names that are used already |
-| `state_dir` | `"/var/lib/pullgate-quadlet"` | `NAME/owned`: the list of the files of this instance |
+| `state_dir` | `"/var/lib/pullgate-quadlet"` | `NAME/owned`: the list of the files of this instance; `NAME/pending`: the starts and restarts that apply still has to do |
 | `health_timeout`, `health_interval` | `300`, `5` | seconds |
 
 ## check (the check user, data only)
@@ -133,7 +133,9 @@ It exits 3 when no Quadlet file at the top of the repo changed.
 Per file: new, removed, or changed. For a `.container`: the image
 (`old → new`, 12 characters of each digest) and the names of the changed
 keys (`Container.Environment`), never their values. `WARN: ` lines come
-first, for `PodmanArgs=`, `GlobalArgs=`, `ContainersConfModule=`,
+first, the most important at the top; with more than 10, those of one kind
+are joined in one line. They are for `PodmanArgs=`, `GlobalArgs=`,
+`ContainersConfModule=`,
 `AddCapability=`, `AddDevice=`, `SecurityLabelDisable=true`,
 `Network=host`, `UserNS=host`, `Network=container:…`, a `[Service]`
 section with `ExecStartPre=`, `ExecStartPost=`, `ExecStop=`,
@@ -156,15 +158,25 @@ Telegram.
 2. `podman pull` of every image by digest. A failed pull changes no file.
    In a rollback, an image that is on the host is not pulled.
 3. `systemctl stop` of each unit whose file is gone, before its file goes.
-4. It writes the files to `/etc/containers/systemd/pullgate-NAME/` (a
-   temporary name, then a rename), removes the files that are gone, and
-   writes the list of the files of this instance.
+   A unit that systemd does not know, or whose file it refuses, and that
+   does not run, is fine: an apply that stopped half way leaves such a
+   unit. A unit of the same name from another source is not stopped.
+4. Before installing files, root saves the planned starts and restarts in
+   `state_dir/NAME/pending`. It removes each entry after systemctl succeeds.
+   After a failure or crash, the next apply retries unfinished work for
+   units still in the approved tree, even if their files already match.
+   It adds the new names to the list of the files of this instance
+   (`state_dir/NAME/owned`), writes the files to
+   `/etc/containers/systemd/pullgate-NAME/` (a temporary name, then a
+   rename), removes the files that are gone, and then takes their names
+   off the list. So after an apply that stopped half way, the next apply
+   or rollback removes each file that is not in its tree.
 5. `systemctl daemon-reload`: the Quadlet generator makes the units.
 6. `systemctl restart` of each unit whose file changed, or that uses a
    `.network`, `.volume` or `.pod` file that changed; `systemctl start`
    of each new unit. Units with `[Install]` are enabled by the generator.
    Template units (`name@.container`) are written but not started. Then
-   it starts every unit of the instance that is not active (for example
+   it starts each inactive or failed unit of the instance (for example
    one that a failed apply stopped before a rollback).
 7. The report of the `applied` message: what was started, restarted and
    stopped, and a line if `podman-auto-update.timer` is on (it does

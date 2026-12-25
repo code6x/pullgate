@@ -25,6 +25,8 @@ type Question struct {
 	Submodules     []string
 	Summary        string // the output of the summary command
 	SummaryFailed  string // why the summary command failed, if it did
+	SummaryCut     bool   // the output was longer than root keeps, so its end is lost
+	WatchProblem   string // a pattern of the host config that can match no path, if any
 	// Reapply is set for a question that applies the applied commit again
 	// after a drift (DESIGN.md section 25): the time the drift was found.
 	// Summary is then the output of the drift command.
@@ -63,6 +65,17 @@ func (q *Question) Text() string {
 	if q.Promotion != "" {
 		head = append(head, html.EscapeString(q.Promotion))
 	}
+	// These lines say that warnings may be missing. The commit has a hand
+	// in the summary, so they stand in the fixed head, which is never cut.
+	switch {
+	case q.SummaryFailed != "":
+		head = append(head, "⚠ The summary command failed, so its warnings are missing: "+capCode(q.SummaryFailed))
+	case q.SummaryCut:
+		head = append(head, fmt.Sprintf("⚠ The summary output was cut at %d KiB; warnings may be missing.", SummaryMax>>10))
+	}
+	if q.WatchProblem != "" {
+		head = append(head, "⚠ [watch] in the host config is wrong: "+capCode(q.WatchProblem)+" Fix it on the host; pullgate doctor says how.")
+	}
 	head = append(head, "Apply this commit?", SHA(q.SHA))
 	if q.Applied == "" {
 		head = append(head, fmt.Sprintf("First apply: there is no applied commit yet. All %d files are listed.", len(q.Files)))
@@ -98,10 +111,7 @@ func (q *Question) Text() string {
 		body = append(body, "• "+Code(f))
 	}
 	pre := -1
-	switch {
-	case q.SummaryFailed != "":
-		body = append(body, "⚠ The summary command failed: "+Code(q.SummaryFailed))
-	case strings.TrimSpace(summary) != "":
+	if q.SummaryFailed == "" && strings.TrimSpace(summary) != "" {
 		body = append(body, "Summary:")
 		pre = len(body)
 		lines := strings.Split(strings.TrimRight(summary, "\n"), "\n")
@@ -115,6 +125,9 @@ func (q *Question) Text() string {
 	// to the question, not to this text.
 	return Fit(head, body, "Full: "+Code(q.SHA), pre)
 }
+
+// SummaryMax is the most output that root keeps of a command (64 KiB).
+const SummaryMax = 64 << 10
 
 // WarnPrefix starts a line of the summary output that is shown in the
 // head of the question, not in the summary block (DESIGN.md section 12).
@@ -154,12 +167,16 @@ func SplitWarnings(summary string) (warns []string, rest string) {
 
 // warnLine is one summary warning in the head: cleaned, as code, and cut
 // so that its escaped text is at most maxWarnLen.
-func warnLine(s string) string {
-	l := "⚠ " + Code(s)
+func warnLine(s string) string { return "⚠ " + capCode(s) }
+
+// capCode is Code(s), cut so that its escaped text is at most maxWarnLen
+// with the "⚠ " of a warning line.
+func capCode(s string) string {
+	l := Code(s)
 	r := []rune(s)
-	for n := len(r); Len(l) > maxWarnLen && n > 0; {
+	for n := len(r); Len(l) > maxWarnLen-2 && n > 0; {
 		n = n * 3 / 4
-		l = "⚠ " + Code(string(r[:n])+"…")
+		l = Code(string(r[:n]) + "…")
 	}
 	return l
 }

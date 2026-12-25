@@ -147,14 +147,43 @@ func TestConfigRefusesBadSettings(t *testing.T) {
 	if err != nil || c.ChatID != 222 || c.APIURL != "https://api.telegram.org" || len(c.Approvers) != 1 || c.Approvers[0].Channel != "telegram" || !c.Approvers[0].Update {
 		t.Fatalf("Config = %+v, %v", c, err)
 	}
+	// The listener sends the host check's notices only when root says
+	// the host has a [host_check] table (DESIGN.md section 32).
+	if c.HostCheck != nil {
+		t.Fatal("a host check with no host_check in the serve data")
+	}
+	// private_chats = true instead of chat_id (code6x/pullgate#164).
+	pc := good
+	pc.Settings = []byte(`{"private_chats":true}`)
+	if c, err := Config(pc); err != nil || !c.PrivateChats || c.ChatID != 0 {
+		t.Fatalf("private chats: %+v, %v", c, err)
+	}
+	hc := good
+	hc.HostCheck = true
+	if c, err := Config(hc); err != nil || c.HostCheck == nil {
+		t.Fatalf("host_check: %+v, %v", c, err)
+	}
+	// /add with fields is passed to root only when root says the opt-in
+	// is on (DESIGN.md section 34).
+	if c.Add.Telegram {
+		t.Fatal("the opt-in with no add_fields in the serve data")
+	}
+	af := good
+	af.AddFields = true
+	if c, err := Config(af); err != nil || !c.Add.Telegram || len(c.Add.TelegramAllow) != 0 {
+		t.Fatalf("add_fields: %+v, %v", c, err)
+	}
 	for name, settings := range map[string]string{
-		"none":          ``,
-		"no chat_id":    `{}`,
-		"chat_id 0":     `{"chat_id":0}`,
-		"chat_id text":  `{"chat_id":"222"}`,
-		"unknown key":   `{"chat_id":222,"token":"x"}`,
-		"http api_url":  `{"chat_id":222,"api_url":"http://api.example.com"}`,
-		"api_url query": `{"chat_id":222,"api_url":"https://api.telegram.org/?x=1"}`,
+		"none":                      ``,
+		"no chat_id":                `{}`,
+		"chat_id 0":                 `{"chat_id":0}`,
+		"chat_id text":              `{"chat_id":"222"}`,
+		"unknown key":               `{"chat_id":222,"token":"x"}`,
+		"http api_url":              `{"chat_id":222,"api_url":"http://api.example.com"}`,
+		"api_url query":             `{"chat_id":222,"api_url":"https://api.telegram.org/?x=1"}`,
+		"chat_id and private chats": `{"chat_id":222,"private_chats":true}`,
+		"private chats false":       `{"private_chats":false}`,
+		"private chats text":        `{"private_chats":"true"}`,
 	} {
 		in := good
 		in.Settings = []byte(settings)

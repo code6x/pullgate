@@ -115,12 +115,13 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 	st.InProgress = &state.InProgress{Phase: "apply", SHA: sha, OldSHA: sha, Started: e.now(), Deployment: dep}
 	if err := e.Dir.Save(st); err != nil {
 		st.InProgress = nil
-		return "", err
+		return "", e.notStarted(st, q, err)
 	}
 	// The same events as an apply, with sha = old_sha (DESIGN.md section
 	// 28).
-	e.emit(sink.Approved, sink.Data{SHA: sha, OldSHA: sha})
-	e.emit(sink.ApplyStarted, sink.Data{SHA: sha, OldSHA: sha, Deployment: dep})
+	who := e.approverOf(sha)
+	e.emit(sink.Approved, sink.Data{SHA: sha, OldSHA: sha, Approver: who})
+	e.emit(sink.ApplyStarted, sink.Data{SHA: sha, OldSHA: sha, Deployment: dep, Approver: who})
 	t, err := e.newTrees()
 	if err != nil {
 		return "", err
@@ -138,7 +139,7 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 		e.emit(sink.Applied, sink.Data{SHA: sha, OldSHA: sha, Deployment: dep})
 		e.clearDrift()
 		e.Log.Info("applied again", "sha", sha)
-		e.reply(q.ID, withReport("✅ Applied "+code(sha)+" again. The next drift run checks the host.", report))
+		e.reply(q.ID, e.withHost(ctx, withReport("✅ Applied "+code(sha)+" again"+by(who)+". The next drift run checks the host.", report)))
 		return Applied, nil
 	}
 	st.Held, st.InProgress = sha, nil
@@ -147,7 +148,7 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 	}
 	e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: sha, Deployment: dep, Outcome: sink.OutcomeHeld})
 	e.Log.Error("the apply of the same commit again failed; it is held", "sha", sha)
-	e.reply(q.ID, withReport("❌ The apply of "+code(sha)+" again failed ("+message.Reason(err.Error())+"). No rollback: there is no older commit to go to. It is held, and the applied commit stays "+code(sha)+". A newer commit will be asked, so you can fix it forward.", report))
+	e.reply(q.ID, e.withHost(ctx, withReport("❌ The apply of "+code(sha)+" again failed ("+message.Reason(err.Error())+"). No rollback: there is no older commit to go to. It is held, and the applied commit stays "+code(sha)+". A newer commit will be asked, so you can fix it forward.", report)))
 	return Held, nil
 }
 

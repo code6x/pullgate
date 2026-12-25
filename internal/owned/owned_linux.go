@@ -40,19 +40,34 @@ func FileHash(path string, uid uint32) (string, error) {
 }
 
 // ListenerHash hashes listener.toml without its comments and without the
-// [updates] table: the owner may edit [updates] by hand (DESIGN.md
-// section 15), so it is not drift.
+// [updates], [host_check], [reboot] and [add] tables: the owner may edit
+// them by hand (DESIGN.md sections 15, 32, 33 and 34), so they are not
+// drift. Doctor
+// checks their values instead.
 func ListenerHash(data []byte) (string, error) {
+	t, err := ListenerText(data)
+	if err != nil {
+		return "", err
+	}
+	return Hash([]byte(t)), nil
+}
+
+// ListenerText is the text that ListenerHash hashes: every setting of
+// listener.toml that the baseline covers, as TOML.
+func ListenerText(data []byte) (string, error) {
 	var t map[string]any
 	if _, err := toml.Decode(string(data), &t); err != nil {
 		return "", errors.New("not valid TOML")
 	}
 	delete(t, "updates")
+	delete(t, "host_check")
+	delete(t, "reboot")
+	delete(t, "add")
 	var b bytes.Buffer
 	if err := toml.NewEncoder(&b).Encode(t); err != nil {
 		return "", err
 	}
-	return Hash(b.Bytes()), nil
+	return b.String(), nil
 }
 
 // ListenerHashes are the hashes that match listener.toml: ListenerHash,
@@ -71,6 +86,9 @@ func ListenerHashes(data []byte) ([]string, error) {
 		return nil, errors.New("not valid TOML")
 	}
 	delete(t, "updates")
+	delete(t, "host_check")
+	delete(t, "reboot")
+	delete(t, "add")
 	if !oldForm(t) {
 		return []string{h}, nil
 	}
@@ -96,7 +114,7 @@ func oldForm(t map[string]any) bool {
 	id, _ := ap["id"].(string)
 	owner, err := strconv.ParseInt(id, 10, 64)
 	if ch["name"] != config.LegacyChannel || ch["plugin"] != config.ChannelTelegram || !okChat || err != nil || owner <= 0 ||
-		strconv.FormatInt(owner, 10) != id || ap["name"] != config.LegacyApprover || ap["channel"] != config.LegacyChannel || ap["update"] != true || len(ap) != 4 {
+		strconv.FormatInt(owner, 10) != id || ap["name"] != config.LegacyApprover || ap["channel"] != config.LegacyChannel || ap["update"] != true || !ownerKeys(ap) {
 		return false
 	}
 	for k := range ch {
@@ -119,6 +137,16 @@ func oldForm(t map[string]any) bool {
 		t["token_file"] = f
 	}
 	return true
+}
+
+// ownerKeys: the approver of the old keys has name, channel, id and
+// update = true, and, as the new form writes it since /reboot (DESIGN.md
+// section 33), reboot = true.
+func ownerKeys(ap map[string]any) bool {
+	if r, ok := ap["reboot"]; ok {
+		return r == true && len(ap) == 5
+	}
+	return len(ap) == 4
 }
 
 // ListenerFileHashes is ListenerHashes of a file, read as FileHash reads.

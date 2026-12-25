@@ -41,8 +41,17 @@ type Server struct {
 	wake    chan struct{}
 	// Refuse makes sendMessage fail with this error code (400: for good).
 	Refuse int
+	// RefuseChats makes sendMessage fail in one chat with an error code.
+	RefuseChats map[int64]int
+	// RefuseEdits is RefuseChats for editMessageText.
+	RefuseEdits map[int64]int
 	// NoChat makes getChat fail, as for a chat the bot cannot reach.
 	NoChat bool
+	// BotID is the ID that getMe gives; 0 is 1.
+	BotID int64
+	// ChatTypes is the type that getChat gives for a chat; "private" if
+	// it is not here.
+	ChatTypes map[int64]string
 	// Menus holds the command menu of each chat scope, by chat ID.
 	Menus map[int64][]telegram.BotCommand
 	// SetMenus counts the setMyCommands calls.
@@ -76,16 +85,26 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	str := func(k string) string { v, _ := req[k].(string); return v }
 	switch method {
 	case "getMe":
-		writeJSON(w, map[string]any{"ok": true, "result": telegram.User{ID: 1, IsBot: true, Username: "example_bot"}})
+		s.mu.Lock()
+		id := s.BotID
+		s.mu.Unlock()
+		if id == 0 {
+			id = 1
+		}
+		writeJSON(w, map[string]any{"ok": true, "result": telegram.User{ID: id, IsBot: true, Username: "example_bot"}})
 	case "getChat":
 		s.mu.Lock()
 		no := s.NoChat
+		typ := s.ChatTypes[num("chat_id")]
 		s.mu.Unlock()
 		if no {
 			writeJSON(w, map[string]any{"ok": false, "error_code": 400, "description": "Bad Request: chat not found"})
 			return
 		}
-		writeJSON(w, map[string]any{"ok": true, "result": map[string]any{"id": num("chat_id"), "type": "private"}})
+		if typ == "" {
+			typ = "private"
+		}
+		writeJSON(w, map[string]any{"ok": true, "result": map[string]any{"id": num("chat_id"), "type": typ}})
 	case "getMyCommands", "setMyCommands":
 		s.menu(w, method, req)
 	case "deleteWebhook":
@@ -141,6 +160,12 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		if out == nil {
 			out = []telegram.Update{}
 		}
+		// Like Telegram: "limit" updates, 1 to 100, 100 without it.
+		limit := int(num("limit"))
+		if limit < 1 || limit > 100 {
+			limit = 100
+		}
+		out = out[:min(len(out), limit)]
 		writeJSON(w, map[string]any{"ok": true, "result": out})
 	case "sendMessage", "editMessageText":
 		s.mu.Lock()
@@ -151,11 +176,22 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sent := Sent{Method: method, Chat: num("chat_id"), Text: str("text")}
+		refuse := s.RefuseChats
+		if method == "editMessageText" {
+			refuse = s.RefuseEdits
+		}
+		if code := refuse[sent.Chat]; code != 0 {
+			s.mu.Unlock()
+			writeJSON(w, map[string]any{"ok": false, "error_code": code, "description": "refused by the fake for this chat"})
+			return
+		}
 		if rm, ok := req["reply_markup"].(map[string]any); ok {
 			if kb, ok := rm["inline_keyboard"].([]any); ok && len(kb) > 0 {
 				for _, b := range kb[0].([]any) {
 					bm := b.(map[string]any)
-					sent.Buttons = append(sent.Buttons, telegram.Button{Text: bm["text"].(string), CallbackData: bm["callback_data"].(string)})
+					data, _ := bm["callback_data"].(string)
+					link, _ := bm["url"].(string)
+					sent.Buttons = append(sent.Buttons, telegram.Button{Text: bm["text"].(string), CallbackData: data, URL: link})
 				}
 			}
 		}

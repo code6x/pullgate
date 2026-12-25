@@ -33,11 +33,15 @@ esac
 const fakeSystemctl = `#!/bin/sh
 printf 'systemctl %s [%s]\n' "$*" "$(ls "$FAKE_DEST" 2>/dev/null | tr '\n' ' ')" >>"$FAKE_LOG"
 case "$1" in
+daemon-reload) [ -z "$FAKE_CRASH" ] || kill -KILL "$PPID" ;;
+start|restart) [ "$3" != "$FAKE_FAIL_UNIT" ] || exit 1; [ -z "$FAKE_BLOCK" ] || mkdir -p "$FAKE_BLOCK"; echo active >"$FAKE_ACTIVE/$3" ;;
+stop) case " $FAKE_NO_STOP " in *" $3 "*) echo "Failed to stop $3: Unit $3 not loaded." >&2; exit 5 ;; esac ;;
 is-active) for a; do u=$a; done; if [ -f "$FAKE_ACTIVE/$u" ]; then cat "$FAKE_ACTIVE/$u"; else echo active; fi ;;
 is-enabled) echo "${FAKE_TIMER:-disabled}" ;;
 show) for a; do u=$a; done
 	case " $* " in
 	*" LoadState "*) if [ -f "$FAKE_SHOW/$u.state" ]; then cat "$FAKE_SHOW/$u.state"; else echo not-found; fi ;;
+	*" ActiveState "*) if [ -f "$FAKE_SHOW/$u.active" ]; then cat "$FAKE_SHOW/$u.active"; else echo inactive; fi ;;
 	*" SourcePath "*) [ ! -f "$FAKE_SHOW/$u.src" ] || cat "$FAKE_SHOW/$u.src" ;;
 	esac ;;
 esac
@@ -247,13 +251,23 @@ func TestQuadletSummary(t *testing.T) {
 		"web.container": ctr(d1, "Environment=PASSWORD=hunter2\n"),
 		"gone.network":  "[Network]\n",
 	})
-	tr := q.tree(map[string]string{
+	files := map[string]string{
 		"web.container": ctr(d2, "Environment=PASSWORD=s3cret-new\nPublishPort=80:80\nNetwork=othernet\nVolume=systemd-other-db:/db\n"),
 		"root.container": ctr(d3, "PodmanArgs=--privileged\nAddCapability=NET_ADMIN\nSecurityLabelDisable=true\nNetwork=host\nUserNS=host\n"+
-			"Volume=/:/host\nVolume=/etc:/hetc:ro\nVolume=/root:/r\nMount=type=bind,source=/run/podman/podman.sock,destination=/p\n") +
-			"[Service]\nExecStartPre=/bin/true\nExecStartPost=/bin/true\nExecStop=/bin/true\nExecReload=/bin/true\n",
-	})
-	out, code := q.run("summary", map[string]string{"PULLGATE_TREE": tr, "PULLGATE_OLD_TREE": old})
+			"") + "[Service]\nExecStartPre=/bin/true\nExecStartPost=/bin/true\nExecStop=/bin/true\nExecReload=/bin/true\n",
+	}
+	out, code := q.run("summary", map[string]string{"PULLGATE_TREE": q.tree(files), "PULLGATE_OLD_TREE": old})
+	// The mounts in a summary of their own: more than 10 warnings are joined.
+	files = map[string]string{"web.container": files["web.container"], "mounts.container": ctr(d3, "Volume=/:/host\nVolume=/etc:/hetc:ro\nVolume=/root:/r\nMount=type=bind,source=/run/podman/podman.sock,destination=/p\n")}
+	out2, code2 := q.run("summary", map[string]string{"PULLGATE_TREE": q.tree(files), "PULLGATE_OLD_TREE": old})
+	if code2 != 0 {
+		t.Fatalf("code %d:\n%s", code2, out2)
+	}
+	for _, want := range []string{"/\n", "/etc\n", "/root\n", "/run/podman/podman.sock\n"} {
+		if !strings.Contains(out2, "WARN: mounts.container: a bind mount of "+want) {
+			t.Errorf("no mount of %q in:\n%s", want, out2)
+		}
+	}
 	if code != 0 {
 		t.Fatalf("code %d:\n%s", code, out)
 	}
@@ -271,10 +285,6 @@ func TestQuadletSummary(t *testing.T) {
 		"WARN: root.container: [Service] ExecStartPost=",
 		"WARN: root.container: [Service] ExecStop=",
 		"WARN: root.container: [Service] ExecReload=",
-		"WARN: root.container: a bind mount of /\n",
-		"WARN: root.container: a bind mount of /etc",
-		"WARN: root.container: a bind mount of /root",
-		"WARN: root.container: a bind mount of /run/podman/podman.sock",
 		"WARN: web.container: Network=othernet (not a file of the repo)",
 		"WARN: web.container: Volume=systemd-other-db:... (a named volume that is not a file of the repo)",
 	} {
@@ -603,5 +613,248 @@ func TestQuadletFetch(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(res.Dir, p)); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestQuadletRetryFailedStart(t *testing.T) {
+	q := newQuadletHost(t, "")
+	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")}), "PULLGATE_SHA": sha1, "FAKE_FAIL_UNIT": "web.service"}
+	if out, c := q.run("apply", env); c == 0 {
+		t.Fatalf("accepted failed start: %s", out)
+	}
+	delete(env, "FAKE_FAIL_UNIT")
+	for i := 0; i < 2; i++ {
+		write(t, filepath.Join(q.env["FAKE_ACTIVE"], "web.service"), "failed\n", 0o644)
+		q.resetLogs()
+		if out, c := q.run("apply", env); c != 0 || !strings.Contains(q.dockerLog(), "systemctl start -- web.service") {
+			t.Fatalf("retry %d: %s\n%s", i, out, q.dockerLog())
+		}
+	}
+}
+
+func TestQuadletPending(t *testing.T) {
+	for _, failure := range []string{"restart", "crash"} {
+		t.Run(failure, func(t *testing.T) {
+			q := newQuadletHost(t, "")
+			q.env["TMPDIR"] = q.base
+			run := func(api, web string, fail bool) {
+				t.Helper()
+				q.resetLogs()
+				env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"api.container": ctr(api, ""), "web.container": ctr(web, "")}), "PULLGATE_SHA": sha1}
+				if fail {
+					if failure == "restart" {
+						env["FAKE_FAIL_UNIT"] = "api.service"
+					} else {
+						env["FAKE_CRASH"] = "1"
+					}
+				}
+				if out, c := q.run("apply", env); (c != 0) != fail {
+					t.Fatalf("exit %d: %s", c, out)
+				}
+			}
+			run(d1, d1, false)
+			run(d2, d2, true)
+			if strings.Contains(q.dockerLog(), "restart -- web.service") || !strings.Contains(string(must(os.ReadFile(filepath.Join(q.dest, "web.container")))), d2) {
+				t.Fatal("expected interrupted apply after install")
+			}
+			run(d3, d2, false)
+			if !strings.Contains(q.dockerLog(), "restart -- web.service") {
+				t.Fatal(q.dockerLog())
+			}
+			run(d3, d2, false)
+			if strings.Contains(q.dockerLog(), "restart --") {
+				t.Fatal(q.dockerLog())
+			}
+		})
+	}
+}
+
+func TestQuadletPendingScope(t *testing.T) {
+	q := newQuadletHost(t, "")
+	pending := filepath.Join(q.state, "example", "pending")
+	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"api.container": ctr(d1, ""), "web.container": ctr(d1, "")}), "PULLGATE_SHA": sha1}
+	for _, bad := range []string{"stop api.service\n", "start api.service\nrestart api.service\n", "\xff\n"} {
+		write(t, pending, bad, 0o600)
+		if out, c := q.run("apply", env); c == 0 || !strings.Contains(out, "pending") || !strings.Contains(out, "Fix: ") || strings.Contains(q.dockerLog(), "daemon-reload") {
+			t.Fatalf("%q: exit %d: %s", bad, c, out)
+		}
+	}
+	write(t, pending, "restart other.service\n", 0o600)
+	env["FAKE_FAIL_UNIT"] = "web.service"
+	if out, c := q.run("apply", env); c == 0 || strings.Contains(q.dockerLog(), "other.service") {
+		t.Fatal(out)
+	}
+	if got := string(must(os.ReadFile(pending))); got != "start web.service\n" {
+		t.Fatalf("unexpected pending actions %q", got)
+	}
+}
+
+// When the pending file cannot be written, apply fails: before the first
+// unit file, or after the start whose entry it cannot take out.
+func TestQuadletPendingNotWritable(t *testing.T) {
+	q := newQuadletHost(t, "")
+	block := filepath.Join(q.state, "example", "pending.tmp")
+	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")}), "PULLGATE_SHA": sha1, "FAKE_BLOCK": block}
+	if out, c := q.run("apply", env); c == 0 || !strings.Contains(out, "pending could not be updated") {
+		t.Fatalf("exit %d: %s", c, out)
+	}
+	env["PULLGATE_TREE"] = q.tree(map[string]string{"web.container": ctr(d2, "")})
+	q.resetLogs()
+	if out, c := q.run("apply", env); c == 0 || !strings.Contains(out, "could not write") || strings.Contains(q.dockerLog(), "daemon-reload") {
+		t.Fatalf("exit %d: %s", c, out)
+	}
+	if got := string(must(os.ReadFile(filepath.Join(q.dest, "web.container")))); !strings.Contains(got, d1) {
+		t.Fatalf("a unit file was written: %s", got)
+	}
+}
+
+// A crash after the files are written but before the owned list is: the
+// unit may run already (a reboot starts it), so a new file restarts it.
+func TestQuadletPendingBeforeOwned(t *testing.T) {
+	q := newQuadletHost(t, "")
+	write(t, filepath.Join(q.state, "example", "pending"), "start web.service\n", 0o600)
+	write(t, filepath.Join(q.dest, "web.container"), ctr(d1, ""), 0o644)
+	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d2, "")}), "PULLGATE_SHA": sha1}
+	if out, c := q.run("apply", env); c != 0 || !strings.Contains(q.dockerLog(), "systemctl restart -- web.service") {
+		t.Fatalf("exit %d: %s\n%s", c, out, q.dockerLog())
+	}
+}
+
+// An apply that stops after it wrote a new unit file and before the final
+// owned list: the rollback removes the file, although systemd never knew
+// its unit.
+func TestQuadletRollbackAfterAHalfInstall(t *testing.T) {
+	q := newQuadletHost(t, "")
+	old := map[string]string{"web.container": ctr(d1, "")}
+	if out, c := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(old)}); c != 0 {
+		t.Fatalf("apply: %d\n%s", c, out)
+	}
+	// The write of zz.container fails, after new.container and web.container.
+	block := filepath.Join(q.dest, ".zz.container.tmp")
+	if err := os.Mkdir(block, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	next := map[string]string{"new.container": ctr(d2, ""), "web.container": ctr(d2, ""), "zz.container": ctr(d2, "")}
+	if out, c := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(next)}); c == 0 {
+		t.Fatalf("the apply did not stop:\n%s", out)
+	}
+	if _, err := os.Stat(filepath.Join(q.dest, "new.container")); err != nil {
+		t.Fatalf("the test needs new.container on the host: %v", err)
+	}
+	if err := os.Remove(block); err != nil {
+		t.Fatal(err)
+	}
+	// What a kill in the middle of a write leaves.
+	write(t, block, "half", 0o644)
+
+	out, c := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(old), "PULLGATE_ROLLBACK": "1", "FAKE_NO_STOP": "new.service zz.service"})
+	if c != 0 {
+		t.Fatalf("rollback: %d\n%s", c, out)
+	}
+	if got := dirNames(t, q.dest); got != "web.container" {
+		t.Fatalf("files after the rollback: %q", got)
+	}
+	if got := string(must(os.ReadFile(filepath.Join(q.dest, "web.container")))); got != old["web.container"] {
+		t.Fatalf("web.container after the rollback:\n%s", got)
+	}
+	if got := string(must(os.ReadFile(filepath.Join(q.state, "example", "owned")))); got != "web.container\n" {
+		t.Fatalf("owned after the rollback: %q", got)
+	}
+}
+
+func dirNames(t *testing.T, dir string) string {
+	t.Helper()
+	es, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range es {
+		names = append(names, e.Name())
+	}
+	return strings.Join(names, " ")
+}
+
+// A stop that fails is fine only for a unit that systemd does not know
+// and that does not run.
+func TestQuadletStopFails(t *testing.T) {
+	for _, c := range []struct {
+		name, load, active string
+		ok                 bool
+	}{
+		{"not known", "not-found", "inactive", true},
+		{"a file that systemd refuses", "bad-setting", "inactive", true},
+		{"a file that cannot be loaded", "error", "inactive", true},
+		{"a refused file, but the unit runs", "bad-setting", "active", false},
+		{"loaded", "loaded", "active", false},
+		{"not known, but it runs", "not-found", "active", false},
+		{"no answer", "", "", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			q := newQuadletHost(t, "")
+			if out, code := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, ""), "old.container": ctr(d1, "")})}); code != 0 {
+				t.Fatalf("apply: %d\n%s", code, out)
+			}
+			write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.state"), c.load+"\n", 0o644)
+			write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.active"), c.active+"\n", 0o644)
+			write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.src"), filepath.Join(q.dest, "old.container")+"\n", 0o644)
+			out, code := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")}), "FAKE_NO_STOP": "old.service"})
+			want := "web.container"
+			if !c.ok {
+				want = "old.container web.container"
+			}
+			if (code == 0) != c.ok || dirNames(t, q.dest) != want {
+				t.Fatalf("code %d, files %q, want %q:\n%s", code, dirNames(t, q.dest), want, out)
+			}
+			if !c.ok && !strings.Contains(out, "systemctl stop old.service failed") {
+				t.Fatalf("output:\n%s", out)
+			}
+		})
+	}
+}
+
+// An owned list that cannot be read is not an empty one.
+func TestQuadletOwnedNotReadable(t *testing.T) {
+	q := newQuadletHost(t, "")
+	if err := os.MkdirAll(filepath.Join(q.state, "example", "owned"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out, c := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")})})
+	if c == 0 || !strings.Contains(out, "cannot read") || dirNames(t, q.dest) != "" {
+		t.Fatalf("code %d:\n%s", c, out)
+	}
+}
+
+// The owned list names a file that was never written, and the host has a
+// unit of that name since: apply does not stop it.
+func TestQuadletDoesNotStopAUnitOfTheHost(t *testing.T) {
+	q := newQuadletHost(t, "")
+	write(t, filepath.Join(q.state, "example", "owned"), "old.container\nweb.container\n", 0o644)
+	write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.state"), "loaded\n", 0o644)
+	write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.active"), "active\n", 0o644)
+	out, c := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")})})
+	if c != 0 {
+		t.Fatalf("apply: %d\n%s", c, out)
+	}
+	if strings.Contains(q.dockerLog(), "systemctl stop") {
+		t.Fatalf("a unit of the host was stopped:\n%s", q.dockerLog())
+	}
+	if got := string(must(os.ReadFile(filepath.Join(q.state, "example", "owned")))); got != "web.container\n" {
+		t.Fatalf("owned: %q", got)
+	}
+}
+
+// unit_dir with slashes too many is the same folder: the unit of a removed
+// file is still ours, and it is stopped.
+func TestQuadletStopsWithSlashesInUnitDir(t *testing.T) {
+	q := newQuadletHost(t, "")
+	b := string(must(os.ReadFile(q.settings)))
+	write(t, q.settings, strings.Replace(b, `unit_dir = "`+q.unitDir+`"`, `unit_dir = "`+filepath.Dir(q.unitDir)+"//"+filepath.Base(q.unitDir)+`/"`, 1), 0o644)
+	write(t, filepath.Join(q.state, "example", "owned"), "old.container\nweb.container\n", 0o644)
+	write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.state"), "loaded\n", 0o644)
+	write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.src"), filepath.Join(q.dest, "old.container")+"\n", 0o644)
+	out, c := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")})})
+	if c != 0 || !strings.Contains(q.dockerLog(), "systemctl stop -- old.service") {
+		t.Fatalf("apply: %d\n%s\n%s", c, out, q.dockerLog())
 	}
 }

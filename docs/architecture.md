@@ -94,6 +94,15 @@ same way:
   ([#131](https://github.com/code6x/pullgate/issues/131));
 - an apply that ends with a reboot: the part of
   [#88](https://github.com/code6x/pullgate/issues/88) that is in core.
+- the host check and its heartbeat: one check of the whole host after
+  each apply, after a boot and on a timer
+  ([DESIGN.md section 32](../DESIGN.md#32-the-host-check-host_check)).
+  It decides what watches the host, so it is set only by root.
+- a reboot of the host with a tap (`/reboot`), and the "Up again"
+  message after the boot
+  ([DESIGN.md section 33](../DESIGN.md#33-reboot-with-a-tap-reboot)).
+  It decides who may reboot, so the flag and the command are set only by
+  root.
 
 **The test for a new feature:** if it decides **whether** something runs,
 or **who** may say so, it is core. If it decides **how** something is

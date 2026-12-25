@@ -72,7 +72,10 @@ type Update struct {
 // Button is an inline keyboard button.
 type Button struct {
 	Text         string `json:"text"`
-	CallbackData string `json:"callback_data"`
+	CallbackData string `json:"callback_data,omitempty"`
+	// URL makes a link button (the signing page, DESIGN.md section 30);
+	// then CallbackData is empty.
+	URL string `json:"url,omitempty"`
 }
 
 // APIError is an error answer of the Bot API.
@@ -96,6 +99,22 @@ type answer struct {
 	Description string          `json:"description"`
 }
 
+// maxAnswer is the most of one answer that the client reads.
+const maxAnswer = 4 << 20
+
+// updatesLimit is the most updates that one getUpdates call asks for.
+// Anyone can write to a bot, so the largest answer must fit maxAnswer:
+// 4 MiB / 20 leaves 209715 bytes for each update. The largest text has
+// 4096 UTF-16 units, at most 6 bytes each on the wire (\uXXXX), so 24576
+// bytes; a reply brings the text of the other message too (49152 bytes),
+// and a quote of 1024 units (6144 bytes). The rest is room for the links
+// and other fields of a message. Without a limit Telegram gives up to 100
+// updates.
+const updatesLimit = 20
+
+// errTooLong is an answer longer than maxAnswer.
+var errTooLong = errors.New("the answer is longer than 4 MiB, so it was not read")
+
 func (c *Client) call(ctx context.Context, method string, req, resp any) error {
 	body, err := json.Marshal(req)
 	if err != nil {
@@ -115,9 +134,12 @@ func (c *Client) call(ctx context.Context, method string, req, resp any) error {
 		return fmt.Errorf("telegram %s: %s", method, c.hide(err.Error()))
 	}
 	defer func() { _ = res.Body.Close() }()
-	b, err := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+	b, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
 	if err != nil {
 		return fmt.Errorf("telegram %s: read: %s", method, c.hide(err.Error()))
+	}
+	if len(b) > maxAnswer {
+		return fmt.Errorf("telegram %s: %w", method, errTooLong)
 	}
 	var a answer
 	if err := json.Unmarshal(b, &a); err != nil {
@@ -167,12 +189,21 @@ func (c *Client) DeleteWebhook(ctx context.Context) error {
 	return c.call(ctx, "deleteWebhook", map[string]any{"drop_pending_updates": false}, nil)
 }
 
-// GetUpdates long-polls for button taps and messages (for /check).
+// GetUpdates long-polls for button taps and messages (for /check). It
+// returns at most updatesLimit updates; the next call gets the rest. When
+// an answer is still too long, it asks for one update alone, so no
+// message can hold up the updates after it.
 func (c *Client) GetUpdates(ctx context.Context, offset int64, timeout int) ([]Update, error) {
-	var ups []Update
-	err := c.call(ctx, "getUpdates", map[string]any{
-		"offset": offset, "timeout": timeout, "allowed_updates": []string{"callback_query", "message"},
-	}, &ups)
+	get := func(limit int) (ups []Update, err error) {
+		err = c.call(ctx, "getUpdates", map[string]any{
+			"offset": offset, "timeout": timeout, "limit": limit, "allowed_updates": []string{"callback_query", "message"},
+		}, &ups)
+		return ups, err
+	}
+	ups, err := get(updatesLimit)
+	if errors.Is(err, errTooLong) {
+		return get(1)
+	}
 	return ups, err
 }
 

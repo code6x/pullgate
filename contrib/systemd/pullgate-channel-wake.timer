@@ -1,0 +1,13 @@
+# Runs pullgate-channel-wake.service every few seconds while a channel
+# after the first runs (pullgate-channel@NAME.service pulls it in), so a
+# tap there waits at most about 10 seconds (DESIGN.md section 30).
+[Unit]
+Description=pullgate: look for the files of the other channels
+
+[Timer]
+OnActiveSec=10s
+OnUnitActiveSec=10s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

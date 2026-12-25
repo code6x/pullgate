@@ -92,7 +92,40 @@ func TestServeInFor(t *testing.T) {
 	if err != nil || len(in.Approvers) != 1 || in.Approvers[0].ID != "1" || string(in.Settings) != `{"chat_id":5}` || in.SecretFile != l.TokenFile || len(in.Instances) != 2 {
 		t.Fatalf("%+v %v", in, err)
 	}
+	if in.HostCheck {
+		t.Fatal("host_check is set with no [host_check] table")
+	}
+	l.HostCheck = &config.HostCheck{Command: []string{"/usr/local/sbin/host-check"}}
+	if in, err := ServeInFor(l, "telegram"); err != nil || !in.HostCheck {
+		t.Fatalf("a [host_check] table: %+v %v", in, err)
+	}
+	if in.AddFields {
+		t.Fatal("add_fields is set with [add] telegram off")
+	}
+	l.Add.Telegram = true
+	if in, err := ServeInFor(l, "telegram"); err != nil || !in.AddFields {
+		t.Fatalf("[add] telegram = true: %+v %v", in, err)
+	}
 	if _, err := ServeInFor(l, "missing"); err == nil {
 		t.Fatal("an unknown channel")
+	}
+	// A second channel never gets the secret of the first.
+	l.Channels = append(l.Channels, config.Channel{Name: "tg2", Plugin: Telegram, User: "pullgate-tg2"})
+	t.Setenv("CREDENTIALS_DIRECTORY", "/run/credentials/pullgate-channel@tg2.service")
+	in, err = ServeInFor(l, "tg2")
+	if err != nil || in.SecretFile != "/run/credentials/pullgate-channel@tg2.service/bot-token" || in.SpoolDir != "/var/spool/pullgate/_channels/2" ||
+		in.StateFile != "/var/lib/pullgate-channel-tg2/state.json" || len(in.Approvers) != 0 {
+		t.Fatalf("%+v %v", in, err)
+	}
+	if in.HostCheck {
+		t.Fatal("the notices of the host check go only to the first channel")
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	if in, err = ServeInFor(l, "tg2"); err != nil || in.SecretFile != "" {
+		t.Fatalf("without a credential or secret_file, no secret: %+v %v", in, err)
+	}
+	l.Channels[1].SecretFile = "/etc/pullgate/tg2-token"
+	if in, err = ServeInFor(l, "tg2"); err != nil || in.SecretFile != "/etc/pullgate/tg2-token" {
+		t.Fatalf("%+v %v", in, err)
 	}
 }

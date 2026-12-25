@@ -168,7 +168,7 @@ func TestExecPrepare(t *testing.T) {
 		t.Fatal("the open file is not the plugin")
 	}
 	// Root made the channel's spool folders, also of the updates.
-	for _, n := range []string{"config-repo", spool.SelfName} {
+	for _, n := range []string{"config-repo", spool.SelfName, spool.RebootName, spool.AddName} {
 		if _, err := os.Stat(filepath.Join(f.dir, "spool", n, "inbox")); err != nil {
 			t.Errorf("the spool of %s: %v", n, err)
 		}
@@ -178,6 +178,36 @@ func TestExecPrepare(t *testing.T) {
 	}
 	if !slices.Contains(f.e.Hidden(), f.e.ConfigDir) || !slices.Contains(f.e.Hidden(), f.e.StateDir) || !slices.Contains(f.e.Hidden(), f.e.SpoolDir) {
 		t.Fatalf("hidden %v", f.e.Hidden())
+	}
+}
+
+// With a [host_check] table, the channel is told so and gets the spool
+// folder _host of the host check's notices (DESIGN.md section 32);
+// without one, it gets neither.
+func TestExecPrepareHostCheck(t *testing.T) {
+	for _, on := range []bool{false, true} {
+		f := newExec(t)
+		if on {
+			b, err := os.ReadFile(filepath.Join(f.dir, "etc", "listener.toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.write("etc/listener.toml", string(b)+"\n[host_check]\ncommand = [\"/usr/local/sbin/host-check\"]\n", 0o600)
+		}
+		p, err := f.e.Prepare(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = p.File.Close()
+		in, err := ReadServeIn(bytes.NewReader(p.Request))
+		if err != nil {
+			t.Fatal(err)
+		}
+		host := filepath.Join(f.dir, "spool", spool.HostName)
+		_, statErr := os.Stat(filepath.Join(host, "outbox"))
+		if in.HostCheck != on || slices.Contains(p.Spool, host) != on || slices.Contains(p.Writable, host) != on || (statErr == nil) != on {
+			t.Fatalf("host_check %v: serve data %v, spool %v, writable %v, outbox %v", on, in.HostCheck, p.Spool, p.Writable, statErr)
+		}
 	}
 }
 
@@ -276,5 +306,71 @@ func TestUseRunningBinary(t *testing.T) {
 	}
 	if cat.Plugins[0].Path != exe || cat.Plugins[1].Path != "/opt/channel-two" || cat.Plugins[2].Path != "/usr/local/bin/pullgate" {
 		t.Fatalf("%+v", cat.Plugins)
+	}
+}
+
+// TestExecSecondChannel: channel-exec NAME of a channel after the first
+// runs it as that channel's user, with its own spool, state and secret,
+// never the first channel's (DESIGN.md section 30, "More than one
+// channel").
+func TestExecSecondChannel(t *testing.T) {
+	f := newExec(t)
+	p := filepath.Join(f.dir, "etc", "listener.toml")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Replace(string(b), "[updates]", `[[channel]]
+name = "tg2"
+plugin = "code6x.pullgate/channel-telegram"
+settings = { chat_id = 333 }
+
+[[approver]]
+name = "second"
+channel = "tg2"
+id = "444"
+
+[updates]`, 1) + "\n[host_check]\ncommand = [\"/usr/local/sbin/host-check\"]\n"
+	f.write("etc/listener.toml", body, 0o600)
+	f.e.Name = "tg2"
+	if os.Geteuid() != 0 {
+		// Not root: the run as another user is refused, and the error
+		// shows that channel-exec runs the channel as its own user, not
+		// as the user of the catalog. ServeInFor's test checks the rest.
+		if _, err := f.e.Prepare(context.Background()); err == nil || !strings.Contains(err.Error(), `"pullgate-tg2"`) {
+			t.Fatalf("the second channel must run as its own user: %v", err)
+		}
+		return
+	}
+	t.Setenv("CREDENTIALS_DIRECTORY", "")
+	pr, err := f.e.Prepare(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pr.File.Close() }()
+	in, err := ReadServeIn(bytes.NewReader(pr.Request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(f.dir, "spool", "_channels", "2")
+	if in.Channel != "tg2" || len(in.Approvers) != 1 || in.Approvers[0].ID != "444" || in.SpoolDir != base ||
+		in.StateFile != filepath.Join(f.dir, "pullgate-channel-tg2", "state.json") || in.SecretFile != "" {
+		t.Fatalf("serve data %+v", in)
+	}
+	if own, err := user.Lookup("pullgate-tg2"); err == nil && fmt.Sprint(pr.Cred.UID) != own.Uid {
+		t.Fatalf("the channel must run as its own user: uid %d", pr.Cred.UID)
+	}
+	for _, n := range []string{"config-repo", spool.SelfName, spool.RebootName, spool.AddName} {
+		if _, err := os.Stat(filepath.Join(base, n, "inbox")); err != nil {
+			t.Errorf("the spool of %s: %v", n, err)
+		}
+		if !slices.Contains(pr.Writable, filepath.Join(base, n)) || slices.Contains(pr.Writable, filepath.Join(f.dir, "spool", n)) {
+			t.Fatalf("the channel may write only its own spool: %v", pr.Writable)
+		}
+	}
+	// The notices of the host check go only to the first channel.
+	host := filepath.Join(base, spool.HostName)
+	if _, err := os.Stat(host); in.HostCheck || err == nil || slices.Contains(pr.Spool, host) || slices.Contains(pr.Writable, host) {
+		t.Fatalf("a second channel got the host check: serve data %v, folder %v, spool %v, writable %v", in.HostCheck, err, pr.Spool, pr.Writable)
 	}
 }

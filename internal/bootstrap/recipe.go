@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -31,6 +32,7 @@ type recipeRun struct {
 	dir     string                      // the version folder
 	picks   map[string]*recipe.Instance // by --instance name
 	configs map[string][]byte           // the config from the template, by --instance name
+	notes   map[string][]string         // what a rewrite kept against the template, or lost, by --instance name
 }
 
 // local is what an instance's config is made with: from the command
@@ -38,6 +40,7 @@ type recipeRun struct {
 type local struct {
 	url, branch, key, knownHosts, checkUser, dir string
 	kept                                         *config.Instance // the NAME.toml that is there, or nil
+	limits                                       map[string]any   // the [limits] keys that kept sets itself, with no defaults
 }
 
 // SetupTimeout is the most a recipe's setup may run.
@@ -96,6 +99,9 @@ func (o *Options) locals() error {
 			}
 			// A kept config keeps its folder and its key (recipe update
 			// and recipe use too).
+			if l.limits, err = limitsOf(c.Path); err != nil {
+				return fmt.Errorf("--instance %s: the [limits] of %s cannot be read: %w. Fix: correct it, or move it away so bootstrap writes a new one", in.Name, c.Path, err)
+			}
 			l.url, l.branch, l.key, l.knownHosts, l.checkUser, l.dir, l.kept = c.Repo.URL, c.Repo.Branch, c.Repo.DeployKey, c.Repo.KnownHosts, c.Commands.CheckUser, c.Repo.Dir, c
 		}
 		for k, v := range map[string]string{"@NAME@": in.Name, "@HOST@": o.host(), "@REPO_URL@": l.url, "@BRANCH@": l.branch} {
@@ -280,6 +286,16 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 			t["approval_level"] = l.kept.ApprovalLevel
 		}
 	}
+	if l.kept != nil {
+		notes, err := l.keepSafety(t, table)
+		if err != nil {
+			return nil, err
+		}
+		if rr.notes == nil {
+			rr.notes = map[string][]string{}
+		}
+		rr.notes[name] = notes
+	}
 	if l.kept != nil && l.kept.Commands.Systemd() {
 		// The owner chose the systemd sandbox of check and summary: a
 		// rewrite from the recipe never makes it weaker. A recipe may set
@@ -299,6 +315,10 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 		if k.CheckTasks != nil {
 			cmds["check_tasks"] = int64(*k.CheckTasks)
 		}
+	}
+	if l.kept != nil && l.kept.Listener.User != config.DefaultListenerUser {
+		// Host config: the user whose approvals root takes.
+		t["listener"] = map[string]any{"user": l.kept.Listener.User}
 	}
 	if l.kept != nil && l.kept.GitHub != nil {
 		// Host config, not recipe config: a rewrite keeps it as it is.
@@ -333,13 +353,87 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 	return b.Bytes(), nil
 }
 
+// limitsOf reads the [limits] keys that a config sets. The config was
+// loaded already, so its keys and types are checked.
+func limitsOf(path string) (map[string]any, error) {
+	b, err := os.ReadFile(path) //nolint:gosec // root's own config folder
+	if err != nil {
+		return nil, err
+	}
+	var c struct {
+		Limits map[string]any `toml:"limits"`
+	}
+	if err := toml.Unmarshal(b, &c); err != nil {
+		return nil, err
+	}
+	return c.Limits, nil
+}
+
+// keepSafety keeps on_failure = "pause" and the [limits] of the config
+// that is there in t, the config from the template (DESIGN.md section 20
+// step 3). It returns a line for each value that the owner may not expect.
+func (l *local) keepSafety(t map[string]any, table func(string) (map[string]any, error)) ([]string, error) {
+	var notes []string
+	// The owner's app may not be safe to roll back: a rewrite never turns
+	// a pause into a rollback. A pause of the template wins too, and no
+	// on_failure at all is a pause.
+	if v := t["on_failure"]; l.kept.OnFailure == config.OnFailurePause && v != nil && v != config.OnFailurePause {
+		notes = append(notes, fmt.Sprintf("on_failure = \"pause\" is kept (the recipe has %#v).", v))
+		t["on_failure"] = config.OnFailurePause
+	}
+	limits, err := table("limits")
+	if err != nil {
+		return nil, err
+	}
+	if len(limits) == 0 {
+		defer func() {
+			if len(limits) == 0 {
+				delete(t, "limits") // table made it, and nothing came in
+			}
+		}()
+	}
+	if limits["allow_older"] == true && l.limits["allow_older"] != true {
+		notes = append(notes, "[limits] allow_older = true is new: the recipe sets it. The instance can now go to an older commit. Remove it from the file if you do not want this.")
+	}
+	for _, k := range slices.Sorted(maps.Keys(l.limits)) {
+		old := l.limits[k]
+		v, set := limits[k]
+		switch {
+		case set && v == old:
+		case k == "refuse_symlinks" && old == true:
+			limits[k] = old
+			if set {
+				notes = append(notes, fmt.Sprintf("[limits] refuse_symlinks = true is kept (the recipe has %#v).", v))
+			}
+		case set:
+			notes = append(notes, fmt.Sprintf("[limits] %s = %#v is lost: the recipe sets %#v. To use the old value, set it again in the file.", k, old, v))
+		case k == "allow_older":
+			// It makes the gate weaker, so a rewrite does not carry it on.
+			if old == true {
+				notes = append(notes, "[limits] allow_older = true is lost: a rewrite never keeps it. If you still need it, set it again in the file.")
+			}
+		default:
+			limits[k] = old
+		}
+	}
+	return notes, nil
+}
+
 // recipeConfig writes NAME.toml from the template. A config that is there
 // already is kept, and the diff is shown; with --replace-config it is
 // replaced, and a backup kept. It says whether NAME.toml is now the
 // recipe's config.
 func (o *Options) recipeConfig(ctx context.Context, name string, rr *recipeRun) (bool, error) {
+	// A new instance (pullgate add) never keeps a config that came up
+	// while its setup ran.
+	if err := o.checkNew(name); err != nil {
+		return false, err
+	}
 	p := o.instanceConfig(name)
 	b := rr.configs[name]
+	if o.ReplaceSHA256 != "" {
+		return true, o.replaceConfig(ctx, name, b)
+	}
 	old, err := os.ReadFile(p) //nolint:gosec // root's own config folder
 	if err == nil {
 		if bytes.Equal(old, b) {
@@ -369,6 +463,9 @@ func (o *Options) recipeConfig(ctx context.Context, name string, rr *recipeRun) 
 		return false, err
 	}
 	o.say("Instance %s: wrote %s from the recipe (mode = \"ask\").", name, p)
+	for _, n := range rr.notes[name] {
+		o.say("Instance %s: %s", name, n)
+	}
 	return true, nil
 }
 
@@ -451,4 +548,55 @@ func Diff(a, b string) string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+// Preview is what Preflight found: the recipe, checked and unpacked, and
+// the instance of its manifest that the new instance uses.
+type Preview struct {
+	Source   recipe.Source
+	SHA256   string
+	Dir      string // the version folder of the recipe
+	Instance string // the instance of the recipe's manifest
+	Workflow string // the signer workflow that the verifier checked
+	Config   []byte // NAME.toml as it would be written
+}
+
+// Preflight runs the checks of Run for one instance from a recipe that
+// write nothing on the host but the recipe folder (and the lock file of
+// the updates): the options, the baseline of listener.toml, and the
+// recipe fetch (the URL, the gh, SHA256SUMS, the pinned SHA-256 and the
+// verifier), with the config made from the template and checked (DESIGN.md
+// section 20, steps 1 to 3). Nothing of the recipe runs. pullgate add
+// runs it before its question (DESIGN.md section 34).
+func Preflight(ctx context.Context, o *Options) (*Preview, error) {
+	if o.Recipe == "" || len(o.Instances) != 1 {
+		return nil, errors.New("preflight needs one instance and a recipe. This is a bug in pullgate")
+	}
+	name := o.Instances[0].Name
+	if err := o.checkNew(name); err != nil {
+		return nil, err
+	}
+	if err := o.check(); err != nil {
+		return nil, err
+	}
+	if err := o.checkBaseline(ctx); err != nil {
+		return nil, err
+	}
+	rr, err := o.fetchRecipe(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// Again: the config above was made from the NAME.toml of now.
+	if err := o.checkNew(name); err != nil {
+		return nil, err
+	}
+	ri := rr.picks[name]
+	if ri == nil {
+		return nil, fmt.Errorf("the recipe has no instance for %s. Fix: set recipe_instance", name)
+	}
+	wf := o.Fetcher.Workflow
+	if wf == "" {
+		wf = recipe.DefaultWorkflow
+	}
+	return &Preview{Source: rr.src, SHA256: rr.res.SHA256, Dir: rr.res.Dir, Instance: ri.Name, Workflow: wf, Config: rr.configs[name]}, nil
 }

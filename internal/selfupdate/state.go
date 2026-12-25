@@ -1,5 +1,3 @@
-//go:build linux
-
 package selfupdate
 
 import (
@@ -8,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -24,6 +21,19 @@ type Question struct {
 	SHA256  string    `json:"sha256"`
 	Asked   time.Time `json:"asked"`
 	Expires time.Time `json:"expires"`
+	// The rest of the update record (DESIGN.md section 30): the host,
+	// the version that ran when root asked, and the text it sent. Empty
+	// in a state of an older pullgate.
+	Host      string `json:"host,omitempty"`
+	Installed string `json:"installed,omitempty"`
+	Text      string `json:"text,omitempty"`
+	// Level is the level that the question needs: "signed", or "" for
+	// chat.
+	Level string `json:"level,omitempty"`
+	// Channels are the channels that got the question; root takes
+	// decisions only from them. Empty in a state of an older pullgate:
+	// then only the first channel.
+	Channels []string `json:"channels,omitempty"`
 }
 
 // InProgress is an update that has started and not ended. A crash leaves
@@ -32,6 +42,15 @@ type InProgress struct {
 	Version string    `json:"version"`
 	From    string    `json:"from"`
 	Started time.Time `json:"started"`
+	// Only on Windows, where a second process ends the update
+	// (install_windows.go): the question, the step, and the SHA-256 of
+	// the staged new and old pullgate.exe.
+	Question  int64  `json:"question,omitempty"`
+	Phase     string `json:"phase,omitempty"`
+	NewSHA256 string `json:"new_sha256,omitempty"`
+	OldSHA256 string `json:"old_sha256,omitempty"`
+	Reason    string `json:"reason,omitempty"` // why the old one comes back
+	Told      bool   `json:"told,omitempty"`   // Windows: the owner knows of the problem that keeps it
 }
 
 // State is /var/lib/pullgate/_update/state.json.
@@ -49,7 +68,7 @@ type State struct {
 func (u *Updater) stateFile() string { return filepath.Join(u.StateDir, "state.json") }
 
 func (u *Updater) load() (*State, error) {
-	b, err := os.ReadFile(u.stateFile())
+	b, err := readPrivate(u.stateFile())
 	if errors.Is(err, fs.ErrNotExist) {
 		// IDs from the clock: after the file was removed, a new question
 		// never has the ID of one that the listener still knows.

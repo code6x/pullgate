@@ -255,7 +255,8 @@ func script(t *testing.T, dir, name, body string) string {
 func TestTokenNeverLeaks(t *testing.T) {
 	f := newFx(t)
 	bin := testgit.PrivateDir(t)
-	f.o.TokenStdin = false
+	_, tty := openPty(t)
+	f.o.TokenStdin, f.o.Stdin = false, tty
 	f.o.AskPassword = []string{script(t, bin, "ask", "echo '"+token+"'\n"), "Telegram bot token:"}
 	f.o.SSHKeygen = script(t, bin, "ssh-keygen", `for a; do f=$a; done
 echo private > "$f"; echo "ssh-ed25519 AAAAexample pullgate" > "$f.pub"
@@ -413,5 +414,16 @@ func TestExistingKeyMustBeRootsFile(t *testing.T) {
 	_ = os.WriteFile(key+".pub", []byte("ssh-ed25519 AAAA x\n"), 0o600)
 	if err := f.o.deployKey(context.Background(), "config-repo", key); err == nil || !strings.Contains(err.Error(), ".pub exists") {
 		t.Fatalf("a stray .pub: %v", err)
+	}
+}
+
+// TestFingerprintsDoNotQuote: an error of a bad known_hosts names the
+// line, never its text (the file may be a secret named by mistake).
+func TestFingerprintsDoNotQuote(t *testing.T) {
+	for _, text := range []string{"secret-value\n", "host ssh-ed25519 secret-value!\n"} {
+		_, err := Fingerprints(text)
+		if err == nil || strings.Contains(err.Error(), "secret-value") || !strings.Contains(err.Error(), "line 1") {
+			t.Fatalf("%q: %v", text, err)
+		}
 	}
 }

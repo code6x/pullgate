@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -64,6 +65,8 @@ type Approver struct {
 	Name   string `json:"name"`
 	ID     string `json:"id"`
 	Update bool   `json:"update,omitempty"`
+	// Reboot: the approver may send /reboot (DESIGN.md section 33).
+	Reboot bool `json:"reboot,omitempty"`
 }
 
 // ServeIn is the data of serve. channel-exec builds it from root's
@@ -86,6 +89,15 @@ type ServeIn struct {
 	// NoUpdate is true when this host updates pullgate outside the
 	// channel (no /update).
 	NoUpdate bool `json:"no_update,omitempty"`
+	// HostCheck is true when listener.toml has a [host_check] table: the
+	// channel also sends the notices of the host check, from the spool
+	// folder _host (DESIGN.md section 32). Root makes that folder and
+	// lets the channel see it only then.
+	HostCheck bool `json:"host_check,omitempty"`
+	// AddFields is true when listener.toml has [add] telegram = true:
+	// the channel passes /add with key = value lines to root (DESIGN.md
+	// section 34). Root checks the opt-in again and decides.
+	AddFields bool `json:"add_fields,omitempty"`
 }
 
 // MaxServeIn is the largest request of serve on stdin.
@@ -98,7 +110,19 @@ func ServeInFor(l *config.Listener, name string) (ServeIn, error) {
 		return ServeIn{}, fmt.Errorf("%s: there is no [[channel]] named %q. Fix: use the name of a [[channel]] of that file", l.Path, name)
 	}
 	ch := l.Channels[i]
-	in := ServeIn{Channel: ch.Name, SecretFile: l.TokenFile, SpoolDir: l.SpoolDir, StateFile: l.StateFile}
+	in := ServeIn{Channel: ch.Name, SecretFile: l.TokenFile, SpoolDir: config.ChannelSpool(l.SpoolDir, i), StateFile: l.ChannelStateFile(i)}
+	// The notices of the host check go to the first channel only
+	// (DESIGN.md section 32).
+	in.HostCheck = i == 0 && l.HostCheck != nil
+	in.AddFields = l.Add.Telegram
+	if i > 0 {
+		// Never the secret of the first channel: its own secret_file,
+		// else the credential bot-token of its own unit.
+		in.SecretFile = ""
+		if d := os.Getenv("CREDENTIALS_DIRECTORY"); d != "" && filepath.IsAbs(d) {
+			in.SecretFile = filepath.Join(d, "bot-token")
+		}
+	}
 	for _, n := range l.Instances {
 		if !slices.Contains(in.Instances, n) {
 			in.Instances = append(in.Instances, n)
@@ -116,7 +140,7 @@ func ServeInFor(l *config.Listener, name string) (ServeIn, error) {
 	}
 	for _, a := range l.Approvers {
 		if a.Channel == name {
-			in.Approvers = append(in.Approvers, Approver{Name: a.Name, ID: a.ID, Update: a.Update})
+			in.Approvers = append(in.Approvers, Approver{Name: a.Name, ID: a.ID, Update: a.Update, Reboot: a.Reboot})
 		}
 	}
 	return in, nil

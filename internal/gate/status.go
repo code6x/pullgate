@@ -93,6 +93,9 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 	show("mode", e.Cfg.Mode)
 	show("on_failure", e.Cfg.OnFailure)
 	e.showRecipe(show)
+	if p := e.Cfg.Watch.ProblemText(); p != "" {
+		show("watch", "⚠ a wrong pattern: "+p+". Run pullgate doctor to see the fix")
+	}
 	show("applied", orNone(st.Applied))
 	if e.Cfg.Repo.Dir != "" {
 		show("dir", e.Cfg.Repo.Dir)
@@ -110,6 +113,15 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 		}
 	} else {
 		show("question", "none")
+	}
+	if d, err := e.Dir.LastDecision(); err != nil {
+		show("decision", "the record cannot be read: "+err.Error())
+	} else if d != nil {
+		who := "mode auto"
+		if d.Approver != "" {
+			who = "by " + d.Approver + " on the channel " + d.Channel
+		}
+		show("decision", fmt.Sprintf("%s of %s, %s, at %s", d.Action, d.SHA, who, d.At.Format("2006-01-02 15:04 MST")))
 	}
 	if st.Held != "" {
 		show("held", st.Held+" (the last apply failed)")

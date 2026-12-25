@@ -1065,3 +1065,97 @@ func TestPauseHasItsOwnCount(t *testing.T) {
 		t.Fatal("a minute later /pause is allowed again")
 	}
 }
+
+// TestTheTapNamesTheApprover: the edit after a tap names the approver who
+// tapped, and a later tap on the decided message tells an approver who
+// decided it. A person who is not an approver learns no name
+// (code6x/pullgate#164).
+func TestTheTapNamesTheApprover(t *testing.T) {
+	f := newL(t)
+	msg := f.ask(1, code)
+	f.tap(helper, chat, msg, "a:"+code)
+	last := f.tg.Messages()[len(f.tg.Messages())-1]
+	if last.Method != "editMessageText" || !strings.Contains(last.Text, "Apply tapped by helper. Waiting for the host.") || len(last.Buttons) != 0 {
+		t.Fatalf("the edit must name the approver and lose its buttons: %+v", last)
+	}
+	if strings.Contains(last.Text, strconv.Itoa(helper)) {
+		t.Fatalf("the edit must not show the ID: %q", last.Text)
+	}
+	f.tap(owner, chat, msg, "s:"+code)
+	if es := f.approvals(); len(es) != 1 || es[0].Approval.Action != "apply" {
+		t.Fatalf("only the first tap counts: %+v", es)
+	}
+	ans := f.tg.CallbackAnswers()
+	if got := ans[len(ans)-1]; got != "Already decided by helper." {
+		t.Fatalf("a late tap of an approver: %q", got)
+	}
+	f.tap(444, chat, msg, "s:"+code)
+	ans = f.tg.CallbackAnswers()
+	if got := ans[len(ans)-1]; got != Closed {
+		t.Fatalf("a person who is no approver learns no name: %q", got)
+	}
+	// The name is kept in memory only (the state file stays readable by
+	// an older pullgate): after a restart, the old answer.
+	f.l = &Listener{Cfg: f.l.Cfg, TG: f.l.TG, Log: f.l.Log, Now: f.l.Now}
+	if err := f.l.Load(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(f.l.Cfg.StateFile)
+	if err != nil || strings.Contains(string(b), "decided") {
+		t.Fatalf("the state file must not hold the name: %s %v", b, err)
+	}
+	f.tap(owner, chat, msg, "a:"+code)
+	ans = f.tg.CallbackAnswers()
+	if got := ans[len(ans)-1]; got != Closed {
+		t.Fatalf("a late tap after a restart: %q", got)
+	}
+}
+
+// TestASkipTapNamesTheApprover: the edit after a Skip names the approver.
+func TestASkipTapNamesTheApprover(t *testing.T) {
+	f := newL(t)
+	msg := f.ask(1, code)
+	f.tap(owner, chat, msg, "s:"+code)
+	last := f.tg.Messages()[len(f.tg.Messages())-1]
+	if last.Method != "editMessageText" || !strings.Contains(last.Text, "Skipped by owner.") {
+		t.Fatalf("the edit must name the approver: %+v", last)
+	}
+}
+
+// TestRootsEditForgetsTheName: after a tap here, root's edit (a decision
+// on another channel won, or root closed the question) means the tap here
+// may not be the one that counted: a late tap gets the old text.
+func TestRootsEditForgetsTheName(t *testing.T) {
+	f := newL(t)
+	msg := f.ask(1, code)
+	f.tap(helper, chat, msg, "a:"+code)
+	if _, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindEdit, Question: 1, Text: "pullgate on <b>example-host</b>\nThis question was decided by owner on the channel backup."}); err != nil {
+		t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	f.tap(owner, chat, msg, "a:"+code)
+	ans := f.tg.CallbackAnswers()
+	if got := ans[len(ans)-1]; got != Closed {
+		t.Fatalf("a late tap after root's edit: %q", got)
+	}
+}
+
+// TestAClosedQuestionNamesNobody: a question that root closed (an edit
+// of the outbox, not a tap in this chat) answers a late tap with the old
+// text: the channel does not know the name.
+func TestAClosedQuestionNamesNobody(t *testing.T) {
+	f := newL(t)
+	msg := f.ask(1, code)
+	if _, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindEdit, Question: 1, Text: "pullgate on <b>example-host</b>\nThis question was decided by owner on the channel backup."}); err != nil {
+		t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	f.tap(helper, chat, msg, "a:"+code)
+	if es := f.approvals(); len(es) != 0 {
+		t.Fatalf("a closed question takes no tap: %+v", es)
+	}
+	ans := f.tg.CallbackAnswers()
+	if got := ans[len(ans)-1]; got != Closed {
+		t.Fatalf("a tap on a closed question: %q", got)
+	}
+}

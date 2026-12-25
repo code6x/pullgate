@@ -1,35 +1,39 @@
-//go:build linux
-
 // Package selfupdate is "pullgate update" (DESIGN.md section 15). Root
 // looks for a new release of pullgate with the copy of install.sh that is
 // built into the binary, sends a notice or asks the owner, and installs
 // only the release that the owner approved, with every check of
 // install.sh. Then it installs the units of the new version and restarts
 // them. When the new binary does not start, it puts the old one back.
+//
+// On Windows (DESIGN.md, "Windows"), the agent does the look, the checks
+// and the question in its own process, with no script; a one-time task of
+// Task Scheduler, which runs a copy of the old binary, swaps
+// pullgate.exe, starts the task of the agent, and puts the old one back
+// when the new one does not start (install_windows.go).
 package selfupdate
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"html"
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/message"
-	"github.com/code6x/pullgate/internal/plugin"
-	"github.com/code6x/pullgate/internal/safedir"
+	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/source"
 	"github.com/code6x/pullgate/internal/source/sourcegithub"
 	"github.com/code6x/pullgate/internal/spool"
@@ -94,8 +98,6 @@ func newer(a, b string) bool {
 	return false
 }
 
-var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
 // Systemctl runs systemctl with its arguments. The error is nil only when
 // systemctl exits 0.
 type Systemctl func(ctx context.Context, args ...string) error
@@ -106,6 +108,9 @@ type Updater struct {
 	StateDir string           // /var/lib/pullgate/_update
 	Spool    spool.Dirs       // /var/spool/pullgate/_update
 	Owners   spool.Owners
+	// Channels are the update spools of every channel of the host; the
+	// first is Spool. nil: one channel, Spool.
+	Channels []Channel
 	UID      uint32 // root: owns the state and the spool
 	Bin      string // the installed binary, DIR/pullgate
 	Version  string // the version of this process
@@ -129,13 +134,27 @@ type Updater struct {
 	// [updates] test_server sets a test server on 127.0.0.1.
 	Base string
 
+	// Level is the level of an update: the highest level of any
+	// instance on the host, and the floor of listener.toml (DESIGN.md
+	// section 30, "Update and level"). "" is chat.
+	Level string
+	// Reload, when set, reads Cfg and Level again under the lock of the
+	// updates (from the files on the disk then). A nil Cfg refuses every
+	// decision.
+	Reload func() (*config.Listener, string)
+	// noConfig: Reload could not read listener.toml; every decision and
+	// request is refused.
+	noConfig bool
+	// Counts are the sign counts of the passkeys (Dir: /var/lib/pullgate).
+	Counts passkey.Counts
+
+	// PlatformUpdater is what only one system needs (empty on Linux).
+	PlatformUpdater
+
 	// Crash is for tests: when it returns true at a step, the update stops
 	// there at once, as if the host lost power.
 	Crash func(step string) bool
 }
-
-// errCrash is what a step returns after Crash said so.
-var errCrash = errors.New("crash (test)")
 
 func (u *Updater) now() time.Time {
 	if u.Now != nil {
@@ -144,17 +163,96 @@ func (u *Updater) now() time.Time {
 	return time.Now()
 }
 
-func (u *Updater) crash(step string) bool { return u.Crash != nil && u.Crash(step) }
-
 func (u *Updater) head() string {
 	return "pullgate on <b>" + html.EscapeString(u.Host) + "</b>, update of pullgate"
 }
 
+// Channel is the update spool of one approval channel (DESIGN.md
+// section 30, "More than one channel").
+type Channel struct {
+	Name   string
+	Spool  spool.Dirs
+	Owners spool.Owners
+}
+
+// chans are the spools of every channel: Channels, or Spool alone.
+func (u *Updater) chans() []Channel {
+	if len(u.Channels) > 0 {
+		return u.Channels
+	}
+	name := ""
+	if u.Cfg != nil && len(u.Cfg.Channels) > 0 {
+		name = u.Cfg.Channels[0].Name
+	}
+	return []Channel{{Name: name, Spool: u.Spool, Owners: u.Owners}}
+}
+
+// outChans are the channels that get the messages of the updates: those
+// with an approver with update = true (DESIGN.md section 30); none when
+// none of them is here.
+func (u *Updater) outChans() []Channel {
+	all := u.chans()
+	if len(u.Channels) == 0 || u.Cfg == nil {
+		// One channel: the first.
+		return all[:1]
+	}
+	var out []Channel
+	for _, c := range all {
+		if slices.ContainsFunc(u.Cfg.Approvers, func(a config.Approver) bool { return a.Channel == c.Name && a.Update }) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
 func (u *Updater) send(m spool.Message) {
 	m.Text = u.head() + "\n" + m.Text
-	if _, err := u.Spool.Send(u.Owners.ListenerGID, m); err != nil {
-		u.Log.Error("write to the outbox", "kind", m.Kind, "err", err)
+	for _, c := range u.outChans() {
+		if _, err := c.Spool.Send(c.Owners.ListenerGID, m); err != nil {
+			u.Log.Error("write to the outbox", "kind", m.Kind, "channel", c.Name, "err", err)
+		}
 	}
+}
+
+// hasCheck is true when a channel wrote a request that root has not
+// taken yet.
+func (u *Updater) hasCheck() bool {
+	for _, c := range u.chans() {
+		if c.Spool.HasCheck() {
+			return true
+		}
+	}
+	return false
+}
+
+// takeChecks takes the /update requests of every channel, each checked
+// against the approvers of its own channel.
+func (u *Updater) takeChecks() (int, []error, error) {
+	n := 0
+	var bad []error
+	var err error
+	for _, c := range u.chans() {
+		ch := c.Name
+		got, b, terr := c.Spool.TakeChecks(c.Owners.ListenerUID, func(cmd, approver string) string { return u.allowOn(ch, cmd, approver) })
+		n += got
+		bad = append(bad, b...)
+		if terr != nil {
+			// One channel's broken spool does not stop the others.
+			if len(u.chans()) == 1 && err == nil {
+				err = terr
+			}
+			u.Log.Error("the requests of a channel cannot be read", "channel", c.Name, "err", terr)
+		}
+	}
+	return n, bad, err
+}
+
+// pending is one decision of the batch, with the channel it came from.
+type pending struct {
+	spool.Entry
+	ch      string
+	checked bool
+	why     string
 }
 
 func (u *Updater) notice(text string) { u.send(spool.Message{Kind: spool.KindNotice, Text: text}) }
@@ -170,8 +268,6 @@ func (u *Updater) edit(q int64, text string) {
 // releaseURL is the page of the release notes. The version passed
 // ValidVersion.
 func releaseURL(v string) string { return sourcegithub.ReleasePage(Repo, v) }
-
-func (u *Updater) tarball(v string) string { return "pullgate_" + v + "_linux_" + u.Arch + ".tar.gz" }
 
 // source is the release source of pullgate's own releases, and its ref.
 func (u *Updater) source() (source.Caller, string, source.Ref) {
@@ -225,12 +321,12 @@ func (u *Updater) getRelease(ctx context.Context, version string) (string, strin
 	}
 	dir := filepath.Join(u.tmpDir(), "release")
 	folderErr := func(err error) error {
-		return fmt.Errorf("%w. Fix: check that root can write %s and that the disk is not full, then send /update", err, u.tmpDir())
+		return fmt.Errorf("%w. Fix: check that pullgate can write %s and that the disk is not full, then send /update", err, u.tmpDir())
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return rel.Version, "", folderErr(err)
 	}
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	if err := mkdirPrivate(dir); err != nil {
 		return rel.Version, "", folderErr(err)
 	}
 	for _, f := range []struct {
@@ -240,7 +336,7 @@ func (u *Updater) getRelease(ctx context.Context, version string) (string, strin
 		b, err := source.Fetch(ctx, c, id, u.UID, source.FetchIn{Ref: ref, Version: rel.Version, Name: f.name, Max: f.max})
 		if err != nil {
 			err = fmt.Errorf("%w. Fix: check that this host reaches GitHub, then send /update", err)
-		} else if werr := os.WriteFile(filepath.Join(dir, f.as), b, 0o600); werr != nil {
+		} else if werr := writePrivate(filepath.Join(dir, f.as), b); werr != nil {
 			err = folderErr(werr)
 		}
 		if err != nil {
@@ -251,32 +347,20 @@ func (u *Updater) getRelease(ctx context.Context, version string) (string, strin
 	return rel.Version, dir, nil
 }
 
-// ensure makes the state directory (root, 0700), its tmp directory, and
-// the spool (DESIGN.md section 4).
-func (u *Updater) ensure() error {
-	if err := safedir.CheckParents(filepath.Dir(u.StateDir), u.UID); err != nil {
-		return fmt.Errorf("the state directory is not safe: %w", err)
+// drainUnused removes the update spool at each place of SPOOL/_channels
+// after the configured channels (DESIGN.md section 30), as
+// gate.DrainUnused does for an instance.
+func (u *Updater) drainUnused() {
+	n := 0
+	if u.Cfg != nil && len(u.Channels) > 0 {
+		n = len(u.Cfg.Channels)
 	}
-	for _, p := range []string{u.StateDir, u.tmpDir()} {
-		if err := os.Mkdir(p, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("make %s: %w", p, err)
-		}
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return err
-		}
-		if !fi.IsDir() {
-			return fmt.Errorf("%s is not a directory. Fix: remove it", p)
-		}
-		if err := os.Chmod(p, 0o700); err != nil {
-			return err
-		}
-	}
-	if err := safedir.CheckParents(u.tmpDir(), u.UID); err != nil {
-		return fmt.Errorf("the state directory is not safe: %w", err)
-	}
-	return u.Spool.Ensure(u.UID, u.Owners)
+	gate.DrainUnused(u.Spool.Base, spool.SelfName, n, u.UID, u.Log)
 }
+
+// maxBatch is the most decisions that root takes from one channel's
+// inbox at one start; the rest wait for the next start.
+const maxBatch = 64
 
 func (u *Updater) tmpDir() string { return filepath.Join(u.StateDir, "tmp") }
 
@@ -293,6 +377,10 @@ const (
 	ResInstalled Result = "installed"
 	ResFailed    Result = "update failed"
 	ResSkipped   Result = "skipped"
+	// Only on Windows: the update task has the checked files and goes on;
+	// or it works now, or did not start yet.
+	ResHandedOver Result = "handed over to the update task"
+	ResBusy       Result = "an update runs"
 )
 
 // Run is one start of pullgate update: the approvals first, then a
@@ -301,16 +389,34 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 	if err := u.ensure(); err != nil {
 		return "", err
 	}
-	lock, err := state.Dir{Path: u.StateDir}.Lock(true)
+	lock, err := state.Dir{Path: u.StateDir}.Lock(waitForLock)
+	if !waitForLock && errors.Is(err, state.ErrBusy) {
+		return ResBusy, nil // the update task works; the requests stay
+	}
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	if u.Reload != nil {
+		// Under the lock that bootstrap also takes: the approvers, the
+		// passkeys and the level as they are now, so an instance that
+		// bootstrap adds, or a key that the owner removes, while this
+		// waits is counted. A listener.toml that cannot be read leaves
+		// no approver: every decision is refused.
+		lc, level := u.Reload()
+		u.Level = level
+		if lc != nil {
+			u.Cfg = lc
+		}
+		// Read anew each time: on Windows one Updater lives as long as
+		// the agent, and a repaired file must count again.
+		u.noConfig = lc == nil
+	}
 	st, err := u.load()
 	if err != nil {
 		// Remove the request, so the path unit does not start this again
 		// and again, and tell the owner.
-		n, bad, terr := u.Spool.TakeChecks(u.Owners.ListenerUID, u.allow)
+		n, bad, terr := u.takeChecks()
 		for _, b := range bad {
 			u.Log.Warn("a bad file in the update requests, removed", "err", b)
 		}
@@ -323,18 +429,38 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	if st.InProgress != nil {
+		if u.stillInstalling(ctx, st.InProgress) {
+			return ResBusy, nil // the update task ends it; the requests stay
+		}
 		u.cutOff(ctx, st)
 		if err := u.save(st); err != nil {
 			return "", err
 		}
 	}
-	approvals, err := u.Spool.TakeApprovals(u.Owners.ListenerUID, 0)
+	u.drainUnused()
+	// The requests first: an error there returns before any decision
+	// file is taken (and so lost).
+	requests, bad, err := u.takeChecks()
 	if err != nil {
 		return "", err
 	}
-	requests, bad, err := u.Spool.TakeChecks(u.Owners.ListenerUID, u.allow)
-	if err != nil {
-		return "", err
+	// Every channel's decisions as one batch, in the order of the
+	// channels and of the file names.
+	var approvals []pending
+	for _, c := range u.chans() {
+		es, err := c.Spool.TakeApprovals(c.Owners.ListenerUID, maxBatch)
+		// The files taken before an error were removed: they stay in
+		// the batch, so a Skip among them still wins.
+		for _, e := range es {
+			approvals = append(approvals, pending{Entry: e, ch: c.Name})
+		}
+		if err != nil && len(u.chans()) == 1 {
+			return "", err // one channel: as before, an error
+		}
+		if err != nil {
+			// Fail closed for that channel only: the rest waits.
+			u.Log.Error("the inbox of a channel cannot be read", "channel", c.Name, "err", err)
+		}
 	}
 	for _, b := range bad {
 		u.Log.Warn("a bad file in the update requests, removed", "err", b)
@@ -343,7 +469,7 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		// A build from the source cannot know which release is newer.
 		u.Log.Info("this pullgate has no release version, so it does not update itself", "version", u.Version)
 		if requests > 0 || len(approvals) > 0 {
-			u.notice("This pullgate is a build from the source (version " + message.Code(u.Version) + "), so it does not update itself. Install a release with <code>install.sh</code> (README, section Install).")
+			u.notice("This pullgate is a build from the source (version " + message.Code(u.Version) + "), so it does not update itself. " + devFix)
 		}
 		return ResDev, nil
 	}
@@ -352,13 +478,15 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 			return "", err
 		}
 	}
-	for _, a := range approvals {
+	u.skipFirst(st, approvals)
+	for i := range approvals {
+		a := &approvals[i]
 		if a.Err != nil {
 			u.Log.Warn("a bad approval file, removed", "file", a.Name, "err", a.Err)
 			continue
 		}
-		res, err := u.approval(ctx, st, a.Approval)
-		if err != nil || res == ResInstalled {
+		res, err := u.approval(ctx, st, a)
+		if err != nil || res == ResInstalled || res == ResHandedOver {
 			// At most one install per start; the new binary handles the
 			// next request. Other approvals were removed already: their
 			// question is gone with this one.
@@ -387,7 +515,7 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		}
 		return u.look(ctx, st, true)
 	}
-	if len(approvals) > 0 || len(bad) > 0 || u.Spool.HasCheck() {
+	if len(approvals) > 0 || len(bad) > 0 || u.hasCheck() {
 		// Started for a tap or for a bad or refused request, or a request
 		// came in the meantime (the path unit starts again for it): not
 		// the daily look. So a refused /update makes root look for
@@ -421,55 +549,112 @@ func (u *Updater) cutOff(ctx context.Context, st *State) {
 	u.Log.Error("an update was cut off", "version", ip.Version, "from", ip.From, "binary", says)
 	u.notice("⚠ The update of pullgate from " + message.Code(ip.From) + " to " + message.Code(ip.Version) +
 		" was cut off (a crash or a reboot). " + message.Code(u.Bin+" version") + " says: " + message.Code(says) +
-		". The units may be the old ones or the new ones. Check the host: " + message.Code("systemctl status 'pullgate-*'") +
-		". Fix: run " + message.Code("install.sh --version "+ip.Version) + " as root, or send <code>/update</code>.")
+		". " + cutOffFix(ip.Version))
 }
 
-// allow checks the approver of an /update request: only an approver of
-// listener.toml with update = true may ask for an update (DESIGN.md
-// section 30).
-func (u *Updater) allow(cmd, approver string) string {
+// allowOn checks an /update request that came on the channel ch: only an
+// approver of that channel with update = true may ask for an update
+// (DESIGN.md section 30).
+func (u *Updater) allowOn(ch, cmd, approver string) string {
 	if cmd != spool.CommandUpdate {
 		return "only /update is a request of the updates"
 	}
-	if u.Cfg == nil || len(u.Cfg.Channels) == 0 {
+	if u.noConfig || u.Cfg == nil || len(u.Cfg.Channels) == 0 {
 		return "no approvers are loaded (listener.toml)"
 	}
-	who, ok := u.Cfg.UpdateApprover(u.Cfg.Channels[0].Name, approver)
+	who, ok := u.Cfg.UpdateApprover(ch, approver)
 	if !ok {
-		return "the approver is not an [[approver]] of the channel " + u.Cfg.Channels[0].Name + " with update = true"
+		return "the approver is not an [[approver]] of the channel " + ch + " with update = true"
 	}
 	u.Log.Info("update request", "approver", who.Name)
 	return ""
 }
 
-// approval handles one approval from the inbox.
-func (u *Updater) approval(ctx context.Context, st *State, a spool.Approval) (Result, error) {
+// skipFirst: when one batch holds different valid actions for the open
+// question, Skip wins and nothing is installed (DESIGN.md section 30). It
+// checks each decision for the question once, and moves the first valid
+// Skip to the front; a later Apply then finds the question closed.
+func (u *Updater) skipFirst(st *State, ps []pending) {
+	q := st.Question
+	if q == nil {
+		return
+	}
+	skip := -1
+	for i := range ps {
+		p := &ps[i]
+		if p.Err != nil || subtle.ConstantTimeCompare([]byte(q.Code), []byte(p.Approval.QuestionID)) != 1 {
+			continue
+		}
+		p.why, p.checked = u.refusedUpdate(q, p.Approval, p.ch), true
+		if p.why == "" && p.Approval.Action == "skip" && skip < 0 {
+			skip = i
+		}
+	}
+	if skip > 0 {
+		s := ps[skip]
+		copy(ps[1:skip+1], ps[:skip])
+		ps[0] = s
+		u.Log.Info("a Skip came in the same batch as other decisions for the update question: Skip wins", "question", q.ID, "channel", s.ch)
+	}
+}
+
+// approval handles one approval from an inbox.
+func (u *Updater) approval(ctx context.Context, st *State, p *pending) (Result, error) {
+	a := p.Approval
 	q := st.Question
 	if q != nil && subtle.ConstantTimeCompare([]byte(q.Code), []byte(a.QuestionID)) == 1 {
-		// Only an approver of listener.toml with update = true may approve
-		// an update, never one of an instance subset (DESIGN.md section
-		// 30). A refused decision writes nothing: the question stays open.
-		why := ""
-		switch {
-		case len(a.Evidence) > 0:
-			why = "it carries evidence (a passkey signature), and this pullgate cannot check one"
-		case a.Action != "apply" && a.Action != "skip":
-			why = "the action is not one of the question's"
-		case u.Cfg == nil || len(u.Cfg.Channels) == 0:
-			why = "no approvers are loaded (listener.toml)"
-		default:
-			if who, ok := u.Cfg.UpdateApprover(u.Cfg.Channels[0].Name, a.Approver); ok {
-				u.Log.Info("decision", "question", q.ID, "action", a.Action, "approver", who.Name)
-			} else {
-				why = "the approver is not an [[approver]] of the channel " + u.Cfg.Channels[0].Name + " with update = true"
-			}
+		why := p.why
+		if !p.checked {
+			why = u.refusedUpdate(q, a, p.ch)
 		}
 		if why != "" {
 			u.Log.Warn("decision refused", "question", q.ID, "reason", why)
 			return ResNothing, nil
 		}
 	}
+	return u.decided(ctx, st, a, p.ch)
+}
+
+// refusedUpdate checks a decision for the update question: only an
+// approver of listener.toml with update = true may approve an update,
+// never one of an instance subset (DESIGN.md section 30), and at the
+// level of the host. A refused decision writes nothing: the question
+// stays open.
+func (u *Updater) refusedUpdate(q *Question, a spool.Approval, ch string) string {
+	why := ""
+	switch {
+	case a.Action != "apply" && a.Action != "skip":
+		why = "the action is not one of the question's"
+	case u.noConfig || u.Cfg == nil || len(u.Cfg.Channels) == 0:
+		why = "no approvers are loaded (listener.toml)"
+	default:
+		_, ok := u.Cfg.UpdateApprover(ch, a.Approver)
+		asked := slices.Contains(q.Channels, ch) || (len(q.Channels) == 0 && ch == u.Cfg.Channels[0].Name)
+		switch {
+		case !asked:
+			why = "the question was not sent on the channel " + ch
+		case !ok:
+			why = "the approver is not an [[approver]] of the channel " + ch + " with update = true"
+		case len(a.Evidence) == 0 && (q.Level == config.LevelSigned || u.Level == config.LevelSigned):
+			why = "the update needs the level signed, and the decision is chat (it has no passkey signature)"
+		case len(a.Evidence) > 0:
+			// The level comes from the evidence alone.
+			rec, err := record(q)
+			if err == nil {
+				err = passkey.Check(u.Cfg.Signing.Relying(), u.Cfg.Credentials(ch, a.Approver), u.Counts, rec, a.Action, a.Evidence)
+			}
+			if err != nil {
+				why = "the passkey signature is refused: " + err.Error()
+			}
+		}
+	}
+	return why
+}
+
+// decided acts on a decision that passed refusedUpdate, or tells that its
+// question is closed.
+func (u *Updater) decided(ctx context.Context, st *State, a spool.Approval, ch string) (Result, error) {
+	q := st.Question
 	if q == nil || subtle.ConstantTimeCompare([]byte(q.Code), []byte(a.QuestionID)) != 1 {
 		u.Log.Info("an approval for no open update question, ignored")
 		u.notice("A tap came for an update question that is closed. Nothing was installed. Send <code>/update</code> to ask again.")
@@ -486,6 +671,14 @@ func (u *Updater) approval(ctx context.Context, st *State, a spool.Approval) (Re
 	if err := u.save(st); err != nil {
 		return "", err
 	}
+	name := ""
+	if u.Cfg != nil {
+		// Only the decision that counts is logged as one.
+		who, _ := u.Cfg.UpdateApprover(ch, a.Approver)
+		name = who.Name
+		u.Log.Info("decision", "question", q.ID, "action", a.Action, "approver", who.Name, "channel", ch, "signed", len(a.Evidence) > 0)
+	}
+	u.closeOthers(q, ch, name)
 	if a.Action == "skip" {
 		u.Log.Info("update skipped", "version", q.Version)
 		u.reply(q.ID, "Skipped: nothing was installed. Send <code>/update</code> to ask again.")
@@ -505,95 +698,13 @@ type found struct {
 	Version  string // the newest release; "" when it is not known
 	Security bool
 	Fetched  bool // the files were downloaded: a failure after this is a failed check
+	Unproven bool // the attestation check failed: a bad release, or a network error of gh
 	Checked  bool // every check passed
 	SHA256   string
 	Upto     bool     // the installed version is the newest
 	Notes    []string // the release notes from CHANGELOG.md of the checked tarball, HTML; nil: none
 	Reason   string
 	Err      error
-}
-
-func (u *Updater) checkRelease(ctx context.Context) found {
-	notesFile := filepath.Join(u.tmpDir(), "notes.md")
-	_ = os.Remove(notesFile)
-	defer func() { _ = os.Remove(notesFile) }()
-	var f found
-	// The release source finds the newest release and gets its files
-	// (DESIGN.md section 31); install.sh checks them and downloads
-	// nothing.
-	ver, dir, err := u.getRelease(ctx, source.Latest)
-	if dir != "" {
-		defer func() { _ = os.RemoveAll(dir) }()
-	}
-	f.Version = ver
-	if err != nil {
-		f.Err, f.Reason = err, plugin.CleanReason(err.Error())
-		return f
-	}
-	if dir == "" {
-		f.Upto = true
-		return f
-	}
-	// The installed pullgate checks the attestation of the new release
-	// (DESIGN.md sections 15 and 29): the old version checks the new one.
-	args := []string{"--check-only", "--from-dir", dir, "--version", ver, "--bin-dir", filepath.Dir(u.Bin), "--notes-out", notesFile, "--verify-with-installed"}
-	if u.Cfg.Updates.GH != "" {
-		args = append(args, "--gh", u.Cfg.Updates.GH)
-	}
-	tell, reason, err := u.script(ctx, args...)
-	if v := tell["version"]; len(v) == 2 && ValidVersion(v[0]) {
-		f.Version, f.Security = v[0], v[1] == "security"
-	}
-	_, f.Fetched = tell["fetched"]
-	if err != nil {
-		f.Err, f.Reason = err, reason
-		return f
-	}
-	if _, ok := tell["up-to-date"]; ok {
-		f.Upto = true
-		return f
-	}
-	c := tell["checked"]
-	if len(c) != 3 || c[0] != f.Version || !sha256RE.MatchString(c[1]) {
-		f.Err, f.Reason = errors.New("install.sh --check-only gave no result"), "install.sh gave no result. This is a bug in pullgate"
-		return f
-	}
-	f.Checked, f.SHA256 = true, c[1]
-	if !newer(f.Version, u.Version) {
-		f.Checked, f.Upto = false, true
-		return f
-	}
-	// The notes: only from the file that install.sh wrote after every
-	// check passed, never from the release body (code6x/pullgate#70).
-	if n := tell["notes"]; len(n) == 1 && n[0] == f.Version {
-		if text, ok := readNotes(notesFile); ok {
-			if nt, ok := parseNotes(text, u.Version, f.Version); ok {
-				f.Notes, f.Security = nt.Lines, nt.Security
-				u.Log.Info("release notes read from the checked tarball", "version", f.Version, "lines", len(nt.Lines), "security", nt.Security)
-			} else {
-				u.Log.Info("CHANGELOG.md of the checked tarball has no section for the new version; no notes", "version", f.Version)
-			}
-		}
-	}
-	return f
-}
-
-// readNotes reads the notes file that install.sh wrote: a regular file,
-// at most NotesFile bytes. Anything else is no notes.
-func readNotes(p string) (string, bool) {
-	fh, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // root's own notes file in _update/tmp (0700)
-	if err != nil {
-		return "", false
-	}
-	defer func() { _ = fh.Close() }()
-	if fi, err := fh.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return "", false
-	}
-	b, err := io.ReadAll(io.LimitReader(fh, NotesFile+1))
-	if err != nil || len(b) > NotesFile || !utf8.Valid(b) {
-		return "", false
-	}
-	return string(b), true
 }
 
 // notesLines are the lines of the notes in a message, or none.
@@ -618,7 +729,7 @@ func (u *Updater) look(ctx context.Context, st *State, requested bool) (Result, 
 		// The network, GitHub, or this host: no release to name.
 		u.Log.Warn("could not look for a new release", "err", f.Err, "reason", f.Reason)
 		if requested {
-			u.notice("Could not look for a new release: " + message.Code(f.Reason) + ". See the journal: <code>journalctl -u pullgate-update.service</code>")
+			u.notice("Could not look for a new release: " + message.Code(f.Reason) + "." + logHint)
 		}
 		return ResChecked, nil
 	case f.Err != nil:
@@ -633,8 +744,14 @@ func (u *Updater) look(ctx context.Context, st *State, requested bool) (Result, 
 			if f.Version != "" {
 				name = "pullgate " + message.Code(f.Version)
 			}
-			u.notice("⚠ " + name + " failed a check, so it is not offered: " + message.Code(f.Reason) +
-				". Do not install it by hand. See the journal: <code>journalctl -u pullgate-update.service</code>")
+			text := "⚠ " + name + " failed a check, so it is not offered: " + message.Code(f.Reason) + ". Do not install it by hand."
+			if f.Unproven {
+				// gh gets the trusted keys of Sigstore online. Its errors
+				// have no stable form, so the notice names both causes.
+				text = "⚠ The build attestation of " + name + " could not be checked, so it is not offered: " + message.Code(f.Reason) +
+					". This can be a network error of this host (gh gets the keys of Sigstore online), or a release that is not genuine. Do not install it by hand. Send <code>/update</code> to try again."
+			}
+			u.notice(text + logHint)
 		}
 		return ResNoticed, u.save(st)
 	case f.Upto:
@@ -650,11 +767,21 @@ func (u *Updater) look(ctx context.Context, st *State, requested bool) (Result, 
 	}
 	// A newer release that passed every check.
 	if q := st.Question; q != nil {
-		if q.Version == f.Version && q.SHA256 == f.SHA256 {
+		// A question asked at another level than the host's now (an
+		// instance moved to "signed", or back) cannot be decided as it
+		// is: ask again.
+		if q.Version == f.Version && q.SHA256 == f.SHA256 && (q.Level == config.LevelSigned) == (u.Level == config.LevelSigned) {
 			if requested {
 				// Send it again: the listener sends it only when it does
 				// not know it yet (for example it lost the message).
-				u.send(spool.Message{Kind: spool.KindAsk, Question: q.ID, Code: q.Code, Expires: q.Expires, Text: u.questionText(f)})
+				if q.Text == "" {
+					q.Text = u.head() + "\n" + u.questionText(f) // a question of an older pullgate
+				}
+				if err := u.sendQuestion(q, false); err != nil {
+					u.Log.Error("write to the outbox", "kind", spool.KindAsk, "err", err)
+				} else if err := u.save(st); err != nil {
+					return "", err
+				}
 				u.reply(q.ID, "The question for "+message.Code(q.Version)+" is still open.")
 			}
 			return ResChecked, nil
@@ -699,20 +826,103 @@ func (u *Updater) ask(st *State, f found) (Result, error) {
 		return "", err
 	}
 	now := u.now()
-	q := &Question{ID: st.NextID, Code: c, Version: f.Version, SHA256: f.SHA256, Asked: now, Expires: now.Add(QuestionTTL)}
+	q := &Question{ID: st.NextID, Code: c, Version: f.Version, SHA256: f.SHA256, Asked: now, Expires: now.Add(QuestionTTL),
+		Host: u.Host, Installed: u.Version, Text: u.head() + "\n" + u.questionText(f)}
+	if u.Level == config.LevelSigned {
+		q.Level = config.LevelSigned
+	}
+	// The channels it goes to, before the first save; sendQuestion
+	// narrows them to the ones that got it.
+	for _, c := range u.outChans() {
+		q.Channels = append(q.Channels, c.Name)
+	}
 	st.NextID++
 	st.Question = q
 	if err := u.save(st); err != nil {
 		return "", err
 	}
-	m := spool.Message{Kind: spool.KindAsk, Question: q.ID, Code: c, Expires: q.Expires, Text: u.head() + "\n" + u.questionText(f)}
-	if _, err := u.Spool.Send(u.Owners.ListenerGID, m); err != nil {
+	if err := u.sendQuestion(q, true); err != nil {
 		st.Question = nil
 		_ = u.save(st)
 		return "", fmt.Errorf("write the update question to the outbox: %w", err)
 	}
+	if err := u.save(st); err != nil {
+		return "", err
+	}
 	u.Log.Info("asked", "version", f.Version, "sha256", f.SHA256, "question", q.ID)
 	return ResAsked, nil
+}
+
+// record is the canonical update record of a question (DESIGN.md
+// section 30), from root's own state.
+func record(q *Question) ([]byte, error) {
+	return passkey.Canonical(passkey.UpdateRecord{
+		Kind: passkey.KindUpdate, QuestionID: q.Code, Host: q.Host, Version: q.Version,
+		FileSHA256: q.SHA256, Installed: q.Installed, Actions: []string{"apply", "skip"},
+		TextSHA256: textSHA256(q.Text), Asked: passkey.Time(q.Asked), Expires: passkey.Time(q.Expires),
+	})
+}
+
+func textSHA256(s string) string {
+	h := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(h[:])
+}
+
+// sendQuestion writes the question to the outbox, with the link to the
+// signing page at the level "signed".
+func (u *Updater) sendQuestion(q *Question, first bool) error {
+	m := spool.Message{Kind: spool.KindAsk, Question: q.ID, Code: q.Code, Expires: q.Expires, Text: q.Text}
+	if q.Level == config.LevelSigned {
+		if u.Cfg == nil || u.Cfg.Signing == nil {
+			return errors.New("the update needs the level signed, and listener.toml has no [signing]")
+		}
+		rec, err := record(q)
+		if err != nil {
+			return err
+		}
+		m.Sign = passkey.SignLink(u.Cfg.Signing.Page, u.Cfg.Signing.RPID, rec, q.Text)
+	}
+	err := errors.New("no channel has an approver with update = true. Fix: set update = true for an [[approver]] in listener.toml")
+	var written []string
+	for _, c := range u.outChans() {
+		if _, serr := c.Spool.Send(c.Owners.ListenerGID, m); serr != nil {
+			u.Log.Error("write the update question to the outbox", "channel", c.Name, "err", serr)
+			err = serr
+			continue
+		}
+		written = append(written, c.Name)
+	}
+	if len(written) == 0 {
+		return err
+	}
+	// Root takes decisions only from the channels that got it: on the
+	// first send exactly those; on a send again, also those of before.
+	if first {
+		q.Channels = nil
+	}
+	for _, c := range written {
+		if !slices.Contains(q.Channels, c) {
+			q.Channels = append(q.Channels, c)
+		}
+	}
+	return nil
+}
+
+// closeOthers tells every other channel that the update question was
+// decided on the channel ch.
+func (u *Updater) closeOthers(q *Question, ch, who string) {
+	by := ""
+	if who != "" {
+		by = " by " + who
+	}
+	for _, c := range u.outChans() {
+		if c.Name == ch || ch == "" {
+			continue
+		}
+		if _, err := c.Spool.Send(c.Owners.ListenerGID, spool.Message{Kind: spool.KindEdit, Question: q.ID, Text: u.head() + "\nThis question about " + message.Code(q.Version) + " was decided" + by + " on the channel " + ch + "."}); err != nil {
+			u.Log.Error("write to the outbox", "kind", spool.KindEdit, "channel", c.Name, "err", err)
+		}
+	}
 }
 
 // questionText is the question, without the head.
@@ -730,7 +940,7 @@ func (u *Updater) questionText(f found) string {
 		"File: "+message.Code(u.tarball(f.Version)),
 		"SHA-256: "+message.Code(f.SHA256),
 		"",
-		"The SHA-256 and the build attestation passed. Apply installs only this file, after the same checks again, then the units of the new version, and restarts them.")
+		applyLine)
 	return strings.Join(lines, "\n")
 }
 
@@ -754,89 +964,4 @@ func (c *capBuf) Write(p []byte) (int, error) {
 		c.b = append(c.b, p[:min(room, len(p))]...)
 	}
 	return len(p), nil
-}
-
-// command makes a command with an empty environment (PATH and LC_ALL
-// only, plus the proxy variables), in its own process group, which is
-// killed when ctx ends.
-func command(ctx context.Context, path string, extra []string, name string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // /bin/sh with the built-in install.sh, or the binary that install.sh checked
-	cmd.Env = append([]string{"PATH=" + path, "LC_ALL=C"}, extra...)
-	for _, k := range []string{"https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"} {
-		if v, ok := os.LookupEnv(k); ok {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
-	}
-	cmd.Dir = "/"
-	cmd.Stdin = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 10 * time.Second
-	return cmd
-}
-
-// script runs the built-in install.sh with args. It returns the
-// "@pullgate WORD VALUES" lines by WORD, and the reason of a failure: the
-// last line of install.sh, without "pullgate: " and "(exit 1)".
-func (u *Updater) script(parent context.Context, args ...string) (map[string][]string, string, error) {
-	ctx, cancel := context.WithTimeout(parent, scriptTimeout)
-	defer cancel()
-	out := u.Out
-	if out == nil {
-		out = io.Discard
-	}
-	stdout := &capBuf{max: maxOutput, w: out}
-	stderr := &capBuf{max: maxOutput, w: out}
-	tmp := u.tmpDir()
-	cmd := command(ctx, u.Path, []string{"TMPDIR=" + tmp, "HOME=" + tmp}, "/bin/sh", append([]string{"-c", u.Script, "install.sh"}, args...)...)
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	err := cmd.Run()
-	tell := map[string][]string{}
-	for line := range strings.SplitSeq(string(stdout.b), "\n") {
-		if rest, ok := strings.CutPrefix(line, "@pullgate "); ok {
-			f := strings.Fields(rest)
-			if len(f) > 0 {
-				tell[f[0]] = f[1:]
-			}
-		}
-	}
-	if err == nil {
-		return tell, "", nil
-	}
-	reason := "install.sh failed: " + err.Error()
-	if ctx.Err() != nil {
-		reason = "install.sh ran longer than " + scriptTimeout.String()
-	}
-	lines := strings.Split(strings.TrimSpace(string(stderr.b)), "\n")
-	if last := strings.TrimSpace(lines[len(lines)-1]); strings.HasPrefix(last, "pullgate: ") {
-		last = strings.TrimPrefix(last, "pullgate: ")
-		last = strings.TrimSuffix(last, " (exit 1)")
-		last = strings.TrimSuffix(last, "; nothing was installed")
-		reason = last
-	}
-	return tell, reason, fmt.Errorf("install.sh %s: %w", strings.Join(args, " "), err)
-}
-
-// run runs a program with no arguments from the network, at most
-// runTimeout, and returns its standard output.
-func (u *Updater) run(parent context.Context, max int, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(parent, runTimeout)
-	defer cancel()
-	stdout := &capBuf{max: max}
-	cmd := command(ctx, RootPath, nil, name, args...)
-	cmd.Stdout = stdout
-	cmd.Stderr = u.Out
-	if err := cmd.Run(); err != nil {
-		return "", err
-	}
-	if stdout.cut {
-		return "", fmt.Errorf("%s %s printed more than %d bytes", name, strings.Join(args, " "), max)
-	}
-	return string(stdout.b), nil
-}
-
-// binVersion runs FILE version, and returns what it printed, on one line.
-func (u *Updater) binVersion(ctx context.Context, file string) (string, error) {
-	out, err := u.run(ctx, 256, file, "version")
-	return strings.TrimSpace(out), err
 }

@@ -195,6 +195,19 @@ type State struct {
 	NextID     int64            `json:"next_id"`
 }
 
+// Decision is the last decision on a question of the instance that root
+// took: who decided, what and when. It holds the approver's name from
+// listener.toml, never an ID of a channel. It is its own file,
+// decision.json, not a field of state.json: an older pullgate refuses
+// unknown fields of state.json, so a downgrade still reads the state.
+type Decision struct {
+	Action   string    `json:"action"`             // apply or skip
+	SHA      string    `json:"sha"`                // the commit of the question
+	Approver string    `json:"approver,omitempty"` // the name of the [[approver]]; empty for mode = "auto"
+	Channel  string    `json:"channel,omitempty"`  // the channel of the decision; empty for mode = "auto"
+	At       time.Time `json:"at"`
+}
+
 // Promotion is what the promotion rule found last, for SHA ([promotion],
 // DESIGN.md section 26). It is only shown: each run checks again.
 type Promotion struct {
@@ -301,6 +314,37 @@ func (d Dir) StateFile() string { return d.file("state.json") }
 
 // PauseFile is the path of the pause file.
 func (d Dir) PauseFile() string { return d.file("paused") }
+
+// DecisionFile is the record of the last decision (Decision).
+func (d Dir) DecisionFile() string { return d.file("decision.json") }
+
+// SaveDecision writes the record of the last decision atomically.
+func (d Dir) SaveDecision(x Decision) error {
+	b, err := json.Marshal(x)
+	if err != nil {
+		return err
+	}
+	return WriteFileAtomic(d.DecisionFile(), append(b, '\n'), 0o600)
+}
+
+// LastDecision reads the record of the last decision: nil when there is
+// none yet.
+func (d Dir) LastDecision() (*Decision, error) {
+	b, err := readStateFile(d.DecisionFile())
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the last decision: %w", err)
+	}
+	x := &Decision{}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(x); err != nil {
+		return nil, fmt.Errorf("the record %s is broken: %w. Fix: remove it; it only names the last decision", d.DecisionFile(), err)
+	}
+	return x, nil
+}
 
 // AutoFile is the path of the auto approval.
 func (d Dir) AutoFile() string { return d.file("auto-approval") }

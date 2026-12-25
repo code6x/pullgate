@@ -9,7 +9,8 @@ README.md of the recipe says what each rule is for. Run it with python3 -I.
   quadlet.py images   --tree T
   quadlet.py summary  --old T --tree T
   quadlet.py plan     --tree T --dest DIR --owned FILE  (what apply does)
-  quadlet.py install  --tree T --dest DIR --owned FILE
+  quadlet.py install  --tree T --dest DIR --owned FILE --plan PLAN
+  quadlet.py complete --owned FILE --unit UNIT
   quadlet.py units    --tree T
 """
 
@@ -18,6 +19,9 @@ import os
 import re
 import stat
 import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+from warnlines import OTHER_DIR, ROOT, STRONG, TOTAL, mount_rank, warn_lines  # noqa: E402
 
 MAX_FILE = 1 << 20
 MAX_FILES = 500
@@ -176,6 +180,23 @@ def host_side(value):
     return value.split(":", 1)[0]
 
 
+# Capabilities with which a container can take over the host.
+ROOT_CAPS = {"ALL", "SYS_ADMIN", "SYS_MODULE", "SYS_PTRACE", "SYS_RAWIO", "SYS_BOOT", "DAC_READ_SEARCH", "DAC_OVERRIDE",
+             "MKNOD", "BPF", "PERFMON", "MAC_ADMIN", "MAC_OVERRIDE", "SETFCAP"}
+
+# Devices that give no disk or memory of the host. All others rank as root.
+SAFER_DEVICE = re.compile(r"-?/dev/(?:null|zero|full|random|urandom|fuse|kvm|rfkill|dri(?:/[A-Za-z0-9_-]+)?|snd(?:/[A-Za-z0-9_-]+)?|net/tun|tty(?:USB|ACM|AMA|S)[0-9]+|serial/by-id/[A-Za-z0-9_.-]+|video[0-9]+)(?::[^\s%\x22\x27]*)?\Z")
+
+
+def mount_type(value):
+    t = "volume"
+    for part in value.split(","):
+        k, _, v = part.partition("=")
+        if k.strip().lower() == "type":
+            t = v.strip()
+    return t
+
+
 def mount_source(value):
     opts = {}
     for part in value.split(","):
@@ -314,6 +335,19 @@ def read_owned(path):
         return []
 
 
+def own_list(path):
+    """The files of this instance, for plan and install. One that cannot be
+    read is not an empty one: its files would stay on the host for ever."""
+    try:
+        with open(path) as fh:
+            return [x for x in fh.read().split("\n") if x]
+    except FileNotFoundError:
+        return []
+    except (OSError, UnicodeDecodeError) as e:
+        raise Refuse("cannot read %s (%s). Fix: check its permissions; if it is damaged, write the names of the files of the "
+                     "instance into it, one per line, then apply again" % (path, e.__class__.__name__))
+
+
 def relevant(tree, changed):
     with open(changed, "rb") as f:
         names = [n.decode("utf-8", "surrogateescape") for n in f.read().split(b"\0") if n]
@@ -353,47 +387,86 @@ def short(img):
 
 
 def warnings(f, lines, repo_files=()):
+    """The warnings of a file: (rank, line, kind, item) for warn_lines."""
     out = []
+    types = [v.lower() for sec, k, v in lines if sec == "Volume" and k == "Type"]
+    options = " ".join(v.lower() for sec, k, v in lines if sec == "Volume" and k == "Options")
+
+    def warn(rank, text, kind=None, detail=""):
+        out.append((rank, "%s: %s" % (f, text), kind or text, "%s (%s)" % (f, detail) if detail else f))
+
+    def mount(src, folder=None):
+        p = os.path.normpath("/" + src.lstrip("/"))
+        # The kernel follows links before "..", and systemd fills in %S or
+        # %h: nobody can say here where it ends.
+        warn(ROOT if ".." in src.split("/") or "%" in src else mount_rank(folder or p), "a bind mount of %s" % p, "a bind mount of %s" % p if p in TOTAL else "bind mounts of the host", p)
     for sec, k, v in lines:
         if k in ("Network", "UserNS", "Pod") and v not in repo_files and v not in ("none", "private", "host") and not v.startswith("container:"):
-            out.append("%s=%s (not a file of the repo)" % (k, v))
+            # host:OPTIONS is the host's too, and ns:PATH can be.
+            warn(ROOT if v.startswith(("host", "ns:")) or "%" in v else OTHER_DIR, "%s=%s (not a file of the repo)" % (k, v), "%s= that is not a file of the repo" % k, v)
         if k == "Volume":
             src = host_side(v)
             if src and not src.startswith("/") and src not in repo_files:
-                out.append("Volume=%s:... (a named volume that is not a file of the repo)" % src)
+                warn(OTHER_DIR, "Volume=%s:... (a named volume that is not a file of the repo)" % src, "named volumes that are not a file of the repo", src)
         if k in ("Unmask", "SeccompProfile", "SecurityLabelType", "SecurityLabelLevel", "SecurityLabelFileType", "SecurityLabelNested", "Mask", "Sysctl"):
-            out.append("%s=" % k)
+            warn(STRONG, "%s=" % k)
         if k == "NoNewPrivileges" and v.lower() in ("false", "no", "0", "off"):
-            out.append("NoNewPrivileges=false")
+            warn(STRONG, "NoNewPrivileges=false")
         if k == "Mount":
             src, bind = mount_source(v)
-            if not bind:
-                out.append("Mount= of type %s" % (dict(p.split("=", 1) for p in v.split(",") if "=" in p).get("type", "volume")))
+            names = [p.partition("=")[0].strip().lower() for p in v.split(",")]
+            twice = sum(n in ("source", "src") for n in names) > 1 or names.count("type") > 1
+            if '"' in v or "'" in v or twice or bind and not (src or "").startswith("/"):
+                warn(ROOT, "Mount= that pullgate cannot read for sure (quotes, or no single absolute source)")
+            elif not bind:
+                t = mount_type(v)
+                if t == "glob" and src and src.startswith("/"):
+                    # A bind mount of each path that fits.
+                    mount(src, re.split(r"[*?\[{\\]", src)[0].rsplit("/", 1)[0] or "/")
+                elif t in ("volume", "tmpfs", "image", "devpts", "ramfs"):
+                    warn(OTHER_DIR, "Mount= of type %s" % t)
+                else:
+                    warn(ROOT, "Mount= of type %s" % t, "Mount= of a type that pullgate does not know", t)
         if k in ("PodmanArgs", "GlobalArgs", "ContainersConfModule"):
-            out.append("%s= (it can pass any flag to podman)" % k)
-        elif k in ("AddCapability", "AddDevice"):
-            out.append("%s=%s" % (k, v))
+            warn(ROOT, "%s= (it can pass any flag to podman)" % k)
+        elif k == "AddCapability":
+            strong = any(re.sub("^CAP_", "", c.upper()) in ROOT_CAPS or re.search(r"[^A-Za-z_]", c) for c in re.split(r"[\s,]+", v))
+            warn(ROOT if strong else STRONG, "%s=%s" % (k, v), "%s=" % k, v)
+        elif k == "AddDevice":
+            warn(STRONG if all(SAFER_DEVICE.match(d) for d in v.split()) else ROOT, "%s=%s" % (k, v), "%s=" % k, v)
         elif k == "SecurityLabelDisable" and v.lower() in ("true", "yes", "1", "on"):
-            out.append("SecurityLabelDisable=true")
+            warn(STRONG, "SecurityLabelDisable=true")
         elif k in ("Network", "UserNS", "Pod") and v == "host":
-            out.append("%s=host" % k)
+            warn(ROOT, "%s=host" % k)
         elif k in ("Network",) and v.startswith("container:"):
-            out.append("Network=%s (another container's network)" % v.split(":", 1)[0])
+            warn(STRONG, "Network=%s (another container's network)" % v.split(":", 1)[0])
         elif sec == "Service" and k.startswith("Exec"):
-            out.append("[Service] %s= (it runs on the host as root)" % k)
+            warn(ROOT, "[Service] %s= (it runs on the host as root)" % k)
         elif k == "Volume":
             src = host_side(v)
             if src and src.startswith("/"):
-                out.append("a bind mount of %s" % os.path.normpath("/" + src.lstrip("/")))
+                mount(src)
         elif k == "Mount":
             src, bind = mount_source(v)
             if bind and src and src.startswith("/"):
-                out.append("a bind mount of %s" % os.path.normpath("/" + src.lstrip("/")))
+                mount(src)
         elif k == "EnvironmentFile":
-            out.append("EnvironmentFile=%s (a host file)" % v)
+            warn(OTHER_DIR, "EnvironmentFile=%s (a host file)" % v, "EnvironmentFile= of the host", v)
         elif sec == "Volume" and k == "Device":
-            out.append("Device= (the volume is a host device or path)")
-    return ["WARN: %s: %s" % (f, w) for w in out]
+            # A disk, a folder of the host (with Options=bind), or a server.
+            if v.startswith("/") and not v.startswith("//"):
+                p = os.path.normpath(v)
+                bad = ".." in v.split("/") or p.startswith("/dev/") or mount_rank(p) == ROOT or any(t not in ("none", "bind") for t in types)
+            else:
+                # Another type, such as proc or overlay, can show the host,
+                # and with bind the type does not count.
+                bad = not types or any(t not in ("nfs", "nfs4", "cifs", "tmpfs") for t in types) or "bind" in options
+            bad = bad or re.search(r"[%\"']", v + options)
+            # Another form (USER:PASSWORD@HOST) can hold a secret.
+            plain = v.startswith("/") and not v.startswith("//") or re.fullmatch(r"(?://)?[A-Za-z0-9._-]+(?::?/[^@=%]*)?", v)
+            shown = v if plain else "(value not shown)"
+            warn(ROOT if bad else STRONG, "Device=%s (the volume is a host device or path)" % shown, "volumes that are a host device or path", shown)
+    return out
 
 
 def keys(lines):
@@ -429,7 +502,7 @@ def summary(old, tree):
             warn += warnings(f, new_f[f], new_f)
             if f.endswith(".network") or f.endswith(".volume"):
                 lines.append("  note: Podman keeps a %s that exists already as it is; the change counts only after you remove it on the host" % f.rsplit(".", 1)[1])
-    for w in warn:
+    for w in warn_lines(warn):
         print(w)
     print("quadlet: %d files" % len(new_f))
     for line in lines or ["no change to the Quadlet files"]:
@@ -467,9 +540,50 @@ def uses(lines):
     return out
 
 
+def read_pending(path):
+    try:
+        with open(path) as fh:
+            pending = {}
+            for line in fh:
+                verb, _, unit = line.rstrip("\n").partition(" ")
+                if verb not in ("start", "restart") or not re.fullmatch(r"[A-Za-z0-9_.@-]+\.service", unit) or unit in pending:
+                    raise Refuse("%s has a line that is not 'start UNIT.service' or 'restart UNIT.service', or a unit twice. "
+                                 "Fix: remove the file, apply again, then restart the units of the instance by hand" % path)
+                pending[unit] = verb
+            return pending
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError) as e:
+        raise Refuse("cannot read %s (%s). Fix: check its permissions; if it is damaged, remove it, apply again, "
+                     "then restart the units of the instance by hand" % (path, e.__class__.__name__))
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def save_lines(path, lines):
+    """Writes the file in one step that also a crash of the host keeps."""
+    tmp = path + ".tmp"
+    with open(tmp, "w") as fh:
+        fh.write("".join("%s\n" % x for x in lines))
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, path)
+    sync_dir(os.path.dirname(path))
+
+
+def save_pending(path, pending):
+    save_lines(path, ["%s %s" % (verb, unit) for unit, verb in pending.items()])
+
+
 def plan(tree, dest, owned_file):
     new = read_tree_loose(tree)
-    owned = read_owned(owned_file)
+    owned = own_list(owned_file)
     changed = set()
     for f, text in new.items():
         p = os.path.join(dest, f)
@@ -483,17 +597,22 @@ def plan(tree, dest, owned_file):
     removed = sorted(f for f in owned if f not in new)
     for f in removed:
         if "@." not in f:
-            print("stop %s" % service_name(f))
+            print("stop %s %s" % (service_name(f), f))
     # A unit restarts when its file changed, or a file it uses changed.
-    restart = set()
-    for f in new:
-        if f in changed or uses(parse_loose(f, new[f])) & changed:
-            restart.add(f)
-    for f in sorted(restart):
+    pending = read_pending(os.path.join(os.path.dirname(owned_file), "pending"))
+    for f in sorted(new):
         if "@." in f:
             continue
-        verb = "restart" if f in owned else "start"
-        print("%s %s" % (verb, service_name(f)))
+        unit = service_name(f)
+        if f in changed or uses(parse_loose(f, new[f])) & changed:
+            # A pending unit may run already, also when the owned list
+            # does not name it.
+            verb = "restart" if f in owned or unit in pending else "start"
+        elif unit in pending:
+            verb = pending[unit]
+        else:
+            continue
+        print("%s %s" % (verb, unit))
     for f in removed:
         print("removed %s" % f)
     for f in sorted(changed & set(owned)):
@@ -503,8 +622,11 @@ def plan(tree, dest, owned_file):
 
 def install(tree, dest, owned_file):
     new = read_tree_loose(tree)
-    owned = read_owned(owned_file)
+    owned = own_list(owned_file)
     os.makedirs(dest, mode=0o755, exist_ok=True)
+    # The old and the new names first: when this stops half way, the next
+    # apply or rollback still knows each file that it may have to remove.
+    save_lines(owned_file, sorted(set(owned) | set(new)))
     for f, text in sorted(new.items()):
         tmp = os.path.join(dest, ".%s.tmp" % f)
         with open(tmp, "w") as fh:
@@ -513,14 +635,13 @@ def install(tree, dest, owned_file):
         os.replace(tmp, os.path.join(dest, f))
     for f in owned:
         if f not in new and NAME.match(f):
-            try:
-                os.remove(os.path.join(dest, f))
-            except FileNotFoundError:
-                pass
-    tmp = owned_file + ".tmp"
-    with open(tmp, "w") as fh:
-        fh.write("".join("%s\n" % f for f in sorted(new)))
-    os.replace(tmp, owned_file)
+            for p in (f, ".%s.tmp" % f):
+                try:
+                    os.remove(os.path.join(dest, p))
+                except FileNotFoundError:
+                    pass
+    sync_dir(dest)
+    save_lines(owned_file, sorted(new))
 
 
 def units(tree):
@@ -559,6 +680,8 @@ def main(argv):
     ap.add_argument("--changed")
     ap.add_argument("--dest")
     ap.add_argument("--owned")
+    ap.add_argument("--plan")
+    ap.add_argument("--unit")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "rules":
@@ -573,7 +696,16 @@ def main(argv):
         elif a.cmd == "plan":
             plan(a.tree, a.dest, a.owned)
         elif a.cmd == "install":
+            with open(a.plan) as fh:
+                actions = (line.split() for line in fh)
+                pending = {words[1]: words[0] for words in actions if words[0] in ("start", "restart")}
+            save_pending(os.path.join(os.path.dirname(a.owned), "pending"), pending)
             install(a.tree, a.dest, a.owned)
+        elif a.cmd == "complete":
+            path = os.path.join(os.path.dirname(a.owned), "pending")
+            pending = read_pending(path)
+            pending.pop(a.unit, None)
+            save_pending(path, pending)
         elif a.cmd == "units":
             units(a.tree)
         elif a.cmd == "names":

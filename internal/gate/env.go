@@ -3,18 +3,24 @@
 package gate
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -51,10 +57,29 @@ type Env struct {
 	// listener.toml (DESIGN.md section 30). nil: every decision of a
 	// channel is refused.
 	Approval *config.Approval
+	// Channels are the spools of the channels of the host (DESIGN.md
+	// section 30, "More than one channel"); the first is Spool. nil: one
+	// channel, Spool.
+	Channels []ChannelSpool
+	// configured is the number of [[channel]] tables (UseChannels); 0
+	// is one.
+	configured int
+	// batch holds the decisions that root read from every inbox in this
+	// apply, in the order it read them; loaded tells it read them.
+	batch  []decision
+	loaded bool
+	// Counts are the sign counts of the passkeys, under the host-wide
+	// lock ("" Dir: the parent of Dir, /var/lib/pullgate).
+	Counts passkey.Counts
 	// Plugins calls the sink that answers the promotion rule (section
 	// 26), as the sink's user; *plugin.Caller is one. nil: the rule
 	// waits.
 	Plugins PluginCaller
+	// HostCheck runs the host check after an apply or a rollback of this
+	// instance and returns its lines for the message (DESIGN.md section
+	// 32); "" adds nothing. nil: no host check.
+	// room is the most characters the lines may take (message.Len).
+	HostCheck func(ctx context.Context, room int) string
 	// BootIDFile is where the kernel's boot ID is read; "" is
 	// DefaultBootIDFile. Only tests set it.
 	BootIDFile string
@@ -101,6 +126,29 @@ func (e *Env) emitCutOff(ip *state.InProgress) {
 	e.emit(sink.CutOff, sink.Data{SHA: sha, OldSHA: old, Deployment: deployment(ip), Outcome: sink.OutcomeStopped})
 }
 
+// configChanged reports whether NAME.toml is no longer the file that this
+// process loaded: it changed while the process waited for the lock (a
+// replace by pullgate add, DESIGN.md section 34). The caller holds the
+// lock. It then ends before it takes any file of the spool, and the path
+// unit or the timer starts it again with the config of now.
+func (e *Env) configChanged() bool {
+	if e.Cfg.SHA256 == "" || runtime.GOOS == "windows" {
+		// Not from config.Load (tests). Or the Windows agent: it reads the
+		// config once and keeps it until it restarts, and there is no
+		// pullgate add.
+		return false
+	}
+	b, err := os.ReadFile(e.Cfg.Path)
+	if err == nil {
+		sum := sha256.Sum256(b)
+		if hex.EncodeToString(sum[:]) == e.Cfg.SHA256 {
+			return false
+		}
+	}
+	e.Log.Info("busy: the config changed after this start read it; the next start reads it again", "file", e.Cfg.Path)
+	return true
+}
+
 func (e *Env) now() time.Time {
 	if e.Now != nil {
 		return e.Now()
@@ -114,7 +162,7 @@ func (e *Env) now() time.Time {
 const CheckMount = "/run/pullgate-check"
 
 // MaxCmdOutput is the most output kept from a command.
-const MaxCmdOutput = 64 << 10
+const MaxCmdOutput = message.SummaryMax
 
 // cmdEnv is the environment of a command (DESIGN.md section 11).
 type cmdEnv struct {
@@ -298,4 +346,25 @@ func (e *Env) prepare(ctx context.Context, t *trees, tag, sha, old string) (*pre
 		}
 	}
 	return p, nil
+}
+
+// capBuf keeps the first MaxCmdOutput bytes of the output of a command.
+type capBuf struct {
+	b     bytes.Buffer
+	extra int // room for what is not output of the command (StartMark)
+	cut   bool
+}
+
+func (c *capBuf) Write(p []byte) (int, error) {
+	if room := MaxCmdOutput + c.extra - c.b.Len(); room > 0 {
+		if len(p) > room {
+			c.b.Write(p[:room])
+			c.cut = true
+		} else {
+			c.b.Write(p)
+		}
+	} else {
+		c.cut = true
+	}
+	return len(p), nil
 }

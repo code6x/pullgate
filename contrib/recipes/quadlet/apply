@@ -57,29 +57,34 @@ done
 set +f
 
 # 3. What changes: the units that are gone stop before their files go.
-ql_py plan --tree "$PULLGATE_TREE" --dest "$DEST" --owned "$OWNED" >"$QL_TMP/plan"
-while read -r verb unit; do
+ql_py plan --tree "$PULLGATE_TREE" --dest "$DEST" --owned "$OWNED" >"$QL_TMP/plan" || pg_die "apply: could not plan the changes (see above). No file was changed. Fix: correct what the line above says, then apply again."
+while read -r verb unit file; do
 	if [ "$verb" = stop ]; then
-		"$SYSTEMCTL" stop -- "$unit" || pg_die "apply: systemctl stop $unit failed."
+		if ql_foreign "$unit" "$file"; then
+			pg_report "$unit was not stopped: it is a unit of the host, not of $file."
+			continue
+		fi
+		"$SYSTEMCTL" stop -- "$unit" || ql_unknown "$unit" || pg_die "apply: systemctl stop $unit failed. No file was changed. Fix: look at 'systemctl status $unit', correct the cause, then apply again."
 	fi
 done <"$QL_TMP/plan"
 
 # 4. Write the files (a temporary name, then a rename) and the list of
 # the files of this instance.
-ql_py install --tree "$PULLGATE_TREE" --dest "$DEST" --owned "$OWNED" || pg_die "apply: could not write the files to $DEST."
+ql_py install --plan "$QL_TMP/plan" --tree "$PULLGATE_TREE" --dest "$DEST" --owned "$OWNED" || pg_die "apply: could not write the files to $DEST, or the lists in $STATE_DIR/$NAME. Fix: check the free space and the permissions there, then apply again."
 
 # 5. The Quadlet generator makes the units again.
 "$SYSTEMCTL" daemon-reload || pg_die "apply: systemctl daemon-reload failed."
 
 # 6. Restart each unit whose file changed (or a file it uses), and start
 # each new one.
-while read -r verb unit; do
+while read -r verb unit file; do
 	case $verb in
 	restart | start)
-		"$SYSTEMCTL" "$verb" -- "$unit" || pg_die "apply: systemctl $verb $unit failed."
+		"$SYSTEMCTL" "$verb" -- "$unit" || pg_die "apply: systemctl $verb $unit failed. Fix: look at 'journalctl -u $unit', correct the cause, then apply again."
+		ql_py complete --owned "$OWNED" --unit="$unit" || pg_die "apply: $unit is up, but $STATE_DIR/$NAME/pending could not be updated. Fix: check the free space and the permissions there, then apply again."
 		pg_report "$verb $unit"
 		;;
-	stop) pg_report "stop $unit" ;;
+	stop) ql_foreign "$unit" "$file" || pg_report "stop $unit" ;;
 	note) pg_report "$unit changed: Podman keeps the one that exists as it is; remove it on the host for the change to count." ;;
 	esac
 done <"$QL_TMP/plan"
@@ -87,10 +92,12 @@ done <"$QL_TMP/plan"
 # failed apply stopped before a rollback.
 ql_py units --tree "$PULLGATE_TREE" >"$QL_TMP/units" || pg_die "apply: could not list the units."
 while read -r unit _; do
-	if [ "$("$SYSTEMCTL" is-active -- "$unit" 2>/dev/null || true)" = inactive ]; then
-		"$SYSTEMCTL" start -- "$unit" || pg_die "apply: systemctl start $unit failed."
+	case "$("$SYSTEMCTL" is-active -- "$unit" 2>/dev/null || true)" in
+	inactive | failed)
+		"$SYSTEMCTL" start -- "$unit" || pg_die "apply: systemctl start $unit failed. Fix: look at 'journalctl -u $unit', correct the cause, then apply again."
 		pg_report "start $unit"
-	fi
+		;;
+	esac
 done <"$QL_TMP/units"
 if [ "$("$SYSTEMCTL" is-enabled podman-auto-update.timer 2>/dev/null || true)" = enabled ]; then
 	pg_report "podman-auto-update.timer is on; it does nothing for these units (no AutoUpdate=)."

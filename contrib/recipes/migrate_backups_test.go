@@ -19,7 +19,7 @@ import (
 // TESTBACKUP_BUG makes it go wrong on purpose: create-fail, verify-fail,
 // receipt-password (the password of the URL in the receipt), receipt-token
 // (a signed URL in the receipt), create-noeol (more than 64 KiB on stderr,
-// with no newline at the end).
+// with no newline at the end), preview-warn (a warning in the preview).
 const testBackup = `#!/usr/bin/python3 -I
 import json, os, sys, time, urllib.parse
 C = "pullgate-migrate-backup/1"
@@ -41,7 +41,7 @@ if op == "describe":
     out({"name": "test-remote", "version": "0.1.0", "tool_tested": "none", "settings": {"dir": {"type": "string", "default": ""}},
          "backup": {"kind": "remote", "scope": "the test database", "point": "one point in time"}})
 if op == "preview":
-    out({"question": ["backup: a test-remote snapshot, before the migration"]})
+    out({"question": ["backup: a test-remote snapshot, before the migration"] + (["WARN: the backup leaves out one schema"] if BUG == "preview-warn" else [])})
 d = req["settings"]["dir"]
 u = urllib.parse.urlsplit(os.environ["PULLGATE_DB_URL"])
 covers = "database %s" % u.path.lstrip("/")
@@ -238,4 +238,58 @@ func runCmd(t *testing.T, argv []string) (string, int) {
 		code = ee.ExitCode()
 	}
 	return string(out), code
+}
+
+func TestMySQLBackupTCP(t *testing.T) {
+	needPython(t)
+	dir := unpack(t, recipeTarball(t, "migrate"))
+	base := filepath.Dir(dir)
+	fake := filepath.Join(base, "mysqldump")
+	write(t, fake, `#!/bin/sh
+set -eu
+touch "$0.called"
+for arg do
+ case "$arg" in
+ --defaults-extra-file=*)
+ file=${arg#*=}
+ grep -Fxq '[client]' "$file"
+ grep -Fxq 'protocol=tcp' "$file"
+ grep -Fxq 'host="localhost"' "$file"
+ grep -Fxq "port=$WANT_PORT" "$file" ;;
+ --result-file=*) echo '-- Dump completed' > "${arg#*=}" ;;
+ esac
+done
+`, 0o755)
+	req := fmt.Sprintf(`{"contract":"pullgate-migrate-backup/1","op":"create","instance":"example","sha":%q,"settings":{"mysqldump":%q,"backup_dir":%q,"min_free_mib":1}}`, sha1, fake, filepath.Join(base, "bk"))
+	for _, c := range []struct{ target, port string }{ // no port: refused
+		{"localhost:3307/appdb", "3307"},
+		{"tcp(localhost:3307)/appdb", "3307"},
+		{"localhost/appdb", "3306"},
+		{"/appdb", ""},
+		{"unix(/tmp/mysql.sock)/appdb", ""},
+		{"localhost/appdb?socket=/tmp/mysql.sock", ""},
+		{"localhost/appdb?protocol=socket", ""},
+		{"%2Ftmp%2Fmysql.sock/appdb", ""},
+	} {
+		target := c.target
+		cmd := exec.Command(python, "-I", "-B", filepath.Join(dir, "backups", "mysql"))
+		cmd.Env = []string{"PATH=" + sysPath, "PULLGATE_DB_URL=mysql://app@" + target, "WANT_PORT=" + c.port}
+		cmd.Stdin = strings.NewReader(req)
+		out, err := cmd.CombinedOutput()
+		if c.port != "" {
+			if err != nil || !strings.Contains(string(out), "mysql --protocol=tcp --host=HOST --port=PORT DATABASE") {
+				t.Errorf("%s: expected TCP dump and restore guidance", target)
+			}
+			if err := os.Remove(fake + ".called"); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			if err == nil || !strings.Contains(string(out), "Fix: use a TCP host") {
+				t.Errorf("%s: expected TCP host error", target)
+			}
+			if _, err := os.Stat(fake + ".called"); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("%s: dump was called", target)
+			}
+		}
+	}
 }

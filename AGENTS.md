@@ -10,8 +10,8 @@ goes into core and what goes into a recipe.
 ## Layout
 
 - `cmd/pullgate/` - the one binary. Subcommands: `run`, `listen`, `apply`,
-  `status`, `doctor`, `bootstrap`, `update`, `units`, `recipe`,
-  `instances`, `version`.
+  `status`, `doctor`, `bootstrap`, `update`, `reboot`, `add`, `units`, `recipe`,
+  `instances`, `approver`, `channel-wake`, `version`.
 - `cmd/gh-pin-check/` - a CI tool, not shipped: the monthly check of the
   gh that `install.sh` pins (`.github/workflows/gh-pin.yml`). Its code is
   in `internal/ghpin/`.
@@ -39,6 +39,10 @@ goes into core and what goes into a recipe.
     17 and 20).
   - `internal/recipe/recipetest/` - a fake release server and a fake gh,
     for tests.
+  - `internal/ghkeep/` - the gh that checks a recipe when no gh is
+    given: the host's `/usr/bin/gh`, else the pinned gh that
+    `install.sh` keeps (DESIGN.md sections 16 and 19). `ghkeeptest/`
+    makes both as fakes, for tests.
   - `internal/recipe/` - `pullgate recipe fetch`: a recipe from a GitHub
     release, checked and unpacked (DESIGN.md section 19).
   - `internal/instances/` - `instances.toml` of a manager instance, the
@@ -68,14 +72,37 @@ goes into core and what goes into a recipe.
     `channeltelegram/` is channel-telegram (the Telegram listener as a
     plugin), and `channeltest/` is the conformance suite every channel
     passes.
+  - `internal/passkey/` - the level `signed` (DESIGN.md section 30): the
+    canonical records and their test vectors, root's checks of a
+    WebAuthn signature and of a registration (standard library only),
+    and the sign counts under the host-wide lock. `passkeytest/` is a
+    made-up authenticator for tests.
+  - `internal/enroll/` - `pullgate approver add`: the enrollment of a
+    passkey on the host; `pullgate approver pair` and `remove`.
   - `internal/selfupdate/` - `pullgate update`: the notice of a new release,
-    `/update`, and the install with its units (DESIGN.md section 15).
+    `/update`, and the install with its units (DESIGN.md section 15). On
+    Windows, the checks and the swap with the update task
+    (`*_windows.go`; DESIGN.md, "Windows").
+  - `internal/winsecure/` - Windows: the ACL checks of files, and the
+    one-time account of check and summary (DESIGN.md, "Windows").
+  - `internal/add/` - `pullgate add`: `/add` with a tap, the request
+    files of root in `/etc/pullgate/add`, the checks before the
+    question, and the add with the steps of `bootstrap --add --recipe`;
+    `replace = true` moves an instance that is there to a recipe
+    (DESIGN.md section 34).
+  - `internal/reboot/` - `pullgate reboot`: `/reboot` with a tap, the
+    reboot command after the locks, "Up again" after the boot, and the
+    notice "A reboot is needed" (DESIGN.md section 33).
 - `embed.go` - the files that the binary carries: `install.sh` and the
   units of `contrib/systemd/`. The tests of `install.sh` are in the same
   package.
 - `contrib/` - example systemd units and example configs.
+- `contrib/signing-page/` - the static signing page of the level
+  `signed` (DESIGN.md section 30). Its code is tested with node by
+  `internal/passkey/signing_page_test.go`.
 - `contrib/recipes/` - the recipes that pullgate ships (DESIGN.md section
-  24): one folder per recipe, shared code in `lib/`, `build.sh` for the
+  24): one folder per recipe, shared code in `lib/` (`warnlines.py`: the
+  order of the `WARN: ` lines), `build.sh` for the
   release and CI, and the tests in `recipes_test.go`.
 - `install.sh` - installs or updates a release on a host, after its checks
   (DESIGN.md section 16). Its tests are `install_linux_test.go`, at the

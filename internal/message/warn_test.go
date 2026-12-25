@@ -193,3 +193,52 @@ func TestWatchedPathStaysWithTenLongSummaryWarnings(t *testing.T) {
 		t.Fatal("all 10 summary warnings stay, cut, and the message fits")
 	}
 }
+
+// longQuestion has more subjects and files than one message can show.
+func longQuestion() *Question {
+	q := baseQuestion()
+	for i := 0; i < 50; i++ {
+		q.Subjects = append(q.Subjects, strings.Repeat("s", 190))
+	}
+	q.TotalCommits = 50
+	for i := 0; i < 500; i++ {
+		q.Files = append(q.Files, fmt.Sprintf("policy/%04d-%s", i, strings.Repeat("y", 150)))
+	}
+	for i := 0; i < 200; i++ {
+		q.Symlinks = append(q.Symlinks, Symlink{fmt.Sprintf("l%d", i), "/etc"})
+	}
+	return q
+}
+
+func TestAFailedOrCutSummaryIsSaidInTheHead(t *testing.T) {
+	const failed, cut = "⚠ The summary command failed, so its warnings are missing: <code>exit status 1</code>", "⚠ The summary output was cut at 64 KiB; warnings may be missing."
+	for _, broken := range []string{"", strings.Repeat("&", 900)} {
+		q := longQuestion()
+		q.Broken, q.SummaryFailed = broken, "exit status 1"
+		text := q.Text()
+		if Len(text) > Limit || !strings.Contains(headOf(text), failed) || strings.Contains(text, cut) {
+			t.Errorf("a failed summary (%d units):\n%s", Len(text), headOf(text))
+		}
+		if strings.Index(text, failed) > strings.Index(text, "Apply this commit?") {
+			t.Error("the line stands before the question line")
+		}
+		q = longQuestion()
+		q.Broken, q.SummaryCut = broken, true
+		for i := 0; i < 50; i++ {
+			q.Summary += WarnPrefix + strings.Repeat("&", 200) + "\n"
+		}
+		text = q.Text()
+		if Len(text) > Limit || !strings.Contains(headOf(text), cut) || strings.Contains(text, failed) {
+			t.Errorf("a cut summary (%d units):\n%s", Len(text), headOf(text))
+		}
+	}
+	q := baseQuestion()
+	q.Summary = "ok\n"
+	if text := q.Text(); strings.Contains(text, "missing") {
+		t.Errorf("a good summary has no such line:\n%s", text)
+	}
+	q.SummaryFailed = strings.Repeat("&", 5000)
+	if text := q.Text(); Len(headOf(text)) > 800 {
+		t.Errorf("the reason is capped: %d", Len(headOf(text)))
+	}
+}

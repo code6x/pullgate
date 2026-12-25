@@ -171,6 +171,45 @@ func TestEventMap(t *testing.T) {
 	}
 }
 
+// TestTheApproverInTheDescription: the deployment of an apply and its
+// first status name the approver of the event (code6x/pullgate#164); a
+// name that is not of the form of listener.toml, or an approver on
+// another event, is left out.
+func TestTheApproverInTheDescription(t *testing.T) {
+	a := strings.Repeat("a", 40)
+	srv := fakegh.New(t)
+	in := sink.PublishIn{Settings: settingsOf(t, map[string]any{"repository": "owner/config-repo", "environment": "example-host", "api_url": srv.URL}), SecretFile: tokenFile(t)}
+	long := strings.Repeat("x", 32)
+	cases := []struct {
+		event, approver, create, status string
+	}{
+		{sink.ApplyStarted, "second-admin", "pullgate apply, approved by second-admin", DescApplyStarted + ", approved by second-admin"},
+		{sink.ApplyStarted, long, "pullgate apply, approved by " + long, DescApplyStarted + ", approved by " + long},
+		{sink.ApplyStarted, "", "pullgate apply", DescApplyStarted},
+		{sink.ApplyStarted, "Second Admin", "pullgate apply", DescApplyStarted},
+		{sink.ApplyStarted, "123456789\n<b>", "pullgate apply", DescApplyStarted},
+		{sink.ApplyStarted, long + "x", "pullgate apply", DescApplyStarted},
+		{sink.Applied, "second-admin", "pullgate apply", DescApplied},
+		{sink.RollbackStarted, "second-admin", "pullgate rollback", DescRollbackStarted},
+	}
+	for _, c := range cases {
+		srv.Reset()
+		in.Event, in.RemoteID = ev(c.event, "", a), ""
+		in.Event.Data.Approver = c.approver
+		out := (&Impl{}).Publish(context.Background(), in)
+		if out.Result != sink.Accepted {
+			t.Fatalf("%s %q: %+v", c.event, c.approver, out)
+		}
+		calls := srv.Calls()
+		if len(calls) != 2 || calls[0].Body["description"] != c.create || calls[1].Body["description"] != c.status {
+			t.Fatalf("%s %q: %+v", c.event, c.approver, calls)
+		}
+		if len(c.status) > 140 || len(c.create) > 140 {
+			t.Fatalf("too long for GitHub: %q", c.status)
+		}
+	}
+}
+
 // The remote id: a status of a known deployment goes to it; a status
 // taken before is not posted again; an id of other settings, or a bad
 // one, is rejected and sends nothing.
