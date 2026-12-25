@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.16.0](https://github.com/code6x/pullgate/compare/v0.15.0...v0.16.0) (2026-12-25)
+
+
+### Features
+
+* /add moves an instance with its own scripts to a recipe (replace = true) ([#226](https://github.com/code6x/pullgate/issues/226)) ([683a8d4](https://github.com/code6x/pullgate/commit/683a8d424f045bb07311b3b600d286b165eaaa56))
+* accept a wanted edit of listener.toml by hand (pullgate listener accept) ([#219](https://github.com/code6x/pullgate/issues/219)) ([bba1305](https://github.com/code6x/pullgate/commit/bba13057a8bcc59438534c8edd4acec68d301c35))
+* add an instance from a checked recipe with a tap (/add) ([#191](https://github.com/code6x/pullgate/issues/191)) ([fc8b7f6](https://github.com/code6x/pullgate/commit/fc8b7f6075deaf99f1f2e8a0f776a207e1406052)), closes [#161](https://github.com/code6x/pullgate/issues/161)
+* **bootstrap:** send the new deploy key line to the owner's chat ([#232](https://github.com/code6x/pullgate/issues/232)) ([fc626a2](https://github.com/code6x/pullgate/commit/fc626a2bab52435134b00e4fd40f2f508f423bc3))
+* keep the pinned, checked gh, and check recipes with it on a host with no good gh ([#190](https://github.com/code6x/pullgate/issues/190)) ([ce5a698](https://github.com/code6x/pullgate/commit/ce5a6986a02866092160018140431e4361e5c24b)), closes [#160](https://github.com/code6x/pullgate/issues/160)
+* recipes print the most important warnings of a summary first ([#225](https://github.com/code6x/pullgate/issues/225)) ([d1e8e6f](https://github.com/code6x/pullgate/commit/d1e8e6f855a277a19fd5105fa0a17350da98b911))
+* **windows:** /update with a tap ([#227](https://github.com/code6x/pullgate/issues/227)) ([222d4b8](https://github.com/code6x/pullgate/commit/222d4b80e33a537abc70638a90cb1e63fd10549a))
+* **windows:** check and summary before the question ([#228](https://github.com/code6x/pullgate/issues/228)) ([714e324](https://github.com/code6x/pullgate/commit/714e3244afc5e193ad74af7f429b569fcb1c08eb))
+
+
+### Bug Fixes
+
+* /update works behind a proxy, and a network error of gh does not blame the release alone ([#223](https://github.com/code6x/pullgate/issues/223)) ([2097138](https://github.com/code6x/pullgate/commit/2097138560441fc7c1471334e3a0572d2520ce46))
+* a recipe update keeps on_failure = "pause" and the limits of the owner ([#222](https://github.com/code6x/pullgate/issues/222)) ([93bee37](https://github.com/code6x/pullgate/commit/93bee37b97ebc1e94d937bf1cf927c16041b6e04))
+* **bootstrap:** ask for the bot token on the terminal ([#230](https://github.com/code6x/pullgate/issues/230)) ([b0529bc](https://github.com/code6x/pullgate/commit/b0529bc8e095c79b9c870234e6b6afe7aaf932e6))
+* **bootstrap:** refuse a check user that is the user of a channel ([#231](https://github.com/code6x/pullgate/issues/231)) ([6ebf190](https://github.com/code6x/pullgate/commit/6ebf190729c91514444ccea88080082b2d09d01a))
+* compose recipe: find the services that are off as compose does ([#221](https://github.com/code6x/pullgate/issues/221)) ([f3ac21d](https://github.com/code6x/pullgate/commit/f3ac21d45ca8607acf8ffece88fb4694dcb9ec42)), closes [#208](https://github.com/code6x/pullgate/issues/208)
+* one failing chat or a full disk no longer loses or repeats a message ([#218](https://github.com/code6x/pullgate/issues/218)) ([418989a](https://github.com/code6x/pullgate/commit/418989aef8f5a68fd0500950f232637f29a8d3aa))
+* quadlet recipe: remove a new unit file after an apply that stopped half way ([#220](https://github.com/code6x/pullgate/issues/220)) ([af928d3](https://github.com/code6x/pullgate/commit/af928d37479922b3e98ed2e52d2145e666985f5d))
+* reply and ask again after a git error at the tap ([#217](https://github.com/code6x/pullgate/issues/217)) ([c89cd08](https://github.com/code6x/pullgate/commit/c89cd08be441e36aeb28335c4bb5c66813fd0277))
+
+
+### Documentation
+
+* say how to report a security problem and how to contribute ([#216](https://github.com/code6x/pullgate/issues/216)) ([75df1d4](https://github.com/code6x/pullgate/commit/75df1d4a0d3abf15ef243e6b2ec708fe66df81ed))
+
 ## [0.15.0](https://github.com/code6x/pullgate/compare/v0.14.0...v0.15.0) (2026-12-23)
 
 
