@@ -28,10 +28,7 @@ func NewWindows(cfg *config.Instance, root, git string, log *slog.Logger, out io
 	if cfg.Mode != config.ModeAsk && cfg.Mode != config.ModeOff {
 		return nil, errors.New("mode requires approval on Windows. Fix: change the instance config")
 	}
-	if len(cfg.Commands.Check) > 0 || len(cfg.Commands.Summary) > 0 {
-		return nil, errors.New("check and summary require a sandbox that Windows does not provide. Fix: remove these commands")
-	}
-	for _, argv := range [][]string{cfg.Commands.Apply, cfg.Commands.Health} {
+	for _, argv := range [][]string{cfg.Commands.Check, cfg.Commands.Summary, cfg.Commands.Apply, cfg.Commands.Health} {
 		if len(argv) > 0 {
 			if err := winsecure.CheckManaged(root, argv[0], false); err != nil {
 				return nil, err
@@ -48,10 +45,6 @@ func NewWindows(cfg *config.Instance, root, git string, log *slog.Logger, out io
 
 func (e *Env) takeAuto() (*spool.Approval, error) { return nil, nil }
 
-func (e *Env) runSandboxed(_ context.Context, _ []string, _ cmdEnv) (string, bool, error) {
-	return "", false, errors.New("cannot sandbox a pre-approval command on Windows. Fix: remove check and summary")
-}
-
 func (e *Env) runApplyCommand(ctx context.Context, argv []string, c cmdEnv, out io.Writer) error {
 	if err := winsecure.CheckManaged(e.WindowsRoot, argv[0], false); err != nil {
 		return err
@@ -60,10 +53,16 @@ func (e *Env) runApplyCommand(ctx context.Context, argv []string, c cmdEnv, out 
 	if err != nil {
 		return fmt.Errorf("find Windows PowerShell: %w. Fix: check the Windows installation", err)
 	}
-	prog := filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe")
-	args := append([]string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"}, argv...)
+	prog, args := powerShell(system, argv)
 	env := append(e.environ(c), "PATH="+system, "SystemRoot="+filepath.Dir(system))
-	return runInJob(ctx, prog, args, env, c.Tree, out)
+	return runInJob(ctx, prog, args, env, c.Tree, out, nil)
+}
+
+// powerShell is Windows PowerShell with the script argv[0] and its
+// arguments.
+func powerShell(system string, argv []string) (string, []string) {
+	return filepath.Join(system, "WindowsPowerShell", "v1.0", "powershell.exe"),
+		append([]string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"}, argv...)
 }
 
 func (e *Env) showRecipe(_ func(string, string)) {}

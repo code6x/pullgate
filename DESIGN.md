@@ -513,6 +513,8 @@ used again.
    notice keeps the last lines, at most 10 and at most 1500 characters,
    so the reason (most tools print it last) is shown. A line longer than
    300 characters keeps its start and its end, with `…` between.
+   When pullgate itself is stopped (a shutdown) during `check` or
+   `summary`, the commit is not marked: the next run looks at it again.
 8. Run `summary` as `check_user`, and build the message (section 12).
    If `summary` fails, or prints more than the 64 KiB that root keeps,
    the head of the question says so (section 12), unless
@@ -5893,9 +5895,11 @@ from a trusted installation. It checks the protected clone and local
 remote before invoking Git. The Windows export rejects symlinks and
 paths that could name a device, an alternate stream, or a short alias.
 
-The Windows config accepts PowerShell scripts as apply and health
-commands. It rejects auto mode, check and summary. Windows needs a tap
-to apply, and it has no separate sandbox user for check and summary.
+The Windows config accepts PowerShell scripts as check, summary, apply
+and health commands. It rejects auto mode: Windows needs a tap to apply.
+It also rejects `check_sandbox`, `check_network`, `check_memory` and
+`check_tasks`: there is one sandbox, with fixed limits (below, "`check`
+and `summary`").
 
 The Windows entry point runs one long-lived Task Scheduler task at boot,
 as SYSTEM. Task Scheduler can start the existing console binary at boot
@@ -6046,9 +6050,72 @@ level, approvers and texts. What is different on Windows:
   running one is offered, and it is compared again at the tap.
 - The first version with `/update` must be installed with `install.ps1`.
 
+### `check` and `summary`
+
+They run before the question, as on Linux: a failed check means no
+question, exit 3 means nothing to do, and the lines of the summary are in
+the question. They must never run as SYSTEM or as an administrator. For
+each run the agent makes a sandbox and removes it after:
+
+- **A virtual account** (`internal/winsecure`, `NewAccount`). The agent
+  gives a new random SID below `S-1-5-111` a name, and logs it on with the
+  provider of Windows for virtual accounts. The account has no password, no
+  profile and no entry in the list of users, and nothing on the PC names
+  its SID. No later run has the same one.
+- **A restricted token** of it: every privilege but
+  `SeChangeNotifyPrivilege` is removed, the groups of a logon at the PC
+  (INTERACTIVE and others) and Administrators only deny, and the integrity
+  is low. The agent reads the token back, and refuses one with another
+  user, another group, another privilege or a higher integrity. A group
+  counts also when it is disabled, unless it only denies.
+- **Its own folder**, `%SystemRoot%\Temp\pullgate-check-RANDOM`: SYSTEM and
+  Administrators have full access, the account can only read, nobody else
+  has access. It holds copies of the new and the old tree, the list of the
+  changed files, and the script. The variables `PULLGATE_TREE`,
+  `PULLGATE_OLD_TREE` and `PULLGATE_CHANGED_FILES` name the copies. Only the
+  subfolder `work` can be written; `TEMP`, `USERPROFILE` and `APPDATA` point
+  to it. So nothing in the protected folder needs an entry for the account,
+  and what a check does to its copies does not reach the apply.
+- **A job** with at most 1 GiB of memory and 256 processes, and no access to
+  the desktop, the clipboard or the shutdown. It gets the environment above and
+  nothing of the agent, and only the two handles of its input and output.
+  `check_timeout` counts, and the output is cut at 64 KiB.
+- **The privileges of the agent.** It turns the ones that it needs for this
+  on in one thread only, so git, apply and health do not get them.
+- **The end.** Closing the job ends its processes. Then the agent ends every
+  process with the SID of the account, also one that a service of Windows
+  (such as WMI) started outside the job, until none is in the list of
+  Windows. When one still runs after 10 seconds, or keeps the output open,
+  the run counts as failed, also after exit 3. The agent removes the folder
+  with the backup privileges of SYSTEM, so an ACL that the account set does
+  not keep a file. At its start it removes the folders that a crash left.
+
+Every error on the way counts as a failed command: no check, no question.
+A failed `summary` is named in the question, or stops it with
+`summary_required = true`, as on Linux. The network is open, as in the
+default sandbox on Linux. The script must stand alone: it cannot read other
+files of the protected folder.
+
+Why this and not something else:
+
+- *A restricted token of SYSTEM* keeps the user SYSTEM. An ACL that names
+  SYSTEM would still count, and the protected folder has only such entries.
+- *LocalService or NetworkService* are used by services of Windows. A check
+  could reach their processes and files, and they could reach the check.
+- *A local user that pullgate makes* needs a password that must be kept, it
+  can be logged on by others, and its files and tasks stay between runs.
+- *An AppContainer* is a stronger wall, but Windows PowerShell 5.1 does not
+  run well in it, and each program that a check needs would have to be made
+  readable for it.
+
+**Not on a PC in a domain.** There, Windows may let a virtual account use the
+network as the computer account of the PC. We could not rule that out, so
+the agent refuses the run. Then, or when Windows refuses the logon, every
+check fails with that reason, and `/doctor` says so.
+
 ### What Windows does not have
 
-`check` and `summary` commands, `mode = "auto"`, `/reboot`, `/add`,
-recipes, sinks, plugins, drift reports, a manager instance, and the level
-`signed` (its decisions are refused: the sign counts are not built for
+`mode = "auto"`, `/reboot`, `/add`,
+recipes, sinks, plugins, drift reports, a manager instance, `check` and
+`summary` on a PC in a domain, and the level `signed` (its decisions are refused: the sign counts are not built for
 Windows). `/help` and `pullgate doctor` say what works.

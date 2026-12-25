@@ -3,6 +3,7 @@
 package gate
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -345,4 +346,25 @@ func (e *Env) prepare(ctx context.Context, t *trees, tag, sha, old string) (*pre
 		}
 	}
 	return p, nil
+}
+
+// capBuf keeps the first MaxCmdOutput bytes of the output of a command.
+type capBuf struct {
+	b     bytes.Buffer
+	extra int // room for what is not output of the command (StartMark)
+	cut   bool
+}
+
+func (c *capBuf) Write(p []byte) (int, error) {
+	if room := MaxCmdOutput + c.extra - c.b.Len(); room > 0 {
+		if len(p) > room {
+			c.b.Write(p[:room])
+			c.cut = true
+		} else {
+			c.b.Write(p)
+		}
+	} else {
+		c.cut = true
+	}
+	return len(p), nil
 }

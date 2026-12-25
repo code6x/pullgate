@@ -289,7 +289,7 @@ func TestUpdateOnWindows(t *testing.T) {
 		t.Fatalf("the menu on Windows: %v", names)
 	}
 	help := f.l.helpText()
-	if !strings.Contains(help, "<code>/update</code>") || !strings.Contains(help, "Not on Windows: check and summary commands, mode = &#34;auto&#34;, /reboot, /add,") {
+	if !strings.Contains(help, "<code>/update</code>") || !strings.Contains(help, "Not on Windows: mode = &#34;auto&#34;, /reboot, /add,") {
 		t.Fatalf("/help on Windows: %s", help)
 	}
 	up := spool.Dirs{Base: f.l.Cfg.SpoolDir, Name: spool.SelfName}

@@ -201,8 +201,14 @@ func doctorWindows(root string, names []string, out io.Writer) error {
 		return err
 	}
 	for _, name := range names {
-		if _, err := loadGate(root, name, "", true, slog.New(slog.NewTextHandler(io.Discard, nil)), io.Discard); err != nil {
+		e, err := loadGate(root, name, "", true, slog.New(slog.NewTextHandler(io.Discard, nil)), io.Discard)
+		if err != nil {
 			return err
+		}
+		if len(e.Cfg.Commands.Check) > 0 || len(e.Cfg.Commands.Summary) > 0 {
+			if err := winsecure.NotInDomain(); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
 		}
 		_, _ = fmt.Fprintln(out, "OK", name, "config and PowerShell script ACL")
 	}
@@ -217,7 +223,7 @@ func doctorWindows(root string, names []string, out io.Writer) error {
 		_, _ = fmt.Fprintln(out, "WARN /update asks the test server", c.Updates.TestServer, "and not GitHub. Fix: remove [updates] test_server from listener.toml")
 	}
 	// The same lists as /help.
-	_, err = fmt.Fprintf(out, "INFO works on Windows: apply and health scripts after a tap, %s\nINFO not on Windows: %s\n",
+	_, err = fmt.Fprintf(out, "INFO works on Windows: check and summary scripts before the question, apply and health scripts after a tap, %s\nINFO not on Windows: %s\n",
 		strings.Join(listener.WindowsCommands(), ", "), listener.WindowsMissing)
 	return err
 }

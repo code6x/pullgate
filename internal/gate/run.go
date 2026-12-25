@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -552,6 +551,11 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	p.env.Failed = failedSHA(st)
 	if argv := e.Cfg.Commands.Check; len(argv) > 0 {
 		out, _, err := e.runSandboxed(ctx, argv, p.env)
+		if err != nil && ctx.Err() != nil {
+			// pullgate stops: the commit is not judged, and the next run
+			// looks at it again.
+			return "", fmt.Errorf("the check of %s stopped: %w", tip, ErrStopped)
+		}
 		if exitCode(err) == CheckExitNothing && st.Broken == nil {
 			// The check says this commit changes nothing on this host.
 			// No message, and the applied SHA stays, so that the next
@@ -584,6 +588,11 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	}
 	if argv := e.Cfg.Commands.Summary; len(argv) > 0 {
 		out, cut, err := e.runSandboxed(ctx, argv, p.env)
+		if err != nil && ctx.Err() != nil {
+			// pullgate stops: the commit is not judged, and the next run
+			// looks at it again.
+			return "", fmt.Errorf("the summary of %s stopped: %w", tip, ErrStopped)
+		}
 		if err == nil && cut && e.Cfg.Commands.SummaryRequired {
 			// A line that the owner must see may be in the lost part.
 			err = fmt.Errorf("its output is longer than %d KiB, so its end is lost. Fix: make the summary print less, its WARN: lines first", MaxCmdOutput>>10)
@@ -724,7 +733,8 @@ const CheckExitNothing = 3
 // exitCode is the exit status of a command that ran to its end and
 // failed, else -1 (no error, a timeout, a signal, or no start).
 func exitCode(err error) int {
-	var ee *exec.ExitError
+	// *exec.ExitError, or on Windows the exit status from the job.
+	var ee interface{ ExitCode() int }
 	if err == nil || !errors.As(err, &ee) {
 		return -1
 	}

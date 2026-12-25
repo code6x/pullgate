@@ -2364,7 +2364,7 @@ folders above them. It trusts the ACLs of the rest of the Git install
 default Program Files ACL lets only administrators write there; an
 administrator who widens it gives SYSTEM code to whoever can write.
 
-The Windows config rejects pre-approval commands and automatic apply.
+The Windows config rejects automatic apply.
 The token reader accepts only a DPAPI blob from a protected file.
 Plaintext tokens are refused.
 
@@ -2380,9 +2380,40 @@ create their own children in ProgramData. The ACL check rejects grants
 that allow them to replace existing protected entries. The system path
 check accepts hard-linked system files because NTFS enforces their ACL
 under every name. Managed gate files still require one link. An apply or
-health script must be under the protected root. The Windows config
-rejects pre-approval commands. The approval still names one full SHA
-from the gate's own state.
+health script must be under the protected root, and also a check or
+summary script. The approval still names one full SHA from the gate's own
+state.
+
+**`check` and `summary` on Windows** read files that nobody approved yet
+(DESIGN.md, "Windows", "`check` and `summary`"). The commit may be hostile,
+so a script that runs or parses a file of it may be taken over. Then:
+
+- *It has no rights to take.* It runs under a virtual account that exists
+  only for this run, not under SYSTEM. The token has no administrator
+  group, no privilege that helps to become another user (such as
+  `SeImpersonatePrivilege`), and low integrity. The agent checks the token
+  before it uses it. No account, or a token with more rights: the command
+  does not run, and nothing is asked.
+- *It cannot read the bot token, the deploy key, the configs, the state or
+  the spool.* Their ACL has no entry for it, and pullgate adds none: the
+  account gets copies of the trees and of the script in its own folder.
+- *It cannot change what is applied.* It can only read its copies, and the
+  apply uses its own export.
+- *It cannot stay.* The job ends its processes, and the agent ends every
+  process of its SID after that. It cannot delay the end of a run with an
+  output that stays open: there is a limit, and then the run failed. A
+  scheduled task or another job that it left with a service of Windows would
+  belong to a SID that never logs on again. A process that such a service
+  starts for it only after that is not ended; it has the same few rights.
+- *It has no name in the network.* On a PC in a domain, where it might get
+  the one of the PC, the commands do not run.
+- *It can lie in its own output*, as on Linux: a summary that a commit took
+  over can show wrong lines. The other parts of the question come from the
+  agent.
+- *What stays open.* It can read what every user of the PC can read, use the
+  network, and fill the disk through its `work` folder until the run ends. A bug
+  in the Windows kernel gives it the PC; the wall is the one between two
+  users of Windows, as on Linux.
 
 **`/update` on Windows** (T20; DESIGN.md, "Windows", "`/update`"):
 

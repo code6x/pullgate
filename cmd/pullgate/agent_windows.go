@@ -88,10 +88,21 @@ func runAgent(ctx context.Context, root, git string, log *slog.Logger, out io.Wr
 			if _, err := loadGate(root, name, git, true, log, io.Discard); err != nil {
 				return "FAIL: check the protected instance config and script on the host with pullgate doctor."
 			}
+			if c := e.Cfg.Commands; len(c.Check) > 0 || len(c.Summary) > 0 {
+				a, err := winsecure.NewAccount()
+				if err == nil {
+					err = a.Close()
+				}
+				if err != nil {
+					log.Error("the account of check and summary", "instance", name, "err", err)
+					return "FAIL: Windows does not give the one-time account of check and summary, so these scripts do not run. A commit is not asked when check or summary_required is set. The log of the agent on the host says why."
+				}
+			}
 			return "OK: the instance config and PowerShell scripts pass the ACL checks."
 		}
 		gates = append(gates, e)
 	}
+	gate.CleanSandboxes(log)
 	u := newUpdater(root, c, log, out)
 	// The setup is complete. The update task of an older pullgate waits
 	// for this (DESIGN.md, "Windows", "/update").

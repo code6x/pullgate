@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -421,6 +422,44 @@ func TestFailingCheckSendsNoQuestionAndIsNotCheckedAgain(t *testing.T) {
 	}
 	if got := strings.Count(f.read("check-count"), "x"); got != 1 {
 		t.Fatalf("the check ran %d times, want 1", got)
+	}
+}
+
+// TestStopDuringCheckOrSummary: when pullgate stops (a shutdown) during a
+// check or summary, the commit is not judged: the next run asks it.
+func TestStopDuringCheckOrSummary(t *testing.T) {
+	for _, name := range []string{"check.sh", "summary.sh"} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, ``, "")
+			f.commit("first", "one", nil)
+			started := filepath.Join(f.ctrl, "started")
+			old, err := os.ReadFile(filepath.Join(f.base, "bin", name))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.script(name, "touch "+started+"\nexec sleep 60\n")
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			go func() {
+				for range 1000 {
+					if _, err := os.Stat(started); err == nil {
+						break
+					}
+					time.Sleep(20 * time.Millisecond)
+				}
+				cancel()
+			}()
+			if _, err := f.env.Run(ctx); !errors.Is(err, ErrStopped) {
+				t.Fatalf("run: %v", err)
+			}
+			if ms := f.outbox(); len(ms) != 0 {
+				t.Fatalf("a stop sent a message: %v", ms)
+			}
+			f.script(name, strings.TrimPrefix(string(old), "#!/bin/sh\n"))
+			if r := f.run(); r != Sent {
+				t.Fatalf("the run after the stop: %s", r)
+			}
+		})
 	}
 }
 

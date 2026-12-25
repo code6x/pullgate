@@ -2126,14 +2126,37 @@ The script runs only after a tap for the exact commit. It gets the same
 `PULLGATE_SHA`. It receives any arguments from the `[commands] apply`
 list after the absolute script path. Use `exit 0` for success and a
 nonzero code for failure. See the [example script](contrib/windows/apply.ps1).
+
+**Before the question: `check` and `summary`.** Both are optional. Copy the
+scripts into the protected folder as an administrator, and name them in
+`config-repo.toml`:
+
+```toml
+[commands]
+check = ['C:\ProgramData\pullgate\check.ps1']
+summary = ['C:\ProgramData\pullgate\summary.ps1']
+```
+
+Then restart the `pullgate` task. A check that fails stops the question, and
+you get its output. The lines of the summary are in the question. Start from
+the examples [check.ps1](contrib/windows/check.ps1) and
+[summary.ps1](contrib/windows/summary.ps1). The scripts never run as SYSTEM or
+as an administrator: each run has its own account that exists only for it. It
+can read copies of the files of the commit (`PULLGATE_TREE`) and what
+every user of the PC can read. It can write only in `$Env:TEMP`. It cannot
+read the bot token or other files of `C:\ProgramData\pullgate`, so put all
+code in the one script. `check_sandbox`, `check_network`, `check_memory` and
+`check_tasks` do not work on Windows. On a PC in a Windows domain, `check`
+and `summary` do not run.
+
 Its listener runs as part of the SYSTEM agent.
 
-What works on Windows: apply and health scripts after a tap, the modes
+What works on Windows: check and summary scripts before the question,
+apply and health scripts after a tap, the modes
 `ask` and `off`, and the commands `/check`, `/status`, `/pause`,
 `/resume`, `/ask_again`, `/doctor` and `/update`. Not on Windows yet:
-`check` and `summary` commands, `mode = "auto"`, `/reboot`, `/add`,
-recipes, plugins, sinks, drift reports, a manager instance and the level
-`signed`. `/help` and `pullgate doctor` say the same.
+`mode = "auto"`, `/reboot`, `/add`, recipes, plugins, sinks, drift reports, a manager instance, the level
+`signed`, and `check` and `summary` on a PC in a domain. `/help` and `pullgate doctor` say the same.
 
 ### Update or remove
 
