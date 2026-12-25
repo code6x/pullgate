@@ -255,7 +255,8 @@ func script(t *testing.T, dir, name, body string) string {
 func TestTokenNeverLeaks(t *testing.T) {
 	f := newFx(t)
 	bin := testgit.PrivateDir(t)
-	f.o.TokenStdin = false
+	_, tty := openPty(t)
+	f.o.TokenStdin, f.o.Stdin = false, tty
 	f.o.AskPassword = []string{script(t, bin, "ask", "echo '"+token+"'\n"), "Telegram bot token:"}
 	f.o.SSHKeygen = script(t, bin, "ssh-keygen", `for a; do f=$a; done
 echo private > "$f"; echo "ssh-ed25519 AAAAexample pullgate" > "$f.pub"

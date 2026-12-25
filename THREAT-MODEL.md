@@ -1038,10 +1038,12 @@ else sends the pairing code first, or guesses it.
   with a chance of 5 in 100 million. The right code counts only from a
   private chat with a person; from a group it stops the pairing, because
   others saw it. A wrong code, a group or a timeout writes nothing.
-- The token is read with `systemd-ask-password` (no echo, no history, no
-  argument) or from stdin. It is checked with `getMe`, stored with mode
-  0600, and never printed. Programs that bootstrap starts get only `PATH`
-  and `LC_ALL`.
+- The token is read with `systemd-ask-password` on the terminal of
+  bootstrap, whose echo bootstrap turns off (no history, no argument), or
+  from stdin. Without a terminal and without `--token-stdin`, bootstrap
+  stops: the question never goes to a password agent of another session.
+  The token is checked with `getMe`, stored with mode 0600, and never
+  printed. Programs that bootstrap starts get only `PATH` and `LC_ALL`.
 - The deploy key is made on the host; only the public key is printed. The
   host key of `github.com` comes from the binary, with its fingerprint
   shown; another git host needs a file that the owner checked.
