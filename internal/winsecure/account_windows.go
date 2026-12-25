@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"os"
+	"runtime"
 	"slices"
 	"time"
 	"unsafe"
@@ -96,7 +98,7 @@ func mapping(op uintptr, account string, sid *windows.SID) (uint32, error) {
 func NewAccount() (*Account, error) {
 	a, err := newAccount()
 	if err != nil {
-		return nil, fmt.Errorf("make the one-time account of check and summary: %w. Fix: let the pullgate task run as SYSTEM, as install.ps1 makes it", err)
+		return nil, fmt.Errorf("make the one-time account of check and summary: %w", err)
 	}
 	return a, nil
 }
@@ -107,55 +109,57 @@ func newAccount() (*Account, error) {
 		return nil, err
 	}
 	if !me.User.Sid.IsWellKnown(windows.WinLocalSystemSid) {
-		return nil, errors.New("this process is not SYSTEM")
+		return nil, errors.New("this process is not SYSTEM. Fix: let the pullgate task run as SYSTEM, as install.ps1 makes it")
 	}
-	if err := notInDomain(); err != nil {
-		return nil, err
-	}
-	// SeDebugPrivilege: Close can end a process that denies it in its ACL.
-	// SeBackupPrivilege and SeRestorePrivilege: the agent can remove a file
-	// of the account that does the same.
-	if err := enablePrivileges("SeTcbPrivilege", "SeAssignPrimaryTokenPrivilege", "SeIncreaseQuotaPrivilege", "SeDebugPrivilege", "SeBackupPrivilege", "SeRestorePrivilege"); err != nil {
+	if err := NotInDomain(); err != nil {
 		return nil, err
 	}
 	domain, err := windows.StringToSid(virtualDomainSID)
 	if err != nil {
 		return nil, err
 	}
+	a := &Account{}
+	err = withPrivileges(func() error { return a.make(domain) }, "SeTcbPrivilege")
+	if err == nil {
+		err = a.check()
+	}
+	if err != nil {
+		_ = a.Close()
+		return nil, fmt.Errorf("%w. Fix: check that the policies of this PC let Users log on, or remove check and summary from [commands]", err)
+	}
+	return a, nil
+}
+
+// make names the account and logs it on. The caller closes it.
+func (a *Account) make(domain *windows.SID) error {
 	// The domain can be there already, from an earlier run or OpenSSH.
 	if code, err := mapping(mapAdd, "", domain); err != nil && code != mapNameCollision && code != mapSIDCollision {
-		return nil, fmt.Errorf("name the domain of virtual accounts (code %d): %w", code, err)
+		return fmt.Errorf("name the domain of virtual accounts (code %d): %w", code, err)
 	}
 	var r [20]byte
 	if _, err := rand.Read(r[:]); err != nil {
-		return nil, err
+		return err
 	}
 	text := virtualDomainSID
 	for i := 0; i < len(r); i += 4 {
 		text += fmt.Sprintf("-%d", binary.LittleEndian.Uint32(r[i:]))
 	}
-	a := &Account{name: "pullgate_" + hex.EncodeToString(r[:5])}
-	if a.SID, err = windows.StringToSid(text); err != nil {
-		return nil, err
+	sid, err := windows.StringToSid(text)
+	if err != nil {
+		return err
 	}
-	if code, err := mapping(mapAdd, a.name, a.SID); err != nil {
-		return nil, fmt.Errorf("name the account (code %d): %w", code, err)
+	a.name = "pullgate_" + hex.EncodeToString(r[:5])
+	if code, err := mapping(mapAdd, a.name, sid); err != nil {
+		return fmt.Errorf("name the account (code %d): %w", code, err)
 	}
-	if err := a.logon(); err != nil {
-		_ = a.Close()
-		return nil, err
-	}
-	if err := a.check(); err != nil {
-		_ = a.Close()
-		return nil, err
-	}
-	return a, nil
+	a.SID = sid
+	return a.logon()
 }
 
-// notInDomain refuses a PC that is in a domain: there, Windows may let a
+// NotInDomain refuses a PC that is in a domain: there, Windows may let a
 // virtual account use the network as the computer account of the PC, and
 // that is more than a check may have.
-func notInDomain() error {
+func NotInDomain() error {
 	var name *uint16
 	var kind uint32
 	if err := windows.NetGetJoinInformation(nil, &name, &kind); err != nil {
@@ -163,7 +167,7 @@ func notInDomain() error {
 	}
 	_ = windows.NetApiBufferFree((*byte)(unsafe.Pointer(name))) //nolint:gosec // Windows allocated it
 	if kind != windows.NetSetupWorkgroupName && kind != windows.NetSetupUnjoined {
-		return errors.New("this PC is in a domain, and check and summary do not work there: they could use the network as the PC. Remove them from [commands]")
+		return errors.New("this PC is in a domain, and check and summary do not work there: they could use the network as the PC. Fix: remove them from [commands]")
 	}
 	return nil
 }
@@ -284,13 +288,19 @@ func (a *Account) EndProcesses() error {
 }
 
 // Close ends every process of the account and removes the account. No
-// later run has the same SID. The error is the one of EndProcesses.
+// later run has the same SID. An error means that something of it stays.
 func (a *Account) Close() error {
 	if a.SID == nil {
 		return nil
 	}
 	err := a.EndProcesses()
-	_, _ = mapping(mapRemove, a.name, nil)
+	rerr := withPrivileges(func() error {
+		_, err := mapping(mapRemove, a.name, nil)
+		return err
+	}, "SeTcbPrivilege")
+	if rerr != nil {
+		err = errors.Join(err, fmt.Errorf("remove the one-time account of the check: %w. Fix: restart the PC", rerr))
+	}
 	_ = a.Token.Close()
 	a.Token, a.SID = 0, nil
 	return err
@@ -319,10 +329,17 @@ func killUser(sid *windows.SID) (int, error) {
 			_ = windows.CloseHandle(h)
 		}
 	}()
-	for _, pid := range pids {
-		if h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, pid); err == nil {
-			open[pid] = h
+	// SeDebugPrivilege: also a process that denies it in its ACL.
+	err = withPrivileges(func() error {
+		for _, pid := range pids {
+			if h, err := windows.OpenProcess(windows.PROCESS_TERMINATE, false, pid); err == nil {
+				open[pid] = h
+			}
 		}
+		return nil
+	}, "SeDebugPrivilege")
+	if err != nil {
+		return len(pids), err
 	}
 	again, err := processesOf(sid)
 	if err != nil {
@@ -354,9 +371,30 @@ func processesOf(sid *windows.SID) ([]uint32, error) {
 	return pids, nil
 }
 
-func enablePrivileges(names ...string) error {
+// withPrivileges runs f on a thread that has the privileges on. The token
+// of the process does not change, so git, apply and health do not get them.
+func withPrivileges(f func() error, names ...string) error {
+	runtime.LockOSThread()
+	if err := windows.ImpersonateSelf(windows.SecurityImpersonation); err != nil {
+		runtime.UnlockOSThread()
+		return fmt.Errorf("make a token for the thread: %w", err)
+	}
+	err := enablePrivileges(names)
+	if err == nil {
+		err = f()
+	}
+	if rerr := windows.RevertToSelf(); rerr != nil {
+		// The thread stays locked, so no other code ever runs on it.
+		return errors.Join(err, fmt.Errorf("drop the token of the thread: %w", rerr))
+	}
+	runtime.UnlockOSThread()
+	return err
+}
+
+// enablePrivileges turns on privileges in the token of this thread.
+func enablePrivileges(names []string) error {
 	var t windows.Token
-	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, &t); err != nil {
+	if err := windows.OpenThreadToken(windows.CurrentThread(), windows.TOKEN_ADJUST_PRIVILEGES|windows.TOKEN_QUERY, true, &t); err != nil {
 		return err
 	}
 	defer func() { _ = t.Close() }()
@@ -379,10 +417,16 @@ func enablePrivileges(names ...string) error {
 			return err
 		}
 		if !slices.Contains(have, n) {
-			return fmt.Errorf("the task does not have %s", n)
+			return fmt.Errorf("this process does not have %s", n)
 		}
 	}
 	return nil
+}
+
+// RemoveAll removes a folder of an account, also a file in it with an ACL
+// that denies it. It does not follow a link out of the folder.
+func RemoveAll(path string) error {
+	return withPrivileges(func() error { return os.RemoveAll(path) }, "SeBackupPrivilege", "SeRestorePrivilege")
 }
 
 // privileges are the names of the privileges of t, enabled or not.

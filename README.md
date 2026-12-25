@@ -2155,8 +2155,8 @@ What works on Windows: check and summary scripts before the question,
 apply and health scripts after a tap, the modes
 `ask` and `off`, and the commands `/check`, `/status`, `/pause`,
 `/resume`, `/ask_again`, `/doctor` and `/update`. Not on Windows yet:
-`mode = "auto"`, `/reboot`, `/add`, recipes, plugins, sinks, drift reports, a manager instance and the level
-`signed`. `/help` and `pullgate doctor` say the same.
+`mode = "auto"`, `/reboot`, `/add`, recipes, plugins, sinks, drift reports, a manager instance, the level
+`signed`, and `check` and `summary` on a PC in a domain. `/help` and `pullgate doctor` say the same.
 
 ### Update or remove
 

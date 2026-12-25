@@ -24,7 +24,10 @@ function Test-Denied([string]$Name, [scriptblock]$Try) {
 function Test-Write([string]$Name, [string]$Dir) {
     Test-Denied $Name { [IO.File]::WriteAllText((Join-Path $Dir 'planted.txt'), 'x') }
 }
-Write-Output ('policy=' + [IO.File]::ReadAllText((Join-Path $tree 'policy.txt')).Trim())
+$policy = [IO.File]::ReadAllText((Join-Path $tree 'policy.txt')).Trim()
+Write-Output "policy=$policy"
+if ($policy -eq 'nosummary') { exit 7 }
+if ($policy -eq 'last') { Write-Output ('old=' + [IO.File]::ReadAllText((Join-Path $Env:PULLGATE_OLD_TREE 'policy.txt')).Trim()); exit 0 }
 [IO.File]::WriteAllText((Join-Path $Env:TEMP 'mine.txt'), 'x')
 Write-Output 'temp=ok'
 # A folder that denies SYSTEM must not stay on the disk.
@@ -68,7 +71,7 @@ if ($policy -eq 'bad') { Write-Output "the policy is bad in $Env:PULLGATE_TREE";
 if ($policy -eq 'nothing') { exit 3 }
 if ($policy -eq 'crash') { throw 'the check crashed' }
 if ($policy -eq 'slow') { Start-Sleep 600 }
-if ($policy -eq 'memory') { $big = New-Object byte[] 1500000000 }
+if ($policy -eq 'memory') { $ErrorActionPreference = 'Stop'; $big = New-Object byte[] 1500000000 }
 `
 
 // TestWindowsCheckAndSummary runs check and summary for real: from the
@@ -89,9 +92,13 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 		}
 		return string(b)
 	}
+	// The folder denies SYSTEM, as a hostile check could make it.
 	stale := filepath.Join(os.Getenv("SystemRoot"), "Temp", "pullgate-check-stale")
 	if err := os.MkdirAll(filepath.Join(stale, "work"), 0o700); err != nil {
 		t.Fatal(err)
+	}
+	if out, err := exec.Command("icacls.exe", filepath.Join(stale, "work"), "/deny", "*S-1-5-18:(OI)(CI)(F)", "/inheritance:r", "/grant", "*S-1-5-32-544:(OI)(CI)(F)").CombinedOutput(); err != nil {
+		t.Fatalf("icacls: %v: %s", err, out)
 	}
 	r := newUpdateRig(t, exe, map[string]string{
 		"check": checkScript + example("check.ps1"), "summary": probe + example("summary.ps1"),
@@ -112,7 +119,7 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 		"policy=first", "end=ok", "temp=ok", "icacls=0", "virtual=True", "admin=False", "low=True", "privileges=SeChangeNotifyPrivilege\n",
 		"token=denied", "listener=denied", "state=denied", "spool=denied", "write-root=denied", "write-state=denied",
 		"write-inbox=denied", "write-tree=denied", "change-tree=denied", "delete-tree=denied", "write-script=denied",
-		"write-windows=denied", "write-public=denied",
+		"write-windows=denied", "write-public=denied", "wmi=no", // WMI refuses a caller with low integrity
 	} {
 		if !strings.Contains(ask.Text, want) {
 			t.Errorf("the question has no line %q", want)
@@ -121,7 +128,9 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 	if t.Failed() {
 		t.Logf("the question: %s", ask.Text)
 	}
-	t.Logf("child started: %v, wmi: %v", strings.Contains(ask.Text, "child=started"), strings.Contains(ask.Text, "wmi=0"))
+	if !strings.Contains(ask.Text, "child=started") {
+		t.Error("the summary could not start a process, so its end is not tested")
+	}
 	if len(ask.Buttons) != 2 {
 		t.Fatalf("the question has %d buttons", len(ask.Buttons))
 	}
@@ -151,6 +160,10 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 	})
 	r.noQuestion()
 
+	// A summary that fails: the question says so.
+	r.commit("nosummary")
+	r.wait("the question without its summary", "The summary command failed")
+
 	good := r.commit("good")
 	ask = r.wait("the question after a good check", "policy=good")
 	r.tg.Tap(updateOwner, updateOwner, ask.ID, ask.Buttons[0].CallbackData)
@@ -159,6 +172,13 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 		return err == nil && string(b) == good
 	})
 
+	r.commit("last")
+	r.wait("the question with the old tree", "old=good")
+
+	out, err := exec.Command(r.exe, "doctor").CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "works on Windows: check and summary scripts") {
+		t.Errorf("pullgate doctor: %v: %s", err, out)
+	}
 	r.say("/doctor")
 	r.wait("/doctor", "OK: the instance config")
 }

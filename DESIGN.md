@@ -513,6 +513,8 @@ used again.
    notice keeps the last lines, at most 10 and at most 1500 characters,
    so the reason (most tools print it last) is shown. A line longer than
    300 characters keeps its start and its end, with `…` between.
+   When pullgate itself is stopped (a shutdown) during `check` or
+   `summary`, the commit is not marked: the next run looks at it again.
 8. Run `summary` as `check_user`, and build the message (section 12).
    If `summary` fails, or prints more than the 64 KiB that root keeps,
    the head of the question says so (section 12), unless
@@ -6078,6 +6080,8 @@ each run the agent makes a sandbox and removes it after:
   the desktop, the clipboard or the shutdown. It gets the environment above and
   nothing of the agent, and only the two handles of its input and output.
   `check_timeout` counts, and the output is cut at 64 KiB.
+- **The privileges of the agent.** It turns the ones that it needs for this
+  on in one thread only, so git, apply and health do not get them.
 - **The end.** Closing the job ends its processes. Then the agent ends every
   process with the SID of the account, also one that a service of Windows
   (such as WMI) started outside the job, until none is in the list of
@@ -6112,6 +6116,6 @@ check fails with that reason, and `/doctor` says so.
 ### What Windows does not have
 
 `mode = "auto"`, `/reboot`, `/add`,
-recipes, sinks, plugins, drift reports, a manager instance, and the level
-`signed` (its decisions are refused: the sign counts are not built for
+recipes, sinks, plugins, drift reports, a manager instance, `check` and
+`summary` on a PC in a domain, and the level `signed` (its decisions are refused: the sign counts are not built for
 Windows). `/help` and `pullgate doctor` say what works.

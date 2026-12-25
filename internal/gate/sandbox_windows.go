@@ -114,7 +114,7 @@ func CleanSandboxes(log *slog.Logger) {
 	}
 	left, _ := filepath.Glob(filepath.Join(filepath.Dir(system), "Temp", sandboxPrefix+"*"))
 	for _, dir := range left {
-		if err := os.RemoveAll(dir); err != nil {
+		if err := winsecure.RemoveAll(dir); err != nil {
 			log.Warn("the folder of a check stays. Fix: remove it as an administrator", "dir", dir, "err", err)
 		}
 	}
@@ -125,7 +125,7 @@ func CleanSandboxes(log *slog.Logger) {
 func (e *Env) removeSandbox(base string) {
 	var err error
 	for range 20 {
-		if err = os.RemoveAll(base); err == nil {
+		if err = winsecure.RemoveAll(base); err == nil {
 			return
 		}
 		time.Sleep(100 * time.Millisecond)

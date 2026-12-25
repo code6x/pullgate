@@ -130,7 +130,7 @@ jobs:
   windows-check:
     name: Windows check and summary
     runs-on: windows-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -139,7 +139,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: check and summary of the agent as SYSTEM, with a fake Telegram
-        run: go test -tags e2e -run '^TestWindowsCheckAndSummary$' -timeout 10m -v ./cmd/pullgate
+        run: go test -tags e2e -run '^TestWindowsCheckAndSummary$' -timeout 15m -v ./cmd/pullgate
 
   e2e:
     name: end-to-end test

@@ -95,7 +95,7 @@ func runAgent(ctx context.Context, root, git string, log *slog.Logger, out io.Wr
 				}
 				if err != nil {
 					log.Error("the account of check and summary", "instance", name, "err", err)
-					return "FAIL: Windows does not give the one-time account of check and summary, so no commit is asked. The log of the agent on the host says why."
+					return "FAIL: Windows does not give the one-time account of check and summary, so these scripts do not run. A commit is not asked when check or summary_required is set. The log of the agent on the host says why."
 				}
 			}
 			return "OK: the instance config and PowerShell scripts pass the ACL checks."
