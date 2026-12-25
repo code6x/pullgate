@@ -1627,6 +1627,9 @@ The Release workflow calls it after it publishes; it also runs on
 
 ## 15. Updates of pullgate itself (`/update`)
 
+This section is about Linux; section "Windows", "`/update`", says what is
+different there.
+
 The owner updates pullgate from Telegram. It is the same gate as for a
 commit: one question that names one exact release, and a tap. What it
 trusts: THREAT-MODEL.md, T20.
@@ -5973,3 +5976,79 @@ the version) before they run
 `gh attestation verify` to check the archive that holds `install.ps1`.
 `install.ps1` then checks gh with its folders, as above.
 
+
+### `/update`
+
+`/update` works as in section 15: the same request, checks, question,
+level, approvers and texts. What is different on Windows:
+
+- **The parts.** The agent runs the update code beside its instances. It
+  takes `/update` and the taps, and looks for a new release once a day
+  (first 10 minutes after its start). `[updates] check = false` stops only
+  the daily look. State and spool are `state\_update` and `spool\_update`
+  in the protected folder. The agent has no journal, so a message holds
+  the full reason of a failure.
+- **The checks.** There is no script. The agent gets the archive
+  `pullgate_X.Y.Z_windows_amd64.tar.gz`, `SHA256SUMS` and the bundle into
+  its protected folder with source-github (section 31), and does the
+  checks of `install.ps1` itself: exactly one line of `SHA256SUMS`, the
+  SHA-256, and `verify-release` of the running (old) version with the
+  GitHub CLI of `[updates] gh`, or of Program Files. So the old version
+  checks the new one, and nothing of the release runs before the tap. The
+  notes come from `CHANGELOG.md` in the checked archive. `pullgate doctor`
+  says when the GitHub CLI is missing or is not safe.
+- **After the tap** the agent gets the files again, does every check
+  again, and compares the SHA-256 with the one of the question. It writes
+  the new binary (`new.exe`) and a copy of the old one
+  (`pullgate-update.exe`) into `state\_update`, runs `version` of both,
+  and saves their SHA-256 in its state.
+- **The update task.** Windows cannot replace the file of a running
+  program, and the agent cannot judge its own successor. So the agent
+  makes a second task, `pullgate-update`: SYSTEM, the old binary, the
+  command `update-install`. It starts now and at each boot until it is
+  done, then it removes itself. It:
+  1. takes the lock of every instance (each one of `listener.toml`, and
+     each one with a state folder), so no apply is cut off (it waits up to
+     one hour, else nothing is installed);
+  2. checks the SHA-256 of both files again;
+  3. ends the `pullgate` task, and takes the lock that an agent holds
+     while it runs (and `install-binary` while it writes), so no agent
+     runs. `pullgate.exe` must still be the old file: when an
+     administrator installed another version meanwhile, that one stays and
+     the update ends. The way back has the same check;
+  4. renames the new binary to `pullgate.exe` (atomic: the old or the new
+     file, never a part of one), and starts the `pullgate` task;
+  5. waits up to 90 seconds until the new agent wrote
+     `state\_update\agent.json` (its version, process ID and start time),
+     and 10 seconds more that this process still runs.
+
+  When a step after 3 fails, the old binary comes back the same way and
+  its agent starts. When that does not work either, the task and the state
+  stay, and it is tried again: every 5 minutes by the task (for 90
+  minutes), then by an agent that runs, which starts the task again, and at
+  the next boot. The agent that runs also sends the report.
+- **`agent.json` is a contract between versions.** The agent writes it
+  after it loaded the token and every config. The update task of the old
+  version reads it, so each later version must write the same file, or
+  every update to it goes back.
+- **A power cut or a shutdown.** The state says how far the update was,
+  and the update task goes on at the next boot. Before step 3 it starts
+  again at step 1, but at most 12 hours after the tap; after that nothing
+  is installed. Later, with the old binary in place, it reports that
+  nothing was installed; with the new one it does step 5, and the way back
+  when that fails. An update before step 3 with no update task for
+  5 minutes is reported as cut off, and also a later one when the copy of
+  the old binary is lost.
+- **`install.ps1`** ends and removes the update task first, on an install
+  and on `-Remove`. An install also ends an update that is not finished:
+  the version that the administrator installed stays.
+- **Downgrades are refused**, as on Linux: only a version newer than the
+  running one is offered, and it is compared again at the tap.
+- The first version with `/update` must be installed with `install.ps1`.
+
+### What Windows does not have
+
+`check` and `summary` commands, `mode = "auto"`, `/reboot`, `/add`,
+recipes, sinks, plugins, drift reports, a manager instance, and the level
+`signed` (its decisions are refused: the sign counts are not built for
+Windows). `/help` and `pullgate doctor` say what works.

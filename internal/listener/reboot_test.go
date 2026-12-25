@@ -138,15 +138,15 @@ func TestRebootCommandWithoutDirectory(t *testing.T) {
 // menu, or as a command.
 func TestRebootNotOnWindows(t *testing.T) {
 	f, rb := newReboot(t)
-	f.l.NoUpdate = true
-	if strings.Contains(f.l.helpText(), "/reboot") {
+	f.l.Windows = true
+	if strings.Contains(f.l.helpText(), "<code>/reboot</code>") {
 		t.Fatal("/help must not list /reboot on Windows")
 	}
 	f.say(owner, chat, "/reboot", false)
 	if len(rebootFiles(t, rb)) != 0 {
 		t.Fatal("no request on Windows")
 	}
-	f.l.NoUpdate = false
+	f.l.Windows = false
 	if !strings.Contains(f.l.helpText(), "/reboot") {
 		t.Fatal("/help must list /reboot")
 	}

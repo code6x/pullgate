@@ -104,7 +104,8 @@ type Listener struct {
 	Now      func() time.Time
 	Poll     time.Duration // how often the outboxes are read
 	LongPoll int           // getUpdates timeout in seconds
-	NoUpdate bool          // this host updates pullgate outside the listener (the Windows agent): no /update and no /reboot
+	NoUpdate bool          // this host updates pullgate outside the listener: no /update, no /reboot and no /add
+	Windows  bool          // the Windows agent: /update works, /reboot and /add do not
 
 	mu        sync.Mutex
 	st        State
@@ -206,8 +207,26 @@ func (l *Listener) dirs(inst string) spool.Dirs {
 
 // Run sends the outboxes and takes taps until ctx ends.
 func (l *Listener) Run(ctx context.Context) error {
-	if err := l.TG.DeleteWebhook(ctx); err != nil {
-		return fmt.Errorf("%w. Fix: check the bot token and the network", err)
+	for {
+		err := l.TG.DeleteWebhook(ctx)
+		if err == nil {
+			break
+		}
+		err = fmt.Errorf("%w. Fix: check the bot token and the network", err)
+		var refused *telegram.APIError
+		if !l.Windows || ctx.Err() != nil || (errors.As(err, &refused) && (refused.Code == 401 || refused.Code == 404)) {
+			// Linux: systemd starts the listener again. 401 and 404: the
+			// bot token is wrong, and waiting does not help.
+			return err
+		}
+		// The Windows agent also runs the instances, and starts at boot,
+		// maybe before the network: it must not stop for this.
+		l.Log.Warn("Telegram does not answer; trying again", "err", err)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(5 * time.Second):
+		}
 	}
 	l.setMenu(ctx)
 	poll := l.Poll
@@ -297,7 +316,7 @@ func (l *Listener) Outbox(ctx context.Context) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	names := append(slices.Clone(l.Cfg.Instances), spool.SelfName)
-	if !l.NoUpdate {
+	if !l.lacks(doReboot) {
 		names = append(names, spool.RebootName, spool.AddName)
 	}
 	if l.Cfg.HostCheck != nil {
@@ -1018,21 +1037,31 @@ func (l *Listener) helpText() string {
 	}
 	lines := []string{"<b>pullgate</b> commands:"}
 	for _, c := range commands {
-		if !l.NoUpdate || (c.Do != doUpdate && c.Do != doReboot && c.Do != doAdd) {
+		if !l.lacks(c.Do) {
 			lines = append(lines, c.Help...)
 		}
 	}
-	return strings.Join(append(lines,
+	host := []string{
+		"On the host, as root:",
+		"<code>pullgate status NAME</code>: the mode, the applied commit, the open question, paused or not",
+		"<code>pullgate status NAME --pause</code> and <code>--resume</code>: stop and start the instance",
+		"<code>pullgate status NAME --ask-again</code>: ask again about the newest commit of the branch",
+	}
+	if l.Windows {
+		host[0] = "On the PC, as an administrator, with <code>pullgate.exe</code> in <code>%ProgramData%\\pullgate</code>:"
+		host = append(host, "", "Not on Windows: "+html.EscapeString(WindowsMissing)+".")
+	}
+	text := strings.Join(append(append(lines,
 		"",
 		"Instances: "+strings.Join(names, ", "),
 		"",
 		"A question has two buttons. <b>Apply</b> applies that one commit. <b>Skip</b> skips it; a newer commit is asked again (and the same one once more after <code>reask_after</code>, if the host config sets it).",
 		"",
-		"On the host, as root:",
-		"<code>pullgate status NAME</code>: the mode, the applied commit, the open question, paused or not",
-		"<code>pullgate status NAME --pause</code> and <code>--resume</code>: stop and start the instance",
-		"<code>pullgate status NAME --ask-again</code>: ask again about the newest commit of the branch",
-	), "\n")
+	), host...), "\n")
+	if l.Windows {
+		text = strings.ReplaceAll(text, "needs root", "needs an administrator")
+	}
+	return text
 }
 
 // command handles a message. Only a command of the fixed list from an
@@ -1066,7 +1095,7 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 			l.Log.Info("message ignored", "reason", "/update needs an approver with update = true", "from", fromID(m))
 			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> may send /update.")
 		case l.NoUpdate:
-			l.sendReply(ctx, m, "Update the Windows agent on the host using the release installer.")
+			l.sendReply(ctx, m, "/update is not supported here. Update pullgate on the host with the release installer.")
 		default:
 			l.update(ctx, m)
 		}
@@ -1078,7 +1107,7 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 			// Root checks it again: a reboot needs reboot = true.
 			l.Log.Info("message ignored", "reason", "/reboot needs an approver with reboot = true", "from", fromID(m))
 			l.sendReply(ctx, m, "Only an approver with <code>reboot = true</code> in listener.toml may send /reboot.")
-		case l.NoUpdate:
+		case l.lacks(doReboot):
 			l.sendReply(ctx, m, "/reboot is not supported on Windows.")
 		default:
 			l.reboot(ctx, m)
@@ -1091,7 +1120,7 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 			// Root checks it again: an add needs update = true.
 			l.Log.Info("message ignored", "reason", "/add needs an approver with update = true", "from", fromID(m))
 			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> in listener.toml may send /add.")
-		case l.NoUpdate:
+		case l.lacks(doAdd):
 			l.sendReply(ctx, m, "/add is not supported on Windows.")
 		case m.Text != "/add" && !l.Cfg.Add.Telegram:
 			// With the opt-in off, the fields of an add never come
@@ -1267,6 +1296,10 @@ func (l *Listener) update(ctx context.Context, m *telegram.Message) {
 	}
 	if err := l.dirs(spool.SelfName).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
 		l.Log.Error("write the update request", "err", err)
+		if l.Windows {
+			l.sendReply(ctx, m, "Error: the /update request was not saved. Fix: on the PC, as an administrator, run <code>pullgate doctor</code>, restart the task <code>pullgate</code>, then send /update again.")
+			return
+		}
 		l.sendReply(ctx, m, "Error: the /update request was not saved. pullgate-update.service makes its directory on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-update.timer pullgate-update.path</code> and <code>systemctl start pullgate-update.service</code>, then send /update again.")
 		return
 	}
@@ -1386,7 +1419,7 @@ func (l *Listener) rebootTap(ctx context.Context, cq *telegram.CallbackQuery) st
 	var d *DriftNotice
 	why := ""
 	switch {
-	case l.NoUpdate:
+	case l.lacks(doReboot):
 		why = "/reboot is not supported here"
 	case !l.rebooter(cq.From.ID):
 		why = "a reboot needs an approver with reboot = true"

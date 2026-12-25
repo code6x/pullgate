@@ -75,10 +75,57 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go vet ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./internal/verify/verifygh ./internal/verify/verifytest ./internal/selfupdate ./cmd/pullgate
-      - run: go test ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./internal/verify/verifygh ./internal/verify/verifytest ./internal/selfupdate ./cmd/pullgate
+      - run: go vet ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./internal/verify/verifygh ./internal/verify/verifytest ./internal/source ./internal/selfupdate ./cmd/pullgate
+      - run: go test ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./internal/verify/verifygh ./internal/verify/verifytest ./internal/source ./internal/selfupdate ./cmd/pullgate
       - run: ./test/windows/task.ps1
-      - run: go test -tags e2e ./cmd/pullgate
+      - run: go test -tags e2e -run '^TestWindowsEndToEnd$' ./cmd/pullgate
+
+  windows-update:
+    name: Windows /update from ${{ matrix.start == 'build' && 'this build' || 'the published release' }}
+    runs-on: windows-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        start: [build, release]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Get the published release
+        # A release from before /update on Windows cannot start the test:
+        # then this job says so and does nothing.
+        if: matrix.start == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $Env:RUNNER_TEMP 'published'
+          gh release download --repo code6x/pullgate --pattern 'pullgate_*_windows_amd64.tar.gz' --dir $dir
+          if ($LASTEXITCODE -ne 0) { throw 'Could not download the published release.' }
+          $archive = @(Get-ChildItem $dir)[0]
+          gh attestation verify $archive.FullName --repo code6x/pullgate --cert-identity 'https://github.com/code6x/pullgate/.github/workflows/release.yml@refs/heads/main' --deny-self-hosted-runners
+          if ($LASTEXITCODE -ne 0) { throw 'The build attestation of the published release is not valid.' }
+          $Env:GH_TOKEN = '' # nothing of the release gets the token
+          if ($archive.Name -notmatch '\Apullgate_([0-9]+\.[0-9]+\.[0-9]+)_windows_amd64\.tar\.gz\z') { throw 'Unexpected file name.' }
+          $version = $Matches[1]
+          & "$Env:SystemRoot\System32\tar.exe" -xf $archive.FullName -C $dir pullgate.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Could not extract the published release.' }
+          $exe = Join-Path $dir 'pullgate.exe'
+          $usage = (& $exe help) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'The published pullgate.exe does not run.' }
+          if ($usage -notmatch 'update-install') {
+            Write-Output "::notice::The published release $version has no /update on Windows yet, so this job tests nothing."
+            exit 0
+          }
+          "PULLGATE_UPDATE_FROM=$exe" >> $Env:GITHUB_ENV
+          "PULLGATE_UPDATE_FROM_VERSION=$version" >> $Env:GITHUB_ENV
+      - name: /update with the real task, a fake Telegram, release server and gh
+        if: matrix.start == 'build' || env.PULLGATE_UPDATE_FROM != ''
+        run: go test -tags e2e -run '^TestWindowsUpdate$' -timeout 15m -v ./cmd/pullgate
 
   e2e:
     name: end-to-end test

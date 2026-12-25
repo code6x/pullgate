@@ -2384,6 +2384,31 @@ health script must be under the protected root. The Windows config
 rejects pre-approval commands. The approval still names one full SHA
 from the gate's own state.
 
+**`/update` on Windows** (T20; DESIGN.md, "Windows", "`/update`"):
+
+- *A bad binary.* The running version does the checks of T20 before the
+  question and again after the tap (SHA-256, attestation with the policy
+  built into it, the SHA-256 of the question). It uses the bytes that it
+  checked. There is no key to skip a check. No code of the release runs
+  before the tap.
+- *A swap of a checked file.* The files, the staged binaries and the
+  state are in the protected folder, which only SYSTEM and Administrators
+  can change. A download first goes to a new folder with the same ACL in
+  the Temp folder of Windows. The update task checks the SHA-256 of the
+  staged files against the state before it uses them.
+- *The update task* runs as SYSTEM, as the agent does. Its program is the
+  old binary in the protected folder, with fixed arguments. Only an
+  administrator can change the task. It acts only on an update that the
+  agent wrote to its state after a tap and after every check.
+- *A new version that does not work.* The old binary comes back when the
+  new agent does not start, or ends within 10 seconds. A new version that
+  starts but has another fault stays, as on Linux.
+- *A stopped gate.* An update stops the agent for some seconds. It waits
+  for a running apply first. While no agent runs, nothing is applied.
+- *The fake release server of tests* (`[updates] test_server`) can only be
+  on 127.0.0.1 and only an administrator can set it. The attestation check
+  stays.
+
 ### T32. A hostile Flux repo (the `flux` recipe)
 
 *Attack.* A commit takes the gate away: it adds the gated

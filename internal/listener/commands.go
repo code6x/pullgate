@@ -90,10 +90,37 @@ func lookup(text string) *botCommand {
 	return nil
 }
 
+// lacks is true when this host does not have what a command does (do).
+func (l *Listener) lacks(do string) bool {
+	switch do {
+	case doUpdate:
+		return l.NoUpdate
+	case doReboot, doAdd:
+		return l.NoUpdate || l.Windows
+	}
+	return false
+}
+
+// WindowsMissing is what pullgate does not have on Windows, for /help and
+// pullgate doctor there.
+const WindowsMissing = `check and summary commands, mode = "auto", /reboot, /add, recipes, plugins, sinks, drift reports, a manager instance, the level "signed"`
+
+// WindowsCommands are the commands of the bot that work on Windows.
+func WindowsCommands() []string {
+	var out []string
+	for _, c := range (&Listener{Windows: true}).menu() {
+		out = append(out, "/"+c.Command)
+	}
+	return out
+}
+
 // menu is the command menu that the listener sets for the owner's chat.
-func menu() []telegram.BotCommand {
+func (l *Listener) menu() []telegram.BotCommand {
 	out := make([]telegram.BotCommand, 0, len(commands))
 	for _, c := range commands {
+		if l.lacks(c.Do) {
+			continue
+		}
 		out = append(out, telegram.BotCommand{Command: c.Name, Description: c.Menu})
 	}
 	return out
@@ -110,12 +137,7 @@ const MenuTimeout = 30 * time.Second
 func (l *Listener) setMenu(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, MenuTimeout)
 	defer cancel()
-	want := menu()
-	if l.NoUpdate {
-		want = slices.DeleteFunc(want, func(c telegram.BotCommand) bool {
-			return c.Command == "update" || c.Command == "reboot" || c.Command == "add"
-		})
-	}
+	want := l.menu()
 	// The configured chat, or with private_chats the private chat of each
 	// approver of the channel.
 	for _, chat := range l.recipients(spool.HostName, nil) { // every approver of the channel

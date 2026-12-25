@@ -1,11 +1,15 @@
-//go:build linux
-
 // Package selfupdate is "pullgate update" (DESIGN.md section 15). Root
 // looks for a new release of pullgate with the copy of install.sh that is
 // built into the binary, sends a notice or asks the owner, and installs
 // only the release that the owner approved, with every check of
 // install.sh. Then it installs the units of the new version and restarts
 // them. When the new binary does not start, it puts the old one back.
+//
+// On Windows (DESIGN.md, "Windows"), the agent does the look, the checks
+// and the question in its own process, with no script; a one-time task of
+// Task Scheduler, which runs a copy of the old binary, swaps
+// pullgate.exe, starts the task of the agent, and puts the old one back
+// when the new one does not start (install_windows.go).
 package selfupdate
 
 import (
@@ -19,22 +23,17 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/passkey"
-	"github.com/code6x/pullgate/internal/plugin"
-	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/source"
 	"github.com/code6x/pullgate/internal/source/sourcegithub"
 	"github.com/code6x/pullgate/internal/spool"
@@ -99,8 +98,6 @@ func newer(a, b string) bool {
 	return false
 }
 
-var sha256RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
-
 // Systemctl runs systemctl with its arguments. The error is nil only when
 // systemctl exits 0.
 type Systemctl func(ctx context.Context, args ...string) error
@@ -151,13 +148,13 @@ type Updater struct {
 	// Counts are the sign counts of the passkeys (Dir: /var/lib/pullgate).
 	Counts passkey.Counts
 
+	// PlatformUpdater is what only one system needs (empty on Linux).
+	PlatformUpdater
+
 	// Crash is for tests: when it returns true at a step, the update stops
 	// there at once, as if the host lost power.
 	Crash func(step string) bool
 }
-
-// errCrash is what a step returns after Crash said so.
-var errCrash = errors.New("crash (test)")
 
 func (u *Updater) now() time.Time {
 	if u.Now != nil {
@@ -165,8 +162,6 @@ func (u *Updater) now() time.Time {
 	}
 	return time.Now()
 }
-
-func (u *Updater) crash(step string) bool { return u.Crash != nil && u.Crash(step) }
 
 func (u *Updater) head() string {
 	return "pullgate on <b>" + html.EscapeString(u.Host) + "</b>, update of pullgate"
@@ -274,8 +269,6 @@ func (u *Updater) edit(q int64, text string) {
 // ValidVersion.
 func releaseURL(v string) string { return sourcegithub.ReleasePage(Repo, v) }
 
-func (u *Updater) tarball(v string) string { return "pullgate_" + v + "_linux_" + u.Arch + ".tar.gz" }
-
 // source is the release source of pullgate's own releases, and its ref.
 func (u *Updater) source() (source.Caller, string, source.Ref) {
 	ref := source.Ref{Base: sourcegithub.Base, Project: Repo}
@@ -328,12 +321,12 @@ func (u *Updater) getRelease(ctx context.Context, version string) (string, strin
 	}
 	dir := filepath.Join(u.tmpDir(), "release")
 	folderErr := func(err error) error {
-		return fmt.Errorf("%w. Fix: check that root can write %s and that the disk is not full, then send /update", err, u.tmpDir())
+		return fmt.Errorf("%w. Fix: check that pullgate can write %s and that the disk is not full, then send /update", err, u.tmpDir())
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		return rel.Version, "", folderErr(err)
 	}
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	if err := mkdirPrivate(dir); err != nil {
 		return rel.Version, "", folderErr(err)
 	}
 	for _, f := range []struct {
@@ -343,7 +336,7 @@ func (u *Updater) getRelease(ctx context.Context, version string) (string, strin
 		b, err := source.Fetch(ctx, c, id, u.UID, source.FetchIn{Ref: ref, Version: rel.Version, Name: f.name, Max: f.max})
 		if err != nil {
 			err = fmt.Errorf("%w. Fix: check that this host reaches GitHub, then send /update", err)
-		} else if werr := os.WriteFile(filepath.Join(dir, f.as), b, 0o600); werr != nil {
+		} else if werr := writePrivate(filepath.Join(dir, f.as), b); werr != nil {
 			err = folderErr(werr)
 		}
 		if err != nil {
@@ -352,41 +345,6 @@ func (u *Updater) getRelease(ctx context.Context, version string) (string, strin
 		}
 	}
 	return rel.Version, dir, nil
-}
-
-// ensure makes the state directory (root, 0700), its tmp directory, and
-// the spool (DESIGN.md section 4).
-func (u *Updater) ensure() error {
-	if err := safedir.CheckParents(filepath.Dir(u.StateDir), u.UID); err != nil {
-		return fmt.Errorf("the state directory is not safe: %w", err)
-	}
-	for _, p := range []string{u.StateDir, u.tmpDir()} {
-		if err := os.Mkdir(p, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("make %s: %w", p, err)
-		}
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return err
-		}
-		if !fi.IsDir() {
-			return fmt.Errorf("%s is not a directory. Fix: remove it", p)
-		}
-		if err := os.Chmod(p, 0o700); err != nil {
-			return err
-		}
-	}
-	if err := safedir.CheckParents(u.tmpDir(), u.UID); err != nil {
-		return fmt.Errorf("the state directory is not safe: %w", err)
-	}
-	for i, c := range u.chans() {
-		if err := c.Spool.Ensure(u.UID, c.Owners); err != nil {
-			if i == 0 {
-				return err
-			}
-			u.Log.Error("the spool of a channel", "channel", c.Name, "err", err)
-		}
-	}
-	return nil
 }
 
 // drainUnused removes the update spool at each place of SPOOL/_channels
@@ -419,6 +377,10 @@ const (
 	ResInstalled Result = "installed"
 	ResFailed    Result = "update failed"
 	ResSkipped   Result = "skipped"
+	// Only on Windows: the update task has the checked files and goes on;
+	// or it works now, or did not start yet.
+	ResHandedOver Result = "handed over to the update task"
+	ResBusy       Result = "an update runs"
 )
 
 // Run is one start of pullgate update: the approvals first, then a
@@ -427,7 +389,10 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 	if err := u.ensure(); err != nil {
 		return "", err
 	}
-	lock, err := state.Dir{Path: u.StateDir}.Lock(true)
+	lock, err := state.Dir{Path: u.StateDir}.Lock(waitForLock)
+	if !waitForLock && errors.Is(err, state.ErrBusy) {
+		return ResBusy, nil // the update task works; the requests stay
+	}
 	if err != nil {
 		return "", err
 	}
@@ -442,9 +407,10 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		u.Level = level
 		if lc != nil {
 			u.Cfg = lc
-		} else {
-			u.noConfig = true
 		}
+		// Read anew each time: on Windows one Updater lives as long as
+		// the agent, and a repaired file must count again.
+		u.noConfig = lc == nil
 	}
 	st, err := u.load()
 	if err != nil {
@@ -463,6 +429,9 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	if st.InProgress != nil {
+		if u.stillInstalling(ctx, st.InProgress) {
+			return ResBusy, nil // the update task ends it; the requests stay
+		}
 		u.cutOff(ctx, st)
 		if err := u.save(st); err != nil {
 			return "", err
@@ -500,7 +469,7 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		// A build from the source cannot know which release is newer.
 		u.Log.Info("this pullgate has no release version, so it does not update itself", "version", u.Version)
 		if requests > 0 || len(approvals) > 0 {
-			u.notice("This pullgate is a build from the source (version " + message.Code(u.Version) + "), so it does not update itself. Install a release with <code>install.sh</code> (README, section Install).")
+			u.notice("This pullgate is a build from the source (version " + message.Code(u.Version) + "), so it does not update itself. " + devFix)
 		}
 		return ResDev, nil
 	}
@@ -517,7 +486,7 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 			continue
 		}
 		res, err := u.approval(ctx, st, a)
-		if err != nil || res == ResInstalled {
+		if err != nil || res == ResInstalled || res == ResHandedOver {
 			// At most one install per start; the new binary handles the
 			// next request. Other approvals were removed already: their
 			// question is gone with this one.
@@ -580,8 +549,7 @@ func (u *Updater) cutOff(ctx context.Context, st *State) {
 	u.Log.Error("an update was cut off", "version", ip.Version, "from", ip.From, "binary", says)
 	u.notice("⚠ The update of pullgate from " + message.Code(ip.From) + " to " + message.Code(ip.Version) +
 		" was cut off (a crash or a reboot). " + message.Code(u.Bin+" version") + " says: " + message.Code(says) +
-		". The units may be the old ones or the new ones. Check the host: " + message.Code("systemctl status 'pullgate-*'") +
-		". Fix: run " + message.Code("install.sh --version "+ip.Version) + " as root, or send <code>/update</code>.")
+		". " + cutOffFix(ip.Version))
 }
 
 // allowOn checks an /update request that came on the channel ch: only an
@@ -739,90 +707,6 @@ type found struct {
 	Err      error
 }
 
-func (u *Updater) checkRelease(ctx context.Context) found {
-	notesFile := filepath.Join(u.tmpDir(), "notes.md")
-	_ = os.Remove(notesFile)
-	defer func() { _ = os.Remove(notesFile) }()
-	var f found
-	// The release source finds the newest release and gets its files
-	// (DESIGN.md section 31); install.sh checks them and downloads
-	// nothing.
-	ver, dir, err := u.getRelease(ctx, source.Latest)
-	if dir != "" {
-		defer func() { _ = os.RemoveAll(dir) }()
-	}
-	f.Version = ver
-	if err != nil {
-		f.Err, f.Reason = err, plugin.CleanReason(err.Error())
-		return f
-	}
-	if dir == "" {
-		f.Upto = true
-		return f
-	}
-	// The installed pullgate checks the attestation of the new release
-	// (DESIGN.md sections 15 and 29): the old version checks the new one.
-	args := []string{"--check-only", "--from-dir", dir, "--version", ver, "--bin-dir", filepath.Dir(u.Bin), "--notes-out", notesFile, "--verify-with-installed"}
-	if u.Cfg.Updates.GH != "" {
-		args = append(args, "--gh", u.Cfg.Updates.GH)
-	}
-	tell, reason, err := u.script(ctx, args...)
-	if v := tell["version"]; len(v) == 2 && ValidVersion(v[0]) {
-		f.Version, f.Security = v[0], v[1] == "security"
-	}
-	_, f.Fetched = tell["fetched"]
-	_, f.Unproven = tell["attestation-failed"]
-	if err != nil {
-		f.Err, f.Reason = err, reason
-		return f
-	}
-	if _, ok := tell["up-to-date"]; ok {
-		f.Upto = true
-		return f
-	}
-	c := tell["checked"]
-	if len(c) != 3 || c[0] != f.Version || !sha256RE.MatchString(c[1]) {
-		f.Err, f.Reason = errors.New("install.sh --check-only gave no result"), "install.sh gave no result. This is a bug in pullgate"
-		return f
-	}
-	f.Checked, f.SHA256 = true, c[1]
-	if !newer(f.Version, u.Version) {
-		f.Checked, f.Upto = false, true
-		return f
-	}
-	// The notes: only from the file that install.sh wrote after every
-	// check passed, never from the release body (code6x/pullgate#70).
-	if n := tell["notes"]; len(n) == 1 && n[0] == f.Version {
-		if text, ok := readNotes(notesFile); ok {
-			if nt, ok := parseNotes(text, u.Version, f.Version); ok {
-				f.Notes, f.Security = nt.Lines, nt.Security
-				u.Log.Info("release notes read from the checked tarball", "version", f.Version, "lines", len(nt.Lines), "security", nt.Security)
-			} else {
-				u.Log.Info("CHANGELOG.md of the checked tarball has no section for the new version; no notes", "version", f.Version)
-			}
-		}
-	}
-	return f
-}
-
-// readNotes reads the notes file that install.sh wrote: a regular file,
-// at most NotesFile bytes. Anything else is no notes.
-func readNotes(p string) (string, bool) {
-	fh, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW, 0) //nolint:gosec // root's own notes file in _update/tmp (0700)
-	if err != nil {
-		return "", false
-	}
-	defer func() { _ = fh.Close() }()
-	if fi, err := fh.Stat(); err != nil || !fi.Mode().IsRegular() {
-		return "", false
-	}
-	b, err := io.ReadAll(io.LimitReader(fh, NotesFile+1))
-	if err != nil || len(b) > NotesFile || !utf8.Valid(b) {
-		return "", false
-	}
-	return string(b), true
-}
-
 // notesLines are the lines of the notes in a message, or none.
 func notesLines(f found) []string {
 	if len(f.Notes) == 0 {
@@ -845,7 +729,7 @@ func (u *Updater) look(ctx context.Context, st *State, requested bool) (Result, 
 		// The network, GitHub, or this host: no release to name.
 		u.Log.Warn("could not look for a new release", "err", f.Err, "reason", f.Reason)
 		if requested {
-			u.notice("Could not look for a new release: " + message.Code(f.Reason) + ". See the journal: <code>journalctl -u pullgate-update.service</code>")
+			u.notice("Could not look for a new release: " + message.Code(f.Reason) + "." + logHint)
 		}
 		return ResChecked, nil
 	case f.Err != nil:
@@ -867,7 +751,7 @@ func (u *Updater) look(ctx context.Context, st *State, requested bool) (Result, 
 				text = "⚠ The build attestation of " + name + " could not be checked, so it is not offered: " + message.Code(f.Reason) +
 					". This can be a network error of this host (gh gets the keys of Sigstore online), or a release that is not genuine. Do not install it by hand. Send <code>/update</code> to try again."
 			}
-			u.notice(text + " See the journal: <code>journalctl -u pullgate-update.service</code>")
+			u.notice(text + logHint)
 		}
 		return ResNoticed, u.save(st)
 	case f.Upto:
@@ -1056,7 +940,7 @@ func (u *Updater) questionText(f found) string {
 		"File: "+message.Code(u.tarball(f.Version)),
 		"SHA-256: "+message.Code(f.SHA256),
 		"",
-		"The SHA-256 and the build attestation passed. Apply installs only this file, after the same checks again, then the units of the new version, and restarts them.")
+		applyLine)
 	return strings.Join(lines, "\n")
 }
 
@@ -1080,89 +964,4 @@ func (c *capBuf) Write(p []byte) (int, error) {
 		c.b = append(c.b, p[:min(room, len(p))]...)
 	}
 	return len(p), nil
-}
-
-// command makes a command with an empty environment (PATH and LC_ALL
-// only, plus the proxy variables), in its own process group, which is
-// killed when ctx ends.
-func command(ctx context.Context, path string, extra []string, name string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // /bin/sh with the built-in install.sh, or the binary that install.sh checked
-	cmd.Env = append([]string{"PATH=" + path, "LC_ALL=C"}, extra...)
-	for _, k := range []string{"https_proxy", "HTTPS_PROXY", "http_proxy", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"} {
-		if v, ok := os.LookupEnv(k); ok {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
-	}
-	cmd.Dir = "/"
-	cmd.Stdin = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 10 * time.Second
-	return cmd
-}
-
-// script runs the built-in install.sh with args. It returns the
-// "@pullgate WORD VALUES" lines by WORD, and the reason of a failure: the
-// last line of install.sh, without "pullgate: " and "(exit 1)".
-func (u *Updater) script(parent context.Context, args ...string) (map[string][]string, string, error) {
-	ctx, cancel := context.WithTimeout(parent, scriptTimeout)
-	defer cancel()
-	out := u.Out
-	if out == nil {
-		out = io.Discard
-	}
-	stdout := &capBuf{max: maxOutput, w: out}
-	stderr := &capBuf{max: maxOutput, w: out}
-	tmp := u.tmpDir()
-	cmd := command(ctx, u.Path, []string{"TMPDIR=" + tmp, "HOME=" + tmp}, "/bin/sh", append([]string{"-c", u.Script, "install.sh"}, args...)...)
-	cmd.Stdout, cmd.Stderr = stdout, stderr
-	err := cmd.Run()
-	tell := map[string][]string{}
-	for line := range strings.SplitSeq(string(stdout.b), "\n") {
-		if rest, ok := strings.CutPrefix(line, "@pullgate "); ok {
-			f := strings.Fields(rest)
-			if len(f) > 0 {
-				tell[f[0]] = f[1:]
-			}
-		}
-	}
-	if err == nil {
-		return tell, "", nil
-	}
-	reason := "install.sh failed: " + err.Error()
-	if ctx.Err() != nil {
-		reason = "install.sh ran longer than " + scriptTimeout.String()
-	}
-	lines := strings.Split(strings.TrimSpace(string(stderr.b)), "\n")
-	if last := strings.TrimSpace(lines[len(lines)-1]); strings.HasPrefix(last, "pullgate: ") {
-		last = strings.TrimPrefix(last, "pullgate: ")
-		last = strings.TrimSuffix(last, " (exit 1)")
-		last = strings.TrimSuffix(last, "; nothing was installed")
-		reason = last
-	}
-	return tell, reason, fmt.Errorf("install.sh %s: %w", strings.Join(args, " "), err)
-}
-
-// run runs a program with no arguments from the network, at most
-// runTimeout, and returns its standard output.
-func (u *Updater) run(parent context.Context, max int, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(parent, runTimeout)
-	defer cancel()
-	stdout := &capBuf{max: max}
-	cmd := command(ctx, RootPath, nil, name, args...)
-	cmd.Stdout = stdout
-	cmd.Stderr = u.Out
-	if err := cmd.Run(); err != nil {
-		return "", err
-	}
-	if stdout.cut {
-		return "", fmt.Errorf("%s %s printed more than %d bytes", name, strings.Join(args, " "), max)
-	}
-	return string(stdout.b), nil
-}
-
-// binVersion runs FILE version, and returns what it printed, on one line.
-func (u *Updater) binVersion(ctx context.Context, file string) (string, error) {
-	out, err := u.run(ctx, 256, file, "version")
-	return strings.TrimSpace(out), err
 }

@@ -27,7 +27,7 @@ func TestCommandTable(t *testing.T) {
 	if len(commands) > 100 {
 		t.Fatalf("Telegram takes at most 100 commands, the table has %d", len(commands))
 	}
-	if !slices.Equal(menu(), tableMenu()) {
+	if !slices.Equal((&Listener{}).menu(), tableMenu()) {
 		t.Fatal("the menu is not the table")
 	}
 	seen := map[string]bool{}
@@ -87,7 +87,7 @@ func TestMenuIsSetForTheOwnersChatOnly(t *testing.T) {
 	f := newL(t)
 	f.l.setMenu(context.Background())
 	got, sets := f.tg.Menu(chat)
-	if sets != 1 || !slices.Equal(got, menu()) {
+	if sets != 1 || !slices.Equal(got, f.l.menu()) {
 		t.Fatalf("the menu of the chat: %d sets, %+v", sets, got)
 	}
 	f.l.setMenu(context.Background()) // the next start
@@ -102,7 +102,7 @@ func TestMenuIsSetForTheOwnersChatOnly(t *testing.T) {
 	// A menu that differs (an older pullgate) is replaced.
 	f.tg.Menus[chat] = []telegram.BotCommand{{Command: "check", Description: "old"}}
 	f.l.setMenu(context.Background())
-	if got, sets := f.tg.Menu(chat); sets != 2 || !slices.Equal(got, menu()) {
+	if got, sets := f.tg.Menu(chat); sets != 2 || !slices.Equal(got, f.l.menu()) {
 		t.Fatalf("an old menu must be replaced: %d sets, %+v", sets, got)
 	}
 }
@@ -273,5 +273,74 @@ func TestDoctorInHelpAndMenu(t *testing.T) {
 	got, _ := f.tg.Menu(chat)
 	if !slices.ContainsFunc(got, func(c telegram.BotCommand) bool { return c.Command == "doctor" }) {
 		t.Fatalf("the menu must hold doctor: %+v", got)
+	}
+}
+
+// TestUpdateOnWindows: the Windows agent takes /update, and /help and the
+// menu name it, but not /reboot and /add.
+func TestUpdateOnWindows(t *testing.T) {
+	f := newL(t)
+	f.l.Windows = true
+	var names []string
+	for _, c := range f.l.menu() {
+		names = append(names, c.Command)
+	}
+	if !slices.Contains(names, "update") || slices.Contains(names, "reboot") || slices.Contains(names, "add") {
+		t.Fatalf("the menu on Windows: %v", names)
+	}
+	help := f.l.helpText()
+	if !strings.Contains(help, "<code>/update</code>") || !strings.Contains(help, "Not on Windows: check and summary commands, mode = &#34;auto&#34;, /reboot, /add,") {
+		t.Fatalf("/help on Windows: %s", help)
+	}
+	up := spool.Dirs{Base: f.l.Cfg.SpoolDir, Name: spool.SelfName}
+	if err := up.Ensure(uint32(os.Geteuid()), spool.Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
+		t.Fatal(err)
+	}
+	f.say(owner, chat, "/update", false)
+	if !up.HasCheck() {
+		t.Fatal("/update on Windows made no request")
+	}
+}
+
+// TestNoNetworkAtStart: the Windows agent waits for the network; the
+// listener of Linux stops, and systemd starts it again.
+func TestNoNetworkAtStart(t *testing.T) {
+	f := newL(t)
+	f.tg.Close()
+	if err := f.l.Run(context.Background()); err == nil {
+		t.Fatal("no error without Telegram on Linux")
+	}
+	f.l.Windows = true
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- f.l.Run(ctx) }()
+	select {
+	case err := <-done:
+		t.Fatalf("the Windows agent stopped without a network: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the agent did not stop")
+	}
+}
+
+// TestBadTokenOnWindows: a wrong bot token stops the Windows agent, so an
+// update to a version that reads it wrongly goes back.
+func TestBadTokenOnWindows(t *testing.T) {
+	f := newL(t)
+	f.l.Windows = true
+	f.l.TG = telegram.New(f.tg.URL, "123:not-the-token")
+	done := make(chan error, 1)
+	go func() { done <- f.l.Run(context.Background()) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("no error")
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("the agent goes on with a wrong bot token")
 	}
 }

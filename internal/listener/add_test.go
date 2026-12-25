@@ -112,15 +112,15 @@ func TestAddCommandWithoutDirectory(t *testing.T) {
 // TestAddNotOnWindows: the Windows agent has no /add.
 func TestAddNotOnWindows(t *testing.T) {
 	f, ad := newAdd(t)
-	f.l.NoUpdate = true
-	if strings.Contains(f.l.helpText(), "/add") {
+	f.l.Windows = true
+	if strings.Contains(f.l.helpText(), "<code>/add</code>") {
 		t.Fatal("/help must not list /add on Windows")
 	}
 	f.say(owner, chat, "/add", false)
 	if len(rebootFiles(t, ad)) != 0 {
 		t.Fatal("no request on Windows")
 	}
-	f.l.NoUpdate = false
+	f.l.Windows = false
 	if !strings.Contains(f.l.helpText(), "/add") {
 		t.Fatal("/help must list /add")
 	}
