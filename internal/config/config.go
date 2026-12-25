@@ -570,6 +570,16 @@ func (g *GitHub) API() string {
 
 var ghRepoRE = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$`)
 
+// DeployKeyURL is the page "Add deploy key" of a repo on github.com, or
+// "" for another url.
+func DeployKeyURL(raw string) string {
+	r := GitHubRepoOf(raw)
+	if !ValidSlug(r) {
+		return ""
+	}
+	return "https://github.com/" + r + "/settings/keys/new"
+}
+
 // GitHubRepoOf returns "owner/repo" of a git url on github.com, or "" for
 // a url that is not on GitHub. It knows git@github.com:owner/repo,
 // ssh://git@github.com/owner/repo, ssh://git@ssh.github.com:443/owner/repo
@@ -1190,7 +1200,7 @@ func (u Updates) Notices() bool { return u.Check == nil || *u.Check }
 
 // LoadListenerForUpdate reads the listener config for pullgate update,
 // which runs as root. The file must be owned by root (uid) and not
-// writable by others. It needs no token: root never reads the token.
+// writable by others. It needs no token.
 func LoadListenerForUpdate(path string, uid uint32) (*Listener, error) {
 	return loadListener(path, uid, false)
 }
