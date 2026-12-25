@@ -100,6 +100,9 @@ func TestTelegramRefused(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, []string{"is taken"}},
+		{"a check user that is a channel's user", owner, goodReq, func(f *fix) {
+			f.a.Cfg.Channels = append(f.a.Cfg.Channels, config.Channel{Name: "check-" + name, Plugin: config.ChannelTelegram})
+		}, []string{"Not taken", "is the user of the channel check-" + name}},
 		{"a request file of root with the name", owner, goodReq, func(f *fix) {
 			// A request of root that is skipped, so the timer does
 			// not ask it: only the chat's request could be asked.

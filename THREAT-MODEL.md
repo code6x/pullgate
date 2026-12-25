@@ -1048,7 +1048,11 @@ else sends the pairing code first, or guesses it.
 - The setup is part of bootstrap, so nothing is pasted for it: the users
   are made with fixed `useradd` options and checked names, and a
   `check_user` that is the listener user is refused before anything is
-  written (T2). The units come from the binary itself. The directories
+  written (T2). So is, for every way to add an instance (`bootstrap
+  --add`, the apply of a manager, `/add`), a check user that is the user
+  of a channel: with a channel `check-x`, the name `x` is refused. A check
+  runs code of a commit before the tap, and could write the decisions of
+  that channel. The units come from the binary itself. The directories
   get the owner and the mode that doctor checks, and are read back. No
   unit is enabled unless `pullgate doctor` finds no problem.
 
@@ -2267,8 +2271,8 @@ add is worth as much as an update of pullgate.
   another instance uses (or holds), with the URL forms of one repo
   counted as one. It refuses a name whose `NAME.known_hosts` another
   instance uses (the add writes that file), and one whose check user
-  would be the user of a channel: a check runs code of a commit before
-  the tap, and could write decisions. At Apply the instance must still be new, checked again
+  would be the user of a channel (as every way to add an instance, T21).
+  At Apply the instance must still be new, checked again
   right before the setup of the recipe runs. Two adds of the same name
   at the same moment (`/add` and a manager) are not locked against each
   other: a window remains while the first one runs its setup, before it
