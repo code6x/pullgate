@@ -266,7 +266,7 @@ echo private > "$f"; echo "ssh-ed25519 AAAAexample pullgate" > "$f.pub"
 	if err := wait(t, done); err != nil {
 		t.Fatalf("bootstrap: %v\n%s", err, f.out.String())
 	}
-	if err := f.o.deployKey(context.Background(), "config-repo", filepath.Join(f.etc, "config-repo.key")); err != nil {
+	if err := f.o.deployKey(context.Background(), Instance{Name: "config-repo"}, filepath.Join(f.etc, "config-repo.key")); err != nil {
 		t.Fatal(err)
 	}
 	log, err := os.ReadFile(filepath.Join(bin, "log"))
@@ -407,12 +407,12 @@ func TestExistingKeyMustBeRootsFile(t *testing.T) {
 	if err := os.Symlink("/etc/hostname", key); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.o.deployKey(context.Background(), "config-repo", key); err == nil {
+	if err := f.o.deployKey(context.Background(), Instance{Name: "config-repo"}, key); err == nil {
 		t.Fatal("a symlink as the key must be refused")
 	}
 	_ = os.Remove(key)
 	_ = os.WriteFile(key+".pub", []byte("ssh-ed25519 AAAA x\n"), 0o600)
-	if err := f.o.deployKey(context.Background(), "config-repo", key); err == nil || !strings.Contains(err.Error(), ".pub exists") {
+	if err := f.o.deployKey(context.Background(), Instance{Name: "config-repo"}, key); err == nil || !strings.Contains(err.Error(), ".pub exists") {
 		t.Fatalf("a stray .pub: %v", err)
 	}
 }

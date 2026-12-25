@@ -132,7 +132,7 @@ func TestKeyMadeIsRecorded(t *testing.T) {
 		if err := os.MkdirAll(f.o.Setup.StateDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.o.deployKey(context.Background(), "config-repo", key); err != nil {
+		if err := f.o.deployKey(context.Background(), Instance{Name: "config-repo"}, key); err != nil {
 			t.Fatal(err)
 		}
 		s := f.o.Setup
@@ -142,6 +142,10 @@ func TestKeyMadeIsRecorded(t *testing.T) {
 		}
 		if _, ok := entries["config-repo.key"]; ok != made {
 			t.Fatalf("KeyMade %v: recorded %v", made, ok)
+		}
+		// No message is tried for a key that this run did not make.
+		if strings.Contains(f.out.String(), "Telegram") {
+			t.Fatalf("KeyMade %v: the key was sent\n%s", made, f.out.String())
 		}
 	}
 }

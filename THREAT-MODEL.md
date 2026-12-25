@@ -1044,8 +1044,14 @@ else sends the pairing code first, or guesses it.
   stops: the question never goes to a password agent of another session.
   The token is checked with `getMe`, stored with mode 0600, and never
   printed. Programs that bootstrap starts get only `PATH` and `LC_ALL`.
-- The deploy key is made on the host; only the public key is printed. The
-  host key of `github.com` comes from the binary, with its fingerprint
+- The deploy key is made on the host; only the public key is printed, and
+  only from a regular `.pub` file that holds one public key line. A new
+  one also goes to the owner's chat, so that a phone can copy it. For
+  this, `bootstrap --add` reads the bot token as root, with the checks of
+  `pullgate doctor --telegram` (T36). The message names the repo:
+  `OWNER/REPO`, or the git host and the path, never the user of the URL.
+  Telegram and every member of the chat can see it.
+  The host key of `github.com` comes from the binary, with its fingerprint
   shown; another git host needs a file that the owner checked.
 - The setup is part of bootstrap, so nothing is pasted for it: the users
   are made with fixed `useradd` options and checked names, and a
@@ -1061,7 +1067,11 @@ else sends the pairing code first, or guesses it.
 *Left.* Someone who sees the console of the host during the pairing can
 send the code first. Check the chat: bootstrap sends "paired" to the chat
 that won. A pasted script can still do anything else as root; bootstrap
-only takes away the quiet way to plant the owner ID. If the failed run
+only takes away the quiet way to plant the owner ID. Someone who has the
+bot token can send a message that looks like the one with the deploy key,
+but with their own key: the owner would then give them read access to the
+repo. So the message says to compare the key with the terminal of the
+host. If the failed run
 leaves an old `listener.toml`, bootstrap says that it did not write it.
 
 ### T22. A hostile or swapped recipe
@@ -1949,7 +1959,10 @@ host never falls back to `chat` silently.
   and commands on it are lost, and must be sent again. `pullgate doctor
   --telegram` also reads the token of each channel as root: it checks
   the owner (root, or the channel's user for a `secret_file`) and mode
-  0600, follows no link, and only calls `getMe` and `getChat`.
+  0600, follows no link, and only calls `getMe` and `getChat`. `pullgate
+  bootstrap --add` reads the token of the first channel with the same
+  checks, only when it made a new deploy key, and only calls
+  `sendMessage`, once for each new key (T21).
 - **Two channels with one bot.** One bot has one reader, so one channel
   would take the other's taps. `pullgate doctor --telegram` shows it as
   a problem (the same `getMe` ID).

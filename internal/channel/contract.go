@@ -76,7 +76,8 @@ type ServeIn struct {
 	Channel string `json:"channel"`
 	// Settings are the settings of the [[channel]], as they are.
 	Settings json.RawMessage `json:"settings,omitempty"`
-	// SecretFile is the path of the channel's secret. Root never reads it.
+	// SecretFile is the path of the channel's secret. Root reads it
+	// only in the cases of DESIGN.md section 30.
 	SecretFile string `json:"secret_file,omitempty"`
 	// Approvers are the [[approver]] entries of this channel only.
 	Approvers []Approver `json:"approvers"`

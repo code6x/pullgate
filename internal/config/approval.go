@@ -121,8 +121,9 @@ type Channel struct {
 	Plugin string `toml:"plugin"`
 	// SecretFile is the channel's secret (the bot token), a file that
 	// only the channel's user can read. Root never reads it, except
-	// during pullgate approver pair and pullgate doctor --telegram
-	// (DESIGN.md sections 30 and 18). Empty: the
+	// during pullgate approver pair, pullgate doctor --telegram and
+	// pullgate bootstrap --add with a new deploy key (DESIGN.md sections
+	// 30, 18 and 17). Empty: the
 	// systemd credential bot-token of the unit.
 	SecretFile string `toml:"secret_file,omitempty"`
 	// Settings go to the channel as they are. channel-telegram knows
