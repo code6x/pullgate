@@ -40,7 +40,7 @@ func cutOffFix(version string) string {
 }
 
 // stillInstalling is false: the lock is free, so no update runs.
-func (u *Updater) stillInstalling() bool { return false }
+func (u *Updater) stillInstalling(context.Context, *InProgress) bool { return false }
 
 func mkdirPrivate(p string) error { return os.Mkdir(p, 0o700) }
 

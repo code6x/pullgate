@@ -6024,7 +6024,9 @@ level, approvers and texts. What is different on Windows:
 
   When a step after 3 fails, the old binary comes back the same way and
   its agent starts. When that does not work either, the task and the state
-  stay, and the next boot tries again. The agent that runs then sends the report.
+  stay, and it is tried again: every 5 minutes by the task (for 90
+  minutes), then by an agent that runs, which starts the task again, and at
+  the next boot. The agent that runs also sends the report.
 - **`agent.json` is a contract between versions.** The agent writes it
   after it loaded the token and every config. The update task of the old
   version reads it, so each later version must write the same file, or
@@ -6034,10 +6036,12 @@ level, approvers and texts. What is different on Windows:
   again at step 1, but at most 12 hours after the tap; after that nothing
   is installed. Later, with the old binary in place, it reports that
   nothing was installed; with the new one it does step 5, and the way back
-  when that fails. An update with no update task for 5 minutes is
-  reported as cut off.
+  when that fails. An update before step 3 with no update task for
+  5 minutes is reported as cut off, and also a later one when the copy of
+  the old binary is lost.
 - **`install.ps1`** ends and removes the update task first, on an install
-  and on `-Remove`.
+  and on `-Remove`. An install also ends an update that is not finished:
+  the version that the administrator installed stays.
 - **Downgrades are refused**, as on Linux: only a version newer than the
   running one is offered, and it is compared again at the tap.
 - The first version with `/update` must be installed with `install.ps1`.

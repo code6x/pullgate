@@ -50,6 +50,7 @@ type InProgress struct {
 	NewSHA256 string `json:"new_sha256,omitempty"`
 	OldSHA256 string `json:"old_sha256,omitempty"`
 	Reason    string `json:"reason,omitempty"` // why the old one comes back
+	Told      bool   `json:"told,omitempty"`   // Windows: the owner knows of the problem that keeps it
 }
 
 // State is /var/lib/pullgate/_update/state.json.

@@ -429,7 +429,7 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	if st.InProgress != nil {
-		if u.stillInstalling() {
+		if u.stillInstalling(ctx, st.InProgress) {
 			return ResBusy, nil // the update task ends it; the requests stay
 		}
 		u.cutOff(ctx, st)

@@ -69,8 +69,10 @@ func cutOffFix(version string) string {
 
 // stillInstalling: an update is in the state while the lock is free. The
 // update task starts in a moment (also after a boot), so it counts as cut
-// off only when it did not come for handOverTime.
-func (u *Updater) stillInstalling() bool {
+// off only when it did not come for handOverTime. When pullgate.exe may be
+// the new one, that is no end: the update task starts again, to judge it
+// or to put the old one back.
+func (u *Updater) stillInstalling(ctx context.Context, ip *InProgress) bool {
 	if u.seen.IsZero() {
 		u.seen = u.now()
 	}
@@ -78,7 +80,18 @@ func (u *Updater) stillInstalling() bool {
 		return true
 	}
 	u.seen = time.Time{}
-	return false
+	if ip.Phase != phaseSwap && ip.Phase != phaseBack {
+		return false
+	}
+	if _, err := readSum(u.oldExe(), ip.OldSHA256); err != nil {
+		u.Log.Error("the copy of the old pullgate.exe cannot be used", "err", err)
+		return false
+	}
+	u.Log.Warn("the update is not finished, its task starts again", "version", ip.Version, "phase", ip.Phase)
+	if err := u.Tasks.StartUpdate(ctx, u.oldExe()); err != nil {
+		u.Log.Error("start the update task again; the next try is in a few minutes", "err", err)
+	}
+	return true
 }
 
 // HasWork is true when a request or a decision waits, or an update is in

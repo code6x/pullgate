@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -34,6 +35,9 @@ type swapRig struct {
 	// stop is what the stop of the agent does.
 	stop    func()
 	removed bool
+	started int
+	// startErr is the error of the start of the update task.
+	startErr error
 }
 
 func (r *swapRig) Check(context.Context) error { return nil }
@@ -50,7 +54,7 @@ func (r *swapRig) StopAgent(context.Context) error {
 	}
 	return nil
 }
-func (r *swapRig) StartUpdate(context.Context, string) error { return nil }
+func (r *swapRig) StartUpdate(context.Context, string) error { r.started++; return r.startErr }
 func (r *swapRig) RemoveUpdate(context.Context) error        { r.removed = true; return nil }
 
 // says is an agent of version that starts and keeps running: this process.
@@ -411,6 +415,101 @@ func TestHandOver(t *testing.T) {
 	}
 	if r.u.HasWork() {
 		t.Fatal("the cut-off update is still in progress")
+	}
+}
+
+// TestRollbackAgain: after a rollback that did not work, the agent that
+// runs starts the update task again, says so once, and the task ends it.
+func TestRollbackAgain(t *testing.T) {
+	r := newSwapRig(t, phaseBack)
+	r.put(r.u.Bin, "new")
+	now := time.Now()
+	r.u.Now = func() time.Time { return now }
+	delete(r.agent, "old")
+	r.stays()
+	r.stays()
+	files, err := r.u.Spool.ReadOutbox()
+	if err != nil || len(files) != 1 || !strings.Contains(files[0].Message.Text, "tries again") {
+		t.Fatalf("want one message about the rollback: %+v, %v", files, err)
+	}
+	r.startErr = errors.New("schtasks failed") // no reason to drop the update
+	for range 2 {
+		if res, err := r.u.Run(context.Background()); err != nil || res != ResBusy {
+			t.Fatalf("Run: %q, %v", res, err)
+		}
+		now = now.Add(handOverTime + time.Second)
+	}
+	if r.started != 1 {
+		t.Fatalf("the update task started %d times, want 1", r.started)
+	}
+	r.agent["old"] = r.says("0.2.0")
+	r.finish(ResFailed, "old", "is back")
+}
+
+// TestUnsafeInstance: an instance folder that cannot be locked keeps the
+// update, and the owner hears of it once.
+func TestUnsafeInstance(t *testing.T) {
+	r := newSwapRig(t, phaseSwap)
+	r.put(r.u.Bin, "new")
+	dir := filepath.Join(r.u.Root, "state", "old-repo")
+	if err := winsecure.Mkdir(dir); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("icacls.exe", dir, "/grant", "*S-1-5-32-545:(OI)(CI)(M)").CombinedOutput(); err != nil {
+		t.Fatalf("icacls: %v: %s", err, out)
+	}
+	r.stays()
+	r.stays()
+	files, err := r.u.Spool.ReadOutbox()
+	if err != nil || len(files) != 1 || !strings.Contains(files[0].Message.Text, "old-repo") {
+		t.Fatalf("want one message about old-repo: %+v, %v", files, err)
+	}
+	if err := os.RemoveAll(dir); err != nil {
+		t.Fatal(err)
+	}
+	// A new problem has its own message.
+	delete(r.agent, "new")
+	delete(r.agent, "old")
+	r.stays()
+	files, err = r.u.Spool.ReadOutbox()
+	if err != nil || len(files) != 2 || !strings.Contains(files[1].Message.Text, "had problems") {
+		t.Fatalf("want a message about the rollback: %+v, %v", files, err)
+	}
+}
+
+// TestForget: a version that an administrator installs by hand stays, also
+// when it is the one that the update would take back.
+func TestForget(t *testing.T) {
+	r := newSwapRig(t, phaseBack)
+	r.put(r.u.Bin, "new")
+	l := r.lock(filepath.Join("state", spool.SelfName))
+	go func() { time.Sleep(300 * time.Millisecond); _ = l.Close() }()
+	if err := r.u.Forget(); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := r.u.FinishUpdate(context.Background()); err != nil || res != ResNothing {
+		t.Fatalf("FinishUpdate: %q, %v", res, err)
+	}
+	if b, _ := os.ReadFile(r.u.Bin); string(b) != "new" {
+		t.Fatalf("pullgate.exe is %q", b)
+	}
+}
+
+// TestLostOldBinary: without the old binary the task cannot go on, so the
+// update ends as cut off, and /update works again.
+func TestLostOldBinary(t *testing.T) {
+	r := newSwapRig(t, phaseSwap)
+	r.put(r.u.oldExe(), "other")
+	now := time.Now()
+	r.u.Now = func() time.Time { return now }
+	if r.u.Bin = filepath.Join(r.u.Root, "none.exe"); !r.u.stillInstalling(context.Background(), &InProgress{Phase: phaseSwap}) {
+		t.Fatal("cut off at once")
+	}
+	now = now.Add(handOverTime + time.Second)
+	no := false
+	r.u.Cfg.Updates.Check = &no
+	if res, err := r.u.Run(context.Background()); err != nil || res != ResNothing || r.started != 0 || r.u.HasWork() {
+		t.Fatalf("the update is not over: %q, %v, started %d", res, err, r.started)
 	}
 }
 

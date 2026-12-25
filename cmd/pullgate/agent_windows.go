@@ -190,9 +190,21 @@ func updateInstall(ctx context.Context, root string, log *slog.Logger, out io.Wr
 	if err != nil {
 		log.Error("listener.toml", "err", err) // FinishUpdate then installs nothing
 	}
-	res, err := newUpdater(root, c, log, out).FinishUpdate(ctx)
-	log.Info("update-install", "result", string(res))
-	return err
+	u := newUpdater(root, c, log, out)
+	// Again while it fails: maybe no agent runs that could start this task
+	// again. The task may run for 3 hours, and one try takes about one.
+	for end := time.Now().Add(90 * time.Minute); ; {
+		res, err := u.FinishUpdate(ctx)
+		log.Info("update-install", "result", string(res), "err", err)
+		if err == nil || time.Now().After(end) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(5 * time.Minute):
+		}
+	}
 }
 
 func runInstance(ctx context.Context, e *gate.Env) {

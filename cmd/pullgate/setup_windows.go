@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,7 +45,10 @@ func installBinary(root string) error {
 		}
 	}
 	defer func() { _ = lock.Close() }()
-	return state.WriteFileAtomic(filepath.Join(root, "pullgate.exe"), b, 0o700)
+	if err := state.WriteFileAtomic(filepath.Join(root, "pullgate.exe"), b, 0o700); err != nil {
+		return err
+	}
+	return newUpdater(root, nil, slog.New(slog.NewTextHandler(os.Stderr, nil)), io.Discard).Forget()
 }
 
 func setupWindows(ctx context.Context, root string, args []string, out io.Writer) error {

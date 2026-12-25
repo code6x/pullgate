@@ -96,6 +96,31 @@ func (u *Updater) stage(ctx context.Context, ip *InProgress, q *Question) error 
 	return nil
 }
 
+// Forget ends an update that is not finished, after an administrator
+// installed a version by hand: that one stays, also when it is the version
+// that the update would take back.
+func (u *Updater) Forget() error {
+	st, err := u.load()
+	if err != nil {
+		// The update task refuses this state too, so it changes nothing.
+		u.Log.Warn("the state of the updates cannot be read", "err", err)
+		return nil
+	}
+	if st.InProgress == nil {
+		return nil
+	}
+	lock, err := lockWithin(context.Background(), state.Dir{Path: u.StateDir}, 5*time.Second)
+	if err != nil {
+		return fmt.Errorf("end the unfinished update: %w. Fix: run install.ps1 again", err)
+	}
+	defer func() { _ = lock.Close() }()
+	if st, err = u.load(); err != nil {
+		return err
+	}
+	st.InProgress = nil
+	return u.save(st)
+}
+
 // failed reports an update that installed nothing.
 func (u *Updater) failed(st *State, reason string) (Result, error) {
 	ip := st.InProgress
@@ -183,8 +208,12 @@ func (u *Updater) swap(ctx context.Context, st *State, ip *InProgress) (Result, 
 			return u.failed(st, plugin.CleanReason(err.Error()))
 		}
 	case phaseSwap, phaseBack: // after a crash or a reboot
+		if errors.Is(err, state.ErrBusy) {
+			return "", err // an apply runs: judge it later
+		}
 		if err != nil {
-			return "", err // an apply runs: judge at the next boot
+			why := plugin.CleanReason(err.Error())
+			return "", u.tellOnce(st, "⚠ The update to "+message.Code(ip.Version)+" is not finished: "+message.Code(why)+". pullgate tries again in a few minutes and at the next boot of the PC.", why)
 		}
 		if ip.Phase == phaseBack {
 			return u.rollback(ctx, st, ip.Reason)
@@ -221,12 +250,15 @@ func (u *Updater) swap(ctx context.Context, st *State, ip *InProgress) (Result, 
 }
 
 // rollback puts the old binary back and starts its agent. When that does
-// not work, the state and the task stay, so it is tried again at the next
-// boot.
+// not work, the state and the task stay, so it is tried again: at the next
+// boot, or when the agent that runs sees that it is not finished.
 func (u *Updater) rollback(ctx context.Context, st *State, reason string) (Result, error) {
 	ip := st.InProgress
 	reason = plugin.CleanReason(reason)
 	u.Log.Error("the update failed, rolling back", "version", ip.Version, "reason", reason)
+	if ip.Phase != phaseBack {
+		ip.Told = false // a new problem, with its own message
+	}
 	ip.Phase, ip.Reason = phaseBack, reason
 	if err := u.save(st); err != nil {
 		return "", err
@@ -261,9 +293,8 @@ func (u *Updater) rollback(ctx context.Context, st *State, reason string) (Resul
 	failed := "❌ The update to " + message.Code(ip.Version) + " failed: " + message.Code(reason) + ". "
 	if len(problems) > 0 {
 		why := plugin.CleanReason(strings.Join(problems, "; "))
-		u.reply(ip.Question, failed+"The rollback to "+message.Code(ip.From)+" had problems: "+message.Code(why)+
-			". The PC tries again at its next boot. Fix: run "+message.Code("install.ps1 -Version "+ip.From)+" on the PC as an administrator.")
-		return "", errors.New("the rollback had problems: " + why)
+		return "", u.tellOnce(st, failed+"The rollback to "+message.Code(ip.From)+" had problems: "+message.Code(why)+
+			". The PC tries again in a few minutes and at its next boot. Fix: run "+message.Code("install.ps1 -Version "+ip.From)+" on the PC as an administrator.", "the rollback had problems: "+why)
 	}
 	st.InProgress = nil
 	if err := u.save(st); err != nil {
@@ -272,6 +303,20 @@ func (u *Updater) rollback(ctx context.Context, st *State, reason string) (Resul
 	_ = os.Remove(u.newExe())
 	u.reply(ip.Question, failed+"pullgate "+message.Code(ip.From)+" is back.")
 	return ResFailed, nil
+}
+
+// tellOnce tells the owner about a problem of an update that stays in the
+// state, but only about the first one: the update is tried again and again.
+// It returns why as the error.
+func (u *Updater) tellOnce(st *State, text, why string) error {
+	if ip := st.InProgress; !ip.Told {
+		ip.Told = true
+		if err := u.save(st); err != nil {
+			return err
+		}
+		u.reply(ip.Question, text)
+	}
+	return errors.New(why)
 }
 
 // errOther: pullgate.exe is neither the old nor the new file of the
@@ -460,8 +505,11 @@ func (u *Updater) holdInstances(ctx context.Context) (func(), error) {
 				locks = append(locks, l)
 			}
 		}
-		if err != nil {
+		if errors.Is(err, state.ErrBusy) {
 			return release, fmt.Errorf("the instance %s is still busy: %w", n, err)
+		}
+		if err != nil {
+			return release, fmt.Errorf("cannot lock the instance %s: %w. Fix: repair the folder %s, or remove it when the instance is gone", n, err, d.Path)
 		}
 	}
 	return release, nil
