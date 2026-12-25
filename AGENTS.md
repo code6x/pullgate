@@ -83,6 +83,8 @@ goes into core and what goes into a recipe.
     `/update`, and the install with its units (DESIGN.md section 15). On
     Windows, the checks and the swap with the update task
     (`*_windows.go`; DESIGN.md, "Windows").
+  - `internal/winsecure/` - Windows: the ACL checks of files, and the
+    one-time account of check and summary (DESIGN.md, "Windows").
   - `internal/add/` - `pullgate add`: `/add` with a tap, the request
     files of root in `/etc/pullgate/add`, the checks before the
     question, and the add with the steps of `bootstrap --add --recipe`;

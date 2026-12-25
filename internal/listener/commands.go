@@ -103,7 +103,7 @@ func (l *Listener) lacks(do string) bool {
 
 // WindowsMissing is what pullgate does not have on Windows, for /help and
 // pullgate doctor there.
-const WindowsMissing = `check and summary commands, mode = "auto", /reboot, /add, recipes, plugins, sinks, drift reports, a manager instance, the level "signed"`
+const WindowsMissing = `mode = "auto", /reboot, /add, recipes, plugins, sinks, drift reports, a manager instance, the level "signed"`
 
 // WindowsCommands are the commands of the bot that work on Windows.
 func WindowsCommands() []string {

@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -724,7 +723,8 @@ const CheckExitNothing = 3
 // exitCode is the exit status of a command that ran to its end and
 // failed, else -1 (no error, a timeout, a signal, or no start).
 func exitCode(err error) int {
-	var ee *exec.ExitError
+	// *exec.ExitError, or on Windows the exit status from the job.
+	var ee interface{ ExitCode() int }
 	if err == nil || !errors.As(err, &ee) {
 		return -1
 	}

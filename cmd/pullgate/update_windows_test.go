@@ -40,12 +40,13 @@ Register-PullgateTask -Executable $Executable -Directory $Directory -Name 'pullg
 const updateOwner = 4242
 
 type updateRig struct {
-	t    *testing.T
-	root string
-	exe  string
-	tg   *faketg.Server
-	web  *sourcetest.Server
-	seen int // the messages before the last step
+	t      *testing.T
+	root   string
+	exe    string
+	tg     *faketg.Server
+	web    *sourcetest.Server
+	remote *testgit.Remote
+	seen   int // the messages before the last step
 	// installer is install.ps1.
 	installer string
 }
@@ -77,7 +78,7 @@ func TestWindowsUpdate(t *testing.T) {
 	good, broken := build(".", "900.0.1"), build("./testdata/brokenagent", "900.0.2")
 	changed := build("./testdata/brokenagent", "900.0.4")
 
-	r := newUpdateRig(t, from)
+	r := newUpdateRig(t, from, nil)
 	r.publish("900.0.1", good, true)
 
 	r.say("/update")
@@ -161,7 +162,9 @@ func TestWindowsUpdate(t *testing.T) {
 	}
 }
 
-func newUpdateRig(t *testing.T, from string) *updateRig {
+// newUpdateRig installs the pullgate.exe from, with one instance, and starts
+// its task. scripts are the PowerShell scripts of [commands], by key.
+func newUpdateRig(t *testing.T, from string, scripts map[string]string) *updateRig {
 	t.Helper()
 	root, err := winsecure.ProgramRoot()
 	if err != nil {
@@ -205,6 +208,7 @@ func newUpdateRig(t *testing.T, from string) *updateRig {
 	remote := testgit.NewAt(t, root)
 	remote.Commit("first", map[string]string{"policy.txt": "first\n"})
 	protectRemoteOwner(t, remote.Bare)
+	r.remote = remote
 	gh, _ := verifytest.FakeGH(t, "2.102.0")
 	r.web = sourcetest.NewServer(t, sourcetest.GitHub, selfupdate.Repo)
 	var key [24]byte
@@ -215,9 +219,19 @@ func newUpdateRig(t *testing.T, from string) *updateRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	apply := filepath.Join(root, "apply.ps1")
+	commands, files := map[string]any{}, map[string][]byte{}
+	if scripts["apply"] == "" {
+		scripts = map[string]string{"apply": "exit 0\r\n"}
+	}
+	for key, text := range scripts {
+		p := filepath.Join(root, key+".ps1")
+		commands[key], files[p] = []string{p}, []byte(text)
+		if key == "check" {
+			commands["check_timeout"] = "45s"
+		}
+	}
 	instance, err := encodeWindowsConfig(map[string]any{
-		"host": "example-host", "repo": map[string]any{"url": remote.Bare}, "commands": map[string]any{"apply": []string{apply}},
+		"host": "example-host", "repo": map[string]any{"url": remote.Bare}, "commands": commands,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -233,10 +247,9 @@ func newUpdateRig(t *testing.T, from string) *updateRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for p, b := range map[string][]byte{
-		r.exe: exe, apply: []byte("exit 0\r\n"), filepath.Join(root, "bot-token.dpapi"): protected,
-		filepath.Join(root, "config-repo.toml"): instance, filepath.Join(root, "listener.toml"): listener,
-	} {
+	files[r.exe], files[filepath.Join(root, "bot-token.dpapi")] = exe, protected
+	files[filepath.Join(root, "config-repo.toml")], files[filepath.Join(root, "listener.toml")] = instance, listener
+	for p, b := range files {
 		if err := state.WriteFileAtomic(p, b, 0o700); err != nil {
 			t.Fatal(err)
 		}

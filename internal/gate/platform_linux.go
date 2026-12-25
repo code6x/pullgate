@@ -1,7 +1,6 @@
 package gate
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -228,24 +227,4 @@ func (e *Env) showRecipe(show func(string, string)) {
 			show("recipe", fmt.Sprintf("the record %s cannot be read: %v", p, err))
 		}
 	}
-}
-
-type capBuf struct {
-	b     bytes.Buffer
-	extra int // room for what is not output of the command (StartMark)
-	cut   bool
-}
-
-func (c *capBuf) Write(p []byte) (int, error) {
-	if room := MaxCmdOutput + c.extra - c.b.Len(); room > 0 {
-		if len(p) > room {
-			c.b.Write(p[:room])
-			c.cut = true
-		} else {
-			c.b.Write(p)
-		}
-	} else {
-		c.cut = true
-	}
-	return len(p), nil
 }
