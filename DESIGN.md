@@ -2157,9 +2157,18 @@ of `--apply` (section 20).
    `/proc/self/exe`, so a process that an update replaced counts as
    another program): the units of one version must start that version. Else bootstrap stops, before it writes anything, and
    says to install this version there first.
-2. **The token.** It runs `systemd-ask-password` (no echo, not in the
-   shell history, not an argument), or with `--token-stdin` reads the
-   first line of stdin. It must look like a bot token. `getMe` checks it.
+2. **The token.** On a terminal it prints "Waiting for the bot token", then runs
+   `systemd-ask-password` with the terminal of bootstrap as its stdin (it
+   shows `*` and not the token; not in the shell history, not an
+   argument), or with `--token-stdin` reads the first line of stdin. When
+   stdin is not a terminal and `--token-stdin` is not given, bootstrap
+   stops in step 1, before it writes anything: `systemd-ask-password`
+   would give the question to a password agent and wait with no end.
+   Bootstrap itself turns the echo of the terminal off before it asks
+   (`systemd-ask-password` does so only on a controlling terminal, which
+   `su -c` does not give), and sets the terminal back after it, also when
+   Ctrl-C killed the prompt.
+   The token must look like a bot token. `getMe` checks it.
    The token is never printed, never in an error, never an argument, and
    never in the environment of a program that bootstrap starts: each one
    gets only `PATH` and `LC_ALL`.

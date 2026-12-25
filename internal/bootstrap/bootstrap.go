@@ -1,5 +1,5 @@
 // Package bootstrap is "pullgate bootstrap": it reads the bot token
-// without echo, pairs the owner's private chat with a one-time code, and
+// without showing it, pairs the owner's private chat with a one-time code, and
 // sets up the deploy key, the host key and a minimal config of each
 // instance (DESIGN.md section 17). The owner and chat IDs come only from
 // the Telegram message that carries the code: no flag, file or variable
@@ -59,14 +59,14 @@ type Options struct {
 	APIURL        string
 	TokenStdin    bool
 	Instances     []Instance
-	AskPassword   []string // reads the token from the console, with no echo
+	AskPassword   []string // reads the token from the terminal, and does not show it
 	SSHKeygen     string
 	ListenerGroup string
 	PairTTL       time.Duration
 	RemoteWait    time.Duration
 	RemoteEvery   time.Duration
 	PollSeconds   int
-	Stdin         io.Reader
+	Stdin         io.Reader // a terminal, or the token with --token-stdin
 	Out           io.Writer // the console: the code, the keys, the steps
 	Err           io.Writer // the stderr of systemd-ask-password
 	Now           func() time.Time
@@ -319,6 +319,9 @@ func (o *Options) check() error {
 			return fmt.Errorf("--instance %s: pullgate knows the host keys of github.com only. Fix: run ssh-keyscan %s > FILE, compare the fingerprints with the ones your git host publishes, and give --known-hosts FILE", in.Name, host)
 		}
 	}
+	if !o.Add && !o.TokenStdin && o.terminal() == nil {
+		return fmt.Errorf("%w. Nothing was written. %s", errNoTerminal, fixNoTerminal)
+	}
 	if o.Add {
 		l, err := o.loadPaired()
 		if err != nil {
@@ -524,25 +527,56 @@ func (o *Options) listenerGID() (int, error) {
 
 var tokenRE = regexp.MustCompile(`^[0-9]{1,20}:[A-Za-z0-9_-]{20,100}$`)
 
-// readToken reads the token from systemd-ask-password (no echo, not in
-// the shell history, not an argument), or with --token-stdin from the
-// first line of stdin. The token is never printed.
+// errNoTerminal: systemd-ask-password asks on the terminal only when its
+// stdin is one. Else it gives the question to a password agent and waits,
+// with no end and no text here (issue 154).
+var errNoTerminal = errors.New("bootstrap asks for the bot token, but stdin is not a terminal")
+
+const fixNoTerminal = "Fix: run pullgate bootstrap in a terminal (with ssh: ssh -t), or give --token-stdin and the token as the first line of stdin"
+
+// readToken reads the token from systemd-ask-password on the terminal
+// (not shown, not in the shell history, not an argument), or with
+// --token-stdin from the first line of stdin. The token is never printed.
 func (o *Options) readToken(ctx context.Context) (string, error) {
+	tty := o.terminal()
+	if tty == nil && !o.TokenStdin {
+		return "", fmt.Errorf("%w. %s", errNoTerminal, fixNoTerminal)
+	}
+	if tty != nil {
+		putBack, err := hideInput(tty)
+		if err != nil {
+			return "", fmt.Errorf("turn off the echo of the terminal: %w. The token was not asked. Fix: give --token-stdin and the token through a pipe", err)
+		}
+		defer putBack()
+		o.say("Waiting for the bot token: paste it here (it is not shown), then press Enter…")
+	}
 	var raw []byte
 	if o.TokenStdin {
-		line, err := bufio.NewReader(io.LimitReader(o.Stdin, 256)).ReadString('\n')
-		if err != nil && !errors.Is(err, io.EOF) {
-			return "", fmt.Errorf("read the token from stdin: %w", err)
+		// Ctrl-C ends the wait: the read itself does not see it.
+		var line string
+		read := make(chan error, 1)
+		go func() {
+			var err error
+			line, err = bufio.NewReader(io.LimitReader(o.Stdin, 256)).ReadString('\n')
+			read <- err
+		}()
+		select {
+		case <-ctx.Done():
+			return "", fmt.Errorf("read the token from stdin: %w", ctx.Err())
+		case err := <-read:
+			if err != nil && !errors.Is(err, io.EOF) {
+				return "", fmt.Errorf("read the token from stdin: %w", err)
+			}
 		}
 		raw = []byte(line)
 	} else {
 		cmd := exec.CommandContext(ctx, o.AskPassword[0], o.AskPassword[1:]...) //nolint:gosec // fixed program
 		cmd.Env = childEnv()
-		cmd.Stderr = o.Err
+		cmd.Stdin, cmd.Stderr = tty, o.Err
 		var out bytes.Buffer
 		cmd.Stdout = &out
 		if err := cmd.Run(); err != nil {
-			return "", fmt.Errorf("read the token with %s: %w. Fix: run pullgate bootstrap on a console, or use --token-stdin", o.AskPassword[0], err)
+			return "", fmt.Errorf("read the token with %s: %w. Fix: run pullgate bootstrap again in a terminal, or use --token-stdin", o.AskPassword[0], err)
 		}
 		raw = out.Bytes()
 	}
