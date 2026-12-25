@@ -645,13 +645,12 @@ func (a *Adder) taken(r *Request) string {
 		return "the name " + n + " is taken: listener.toml lists it"
 	}
 	if a.Cfg != nil {
-		// The check user of the instance must not be the user of a
-		// channel: a check could write decisions, so root would refuse
-		// every channel of the host (plugin.DistinctChannels).
-		for i := range a.Cfg.Channels {
-			if u := a.Cfg.ChannelUser(i); u == "pullgate-check-"+n {
-				return "the name " + n + " is not free: its check user " + u + " is the user of the channel " + a.Cfg.Channels[i].Name + ". Fix: use another name"
-			}
+		// Bootstrap refuses this for every way to add an instance. Here
+		// too, so that a request from the chat is refused before root
+		// keeps it, and at Apply with the cleanup of a refusal.
+		u := "pullgate-check-" + n
+		if ch, ok := a.Cfg.ChannelOfUser(u); ok {
+			return "the name " + n + " is not free: its check user " + u + " is the user of the channel " + ch + ". Fix: use another name"
 		}
 	}
 	for _, base := range []string{a.StateBase, a.SpoolBase} {

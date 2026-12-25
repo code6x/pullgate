@@ -87,6 +87,19 @@ func (c *Listener) ChannelUser(i int) string {
 	return ChannelUserPrefix + c.Channels[i].Name
 }
 
+// ChannelOfUser is the channel that runs as user. A new instance must not
+// get such a check user: a check runs code of a commit before the tap,
+// and could write the decisions of that channel, so root would refuse
+// every channel of the host (plugin.DistinctChannels).
+func (c *Listener) ChannelOfUser(user string) (string, bool) {
+	for i := range c.Channels {
+		if c.ChannelUser(i) == user {
+			return c.Channels[i].Name, true
+		}
+	}
+	return "", false
+}
+
 // ChannelUserPrefix starts the user of every channel after the first.
 const ChannelUserPrefix = "pullgate-"
 

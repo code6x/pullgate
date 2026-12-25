@@ -155,10 +155,21 @@ func (o *Options) checkUser(name string) (string, error) {
 }
 
 // userNames are the listener user and the check user of each instance.
-// It refuses a check user that is the listener user, or a name that is
-// not a user name: bootstrap checks this before it writes anything.
+// It refuses a check user that is the listener user or, with --add, the
+// user of a channel of the host, or a name that is not a user name:
+// bootstrap checks this before it writes anything. Every way to add an
+// instance (--add, a manager, /add) comes through here.
 func (o *Options) userNames() ([]string, error) {
 	s := o.Setup
+	// Without --add, listener.toml is written anew, with the first channel
+	// only: its user is the listener user.
+	host := &config.Listener{}
+	if o.Add {
+		var err error
+		if host, err = o.loadPaired(); err != nil {
+			return nil, err
+		}
+	}
 	names := []string{s.ListenerUser}
 	for _, in := range o.Instances {
 		u, err := o.checkUser(in.Name)
@@ -167,6 +178,13 @@ func (o *Options) userNames() ([]string, error) {
 		}
 		if u == s.ListenerUser {
 			return nil, fmt.Errorf("--instance %s: check_user is the listener user %s; a check that is taken over could write approvals (THREAT-MODEL.md T2). Fix: set [commands] check_user in %s to its own user", in.Name, u, o.instanceConfig(in.Name))
+		}
+		if ch, ok := host.ChannelOfUser(u); ok {
+			fix := "give the instance another name"
+			if _, err := os.Lstat(o.instanceConfig(in.Name)); err == nil {
+				fix = "set [commands] check_user in " + o.instanceConfig(in.Name) + " to its own user"
+			}
+			return nil, fmt.Errorf("the instance %s cannot be added: its check user %s is the user of the channel %s; a check that is taken over could write approvals (THREAT-MODEL.md T2). Fix: %s", in.Name, u, ch, fix)
 		}
 		if !slices.Contains(names, u) {
 			names = append(names, u)

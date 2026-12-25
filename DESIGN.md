@@ -2142,7 +2142,8 @@ of `--apply` (section 20).
    **Then the setup:** the base directories (below), then the listener
    user `pullgate` and the check user of
    each instance (`check_user` of an existing `NAME.toml`, else
-   `pullgate-check-NAME`; it must not be the listener user) are made with
+   `pullgate-check-NAME`; it must not be the listener user and, with
+   `--add`, not the user of a channel of `listener.toml`) are made with
    `useradd --system --no-create-home --user-group --shell
    /usr/sbin/nologin` when they do not exist. The base directories are
    made with the owner and the mode that `pullgate doctor` checks (the same
@@ -5603,7 +5604,8 @@ requests and the taps of every channel. Then:
    not in `listener.toml`, no state or spool folder left from an old
    instance. No other instance may name
    `NAME.known_hosts` (the add writes it), and the check user
-   `pullgate-check-NAME` may not be the user of a channel. No other instance may use the
+   `pullgate-check-NAME` may not be the user of a channel (every
+   `bootstrap --add` checks this too, section 17 step 1). No other instance may use the
    same repo (`user@host:path` and `ssh://user@host/path` are one repo)
    with the same folder, a folder inside it, or one that holds it. At
    most 24 of these checks run in 24 hours. A `known_hosts` file must be
