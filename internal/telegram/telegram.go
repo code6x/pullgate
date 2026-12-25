@@ -1,6 +1,7 @@
 // Package telegram is a small Bot API client. The listener uses it (rule
-// 4), and the commands of root that DESIGN.md section 30 names: bootstrap,
-// approver pair and doctor --telegram. The token is part of every URL, so
+// 4), and the setup commands that root runs: bootstrap and the Windows
+// setup, approver pair and doctor --telegram (DESIGN.md sections 17, 18
+// and 30). The token is part of every URL, so
 // no error from here ever holds a URL or the token.
 package telegram
 

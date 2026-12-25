@@ -184,7 +184,8 @@ pullgate bootstrap --instance config-repo --repo git@github.com:example/config-r
    to the repo as a **read-only** deploy key. The bot sends the same line
    to your chat, to copy with one tap, with the link to the "Add deploy
    key" page for a repo on GitHub. A key that was there, or a shared one
-   (`--deploy-key`), is not sent. If Telegram fails, bootstrap says so in
+   (`--deploy-key`), is not sent. Compare the key in the chat with the one
+   on the terminal before you add it. If Telegram fails, bootstrap says so in
    one line and goes on. It pins the host key of the
    git server in `/etc/pullgate/NAME.known_hosts`: for `github.com` from
    the key that pullgate carries, with its fingerprint, to compare with the

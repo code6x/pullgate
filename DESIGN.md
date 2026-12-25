@@ -4628,7 +4628,7 @@ narrowly than root:
   ("Pairing and removing an approver"), `pullgate doctor --telegram`
   (section 18), which only calls `getMe` and `getChat` with it, and
   `pullgate bootstrap --add` that made a new deploy key (section 17 step
-  4), which only calls `sendMessage` once.
+  4), which only calls `sendMessage`, once for each new key.
 
 At the level `chat`, root must believe the channel's word that the
 approver tapped, as it believes the listener today (rule 4). The level

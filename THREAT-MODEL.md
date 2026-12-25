@@ -1962,7 +1962,7 @@ host never falls back to `chat` silently.
   0600, follows no link, and only calls `getMe` and `getChat`. `pullgate
   bootstrap --add` reads the token of the first channel with the same
   checks, only when it made a new deploy key, and only calls
-  `sendMessage` once (T21).
+  `sendMessage`, once for each new key (T21).
 - **Two channels with one bot.** One bot has one reader, so one channel
   would take the other's taps. `pullgate doctor --telegram` shows it as
   a problem (the same `getMe` ID).
