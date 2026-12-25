@@ -124,6 +124,7 @@ type Options struct {
 	// is written to their records (managed_by).
 	ManagedBy string
 
+	chat         *ownerChat // the chat of the pairing of this run
 	local        map[string]*local
 	keepMode     bool // recipe update: the mode of the config stays
 	wasInstalled bool // at the checks, the running file was Setup.Binary
@@ -513,6 +514,7 @@ func (o *Options) pairAndWrite(ctx context.Context, gid int) error {
 		return err
 	}
 	o.say("Paired. Wrote %s and %s.", filepath.Join(o.EtcDir, "bot-token"), filepath.Join(o.EtcDir, "listener.toml"))
+	o.chat = &ownerChat{tg: tg, id: chat}
 	_, _ = tg.SendMessage(ctx, chat, "✅ pullgate bootstrap: this chat is paired. Questions of the instances come here.", nil, 0)
 	return nil
 }
@@ -869,7 +871,7 @@ func (o *Options) instance(ctx context.Context, in Instance, rr *recipeRun) erro
 		if in.DeployKey != "" {
 			key = in.DeployKey
 			o.say("Instance %s: it shares the deploy key %s. No new key is made, and none needs to be added on the git host.", in.Name, key)
-		} else if err := o.deployKey(ctx, in.Name, key); err != nil {
+		} else if err := o.deployKey(ctx, in, key); err != nil {
 			return err
 		}
 		if err := o.knownHosts(ctx, in, kh); err != nil {
@@ -895,7 +897,7 @@ func (o *Options) recipeInstance(ctx context.Context, in Instance, rr *recipeRun
 	if l.kept == nil && l.key != "" {
 		if in.DeployKey != "" {
 			o.say("Instance %s: it shares the deploy key %s. No new key is made, and none needs to be added on the git host.", in.Name, l.key)
-		} else if err := o.deployKey(ctx, in.Name, l.key); err != nil {
+		} else if err := o.deployKey(ctx, in, l.key); err != nil {
 			return err
 		}
 		if err := o.knownHosts(ctx, in, l.knownHosts); err != nil {
@@ -907,10 +909,14 @@ func (o *Options) recipeInstance(ctx context.Context, in Instance, rr *recipeRun
 	return o.waitRemote(ctx, Instance{Name: in.Name, URL: l.url, Branch: l.branch, DeployKey: in.DeployKey}, l.key, l.knownHosts)
 }
 
-func (o *Options) deployKey(ctx context.Context, name, key string) error {
+// deployKey makes the deploy key of a new instance, prints its public
+// line, and sends it to the owner's chat. A key that is there is kept and
+// printed, and not sent.
+func (o *Options) deployKey(ctx context.Context, in Instance, key string) error {
+	name, created := in.Name, false
 	if err := o.trackWrite(ctx, func(entries map[string]string) error {
 		fi, err := os.Lstat(key)
-		created := errors.Is(err, os.ErrNotExist)
+		created = errors.Is(err, os.ErrNotExist)
 		if created {
 			if _, perr := os.Lstat(key + ".pub"); perr == nil {
 				return fmt.Errorf("%s.pub exists without %s. Fix: remove %s.pub, then run bootstrap again", key, key, key)
@@ -941,11 +947,14 @@ func (o *Options) deployKey(ctx context.Context, name, key string) error {
 	}); err != nil {
 		return err
 	}
-	pub, err := os.ReadFile(key + ".pub") //nolint:gosec // root's own config directory
+	pub, err := publicKey(key)
 	if err != nil {
-		return fmt.Errorf("read the public key: %w", err)
+		return fmt.Errorf("read the public key: %w. Fix: as root, remove %s.pub and run ssh-keygen -y -f %s > %s.pub, then run bootstrap again", err, key, key, key)
 	}
-	o.say("\nInstance %s: add this public key to the repo as a deploy key, READ-ONLY (no write access).\nThe private key stays on this host, in %s.\n\n    %s\n", name, key, strings.TrimSpace(string(pub)))
+	o.say("\nInstance %s: add this public key to the repo as a deploy key, READ-ONLY (no write access).\nThe private key stays on this host, in %s.\n\n    %s\n", name, key, pub)
+	if created {
+		o.sendKey(ctx, in, pub)
+	}
 	return nil
 }
 
@@ -1092,7 +1101,12 @@ func (o *Options) waitRemote(ctx context.Context, in Instance, key, kh string) e
 			return fmt.Errorf("instance %s: git cannot read the repo: %w. Fix: add the deploy key, check the url and the branch, then run pullgate bootstrap again", in.Name, err)
 		}
 		if !said {
-			o.say("Instance %s: waiting until git can read the repo (add the deploy key now)…", in.Name)
+			// The key again: the first line with it is far up by now.
+			again := ""
+			if pub, err := publicKey(key); key != "" && err == nil {
+				again = ":\n\n    " + pub + "\n"
+			}
+			o.say("Instance %s: waiting until git can read the repo (add the deploy key now)…%s", in.Name, again)
 			said = true
 		}
 		select {

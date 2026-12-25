@@ -181,7 +181,11 @@ pullgate bootstrap --instance config-repo --repo git@github.com:example/config-r
 4. For each `--instance NAME --repo URL` (and `--branch`, default `main`):
    it makes the deploy key on the host (`/etc/pullgate/NAME.key`; the
    private key never leaves the host) and prints the public key. Add it
-   to the repo as a **read-only** deploy key. It pins the host key of the
+   to the repo as a **read-only** deploy key. The bot sends the same line
+   to your chat, to copy with one tap, with the link to the "Add deploy
+   key" page for a repo on GitHub. A key that was there, or a shared one
+   (`--deploy-key`), is not sent. If Telegram fails, bootstrap says so in
+   one line and goes on. It pins the host key of the
    git server in `/etc/pullgate/NAME.known_hosts`: for `github.com` from
    the key that pullgate carries, with its fingerprint, to compare with the
    one GitHub publishes; for another git host from `--known-hosts FILE`
@@ -189,7 +193,7 @@ pullgate bootstrap --instance config-repo --repo git@github.com:example/config-r
    `/etc/pullgate/NAME.toml` does not exist, it writes a minimal one with
    `--apply PROGRAM` (owner root, mode 0600); add `check`, `health` and
    `watch` as the examples below show. Then it waits until `git ls-remote`
-   can read the branch.
+   can read the branch; the line that says so shows the public key again.
    It also makes the state and the spool of each instance, as a run does.
 5. **Doctor, then the units.** It runs `pullgate doctor` (below). Only when
    doctor finds no problem, it enables `pullgate-listen.service` and
@@ -691,8 +695,9 @@ It does all of `pullgate bootstrap` (Install, above), and:
 5. It writes `/etc/pullgate/NAME.recipe`: the recipe, its version and its
    SHA-256 (not for a kept config that differs from the recipe's: then an old record is removed). `pullgate status NAME` shows it in the line `recipe:`.
 
-With `--add`, the host must be paired already: bootstrap reads no token
-and does no pairing. It prints the owner ID, the chat ID and the
+With `--add`, the host must be paired already: bootstrap asks for no token
+and does no pairing. It reads the stored token only to send you a deploy
+key that it just made. It prints the owner ID, the chat ID and the
 instances that it keeps, and only adds the new names to `listener.toml`.
 A `listener.toml` that fails the checks of the listener is refused.
 

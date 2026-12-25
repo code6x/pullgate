@@ -2191,7 +2191,18 @@ of `--apply` (section 20).
 4. **Each instance.** For an ssh URL: it makes `NAME.key` with `ssh-keygen
    -t ed25519` (an existing key is kept only if it is a regular file of
    root; a `.pub` without a key is refused), sets it to 0600, and prints the
-   public key with "add it as a read-only deploy key". It writes
+   public key with "add it as a read-only deploy key". A key that this
+   run made also goes to the owner's chat, in one message of the bot: the
+   instance, the repo (without the user of the URL), the public line in
+   `<code>`, "read-only: do not tick Allow write access", and for a repo
+   on GitHub the link of its "Add deploy key" page. The chat is the one of
+   the pairing; with `--add` it is the `chat_id` of the first channel, or
+   with `private_chats` the private chat of its first approver with
+   `update = true`, and root reads the bot token for this message (the
+   owner and mode checks of `doctor --telegram`). A kept key, a shared
+   key, and a key that `pullgate add` made for its question are not sent.
+   A send that fails or takes longer than 15 seconds is one line of
+   output, and bootstrap goes on. It writes
    `NAME.known_hosts` from the `github.com` ed25519 key that the binary
    carries, or from `--known-hosts FILE`, and prints the SHA256 fingerprint
    of each key, to compare with what the git host publishes. A local URL
@@ -2201,7 +2212,7 @@ of `--apply` (section 20).
    `NAME.toml` is kept, with its own repo, key and known hosts: then no
    key or known hosts file is made, and the probe uses the config. Then it runs `git ls-remote` (section 6: the same git
    flags and ssh options) every 10 seconds, for at most 30 minutes, until
-   the branch can be read. With `--deploy-key` the key is on the git host
+   the branch can be read. The line that says so has the public key again. With `--deploy-key` the key is on the git host
    already: it tries once, and fails at once when git cannot read the
    branch, with the key in the error.
    Then it makes the state directory and the spool of the instance, as a
@@ -2618,7 +2629,9 @@ The order:
    without the file checks. It is written with a header that names the
    recipe; comments of the template are not kept.
 4. **Users, directories, units**, then the token and the pairing, as
-   section 17. With `--add`, no token is read and no pairing is done:
+   section 17. With `--add`, no token is asked and no pairing is done
+   (root reads the stored token only to send a deploy key that this run
+   made, section 17 step 4):
    `listener.toml` must pass the checks of the listener (owner, mode,
    keys) and `bot-token` must be there. It prints the number of
    approvers, the chat ID and the instances it keeps. `--add` takes no `--token-stdin` and no
@@ -4611,8 +4624,10 @@ narrowly than root:
   later is hidden from the others in the same way;
 - its secret (a bot token, for example) is a file that only its user can
   read; root never reads it, except during `pullgate approver pair`
-  ("Pairing and removing an approver") and `pullgate doctor --telegram`
-  (section 18), which only call `getMe` and `getChat` with it.
+  ("Pairing and removing an approver"), `pullgate doctor --telegram`
+  (section 18), which only calls `getMe` and `getChat` with it, and
+  `pullgate bootstrap --add` that made a new deploy key (section 17 step
+  4), which only calls `sendMessage` once.
 
 At the level `chat`, root must believe the channel's word that the
 approver tapped, as it believes the listener today (rule 4). The level

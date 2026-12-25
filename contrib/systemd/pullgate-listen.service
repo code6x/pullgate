@@ -27,7 +27,8 @@ Restart=always
 RestartSec=10s
 UMask=0077
 # The bot token: a root-only file, given to the channel as a credential.
-# Root never reads it.
+# No unit of root reads it (only commands that root runs by hand: pullgate
+# bootstrap, approver pair, doctor --telegram).
 LoadCredential=bot-token:/etc/pullgate/bot-token
 StateDirectory=pullgate-listener
 StateDirectoryMode=0700

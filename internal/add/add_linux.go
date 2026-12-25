@@ -1053,7 +1053,7 @@ func (a *Adder) questionText(q *Question, r *Request, pv *bootstrap.Preview, key
 	switch {
 	case key != "":
 		lines = append(lines, "", "Add this deploy key on the git host first, <b>read-only: do not tick Allow write access</b>:", full(key))
-		if u := deployKeyURL(r.Repo); u != "" {
+		if u := config.DeployKeyURL(r.Repo); u != "" {
 			lines = append(lines, "GitHub: "+esc(u))
 		}
 	case r.DeployKey != "":
@@ -1063,24 +1063,6 @@ func (a *Adder) questionText(q *Question, r *Request, pv *bootstrap.Preview, key
 	}
 	lines = append(lines, "", "Apply adds the instance: its users and units, its config from the recipe, the recipe's setup as root, and doctor. The question expires at "+clock(q.Expires)+".")
 	return strings.Join(lines, "\n")
-}
-
-// deployKeyURL is the page "add deploy key" of a repo on github.com, or
-// "".
-func deployKeyURL(repo string) string {
-	rest, ok := strings.CutPrefix(repo, "git@github.com:")
-	if !ok {
-		rest, ok = strings.CutPrefix(repo, "ssh://git@github.com/")
-	}
-	if !ok {
-		return ""
-	}
-	rest = strings.TrimSuffix(rest, ".git")
-	owner, name, ok := strings.Cut(rest, "/")
-	if !ok || !config.ValidSlug(owner+"/"+name) {
-		return ""
-	}
-	return "https://github.com/" + owner + "/" + name + "/settings/keys/new"
 }
 
 // expire closes the open question when its time is up: the key made for

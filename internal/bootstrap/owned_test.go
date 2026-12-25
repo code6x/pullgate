@@ -132,7 +132,7 @@ func TestKeyMadeIsRecorded(t *testing.T) {
 		if err := os.MkdirAll(f.o.Setup.StateDir, 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.o.deployKey(context.Background(), "config-repo", key); err != nil {
+		if err := f.o.deployKey(context.Background(), Instance{Name: "config-repo"}, key); err != nil {
 			t.Fatal(err)
 		}
 		s := f.o.Setup
