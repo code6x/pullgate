@@ -23,6 +23,9 @@ $repo = 'code6x/pullgate'
 
 function Register-PullgateTask {
     param([string]$Executable, [string]$Directory, [string]$Name)
+    # Always a new task, so nothing of an older one stays.
+    $before = Get-ScheduledTask -TaskName $Name -TaskPath '\' -ErrorAction SilentlyContinue
+    if ($before) { Unregister-ScheduledTask -InputObject $before -Confirm:$false }
     $action = New-ScheduledTaskAction -Execute $Executable -Argument 'agent' -WorkingDirectory $Directory
     $trigger = New-ScheduledTaskTrigger -AtStartup
     $principal = New-ScheduledTaskPrincipal -UserId 'S-1-5-18' -LogonType ServiceAccount -RunLevel Highest
@@ -30,7 +33,7 @@ function Register-PullgateTask {
         -RestartCount 10 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable `
         -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
     Register-ScheduledTask -TaskName $Name -TaskPath '\' -Action $action -Trigger $trigger `
-        -Principal $principal -Settings $settings -Force | Out-Null
+        -Principal $principal -Settings $settings | Out-Null
 }
 
 # Assert-PullgateTrustedFile stops unless only SYSTEM, Administrators and
@@ -204,6 +207,13 @@ function Initialize-PullgateRoot {
 }
 
 function Stop-PullgateTask {
+    # First the update task of /update, if one runs: it would put another
+    # version in place, or start the agent again.
+    $update = Get-ScheduledTask -TaskName 'pullgate-update' -TaskPath '\' -ErrorAction SilentlyContinue
+    if ($update) {
+        Stop-ScheduledTask -InputObject $update
+        Unregister-ScheduledTask -InputObject $update -Confirm:$false
+    }
     $task = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
     if ($task -and $task.State -eq 'Running') {
         Stop-ScheduledTask -InputObject $task

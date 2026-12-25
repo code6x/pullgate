@@ -1,0 +1,372 @@
+package selfupdate
+
+import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
+
+	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/state"
+	"github.com/code6x/pullgate/internal/winsecure"
+)
+
+// swapRig is the update task on a protected test folder, with a fake Task
+// Scheduler. The binaries are short texts: FinishUpdate runs none itself.
+type swapRig struct {
+	t *testing.T
+	u *Updater
+	// agent is what the start of the agent does, by the text of
+	// pullgate.exe; none: it does not start.
+	agent map[string]func()
+	// stop is what the stop of the agent does.
+	stop    func()
+	removed bool
+}
+
+func (r *swapRig) Check(context.Context) error { return nil }
+func (r *swapRig) StartAgent(context.Context) error {
+	b, _ := os.ReadFile(r.u.Bin)
+	if f := r.agent[string(b)]; f != nil {
+		f()
+	}
+	return nil
+}
+func (r *swapRig) StopAgent(context.Context) error {
+	if r.stop != nil {
+		r.stop()
+	}
+	return nil
+}
+func (r *swapRig) StartUpdate(context.Context, string) error { return nil }
+func (r *swapRig) RemoveUpdate(context.Context) error        { r.removed = true; return nil }
+
+// says is an agent of version that starts and keeps running: this process.
+func (r *swapRig) says(version string) func() {
+	return func() {
+		v := *r.u
+		v.Version = version
+		if err := v.AgentStarted(); err != nil {
+			r.t.Error(err)
+		}
+	}
+}
+
+func newSwapRig(t *testing.T, phase string) *swapRig {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "pullgate")
+	for _, p := range []string{root, filepath.Join(root, "state"), filepath.Join(root, "spool")} {
+		if err := winsecure.Mkdir(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := &swapRig{t: t, agent: map[string]func(){}}
+	r.u = &Updater{
+		Cfg: &config.Listener{Instances: []string{"config-repo"}}, StateDir: filepath.Join(root, "state", spool.SelfName),
+		Spool: spool.Dirs{Base: filepath.Join(root, "spool"), Name: spool.SelfName},
+		Bin:   filepath.Join(root, "pullgate.exe"), Version: "0.2.0", Host: "example-host", Arch: "amd64",
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Out: io.Discard,
+		PlatformUpdater: PlatformUpdater{Root: root, Tasks: r, LockWait: time.Second, StopWait: time.Second, HealthWait: time.Second, StayUp: 500 * time.Millisecond},
+	}
+	if err := r.u.ensure(); err != nil {
+		t.Fatal(err)
+	}
+	r.put(r.u.Bin, "old")
+	r.put(r.u.oldExe(), "old")
+	r.put(r.u.newExe(), "new")
+	r.agent["old"], r.agent["new"] = r.says("0.2.0"), r.says("0.3.0")
+	if err := r.u.save(&State{Version: 1, NextID: 2, InProgress: &InProgress{
+		Version: "0.3.0", From: "0.2.0", Started: time.Now(), Question: 1, Phase: phase, NewSHA256: sumOf([]byte("new")), OldSHA256: sumOf([]byte("old")),
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func (r *swapRig) put(p, s string) {
+	r.t.Helper()
+	if err := state.WriteFileAtomic(p, []byte(s), 0o700); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// finish runs the update task, and checks the result, the binary, the
+// message, and that the update is over.
+func (r *swapRig) finish(want Result, bin, text string) {
+	r.t.Helper()
+	res, err := r.u.FinishUpdate(context.Background())
+	if err != nil || res != want {
+		r.t.Fatalf("FinishUpdate: %q, %v; want %q", res, err, want)
+	}
+	if b, _ := os.ReadFile(r.u.Bin); string(b) != bin {
+		r.t.Fatalf("pullgate.exe is %q, want %q", b, bin)
+	}
+	files, err := r.u.Spool.ReadOutbox()
+	if err != nil || len(files) != 1 || !strings.Contains(files[0].Message.Text, text) {
+		r.t.Fatalf("the message: %+v, %v; want %q", files, err, text)
+	}
+	st, err := r.u.load()
+	if err != nil || st.InProgress != nil || !r.removed {
+		r.t.Fatalf("the update is not over: %+v, %v, task removed: %v", st, err, r.removed)
+	}
+}
+
+func TestSwap(t *testing.T) {
+	t.Run("good", func(t *testing.T) {
+		newSwapRig(t, phaseReady).finish(ResInstalled, "new", "pullgate is updated")
+	})
+	t.Run("the new agent does not start", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		delete(r.agent, "new")
+		r.finish(ResFailed, "old", "<code>0.2.0</code> is back.")
+	})
+	t.Run("the new agent stops again", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		r.agent["new"] = func() {
+			cmd := exec.Command("ping.exe", "-n", "2", "-w", "100", "127.0.0.1")
+			if err := cmd.Start(); err != nil {
+				t.Error(err)
+				return
+			}
+			h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(cmd.Process.Pid))
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer func() { _ = windows.CloseHandle(h) }()
+			at, _ := processStart(h)
+			b, _ := json.Marshal(agentInfo{Version: "0.3.0", PID: uint32(cmd.Process.Pid), Started: at})
+			r.put(r.u.agentFile(), string(b))
+			go func() { _ = cmd.Wait() }()
+		}
+		r.u.StayUp = 5 * time.Second
+		r.finish(ResFailed, "old", "stopped again at once")
+	})
+	t.Run("another version answers", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		r.agent["new"] = r.says("0.2.5")
+		r.finish(ResFailed, "old", "<code>0.2.0</code> is back.")
+	})
+	t.Run("a changed new file", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		r.put(r.u.newExe(), "evil")
+		r.finish(ResFailed, "old", "Nothing was installed")
+	})
+	t.Run("a changed old file", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		r.put(r.u.oldExe(), "evil")
+		r.finish(ResFailed, "old", "Nothing was installed")
+	})
+	t.Run("an apply runs", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		stopped := false
+		r.stop = func() { stopped = true }
+		l := r.lock(filepath.Join("state", "config-repo"))
+		defer func() { _ = l.Close() }()
+		r.finish(ResFailed, "old", "config-repo is still busy")
+		if stopped {
+			t.Fatal("the agent was stopped while an apply ran")
+		}
+	})
+	t.Run("the agent does not stop", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		l := r.lock("")
+		defer func() { _ = l.Close() }()
+		r.finish(ResFailed, "old", "Nothing was installed")
+	})
+	t.Run("an administrator installed another version", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		r.stop = func() { r.put(r.u.Bin, "newer") }
+		r.finish(ResFailed, "newer", "That one stays")
+	})
+	t.Run("another version during the rollback", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		r.agent["new"] = func() { r.put(r.u.Bin, "newer") }
+		r.finish(ResFailed, "newer", "That one stays")
+	})
+	t.Run("an old approval", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		r.u.Now = func() time.Time { return time.Now().Add(QuestionTTL + time.Hour) }
+		r.finish(ResFailed, "old", "the approval is too old")
+	})
+	t.Run("the rollback fails", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		delete(r.agent, "old")
+		delete(r.agent, "new")
+		r.finish(ResFailed, "old", "had problems")
+	})
+	t.Run("no listener.toml", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		r.u.Cfg = nil
+		r.finish(ResFailed, "old", "Nothing was installed")
+	})
+	t.Run("a power cut before the swap", func(t *testing.T) {
+		newSwapRig(t, phaseSwap).finish(ResFailed, "old", "Nothing was installed")
+	})
+	t.Run("a power cut after the swap", func(t *testing.T) {
+		r := newSwapRig(t, phaseSwap)
+		r.put(r.u.Bin, "new")
+		r.finish(ResInstalled, "new", "pullgate is updated")
+	})
+	t.Run("a power cut after the swap to a broken version", func(t *testing.T) {
+		r := newSwapRig(t, phaseSwap)
+		r.put(r.u.Bin, "new")
+		delete(r.agent, "new")
+		r.finish(ResFailed, "old", "<code>0.2.0</code> is back.")
+	})
+}
+
+// TestSwapShutdown: a shutdown of the PC judges nothing; the next start of
+// the update task goes on.
+func TestSwapShutdown(t *testing.T) {
+	r := newSwapRig(t, phaseReady)
+	ctx, cancel := context.WithCancel(context.Background())
+	good := r.agent["new"]
+	r.agent["new"] = cancel // the PC shuts down before the agent is up
+	if _, err := r.u.FinishUpdate(ctx); err == nil || r.removed {
+		t.Fatalf("the update ended in the shutdown: %v, task removed: %v", err, r.removed)
+	}
+	if b, _ := os.ReadFile(r.u.Bin); string(b) != "new" {
+		t.Fatalf("the shutdown put %q back", b)
+	}
+	r.agent["new"] = good
+	r.finish(ResInstalled, "new", "pullgate is updated")
+}
+
+// TestReloadRecovers: a listener.toml that cannot be read refuses, and
+// counts again after its repair, in the same agent.
+func TestReloadRecovers(t *testing.T) {
+	r := newSwapRig(t, "")
+	st, _ := r.u.load()
+	st.InProgress = nil
+	if err := r.u.save(st); err != nil {
+		t.Fatal(err)
+	}
+	no := false
+	good := r.u.Cfg
+	good.Updates.Check = &no
+	good.Channels = []config.Channel{{Name: "telegram"}}
+	good.Approvers = []config.Approver{{Name: "owner", Channel: "telegram", ID: "4242", Update: true}}
+	var now *config.Listener
+	r.u.Reload = func() (*config.Listener, string) { return now, config.LevelChat }
+	for _, step := range []struct {
+		cfg     *config.Listener
+		refused bool
+	}{{nil, true}, {good, false}} {
+		now = step.cfg
+		if _, err := r.u.Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if why := r.u.allowOn("telegram", spool.CommandUpdate, "4242"); (why != "") != step.refused {
+			t.Fatalf("refused: %q, want refused = %v", why, step.refused)
+		}
+	}
+}
+
+func (r *swapRig) lock(name string) *os.File {
+	r.t.Helper()
+	d := state.Dir{Path: filepath.Join(r.u.Root, name)}
+	if name != "" {
+		if err := d.Ensure(); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+	l, err := d.Lock(false)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return l
+}
+
+// TestSwapNeedsReady: the update task does nothing for an update that the
+// agent did not finish to check, or with no update.
+func TestSwapNeedsReady(t *testing.T) {
+	r := newSwapRig(t, "")
+	res, err := r.u.FinishUpdate(context.Background())
+	if b, _ := os.ReadFile(r.u.Bin); err != nil || res != ResNothing || string(b) != "old" || !r.removed {
+		t.Fatalf("an update that is not ready was used: %q, %v, %s", res, err, b)
+	}
+}
+
+// TestHandOver: the agent leaves an update alone while the update task can
+// still come, and reports it as cut off after handOverTime.
+func TestHandOver(t *testing.T) {
+	r := newSwapRig(t, phaseReady)
+	now := time.Now()
+	r.u.Now = func() time.Time { return now }
+	r.u.Bin = filepath.Join(r.u.Root, "none.exe") // cutOff runs it
+	run := func(want Result) {
+		t.Helper()
+		if !r.u.HasWork() {
+			t.Fatal("the update in progress is not seen")
+		}
+		if res, err := r.u.Run(context.Background()); err != nil || res != want {
+			t.Fatalf("Run: %q, %v; want %q", res, err, want)
+		}
+	}
+	run(ResBusy)
+	l := r.lock(filepath.Join("state", spool.SelfName))
+	run(ResBusy) // the update task holds the lock
+	_ = l.Close()
+	now = now.Add(handOverTime + time.Second)
+	no := false
+	r.u.Cfg.Updates.Check = &no
+	run(ResNothing)
+	files, err := r.u.Spool.ReadOutbox()
+	if err != nil || len(files) != 1 || !strings.Contains(files[0].Message.Text, "was cut off") {
+		t.Fatalf("no message about the cut-off update: %+v, %v", files, err)
+	}
+	if r.u.HasWork() {
+		t.Fatal("the cut-off update is still in progress")
+	}
+}
+
+func archiveOf(t *testing.T, files ...tar.Header) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	for _, h := range files {
+		if err := tw.WriteHeader(&h); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = tw.Write(bytes.Repeat([]byte("x"), int(h.Size)))
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	return buf.Bytes()
+}
+
+func TestUnpack(t *testing.T) {
+	exe := tar.Header{Name: "pullgate.exe", Size: 3, Typeflag: tar.TypeReg}
+	if b, _, err := unpack(archiveOf(t, exe, tar.Header{Name: "LICENSE", Size: 1, Typeflag: tar.TypeReg})); err != nil || string(b) != "xxx" {
+		t.Fatalf("a good archive: %q, %v", b, err)
+	}
+	good := archiveOf(t, exe)
+	for name, b := range map[string][]byte{
+		"no exe":    archiveOf(t, tar.Header{Name: "other.exe", Size: 3, Typeflag: tar.TypeReg}),
+		"a path":    archiveOf(t, tar.Header{Name: "../pullgate.exe", Size: 3, Typeflag: tar.TypeReg}),
+		"twice":     archiveOf(t, exe, exe),
+		"a link":    archiveOf(t, tar.Header{Name: "pullgate.exe", Linkname: "x", Typeflag: tar.TypeSymlink}),
+		"empty":     archiveOf(t, tar.Header{Name: "pullgate.exe", Typeflag: tar.TypeReg}),
+		"cut":       good[:len(good)/2],
+		"no gzip":   []byte("pullgate"),
+		"no archiv": nil,
+	} {
+		if _, _, err := unpack(b); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}

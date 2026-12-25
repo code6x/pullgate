@@ -2126,12 +2126,29 @@ The script runs only after a tap for the exact commit. It gets the same
 `PULLGATE_SHA`. It receives any arguments from the `[commands] apply`
 list after the absolute script path. Use `exit 0` for success and a
 nonzero code for failure. See the [example script](contrib/windows/apply.ps1).
-Windows supports ask and off modes and has no pre-approval check or
-summary command. Its listener runs as part of the SYSTEM agent.
+Its listener runs as part of the SYSTEM agent.
+
+What works on Windows: apply and health scripts after a tap, the modes
+`ask` and `off`, and the commands `/check`, `/status`, `/pause`,
+`/resume`, `/ask_again`, `/doctor` and `/update`. Not on Windows yet:
+`check` and `summary` commands, `mode = "auto"`, `/reboot`, `/add`,
+recipes, sinks, drift reports and the level `signed`. `/help` and
+`pullgate doctor` say the same.
 
 ### Update or remove
 
-To update, verify and extract `install.ps1` from the new release and run
+**From Telegram:** send `/update`. The PC looks for a new release, checks
+it (the SHA-256, and the build attestation with GitHub CLI), and asks.
+After a tap on Apply it checks the files again, waits for a running apply,
+replaces `pullgate.exe` and restarts the task. When the new version does
+not start, the old one comes back. A message says how it ended. An older
+version is never installed. Once a day the PC also looks for a new release
+and sends a notice; `[updates] check = false` in `listener.toml` stops
+that (an older `setup` wrote this line). `pullgate doctor` says if
+GitHub CLI is ready for `/update`. The first version that has `/update`
+must be installed on the PC, as below.
+
+**On the PC:** verify and extract `install.ps1` from the new release and run
 the install commands again with the new version. Wait for any apply to
 finish first. On an update, the installed `pullgate.exe` checks the new
 archive (`pullgate.exe verify-release`, with the release rules built into

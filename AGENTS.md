@@ -80,7 +80,9 @@ goes into core and what goes into a recipe.
   - `internal/enroll/` - `pullgate approver add`: the enrollment of a
     passkey on the host; `pullgate approver pair` and `remove`.
   - `internal/selfupdate/` - `pullgate update`: the notice of a new release,
-    `/update`, and the install with its units (DESIGN.md section 15).
+    `/update`, and the install with its units (DESIGN.md section 15). On
+    Windows, the checks and the swap with the update task
+    (`*_windows.go`; DESIGN.md, "Windows").
   - `internal/add/` - `pullgate add`: `/add` with a tap, the request
     files of root in `/etc/pullgate/add`, the checks before the
     question, and the add with the steps of `bootstrap --add --recipe`;

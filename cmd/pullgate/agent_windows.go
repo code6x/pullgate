@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"time"
 
@@ -16,6 +17,9 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/listener"
+	"github.com/code6x/pullgate/internal/passkey"
+	"github.com/code6x/pullgate/internal/selfupdate"
+	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram"
 	"github.com/code6x/pullgate/internal/winsecure"
@@ -59,7 +63,7 @@ func runAgent(ctx context.Context, root, git string, log *slog.Logger, out io.Wr
 	if err != nil {
 		return err
 	}
-	l := &listener.Listener{Cfg: c, Log: log, TG: telegram.New(c.APIURL, token), NoUpdate: true}
+	l := &listener.Listener{Cfg: c, Log: log, TG: telegram.New(c.APIURL, token), Windows: true}
 	if err := winsecure.Check(c.StateFile, false); err != nil && !errors.Is(err, windows.ERROR_FILE_NOT_FOUND) {
 		return err
 	}
@@ -88,6 +92,12 @@ func runAgent(ctx context.Context, root, git string, log *slog.Logger, out io.Wr
 		}
 		gates = append(gates, e)
 	}
+	u := newUpdater(root, c, log, out)
+	// The setup is complete. The update task of an older pullgate waits
+	// for this (DESIGN.md, "Windows", "/update").
+	if err := u.AgentStarted(); err != nil {
+		log.Error("the update task cannot see that this agent runs", "err", err)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer func() {
@@ -97,7 +107,90 @@ func runAgent(ctx context.Context, root, git string, log *slog.Logger, out io.Wr
 	for _, e := range gates {
 		wg.Go(func() { runInstance(ctx, e) })
 	}
+	wg.Go(func() { runUpdates(ctx, u, log) })
 	return l.Run(ctx)
+}
+
+// newUpdater is /update on Windows. The agent looks, asks and stages the
+// new pullgate.exe; the update task ends it ("pullgate update-install").
+// lc is nil when listener.toml cannot be read.
+func newUpdater(root string, lc *config.Listener, log *slog.Logger, out io.Writer) *selfupdate.Updater {
+	host, _ := os.Hostname()
+	u := &selfupdate.Updater{
+		Cfg:      lc,
+		StateDir: filepath.Join(root, "state", spool.SelfName),
+		Spool:    spool.Dirs{Base: filepath.Join(root, "spool"), Name: spool.SelfName},
+		Bin:      filepath.Join(root, "pullgate.exe"),
+		Version:  version,
+		Host:     host,
+		Arch:     runtime.GOARCH,
+		Log:      log,
+		Out:      out,
+		Counts:   passkey.Counts{Dir: filepath.Join(root, "state")},
+		Level:    config.LevelSigned, // until Reload reads it
+		// The approvers and the level as they are now, for each decision.
+		// A listener.toml that cannot be read refuses every decision.
+		Reload: func() (*config.Listener, string) {
+			c, err := loadListener(root)
+			if err != nil {
+				log.Warn("listener.toml cannot be read again, so every decision on an update is refused", "err", err)
+				return nil, config.LevelSigned
+			}
+			level, errs := c.UpdateLevel(0)
+			for _, e := range errs {
+				log.Warn("update level", "err", e)
+			}
+			return c, level
+		},
+		PlatformUpdater: selfupdate.PlatformUpdater{
+			Root: root, Tasks: selfupdate.Schtasks{},
+			LockWait: time.Hour, StopWait: time.Minute, HealthWait: 90 * time.Second, StayUp: 10 * time.Second,
+		},
+	}
+	if lc != nil {
+		u.Base = lc.Updates.TestServer
+	}
+	return u
+}
+
+// runUpdates takes the requests and decisions of /update, and looks for a
+// new release once a day.
+func runUpdates(ctx context.Context, u *selfupdate.Updater, log *slog.Logger) {
+	daily := time.Now().Add(firstLook)
+	for {
+		wait := 2 * time.Second
+		look := time.Now().After(daily)
+		if look {
+			daily = time.Now().Add(24 * time.Hour)
+		}
+		if look || u.HasWork() {
+			if _, err := u.Run(ctx); err != nil && ctx.Err() == nil {
+				log.Error("update", "err", err)
+				wait = time.Minute
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+	}
+}
+
+// firstLook is how long after its start the agent first looks for a new
+// release by itself.
+const firstLook = 10 * time.Minute
+
+// updateInstall is "pullgate update-install": the update task runs it
+// from the copy of the old pullgate.exe.
+func updateInstall(ctx context.Context, root string, log *slog.Logger, out io.Writer) error {
+	c, err := loadListener(root)
+	if err != nil {
+		log.Error("listener.toml", "err", err) // FinishUpdate then installs nothing
+	}
+	res, err := newUpdater(root, c, log, out).FinishUpdate(ctx)
+	log.Info("update-install", "result", string(res))
+	return err
 }
 
 func runInstance(ctx context.Context, e *gate.Env) {

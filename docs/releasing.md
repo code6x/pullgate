@@ -198,6 +198,13 @@ gh attestation verify "pullgate_${VERSION}_linux_${ARCH}.tar.gz" \
 
 Both checks must say OK before you install the binary.
 
+## The agent file on Windows
+
+After `/update` on Windows, the update task of the old version waits for
+`state\_update\agent.json` of the new agent (DESIGN.md, "Windows",
+"`/update`"). Keep its name and its fields `version`, `pid` and `started`.
+Without it, every PC goes back to the old version.
+
 ## New release rules
 
 When the release workflow or the file names change, old hosts would

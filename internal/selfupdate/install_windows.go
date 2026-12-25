@@ -1,0 +1,447 @@
+package selfupdate
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"golang.org/x/sys/windows"
+
+	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/plugin"
+	"github.com/code6x/pullgate/internal/state"
+	"github.com/code6x/pullgate/internal/winsecure"
+)
+
+// The phases of an update in the state (InProgress.Phase). "" is the
+// agent, which gets and checks the files: a crash then installed nothing.
+const (
+	phaseReady = "ready" // the checked files are staged; the update task goes on
+	phaseSwap  = "swap"  // pullgate.exe may be the new one
+)
+
+// newExe is the checked new binary, and oldExe the copy of the old one,
+// which the update task runs and which comes back when the new one fails.
+func (u *Updater) newExe() string    { return filepath.Join(u.StateDir, "new.exe") }
+func (u *Updater) oldExe() string    { return filepath.Join(u.StateDir, "pullgate-update.exe") }
+func (u *Updater) agentFile() string { return filepath.Join(u.StateDir, "agent.json") }
+
+// install is the part of an approved update that the agent does: it gets
+// the files of q again, checks them again, stages the new binary and a
+// copy of the old one in the protected state folder, and starts the
+// update task. The agent cannot do the rest: it must stop for it.
+func (u *Updater) install(ctx context.Context, st *State, q *Question) (Result, error) {
+	ip := &InProgress{Version: q.Version, From: u.Version, Started: u.now(), Question: q.ID}
+	st.InProgress = ip
+	if err := u.save(st); err != nil {
+		return "", err
+	}
+	u.Log.Info("update started", "version", q.Version, "sha256", q.SHA256, "from", u.Version)
+	if err := u.stage(ctx, ip, q); err != nil {
+		return u.failed(st, plugin.CleanReason(err.Error()))
+	}
+	ip.Phase = phaseReady
+	if err := u.save(st); err != nil {
+		return "", err
+	}
+	if err := u.Tasks.StartUpdate(ctx, u.oldExe()); err != nil {
+		return u.failed(st, plugin.CleanReason(err.Error()))
+	}
+	return ResHandedOver, nil
+}
+
+func (u *Updater) stage(ctx context.Context, ip *InProgress, q *Question) error {
+	if err := u.Tasks.Check(ctx); err != nil {
+		return err
+	}
+	_, dir, err := u.getRelease(ctx, q.Version)
+	if err != nil {
+		return fmt.Errorf("cannot get the files of the release: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+	archive, sum, err := u.checkFiles(ctx, dir, q.Version)
+	if err != nil {
+		return err
+	}
+	if sum != q.SHA256 {
+		return fmt.Errorf("the SHA-256 of the release is now %s, not the %s of the question", sum, q.SHA256)
+	}
+	exe, _, err := unpack(archive)
+	if err != nil {
+		return err
+	}
+	old, err := os.ReadFile(u.Bin)
+	if err != nil {
+		return fmt.Errorf("cannot read the installed pullgate.exe: %w", err)
+	}
+	for _, f := range []struct {
+		path, version string
+		b             []byte
+	}{{u.oldExe(), u.Version, old}, {u.newExe(), q.Version, exe}} {
+		if err := state.WriteFileAtomic(f.path, f.b, 0o700); err != nil {
+			return err
+		}
+		if out, err := u.binVersion(ctx, f.path); err != nil || out != "pullgate "+f.version {
+			return fmt.Errorf("%s does not run, or does not say that it is pullgate %s", filepath.Base(f.path), f.version)
+		}
+	}
+	ip.OldSHA256, ip.NewSHA256 = sumOf(old), sumOf(exe)
+	return nil
+}
+
+// failed reports an update that installed nothing.
+func (u *Updater) failed(st *State, reason string) (Result, error) {
+	ip := st.InProgress
+	st.InProgress = nil
+	if err := u.save(st); err != nil {
+		return "", err
+	}
+	_ = os.Remove(u.newExe())
+	u.Log.Error("update failed, nothing was installed", "version", ip.Version, "reason", reason)
+	u.reply(ip.Question, "❌ The update to "+message.Code(ip.Version)+" failed: "+message.Code(reason)+". Nothing was installed; pullgate "+message.Code(ip.From)+" still runs. Send <code>/update</code> to try again.")
+	return ResFailed, nil
+}
+
+// FinishUpdate is "pullgate update-install", which the update task runs
+// from the copy of the old binary. It waits until no apply runs, stops
+// the agent, puts the new binary in place, starts the agent and checks
+// that it runs. Else it puts the old binary back. The task also starts at
+// boot, so a power cut in the middle does not leave a broken agent.
+func (u *Updater) FinishUpdate(ctx context.Context) (Result, error) {
+	if err := u.ensure(); err != nil {
+		return "", err
+	}
+	lock, err := lockWithin(ctx, state.Dir{Path: u.StateDir}, u.StopWait)
+	if err != nil {
+		return "", fmt.Errorf("take the lock of the updates: %w", err)
+	}
+	defer func() { _ = lock.Close() }()
+	st, err := u.load()
+	if err != nil {
+		return "", err
+	}
+	res := ResNothing
+	if ip := st.InProgress; ip != nil && ip.Phase != "" {
+		if res, err = u.swap(ctx, st, ip); err != nil {
+			return res, err // the task stays, and tries again at the next boot
+		}
+	}
+	if err := u.Tasks.RemoveUpdate(ctx); err != nil {
+		u.Log.Warn("remove the update task", "err", err)
+	}
+	return res, nil
+}
+
+func (u *Updater) swap(ctx context.Context, st *State, ip *InProgress) (Result, error) {
+	// With the locks of all instances no apply runs, so none is cut off
+	// when the agent stops. They stay until the new agent is judged.
+	release, err := u.holdInstances(ctx)
+	defer release()
+	if ctx.Err() != nil {
+		// A shutdown of the PC judges nothing: the state and the task
+		// stay, and the task goes on at the next boot. The same below.
+		return "", ctx.Err()
+	}
+	if ip.Phase == phaseReady {
+		if d := u.now().Sub(ip.Started); d > QuestionTTL || d < -QuestionTTL {
+			return u.failed(st, "the approval is too old")
+		}
+		if err != nil {
+			return u.failed(st, plugin.CleanReason(err.Error()))
+		}
+		b, err := readSum(u.newExe(), ip.NewSHA256)
+		if err == nil {
+			_, err = readSum(u.oldExe(), ip.OldSHA256)
+		}
+		if err != nil {
+			return u.failed(st, plugin.CleanReason(err.Error()))
+		}
+		// From here on pullgate.exe may be the new one.
+		ip.Phase = phaseSwap
+		if err := u.save(st); err != nil {
+			return "", err
+		}
+		if err := u.replace(ctx, b, ip.OldSHA256); err != nil {
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			_ = u.Tasks.StartAgent(ctx)
+			if errors.Is(err, errOther) {
+				return u.other(st)
+			}
+			return u.failed(st, plugin.CleanReason(err.Error()))
+		}
+	} else if _, err := readSum(u.Bin, ip.OldSHA256); err == nil {
+		// Cut off before the new file was in place.
+		_ = u.Tasks.StartAgent(ctx)
+		return u.failed(st, "it was cut off by a crash or a reboot")
+	}
+	if err := u.startAgent(ctx, ip.Version); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		return u.rollback(ctx, st, err.Error())
+	}
+	st.InProgress = nil
+	if err := u.save(st); err != nil {
+		return "", err
+	}
+	_ = os.Remove(u.newExe())
+	u.Log.Info("updated", "version", ip.Version, "from", ip.From)
+	// The new agent sends this: so the report also shows that it runs.
+	u.reply(ip.Question, "✅ pullgate is updated: "+message.Code(ip.From)+" → "+message.Code(ip.Version)+".")
+	return ResInstalled, nil
+}
+
+// rollback puts the old binary back and starts its agent.
+func (u *Updater) rollback(ctx context.Context, st *State, reason string) (Result, error) {
+	ip := st.InProgress
+	u.Log.Error("the update failed, rolling back", "version", ip.Version, "reason", reason)
+	var problems []string
+	old, err := readSum(u.oldExe(), ip.OldSHA256)
+	if err == nil {
+		err = u.replace(ctx, old, ip.NewSHA256)
+	}
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if errors.Is(err, errOther) {
+		_ = u.Tasks.StartAgent(ctx)
+		return u.other(st)
+	}
+	if err != nil {
+		problems = append(problems, "the old pullgate.exe was not put back: "+err.Error())
+	}
+	if err := u.startAgent(ctx, ip.From); err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		problems = append(problems, err.Error())
+	}
+	st.InProgress = nil
+	if err := u.save(st); err != nil {
+		return "", err
+	}
+	_ = os.Remove(u.newExe())
+	why := message.Code(plugin.CleanReason(reason))
+	text := "❌ The update to " + message.Code(ip.Version) + " failed: " + why + ". pullgate " + message.Code(ip.From) + " is back."
+	if len(problems) > 0 {
+		u.Log.Error("the rollback had problems", "problems", strings.Join(problems, "; "))
+		text = "❌ The update to " + message.Code(ip.Version) + " failed: " + why + ". The rollback to " + message.Code(ip.From) + " had problems: " + message.Code(plugin.CleanReason(strings.Join(problems, "; "))) +
+			". Fix: run " + message.Code("install.ps1 -Version "+ip.From) + " on the PC as an administrator."
+	}
+	u.reply(ip.Question, text)
+	return ResFailed, nil
+}
+
+// errOther: pullgate.exe is neither the old nor the new file of the
+// update, so an administrator installed another one meanwhile.
+var errOther = errors.New("pullgate.exe is another file")
+
+// other ends an update when an administrator installed another version
+// meanwhile. That version stays.
+func (u *Updater) other(st *State) (Result, error) {
+	ip := st.InProgress
+	st.InProgress = nil
+	if err := u.save(st); err != nil {
+		return "", err
+	}
+	_ = os.Remove(u.newExe())
+	u.Log.Warn("another pullgate.exe was installed during the update; it stays", "version", ip.Version)
+	u.reply(ip.Question, "The update to "+message.Code(ip.Version)+" stopped: another pullgate.exe was installed on the PC meanwhile. That one stays. Send <code>/update</code> to look again.")
+	return ResFailed, nil
+}
+
+// replace stops the agent and puts b in the place of pullgate.exe, which
+// must have the SHA-256 want. The agent holds the lock of Root while it
+// runs, and install-binary while it writes, so with this lock neither
+// runs. The rename is atomic: pullgate.exe is the old file or the new one.
+func (u *Updater) replace(ctx context.Context, b []byte, want string) error {
+	if err := u.Tasks.StopAgent(ctx); err != nil {
+		u.Log.Warn("stop the pullgate task", "err", err) // the lock below decides
+	}
+	lock, err := lockWithin(ctx, state.Dir{Path: u.Root}, u.StopWait)
+	if err != nil {
+		return fmt.Errorf("the pullgate agent did not stop: %w", err)
+	}
+	defer func() { _ = lock.Close() }()
+	if _, err := readSum(u.Bin, want); err != nil {
+		return fmt.Errorf("%w: %w", errOther, err)
+	}
+	if err := os.Remove(u.agentFile()); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("cannot remove the old agent.json: %w", err)
+	}
+	// Windows can keep the file of a program open for a moment after it
+	// ended.
+	end := time.Now().Add(u.StopWait)
+	for {
+		err := state.WriteFileAtomic(u.Bin, b, 0o700)
+		if err == nil || time.Now().After(end) {
+			return err
+		}
+		if !sleep(ctx, 500*time.Millisecond) {
+			return ctx.Err()
+		}
+	}
+}
+
+// startAgent starts the task of the agent, and returns nil when an agent
+// of version said that it started and still runs StayUp later.
+func (u *Updater) startAgent(ctx context.Context, version string) error {
+	end := time.Now().Add(u.HealthWait)
+	var last error
+	var next time.Time
+	for {
+		// Again now and then: Task Scheduler ignores a start while it
+		// still counts the old process as running.
+		if time.Now().After(next) {
+			last = u.Tasks.StartAgent(ctx)
+			next = time.Now().Add(10 * time.Second)
+		}
+		if a, h, ok := u.runningAgent(); ok {
+			defer func() { _ = windows.CloseHandle(h) }()
+			if a.Version != version {
+				return fmt.Errorf("the agent that started is pullgate %s, not %s", a.Version, version)
+			}
+			ev, err := windows.WaitForSingleObject(h, uint32(u.StayUp.Milliseconds())) //nolint:gosec // a few seconds
+			if err != nil || ev != uint32(windows.WAIT_TIMEOUT) {
+				return fmt.Errorf("the agent of pullgate %s stopped again at once", version)
+			}
+			return nil
+		}
+		if time.Now().After(end) {
+			return errors.Join(fmt.Errorf("the agent of pullgate %s did not start in %s", version, u.HealthWait), last)
+		}
+		if !sleep(ctx, 500*time.Millisecond) {
+			return ctx.Err()
+		}
+	}
+}
+
+// agentInfo is agent.json: the agent writes it when its setup is complete.
+// The next versions of pullgate must write it too: the update task of the
+// old version reads it.
+type agentInfo struct {
+	Version string `json:"version"`
+	PID     uint32 `json:"pid"`
+	Started int64  `json:"started"` // when the process was made, so another process with the PID does not count
+}
+
+// AgentStarted writes agent.json. The agent calls it after it loaded the
+// configs and the token, before it starts the instances.
+func (u *Updater) AgentStarted() error {
+	if err := u.ensure(); err != nil {
+		return err
+	}
+	t, err := processStart(windows.CurrentProcess())
+	if err != nil {
+		return err
+	}
+	b, err := json.Marshal(agentInfo{Version: u.Version, PID: windows.GetCurrentProcessId(), Started: t})
+	if err != nil {
+		return err
+	}
+	return state.WriteFileAtomic(u.agentFile(), append(b, '\n'), 0o600)
+}
+
+// runningAgent is the agent of agent.json, if it still runs.
+func (u *Updater) runningAgent() (agentInfo, windows.Handle, bool) {
+	var a agentInfo
+	b, err := os.ReadFile(u.agentFile())
+	if err != nil || json.Unmarshal(b, &a) != nil || a.PID == 0 {
+		return a, 0, false
+	}
+	h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, a.PID)
+	if err != nil {
+		return a, 0, false
+	}
+	t, err := processStart(h)
+	ev, werr := windows.WaitForSingleObject(h, 0)
+	if err != nil || werr != nil || t != a.Started || ev != uint32(windows.WAIT_TIMEOUT) {
+		_ = windows.CloseHandle(h)
+		return a, 0, false
+	}
+	return a, h, true
+}
+
+func processStart(h windows.Handle) (int64, error) {
+	var created, exited, kernel, user windows.Filetime
+	if err := windows.GetProcessTimes(h, &created, &exited, &kernel, &user); err != nil {
+		return 0, fmt.Errorf("read the start time of the agent: %w", err)
+	}
+	return created.Nanoseconds(), nil
+}
+
+// holdInstances takes the lock of every instance, as run and apply do. It
+// returns the function that lets them go.
+func (u *Updater) holdInstances(ctx context.Context) (func(), error) {
+	var locks []*os.File
+	release := func() {
+		for _, l := range slices.Backward(locks) {
+			_ = l.Close()
+		}
+	}
+	if u.Cfg == nil {
+		return release, errors.New("listener.toml cannot be read. Fix: run pullgate doctor on the PC")
+	}
+	ctx, cancel := context.WithTimeout(ctx, u.LockWait)
+	defer cancel()
+	for _, n := range u.Cfg.Instances {
+		d := state.Dir{Path: filepath.Join(u.Root, "state", n)}
+		err := d.Ensure()
+		if err == nil {
+			var l *os.File
+			if l, err = lockWithin(ctx, d, u.LockWait); err == nil {
+				locks = append(locks, l)
+			}
+		}
+		if err != nil {
+			return release, fmt.Errorf("the instance %s is still busy: %w", n, err)
+		}
+	}
+	return release, nil
+}
+
+// lockWithin takes the lock of d, and waits for it for at most max.
+func lockWithin(ctx context.Context, d state.Dir, max time.Duration) (*os.File, error) {
+	end := time.Now().Add(max)
+	for {
+		l, err := d.Lock(false)
+		if err == nil || !errors.Is(err, state.ErrBusy) || time.Now().After(end) {
+			return l, err
+		}
+		if !sleep(ctx, 200*time.Millisecond) {
+			return nil, err
+		}
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	select {
+	case <-ctx.Done():
+		return false
+	case <-time.After(d):
+		return true
+	}
+}
+
+// readSum reads a protected file, and checks its SHA-256.
+func readSum(p, sum string) ([]byte, error) {
+	if err := winsecure.Check(p, false); err != nil {
+		return nil, err
+	}
+	b, err := os.ReadFile(p) //nolint:gosec // checked above, in a protected folder
+	if err != nil {
+		return nil, err
+	}
+	if got := sumOf(b); sum == "" || got != sum {
+		return nil, fmt.Errorf("the SHA-256 of %s is %s, not %s", filepath.Base(p), got, sum)
+	}
+	return b, nil
+}
