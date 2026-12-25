@@ -132,7 +132,7 @@ func TestWindowsUpdate(t *testing.T) {
 	r.version("900.0.1")
 	r.updateTaskGone()
 	r.say("/check")
-	r.wait("the old agent answers again", "ooking")
+	r.wait("the old agent answers again", "Checking <b>config-repo</b>")
 }
 
 func newUpdateRig(t *testing.T, from string) *updateRig {
