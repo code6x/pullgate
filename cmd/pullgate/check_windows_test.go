@@ -200,7 +200,8 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 		return err == nil && string(b) == good
 	})
 
-	r.commit("last")
+	// With no /check: the agent finds a commit by its own fetch, too.
+	r.push("last")
 	r.wait("the question with the old tree", "old=good")
 
 	out, err := exec.Command(r.exe, "doctor").CombinedOutput()
@@ -211,8 +212,8 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 	r.wait("/doctor", "OK: the instance config")
 }
 
-// commit pushes a commit with the policy, and asks the agent to look.
-func (r *updateRig) commit(policy string) string {
+// push pushes a commit with the policy.
+func (r *updateRig) push(policy string) string {
 	r.t.Helper()
 	data := "{}"
 	if policy == "json" {
@@ -220,6 +221,13 @@ func (r *updateRig) commit(policy string) string {
 	}
 	sha := r.remote.Commit("policy "+policy, map[string]string{"policy.txt": policy + "\n", "data.json": data})
 	protectRemoteOwner(r.t, r.remote.Bare)
+	return sha
+}
+
+// commit pushes a commit with the policy, and asks the agent to look.
+func (r *updateRig) commit(policy string) string {
+	r.t.Helper()
+	sha := r.push(policy)
 	time.Sleep(11 * time.Second) // the listener takes one /check in 10 seconds
 	// The agent takes one a minute: a dropped /check would leave the commit
 	// to the fetch of the next minute.
