@@ -159,6 +159,7 @@ func TestParseRefuses(t *testing.T) {
 		"an old version in a script":        {app, "\"/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.3/apply.sh\"", "\"/bin/sh\", \"-c\", \"cd /usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.2 && ./apply.sh\"", "is not in"},
 		"a plugin of no recipe":             {"plugins.toml", "", "[[plugin]]\nid = \"example.tools/sink-example\"\ntype = \"sink\"\npath = \"/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.2/plugin\"\nversion = \"1\"\nsha256 = \"" + sum + "\"\nuser = \"pullgate-sink\"\n", "plugins.toml: example.tools/sink-example: path is"},
 		"a folder with a space":             {app, "1.2.3/apply.sh", "1.2.3 backup/apply.sh", "is not in"},
+		"a space with an option -c":         {app, "1.2.3/apply.sh\"", "1.2.3/apply.sh\", \"-c\", \"/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.3 backup/x\"", "is not in"},
 		"host check of no recipe":           {li, "", "\n[host_check]\ncommand = [\"/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.2/check\"]\n", "nothing would install it"},
 
 		// Test servers.
@@ -215,6 +216,13 @@ func TestParseTakesRecipePaths(t *testing.T) {
 		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", "DIR=` + dir + `; TOKEN=$(cat /etc/pullgate/x) exec $DIR/apply.sh --token=$TOKEN"`},
 		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", "LIB=` + dir + ` exec ` + dir + `/apply.sh"`},
 		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", "cd ${D:-` + dir + `} && ./apply.sh"`},
+		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''curl "https://h.example.com/x?token=$TOKEN"'''`},
+		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''set -e; TOKEN=${TOKEN:-} x; TOKEN=$1 x; TOKEN=${1} x; TOKEN=${TOKEN:?not set} x'''`},
+		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''sed -i s/token=old/token=new/ /etc/x'''`},
+		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''export API_TOKEN=$(cat /etc/pullgate/x); exec /bin/x'''`},
+		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/bash", "-ec", '''API_TOKEN="$(cat "/etc/pullgate/x")" AUTH="Bearer $T" exec /bin/x'''`},
+		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''curl https://h.example.com/x | mail me@example.com'''`},
+		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", "LIB=` + dir + ` exec /usr/local/bin/x"`},
 		{"plugins.toml", "", "[[plugin]]\nid = \"example.tools/sink-example\"\ntype = \"sink\"\npath = \"" + dir + "/plugin\"\nversion = \"1\"\nsha256 = \"" + strings.Repeat("0", 64) + "\"\nuser = \"pullgate-sink\"\n"},
 	} {
 		if _, errs := Parse(with(t, c.file, c.old, c.new), Options{}); len(errs) > 0 {
@@ -266,6 +274,14 @@ func TestParseRefusesSecrets(t *testing.T) {
 		"a query after two =":         {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--env=URL=https://hooks.example.com/x?access_token=hunter2\"", "hunter2"},
 		"a query in a script":         {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"curl -fsS https://hooks.example.com/x?access_token=hunter2\"", "hunter2"},
 		"NAME=value in a script":      {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"echo https://a.example.com; API_TOKEN=hunter2 /bin/x\"", "hunter2"},
+		"a quoted value in a script":  {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"X=1; API_TOKEN='hunter2' /bin/x\"", "hunter2"},
+		"a value in double quotes":    {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", 'X=1; API_TOKEN="hunter2" /bin/x'`, "hunter2"},
+		"a header in a script":        {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", 'X=/x curl -H X-Token="hunter2"'`, "hunter2"},
+		"a quoted value with a space": {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", 'X=1; PASSWORD="$X hunter2" /bin/x'`, "hunter2"},
+		"a default in a script":       {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"TOKEN=${TOKEN:-hunter2} /bin/x\"", "hunter2"},
+		"the first = of a script":     {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"export API_TOKEN=hunter2; /bin/x\"", "hunter2"},
+		"a random text in a script":   {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"/bin/x " + x + "\"", x},
+		"a query after a variable":    {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"curl 'https://a.example.com/?token=$T&api_key=hunter2'\"", "hunter2"},
 		"NAME=value after a =":        {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--env=API_TOKEN=hunter2\"", "hunter2"},
 		"a random text as a key":      {app, "", sink + "aB3dE6fG9hJ2kL5mN8pQ1r = 1\n", "aB3dE6fG9hJ2kL5mN8pQ1r"},
 		"a bot token with an escape":  {app, "", sink + "x = \"123456789\\u003a" + x + "\"\n", x},
