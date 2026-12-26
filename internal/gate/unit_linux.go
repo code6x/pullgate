@@ -218,9 +218,6 @@ func (e *Env) HiddenProgram(path string) string {
 	return ""
 }
 
-// cmdPath is the PATH of every command.
-const cmdPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-
 // HiddenDirs are the folders that the transient unit cannot see.
 func (e *Env) HiddenDirs() []string { return e.hiddenDirs() }
 
