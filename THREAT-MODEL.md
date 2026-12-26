@@ -2561,6 +2561,8 @@ The threats and answers are those of Linux, with these differences
   that root can do.
 - *Another administrator of the Mac* can become root with `sudo`, and is
   trusted as root is.
+- *The setup* (T21) pairs with the same one-time code as `pullgate
+  bootstrap`. No option sets an owner ID or another server of Telegram.
 - *macOS 10.15 and 11* get no security fixes from Apple any more. pullgate
   cannot protect a Mac whose system has known holes.
 

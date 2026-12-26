@@ -13,8 +13,8 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -68,11 +68,47 @@ exit [lindex [wait] 3]`
 	writeFile(m.t, file, script, 0o644)
 	cmd := exec.Command("/usr/bin/expect", append([]string{"-f", file, m.bin, "setup"}, args...)...)
 	cmd.Env = append(os.Environ(), "TYPED="+typed)
-	out, err := cmd.CombinedOutput()
+	var shown syncBuffer
+	cmd.Stdout, cmd.Stderr = &shown, &shown
+	done := make(chan struct{})
+	go func() { // the owner sends the pairing code
+		for {
+			if code := regexp.MustCompile(`\s([0-9]{4} [0-9]{4})\s`).FindStringSubmatch(shown.String()); code != nil {
+				m.tg.Say(macOwner, macOwner, code[1], false)
+				return
+			}
+			select {
+			case <-done:
+				return
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	}()
+	err := cmd.Run()
+	close(done)
+	out := []byte(shown.String())
 	if typed != "" && bytes.Contains(out, []byte(typed)) {
 		m.t.Fatal("setup showed what was typed at the prompt of the token")
 	}
 	return string(out), err
+}
+
+// syncBuffer is a buffer that can be read while a program writes to it.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
 
 func (m *mac) wait(what string, ready func() bool) {
@@ -153,14 +189,18 @@ func newMac(t *testing.T) *mac {
 			t.Error(err)
 		}
 	}
-	clean()
+	for _, p := range []string{macRoot, agentJob(macRoot).Path()} {
+		if _, err := os.Lstat(p); err == nil {
+			t.Fatalf("%s is there: this test would remove a real install", p)
+		}
+	}
 	t.Cleanup(func() {
 		log, _ := os.ReadFile(logFile(macRoot))
 		if bytes.Contains(log, []byte(m.token)) {
 			t.Error("the log holds the token")
 		}
 		if t.Failed() {
-			t.Logf("agent.log:\n%s", log)
+			t.Logf("agent.log:\n%s", bytes.ReplaceAll(log, []byte(m.token), []byte("[token]")))
 			for _, s := range m.tg.Messages() {
 				t.Logf("%s: %s", s.Method, s.Text)
 			}
@@ -208,13 +248,13 @@ sleep 98765 >/dev/null 2>&1 &
 cat "$PULLGATE_TREE/policy.txt" >'`+applied+`'
 `, 0o755)
 	args := []string{"--instance", name, "--repo", remote.Bare, "--apply", script,
-		"--owner-id", strconv.Itoa(macOwner), "--chat-id", strconv.Itoa(macOwner), "--api-url", m.tg.URL}
+		"--api-url", m.tg.URL}
 
 	// Nothing is written after a bad token, and none is shown.
 	if out, err := m.setup("not a token at all", args...); err == nil || !strings.Contains(out, "not a bot token") {
 		t.Fatalf("setup with a bad token: %v\n%s", err, out)
 	}
-	if out, err := m.setup("124:"+strings.Repeat("x", 30), args...); err == nil || !strings.Contains(out, "cannot confirm") {
+	if out, err := m.setup("124:"+strings.Repeat("x", 30), args...); err == nil || !strings.Contains(out, "the token does not work") {
 		t.Fatalf("setup with the token of no bot: %v\n%s", err, out)
 	}
 	for _, p := range []string{"bot-token", "listener.toml", name + ".toml", name + "-apply"} {
@@ -339,6 +379,14 @@ sleep 87654 >/dev/null 2>&1 &
 	m.wait("a new agent and a new listener", func() bool {
 		a, l := processes(t, agentRE), processes(t, listenRE)
 		return len(a) == 1 && len(l) == 1 && a[0] != oldAgent && l[0] != oldListener
+	})
+
+	// A second start is a restart.
+	oldAgent = processes(t, agentRE)[0]
+	m.must("start")
+	m.wait("the agent after a restart", func() bool {
+		a, l := processes(t, agentRE), processes(t, listenRE)
+		return len(a) == 1 && len(l) == 1 && a[0] != oldAgent
 	})
 
 	m.must("stop")

@@ -37,20 +37,22 @@ func (f finding) level() string {
 	return "FAIL"
 }
 
-// checkSetup runs the checks for the instances names (none: all).
-func checkSetup(ctx context.Context, root string, names []string) []finding {
+// checkSetup runs the checks for the instances names (none: all). It reads
+// the token only with secrets: a message of the chat never makes root read
+// it.
+func checkSetup(ctx context.Context, root string, names []string, secrets bool) []finding {
 	var fs []finding
 	add := func(what string, err error) { fs = append(fs, finding{what: what, err: err}) }
 
 	add("the folders of pullgate", checkFolders(root))
-	err := safedir.CheckParents(filepath.Dir(binFile(root)), 0)
-	if err == nil {
-		err = safedir.CheckFile(binFile(root), 0, false)
-	}
-	add("the program", err)
+	add("the program", checkProgram(root))
 	job := agentJob(root)
-	err = job.Check()
-	if err == nil && !job.Loaded(ctx) {
+	err := job.Check()
+	loaded := false
+	if err == nil {
+		loaded, err = job.Loaded(ctx)
+	}
+	if err == nil && !loaded {
 		err = errors.New("launchd has not loaded the job, so nothing runs. Fix: run pullgate start")
 	}
 	fs = append(fs, finding{what: "the launchd job", err: err, warn: true})
@@ -66,7 +68,14 @@ func checkSetup(ctx context.Context, root string, names []string) []finding {
 	if err != nil {
 		return fs
 	}
-	_, err = lc.ReadToken(0) // the error never holds the token
+	if fi, err := os.Stat(lc.Path); err != nil || fi.Mode().Perm()&0o004 == 0 {
+		add("the mode of listener.toml", fmt.Errorf("the user of the listener cannot read it. Fix: chmod 644 %s (it holds no secret)", lc.Path))
+	}
+	if secrets {
+		_, err = lc.ReadToken(0) // the error never holds the token
+	} else {
+		err = safedir.CheckFile(lc.TokenFile, 0, true)
+	}
 	add("the bot token", err)
 	owners, err := gate.ResolveOwners(lc.Updates.ListenerUser)
 	add("the user of the listener", err)
@@ -126,7 +135,7 @@ func doctorMacOS(ctx context.Context, root string, names []string, out io.Writer
 		}
 	}
 	failed := 0
-	for _, f := range checkSetup(ctx, root, names) {
+	for _, f := range checkSetup(ctx, root, names, true) {
 		line := f.level() + " " + f.what
 		if f.err != nil {
 			line += ": " + f.err.Error()
@@ -151,7 +160,7 @@ func doctorMacOS(ctx context.Context, root string, names []string, out io.Writer
 // and no text of an error.
 func publicDoctor(ctx context.Context, root, name string) string {
 	var bad []string
-	for _, f := range checkSetup(ctx, root, []string{name}) {
+	for _, f := range checkSetup(ctx, root, []string{name}, false) {
 		if f.err != nil {
 			bad = append(bad, f.level()+": "+f.what+".")
 		}

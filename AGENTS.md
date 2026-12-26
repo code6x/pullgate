@@ -37,6 +37,12 @@ goes into core and what goes into a recipe.
   - `internal/bootstrap/` - `pullgate bootstrap`: the setup of a host and
     its instances, also from a recipe with `--recipe` (DESIGN.md sections
     17 and 20).
+  - `internal/pairing/` - the one-time code that finds the owner of a bot
+    (DESIGN.md section 17), for `bootstrap`, `approver pair` and `setup` on
+    macOS.
+  - `internal/tty/` - the terminal: is it one, and its echo off.
+  - `internal/macos/` - macOS: the launchd job, the system users, the log
+    (DESIGN.md, "macOS"). The commands are `cmd/pullgate/*_darwin.go`.
   - `internal/recipe/recipetest/` - a fake release server and a fake gh,
     for tests.
   - `internal/ghkeep/` - the gh that checks a recipe when no gh is

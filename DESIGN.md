@@ -6572,6 +6572,17 @@ keychain. A program of root can read the System keychain too, so it would
 protect the token no better. `pullgate setup` reads the token from the
 terminal without echo, and never prints it.
 
+**The setup** (`pullgate setup`) makes the two system users and one
+instance. The approver comes from the pairing of section 17
+(`internal/pairing`): setup prints a one-time code, and the person who sends
+it in a private chat with the bot is the owner. No option sets an ID.
+`--api-url` takes only the real Bot API or a test server on `127.0.0.1`. The
+apply script is copied to `NAME-apply`, root 0700; its source may belong to
+the user who runs `sudo`, but no other user may be able to change it.
+`pullgate start` makes the launchd job. It takes the lock of each instance
+first, so a new start does not cut off an apply. `pullgate stop` waits for
+nothing.
+
 **The checks** are the owner, mode and link checks of sections 4 and 6,
 with three more for macOS:
 

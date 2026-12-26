@@ -112,9 +112,11 @@ func (e *Env) expire(st *state.State) {
 // expired while the host slept, nobody could answer it: then there is no
 // mark, so the next run asks again, and it returns true.
 func (e *Env) markExpired(st *state.State, q state.Question, now time.Time) bool {
-	again := !e.AsleepSince.IsZero() && q.Expires.After(e.AsleepSince) && !now.Before(q.Expires) && !q.Reapply
+	again := e.Asleep != nil && !now.Before(q.Expires) && !q.Reapply && e.Asleep(q.Expires)
 	if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-		if again {
+		if again && m.Tries > 0 {
+			m.Mark = state.MarkFailed // keeps the count of the failed tries
+		} else if again {
 			delete(st.Marks, q.SHA)
 		} else {
 			st.SetMark(q.SHA, state.MarkExpired, now)
