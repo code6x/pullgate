@@ -47,6 +47,8 @@ type updateRig struct {
 	web    *sourcetest.Server
 	remote *testgit.Remote
 	seen   int // the messages before the last step
+	// checked is when commit sent the last /check.
+	checked time.Time
 	// installer is install.ps1.
 	installer string
 }

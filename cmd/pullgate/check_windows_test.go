@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/winsecure"
 )
 
@@ -227,12 +228,15 @@ func (r *updateRig) push(policy string) string {
 // commit pushes a commit with the policy, and asks the agent to look.
 func (r *updateRig) commit(policy string) string {
 	r.t.Helper()
+	// The listener takes one /check in 10 seconds. The wait comes before the
+	// push, so that the fetch of the agent does not find the commit first.
+	time.Sleep(time.Until(r.checked.Add(listener.CheckGap + time.Second)))
 	sha := r.push(policy)
-	time.Sleep(11 * time.Second) // the listener takes one /check in 10 seconds
 	// The agent takes one a minute: a dropped /check would leave the commit
 	// to the fetch of the next minute.
 	r.forgetCheck("config-repo")
 	r.say("/check")
+	r.checked = time.Now()
 	return sha
 }
 
