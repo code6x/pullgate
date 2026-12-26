@@ -20,8 +20,10 @@ goes into core and what goes into a recipe.
     of the files they name (DESIGN.md sections 4 and 5).
   - `internal/safedir/` - the check that no other user can write a
     directory (rule 6, DESIGN.md section 6).
-  - `internal/gitx/` - git, run safely: fetch, ancestry, log, diff, and the
-    export of a tree without filters (DESIGN.md section 6).
+  - `internal/gitx/` - git, run safely: the version check (git 2.32 or
+    newer), fetch, ancestry, log, diff, and the export of a tree without
+    filters (DESIGN.md section 6). `gitpath/` is the fixed list of folders
+    where it finds git on Linux.
   - `internal/state/` - the state file, the lock and the pause file.
   - `internal/spool/` - the outbox and inbox files between root and the
     listener (DESIGN.md section 8).
