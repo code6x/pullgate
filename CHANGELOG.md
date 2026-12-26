@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.18.0](https://github.com/code6x/pullgate/compare/v0.17.0...v0.18.0) (2026-12-26)
+
+
+### Features
+
+* **apply:** a recipe can write a short summary of an apply, and root checks it ([#249](https://github.com/code6x/pullgate/issues/249)) ([d060a71](https://github.com/code6x/pullgate/commit/d060a7171b46992dd1f03a81b02cd313f2a93178))
+* **apply:** the report and pullgate status show the summary of an apply ([#252](https://github.com/code6x/pullgate/issues/252)) ([6ff2fa7](https://github.com/code6x/pullgate/commit/6ff2fa74e315110b82c878f60d518fce5cc3aa0b))
+* **recipes:** the ansible recipe writes a summary with counts and task names, never a value ([#254](https://github.com/code6x/pullgate/issues/254)) ([5ab9dcf](https://github.com/code6x/pullgate/commit/5ab9dcfef048a23d0a89dfb1dd196a6e215c6a03))
+* **sink:** a sink can post the summary of an apply, off by default ([#256](https://github.com/code6x/pullgate/issues/256)) ([8cf9a38](https://github.com/code6x/pullgate/commit/8cf9a382be80ad7acbfb929cebe011661c6f5a88))
+
 ## [0.17.0](https://github.com/code6x/pullgate/compare/v0.16.0...v0.17.0) (2026-12-26)
 
 
