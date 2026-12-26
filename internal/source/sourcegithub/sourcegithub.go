@@ -134,7 +134,7 @@ var (
 
 // ProxyURL is the proxy URL v of the environment, or nil when v is not a
 // scheme, a login, a host and a port with nothing after them, or when curl
-// (in install.sh) cannot take it. Else a login that is not escaped would end
+// (in install.sh) would print it or go out with no proxy. Else a login that is not escaped would end
 // up in the host, one of them would go out with no proxy, or curl would
 // print the value in its error.
 func ProxyURL(v string) *url.URL {
@@ -148,7 +148,8 @@ func ProxyURL(v string) *url.URL {
 		return nil
 	}
 	if strings.HasPrefix(u.Host, "[") {
-		if _, err := netip.ParseAddr(u.Hostname()); err != nil {
+		// curl prints a value with a longer zone; Linux has no such name.
+		if a, err := netip.ParseAddr(u.Hostname()); err != nil || len(a.Zone()) > 15 {
 			return nil
 		}
 	} else if !proxyHostRE.MatchString(u.Hostname()) {
