@@ -928,9 +928,9 @@ of these hold, else it writes nothing:
 - the text is exactly `/check` (a request for every instance in
   `instances`) or exactly `/check NAME`, with one space and a NAME that is
   in `instances`. Nothing before, after or between: no second word, no new
-  line, no `@`. So `/check@otherbot` does nothing. The listener does not
-  know its own bot name, so it refuses `/check@` for its own name too (in a
-  private chat Telegram sends `/check` without it).
+  line. In a group, a tap on the menu sends `/check@my_pullgate_bot`: the
+  listener takes its own name off before this check, and
+  `/check@otherbot` does nothing ("The bot's name in a command", below).
 
 Then it replies "Checking NAME…" to the message. A second `/check` for the
 same instance from the same sender within 10 seconds writes nothing and gets "a check was asked
@@ -954,9 +954,37 @@ text of the owner in the chat that is not a command (does not start with
 most once per minute (in memory), so a stuck client or a long paste cannot
 fill the chat. A message of another user, or in another chat, or an
 edited message, gets no answer, so the bot does not tell strangers that it
-exists. The listener
+exists. A command for another bot gets no answer either, once the listener
+knows its own name. The listener
 never logs the text of a message: only why it was ignored and the sender
 ID.
+
+**The bot's name in a command** (code6x/pullgate#261). In a group,
+Telegram adds the bot's name to a command that comes from a tap on the
+menu: `/check@my_pullgate_bot`. The listener asks Telegram for its own
+name with `getMe`, before it reads the first messages. The name never
+comes from a message. Before every other check of a message, it looks at
+the first word:
+
+- `/COMMAND@NAME` with its own name (upper and lower case are the same):
+  it takes `@NAME` off and keeps the rest of the text as it came. So
+  `/check@my_pullgate_bot config-repo` is `/check config-repo`. All
+  checks come after that, and they are the same as for a command without
+  the name: the approver, the chat, not edited, the exact text.
+- `/COMMAND@NAME` with any other name (also the own name with a typing
+  mistake) is for another bot. It writes no request and sends no answer,
+  also to an approver.
+- No `@` in the first word, or nothing after it: the text stays as it
+  came.
+
+When `getMe` fails (it has a limit of 10 seconds), the listener logs only
+the first failure and goes on. It asks again between two reads of the
+messages, at most once a minute, until it knows the name. In that time it
+cannot tell its own name from the name of another bot, so it refuses every
+command with a name (fail closed): it writes no request, and an approver
+in the chat gets the usage text of `/check` or "Not a command". A command
+without a name works as always. A name that is known is not asked again:
+after a change of the bot's username, restart the listener.
 
 **One command table, and the menu** (code6x/pullgate#69). The command
 handling, the `/help` list and the menu that Telegram shows when the owner
@@ -973,9 +1001,9 @@ count, for the instances whose `approvers` hold that approver. Both calls have
 a 30 second limit. A failure (also "chat not found") is logged once and
 never stops the listener; the next start tries again. The menu shows only
 names and fixed texts; it holds no instance name and nothing of the host.
-A tap on a menu entry sends the bare command, so the text of a command
-that needs NAME says so, and the bare command answers with the list of
-instances.
+A tap on a menu entry sends the command without an instance (in a group
+with the bot's name, above), so the text of a command that needs NAME says
+so, and without NAME it answers with the list of instances.
 
 The command to ask again is `/ask_again`, as Telegram allows no `-` in a
 command name. `/ask-again` stays as an alias that is never shown. The
@@ -5782,7 +5810,7 @@ does not allow `/update`. The flag lives only in root's `listener.toml`:
 an instance config, a recipe or a commit cannot set it (rule 1).
 
 **The listener** handles `/reboot` as `/update`: only exactly `/reboot`
-(no words, no `@bot`, no new line), from an approver of the channel with
+(no words, no name of another bot, no new line), from an approver of the channel with
 `reboot = true`, in the chat of the channel, not edited. It writes the
 check request `_reboot/check/request` with the fixed command `reboot`
 and the approver's ID; nothing else from the message. At most one in 10

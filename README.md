@@ -331,9 +331,25 @@ BotFather for other chats is not changed. If Telegram refuses (for example
 "chat not found" when you never wrote to the bot), the listener logs it
 once and goes on; send `/help` once and restart `pullgate-listen.service`
 to get the menu. If `chat_id` is a group, every member of the group sees
-the menu, but only the taps and commands of an `[[approver]]` count. A tap on a menu entry sends the bare command: a command
-that needs NAME, such as `/pause`, then answers with the list of
-instances.
+the menu, but only the taps and commands of an `[[approver]]` count. A tap
+on a menu entry sends the command without an instance: a command that
+needs NAME, such as `/pause`, then answers with the list of instances.
+
+**In a group**, Telegram adds the bot's name to a command from the menu:
+`/check@my_pullgate_bot`. This works as `/check`, for every command, and
+you can add an instance: `/check@my_pullgate_bot NAME`. A command with the
+name of another bot gets no answer. With only one bot in the group, you can
+also type the command without the bot's name; when the bot does not see it,
+reply to a message of the bot. With two pullgate bots in one group, always
+use the name, so that only that bot takes the command.
+
+The listener asks Telegram for its own name at its start. If that fails, it
+logs it once and tries again, at most once a minute. Until then, a command
+with a name gets "Not a command", or the usage text of `/check`: type it
+without the name. With two pullgate bots in one group, do not do this,
+because the other host may take the command: use `pullgate status NAME` on
+the host (with `--pause` to stop the instance). If you change the username of the bot, restart
+`pullgate-listen.service`.
 
 The command to ask again is `/ask_again` (Telegram allows no `-` in a
 command). The old `/ask-again` still works.
@@ -349,7 +365,8 @@ usual Apply question, or "No new commit (the applied commit is …)", or
 
 - Only an approver of the instance (its `approvers`, below), in your
   chat, counts. The text must be exactly
-  `/check` or `/check NAME`. Other messages get no request. Edited messages
+  `/check` or `/check NAME` (in a group, also with the bot's name after the
+  command). Other messages get no request. Edited messages
   do not count.
 - `/check` never applies anything in `ask` mode: it only fetches and asks.
   **In `auto` mode, `/check` applies a new commit at once, without a tap**,

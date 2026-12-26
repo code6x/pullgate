@@ -914,6 +914,18 @@ text: the owner still sees what is sent, and a command does only what the
 listener allows for it. A failed menu call is logged and never stops the
 listener, so a refused menu cannot be used to stop the questions.
 
+*The bot's name in a command* (code6x/pullgate#261). In a group, a command
+from the menu comes as `/check@my_pullgate_bot`, and a group can have
+several bots, also the pullgate bots of two hosts. A `/pause` or
+`/reboot` for one host must not work on the other. So the listener takes
+only its own name off a command. It gets the name from Telegram (`getMe`),
+never from the message. A command with any other name does nothing. While
+the name is not known, a command with a name writes no request. The
+listener takes the name off before all checks, and changes none of them:
+the approver, the chat, no edit, the exact text. A failed `getMe` never stops the listener, and
+each try ends after 10 seconds, at most one try a minute, so it cannot be
+used to stop the taps.
+
 ### T19. What the bot tells
 
 *Attack or accident.* Someone sends the bot messages to learn what it runs,
@@ -921,7 +933,10 @@ or the owner's client sends many messages.
 
 *Defense.* Only an `[[approver]]` of the channel, in the owner's chat,
 gets an answer: `/help`, the usage text of `/check`, or "Not a command". Others get nothing, so the bot
-does not tell strangers that it exists. The `/help` text is fixed: the
+does not tell strangers that it exists. A command with the name of another
+bot gets nothing either, also from an approver, once the listener knows its
+own name (before that, an approver gets the usage text or "Not a
+command"). The `/help` text is fixed: the
 commands, the instance names and the `pullgate status` commands. It holds
 no secret, no path and nothing about the host beyond the instance names,
 which every question shows too (with the `host` value). It never repeats the text of a message.
