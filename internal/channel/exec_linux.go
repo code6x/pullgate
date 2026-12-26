@@ -82,19 +82,16 @@ func (e *Exec) Prepare(ctx context.Context) (*Prepared, error) {
 		return nil, err
 	}
 	UseRunningBinary(cat)
+	if err := plugin.ChannelEntry(cat, ch); err != nil {
+		return nil, err
+	}
 	ent := cat.Find(ch.Plugin)
 	chUser := lc.ChannelUser(i)
-	if ent != nil && i > 0 {
+	if i > 0 {
 		// Every channel but the first runs as the user of its
 		// [[channel]], also when two channels use one plugin (DESIGN.md
 		// section 30, "More than one channel").
 		ent.User, ent.Users = chUser, nil
-	}
-	switch {
-	case ent == nil:
-		return nil, fmt.Errorf("the channel %s names the plugin %s, which is not in the catalog %s. Fix: add a [[plugin]] with this id and type = %q", name, ch.Plugin, cat.Path, Type)
-	case ent.Type != Type:
-		return nil, fmt.Errorf("the channel %s names the plugin %s, which is of the type %q, not %q. Fix: name a channel plugin in listener.toml", name, ch.Plugin, ent.Type, Type)
 	}
 	others, err := plugin.HostUsers(e.ConfigDir, e.UID)
 	if err != nil {

@@ -278,6 +278,10 @@ func (e *Env) driftNotice(rec *state.Drift, now time.Time, text string, button b
 		e.Log.Warn("drift_notices_per_day reached; no notice", "limit", e.Cfg.Limits.DriftNoticesPerDay)
 		return false
 	}
+	if err := e.badChannels[e.allChannels()[0].Name]; err != nil {
+		e.Log.Error("no drift notice: the first channel is refused; a later drift run sends it", "err", err)
+		return false
+	}
 	m := spool.Message{Kind: spool.KindNotice, Text: e.head() + "\n" + text}
 	// The approvers of the instance on the channel: whose tap root takes,
 	// so that the channel leaves the button for them when someone else

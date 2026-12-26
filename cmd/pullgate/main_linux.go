@@ -545,6 +545,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			log.Error("config", "err", err)
 			return 78
 		}
+		if ch := cfg.Channels[0]; ch.Plugin != config.ChannelTelegram {
+			log.Error("config: pullgate listen is the Telegram listener of older units, but the first [[channel]] is another plugin. Fix: use the pullgate-listen.service of this version, which runs pullgate channel-exec", "channel", ch.Name, "plugin", ch.Plugin)
+			return 78
+		}
 		if euid == 0 {
 			log.Error("the listener must not run as root (rule 4). Fix: run it as its own user, like the example unit")
 			return 78
@@ -782,9 +786,17 @@ func recipeUpdate(ctx context.Context, log *slog.Logger, args []string, configDi
 	return 0
 }
 
+// badChannels is plugin.BadChannels for the files of this host.
+func badChannels(configDir string, euid uint32) func(*config.Listener) map[string]error {
+	return func(l *config.Listener) map[string]error { return plugin.BadChannels(configDir, euid, l) }
+}
+
 func done(log *slog.Logger, res string, err error) int {
 	if err != nil {
 		log.Error("failed", "result", res, "err", err)
+		if refused := (*plugin.RefusedError)(nil); errors.As(err, &refused) {
+			return 78 // the config of the host, as in the checks before
+		}
 		return 1
 	}
 	log.Info("done", "result", res)
@@ -829,6 +841,7 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 	u := &selfupdate.Updater{
 		Level:        level,
 		Reload:       reload,
+		BadChannels:  badChannels(filepath.Dir(path), euid),
 		Counts:       passkey.Counts{Dir: stateDir},
 		Base:         cfg.Updates.TestServer,
 		Cfg:          cfg,

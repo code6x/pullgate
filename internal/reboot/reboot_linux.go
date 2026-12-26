@@ -23,6 +23,7 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/hostcheck"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -92,8 +93,12 @@ type Rebooter struct {
 	Level string
 	// Reload reads Cfg and Level again under the lock. A nil Cfg refuses
 	// every request and decision.
-	Reload    func() (*config.Listener, string)
-	StateBase string // /var/lib/pullgate
+	Reload func() (*config.Listener, string)
+	// BadChannels returns the error of each channel of listener.toml
+	// whose plugin is refused (plugin.BadChannels). It is asked under the
+	// lock, after Reload. nil: none is.
+	BadChannels func(*config.Listener) map[string]error
+	StateBase   string // /var/lib/pullgate
 	// ConfigDir is /etc/pullgate: its instance configs count as
 	// instances too, also those that listener.toml does not list.
 	ConfigDir string
@@ -269,6 +274,9 @@ func (r *Rebooter) Run(ctx context.Context) (Result, error) {
 		r.Cfg = lc
 		r.noConfig = lc == nil
 	}
+	if err := r.refuseChannels(); err != nil {
+		return "", err
+	}
 	st, err := r.load()
 	if err != nil {
 		// Take the request, so the path unit does not start this again
@@ -318,6 +326,35 @@ func (r *Rebooter) Run(ctx context.Context) (Result, error) {
 		return nres, err
 	}
 	return res, nil
+}
+
+// refuseChannels looks at the plugin of every channel, under the lock
+// (DESIGN.md section 30): a refused one is taken out of Channels and out
+// of the open question, and what it wrote is removed, so that it never
+// counts later. A refused first channel is an error.
+func (r *Rebooter) refuseChannels() error {
+	if r.BadChannels == nil || r.noConfig || r.Cfg == nil || len(r.Channels) == 0 {
+		return nil // with no listener.toml every decision is refused
+	}
+	bad := r.BadChannels(r.Cfg)
+	if len(bad) == 0 {
+		return nil
+	}
+	plugin.DropRefused(r.Log, r.Channels[0].Spool.Base, spool.RebootName, r.Cfg, bad)
+	r.Channels = slices.DeleteFunc(slices.Clone(r.Channels), func(c Channel) bool { return bad[c.Name] != nil })
+	if st, err := r.load(); err != nil {
+		r.Log.Error("the question of a refused channel cannot be closed", "err", err)
+	} else if q := st.Question; q != nil {
+		q.Channels = plugin.StillAsked(q.Channels, r.Cfg, bad)
+		if len(q.Channels) == 0 {
+			r.Log.Warn("the reboot question is closed: every channel that got it is refused", "question", q.ID)
+			st.Question = nil
+		}
+		if err := r.save(st); err != nil {
+			return err
+		}
+	}
+	return plugin.FirstRefused(r.Cfg, bad)
 }
 
 // requests are the valid /reboot requests of one start.

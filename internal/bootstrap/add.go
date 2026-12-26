@@ -26,6 +26,9 @@ func (o *Options) loadPaired() (*config.Listener, error) {
 	if err != nil {
 		return nil, fmt.Errorf("--add needs a host that is paired already, with a good %s: %w. Nothing was written. Fix: run pullgate doctor and fix what it says, or run bootstrap without --add to pair again", o.listenerPath(), err)
 	}
+	if l.Channels[0].Plugin != config.ChannelTelegram {
+		return l, nil // its secret is not a bot token; pullgate doctor checks it
+	}
 	if _, err := os.Lstat(filepath.Join(o.EtcDir, "bot-token")); err != nil {
 		return nil, fmt.Errorf("--add: %s is missing: %w. Nothing was written. Fix: run bootstrap without --add to pair again", filepath.Join(o.EtcDir, "bot-token"), err)
 	}

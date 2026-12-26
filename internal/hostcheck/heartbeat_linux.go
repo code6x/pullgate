@@ -112,6 +112,9 @@ func (r *Runner) ping(ctx context.Context, file, done string) string {
 // file: the units of the listener hide /proc/sys (ProcSubset=pid), so it
 // cannot read the boot ID.
 func (r *Runner) listenerAlive(ctx context.Context) (bool, string) {
+	if r.Refused != nil {
+		return false, "nobody can approve: the first channel is refused: " + r.Refused.Error()
+	}
 	active := r.ListenerActive
 	if active == nil {
 		active = systemctlActive

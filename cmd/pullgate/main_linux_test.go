@@ -2,6 +2,8 @@ package main
 
 import (
 	"bytes"
+	"io"
+	"log/slog"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -9,6 +11,7 @@ import (
 	"syscall"
 	"testing"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -208,5 +211,56 @@ func TestListenerAcceptUsage(t *testing.T) {
 		if code, _, _ := runArgs(t, args...); code != 2 && code != 64 {
 			t.Errorf("%v: exit %d", args, code)
 		}
+	}
+}
+
+// TestListenOnlyForTelegram: pullgate listen, of the units from before
+// channel-exec, is the Telegram listener: it does not start for another
+// first channel, whose secret and settings it would not know.
+func TestListenOnlyForTelegram(t *testing.T) {
+	dir := testgit.PrivateDir(t)
+	p := filepath.Join(dir, "listener.toml")
+	if err := os.WriteFile(p, []byte("instances = [\"config-repo\"]\n[[channel]]\nname = \"room\"\nplugin = \"example.chat/channel-room\"\nsecret_file = \"/etc/pullgate/room-key\"\n[[approver]]\nname = \"owner\"\nchannel = \"room\"\nid = \"@owner:chat.example.com\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code, _, errOut := runArgs(t, "listen", "--config", p, "--trust-own-config")
+	if code != 78 || !strings.Contains(errOut, "example.chat/channel-room") || !strings.Contains(errOut, "Fix: ") {
+		t.Fatalf("exit %d, %s", code, errOut)
+	}
+}
+
+// TestEveryCommandChecksThePlugins: reboot and add get the check of the
+// channel plugins (with none, a refused channel would count), and it
+// reads the catalog of this host's config folder. The end-to-end test
+// covers run, apply and update.
+func TestEveryCommandChecksThePlugins(t *testing.T) {
+	dir := testgit.PrivateDir(t)
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "listener.toml"), []byte("instances = [\"config-repo\"]\n[[channel]]\nname = \"room\"\nplugin = \"example.chat/channel-room\"\n[[approver]]\nname = \"owner\"\nchannel = \"room\"\nid = \"@owner:chat.example.com\"\n[updates]\nlistener_user = \""+u.Username+"\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log, euid := slog.New(slog.DiscardHandler), uint32(os.Geteuid())
+	r, err := rebooter(log, dir, dir, dir, euid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := adder(log, dir, dir, dir, euid, io.Discard, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, bad := range map[string]func(*config.Listener) map[string]error{"reboot": r.BadChannels, "add": a.BadChannels} {
+		if bad == nil {
+			t.Fatalf("%s does not check the plugins of the channels", name)
+		}
+		if err := bad(r.Cfg)["room"]; err == nil || !strings.Contains(err.Error(), "not in the catalog") {
+			t.Fatalf("%s: %v", name, err)
+		}
+	}
+	h, err := hostRunner(log, dir, dir, euid)
+	if err != nil || h.Refused == nil {
+		t.Fatalf("host-check: %v, refused %v", err, h.Refused)
 	}
 }

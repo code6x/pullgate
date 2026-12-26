@@ -43,10 +43,13 @@ func (a *Accept) Run(ctx context.Context) error {
 		return errors.New("it asks a question, so it needs a terminal. Nothing was recorded. Fix: run it by hand, as root, in a terminal")
 	}
 	p := filepath.Join(a.EtcDir, "listener.toml")
-	shown, h, err := a.read(p)
+	shown, h, lc, err := a.read(p)
 	if err != nil {
 		return err
 	}
+	// Bootstrap recorded the bot token that it wrote. The secret of
+	// another plugin is not from bootstrap: nothing compares it.
+	dropToken := lc.Channels[0].Plugin != config.ChannelTelegram
 	recorded := func() (map[string]string, bool, error) {
 		entries, err := owned.Load(a.StateDir, a.UID)
 		if err != nil {
@@ -73,6 +76,9 @@ func (a *Accept) Run(ctx context.Context) error {
 	}
 	a.say("%s differs from what bootstrap recorded. These are all its settings now, without its comments and without [updates], [host_check], [reboot] and [add], which are never compared:\n\n%s", p, visible(text))
 	a.say("Check every [[channel]], [[approver]] and [[passkey]] (in the old form: owner_id and chat_id): these people may approve commits that run as root. If you did not make this edit yourself, answer no, and find what wrote the file.")
+	if dropToken {
+		a.say("The first channel is not Telegram, so %s holds the secret of another plugin: with yes, pullgate does not compare that file any more.", filepath.Join(a.EtcDir, "bot-token"))
+	}
 	_, _ = fmt.Fprint(a.Out, "Record it as it is now? Type yes: ")
 	answer, err := readLine(ctx, a.In)
 	if err != nil || strings.TrimSpace(answer) != "yes" {
@@ -82,7 +88,7 @@ func (a *Accept) Run(ctx context.Context) error {
 	if err := o.withUpdateLock(ctx, func() error {
 		// Under the lock of every write of the file: only the bytes that
 		// were shown are recorded.
-		now, _, err := a.read(p)
+		now, _, _, err := a.read(p)
 		if err != nil {
 			return err
 		}
@@ -94,6 +100,9 @@ func (a *Accept) Run(ctx context.Context) error {
 			return err
 		}
 		entries["listener.toml"] = h
+		if dropToken {
+			delete(entries, "bot-token")
+		}
 		if err := owned.Save(a.StateDir, entries); err != nil {
 			// Its own fix names pullgate bootstrap, which would write
 			// listener.toml new.
@@ -116,16 +125,17 @@ func (a *Accept) say(format string, args ...any) {
 
 // read is listener.toml after the checks of the loader (its keys, its
 // values, its owner and mode) and of the baseline (no link, safe folders),
-// and its hash. The three reads must be of the same content.
-func (a *Accept) read(p string) ([]byte, string, error) {
-	fail := func(err error) ([]byte, string, error) {
-		return nil, "", fmt.Errorf("%s is not accepted: %w. Nothing was recorded. Fix: correct the file, and check it with pullgate doctor", p, err)
+// its hash, and what it says. The three reads must be of the same content.
+func (a *Accept) read(p string) ([]byte, string, *config.Listener, error) {
+	fail := func(err error) ([]byte, string, *config.Listener, error) {
+		return nil, "", nil, fmt.Errorf("%s is not accepted: %w. Nothing was recorded. Fix: correct the file, and check it with pullgate doctor", p, err)
 	}
 	b, err := os.ReadFile(p) //nolint:gosec // root's own config folder; its owner and mode are checked below
 	if err != nil {
 		return fail(err)
 	}
-	if _, err := config.LoadListenerForUpdate(p, a.UID); err != nil {
+	lc, err := config.LoadListenerForUpdate(p, a.UID)
+	if err != nil {
 		return fail(err)
 	}
 	h, err := owned.ListenerHash(b)
@@ -139,7 +149,7 @@ func (a *Accept) read(p string) ([]byte, string, error) {
 	if fh != owned.Hash(b) {
 		return fail(errors.New("it changed while it was read"))
 	}
-	return b, h, nil
+	return b, h, lc, nil
 }
 
 // visible is text with every character that a terminal does not show as

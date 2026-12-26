@@ -34,6 +34,7 @@ import (
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/passkey"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/source"
 	"github.com/code6x/pullgate/internal/source/sourcegithub"
 	"github.com/code6x/pullgate/internal/spool"
@@ -142,6 +143,10 @@ type Updater struct {
 	// updates (from the files on the disk then). A nil Cfg refuses every
 	// decision.
 	Reload func() (*config.Listener, string)
+	// BadChannels returns the error of each channel of listener.toml
+	// whose plugin is refused (plugin.BadChannels). It is asked under the
+	// lock, after Reload. nil: none is.
+	BadChannels func(*config.Listener) map[string]error
 	// noConfig: Reload could not read listener.toml; every decision and
 	// request is refused.
 	noConfig bool
@@ -412,6 +417,10 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		// the agent, and a repaired file must count again.
 		u.noConfig = lc == nil
 	}
+	dropped, rerr := u.refuseChannels()
+	if rerr != nil {
+		return "", rerr
+	}
 	st, err := u.load()
 	if err != nil {
 		// Remove the request, so the path unit does not start this again
@@ -515,7 +524,7 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		}
 		return u.look(ctx, st, true)
 	}
-	if len(approvals) > 0 || len(bad) > 0 || u.hasCheck() {
+	if len(approvals) > 0 || len(bad) > 0 || dropped > 0 || u.hasCheck() {
 		// Started for a tap or for a bad or refused request, or a request
 		// came in the meantime (the path unit starts again for it): not
 		// the daily look. So a refused /update makes root look for
@@ -523,6 +532,38 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		return ResNothing, nil
 	}
 	return u.look(ctx, st, false)
+}
+
+// refuseChannels looks at the plugin of every channel, under the lock
+// (DESIGN.md section 30): a refused one is taken out of Channels and out
+// of the open question, and what it wrote is removed, so that it never
+// counts later. It returns how many files it removed. A refused first
+// channel is an error.
+func (u *Updater) refuseChannels() (dropped int, err error) {
+	if u.BadChannels == nil || u.noConfig || u.Cfg == nil {
+		return 0, nil // with no listener.toml every decision is refused
+	}
+	bad := u.BadChannels(u.Cfg)
+	if len(bad) == 0 {
+		return 0, nil
+	}
+	in, ck := plugin.DropRefused(u.Log, u.Spool.Base, spool.SelfName, u.Cfg, bad)
+	u.Channels = slices.DeleteFunc(slices.Clone(u.Channels), func(c Channel) bool { return bad[c.Name] != nil })
+	if st, err := u.load(); err != nil {
+		u.Log.Error("the question of a refused channel cannot be closed", "err", err)
+	} else if q := st.Question; q != nil {
+		left := plugin.StillAsked(q.Channels, u.Cfg, bad)
+		if len(left) == 0 {
+			u.Log.Warn("the update question is closed: every channel that got it is refused", "question", q.ID)
+			st.Question = nil
+		} else {
+			q.Channels = left
+		}
+		if err := u.save(st); err != nil {
+			return in + ck, err
+		}
+	}
+	return in + ck, plugin.FirstRefused(u.Cfg, bad)
 }
 
 // expire closes the open question when its time is up.

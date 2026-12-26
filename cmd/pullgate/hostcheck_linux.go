@@ -17,6 +17,7 @@ import (
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/hostcheck"
 	"github.com/code6x/pullgate/internal/listener"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -34,7 +35,8 @@ func hostRunner(log *slog.Logger, configDir, stateDir string, euid uint32) (*hos
 	}
 	host, _ := os.Hostname()
 	return &hostcheck.Runner{
-		Cfg: lc.HostCheck, Instances: lc.Instances, AliveFile: listener.AliveFile(lc.StateFile),
+		Refused: plugin.FirstRefused(lc, plugin.BadChannels(configDir, euid, lc)),
+		Cfg:     lc.HostCheck, Instances: lc.Instances, AliveFile: listener.AliveFile(lc.StateFile),
 		StateBase: stateDir, Spool: spool.Dirs{Base: lc.SpoolDir, Name: spool.HostName},
 		Owners: owners, UID: euid, Host: host, Log: log,
 		Approver: func(id string) (string, bool) {

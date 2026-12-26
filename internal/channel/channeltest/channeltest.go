@@ -65,6 +65,7 @@ type Harness struct {
 	ID         string   // the plugin ID
 	Program    string   // the plugin program; the suite copies it to a safe folder
 	Args       []string // its fixed arguments before the operation
+	Version    string   // the version that its describe gives; "" is "test"
 	Settings   map[string]any
 	SecretFile string
 	Chat       Chat
@@ -98,6 +99,9 @@ type suite struct {
 // Run runs the conformance suite on h.
 func Run(t *testing.T, h Harness) {
 	t.Helper()
+	if h.Version == "" {
+		h.Version = "test"
+	}
 	if h.Wait == 0 {
 		h.Wait = 15 * time.Second
 	}
@@ -137,8 +141,8 @@ func setup(t *testing.T, h Harness) *suite {
 	for _, a := range h.Args {
 		args += fmt.Sprintf("%q, ", a)
 	}
-	cat := fmt.Sprintf("[[plugin]]\nid = %q\ntype = %q\npath = %q\nargs = [%s]\nversion = \"test\"\nsha256 = %q\ntimeout = \"5s\"\nuser = %q\n",
-		h.ID, channel.Type, p, strings.TrimSuffix(args, ", "), hex.EncodeToString(sum[:]), me.Username)
+	cat := fmt.Sprintf("[[plugin]]\nid = %q\ntype = %q\npath = %q\nargs = [%s]\nversion = %q\nsha256 = %q\ntimeout = \"5s\"\nuser = %q\n",
+		h.ID, channel.Type, p, strings.TrimSuffix(args, ", "), h.Version, hex.EncodeToString(sum[:]), me.Username)
 	cp := filepath.Join(dir, plugin.File)
 	if err := os.WriteFile(cp, []byte(cat), 0o600); err != nil { //nolint:gosec // the test's own folder
 		t.Fatal(err)

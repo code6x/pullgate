@@ -107,6 +107,10 @@ type Runner struct {
 	// Approver is the name of the approver id of the first channel, which
 	// gets the notices of the host check. nil refuses every /host.
 	Approver func(id string) (name string, ok bool)
+	// Refused is why the plugin of the first channel is refused
+	// (plugin.BadChannels), or nil. Then nobody can approve, so the
+	// listener counts as not alive, and it gets no notice and no answer.
+	Refused error
 	// AliveFile is the listener's alive file (listener.AliveFile).
 	AliveFile string
 	StateBase string     // /var/lib/pullgate
@@ -556,6 +560,10 @@ func (r *Runner) noticeRoom(rec *state.HostCheck, now time.Time) bool {
 func (r *Runner) notice(rec *state.HostCheck, now time.Time, trigger string) bool {
 	recent := recentNotices(rec, now)
 	rec.Notices = recent
+	if r.Refused != nil {
+		r.Log.Error("no host check notice: the first channel is refused; a later run sends it", "err", r.Refused)
+		return false
+	}
 	if len(recent) >= r.Cfg.NoticesPerDay {
 		r.Log.Warn("notices_per_day of [host_check] reached; no notice now, a later run sends it", "limit", r.Cfg.NoticesPerDay)
 		return false

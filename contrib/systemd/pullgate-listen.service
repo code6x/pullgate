@@ -12,7 +12,7 @@
 # and runs the channel from the checked file.
 # Make the user first: useradd --system --no-create-home pullgate
 [Unit]
-Description=pullgate approval channel (Telegram)
+Description=pullgate approval channel (the first of listener.toml)
 After=network-online.target
 Wants=network-online.target
 

@@ -22,7 +22,10 @@ var resolveOwners = ResolveOwners
 // listener.toml) and its own user. As root: no two channels share a uid
 // or a group, and no channel is, or shares a uid or group with, a check
 // user of any instance of the host. So with more than one channel, a
-// config of the host that cannot be read stops run and apply.
+// config of the host that cannot be read stops run and apply. A channel
+// whose plugin does not pass its checks (plugin.BadChannels) keeps its
+// place here, but it gets no message and decides nothing: run and apply
+// look again under the lock (refuseChannels).
 func (e *Env) UseChannels(l *config.Listener) error {
 	e.privateFirst = nil
 	e.unserved = l != nil && !slices.Contains(l.Instances, e.Cfg.Name)
@@ -33,7 +36,19 @@ func (e *Env) UseChannels(l *config.Listener) error {
 			}
 		}
 	}
-	if l == nil || len(l.Channels) <= 1 {
+	e.listener, e.badChannels = l, nil
+	if l == nil || len(l.Channels) == 0 {
+		e.Channels, e.configured = nil, 0
+		return nil
+	}
+	e.checkPlugins = func() map[string]error {
+		return plugin.BadChannels(filepath.Dir(e.Cfg.Path), e.UID, l)
+	}
+	e.badChannels = e.checkPlugins()
+	for name, err := range e.badChannels {
+		e.Log.Error("a channel is refused: its plugin did not pass its checks. It gets no message", "channel", name, "err", err)
+	}
+	if len(l.Channels) == 1 {
 		e.Channels, e.configured = nil, 0
 		return nil
 	}
