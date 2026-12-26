@@ -1598,6 +1598,12 @@ checks the question, a refused choice, the apply and the report there; and
 that a plugin that is not in the catalog, has another type or another
 SHA-256 does not start, and that root then asks and applies nothing.
 
+`test/git/oldest.sh` (CI job `oldest-git`) runs the tests of
+`internal/gitx` with the oldest git that the README names (section 6): git
+2.32.7, in an Alpine container that is pinned by its digest. The script
+fails when the container has another version, when a test is skipped, and
+when `MinVersion` in the code is not the version that it tests.
+
 The tests of `install.sh` (`install_linux_test.go`, at the root) run the
 script with `/bin/sh` against a fake release: a fake `curl`, `uname`, `gh`
 and `pullgate`. They never use the network. They show that the script
