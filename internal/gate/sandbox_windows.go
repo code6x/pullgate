@@ -22,6 +22,7 @@ import (
 // The folder and the limits of a check or summary on Windows.
 const (
 	sandboxPrefix    = "pullgate-check-" // of the folder of a run
+	applyPrefix      = "pullgate-apply-" // of the TEMP folder of apply or health
 	sandboxMemory    = 1 << 30
 	sandboxProcesses = 256
 )
@@ -47,19 +48,17 @@ func (e *Env) runSandboxed(parent context.Context, argv []string, c cmdEnv) (tex
 			err = notEnded(cerr, err)
 		}
 		if base != "" {
-			e.removeSandbox(base)
+			e.removeTemp(base)
 		}
 	}()
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
 		return "", false, fmt.Errorf("find Windows PowerShell: %w. Fix: check the Windows installation", err)
 	}
-	win := filepath.Dir(system)
-	var r [16]byte
-	if _, err := rand.Read(r[:]); err != nil {
+	dir, err := randomTemp(system, sandboxPrefix)
+	if err != nil {
 		return "", false, err
 	}
-	dir := filepath.Join(win, "Temp", sandboxPrefix+hex.EncodeToString(r[:]))
 	if err := account.MkdirFor(dir, false); err != nil {
 		return "", false, err
 	}
@@ -68,21 +67,13 @@ func (e *Env) runSandboxed(parent context.Context, argv []string, c cmdEnv) (tex
 	if err != nil {
 		return "", false, fmt.Errorf("copy the files for the check: %w. Fix: check that the disk is not full", err)
 	}
-	data, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	usual, err := usualEnv(system, work)
 	if err != nil {
 		return "", false, err
 	}
-	programs, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
-	if err != nil {
-		return "", false, err
-	}
-	env := append(e.environ(in),
-		"ProgramData="+data, "ProgramFiles="+programs,
-		"PATH="+system+";"+win+";"+filepath.Join(system, "WindowsPowerShell", "v1.0"),
+	env := append(append(e.environ(in), usual...),
 		"PSModulePath="+filepath.Join(system, "WindowsPowerShell", "v1.0", "Modules"),
-		"PATHEXT=.COM;.EXE;.BAT;.CMD", "ComSpec="+filepath.Join(system, "cmd.exe"),
-		"SystemRoot="+win, "windir="+win, "SystemDrive="+filepath.VolumeName(win),
-		"TEMP="+work, "TMP="+work, "USERPROFILE="+work, "HOME="+work, "APPDATA="+work, "LOCALAPPDATA="+work)
+		"USERPROFILE="+work, "HOME="+work, "APPDATA="+work, "LOCALAPPDATA="+work)
 	ctx, cancel := context.WithTimeout(parent, e.Cfg.Commands.CheckTimeout.Duration)
 	defer cancel()
 	out := &capBuf{}
@@ -116,6 +107,16 @@ func notEnded(cerr, err error) error {
 	return fmt.Errorf("%w (the command: %v)", cerr, err) //nolint:errorlint // hidden on purpose
 }
 
+// randomTemp is a new name in the Temp folder of Windows. Nobody can guess
+// it, so nobody can make the folder first.
+func randomTemp(system, prefix string) (string, error) {
+	var r [16]byte
+	if _, err := rand.Read(r[:]); err != nil {
+		return "", err
+	}
+	return filepath.Join(filepath.Dir(system), "Temp", prefix+hex.EncodeToString(r[:])), nil
+}
+
 // CleanSandboxes removes the folders of runs that a crash or a power cut
 // left. The agent calls it at its start, before any run.
 func CleanSandboxes(log *slog.Logger) {
@@ -123,17 +124,21 @@ func CleanSandboxes(log *slog.Logger) {
 	if err != nil {
 		return
 	}
-	left, _ := filepath.Glob(filepath.Join(filepath.Dir(system), "Temp", sandboxPrefix+"*"))
-	for _, dir := range left {
-		if err := winsecure.RemoveAll(dir); err != nil {
-			log.Warn("the folder of a check stays. Fix: remove it as an administrator", "dir", dir, "err", err)
+	for _, prefix := range []string{sandboxPrefix, applyPrefix} {
+		left, _ := filepath.Glob(filepath.Join(filepath.Dir(system), "Temp", prefix+"*"))
+		for _, dir := range left {
+			if err := winsecure.RemoveAll(dir); err != nil {
+				log.Warn(tempStays, "dir", dir, "err", err)
+			}
 		}
 	}
 }
 
-// removeSandbox removes the folder of a run. Windows can keep a file of a
+const tempStays = "the folder of a run stays. Fix: remove it as an administrator"
+
+// removeTemp removes the folder of a run. Windows can keep a file of a
 // program for a moment after it ended.
-func (e *Env) removeSandbox(base string) {
+func (e *Env) removeTemp(base string) {
 	var err error
 	for range 20 {
 		if err = winsecure.RemoveAll(base); err == nil {
@@ -141,7 +146,7 @@ func (e *Env) removeSandbox(base string) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	e.Log.Warn("the folder of a check stays. Fix: remove it as an administrator", "dir", base, "err", err)
+	e.Log.Warn(tempStays, "dir", base, "err", err)
 }
 
 // sandboxFiles copies what a command may read into base, and makes its

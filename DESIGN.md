@@ -928,9 +928,9 @@ of these hold, else it writes nothing:
 - the text is exactly `/check` (a request for every instance in
   `instances`) or exactly `/check NAME`, with one space and a NAME that is
   in `instances`. Nothing before, after or between: no second word, no new
-  line, no `@`. So `/check@otherbot` does nothing. The listener does not
-  know its own bot name, so it refuses `/check@` for its own name too (in a
-  private chat Telegram sends `/check` without it).
+  line. In a group, a tap on the menu sends `/check@my_pullgate_bot`: the
+  listener takes its own name off before this check, and
+  `/check@otherbot` does nothing ("The bot's name in a command", below).
 
 Then it replies "Checking NAME…" to the message. A second `/check` for the
 same instance from the same sender within 10 seconds writes nothing and gets "a check was asked
@@ -954,9 +954,37 @@ text of the owner in the chat that is not a command (does not start with
 most once per minute (in memory), so a stuck client or a long paste cannot
 fill the chat. A message of another user, or in another chat, or an
 edited message, gets no answer, so the bot does not tell strangers that it
-exists. The listener
+exists. A command for another bot gets no answer either, once the listener
+knows its own name. The listener
 never logs the text of a message: only why it was ignored and the sender
 ID.
+
+**The bot's name in a command** (code6x/pullgate#261). In a group,
+Telegram adds the bot's name to a command that comes from a tap on the
+menu: `/check@my_pullgate_bot`. The listener asks Telegram for its own
+name with `getMe`, before it reads the first messages. The name never
+comes from a message. Before every other check of a message, it looks at
+the first word:
+
+- `/COMMAND@NAME` with its own name (upper and lower case are the same):
+  it takes `@NAME` off and keeps the rest of the text as it came. So
+  `/check@my_pullgate_bot config-repo` is `/check config-repo`. All
+  checks come after that, and they are the same as for a command without
+  the name: the approver, the chat, not edited, the exact text.
+- `/COMMAND@NAME` with any other name (also the own name with a typing
+  mistake) is for another bot. It writes no request and sends no answer,
+  also to an approver.
+- No `@` in the first word, or nothing after it: the text stays as it
+  came.
+
+When `getMe` fails (it has a limit of 10 seconds), the listener logs only
+the first failure and goes on. It asks again between two reads of the
+messages, at most once a minute, until it knows the name. In that time it
+cannot tell its own name from the name of another bot, so it refuses every
+command with a name (fail closed): it writes no request, and an approver
+in the chat gets the usage text of `/check` or "Not a command". A command
+without a name works as always. A name that is known is not asked again:
+after a change of the bot's username, restart the listener.
 
 **One command table, and the menu** (code6x/pullgate#69). The command
 handling, the `/help` list and the menu that Telegram shows when the owner
@@ -973,9 +1001,9 @@ count, for the instances whose `approvers` hold that approver. Both calls have
 a 30 second limit. A failure (also "chat not found") is logged once and
 never stops the listener; the next start tries again. The menu shows only
 names and fixed texts; it holds no instance name and nothing of the host.
-A tap on a menu entry sends the bare command, so the text of a command
-that needs NAME says so, and the bare command answers with the list of
-instances.
+A tap on a menu entry sends the command without an instance (in a group
+with the bot's name, above), so the text of a command that needs NAME says
+so, and without NAME it answers with the list of instances.
 
 The command to ask again is `/ask_again`, as Telegram allows no `-` in a
 command name. `/ask-again` stays as an alias that is never shown. The
@@ -5782,7 +5810,7 @@ does not allow `/update`. The flag lives only in root's `listener.toml`:
 an instance config, a recipe or a commit cannot set it (rule 1).
 
 **The listener** handles `/reboot` as `/update`: only exactly `/reboot`
-(no words, no `@bot`, no new line), from an approver of the channel with
+(no words, no name of another bot, no new line), from an approver of the channel with
 `reboot = true`, in the chat of the channel, not edited. It writes the
 check request `_reboot/check/request` with the fixed command `reboot`
 and the approver's ID; nothing else from the message. At most one in 10
@@ -6700,6 +6728,31 @@ level, approvers and texts. What is different on Windows:
   running one is offered, and it is compared again at the tap.
 - The first version with `/update` must be installed with `install.ps1`.
 
+### `apply` and `health`
+
+They run as SYSTEM after a tap, with Windows PowerShell and the script of
+the protected folder. The environment is the `PULLGATE_*` variables of
+section 11, plus the ones that Windows and most programs need:
+
+- `PATH`: `System32`, the Windows folder and the folder of Windows
+  PowerShell; `PATHEXT`: `.COM;.EXE;.BAT;.CMD`; `ComSpec`.
+- `SystemRoot`, `windir`, `SystemDrive`, `ProgramData`, `ProgramFiles`.
+- `TEMP` and `TMP`: a new folder for each run,
+  `%SystemRoot%\Temp\pullgate-apply-RANDOM`. Only SYSTEM and Administrators
+  can use it, because every user can create files in `%SystemRoot%\Temp`.
+  The agent removes it after the run, and at its start the ones that a
+  crash left.
+
+The values come from Windows, never from the environment of the agent.
+There is no `USERPROFILE` and no `APPDATA`. `check` and `summary` get the
+same list, with their own folder for `TEMP`, `TMP`, `USERPROFILE`, `HOME`,
+`APPDATA` and `LOCALAPPDATA`, and `PSModulePath` with only the modules of
+Windows.
+Without `PATHEXT` a script can run no program: PowerShell sets a missing one
+to `.CPL`, and then it takes `icacls.exe` for a document. pullgate 0.19.1
+and older gave `apply` and `health` only `PATH` (`System32`) and
+`SystemRoot`.
+
 ### `check` and `summary`
 
 They run before the question, as on Linux: a failed check means no
@@ -6713,11 +6766,16 @@ each run the agent makes a sandbox and removes it after:
   profile and no entry in the list of users, and nothing on the PC names
   its SID. No later run has the same one.
 - **A restricted token** of it: every privilege but
-  `SeChangeNotifyPrivilege` is removed, the groups of a logon at the PC
-  (INTERACTIVE and others) and Administrators only deny, and the integrity
-  is low. The agent reads the token back, and refuses one with another
-  user, another group, another privilege or a higher integrity. A group
-  counts also when it is disabled, unless it only denies.
+  `SeChangeNotifyPrivilege` is removed, and the integrity is low. Only
+  these groups stay on: Everyone, LOCAL, Authenticated Users, This
+  Organization, Users, and those of the logon itself (its logon SID, the
+  type of authentication, the domain of virtual accounts). Every other
+  group only denies: INTERACTIVE and the like, Administrators, and each
+  group of the PC that the account is in through another group (on some
+  PCs, INTERACTIVE is in Performance Log Users). The agent reads the token
+  back, and refuses one with another user, another group, another privilege
+  or a higher integrity. A group counts also when it is disabled, unless it
+  only denies.
 - **Its own folder**, `%SystemRoot%\Temp\pullgate-check-RANDOM`: SYSTEM and
   Administrators have full access, the account can only read, nobody else
   has access. It holds copies of the new and the old tree, the list of the
