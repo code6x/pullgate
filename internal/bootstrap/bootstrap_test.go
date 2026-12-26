@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/pairing"
 	"github.com/code6x/pullgate/internal/telegram/faketg"
 	"github.com/code6x/pullgate/internal/testgit"
 )
@@ -172,7 +173,7 @@ func TestPairWrongCode(t *testing.T) {
 	if code == wrong {
 		wrong = "11111111"
 	}
-	for i := 0; i < MaxWrong; i++ {
+	for i := 0; i < pairing.MaxWrong; i++ {
 		f.tg.Say(666, 666, wrong, false)
 	}
 	f.tg.Say(owner, owner, code, false) // too late: the pairing stopped

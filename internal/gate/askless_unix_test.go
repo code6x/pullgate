@@ -349,3 +349,33 @@ func TestCheckExit3InTheBrokenStateIsAFailedCheck(t *testing.T) {
 		t.Fatalf("mark: %+v", m)
 	}
 }
+
+// TestExpiredInSleep: a question that expired while the host slept is
+// asked again at once, with a new code. One that expired before the sleep
+// is not.
+func TestExpiredInSleep(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		sleep time.Duration // from the question to the start of the sleep
+		want  Result
+	}{{"in the sleep", 30 * time.Minute, Sent}, {"before the sleep", 90 * time.Minute, Nothing}} {
+		f := newFixture(t, ``, "[limits]\napproval_ttl = \"1h\"\n")
+		f.commit("first", "one", nil)
+		f.run()
+		old := f.ask()
+		from, to := f.now.Add(tc.sleep), f.now.Add(9*time.Hour)
+		f.setup = func(e *Env) { e.Asleep = func(at time.Time) bool { return at.After(from) && at.Before(to) } }
+		f.load()
+		f.now = f.now.Add(9 * time.Hour)
+		f.tap(old.Code, "apply")
+		if r := f.apply(); r == Applied {
+			t.Fatalf("%s: the old code still counts", tc.name)
+		}
+		if r := f.run(); r != tc.want {
+			t.Fatalf("%s: %s, not %s", tc.name, r, tc.want)
+		}
+		if tc.want == Sent && f.ask().Code == old.Code {
+			t.Fatalf("%s: the same code again", tc.name)
+		}
+	}
+}
