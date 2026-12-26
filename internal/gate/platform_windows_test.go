@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -47,7 +49,7 @@ func TestWindowsPowerShell(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := windowsScript(t, root, "apply script.ps1", "param([string]$Value)\nif ($Value -ne 'one argument' -or $Env:PULLGATE_SHA -ne 'example') { exit 4 }\n[Console]::Out.WriteLine('applied')\n")
-	e := &Env{WindowsRoot: root, Cfg: &config.Instance{Name: "example"}}
+	e := &Env{WindowsRoot: root, Cfg: &config.Instance{Name: "example"}, Log: slog.New(slog.NewTextHandler(t.Output(), nil))}
 	ctx, cancel := context.WithTimeout(context.Background(), powerShellLimit)
 	defer cancel()
 	var output bytes.Buffer
@@ -65,6 +67,50 @@ func TestWindowsPowerShell(t *testing.T) {
 	}
 	if ctx.Err() != nil {
 		t.Fatal("the time ended before the check of the hard links")
+	}
+}
+
+// TestWindowsApplyRunsPrograms: apply and health can run a program by its
+// name, and have the usual variables. None comes from the agent.
+func TestWindowsApplyRunsPrograms(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "protected")
+	if err := winsecure.Mkdir(root); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATHEXT", ".XYZ")
+	t.Setenv("ProgramData", `Q:\agent`)
+	t.Setenv("PULLGATE_TEST_AGENT", "secret of the agent")
+	script := windowsScript(t, root, "apply.ps1", `$ErrorActionPreference = 'Stop'
+$out = whoami.exe
+if ($LASTEXITCODE -ne 0 -or -not $out) { [Console]::Out.WriteLine('whoami.exe did not run'); exit 5 }
+$out = icacls $PSScriptRoot
+if ($LASTEXITCODE -ne 0 -or -not $out) { [Console]::Out.WriteLine('icacls did not run'); exit 6 }
+foreach ($n in 'ProgramData', 'ProgramFiles', 'SystemRoot', 'windir', 'TEMP', 'TMP', 'ComSpec') {
+    $v = [Environment]::GetEnvironmentVariable($n)
+    if (-not $v -or -not ([IO.Directory]::Exists($v) -or [IO.File]::Exists($v))) { [Console]::Out.WriteLine("$n is '$v'"); exit 7 }
+}
+# A normal user cannot read the TEMP folder, and a file stays only for this run.
+[IO.File]::WriteAllText("$Env:TEMP\mine.txt", 'x')
+$out = icacls $Env:TEMP
+if ($LASTEXITCODE -ne 0) { exit 10 }
+[Console]::Out.WriteLine("temp=$Env:TEMP same=$($Env:TEMP -eq $Env:TMP) rights=$(@($out -match ':\(').Count)")
+if ($Env:SystemDrive -notmatch '^[A-Z]:$') { [Console]::Out.WriteLine("SystemDrive is '$Env:SystemDrive'"); exit 8 }
+if ($Env:PULLGATE_TEST_AGENT) { [Console]::Out.WriteLine('a variable of the agent came in'); exit 9 }
+[Console]::Out.WriteLine('programs run')
+`)
+	e := &Env{WindowsRoot: root, Cfg: &config.Instance{Name: "example"}, Log: slog.New(slog.NewTextHandler(t.Output(), nil))}
+	ctx, cancel := context.WithTimeout(context.Background(), powerShellLimit)
+	defer cancel()
+	var output bytes.Buffer
+	if err := e.runApplyCommand(ctx, []string{script}, cmdEnv{Tree: root, SHA: "example"}, &output); err != nil || !strings.Contains(output.String(), "programs run") {
+		t.Fatalf("apply: %v: %s", err, output.String())
+	}
+	m := regexp.MustCompile(`temp=(\S+) same=True rights=2`).FindStringSubmatch(output.String())
+	if m == nil || !strings.HasPrefix(filepath.Base(m[1]), applyPrefix) {
+		t.Fatalf("want an own TEMP folder with two entries, SYSTEM and Administrators: %s", output.String())
+	}
+	if _, err := os.Stat(m[1]); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("the TEMP folder %s is still there: %v", m[1], err)
 	}
 }
 
@@ -87,7 +133,7 @@ func TestWindowsPowerShellHangs(t *testing.T) {
 		t.Fatal(err)
 	}
 	script := windowsScript(t, root, "hang.ps1", "[Console]::Out.WriteLine('started')\n[Threading.Thread]::Sleep(3600000)\n")
-	e := &Env{WindowsRoot: root, Cfg: &config.Instance{Name: "example"}}
+	e := &Env{WindowsRoot: root, Cfg: &config.Instance{Name: "example"}, Log: slog.New(slog.NewTextHandler(t.Output(), nil))}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	out := &started{seen: make(chan string, 1)}
