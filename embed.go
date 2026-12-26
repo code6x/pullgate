@@ -32,6 +32,7 @@ var Enable = []string{
 	"pullgate-update.timer",
 	"pullgate-update.path",
 	"pullgate-host-check.timer",
+	"pullgate-host-status.path",
 	"pullgate-reboot.timer",
 	"pullgate-reboot.path",
 	"pullgate-add.timer",

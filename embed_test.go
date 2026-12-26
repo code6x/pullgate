@@ -146,6 +146,38 @@ func TestHostCheckUnitsHaveTheDriftSandbox(t *testing.T) {
 	}
 }
 
+// TestHostStatusUnits: the units of /host (DESIGN.md section 32). The path
+// unit watches only the request; the service answers from the record, with
+// no network, and can write only the folder and the spool of the host
+// check. The path unit is in Enable.
+func TestHostStatusUnits(t *testing.T) {
+	units := Units()
+	path := unitKeys(units["pullgate-host-status.path"])
+	if !slices.Equal(path["PathExists"], []string{"/var/spool/pullgate/_host/check/request"}) || len(path["DirectoryNotEmpty"]) != 0 ||
+		!slices.Equal(path["Unit"], []string{"pullgate-host-status.service"}) || len(path["TriggerLimitBurst"]) != 1 {
+		t.Errorf("pullgate-host-status.path: %q", path)
+	}
+	svc := unitKeys(units["pullgate-host-status.service"])
+	for k, want := range map[string]string{
+		"ExecStart": "/usr/local/bin/pullgate host-check --answer", "ExecStartPre": "-+/usr/local/bin/pullgate host-check --prepare", "Type": "oneshot",
+		"ProtectSystem": "strict", "ReadWritePaths": "-/var/lib/pullgate/_host -/var/spool/pullgate/_host",
+		"PrivateNetwork": "yes", "NoNewPrivileges": "yes", "RestrictAddressFamilies": "AF_UNIX",
+		"CapabilityBoundingSet": "CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE", "KillMode": "control-group",
+	} {
+		if !slices.Equal(svc[k], []string{want}) {
+			t.Errorf("pullgate-host-status.service: %s=%q, want %q", k, svc[k], want)
+		}
+	}
+	for _, k := range []string{"User", "ExecStartPost", "ExecStopPost", "Environment"} {
+		if len(svc[k]) > 0 {
+			t.Errorf("pullgate-host-status.service: %s is set", k)
+		}
+	}
+	if !slices.Contains(Enable, "pullgate-host-status.path") || slices.Contains(Enable, "pullgate-host-status.service") {
+		t.Error("Enable must have pullgate-host-status.path, and not its service")
+	}
+}
+
 // TestRebootUnits: the units of /reboot (DESIGN.md section 33): the
 // service runs pullgate reboot as root, the path unit watches only the
 // request and the inbox of /reboot, the timer runs after a boot, and both

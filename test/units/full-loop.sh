@@ -1050,6 +1050,15 @@ EOF
 		err "the host check logged an error (above)"
 	fi
 	pullgate status --host
+	# /host from Telegram: the path unit starts the answer (section 32).
+	systemctl is-active --quiet pullgate-host-status.path || err "pullgate-host-status.path is not active"
+	python3 -I -c 'import json, sys, urllib.request
+urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % sys.argv[1], data=json.dumps({"text": sys.argv[2]}).encode(), method="POST"), timeout=5)' "$port" /host
+	if ! wait_text "timer: every 1h" 60; then
+		journalctl --no-pager -o cat -u pullgate-host-status.service -u pullgate-listen.service | tail -n 40 || true
+		err "no answer to /host reached the fake Telegram"
+	fi
+	want /var/lib/pullgate/_host/answered-at "root root 600"
 	cp -p "$out/listener-before-host-check" /etc/pullgate/listener.toml
 	systemctl restart pullgate-listen.service || err "the listener did not restart"
 	listener_read_all "after the host check"

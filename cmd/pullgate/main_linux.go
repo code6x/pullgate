@@ -77,6 +77,8 @@ commands:
   host-check [--after-apply NAME]   run the host check of [host_check]
                  in listener.toml, and report a change once; it changes
                  nothing (its timer and the apply start it, as root)
+  host-check --answer   as root: answer /host with the last result
+                 (pullgate-host-status.path starts it)
   channel-wake             as root, from its timer: start the units that
                            take the files of the channels after the first
   channel-exec [NAME]      as root, from its unit: check the approval
@@ -360,7 +362,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return deliverCmd(ctx, log.With("instance", rest[1], "step", "deliver"), rest[1], *configDir, *stateDir, euid)
 	case "host-check":
-		return hostCheckCmd(ctx, log, rest[1:], *configDir, *stateDir, euid, stderr)
+		return hostCheckCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stderr)
 	case "reboot":
 		return rebootCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stderr)
 	case "add":
