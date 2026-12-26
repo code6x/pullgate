@@ -81,13 +81,13 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 		e.edit(closed.ID, "This question for "+code(closed.SHA)+" is closed: the owner ran --ask-again. The next run asks again.")
 		_, _ = fmt.Fprintf(w, "The open question %d for %s is closed. The next run asks again.\n", closed.ID, closed.SHA)
 	}
-	e.statusText(w, st)
+	summarySteps(w, e.statusText(w, st))
 	return nil
 }
 
 // statusText writes the facts of the state, for "pullgate status" and
-// /status.
-func (e *Env) statusText(w io.Writer, st *state.State) {
+// /status. It returns the summary of the last apply that it showed, or nil.
+func (e *Env) statusText(w io.Writer, st *state.State) *state.Summary {
 	show := func(k, v string) { _, _ = fmt.Fprintf(w, "%-12s %s\n", k+":", v) }
 	show("instance", e.Cfg.Name)
 	show("mode", e.Cfg.Mode)
@@ -158,11 +158,22 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 	if l := e.DriftLine(); l != "" {
 		show("drift", l)
 	}
+	// Near the end: the message of /status keeps the last lines.
+	sum, err := e.Dir.LastApplySummary()
+	if err != nil {
+		show("summary", "the record cannot be read: "+err.Error())
+	} else if sum != nil {
+		show("summary", fmt.Sprintf("%s (the apply of %s, at %s)", sum.Summary.Counts(), sum.SHA, sum.At.Format("2006-01-02 15:04 MST")))
+	}
 	if ip := st.InProgress; ip.Booting() {
 		show("in progress", ip.Phase+": "+e.bootState(ip))
 	} else if ip != nil {
 		show("in progress", fmt.Sprintf("%s of %s since %s", ip.Phase, ip.SHA, ip.Started.Format("2006-01-02 15:04 MST")))
 	}
+	if sum == nil {
+		return nil
+	}
+	return &sum.Summary
 }
 
 // forgetOpen removes the open question for sha from the state and returns
