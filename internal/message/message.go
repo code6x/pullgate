@@ -122,7 +122,24 @@ func Tail(out string, n int) string {
 // Reason is an error in a message: one line, cut in the middle so its
 // start and its end (where most tools print the reason) stay, in <code>
 // (code6x/pullgate#25).
-func Reason(s string) string { return Code(CutLine(s)) }
+func Reason(s string) string { return codeMiddle(s, OutputLine) }
+
+// reasonUnits is the most room of a reason in a message, escaped: as much
+// as a line of MaxLine characters that all need an escape ("&amp;").
+const reasonUnits = 5 * MaxLine
+
+// codeMiddle is Code for a longer line: at most max characters, cut in
+// the middle, and fewer when their escapes need more than reasonUnits.
+// Not with Code, which cuts at MaxLine and drops the end.
+func codeMiddle(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	for {
+		if h := html.EscapeString(cutMiddle(s, max)); Len(h) <= reasonUnits {
+			return "<code>" + h + "</code>"
+		}
+		max -= max / 8
+	}
+}
 
 // CutLine is s as one line of at most OutputLine characters, cut in the
 // middle.
@@ -134,7 +151,7 @@ func CutLine(s string) string {
 // two errors, each cut with CutLine already, so it gets more room than
 // Reason.
 func BrokenReason(s string) string {
-	return Code(cutMiddle(strings.Join(strings.Fields(s), " "), 2*OutputLine+200))
+	return codeMiddle(s, 2*OutputLine+200)
 }
 
 // cutMiddle cleans one line like clean, but a line longer than max keeps

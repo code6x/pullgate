@@ -1384,15 +1384,19 @@ SHA from its own state, never a SHA from the text.
 commit, or a command that ran on it (paths, subjects, symlink targets,
 submodule paths, the output of `summary` and `check`, and errors that may
 hold any of them) is put into a message only by `message.Code` (one line in
-`<code>`) or `message.Output` (lines in `<pre>`). Telegram makes no link,
+`<code>`), `message.Reason` (the reason of an error, also in `<code>`) or
+`message.Output` (lines in `<pre>`). Telegram makes no link,
 mention, hashtag or bot command of text inside `<code>` or `<pre>`, so a
 file named `README.md` or `login.example.com` stays plain text. The escape
 function is not exported, so other code cannot put repo text into a message
 another way; a test also checks the gate code for its own HTML. Before that,
 the text is cleaned: control and invisible characters (also right-to-left
 marks) become `?` (newlines stay only in the summary output), each line is
-cut to 200 characters, and then it is HTML-escaped. At most 50 commit
-subjects are read. Every message and every edit is sent with link previews
+cut to 200 characters, and then it is HTML-escaped. The reason of an error
+(`message.Reason`) is cleaned and escaped the same way, but cut in its
+middle, because its end says why it failed or how to fix it: to 300
+characters (800 for the broken state, which has two errors), and to at most
+1000 after the escape. At most 50 commit subjects are read. Every message and every edit is sent with link previews
 off.
 
 **Warnings from the summary.** The `[watch]` list catches changed paths;

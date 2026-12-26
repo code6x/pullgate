@@ -2,6 +2,7 @@ package message
 
 import (
 	"fmt"
+	"html"
 	"regexp"
 	"strings"
 	"testing"
@@ -263,5 +264,37 @@ func TestOutputKeepsTheEnd(t *testing.T) {
 	big := Output(strings.Repeat(strings.Repeat("x", 299)+"\n", 20)+"last", 20)
 	if !strings.HasSuffix(big, "\nlast</pre>") || utf8.RuneCountInString(big) > OutputMax+20 {
 		t.Fatalf("output over OutputMax keeps its last line and stays short: %d", utf8.RuneCountInString(big))
+	}
+}
+
+// The end of a long error has the reason or the fix, so it stays: a
+// reason is cut in its middle only (code6x/pullgate#25).
+func TestReasonKeepsItsEnd(t *testing.T) {
+	long := "apply <x>:\n" + strings.Repeat("some words ", 100) + "\u202e Fix: do <this>"
+	for name, c := range map[string]struct {
+		got string
+		max int
+	}{
+		"Reason":       {Reason(long), 300},
+		"BrokenReason": {BrokenReason(long), 800},
+	} {
+		in, ok := strings.CutPrefix(c.got, "<code>apply &lt;x&gt;: some words ")
+		if !ok || !strings.HasSuffix(in, "? Fix: do &lt;this&gt;</code>") || strings.Count(in, "…") != 1 || strings.ContainsAny(in, "\n\u202e") {
+			t.Errorf("%s: %q", name, c.got)
+		}
+		plain := html.UnescapeString(strings.TrimSuffix(strings.TrimPrefix(c.got, "<code>"), "</code>"))
+		if n := utf8.RuneCountInString(plain); n != c.max {
+			t.Errorf("%s: %d characters, want %d", name, n, c.max)
+		}
+	}
+	// Escapes make a text longer: it still fits, and keeps its end.
+	for _, bad := range []string{"&", "\"", "\U0001f600"} {
+		got := BrokenReason(strings.Repeat(bad, 5000) + " Fix: do this")
+		if n := Len(got); n > 1000+len("<code></code>") || n < 800 || !strings.HasSuffix(got, " Fix: do this</code>") {
+			t.Errorf("%q: %d units: %.40s", bad, n, got)
+		}
+	}
+	if got := Reason("a short <one>"); got != "<code>a short &lt;one&gt;</code>" {
+		t.Errorf("a short reason: %q", got)
 	}
 }
