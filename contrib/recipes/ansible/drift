@@ -5,7 +5,8 @@
 # time. The rules of check, then ansible-playbook --check --diff with the
 # arguments of apply, in a private temporary folder. Never ansible-galaxy.
 # Exit 0: no changed task. Exit 1: drift, one sorted line "PLAY / TASK" per
-# changed task. Exit 2: an error; the last line says what and how to fix.
+# changed task, with the names as the commit writes them. Exit 2: an error;
+# the last line says what and how to fix.
 set -eu
 umask 022
 RECIPE_DIR=$(cd -P -- "$(dirname -- "$0")" && pwd)
@@ -34,16 +35,22 @@ an_py rules --tree "$PULLGATE_TREE" >/dev/null 2>&1 || fail "the applied commit 
 
 # 2. The private temporary folder and the config of apply. The output
 # format is fixed by the environment, which comes before any ansible.cfg:
-# the default callback, no cowsay, no colours, no task arguments in the
-# headers. Else the parser below could miss a changed task.
+# the default callback, no cowsay, no colours, no task arguments and no
+# mark of the dry run in the headers. Else the parser below could miss a changed task.
 an_env
 ANSIBLE_STDOUT_CALLBACK=ansible.builtin.default
 ANSIBLE_NOCOWS=1
 ANSIBLE_NOCOLOR=1
 ANSIBLE_FORCE_COLOR=0
 ANSIBLE_DISPLAY_ARGS_TO_STDOUT=0
-export ANSIBLE_STDOUT_CALLBACK ANSIBLE_NOCOWS ANSIBLE_NOCOLOR ANSIBLE_FORCE_COLOR ANSIBLE_DISPLAY_ARGS_TO_STDOUT
+ANSIBLE_CHECK_MODE_MARKERS=0
+export ANSIBLE_STDOUT_CALLBACK ANSIBLE_NOCOWS ANSIBLE_NOCOLOR ANSIBLE_FORCE_COLOR ANSIBLE_DISPLAY_ARGS_TO_STDOUT ANSIBLE_CHECK_MODE_MARKERS
 cd -- "$PULLGATE_TREE" || fail "cannot enter the tree."
+
+# The names of the plays and tasks as the commit writes them, read before
+# Ansible runs. Ansible prints them with their variables filled in, so a
+# name of its output could show a secret.
+an_py names --no-time-limit --tree "$PULLGATE_TREE" >"$AN_TMP/names" 2>/dev/null || fail "the names of the tasks could not be read from the applied tree. Fix: look for a full disk (df) and for a file in the repo that root cannot read, then start pullgate-drift@NAME.service again."
 
 # 3. The arguments of apply.
 set -- -i "$INVENTORY" -c "$CONNECTION"
@@ -70,7 +77,7 @@ rc=0
 
 # 5. One stable line per changed task.
 rc=0
-an_py changed --tree "$PULLGATE_TREE" --log "$AN_TMP/drift.log" >"$AN_TMP/changed" 2>/dev/null || rc=$?
+an_py changed --tree "$PULLGATE_TREE" --names "$AN_TMP/names" --log "$AN_TMP/drift.log" >"$AN_TMP/changed" 2>/dev/null || rc=$?
 # ansible.py changed: 0 no changed task, 10 drift; anything else is an
 # error (also its exit 1, which Python uses for an uncaught error).
 case $rc in

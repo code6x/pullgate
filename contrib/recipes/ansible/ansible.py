@@ -9,8 +9,9 @@ says what each rule is for. Run it with python3 -I.
   ansible.py relevant --tree T --playbook P... --inventory I --limit L --changed LIST  (exit 3: no)
   ansible.py summary  --tree T --old T --playbook P... --inventory I --limit L [--show-values] [--use-tree-config] [--dry-run-first]
   ansible.py recap    --log FILE [--dry-run]
-  ansible.py names    --tree T                       (the plain names of the tasks, as JSON)
+  ansible.py names    --tree T [--no-time-limit]     (the names of the plays, tasks and roles, as JSON)
   ansible.py steps    --names FILE --log FILE --rc N --out FILE [--dry-run]   (PULLGATE_SUMMARY_FILE)
+  ansible.py changed  --names FILE --log FILE        (the drift report; exit 10: drift, 2: an error)
 """
 
 import argparse
@@ -594,57 +595,68 @@ def recap(log, dry_run):
             print(line)
 
 
-def changed_tasks(log):
+def changed_tasks(names, log):
     """The drift of a dry run on the applied commit: one line "PLAY / TASK"
-    per task that reported "changed", with the names as Ansible prints
-    them, sorted and with no duplicates. No times, no counts, no values and
-    no diff text, so the same drift gives the same text."""
+    per task that reported "changed", with the names as the repo writes
+    them (see below, "the names of an Ansible run"), sorted and with no
+    duplicates. A line that stands for more than one task says how many:
+    else one more of them would give the same text, and pullgate would not
+    tell the owner. No times, no values and no diff text, so the same drift
+    gives the same text."""
+    known = read_names(names)
     with open(log, "rb") as f:
         text = f.read(16 << 20).decode("utf-8", "replace")
-    play, task, out = "", "", set()
-    head = re.compile(r"^(PLAY|TASK|RUNNING HANDLER) \[(.*)\] *\**\s*$")
+    head = re.compile(r"^(?:PLAY|TASK|RUNNING HANDLER) \[(.*)\] *\**\s*$")
+    # out: each line, and the headers of the plays and tasks it stands for.
+    play, play_header, task, header, out = NO_PLAY, "", "", "", {}
     recap, total = False, 0
     # (header number, host) of each changed result: the recap counts one
     # per task and host, also for a loop with many items.
     n, results = 0, set()
     for line in text.splitlines():
         if line.startswith("PLAY RECAP"):
-            recap = True
+            # One comes after each playbook, and counts all before it.
+            recap, total = True, 0
+            continue
+        if line.startswith(("PLAY [", "TASK [", "RUNNING HANDLER [")):
+            # The next playbook: only its own recap ends the run.
+            recap = False
+            n += 1
+            m = head.match(line)
+            header = m.group(1) if m else line
+            if line.startswith("PLAY ["):
+                play, play_header, task = play_name(header, known) if m else NO_PLAY, header, ""
+            else:
+                task = repo_name(header, known) if m else NO_NAME
             continue
         if recap:
             m = re.search(r"\bchanged=(\d+)", line)
             if m:
                 total += int(m.group(1))
             continue
-        m = head.match(line)
-        if m:
-            n += 1
-            if m.group(1) == "PLAY":
-                play, task = m.group(2), ""
-            else:
-                task = m.group(2)
-            continue
         if line.startswith("changed: [") and task:
-            out.add("%s / %s" % (play, task))
+            out.setdefault("%s / %s" % (plain_name(play), plain_name(task)), set()).add((play_header, header))
             results.add((n, line[len("changed: ["):].split("]", 1)[0]))
     # The recap checks the parser: no recap, or changed tasks in the recap
     # that the parser did not name, is an error, never "no drift".
     if not recap or len(results) < total:
         return 2
-    for line in sorted(out):
-        print(line)
+    for line, tasks in sorted(out.items()):
+        print(line + (" (%d tasks)" % len(tasks) if len(tasks) > 1 else ""))
     return 10 if out else 0
 
 
-# --- the summary of an apply (PULLGATE_SUMMARY_FILE) ---
+# --- the names of an Ansible run ---
 #
 # Everything that Ansible prints can hold a secret: a diff, a message, the
-# item of a loop, and also the name of a task, because Ansible fills in its
-# variables. So no text of the log goes into the summary. It holds only
+# item of a loop, and also the name of a play or a task, because Ansible
+# fills in its variables. So no text of the log goes into the summary of an
+# apply (PULLGATE_SUMMARY_FILE) or into the drift report. They hold only
 # numbers of the play recap, fixed texts of this file, and names as they
 # stand in the YAML files of the commit, read before the playbooks run.
 
 NO_NAME = "(a task with no plain name in the repo)"
+NO_PLAY = "(a play with no plain name in the repo)"
 STOPPED = "(ansible-playbook stopped before its end)"
 FACTS = "Gathering Facts"
 MAX_STEPS = 20
@@ -664,20 +676,21 @@ BLANK = re.compile("[\u115f\u1160\u3164\uffa0\u2800\u180b-\u180f\ufe00-\ufe0f\U0
 
 
 def task_names(tree):
-    """The names of the tasks as written, the keys of the tasks (Ansible
+    """The names of the plays (Ansible names a play with no name by its
+    hosts) and of the tasks as written, the keys of the tasks (Ansible
     names a task with no name by its module), and the names of the roles.
     Only from plays (a mapping with hosts), files in a tasks/ or handlers/
     folder, and files that a task includes by a plain name: any other list
     of the repo is data, and its names are not names of tasks."""
-    names, modules, roles, docs, included = set(), set(), set(), {}, set()
+    names, modules, roles, plays, docs, included = set(), set(), set(), set(), {}, set()
 
     def walk(rel, tasks):
         for t in tasks if isinstance(tasks, list) else []:
             if not isinstance(t, dict):
                 continue
             n = t.get("name")
-            if isinstance(n, str) and not isinstance(n, VaultValue) and len(n) <= MAX_RAW and len(names) < MAX_NAMES:
-                names.add(n)
+            if isinstance(n, str) and not isinstance(n, VaultValue) and n.strip() and len(n) <= MAX_RAW and len(names) < MAX_NAMES:
+                names.add(n.strip())  # as Ansible prints it
             modules.update(k for k in t if isinstance(k, str) and MODULE.match(k))
             for k in INCLUDE_KEYS:
                 v = t.get(k)
@@ -702,6 +715,11 @@ def task_names(tree):
             included.add(rel)
         for play in docs[rel] if isinstance(docs[rel], list) else []:
             if isinstance(play, dict) and "hosts" in play:
+                n = play.get("name") or play["hosts"]
+                if isinstance(n, list) and all(isinstance(h, str) and not isinstance(h, VaultValue) for h in n):
+                    n = ",".join(n)
+                if isinstance(n, str) and not isinstance(n, VaultValue) and len(n) <= MAX_RAW and len(plays) < MAX_NAMES:
+                    plays.add(n.strip())
                 for k in PLAY_TASKS:
                     walk(rel, play.get(k))
     done = set()
@@ -709,7 +727,13 @@ def task_names(tree):
         rel = min(included - done)
         done.add(rel)
         walk(rel, docs.get(rel))
-    return {"names": sorted(names), "modules": sorted(modules), "roles": sorted(roles)}
+    return {"names": sorted(names), "modules": sorted(modules), "roles": sorted(roles), "plays": sorted(plays)}
+
+
+def read_names(path):
+    """What task_names gave, from the file that "names" wrote."""
+    with open(path, encoding="utf-8") as f:
+        return {k: set(v) for k, v in json.load(f).items()}
 
 
 @functools.lru_cache(maxsize=None)
@@ -745,12 +769,20 @@ def repo_name(header, known):
     role, sep, rest = header.partition(" : ")
     tries = [("", header)]
     if sep and role in known["roles"]:
-        tries.append((role + sep, rest))
+        tries.append((role + sep, rest.strip()))
     found = {prefix + raw for prefix, text in tries for raw in known["names"] if fits(raw, text)}
     for prefix, text in tries:
         if text == FACTS or text in known["modules"] or (text in known["names"] and "{{" not in text and "{%" not in text):
             found.add(prefix + text)
     return found.pop() if len(found) == 1 else NO_NAME
+
+
+def play_name(header, known):
+    """The name of a play as the repo writes it, as repo_name."""
+    found = {raw for raw in known["plays"] if fits(raw, header)}
+    if header in known["plays"] and "{{" not in header and "{%" not in header:
+        found.add(header)
+    return found.pop() if len(found) == 1 else NO_PLAY
 
 
 def plain_name(name):
@@ -834,9 +866,7 @@ def read_run(log, known):
 
 
 def steps(names, log, rc, dry_run, dest):
-    with open(names, encoding="utf-8") as f:
-        known = {k: set(v) for k, v in json.load(f).items()}
-    counts, changed, failed, ended = read_run(log, known)
+    counts, changed, failed, ended = read_run(log, read_names(names))
     if not ended and rc == 0:
         return 1  # not the output that this code knows: no summary
     if rc != 0 and counts["failed"] == 0:
@@ -884,6 +914,7 @@ def main(argv):
     ap.add_argument("--use-tree-config", action="store_true")
     ap.add_argument("--dry-run-first", action="store_true")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--no-time-limit", action="store_true")
     a = ap.parse_args(argv)
     try:
         if a.cmd == "rules":
@@ -896,14 +927,16 @@ def main(argv):
         elif a.cmd == "recap":
             recap(a.log, a.dry_run)
         elif a.cmd in ("names", "steps"):
-            # Never hold the apply: SIGALRM ends this process.
-            signal.alarm(SUMMARY_SECONDS)
+            # Never hold the apply: SIGALRM ends this process. The drift
+            # run has its own time limit, and needs the names.
+            if not a.no_time_limit:
+                signal.alarm(SUMMARY_SECONDS)
             if a.cmd == "names":
                 print(json.dumps(task_names(a.tree)))
                 return 0
             return steps(a.names, a.log, a.rc, a.dry_run, a.out)
         elif a.cmd == "changed":
-            return changed_tasks(a.log)
+            return changed_tasks(a.names, a.log)
         else:
             print("ansible.py: unknown command %s" % a.cmd, file=sys.stderr)
             return 2
