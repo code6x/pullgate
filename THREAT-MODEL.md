@@ -2502,7 +2502,10 @@ command cannot be used to weaken a gate.
 
 *Left.* The attacker can add a second approver, a recipe or a command next
 to the good ones. Only the printed list shows it: the owner must read it, or
-read the commit and give `--commit`. Users with the names of the folder are
+read the commit and give `--commit`. The folder does not hold the settings of
+a recipe (`/etc/pullgate-recipes/NAME`): without them its setup writes the
+defaults, which may check less than the old host did. The list has a ⚠ for
+that. Users with the names of the folder are
 made before the confirmation; they have no shell and no password. A copy of
 the key of the host repo is the key of each instance of the same repo: it can
 only read that repo.

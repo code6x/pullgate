@@ -23,7 +23,7 @@ var secretForms = []struct {
 	{"a Telegram bot token", regexp.MustCompile(`(?:^|[^0-9])[0-9]{6,20}:[A-Za-z0-9_-]{30,}`)},
 	{"a GitHub token", regexp.MustCompile(`(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`)},
 	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|cbt|ptt|ft|soat|imt|agent|oas)-[A-Za-z0-9_-]{20,}`)},
-	{"a private key", regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY|\bAGE-SECRET-KEY-`)},
+	{"a private key", regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY|AGE-SECRET-KEY-`)},
 	{"a Slack token", regexp.MustCompile(`\bxox[a-z]-[A-Za-z0-9-]{10,}|\bxapp-[A-Za-z0-9-]{10,}`)},
 	{"an AWS key", regexp.MustCompile(`\b(?:AKIA|ASIA)[A-Z0-9]{16}\b`)},
 	{"an API key", regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`)},
@@ -207,8 +207,15 @@ func (w *walker) secret(key string) {
 
 func (w *walker) table(prefix string, t map[string]any) {
 	for _, k := range slices.Sorted(maps.Keys(t)) {
+		if knownSecret(k) || random(k) {
+			w.secret(prefix + "(a key that is not shown)")
+			continue
+		}
 		shown := k
-		if !plainKeyRE.MatchString(k) {
+		if loose(k) {
+			w.hide = append(w.hide, k)
+			shown = "(a key that is not shown)"
+		} else if !plainKeyRE.MatchString(k) {
 			shown = "(a key with other characters than A-Z a-z 0-9 _ -)"
 		}
 		w.value(prefix+shown, strings.ToLower(k), t[k])
@@ -249,14 +256,25 @@ func (w *walker) value(at, name string, v any) {
 // item checks one text of a list: an argument of a command, or NAME=value
 // of env.
 func (w *walker) item(at, name, prev, s string) {
-	if k, v, ok := strings.Cut(s, "="); ok {
+	if knownSecret(s) {
+		w.secret(at)
+		return
+	}
+	// Each =, as in --env=NAME=value, but not one that is a part of a URL.
+	for from := 0; ; {
+		i := strings.Index(s[from:], "=")
+		if i < 0 || strings.Contains(s[:from+i], "://") {
+			break
+		}
+		k, v := s[from:from+i], s[from+i+1:]
+		from += i + 1
 		if isSecret(optionName(k), v) || urlSecret(v) {
 			w.secret(at)
 			return
 		}
 		if strings.Contains(v, "://") {
 			w.hideValue(s)
-			s = v // the text is no URL, its value is
+			s, from = v, 0 // the text is no URL, its value is
 		}
 	}
 	if strings.HasPrefix(prev, "-") && !strings.Contains(prev, "=") && !strings.HasPrefix(s, "-") && isSecret(optionName(prev), s) {
@@ -271,6 +289,9 @@ func (w *walker) text(at, name, s string) {
 	// template_file may hold another thing than a path.
 	settings := strings.Contains(at, "settings.")
 	switch {
+	case knownSecret(s): // here the escapes of TOML are resolved
+		w.secret(at)
+		return
 	case s == "" || name == "credential_id" || name == "public_key": // a [[passkey]]: public
 		return
 	case name == "deploy_key" || name == "known_hosts" || (strings.HasSuffix(name, "_file") && !settings):
@@ -304,6 +325,16 @@ func (w *walker) hideValue(s string) {
 			}
 		}
 	}
+}
+
+// knownSecret reports whether s holds the form of a well-known secret.
+func knownSecret(s string) bool {
+	for _, f := range secretForms {
+		if f.re.MatchString(s) {
+			return true
+		}
+	}
+	return false
 }
 
 // loose reports whether s may hold a part of a secret. A name of words with

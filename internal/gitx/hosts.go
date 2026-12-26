@@ -14,19 +14,24 @@ import (
 
 // Fingerprints are the SHA256 fingerprints of the keys in a known_hosts
 // text, one "type fingerprint" per key. A line that is not a key is an error.
+// A line is read as ssh reads it: only a space and a tab end a field. So a
+// line cannot show one key here and give ssh another one.
 func Fingerprints(text string) ([]string, error) {
 	var out []string
 	// The errors name the line number only: the file may be a wrong one,
 	// and its text must not reach a log or a message.
 	for i, l := range strings.Split(text, "\n") {
-		l = strings.TrimSpace(l)
+		l = strings.Trim(l, " \t")
 		if l == "" || strings.HasPrefix(l, "#") {
 			continue
+		}
+		if strings.ContainsFunc(l, func(r rune) bool { return r != '\t' && (r < ' ' || r > '~') }) {
+			return nil, fmt.Errorf("line %d has a character that is not plain ASCII, or a Windows line end. Fix: write the line again, with only spaces between its parts", i+1)
 		}
 		if strings.HasPrefix(l, "@") {
 			return nil, fmt.Errorf("line %d has a marker (@cert-authority or @revoked), which pullgate does not read", i+1)
 		}
-		f := strings.Fields(l)
+		f := hostFields(l)
 		if len(f) < 3 {
 			return nil, fmt.Errorf("line %d is not a known_hosts line (host type key)", i+1)
 		}
@@ -41,6 +46,11 @@ func Fingerprints(text string) ([]string, error) {
 		return nil, errors.New("no host key")
 	}
 	return out, nil
+}
+
+// hostFields are the fields of a known_hosts line, as ssh splits it.
+func hostFields(l string) []string {
+	return strings.FieldsFunc(l, func(r rune) bool { return r == ' ' || r == '\t' })
 }
 
 // SSHHost is the host of an ssh URL (ssh://[user@]host[:port]/path or
@@ -79,7 +89,8 @@ func sshHostPort(raw string) (host, port string, err error) {
 
 // KnowsHost reports whether a known_hosts text has a line for the host and
 // port of the ssh url raw. As for ssh, a line where a pattern with ! matches
-// the host does not count.
+// the host does not count. It is stricter than ssh in one point: for a port
+// that is not 22, the line must name the port ([host]:port).
 func KnowsHost(text, raw string) bool {
 	host, port, err := sshHostPort(raw)
 	if err != nil {
@@ -92,7 +103,7 @@ func KnowsHost(text, raw string) bool {
 	// path.Match reads [ ] as a class, ssh does not.
 	plain := strings.NewReplacer("[", `\[`, "]", `\]`, `\`, `\\`)
 	for _, l := range strings.Split(text, "\n") {
-		f := strings.Fields(l)
+		f := hostFields(l)
 		if len(f) < 3 || strings.HasPrefix(f[0], "#") {
 			continue
 		}
