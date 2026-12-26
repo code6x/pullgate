@@ -1247,11 +1247,22 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 	if err := checkFile(path, configUID, false); err != nil {
 		return nil, err
 	}
-	c := &Listener{Path: path}
 	b, err := os.ReadFile(path) //nolint:gosec // checked just above
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
+	return parseListener(path, b, needToken)
+}
+
+// ParseListener checks the text of a listener config, as
+// LoadListenerForUpdate does, but not the file. path is only for the
+// errors, and its folder for the default paths on macOS and Windows.
+func ParseListener(path string, b []byte) (*Listener, error) {
+	return parseListener(path, b, false)
+}
+
+func parseListener(path string, b []byte, needToken bool) (*Listener, error) {
+	c := &Listener{Path: path}
 	md, err := decodeBytes(path, b, c)
 	if err != nil {
 		return nil, err
@@ -1369,6 +1380,13 @@ func CheckProgram(p string, uid uint32) error { return checkProgram(p, uid) }
 // DecodeFile reads a TOML file into v with the rules of every pullgate
 // config: lower-case keys only, no unknown key.
 func DecodeFile(path string, v any) error { return decodeFile(path, v) }
+
+// Decode reads the text of a TOML file into v, with the rules of
+// DecodeFile. path is only for the errors.
+func Decode(path string, b []byte, v any) error {
+	_, err := decodeBytes(path, b, v)
+	return err
+}
 
 // CheckConfigFile checks a config file and the folders above it: owned
 // by uid, not writable by group or others, not a symlink.

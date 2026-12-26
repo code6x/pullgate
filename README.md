@@ -846,6 +846,41 @@ use it. The scripts are POSIX `sh`; every `apply` runs the rules of its
 in `contrib/recipes/recipes_test.go` run the scripts with fake tools, and
 take a built tarball through `recipe fetch` from a fake release.
 
+## Keep the config of a host in its repo
+
+The files of `/etc/pullgate` can have a copy in a folder of a git repo,
+for example `pullgate/` of the host repo
+([contrib/examples/host-folder](contrib/examples/host-folder)):
+
+| File | What it is |
+|---|---|
+| `listener.toml` | as on the host, with the `[[channel]]` and `[[approver]]` tables. Every instance in `instances` has a `NAME.toml` here |
+| `NAME.toml` | as on the host, one for each instance |
+| `NAME.recipe.toml` | the recipe that the instance is set up from: `recipe` (the URL of the release file) and `sha256`; optional `recipe_instance` and `signer_workflow`. For another release source: `project`, `version`, `file`, `source` and `base` instead of `recipe` |
+| `NAME.known_hosts` | the public host keys of the git host. `github.com` needs none |
+| `plugins.toml` | as on the host, when it has one |
+| `README.md` | your notes |
+
+**No secret goes in git.** The bot token, a deploy key, a password or a
+heartbeat URL stays in a file of root on the host, and the folder has only
+its path (`secret_file`, `deploy_key`, `heartbeat_url_file`).
+
+Check the folder, on any Linux machine, as any user, also in CI:
+
+```sh
+pullgate config check pullgate/
+```
+
+It reads the files with the parsers of the host and changes nothing. It
+refuses an unknown key or file, a bad value, a name in one file that the
+others do not have, a path that is no good place for a file of root, a
+command of another version of the recipe than `NAME.recipe.toml` has, and a
+value that looks like a secret (it names the key, never the value). It
+prints a note for `mode = "auto"` and for an empty `watch`. The exit code
+is 1 when it finds a problem.
+
+The check looks only at the files. `pullgate doctor` checks the host.
+
 ## Add instances from git
 
 After the first install, you can add an instance with no login to the

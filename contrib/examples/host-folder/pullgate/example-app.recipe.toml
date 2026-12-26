@@ -1,0 +1,13 @@
+# The recipe that example-app is set up from.
+recipe = "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example_1.2.3_recipe.tar.gz"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"   # sha256sum of the file
+recipe_instance = "example"                               # optional: the instance of its manifest
+# signer_workflow = ".github/workflows/release.yml"       # optional: this is the default
+
+# A recipe from another release source (a plugin of plugins.toml) has
+# these keys instead of recipe:
+# project = "example-org/example-recipe"
+# version = "1.2.3"
+# file = "example_1.2.3_recipe.tar.gz"
+# source = "example.tools/source-folder"
+# base = "https://files.example.com/releases"

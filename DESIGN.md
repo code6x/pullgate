@@ -6360,6 +6360,83 @@ repo = "git@github.com:example-org/config-repo.git"
 **Not built yet**: an add at the level `signed`, the switch as a flag of
 `pullgate bootstrap`, and the removal of an instance.
 
+## 35. The config of a host in a folder of its repo
+
+A host should be made again from one repo: the data of its apps, and the
+config of pullgate itself (code6x/pullgate#162). This section says what the
+folder is and how it is checked. **Nothing reads the folder on a host yet**:
+the gate still takes its config only from `/etc/pullgate` (rule 1).
+
+The folder (package `internal/hostfolder`; an example is in
+`contrib/examples/host-folder`) holds only these files, all regular files
+of at most 64 KiB, with no link and no folder below it:
+
+- `listener.toml`, `plugins.toml` and `NAME.toml`: the same files as in
+  `/etc/pullgate`, with the same keys.
+- `NAME.recipe.toml`: the recipe of the instance. Either `recipe` (the URL
+  of a file of a GitHub release), or `project`, `version`, `file`, `source`
+  (a plugin ID of another release source) and `base`. Then `sha256`
+  (required), and `recipe_instance` and `signer_workflow` (optional).
+  `NAME.toml` is the whole config, not a change on top of the template of
+  the recipe: so a review of the folder shows what the host will have.
+- `NAME.known_hosts`: the public host keys for the repo of the instance.
+  Needed for every ssh host but `github.com`.
+- `README.md`: not read, but for the secret scan.
+
+`pullgate config check DIR` checks a folder. It only reads it, it needs no
+root and no host, and it prints every problem it finds. In this order:
+
+1. **Names.** Any other file is refused, so a file with a wrong name is not
+   left out in silence.
+2. **Secrets.** This is before any parser of a config, because a parser
+   may show a value in its error. The text of every file, with its comments,
+   is searched for the forms of well-known tokens, private keys, and URLs
+   with a password. Then each value: a key that is a secret by its name
+   (`token`, `password`, `pass`, `api_key` ..., but not a plain `key`; also an argument `--token X`,
+   `NAME=value` of `env`, and the query of a URL) may hold only a clean
+   absolute path or a word like `none`; a text with 20 letters and digits in
+   a row that look random (upper case, lower case and digits, mixed) is
+   refused under any key but those of a `[[passkey]]`, which are public.
+   The names of the keys are looked at in the same way, and the escapes of
+   TOML are resolved first.
+   `deploy_key`, `known_hosts` and each `..._file` must be a clean absolute
+   path, and not below a folder where other users write (`/tmp`, `/home`,
+   `/dev` ...); a `..._file` in the `settings` of a plugin is left to the
+   plugin. An error names the file and the key or the line, never the value.
+   A key of more than 16 parts and a nesting of more than 8 are refused: the
+   TOML decoder would need too much memory. A long value that passes (a hex or base64 text, a URL) is left out of the
+   errors of the parsers too: "(not shown)". This is a help against a
+   mistake, not a proof that there is no secret: a hex text of 40 characters
+   may be a token or the hash of a commit, so it passes.
+3. **The parsers of the host**: `config.ParseListener`, `config.Parse` and
+   `plugin.Parse` are the code of the loaders, without the checks of the
+   file on the disk. An unknown key is an error. The old keys of
+   `listener.toml` (section 30), `spool_dir` and `state_file` are refused.
+4. **The files together.** `instances` and the `NAME.toml` files name the
+   same instances. Each instance has an approver (`config.ApprovalFor`).
+   A check user is not the listener user or the user of a channel, and no
+   plugin runs as one of them. Each sink and channel names a plugin of its
+   type, and the `source` of a recipe a release source of the catalog. An ssh
+   repo has a `deploy_key` and a `known_hosts`. `known_hosts` is always
+   `/etc/pullgate/NAME.known_hosts`: the file `NAME.known_hosts` of the
+   folder is what goes there, and it must have a line for the host and port
+   of the url (for a port that is not 22, `[host]:port`; ssh would also take
+   a line without the port). A line is read as ssh reads it, and one with
+   another character than plain ASCII is refused: it could show one key
+   here and give ssh another one. A `deploy_key` in `/etc/pullgate` ends with `.key`; instances
+   of one repo may share one. Each path of a command in the folder of the
+   recipes is in the folder of the project and version that
+   `NAME.recipe.toml` names; the path of a plugin, and a command of
+   `listener.toml`, is in the folder of any recipe that the folder names. A test server (`test_server`, an `api_url` with
+   `http://`) is refused.
+
+`mode = "auto"`, an empty `watch`, and a recipe that no command uses are
+allowed, with a note.
+
+What it cannot check without the host: the owner and mode of the files,
+that a program or a secret is there, the `settings` of a sink or channel
+(the plugin checks them), and that the recipe passes its checks.
+
 ## Windows
 
 The Windows file checks use a handle opened without following the final reparse point. Managed files

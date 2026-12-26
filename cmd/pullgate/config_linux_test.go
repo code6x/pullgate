@@ -1,0 +1,44 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestConfigCheck(t *testing.T) {
+	const example = "../../contrib/examples/host-folder/pullgate"
+	run1 := func(args ...string) (int, string, string) {
+		var out, errOut strings.Builder
+		return run(append([]string{"config"}, args...), &out, &errOut), out.String(), errOut.String()
+	}
+	code, out, _ := run1("check", example)
+	if code != 0 || !strings.Contains(out, "is good. Nothing was changed.") || !strings.Contains(out, "example-app.toml: mode ask, recipe example-org/example-recipe v1.2.3") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	d := t.TempDir()
+	if err := os.CopyFS(d, os.DirFS(example)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(d, "config-repo.toml"), []byte("mode = \"yes\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ = run1("check", d); code != 1 || !strings.Contains(out, "PROBLEM  config-repo.toml: mode") {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if err := os.WriteFile(filepath.Join(d, "plugins.toml"), []byte("[[plugin]]\nid = \"example.tools/x\"\ntype = \"sink\"\npath = \"/usr/x\\n::notice::hi\\u001b[2J\"\nversion = \"1\"\nsha256 = \"x\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ = run1("check", d); code != 1 || !strings.Contains(out, "plugins.toml") || strings.Contains(out, "\n::notice") || strings.Contains(out, "\x1b") {
+		t.Fatalf("a value writes its own line: exit %d: %q", code, out)
+	}
+	if code, out, _ = run1("check", d+"/none"); code != 1 || !strings.Contains(out, "PROBLEM") {
+		t.Fatalf("no folder: exit %d:\n%s", code, out)
+	}
+	for _, args := range [][]string{{}, {"check"}, {"check", "--x"}, {"apply", d}, {"check", d, d}} {
+		if code, _, errOut := run1(args...); code != 64 || !strings.Contains(errOut, "pullgate config check DIR") {
+			t.Fatalf("%v: exit %d: %s", args, code, errOut)
+		}
+	}
+}
