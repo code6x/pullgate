@@ -581,7 +581,7 @@ func wantKeptPromotion(t *testing.T, path string) {
 	}
 }
 
-const sinkKept = "\n[[sink]]\nname = \"hooks\"\nplugin = \"code6x.pullgate/sink-http\"\nsecret_file = \"/etc/pullgate/config-repo.hooks-secret\"\n[sink.settings]\nurl = \"https://hooks.example.com/pullgate\"\n"
+const sinkKept = "\n[[sink]]\nname = \"hooks\"\nplugin = \"code6x.pullgate/sink-http\"\nsecret_file = \"/etc/pullgate/config-repo.hooks-secret\"\nsummary = true\n[sink.settings]\nurl = \"https://hooks.example.com/pullgate\"\n"
 
 // recipe update keeps the [[sink]] blocks as they are.
 func TestUpdateKeepsSinks(t *testing.T) {
@@ -597,7 +597,7 @@ func TestUpdateKeepsSinks(t *testing.T) {
 		t.Fatal(err)
 	}
 	s, _ := m["sink"].([]map[string]any)
-	if len(s) != 1 || s[0]["name"] != "hooks" || s[0]["secret_file"] != "/etc/pullgate/config-repo.hooks-secret" || s[0]["settings"].(map[string]any)["url"] != "https://hooks.example.com/pullgate" {
+	if len(s) != 1 || s[0]["name"] != "hooks" || s[0]["summary"] != true || s[0]["secret_file"] != "/etc/pullgate/config-repo.hooks-secret" || s[0]["settings"].(map[string]any)["url"] != "https://hooks.example.com/pullgate" {
 		t.Fatalf("the [[sink]] blocks must be kept: %#v", m["sink"])
 	}
 }

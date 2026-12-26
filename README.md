@@ -1519,6 +1519,17 @@ the Telegram ID. Everyone who can read the deployments of the repo can
 read it, so for a public repo, everyone: choose names that you are fine
 to show, such as `owner` or `second-admin`.
 
+**The summary of each apply on GitHub** is off by default. With `summary =
+true` in the `[[sink]]`, the last status of an apply also says what it
+did, when the recipe writes a summary (the `ansible` recipe does): "held:
+the host may be in a half state; ok 5, changed 2, failed 1, skipped 0: db : start".
+It has the counts and the names of the failed steps, cut at the 140
+characters that GitHub allows: never a value, a diff or the text of an
+error. All names are on the host, in `pullgate status NAME`. **Everyone who
+can read the repo can read it; for a public repo, everyone.** The names can
+say how the host is set up, so turn it on only when that is fine. The token
+needs no other right than the one below (Deployments: Read and write).
+
 **1. Make a token.** On GitHub: Settings, Developer settings, Personal
 access tokens, **Fine-grained tokens**, Generate new token. Pick:
 
@@ -1543,6 +1554,7 @@ name = "github"
 plugin = "code6x.pullgate/sink-github"
 secret_file = "/etc/pullgate/NAME.github-token"   # pullgate-sink, mode 0600
 settings = { repository = "owner/config-repo", environment = "example-host" }
+# summary = true   # optional: also the summary of each apply (who can read it: above)
 # for GitHub Enterprise, add to settings: api_url = "https://ghe.example.com/api/v3"
 ```
 
@@ -2002,6 +2014,12 @@ secret_file = "/etc/pullgate/config-repo.hooks-secret"
 [sink.settings]
 url = "https://hooks.example.com/pullgate"
 ```
+
+With `summary = true` in a `[[sink]]` (before `[sink.settings]`), the
+events `applied`, `failed` and `broken` (after a failed fix forward) also have the summary that the
+recipe wrote: the counts and the names of the changed and the failed
+steps. It is off by default, and set for each sink: turn it on only when
+everyone who reads what the sink posts may read those names.
 
 The receiver checks the header `X-Pullgate-Signature-256: sha256=HEX`
 (the HMAC-SHA256 of the body with the secret) and drops an event whose

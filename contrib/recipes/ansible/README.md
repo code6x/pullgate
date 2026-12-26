@@ -127,7 +127,8 @@ exit 3. When unsure, it does not exit 3.
 5. The host lines of the last play recap (at most 10) go to the report of
    the message, and no other line of the output.
 6. **The summary** goes to `PULLGATE_SUMMARY_FILE` (pullgate shows it in
-   the report and in `pullgate status`): the counts of the play recap
+   the report and in `pullgate status`, and posts it with a sink that has
+   `summary = true`): the counts of the play recap
    (`ok` includes the changed tasks, as Ansible counts; `failed` includes
    unreachable), and the names of the changed and the failed tasks, at
    most 20 each.

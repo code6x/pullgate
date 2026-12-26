@@ -1292,7 +1292,9 @@ characters), each as code (section 12), before the report lines. After a
 reboot (section 10), only the "staged" message had them. A message that would be too long (section
 12) keeps the counts without the names. `pullgate
 status NAME` shows the counts and every name; `/status` only the counts
-(section 13).
+(section 13). With `summary = true` in a `[[sink]]` (off by default), the
+events of that sink have it too, for example for GitHub, where everyone
+who can read the repo reads it (sections 22 and 28).
 
 Their working directory is `PULLGATE_TREE`. Their umask is 022. Each has a timeout
 (`check_timeout`, `apply_timeout`); on timeout the whole process group is
@@ -2980,13 +2982,28 @@ post nothing. A create has `ref` = the full SHA, the environment,
 for CI), `production_environment: false`, `transient_environment: false`,
 and no payload. Statuses keep `auto_inactive` (true). Each description is
 fixed text of at most 140 characters: never output of a command, never a
-host name. The one exception is the approver: the create of an apply and
+host name. There are two exceptions. The first is the summary (below). The
+second is the approver: the create of an apply and
 its status `in_progress` end with ", approved by NAME" when the event
 `apply_started` names an approver ("pullgate apply, approved by
 second-admin"). The plugin sends the name only when it has the form of an
 approver name of `listener.toml` (`[a-z0-9][a-z0-9-]{0,31}`); else it
 leaves it out. Everyone who can read the deployments of the repo reads
 the name: for a public repo, everyone.
+
+**The summary of an apply** (off by default). With `summary = true` in
+the `[[sink]]` (section 28), the status that ends the apply (`applied`,
+`failed`, `broken` after a fix forward) also has the counts of the
+summary that the recipe wrote and root checked (section 11), and the names
+of the failed steps: "held: the host may be in a half state; ok 5, changed 2,
+failed 1, skipped 0: db : start". The names of the changed steps are not
+sent: GitHub shows only this one line, and they do not fit. The plugin
+checks the summary again, writes `_` for `@`, `#` and `://` (so a name is
+no mention and no full link), and cuts the line at 140 characters. When GitHub refuses the text
+(`422`), it sends the status again with the fixed text only. The token
+needs no new right. Everyone who can read the deployments of the repo
+reads the summary: for a public repo, everyone. The old `[github]` block
+has no such key.
 
 **The remote id.** The plugin answers a remote id for the deployment of
 the event (section 28): `ID@TAG/STATE`. `ID` is GitHub's deployment id.
@@ -4092,6 +4109,7 @@ service. An instance names its sinks in `/etc/pullgate/NAME.toml`:
 name = "hooks"                                 # the local name: [a-z0-9][a-z0-9-]{0,31}, not seq or kick
 plugin = "code6x.pullgate/sink-http"           # an id of the catalog, type sink
 secret_file = "/etc/pullgate/NAME.hooks-secret" # optional: owned by the sink's user, 0600
+summary = false                                # optional: true adds the summary of an apply
 [sink.settings]                                # sent to the plugin as they are (JSON, at most 4 KiB)
 url = "https://hooks.example.com/pullgate"
 ```
@@ -4114,7 +4132,18 @@ path or `file:`), `sha`, `old_sha`,
 whose decision root took. It is the label that the owner chose in
 `listener.toml`, never the person's ID in a channel, and it is empty for
 `mode = "auto"`. The data never holds
-the output of a command, a secret, or a path of the host.
+the output of a command (but for the names in `summary`, below), a
+secret, or a path of the host.
+
+`summary` is in the data only for a sink with `summary = true` (off by
+default), and only in `applied`, `failed` and `broken` (after a fix
+forward): the counts and the names of the changed and the failed steps,
+as the recipe wrote them for this apply and root checked them (section
+11). Root puts it only in the queue of that sink, and `pullgate deliver`
+takes it out of an event that waited when the owner turned it off. A rollback has none: its
+events, and `broken` after a failed rollback, never have the summary of
+another deployment. With no good summary the event goes out without one.
+Who can read what the sink posts can read these names.
 
 | event | when | `sha`, `old_sha` | `deployment`, `outcome`, `cdevent` |
 |---|---|---|---|

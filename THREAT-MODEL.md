@@ -1222,6 +1222,20 @@ a channel, and only in the form of an approver name. Everyone who can
 read the repo's deployments reads it; for a public repo, everyone. The
 README says to choose names that may be shown.
 
+*The summary of an apply* is on GitHub only when the owner sets `summary =
+true` for the sink. Then the last status of an apply has the counts and
+the names of the failed steps: names that the recipe wrote for its
+readers, checked by root (T3, "The summary file of `apply`") and by the
+plugin again. They are text of the repo or of the recipe, not of the host's
+output, but root cannot know what a recipe puts there: a recipe that
+writes a secret as a name shows it. The names can also say how the host
+is set up, so on a public repo leave it off, unless the names may be
+shown. `@`, `#` and `://` become `_`, so a name has no `@NAME`, no `#NUMBER`
+and no full link. Turning it off also takes the summary out of the events
+that still wait. The text is also in the `deployment_status` event: a workflow that puts the
+description in a shell script would run it (one more reason for no
+deployment workflows, below).
+
 *What the token can do.* It should be a fine-grained token for one repo
 with only Deployments: read and write (GitHub adds Metadata: read). It
 cannot push code, change settings or read secrets. But each new deployment
@@ -1244,7 +1258,7 @@ the listener, the spool, Telegram, a log line, an error, `pullgate
 status`, or the environment of `check`, `summary`, `apply` and `health`
 (tests use a known fake token and look for it everywhere). A recipe
 template cannot set `[github]` or `[[sink]]`. Every description is fixed
-text. The client takes no proxy, no redirect and no TLS older than 1.2,
+text, but for the name of the approver and the summary (above). The client takes no proxy, no redirect and no TLS older than 1.2,
 reads at most 64 KiB of an answer and only the deployment id from it, and
 never logs or shows GitHub's answer text. The remote id that the delivery
 keeps holds no secret: the deployment id, a hash of the API url, the repo
@@ -1712,7 +1726,10 @@ A sink (DESIGN.md section 28) gets the lifecycle events of an instance.
 - **A sink that lies.** A sink can answer `accepted` and drop the event,
   or send it elsewhere. The event holds the instance, the host label, the
   repo url, SHAs and outcomes: no secret, no command output, no path of
-  the host. Add only sinks that you trust with that.
+  the host. Add only sinks that you trust with that. A sink with `summary
+  = true` also gets the counts and the step names of each apply; no other
+  sink does (T24 says what they can show). A test checks the queue of each
+  sink.
 - **A sink's text.** Its reason shows in `pullgate status`, `/status` and
   doctor: one line, printable characters only, at most 200 characters.
 - **A lost event.** Delivery is at least once while the event waits, but

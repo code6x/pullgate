@@ -3,9 +3,12 @@ package gate
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -68,6 +71,28 @@ func countsOnly(report string) string {
 		_, rest, _ = strings.Cut(rest, "\n")
 	}
 	return strings.TrimRight(first+"\n"+rest, "\n")
+}
+
+// eventSummary is the summary for the event that ends an apply: applied,
+// failed, or broken after a fix forward. The record must be the one of the
+// deployment of the event, so a rollback has none, and the end of an apply
+// after a reboot has the one of its staging. nil when no sink wants it.
+func (e *Env) eventSummary(name, dep string) *state.Summary {
+	if name != sink.Applied && name != sink.Failed && name != sink.Broken {
+		return nil
+	}
+	if !slices.ContainsFunc(e.Cfg.Sinks, func(s config.Sink) bool { return s.Summary }) {
+		return nil
+	}
+	x, err := e.Dir.LastApplySummary()
+	if err != nil {
+		e.Log.Warn("the event has no summary", "event", name, "err", err)
+		return nil
+	}
+	if x == nil || dep == "" || x.Deployment != dep {
+		return nil
+	}
+	return &x.Summary
 }
 
 // summarySteps prints the names of the steps of the last apply, for
