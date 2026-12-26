@@ -139,6 +139,10 @@ commands:
                  [--repo-dir DIR] [--gh PATH] [--allow OWNER/REPO ...]
                  set up a manager instance: it adds instances from
                  DIR/instances.toml of the host repo, by a commit and a tap
+  config check DIR
+                 check a folder that holds the config of a host
+                 (listener.toml, NAME.toml, NAME.recipe.toml …) with the
+                 parsers of the host. It changes nothing and needs no root
   instances check|summary|apply|health
                  the commands of a manager instance; pullgate run and
                  pullgate apply start them
@@ -495,6 +499,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	case "config":
+		return configCmd(rest[1:], stdout, stderr)
 	case "instances":
 		return instancesCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
 	case "channel-wake":

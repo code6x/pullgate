@@ -1,0 +1,19 @@
+# An instance with its own scripts: they must be on the host already.
+mode = "ask"
+on_failure = "pause"
+host = "example-host"
+
+[repo]
+url = "git@github.com:example-org/config-repo.git"
+branch = "main"
+deploy_key = "/etc/pullgate/config-repo.key"            # made on the host, never in git
+known_hosts = "/etc/pullgate/config-repo.known_hosts"   # from config-repo.known_hosts here
+
+[commands]
+check = ["/usr/local/lib/config-repo/check.sh"]
+apply = ["/usr/local/lib/config-repo/apply.sh"]
+health = ["/usr/local/lib/config-repo/health.sh"]
+check_user = "pullgate-check-config-repo"
+
+[watch]
+paths = ["policy/**"]

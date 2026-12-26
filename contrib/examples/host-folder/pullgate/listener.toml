@@ -1,0 +1,19 @@
+# The config of pullgate on example-host, in the host repo. It has the
+# same keys as /etc/pullgate/listener.toml, but no secret: only the paths
+# of the secrets on the host. The example with every key is
+# contrib/examples/listener.toml.
+instances = ["config-repo", "example-app"]
+
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+# The bot token is in /etc/pullgate/bot-token on the host, never here.
+[channel.settings]
+chat_id = 123456789
+
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "123456789"
+update = true
+reboot = true
