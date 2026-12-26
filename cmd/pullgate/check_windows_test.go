@@ -19,9 +19,15 @@ import (
 // NAME=ERROR for every other error: that proves nothing. ROOT is the
 // protected folder.
 const probe = `
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$age = 'unknown'; try { $age = ([DateTime]::Now - [Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds.ToString('F1') } catch {}
+$marks = "T summary age=$age"
+function T($n) { $script:marks += " $n=" + $sw.Elapsed.TotalSeconds.ToString('F1') }
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+T 'newobject'
 $root = 'ROOT'
 Write-Output ('root=' + ($root -eq (Join-Path $Env:ProgramData 'pullgate')))
+T 'firstoutput'
 $tree = $Env:PULLGATE_TREE
 function Test-Denied([string]$Name, [scriptblock]$Try) {
     try { & $Try; Write-Output "$Name=OPEN" } catch {
@@ -43,11 +49,13 @@ $mine = [IO.Directory]::CreateDirectory((Join-Path $Env:TEMP 'mine')).FullName
 [IO.File]::WriteAllText("$mine\big.txt", 'x')
 [void](icacls $mine /inheritance:r /grant:r "*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):(F)" /deny '*S-1-5-18:(OI)(CI)(F)')
 Write-Output "icacls=$LASTEXITCODE"
+T 'icacls'
 $me = [Security.Principal.WindowsIdentity]::GetCurrent()
 Write-Output ('virtual=' + $me.User.Value.StartsWith('S-1-5-111-'))
 Write-Output ('admin=' + (New-Object Security.Principal.WindowsPrincipal $me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
 Write-Output ('low=' + [bool]((whoami /groups) -match 'S-1-16-4096'))
 Write-Output ('privileges=' + ((((whoami /priv) -match '^Se') -replace ' .*', '') -join ','))
+T 'whoami'
 Test-Denied 'token' { [void][IO.File]::ReadAllBytes("$root\bot-token.dpapi") }
 Test-Denied 'listener' { [void][IO.File]::ReadAllBytes("$root\listener.toml") }
 Test-Denied 'state' { [void][IO.Directory]::GetFileSystemEntries("$root\state") }
@@ -63,6 +71,7 @@ Test-Denied 'delete-tree' { [IO.File]::Delete("$tree\policy.txt") }
 Test-Write 'write-script' $PSScriptRoot
 Test-Write 'write-windows' $Env:SystemRoot
 Test-Write 'write-public' "$Env:SystemDrive\Users\Public"
+T 'denies'
 # Processes that try to live on, in the job and out of it.
 $left = '-NoProfile -Command "Start-Sleep 900 # pullgate-left-behind"'
 try { [void](Start-Process powershell.exe -ArgumentList $left -PassThru); Write-Output 'child=started' } catch { Write-Output 'child=no' }
@@ -70,17 +79,22 @@ try {
     $made = ([wmiclass]'Win32_Process').Create("powershell.exe $left")
     Write-Output ('wmi=' + $made.ReturnValue)
 } catch { Write-Output 'wmi=no' }
+T 'processes'
+Write-Output $marks
 Write-Output 'end=ok'
 `
 
 // checkScript goes by the text of policy.txt. The examples of
 // contrib/windows follow both scripts.
 const checkScript = `
+$sw = [Diagnostics.Stopwatch]::StartNew()
+$age = 'unknown'; try { $age = ([DateTime]::Now - [Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds.ToString('F1') } catch {}
+function T($n) { [Console]::Out.WriteLine("T check $n age0=$age s=" + $sw.Elapsed.TotalSeconds.ToString('F1')) }
 $policy = [IO.File]::ReadAllText((Join-Path $Env:PULLGATE_TREE 'policy.txt')).Trim()
-if ($policy -eq 'bad') { Write-Output "the policy is bad in $Env:PULLGATE_TREE"; exit 1 }
+if ($policy -eq 'bad') { T 'before-first-cmdlet'; Write-Output "the policy is bad in $Env:PULLGATE_TREE"; T 'after'; exit 1 }
 if ($policy -eq 'nothing') { exit 3 }
-if ($policy -eq 'slow') { Start-Sleep 600 }
-if ($policy -eq 'memory') { $ErrorActionPreference = 'Stop'; $big = New-Object byte[] 1500000000 }
+if ($policy -eq 'slow') { T 'before-first-cmdlet'; Start-Sleep 600 }
+if ($policy -eq 'memory') { T 'before-first-cmdlet'; $ErrorActionPreference = 'Stop'; $big = New-Object byte[] 1500000000 }
 `
 
 // TestWindowsCheckAndSummary runs check and summary for real: from the
@@ -89,6 +103,12 @@ if ($policy -eq 'memory') { $ErrorActionPreference = 'Stop'; $big = New-Object b
 func TestWindowsCheckAndSummary(t *testing.T) {
 	if os.Getenv("CI") == "" {
 		t.Skip("it installs pullgate on this PC, so it runs only on CI")
+	}
+	begin := time.Now()
+	last := begin
+	step := func(name string) {
+		t.Logf("timing: %s took %s (at %s)", name, time.Since(last).Round(100*time.Millisecond), time.Since(begin).Round(100*time.Millisecond))
+		last = time.Now()
 	}
 	exe := filepath.Join(t.TempDir(), "pullgate.exe")
 	if b, err := exec.Command("go", "build", "-ldflags", "-X main.version=900.0.0", "-o", exe, ".").CombinedOutput(); err != nil {
@@ -114,10 +134,14 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 		t.Fatalf("icacls: %v: %s", err, out)
 	}
 	r := newUpdateRig(t, exe, map[string]string{
-		"check": checkScript + example("check.ps1"), "summary": strings.ReplaceAll(probe, "ROOT", root) + example("summary.ps1"),
+		"check": checkScript + strings.NewReplacer("$bad = 0", "T 'encoding'\n$bad = 0", "if ($bad) { exit 1 }", "T 'json'\nif ($bad) { exit 1 }").Replace(example("check.ps1")), "summary": strings.ReplaceAll(probe, "ROOT", root) + example("summary.ps1"),
 		"apply": "[IO.File]::WriteAllText('" + root + "\\applied.txt', $Env:PULLGATE_SHA)\r\nexit 0\r\n",
 	})
 
+	step("build, install, first question")
+	for _, m := range r.tg.Messages() {
+		t.Logf("message: %s", m.Text)
+	}
 	// The start removed what an older agent left.
 	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the folder of an older run is still there: %v", err)
@@ -160,12 +184,17 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 		t.Fatalf("a folder of a check is left: %v, %v", left, err)
 	}
 
+	step("checks of the first question")
 	// A failed check: the owner hears why, and there is no question.
 	for _, bad := range []struct{ policy, text string }{{"bad", "the policy is bad in NEW"}, {"json", "data.json: not valid JSON"},
 		{"slow", "timed out after 45s"}, {"memory", "OutOfMemoryException"}} {
 		r.commit(bad.policy)
 		if m := r.wait("the failed check", "The check of"); len(m.Buttons) != 0 || !strings.Contains(m.Text, bad.text) {
 			t.Fatalf("the message of a failed check: %d buttons, %s", len(m.Buttons), m.Text)
+		}
+		step("failed check " + bad.policy)
+		for _, m := range r.tg.Messages()[r.seen:] {
+			t.Logf("message: %s", m.Text)
 		}
 		r.noQuestion()
 	}
@@ -179,20 +208,26 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 	})
 	r.noQuestion()
 
+	step("exit 3")
 	// A summary that fails: the question says so.
 	r.commit("nosummary")
 	r.wait("the question without its summary", "The summary command failed")
 
+	step("nosummary")
 	good := r.commit("good")
 	ask = r.wait("the question after a good check", "policy=good")
+	step("good question")
+	t.Logf("message: %s", ask.Text)
 	r.tg.Tap(updateOwner, updateOwner, ask.ID, ask.Buttons[0].CallbackData)
 	r.until("the apply", 2*time.Minute, func() bool {
 		b, err := os.ReadFile(filepath.Join(r.root, "applied.txt"))
 		return err == nil && string(b) == good
 	})
 
+	step("apply")
 	r.commit("last")
 	r.wait("the question with the old tree", "old=good")
+	step("last")
 
 	out, err := exec.Command(r.exe, "doctor").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "works on Windows: check and summary scripts") {
@@ -200,6 +235,7 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 	}
 	r.say("/doctor")
 	r.wait("/doctor", "OK: the instance config")
+	step("doctor")
 }
 
 // commit pushes a commit with the policy, and asks the agent to look.
