@@ -161,8 +161,8 @@ func TestThePathOfTheProcessDoesNotCount(t *testing.T) {
 	if _, err := g.CheckVersion(ctx); err == nil || !strings.Contains(err.Error(), "git 2.25.1 is too old ("+old.Path+")") {
 		t.Fatalf("the old git of the units: %v", err)
 	}
-	// Every git command has the same folders as its PATH.
-	if env := g.env(); env[0] != "PATH="+gitpath.Path {
+	// Every git command has the fixed folders as its PATH.
+	if env := g.env(); env[0] != "PATH="+toolPath() {
 		t.Fatalf("env %q", env)
 	}
 }
