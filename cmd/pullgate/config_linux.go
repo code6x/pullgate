@@ -3,18 +3,24 @@ package main
 import (
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"unicode"
 
 	"github.com/code6x/pullgate/internal/hostfolder"
 )
 
-// configCmd is "pullgate config check DIR" (DESIGN.md section 35): the
-// checks of a folder that holds the config of a host. It only reads the
-// folder, so any user can run it, for example in CI.
+// configCmd is "pullgate config check DIR" (DESIGN.md section 35), the
+// checks of a folder that holds the config of a host, and "pullgate config
+// diff OLD NEW" (section 37), each key that differs between two of them.
+// It only reads the folders, so any user can run it, for example in CI.
 func configCmd(args []string, stdout, stderr io.Writer) int {
-	if len(args) != 2 || args[0] != "check" || args[1] == "" || args[1][0] == '-' {
-		return usageErr(stderr, "give pullgate config check DIR, the folder with listener.toml")
+	dirs := 0
+	if len(args) > 0 {
+		dirs = map[string]int{"check": 1, "diff": 2}[args[0]]
+	}
+	if dirs == 0 || len(args) != 1+dirs || slices.ContainsFunc(args[1:], func(a string) bool { return a == "" || a[0] == '-' }) {
+		return usageErr(stderr, "give pullgate config check DIR, the folder with listener.toml, or pullgate config diff OLD NEW, two such folders")
 	}
 	// A name or a value of the folder must not write its own lines or
 	// terminal codes.
@@ -26,18 +32,45 @@ func configCmd(args []string, stdout, stderr io.Writer) int {
 			return '?'
 		}, fmt.Sprintf(format, a...)))
 	}
-	files, err := hostfolder.ReadDir(args[1])
-	if err != nil {
-		say("PROBLEM  %v", err)
+	load := func(dir string) *hostfolder.Folder {
+		files, err := hostfolder.ReadDir(dir)
+		if err != nil {
+			say("PROBLEM  %v", err)
+			return nil
+		}
+		f, errs := hostfolder.Parse(files, hostfolder.Options{})
+		for _, e := range errs {
+			say("PROBLEM  %v", e)
+		}
+		if len(errs) > 0 {
+			say("%d problem(s) in %s. Nothing was changed.", len(errs), dir)
+			return nil
+		}
+		return f
+	}
+	f := load(args[1])
+	if f == nil {
 		return 1
 	}
-	f, errs := hostfolder.Parse(files, hostfolder.Options{})
-	for _, e := range errs {
-		say("PROBLEM  %v", e)
-	}
-	if len(errs) > 0 {
-		say("%d problem(s) in %s. Nothing was changed.", len(errs), args[1])
-		return 1
+	if args[0] == "diff" {
+		after := load(args[2])
+		if after == nil {
+			return 1
+		}
+		changes, err := hostfolder.Diff(f, after, hostfolder.Options{})
+		if err != nil {
+			say("PROBLEM  %v", err)
+			return 1
+		}
+		gate := 0
+		for _, c := range changes {
+			if c.Gate {
+				gate++
+			}
+			say("%s", c.Line())
+		}
+		say("%d change(s), %d of them of the gate.", len(changes), gate)
+		return 0
 	}
 	say("ok       %s: %d channel(s), %d approver(s)", hostfolder.ListenerFile, len(f.Listener.Channels), len(f.Listener.Approvers))
 	for _, in := range f.Instances {

@@ -864,6 +864,25 @@ is 1 when it finds a problem.
 
 The check looks only at the files. `pullgate doctor` checks the host.
 
+To see what a change does, compare two versions of the folder, for example
+`main` and a pull request, each in its own folder:
+
+```sh
+pullgate config diff old/pullgate new/pullgate
+```
+
+```
+⚠ GATE config-repo.toml: mode: "ask" → "auto"
+⚠ GATE listener.toml: host_check.interval: not set → "off"
+        config-repo.toml: host: "example-host" → "example-host-2"
+3 change(s), 2 of them of the gate.
+```
+
+Each key has its own line, with the whole old and new value. `⚠ GATE` marks a
+key that guards the gate: who approves, what is asked, what runs. Only a few
+keys have no mark: `host`, the timeouts of the commands, and a new version of
+the same recipe.
+
 ### Make a host from its folder
 
 On a new host, install pullgate (above), put your own scripts and secret

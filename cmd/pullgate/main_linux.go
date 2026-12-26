@@ -148,6 +148,9 @@ commands:
                  check a folder that holds the config of a host
                  (listener.toml, NAME.toml, NAME.recipe.toml …) with the
                  parsers of the host. It changes nothing and needs no root
+  config diff OLD NEW
+                 compare two such folders: each key as old → new, with
+                 "⚠ GATE" at each key that guards the gate
   instances check|summary|apply|health
                  the commands of a manager instance; pullgate run and
                  pullgate apply start them

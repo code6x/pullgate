@@ -6473,6 +6473,39 @@ list of step 6 says so.
 A run that stopped leaves only files that are the same as in the folder, so
 the next run goes on where it stopped.
 
+## 37. What a change of the folder does (`pullgate config diff`)
+
+`pullgate config diff OLD NEW` compares two folders of section 35, key by key
+(`hostfolder.Diff`). Both must pass the checks of `config check`. It only
+reads, and needs no root.
+
+- **One line per key**: the file, the dotted key, the old value and the new
+  one. The values are whole: nothing is cut off. A control character is
+  written as an escape. A key that a file does not have is `not set`.
+- **An element of a table array has a name**, not a number:
+  `approver["owner" on "telegram"].id`, `channel["telegram"].settings.chat_id`.
+  So a new element does not look like a change of the others. A change of the
+  order has its own line, because the first channel is special.
+- `NAME.known_hosts` is compared by its hosts and the fingerprints.
+- **No silent change**: a file that differs in its bytes always gives a line,
+  also when only a comment changed.
+- **`⚠ GATE`** marks each key that guards the gate. The list in the code is of
+  the keys that do **not**, so a key that nobody thought of is marked:
+  - `host` and the `..._timeout` keys of `[commands]` in `NAME.toml`;
+  - a new version of the same recipe: the version in `NAME.recipe.toml` with
+    its `sha256`, and the commands that differ only in the folder of the
+    version. Another project, source, file name, signer workflow or instance
+    of the recipe is marked, and so is a new `sha256` of the same version;
+  - `README.md`, and a file with a new comment or layout only.
+
+  So all of `listener.toml` is marked, with `[host_check]` (`interval =
+  "off"`, an empty `command`, a removed heartbeat file), and all of
+  `plugins.toml`, the known hosts, `mode`, `on_failure`, `[repo]`,
+  `[watch]`, `[limits]`, `allow`, and a file that is new or removed.
+
+The exit code is 0 when the folders were compared, also with changes, and 1
+when one has a problem.
+
 ## Windows
 
 The Windows file checks use a handle opened without following the final reparse point. Managed files

@@ -1,0 +1,162 @@
+package hostfolder
+
+import (
+	"maps"
+	"strings"
+	"testing"
+)
+
+// parsed is the folder of files, which must be good.
+func parsed(t *testing.T, files map[string][]byte) *Folder {
+	t.Helper()
+	f, errs := Parse(files, Options{})
+	if len(errs) > 0 {
+		t.Fatal(text(errs))
+	}
+	return f
+}
+
+func lines(t *testing.T, a, b map[string][]byte) string {
+	t.Helper()
+	cs, err := Diff(parsed(t, a), parsed(t, b), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	for _, c := range cs {
+		out.WriteString(c.Line() + "\n")
+	}
+	return out.String()
+}
+
+func TestDiffSame(t *testing.T) {
+	if got := lines(t, exampleFiles(t), exampleFiles(t)); got != "" {
+		t.Fatalf("the same folder:\n%s", got)
+	}
+}
+
+// Each row is one edit of the example and the lines that it must give,
+// all of them.
+func TestDiffKeys(t *testing.T) {
+	const (
+		li, conf, rec = "listener.toml", "config-repo.toml", "example-app.recipe.toml"
+		none          = "        "
+	)
+	for _, c := range []struct{ name, file, old, new, want string }{
+		{"the owner", li, `id = "123456789"`, `id = "987654321"`, GateMark + ` listener.toml: approver["owner" on "telegram"].id: "123456789" → "987654321"`},
+		{"the chat", li, `chat_id = 123456789`, `chat_id = -100123`, GateMark + ` listener.toml: channel["telegram"].settings.chat_id: 123456789 → -100123`},
+		{"a new approver", li, "[[approver]]", "[[approver]]\nname = \"new\"\nchannel = \"telegram\"\nid = \"5\"\n\n[[approver]]",
+			GateMark + ` listener.toml: approver (order): not set → "new" on "telegram", "owner" on "telegram"` + "\n" +
+				GateMark + ` listener.toml: approver["new" on "telegram"].channel: not set → "telegram"` + "\n" +
+				GateMark + ` listener.toml: approver["new" on "telegram"].id: not set → "5"` + "\n" +
+				GateMark + ` listener.toml: approver["new" on "telegram"].name: not set → "new"`},
+		{"may not reboot", li, "\nreboot = true", "", GateMark + ` listener.toml: approver["owner" on "telegram"].reboot: true → not set`},
+		{"the mode", conf, `mode = "ask"`, `mode = "auto"`, GateMark + ` config-repo.toml: mode: "ask" → "auto"`},
+		{"on failure", conf, `on_failure = "pause"`, `on_failure = "rollback"`, GateMark + ` config-repo.toml: on_failure: "pause" → "rollback"`},
+		{"watch", conf, `["policy/**"]`, `[]`, GateMark + ` config-repo.toml: watch.paths: ["policy/**"] → []`},
+		{"a limit", conf, "", "\n[limits]\nallow_older = true\n", GateMark + ` config-repo.toml: limits.allow_older: not set → true`},
+		{"the url", conf, `example-org/config-repo.git`, `example-org/other.git`, GateMark + ` config-repo.toml: repo.url: "git@github.com:example-org/config-repo.git" → "git@github.com:example-org/other.git"`},
+		{"the branch", conf, `branch = "main"`, `branch = "live"`, GateMark + ` config-repo.toml: repo.branch: "main" → "live"`},
+		{"the folder", conf, `branch = "main"`, "branch = \"main\"\ndir = \"app\"", GateMark + ` config-repo.toml: repo.dir: not set → "app"`},
+		{"the deploy key", conf, `/etc/pullgate/config-repo.key`, `/etc/pullgate/other.key`, GateMark + ` config-repo.toml: repo.deploy_key: "/etc/pullgate/config-repo.key" → "/etc/pullgate/other.key"`},
+		{"a command", conf, `apply.sh"]`, `apply.sh", "--force"]`, GateMark + ` config-repo.toml: commands.apply: ["/usr/local/lib/config-repo/apply.sh"] → ["/usr/local/lib/config-repo/apply.sh", "--force"]`},
+		{"the check user", conf, `pullgate-check-config-repo`, `pullgate-check-x`, GateMark + ` config-repo.toml: commands.check_user: "pullgate-check-config-repo" → "pullgate-check-x"`},
+		{"approvers of an instance", conf, `mode = "ask"`, "mode = \"ask\"\napprovers = [\"owner\"]", GateMark + ` config-repo.toml: approvers: not set → ["owner"]`},
+		{"a control character", conf, `["policy/**"]`, `["policy/\u202e\u001bJ"]`, GateMark + ` config-repo.toml: watch.paths: ["policy/**"] → ["policy/\u202e\x1bJ"]`},
+		{"the host name", conf, `host = "example-host"`, `host = "example-host-2"`, none + `config-repo.toml: host: "example-host" → "example-host-2"`},
+		{"a timeout", conf, "[commands]", "[commands]\napply_timeout = \"20m\"", none + `config-repo.toml: commands.apply_timeout: not set → "20m"`},
+		{"a comment", conf, "", "\n# more\n", none + `config-repo.toml: the same settings → only comments or the layout changed`},
+		{"the hash of the same version", rec, `0000"`, `0001"`, GateMark + ` example-app.recipe.toml: sha256: "` + strings.Repeat("0", 64) + `" → "` + strings.Repeat("0", 63) + `1"`},
+		{"the instance of the recipe", rec, `"example" `, `"other" `, GateMark + ` example-app.recipe.toml: recipe_instance: "example" → "other"`},
+		{"the signer", rec, "", "signer_workflow = \".github/workflows/x.yml\"\n", GateMark + ` example-app.recipe.toml: signer_workflow: not set → ".github/workflows/x.yml"`},
+	} {
+		if got := strings.TrimSuffix(lines(t, exampleFiles(t), with(t, c.file, c.old, c.new)), "\n"); got != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
+		}
+	}
+}
+
+// The keys of [host_check] guard the gate, each one.
+func TestDiffHostCheck(t *testing.T) {
+	old := with(t, "listener.toml", "", "\n[host_check]\ncommand = [\"/usr/local/sbin/host-check\"]\ninterval = \"1h\"\nheartbeat_url_file = \"/etc/pullgate/heartbeat\"\n")
+	off := maps.Clone(old)
+	off["listener.toml"] = []byte(strings.Replace(strings.Replace(string(old["listener.toml"]), `"1h"`, `"off"`, 1), "heartbeat_url_file = \"/etc/pullgate/heartbeat\"\n", "", 1))
+	want := GateMark + ` listener.toml: host_check.heartbeat_url_file: "/etc/pullgate/heartbeat" → not set` + "\n" +
+		GateMark + ` listener.toml: host_check.interval: "1h" → "off"` + "\n"
+	if got := lines(t, old, off); got != want {
+		t.Errorf("got %s\nwant %s", got, want)
+	}
+	if got := lines(t, old, exampleFiles(t)); !strings.Contains(got, GateMark+` listener.toml: host_check.command: ["/usr/local/sbin/host-check"] → not set`) {
+		t.Errorf("a removed [host_check]:\n%s", got)
+	}
+}
+
+// A new version of the same recipe has no mark; another recipe, or another
+// command with it, has one.
+func TestDiffRecipeVersion(t *testing.T) {
+	bump := func(f func(string) string) map[string][]byte {
+		files := exampleFiles(t)
+		for _, n := range []string{"example-app.toml", "example-app.recipe.toml"} {
+			files[n] = []byte(f(strings.ReplaceAll(string(files[n]), "1.2.3", "1.3.0")))
+		}
+		return files
+	}
+	got := lines(t, exampleFiles(t), bump(func(s string) string { return strings.Replace(s, strings.Repeat("0", 64), strings.Repeat("1", 64), 1) }))
+	if strings.Contains(got, GateMark) || strings.Count(got, "\n") != 4 || !strings.Contains(got, `commands.apply: [`) || !strings.Contains(got, "sha256: ") {
+		t.Errorf("a new version:\n%s", got)
+	}
+	got = lines(t, exampleFiles(t), bump(func(s string) string { return strings.Replace(s, `apply.sh"`, `apply.sh", "--x"`, 1) }))
+	if strings.Count(got, GateMark) != 1 || !strings.Contains(got, GateMark+" example-app.toml: commands.apply:") {
+		t.Errorf("a new version with another command:\n%s", got)
+	}
+	got = lines(t, exampleFiles(t), bump(func(s string) string { return strings.ReplaceAll(s, "example-recipe", "other-recipe") }))
+	if strings.Count(got, "\n") != strings.Count(got, GateMark) || !strings.Contains(got, "example-app.recipe.toml: recipe:") {
+		t.Errorf("another project:\n%s", got)
+	}
+}
+
+func TestDiffFiles(t *testing.T) {
+	a := exampleFiles(t)
+	b := maps.Clone(a)
+	delete(b, "example-app.toml")
+	delete(b, "example-app.recipe.toml")
+	b["listener.toml"] = []byte(strings.Replace(string(a["listener.toml"]), `, "example-app"`, "", 1))
+	b["README.md"] = []byte("notes\n")
+	got := lines(t, a, b)
+	for _, w := range []string{
+		GateMark + ` listener.toml: instances: ["config-repo", "example-app"] → ["config-repo"]`,
+		GateMark + ` example-app.toml: a file → removed`,
+		GateMark + ` example-app.toml: mode: "ask" → not set`,
+		GateMark + ` example-app.recipe.toml: a file → removed`,
+		`        README.md: no file → a new file`,
+	} {
+		if !strings.Contains(got, w+"\n") {
+			t.Errorf("no %q:\n%s", w, got)
+		}
+	}
+	// Known hosts: the host and the fingerprint, also for only a layout.
+	c := maps.Clone(a)
+	c["config-repo.known_hosts"] = []byte("# x\n" + strings.Replace(string(a["config-repo.known_hosts"]), "github.com ssh", "github.com,192.0.2.1 ssh", 1))
+	if got = lines(t, a, c); !strings.Contains(got, GateMark+` config-repo.known_hosts: host keys: ["github.com" ssh-ed25519 SHA256:`) || !strings.Contains(got, `→ ["github.com,192.0.2.1" ssh-ed25519 SHA256:`) {
+		t.Errorf("known hosts:\n%s", got)
+	}
+}
+
+// The order of the channels says which one is the first.
+func TestDiffChannelOrder(t *testing.T) {
+	second := "[[channel]]\nname = \"second\"\nplugin = \"code6x.pullgate/channel-telegram\"\n[channel.settings]\nchat_id = 5\n\n"
+	last := with(t, "listener.toml", "[[approver]]", second+"[[approver]]")
+	first := with(t, "listener.toml", "[[channel]]", second+"[[channel]]")
+	want := GateMark + ` listener.toml: channel (order): "telegram", "second" → "second", "telegram"` + "\n"
+	if got := lines(t, last, first); got != want {
+		t.Errorf("got %s\nwant %s", got, want)
+	}
+}
+
+// A key that no list knows is marked: fail closed.
+func TestGateUnknownKey(t *testing.T) {
+	in := &Instance{}
+	if !gate("a.toml", "limits.some_new_key", "1", "2", in, in, Options{}) || !gate("a.toml", "commands.new_timeout", "1", "2", in, in, Options{}) || gate("a.toml", "host", "1", "2", in, in, Options{}) {
+		t.Error("only the harmless keys have no mark")
+	}
+}
