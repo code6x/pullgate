@@ -2518,10 +2518,12 @@ with control characters, or a removed key whose default is weaker.
 
 *Defense.* `pullgate config diff` (DESIGN.md section 37) reads both versions
 with the parser of the host and prints one line per key that differs, old and
-new value whole, with escapes for control characters. `⚠ GATE` marks every key
+new value whole, with an escape for each character that is not plain ASCII. `⚠ GATE` marks every key
 but those on a short list of harmless ones, so a new or unknown key is marked.
 A removed key has a line too. A higher version of a recipe has no mark only when
-the source, the project, the file name and the commands stay the same.
+the source, the project and the file name stay the same. A command has its
+own line: it has no mark only when it runs the same files of the recipe with
+the same arguments.
 
 *Left.* It shows, it does not stop: it is a help for the reviewer of the pull
 request, and no host runs it. A new version of a recipe can do anything as
