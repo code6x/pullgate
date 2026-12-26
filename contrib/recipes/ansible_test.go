@@ -530,7 +530,7 @@ func TestAnsibleDriftNames(t *testing.T) {
 			"- hosts: \"{{ secret }}\"\n  tasks:\n    - {name: plain, debug: }\n    - name: >\n        a folded\n        name\n      debug:\n" +
 			"    - {name: " + long + "1, debug: }\n    - {name: " + long + "2, debug: }\n",
 		"roles/web/tasks/main.yml": "- name: in a role\n  debug:\n- name: \" led by a blank\"\n  debug:\n",
-		"accounts.yml":             "- name: S3CRET-account\n",
+		"accounts.yml":             "- name: S3CRET-account\n- {hosts: [S3CRET, S3CRET2], owner: demo}\n",
 	}))
 	const noPlay = "(a play with no plain name in the repo)"
 	for _, c := range []struct {
@@ -546,7 +546,11 @@ func TestAnsibleDriftNames(t *testing.T) {
 		{"a control character", "web,db", []string{"esc \a z"}, "web,db / esc ? z\n"},
 		{"a value of two lines", "web,db", []string{"set S3CRET\nand S3CRET"}, "web,db / " + noName + "\n"},
 		{"a play of two lines", "site S3CRET\nS3CRET", []string{"plain"}, noPlay + " / plain\n"},
-		{"the same unknown name", "web,db", []string{"S3CRET", "S3CRET"}, "web,db / " + noName + "\n"},
+		{"hosts of data", "S3CRET,S3CRET2", []string{"plain"}, noPlay + " / plain\n"},
+		{"a key that is no module", "web,db", []string{"debug", "when"}, "web,db / " + noName + "\nweb,db / debug\n"},
+		// The count does not say if two values are the same.
+		{"the same unknown name", "web,db", []string{"S3CRET", "S3CRET"}, "web,db / " + noName + " (2 tasks)\n"},
+		{"names of two lines, the first one the same", "web,db", []string{"S3CRET\na", "S3CRET\nb"}, "web,db / " + noName + " (2 tasks)\n"},
 		{"a name that starts with a blank", "web,db", []string{"web :  led by a blank"}, "web,db / web : led by a blank\n"},
 		{"a folded name", "web,db", []string{"a folded name"}, "web,db / a folded name\n"},
 		// One more task on the same line is another drift, so the text must
@@ -573,6 +577,16 @@ func TestAnsibleDriftNames(t *testing.T) {
 	plays := "PLAY [S3CRET] ****\nTASK [plain] ****\nchanged: [example-host]\nPLAY [S3CRET 2] ****\nTASK [plain] ****\nchanged: [example-host]\nPLAY RECAP ****\nexample-host : ok=2 changed=2\n"
 	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": h.logFile(plays)}); code != 1 || out != noPlay+" / plain (2 tasks)\n" {
 		t.Errorf("two unknown plays: code %d:\n%s", code, out)
+	}
+	// strategy: free prints the header again for another host.
+	free := "PLAY [web,db] ****\nTASK [plain] ****\nchanged: [a]\nTASK [debug] ****\nok: [a]\nTASK [plain] ****\nchanged: [b]\nPLAY RECAP ****\na : ok=2 changed=1\nb : ok=1 changed=1\n"
+	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": h.logFile(free)}); code != 1 || out != "web,db / plain\n" {
+		t.Errorf("one task of two hosts: code %d:\n%s", code, out)
+	}
+	// A log that is too long is an error, also when its start has a recap.
+	big := "PLAY [web,db] ****\nTASK [plain] ****\nok: [a]\nPLAY RECAP ****\na : ok=1 changed=0\n" + strings.Repeat("\n", 16<<20) + plays
+	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": h.logFile(big)}); code != 2 {
+		t.Errorf("a log that is too long: code %d:\n%s", code, out)
 	}
 	// Two playbooks: the recap of the second one counts both.
 	two := func(end string) string {

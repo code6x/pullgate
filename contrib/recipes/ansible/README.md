@@ -202,9 +202,8 @@ stays so, with no value. A name that is not in the repo, or that fits two
 names of the repo, shows as `(a task with no plain name in the repo)`; a
 play in the same way. So a task in a collection or in a role of the host
 has no name in the report: run the dry run by hand to see it. A line that
-stands for tasks with different names in the output says how many, for
-example `web / install {{ pkg }} (2 tasks)`; tasks with the same name in
-the same play count as one. When one of them is fixed and another one
+stands for more than one task of a host says how many, for example `web /
+install {{ pkg }} (2 tasks)`. When one of them is fixed and another one
 changes at the same time, the text stays the same, and no new notice
 comes.
 
@@ -213,9 +212,9 @@ in name to its output, and `apply` writes that to the journal.
 
 Exit 0: no changed task. Exit 1: drift (the lines above). Exit 2: an
 error (the rules fail, a setting is wrong, `ansible-playbook` fails or is
-cut off, or its output cannot be read, also when a task with
-`ignore_errors` fails and reports `changed`); the last line says what and
-how to fix it. A task that always reports `changed` (for example a `command`
+cut off, or its output cannot be read or does not name each changed task,
+for example an ignored failure that reports `changed`); the last line says
+what and how to fix it. A task that always reports `changed` (for example a `command`
 task without `changed_when`) is drift on every run: give it
 a `changed_when:` that is true only on a real change. Never `check_mode: false`: that task would then run for real in the drift run.
 

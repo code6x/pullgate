@@ -605,9 +605,13 @@ def changed_tasks(names, log):
     gives the same text."""
     known = read_names(names)
     with open(log, "rb") as f:
-        text = f.read(16 << 20).decode("utf-8", "replace")
+        text = f.read(MAX_LOG + 1)
+    if len(text) > MAX_LOG:
+        return 2  # a cut log could miss a change
+    text = text.decode("utf-8", "replace")
     head = re.compile(r"^(?:PLAY|TASK|RUNNING HANDLER) \[(.*)\] *\**\s*$")
-    # out: each line, and the headers of the plays and tasks it stands for.
+    # out: for each line the headers of the plays and tasks it stands for,
+    # and for these the hosts with the numbers of the headers they changed at.
     play, play_header, task, header, out = NO_PLAY, "", "", "", {}
     recap, total = False, 0
     # (header number, host) of each changed result: the recap counts one
@@ -635,14 +639,20 @@ def changed_tasks(names, log):
                 total += int(m.group(1))
             continue
         if line.startswith("changed: [") and task:
-            out.setdefault("%s / %s" % (plain_name(play), plain_name(task)), set()).add((play_header, header))
-            results.add((n, line[len("changed: ["):].split("]", 1)[0]))
+            host = line[len("changed: ["):].split("]", 1)[0]
+            tasks = out.setdefault("%s / %s" % (plain_name(play), plain_name(task)), {})
+            tasks.setdefault((play_header, header), {}).setdefault(host, set()).add(n)
+            results.add((n, host))
     # The recap checks the parser: no recap, or changed tasks in the recap
     # that the parser did not name, is an error, never "no drift".
     if not recap or len(results) < total:
         return 2
     for line, tasks in sorted(out.items()):
-        print(line + (" (%d tasks)" % len(tasks) if len(tasks) > 1 else ""))
+        # A host runs a task once, but Ansible can print its header again for
+        # another host (strategy: free). So the same header counts as often
+        # as one host changed at it: a stable number.
+        count = sum(max(map(len, hosts.values())) for hosts in tasks.values())
+        print(line + (" (%d tasks)" % count if count > 1 else ""))
     return 10 if out else 0
 
 
@@ -664,12 +674,19 @@ MAX_NAME = 100
 MAX_COUNT = 1000000
 MAX_SUMMARY = 4096
 MAX_RAW = 300  # a longer name in the repo is not taken
+MAX_LOG = 16 << 20
 MAX_NAMES = 5000
 SUMMARY_SECONDS = 10
 PLAY_TASKS = ("pre_tasks", "tasks", "post_tasks", "handlers")
 BLOCK_TASKS = ("block", "rescue", "always")
 RECAP_HOST = re.compile(r"^(\S+)\s+:((?:\s+(?:ok|changed|unreachable|failed|skipped|rescued|ignored)=\d{1,9}){3,7})\s*$")
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+# The keys of a task that are not its module.
+TASK_KEYS = frozenset("""action any_errors_fatal args async become become_exe become_flags become_method become_user
+    changed_when check_mode collections connection debugger delay delegate_facts delegate_to diff environment
+    failed_when ignore_errors ignore_unreachable listen local_action loop loop_control module_defaults name no_log
+    notify poll port register remote_user retries run_once tags throttle timeout until vars when
+    block rescue always""".split())
 MODULE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
 # Characters that show as nothing; pullgate refuses a name with one.
 BLANK = re.compile("[\u115f\u1160\u3164\uffa0\u2800\u180b-\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
@@ -679,7 +696,7 @@ def task_names(tree):
     """The names of the plays (Ansible names a play with no name by its
     hosts) and of the tasks as written, the keys of the tasks (Ansible
     names a task with no name by its module), and the names of the roles.
-    Only from plays (a mapping with hosts), files in a tasks/ or handlers/
+    Only from plays (a mapping with hosts and tasks or roles), files in a tasks/ or handlers/
     folder, and files that a task includes by a plain name: any other list
     of the repo is data, and its names are not names of tasks."""
     names, modules, roles, plays, docs, included = set(), set(), set(), set(), {}, set()
@@ -691,7 +708,7 @@ def task_names(tree):
             n = t.get("name")
             if isinstance(n, str) and not isinstance(n, VaultValue) and n.strip() and len(n) <= MAX_RAW and len(names) < MAX_NAMES:
                 names.add(n.strip())  # as Ansible prints it
-            modules.update(k for k in t if isinstance(k, str) and MODULE.match(k))
+            modules.update(k for k in t if isinstance(k, str) and MODULE.match(k) and k not in TASK_KEYS and not k.startswith("with_"))
             for k in INCLUDE_KEYS:
                 v = t.get(k)
                 if isinstance(v, dict):
@@ -714,7 +731,7 @@ def task_names(tree):
         if "tasks" in parts[:-1] or "handlers" in parts[:-1]:
             included.add(rel)
         for play in docs[rel] if isinstance(docs[rel], list) else []:
-            if isinstance(play, dict) and "hosts" in play:
+            if isinstance(play, dict) and "hosts" in play and any(k in play for k in PLAY_TASKS + ("roles",)):
                 n = play.get("name") or play["hosts"]
                 if isinstance(n, list) and all(isinstance(h, str) and not isinstance(h, VaultValue) for h in n):
                     n = ",".join(n)
