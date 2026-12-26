@@ -168,11 +168,29 @@ func (d Dir) Lock(wait bool) (*os.File, error) {
 	return f, nil
 }
 
+// EnsureLock makes the lock file of the instance, and its state folders,
+// when there is none yet: the instance never ran. A process that then takes
+// the lock keeps the first run of the instance out, as it keeps out any
+// other run. It does not take the lock.
+func (d Dir) EnsureLock() error {
+	if fi, err := os.Lstat(d.file("lock")); err == nil && fi.Mode().IsRegular() {
+		return nil
+	}
+	if err := d.Ensure(); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(d.file("lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
+	if err != nil {
+		return fmt.Errorf("make the lock: %w", err)
+	}
+	return f.Close()
+}
+
 // LockReadOnly takes the lock like Lock with no wait, but opens the lock
 // file read-only and never makes it: pullgate drift runs where the state
 // directory is read-only (DESIGN.md section 25). flock works on a file
 // that is open read-only. A missing lock file is fs.ErrNotExist: no run
-// was ever made.
+// was ever made (EnsureLock makes the file).
 func (d Dir) LockReadOnly() (*os.File, error) {
 	f, err := os.OpenFile(d.file("lock"), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {

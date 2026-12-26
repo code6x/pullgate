@@ -527,20 +527,82 @@ func TestUnlistedInstanceIsLocked(t *testing.T) {
 	}
 }
 
+// TestFirstRunCannotStartDuringTheReboot: an instance that never ran has
+// no lock file. Root makes it and holds it while the reboot command runs,
+// so the first run of the instance cannot start and be cut.
+func TestFirstRunCannotStartDuringTheReboot(t *testing.T) {
+	for _, how := range []string{"listed", "config", "folder"} {
+		t.Run(how, func(t *testing.T) {
+			f := newFix(t)
+			sd := state.Dir{Path: filepath.Join(f.r.StateBase, "web")}
+			switch how {
+			case "listed":
+				f.r.Cfg.Instances = append(f.r.Cfg.Instances, "web")
+			case "config":
+				f.r.ConfigDir = filepath.Join(f.dir, "etc")
+				if err := os.Mkdir(f.r.ConfigDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(f.r.ConfigDir, "web.toml"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "folder":
+				if err := os.Mkdir(sd.Path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var first error
+			f.runFn = func(context.Context, []string) error {
+				if first = sd.Ensure(); first != nil {
+					return nil
+				}
+				var l *os.File
+				if l, first = sd.Lock(false); first == nil { // its first run
+					_ = l.Close()
+				}
+				return nil
+			}
+			f.tap(f.ask(owner).Code, "apply", owner)
+			f.run(context.Background())
+			if len(f.commands()) != 1 {
+				t.Fatalf("%d reboot commands, want 1", len(f.commands()))
+			}
+			if !errors.Is(first, state.ErrBusy) {
+				t.Fatalf("the first run got its lock during the reboot (%v), want busy", first)
+			}
+		})
+	}
+}
+
+// TestNoRebootWhenALockFileCannotBeMade: without the lock of an instance
+// root cannot keep its first run out, so it reboots nothing.
+func TestNoRebootWhenALockFileCannotBeMade(t *testing.T) {
+	f := newFix(t)
+	f.r.Cfg.Instances = append(f.r.Cfg.Instances, "web")
+	if err := os.WriteFile(filepath.Join(f.r.StateBase, "web"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.tap(f.ask(owner).Code, "apply", owner)
+	if res := f.run(context.Background()); res != ResRefused || len(f.commands()) != 0 {
+		t.Fatalf("got %s, %d commands", res, len(f.commands()))
+	}
+	if ms := f.out(); len(ms) == 0 || !has(ms[len(ms)-1], "the lock of instance web cannot be") {
+		t.Fatalf("the reply: %+v", ms)
+	}
+}
+
 // TestAnInstanceAddedWhileRootWaits: an instance that an add or a
 // bootstrap finished while the reboot waited for its lock is locked too,
 // so an apply of it holds the reboot back.
 func TestAnInstanceAddedWhileRootWaits(t *testing.T) {
 	for _, c := range []struct {
-		dir    string // the lock that root waits for
-		folder bool   // the new folder is there before, with no lock file
-		added  string // the folder that gets a busy lock meanwhile
-		what   string
+		dir   string // the lock that root waits for
+		added string // the folder that gets a busy lock meanwhile
+		what  string
 	}{
-		{spool.AddName, false, "web", "instance web"},
-		{spool.SelfName, false, "web", "instance web"},
-		{spool.SelfName, true, "web", "instance web"},
-		{spool.SelfName, false, spool.AddName, "an add of an instance"},
+		{spool.AddName, "web", "instance web"},
+		{spool.SelfName, "web", "instance web"},
+		{spool.SelfName, spool.AddName, "an add of an instance"},
 	} {
 		dir := c.dir
 		f := newFix(t)
@@ -550,11 +612,6 @@ func TestAnInstanceAddedWhileRootWaits(t *testing.T) {
 			t.Fatal(err)
 		}
 		nd := state.Dir{Path: filepath.Join(f.r.StateBase, c.added)}
-		if c.folder {
-			if err := os.Mkdir(nd.Path, 0o700); err != nil {
-				t.Fatal(err)
-			}
-		}
 		q := f.ask(owner)
 		f.tap(q.Code, "apply", owner)
 		l, err := sd.Lock(false)
@@ -565,10 +622,7 @@ func TestAnInstanceAddedWhileRootWaits(t *testing.T) {
 		var web *os.File
 		go func() {
 			time.Sleep(400 * time.Millisecond)
-			var err error
-			if !c.folder {
-				err = os.Mkdir(nd.Path, 0o700)
-			}
+			err := os.Mkdir(nd.Path, 0o700)
 			if err == nil {
 				web, err = nd.Lock(false) // its first run
 			}

@@ -720,11 +720,11 @@ func (c *capBuf) Write(p []byte) (int, error) {
 // (an add runs a recipe's setup as root), of the updates of pullgate and
 // of the host check. It waits for a busy lock at most LockWait in
 // all. why is "" when it holds them all and no apply is in progress; else
-// the caller closes the locks and reboots nothing. An instance that never
-// ran has no lock file yet, and nothing applied: it is skipped.
+// the caller closes the locks and reboots nothing. It makes the lock file
+// of an instance that never ran, so the first run of it waits too.
 // The lock of the adds comes first. When it holds the lock of the
-// updates, it tries again each lock that had no file before, and lists
-// the instances again: an add that started, or an instance that an add or
+// updates, it tries the lock of the adds again when it had no file, and
+// lists the instances again: an add that started, or an instance that an add or
 // a bootstrap finished while root waited, is locked too. It never waits
 // for such a new lock while it holds the lock of the updates, because an
 // add waits for that one: it lets every lock go, and starts again.
@@ -764,7 +764,15 @@ func (r *Rebooter) lockOnce(ctx context.Context, until time.Time) (locks []*os.F
 				break
 			}
 			if errors.Is(err, fs.ErrNotExist) {
-				break
+				if !instance {
+					break
+				}
+				// It never ran. Without a lock its first run could start,
+				// and the reboot would cut it: make the file and take it.
+				if err := sd.EnsureLock(); err != nil {
+					return "the lock of " + p.what + " cannot be made (" + err.Error() + ")"
+				}
+				continue
 			}
 			if !errors.Is(err, state.ErrBusy) {
 				return "the lock of " + p.what + " cannot be taken (" + err.Error() + ")"
@@ -783,7 +791,7 @@ func (r *Rebooter) lockOnce(ctx context.Context, until time.Time) (locks []*os.F
 			}
 		}
 		if !held[p.dir] || !instance {
-			return "" // no lock file, or not an instance
+			return "" // not an instance
 		}
 		st, err := sd.Load()
 		if err != nil {

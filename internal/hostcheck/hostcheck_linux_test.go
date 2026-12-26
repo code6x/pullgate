@@ -3,6 +3,7 @@ package hostcheck
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -477,6 +478,68 @@ func TestTimerSkipsABusyInstance(t *testing.T) {
 	}
 	if r := f.run(); r != OK || f.rec().Trigger != TriggerFirst {
 		t.Fatalf("run: %s, %+v", r, f.rec())
+	}
+}
+
+// TestFirstRunOfANewInstance: an instance that never ran has no lock
+// file. A timer run skips the check until Prepare made it: else the first
+// run of the instance could apply while the check runs. After Prepare the
+// check holds the lock, so the first run finds it busy.
+func TestFirstRunOfANewInstance(t *testing.T) {
+	f := newFx(t, "")
+	sd := state.Dir{Path: filepath.Join(f.base, "state", "web")}
+	f.r.Instances = append(f.r.Instances, "web")
+	if r := f.run(); r != Busy || f.runs() != 0 {
+		t.Fatalf("run with no lock file: %s, %d runs", r, f.runs())
+	}
+	if !strings.Contains(f.logs.String(), "instance web has no lock file yet") {
+		t.Fatalf("log %s", f.logs)
+	}
+	if err := f.r.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	f.write("sleep", "2")
+	done := make(chan Result, 1)
+	go func() { res, _ := f.r.Run(context.Background()); done <- res }()
+	for until := time.Now().Add(10 * time.Second); f.runs() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("the check did not start")
+		}
+	}
+	if err := sd.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	l, err := sd.Lock(false) // the first run
+	if err == nil {
+		_ = l.Close()
+	}
+	if !errors.Is(err, state.ErrBusy) {
+		t.Fatalf("the first run got its lock during the check (%v), want busy", err)
+	}
+	if r := <-done; r != OK {
+		t.Fatalf("run: %s", r)
+	}
+}
+
+// TestPrepareWithALockThatCannotBeMade: one broken state folder stops the
+// timer runs, but not the runs after an apply.
+func TestPrepareWithALockThatCannotBeMade(t *testing.T) {
+	f := newFx(t, "")
+	f.r.Instances = append(f.r.Instances, "web")
+	if err := os.WriteFile(filepath.Join(f.base, "state", "web"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.r.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.logs.String(), "make the lock file of an instance") {
+		t.Fatalf("log %s", f.logs)
+	}
+	if r := f.run(); r != Busy || f.runs() != 0 {
+		t.Fatalf("run: %s, %d runs", r, f.runs())
+	}
+	if r, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil || r != OK {
+		t.Fatalf("after apply: %s %v", r, err)
 	}
 }
 

@@ -125,8 +125,12 @@ func (r *Runner) now() time.Time {
 }
 
 // Prepare makes the folders of the host check as root: the state folder
-// (root, 0700) and the outbox. It runs before the sandbox of the unit
-// (ExecStartPre=+), where these paths cannot be made.
+// (root, 0700) and the outbox. It also makes the lock file of each instance
+// that never ran, so a timer run can hold it and the first run of the
+// instance waits. It runs before the sandbox of the unit (ExecStartPre=+),
+// where these paths cannot be made. A lock file that cannot be made is only
+// logged: a timer run then skips the check (instanceLocks), and a run after
+// an apply needs no instance lock.
 func (r *Runner) Prepare() error {
 	d := r.Dir()
 	if err := os.MkdirAll(d.Path, 0o700); err != nil {
@@ -134,6 +138,11 @@ func (r *Runner) Prepare() error {
 	}
 	if err := os.Chmod(d.Path, 0o700); err != nil {
 		return err
+	}
+	for _, n := range r.Instances {
+		if err := (state.Dir{Path: filepath.Join(r.StateBase, n)}).EnsureLock(); err != nil {
+			r.Log.Error("make the lock file of an instance; no timer run of the host check until it is there. Fix: run pullgate doctor", "instance", n, "err", err)
+		}
 	}
 	return r.Spool.Ensure(r.UID, r.Owners)
 }
@@ -222,7 +231,9 @@ func (r *Runner) instanceLocks() ([]*os.File, string) {
 		sd := state.Dir{Path: filepath.Join(r.StateBase, n)}
 		l, err := sd.LockReadOnly()
 		if errors.Is(err, fs.ErrNotExist) {
-			continue // never ran: nothing applied
+			// It never ran, and its first run could start and apply
+			// during the check. Prepare makes the file before each run.
+			return locks, "instance " + n + " has no lock file yet"
 		}
 		if errors.Is(err, state.ErrBusy) {
 			return locks, "a run or an apply of instance " + n + " holds its lock"

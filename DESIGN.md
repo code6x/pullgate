@@ -3401,7 +3401,9 @@ hour, with a random delay). The timer is optional: enable it when
    opened read-only: `flock` works on it, and the state directory is
    read-only in the unit. Busy (a run or an apply): log "busy" and exit 0.
    So a drift run never sees a host in the middle of an apply. A missing
-   lock file means that no run was ever made: nothing is applied.
+   lock file means that no run was ever made: nothing is applied. (The
+   file may be there before the first run: the host check and `/reboot`
+   make it, sections 32 and 33. Then step 3 finds no applied SHA.)
 3. Do nothing, with a log line `not checked: …`, when: the pause file
    exists, `mode = "off"`, there is no applied SHA, an apply is in
    progress, the instance is broken, or a SHA is held. In these cases the
@@ -5197,9 +5199,15 @@ check (`/var/lib/pullgate/_host/lock`) with no wait, then the lock of
 each instance of `listener.toml` with no wait (opened read-only, as the
 drift run, section 25), and holds them all while the check runs. When one
 is busy, or an instance has `in_progress` in its state, it logs "busy:
-…" and does nothing; the next timer run tries again. So it never sees a
+…" and does nothing; the next timer run tries again. An instance that
+never ran has no lock file, and its first run could apply during the
+check. So the first step of the unit (`--prepare`, below) makes the
+missing lock files, and a timer run that still finds none also logs
+"busy" and does nothing. So it never sees a
 half-applied host, and an apply that comes during a run waits for it (at
-most `timeout`). As with a drift run (section 25), a tap near the end of
+most `timeout`). One limit: an instance that is added to `listener.toml`
+while the check already runs is not in its list, so its first run does
+not wait for that one check. As with a drift run (section 25), a tap near the end of
 the time limit of its question may so come too late and be refused as
 expired (fail closed); keep `timeout` short (the default is 2 minutes).
 An apply that was cut off keeps `in_progress` until the owner resolves it
@@ -5301,8 +5309,11 @@ and alerts on silence.
   try fails.
 - A fixed first step, `ExecStartPre=+/usr/local/bin/pullgate host-check
   --prepare`, makes `/var/lib/pullgate/_host` (root, 0700) and the spool
-  `_host` outside the sandbox, only when `[host_check]` is set. It runs
-  no command of the owner.
+  `_host` outside the sandbox, only when `[host_check]` is set. It also
+  makes the lock file (and the state folders, as a run does) of each
+  instance of `listener.toml` that never ran. A lock file that cannot be
+  made is an error in the journal, and stops only the timer and boot runs.
+  It runs no command of the owner.
 - `TimeoutStartSec=60min`: a run after an apply may wait for the lock of
   the host check (`timeout` plus a minute), then run the check
   (`timeout`, at most 25 minutes).
@@ -5423,15 +5434,15 @@ runs every 5 minutes): "Expired: … Nothing was rebooted."
    (`_add/lock`, section 34: an add runs a setup as root), of the updates
    (`_update/lock`, which bootstrap takes too) and of the host check
    (`_host/lock`). The lock of the adds comes first. When root holds the
-   lock of the updates, it tries again each lock that had no file, and
-   lists the instances again, so an instance that was added while root
+   lock of the updates, it tries the lock of the adds again when it had no
+   file, and lists the instances again, so an instance that was added while root
    waited is locked too. When such a new lock is busy, it lets every
    lock go and starts again: an add waits for the lock of the updates, so
    root must not hold that one meanwhile. It waits for a busy lock, at most 5 minutes in all;
    then it refuses ("instance NAME is still busy after 5 minutes"). An
-   instance that never ran has no lock file and nothing applied: it is
-   skipped (code6x/pullgate#179 tracks the first run of a new
-   instance). An instance with an apply in progress, cut off, or staged
+   instance that never ran has no lock file: root makes it (and the state
+   folders, as a run does) and takes it, so the first run waits too. When
+   it cannot be made, root refuses the reboot. An instance with an apply in progress, cut off, or staged
    for a boot (`in_progress` in its state) refuses the reboot: its own
    apply handles its reboot (section 10);
 3. writes the marker (synced): the boot ID, the time, who asked and who
