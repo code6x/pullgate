@@ -604,10 +604,10 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		e.emit(sink.Applied, ev)
 		e.Log.Info("applied", "sha", sha)
 		if wasBroken != nil {
-			e.reply(qid, e.withHost(ctx, withReport("✅ Applied "+code(sha)+who+"."+booted+" The fix forward worked: the instance is no longer broken.", report)))
+			e.replyHost(ctx, qid, withReport("✅ Applied "+code(sha)+who+"."+booted+" The fix forward worked: the instance is no longer broken.", report))
 			return Applied, nil
 		}
-		e.reply(qid, e.withHost(ctx, withReport("✅ Applied "+code(sha)+who+"."+booted, report)))
+		e.replyHost(ctx, qid, withReport("✅ Applied "+code(sha)+who+"."+booted, report))
 		return Applied, nil
 	}
 
@@ -627,7 +627,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeBroken})
 		e.emit(sink.Broken, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeFixForward})
 		e.Log.Error("the fix forward failed; the instance stays broken", "sha", sha)
-		e.reply(qid, e.withHost(ctx, withReport("❌ The fix forward "+code(sha)+" failed ("+failure+"). No rollback was tried. The instance stays broken.\n"+e.waysOut(), report)))
+		e.replyHost(ctx, qid, withReport("❌ The fix forward "+code(sha)+" failed ("+failure+"). No rollback was tried. The instance stays broken.\n"+e.waysOut(), report))
 		return StillBroken, nil
 	}
 	if e.Cfg.OnFailure == config.OnFailureRollback && old != "" {
@@ -659,7 +659,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		return "", err
 	}
 	e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeHeld})
-	e.reply(qid, e.withHost(ctx, withReport("❌ The apply of "+code(sha)+" failed ("+failure+"). It is held and not tried again. A newer commit will be asked, so you can fix it forward.", report)))
+	e.replyHost(ctx, qid, withReport("❌ The apply of "+code(sha)+" failed ("+failure+"). It is held and not tried again. A newer commit will be asked, so you can fix it forward.", report))
 	return Held, nil
 }
 
@@ -680,7 +680,7 @@ func (e *Env) finishRollback(ctx context.Context, st *state.State, qid int64, sh
 			return "", err
 		}
 		e.emit(sink.RolledBack, sink.Data{SHA: old, OldSHA: sha, Deployment: rdep})
-		e.reply(qid, e.withHost(ctx, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"). Rolled back to "+code(old)+"."+booted, report)))
+		e.replyHost(ctx, qid, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"). Rolled back to "+code(old)+"."+booted, report))
 		return RolledBack, nil
 	}
 	// The broken state (DESIGN.md section 10). If this save fails,
@@ -704,7 +704,7 @@ func (e *Env) finishRollback(ctx context.Context, st *state.State, qid int64, sh
 	}
 	e.emit(sink.Broken, sink.Data{SHA: old, OldSHA: sha, Deployment: rdep, Outcome: sink.OutcomeRollbackFails})
 	e.Log.Error("the apply and its rollback failed; the instance is broken", "sha", sha, "old", old)
-	e.reply(qid, e.withHost(ctx, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"), and the rollback to "+code(old)+" failed too ("+message.Reason(rerr.Error())+"). The host may be in a half state. The instance is now broken.\n"+e.waysOut(), report)))
+	e.replyHost(ctx, qid, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"), and the rollback to "+code(old)+" failed too ("+message.Reason(rerr.Error())+"). The host may be in a half state. The instance is now broken.\n"+e.waysOut(), report))
 	return RollbackError, nil
 }
 
@@ -804,27 +804,55 @@ func (e *Env) readReport(path string, made os.FileInfo) string {
 	return message.Report(string(b), truncated)
 }
 
+// replyHost sends the message of an apply or a rollback, with the result of
+// the host check. The result counts as seen only after the message is in
+// the outbox, and only when everyone who gets the notices of the host check
+// gets the message too: else the timer sends the result (DESIGN.md section
+// 32).
+func (e *Env) replyHost(ctx context.Context, q int64, text string) {
+	text, shown := e.withHost(ctx, text)
+	if e.reply(q, text) && shown != nil && e.hostReaders() {
+		shown(ctx)
+	}
+}
+
+// hostReaders is true when a message of this instance on the first channel
+// reaches everyone who gets the notices of the host check there: always
+// with one chat; with private_chats = true, only when every approver of
+// that channel is an approver of this instance. With no approvers loaded it
+// is not known, so false: the timer may send the result once more. False
+// also when listener.toml does not list the instance: no listener reads its
+// outbox.
+func (e *Env) hostReaders() bool {
+	if e.Approval == nil || e.unserved {
+		return false
+	}
+	ids := e.Approval.IDs(e.channels()[0].Name)
+	return !slices.ContainsFunc(e.privateFirst, func(id string) bool { return !slices.Contains(ids, id) })
+}
+
 // withHost adds the result of the host check to the message of an apply
 // or a rollback (DESIGN.md section 32). It runs after the state of the
 // apply is saved: it never changes the result, and a check that fails or
-// hangs only shows as such in the message.
-func (e *Env) withHost(ctx context.Context, text string) string {
+// hangs only shows as such in the message. shown marks the result as seen;
+// nil when the text does not show it in full.
+func (e *Env) withHost(ctx context.Context, text string) (full string, shown func(context.Context)) {
 	if e.HostCheck == nil {
-		return text
+		return text, nil
 	}
 	// The whole message must stay within one Telegram message
 	// (message.Limit, with the head line): else only the first line of
 	// the host check, which says where the rest is.
 	room := message.Limit - message.Len(e.head()) - message.Len(text) - 2
-	l := e.HostCheck(ctx, room)
+	l, shown := e.HostCheck(ctx, room)
 	if l == "" {
-		return text
+		return text, nil
 	}
 	if message.Len(l) > room {
 		first, _, _ := strings.Cut(l, "\n")
-		l = first + " (the lines: pullgate status --host)"
+		l, shown = first+" (the lines: pullgate status --host)", nil
 	}
-	return text + "\n" + l
+	return text + "\n" + l, shown
 }
 
 // withReport adds the report of apply to a message.

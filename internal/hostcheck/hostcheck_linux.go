@@ -142,11 +142,7 @@ func (r *Runner) now() time.Time {
 // logged: a timer run then skips the check (instanceLocks), and a run after
 // an apply needs no instance lock.
 func (r *Runner) Prepare() error {
-	d := r.Dir()
-	if err := os.MkdirAll(d.Path, 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", d.Path, err)
-	}
-	if err := os.Chmod(d.Path, 0o700); err != nil {
+	if err := r.makeDir(); err != nil {
 		return err
 	}
 	for _, n := range r.Instances {
@@ -155,6 +151,15 @@ func (r *Runner) Prepare() error {
 		}
 	}
 	return r.Spool.Ensure(r.UID, r.Owners)
+}
+
+// makeDir makes the state folder of the host check (root, 0700).
+func (r *Runner) makeDir() error {
+	d := r.Dir()
+	if err := os.MkdirAll(d.Path, 0o700); err != nil {
+		return fmt.Errorf("make %s: %w", d.Path, err)
+	}
+	return os.Chmod(d.Path, 0o700)
 }
 
 // Run is one timer run: it runs the check when the interval has passed
@@ -331,7 +336,33 @@ func (r *Runner) AfterApply(ctx context.Context, name string) (Result, error) {
 	if err != nil {
 		return "", err
 	}
-	return r.check(ctx, d, rec, TriggerApply+" "+name, r.bootID())
+	// Read the ID under the lock and before the check: the check then runs
+	// after the apply that waits for this ID.
+	id, err := d.HostApplyID(name)
+	if err != nil {
+		r.Log.Warn("host check: the apply gets no result of this run; the timer sends it", "instance", name, "err", err)
+	}
+	res, err := r.check(ctx, d, rec, TriggerApply+" "+name, r.bootID())
+	if err != nil || id == "" {
+		return res, err
+	}
+	if now, err := d.HostApplyID(name); err != nil || now != id {
+		// The apply stopped waiting, and removed its files.
+		r.Log.Info("host check: no apply waits for this result; the timer sends it", "instance", name)
+		return res, nil
+	}
+	if err := d.SaveHostApply(name, id, rec); err != nil {
+		r.Log.Warn("host check: write the result for the apply; the timer sends it", "instance", name, "err", err)
+	}
+	if now, err := d.HostApplyID(name); err != nil || now != id {
+		// It stopped waiting while the file was written. DropHostApply
+		// removes the ID first, so one of the two removes the file. No
+		// other run writes it now: this one holds the lock.
+		if err := d.DropHostApplyResult(name); err != nil {
+			r.Log.Warn("host check: remove the result that no apply waits for", "instance", name, "err", err)
+		}
+	}
+	return res, nil
 }
 
 // check runs the command, writes the record, sends the notice that the
@@ -365,9 +396,10 @@ func (r *Runner) finish(ctx context.Context, d state.Dir, rec *state.HostCheck, 
 	res := r.result(rec, out, exit, why)
 	r.Log.Info("host check", "trigger", trigger, "result", string(res), "exit", exit, "problems", rec.Problems)
 	if strings.HasPrefix(trigger, TriggerApply+" ") {
-		// No notice: the message of the apply shows this result. Message
-		// marks it as seen once it has it (MarkShown); a result that the
-		// apply did not get stays unseen, so the timer sends it.
+		// No notice: the message of the apply shows this result. The
+		// apply marks it as seen once its message is in the outbox
+		// (MarkShown); a result that no message shows stays unseen, so the
+		// timer sends it.
 	} else if rec.Key != rec.SentKey {
 		if r.notice(rec, now, trigger) {
 			rec.SentKey, rec.SentAt = rec.Key, now
@@ -660,38 +692,59 @@ func AfterApplyUnit(name string) string { return "pullgate-host-check@" + name +
 // Message runs the host check after an apply of name, in its unit, and
 // returns its lines for the message of the apply. start starts the unit
 // and waits for its end. It waits at most the timeout of the check plus
-// two minutes. With no fresh result in the record, the line says so: the
-// apply's own result never depends on it.
+// two minutes. The run writes its result under the ID of this apply; with
+// no result under that ID, the line says so: the apply's own result never
+// depends on it. The caller holds the lock of the instance.
+//
+// The caller runs shown once the message with the lines is in the outbox of
+// the channel that gets the notices of the host check. It marks the result
+// as seen. It is nil when the lines do not show the result in full.
 //
 // room is the most characters that the lines may take in the message
 // (message.Len). Longer lines are cut to their first line and a pointer
-// to pullgate status --host; then the result is not marked as seen, so
-// the timer sends it in full.
-func Message(ctx context.Context, r *Runner, name string, room int, start func(ctx context.Context, unit string) error) string {
+// to pullgate status --host; then shown is nil, so the timer sends the
+// result in full.
+func Message(ctx context.Context, r *Runner, name string, room int, start func(ctx context.Context, unit string) error) (lines string, shown func(context.Context)) {
 	unit := AfterApplyUnit(name)
-	begin := r.now()
+	d := r.Dir()
+	id, aerr := "", r.makeDir()
+	if aerr == nil {
+		id, aerr = d.AskHostApply(name)
+	}
+	if aerr != nil {
+		// The check still runs: its record and heartbeat do not need the ID.
+		r.Log.Warn("host check: write the ID of this apply; its message gets no result", "instance", name, "err", aerr)
+		id = ""
+	}
+	defer func() {
+		if err := d.DropHostApply(name); err != nil {
+			r.Log.Warn("host check: remove the files of this apply", "instance", name, "err", err)
+		}
+	}()
 	cctx, cancel := context.WithTimeout(ctx, r.Cfg.Timeout.Duration+2*time.Minute)
 	err := start(cctx, unit)
 	cancel()
-	rec, lerr := r.Dir().LoadHostCheck()
-	if lerr == nil && rec.Trigger == TriggerApply+" "+name && !rec.RunAt.Before(begin.Add(-time.Second)) && rec.Result != state.HostStarted && rec.Result != "" {
+	rec, lerr := d.LoadHostApply(name, id)
+	if lerr == nil && rec.Result != state.HostStarted && rec.Result != "" {
 		l := Lines(rec, MessageLines)
 		if message.Len(l) > room {
 			first, _, _ := strings.Cut(l, "\n")
-			return first + " (the lines: pullgate status --host)"
+			return first + " (the lines: pullgate status --host)", nil
 		}
-		r.MarkShown(ctx, rec)
-		return l
+		return l, func(ctx context.Context) { r.MarkShown(ctx, rec) }
 	}
-	r.Log.Warn("host check: no result after this apply", "unit", unit, "start_failed", err != nil, "record_err", lerr)
-	return "⚠ host check: no result after this apply. Fix: see journalctl -u " + unit
+	r.Log.Warn("host check: no result after this apply", "unit", unit, "start_failed", err != nil, "result_err", lerr)
+	return "⚠ host check: no result after this apply. Fix: see journalctl -u " + unit, nil
 }
 
-// MarkShown records that the message of an apply shows the result of
-// seen, so the timer does not send it again (DESIGN.md section 32). It
-// takes the lock of the host check for at most 10 seconds and changes
-// the record only when it still holds that run; else it does nothing,
-// and the timer may send the same result once more (safe).
+// MarkShown records that the owner saw the result of seen last, in the
+// message of an apply, so the timer does not send it again (DESIGN.md
+// section 32). It takes the lock of the host check for at most 10 seconds;
+// without it the record keeps what the owner saw before. A newer run may
+// have replaced the record meanwhile: its result then stays unseen, also
+// when the owner saw the same problems before this result. The order is
+// that of the runs, not of the marks: SentAt gets the time of the run, and
+// when the owner saw a newer run already, nothing changes.
 func (r *Runner) MarkShown(ctx context.Context, seen *state.HostCheck) {
 	d := r.Dir()
 	until := time.Now().Add(10 * time.Second)
@@ -712,10 +765,10 @@ func (r *Runner) MarkShown(ctx context.Context, seen *state.HostCheck) {
 		}
 	}
 	rec, err := d.LoadHostCheck()
-	if err != nil || !rec.RunAt.Equal(seen.RunAt) || rec.Trigger != seen.Trigger || rec.Key != seen.Key {
+	if err != nil || rec.SentAt.After(seen.RunAt) {
 		return
 	}
-	rec.SentKey, rec.SentAt = rec.Key, r.now()
+	rec.SentKey, rec.SentAt = seen.Key, seen.RunAt
 	if err := d.SaveHostCheck(rec); err != nil {
 		r.Log.Warn("host check: could not mark the result as shown; the timer may send it once more", "err", err)
 	}

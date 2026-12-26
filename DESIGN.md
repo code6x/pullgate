@@ -149,7 +149,7 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/spool/pullgate/_update/` | as `NAME/` above | the outbox, inbox and check request of the updates |
 | `/var/spool/pullgate/_channels/N/NAME/` and `.../_update/` | as `NAME/` above, with the user of that channel | the spool of the channel at place N (2 to 4) of `listener.toml` (section 30, "More than one channel") |
 | `/var/lib/pullgate-channel-CHANNEL/state.json` | the user of that channel, 0600 | the open questions of each channel after the first |
-| `/var/lib/pullgate/_host/` | root, 0700 | the lock and the record (`host-check.json`, root, 0600) of the host check (section 32) |
+| `/var/lib/pullgate/_host/` | root, 0700 | the lock and the record (`host-check.json`, root, 0600) of the host check, and for a short time the result for one apply (`apply-NAME.id`, `apply-NAME.json`, root, 0600) (section 32) |
 | `/var/spool/pullgate/_host/outbox` | as `NAME/outbox` above | the notices of the host check |
 | `/var/lib/pullgate/_reboot/` | root, 0700 | the lock and the state (`state.json`, root, 0600) of `/reboot`: the open question, the marker with the boot ID, the last reboot (section 33) |
 | `/var/spool/pullgate/_reboot/` (and `_channels/N/_reboot/`) | as `NAME/` above | the outbox, inbox and check request of `/reboot` |
@@ -5172,7 +5172,12 @@ As the drift command (section 25):
    `host check: OK`, or `⚠ host check: PROBLEMS (N)` and the first 5
    lines as code, or `⚠ host check failed (exit N)` and its last lines,
    or `⚠ host check: no result after this apply` when the unit wrote no
-   fresh result. When the lines would make the message longer than one
+   result for it. The apply writes a random ID to
+   `_host/apply-NAME.id` first; the run reads it under the lock of the
+   host check, before the check, and writes its result with that ID to
+   `_host/apply-NAME.json` (both root, 0600). The apply takes only a
+   result with its own ID, so never the one of another run, and removes
+   both files. When the lines would make the message longer than one
    Telegram message (section 12), only the first line is added, with
    "(the lines: pullgate status --host)", and the result is not marked as
    seen, so the timer sends its lines. None of these changes the
@@ -5240,12 +5245,29 @@ empty for OK, `problems:` and the SHA-256 of the cleaned lines, or
 - **OK again**: one notice "✅ host check: OK again." when a run is OK after
   problems or a failure that the owner saw.
 - A run after an apply sends no notice: the message of the apply shows
-  its result. When the apply process has read that fresh result for its
-  message, it marks the record (`sent_key`, under the lock of the host
-  check, only when the record still holds that run). So problems that an
-  "Applied" message showed are not sent again by the timer, and a result
-  that the apply did not get (it stopped waiting) is sent by the next
-  timer run.
+  its result. When that message is in the outbox of the first channel,
+  the apply process writes its key as the one that the owner saw last
+  (`sent_key`, under the lock of the host check), unless the owner saw the
+  result of a newer run already (`sent_at` is the time of the run). When a newer run replaced the record
+  meanwhile, its result stays unseen, also with the same problems as
+  before. With
+  `private_chats = true` on the first channel, it does so only when every
+  approver of that channel is an approver of the instance, because each
+  of them gets the notices. So problems that an "Applied" message showed
+  are not sent again by the timer. When no message showed the result (the
+  apply stopped waiting, the outbox could not be written, the instance
+  has no approver on the first channel, or `listener.toml` does not list
+  it), the next timer run runs the check again and sends what it finds
+  then. Problems that are gone by that time are not sent.
+- One limit: the apply process waits at most 10 seconds for that lock.
+  When another check holds it longer, the record keeps what the owner saw
+  before: a result may come once more, or, when the owner saw the same
+  problems before an "OK" that could not be marked, they are not sent
+  again. `/doctor` and `pullgate status --host` still show them.
+- One limit with `private_chats = true`: root cannot see the chats. When
+  the question did not reach the chat of one approver, the reply does not
+  go there either, but its result counts as seen. That approver can read
+  it with `pullgate status --host`.
 - At most `notices_per_day` notices in 24 hours (default 3). A notice held
   back by the limit is sent by a later run, when the limit allows. A try
   that cannot write the outbox counts against the limit too.

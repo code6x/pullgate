@@ -25,7 +25,7 @@ func twoChannels(f *fixture) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	l := &config.Listener{Path: "listener.toml", Channels: []config.Channel{
+	l := &config.Listener{Path: "listener.toml", Instances: []string{f.env.Cfg.Name}, Channels: []config.Channel{
 		{Name: "telegram", Plugin: config.ChannelTelegram},
 		{Name: "mail", Plugin: "channel-mail"},
 	}}
