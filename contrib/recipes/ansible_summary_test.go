@@ -282,7 +282,7 @@ func TestAnsibleSummaryFitsTheLimits(t *testing.T) {
 func TestAnsibleSummaryNeverChangesTheApply(t *testing.T) {
 	h := newAnsibleHost(t, "")
 	tree := h.tree(secretTree(t))
-	const dropped = "no summary: the output of ansible-playbook could not be read. The apply goes on."
+	const dropped = "no summary: the names of the tasks, the output of ansible-playbook or the summary file could not be used. The apply is not changed."
 	strange := h.logFile("{\"plays\": \"S3CRET\"}\n")
 	got, _, out, code := h.applySummary(tree, map[string]string{"FAKE_RUN_OUT": strange})
 	if got != nil || code != 0 || strings.Count(out, dropped) != 1 {

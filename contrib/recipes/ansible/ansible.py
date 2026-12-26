@@ -14,6 +14,7 @@ says what each rule is for. Run it with python3 -I.
 """
 
 import argparse
+import functools
 import json
 import os
 import re
@@ -710,12 +711,20 @@ def task_names(tree):
     return {"names": sorted(names), "modules": sorted(modules), "roles": sorted(roles)}
 
 
+@functools.lru_cache(maxsize=None)
+def literals(raw):
+    """The text around each {{ }} of a name; None when it has none, or when
+    this code cannot compare it."""
+    if "{{" not in raw or "{%" in raw or "{#" in raw:
+        return None
+    lit = re.split(r"\{\{.*?\}\}", raw, flags=re.S)
+    return lit if len(lit) > 1 and re.search(r"\w", "".join(lit)) else None
+
+
 def fits(raw, text):
     """True when text can be raw with its {{ }} filled in."""
-    if "{%" in raw or "{#" in raw:
-        return False
-    lit = re.split(r"\{\{.*?\}\}", raw, flags=re.S)
-    if len(lit) < 2 or not re.search(r"\w", "".join(lit)):
+    lit = literals(raw)
+    if lit is None:
         return False
     first, last = lit[0], lit[-1]
     if len(text) < len(first) + len(last) or not text.startswith(first) or not text.endswith(last):

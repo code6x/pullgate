@@ -41,7 +41,7 @@ write_summary() {
 		an_py steps --names "$AN_TMP/names" --log "$_log" --rc "$_rc" --out "$PULLGATE_SUMMARY_FILE" "$@" >/dev/null 2>&1; then
 		return 0
 	fi
-	echo "apply: no summary: the output of ansible-playbook could not be read. The apply goes on." >&2
+	echo "apply: no summary: the names of the tasks, the output of ansible-playbook or the summary file could not be used. The apply is not changed." >&2
 }
 
 # The arguments, the same for the dry run and the real run.
