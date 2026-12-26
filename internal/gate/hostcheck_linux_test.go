@@ -233,7 +233,8 @@ func TestHostCheckSeenWithPrivateChats(t *testing.T) {
 			t.Fatalf("approvers %v: %d calls, marked %d times, want %d", c.ids, h.calls, h.shown, c.want)
 		}
 	}
-	f.env.Approval = nil
+	// The approvers could not be loaded: then UseChannels never ran.
+	f.env.Approval, f.env.privateFirst = nil, nil
 	f.env.replyHost(context.Background(), 1, "✅ Applied")
 	if h.shown != 1 {
 		t.Fatal("with no approvers loaded, the message counts as seen by all")

@@ -819,8 +819,12 @@ func (e *Env) replyHost(ctx context.Context, q int64, text string) {
 // hostReaders is true when a message of this instance on the first channel
 // reaches everyone who gets the notices of the host check there: always
 // with one chat; with private_chats = true, only when every approver of
-// that channel is an approver of this instance.
+// that channel is an approver of this instance. With no approvers loaded it
+// is not known, so false: the timer may send the result once more.
 func (e *Env) hostReaders() bool {
+	if e.Approval == nil {
+		return false
+	}
 	ids := e.Approval.IDs(e.channels()[0].Name)
 	return !slices.ContainsFunc(e.privateFirst, func(id string) bool { return !slices.Contains(ids, id) })
 }
