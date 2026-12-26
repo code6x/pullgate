@@ -183,6 +183,7 @@ const MaxCmdOutput = message.SummaryMax
 type cmdEnv struct {
 	SHA, OldSHA, Tree, OldTree, Changed, Failed string
 	Report                                      string // PULLGATE_REPORT_FILE; only for apply
+	Summary                                     string // PULLGATE_SUMMARY_FILE; only for apply
 	Instances                                   string // PULLGATE_INSTANCES_FILE; only for a manager
 	Rollback                                    bool
 	Drift                                       bool // PULLGATE_DRIFT=1; only for the drift command
@@ -207,6 +208,9 @@ func (e *Env) environ(c cmdEnv) []string {
 	}
 	if c.Report != "" {
 		env = append(env, "PULLGATE_REPORT_FILE="+c.Report)
+	}
+	if c.Summary != "" {
+		env = append(env, "PULLGATE_SUMMARY_FILE="+c.Summary)
 	}
 	if c.Instances != "" {
 		env = append(env, "PULLGATE_INSTANCES_FILE="+c.Instances)

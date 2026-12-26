@@ -68,11 +68,17 @@ echo "report=$PULLGATE_REPORT_FILE" >> `+c+`/env
 if [ -n "$PULLGATE_REPORT_FILE" ] && [ -e "$PULLGATE_TREE/report" ]; then cat "$PULLGATE_TREE/report" > "$PULLGATE_REPORT_FILE"; fi
 if [ -n "$PULLGATE_REPORT_FILE" ] && [ -e "$PULLGATE_TREE/report-link" ]; then rm -f "$PULLGATE_REPORT_FILE"; ln -s `+c+`/secret "$PULLGATE_REPORT_FILE"; fi
 if [ -n "$PULLGATE_REPORT_FILE" ] && [ -e "$PULLGATE_TREE/report-hardlink" ]; then rm -f "$PULLGATE_REPORT_FILE"; ln `+c+`/secret "$PULLGATE_REPORT_FILE"; fi
+echo "summary=$PULLGATE_SUMMARY_FILE" >> `+c+`/env
+if [ -n "$PULLGATE_SUMMARY_FILE" ] && [ -e "$PULLGATE_TREE/apply-summary" ]; then cat "$PULLGATE_TREE/apply-summary" > "$PULLGATE_SUMMARY_FILE"; fi
+if [ -n "$PULLGATE_SUMMARY_FILE" ] && [ -e "$PULLGATE_TREE/summary-link" ]; then rm -f "$PULLGATE_SUMMARY_FILE"; ln -s `+c+`/secret "$PULLGATE_SUMMARY_FILE"; fi
+if [ -n "$PULLGATE_SUMMARY_FILE" ] && [ -e "$PULLGATE_TREE/summary-hardlink" ]; then rm -f "$PULLGATE_SUMMARY_FILE"; ln `+c+`/secret "$PULLGATE_SUMMARY_FILE"; fi
+if [ -n "$PULLGATE_SUMMARY_FILE" ] && [ -e "$PULLGATE_TREE/summary-gone" ]; then rm -f "$PULLGATE_SUMMARY_FILE"; fi
+if [ -n "$PULLGATE_SUMMARY_FILE" ] && [ -e "$PULLGATE_TREE/summary-fifo" ]; then rm -f "$PULLGATE_SUMMARY_FILE"; mkfifo "$PULLGATE_SUMMARY_FILE"; fi
 if [ -e "$PULLGATE_TREE/fail-apply" ]; then exit 2; fi
 tr '\0' '\n' < "$PULLGATE_CHANGED_FILES" > `+c+`/changed
 cat "$PULLGATE_TREE/value" > `+c+`/live
 `)
-	f.script("health.sh", `echo "health report=$PULLGATE_REPORT_FILE" >> `+c+`/env
+	f.script("health.sh", `echo "health report=$PULLGATE_REPORT_FILE$PULLGATE_SUMMARY_FILE" >> `+c+`/env
 if [ -e "$PULLGATE_TREE/fail-health" ]; then exit 1; fi
 `)
 	f.script("check.sh", `id -u > `+c+`/check-uid
