@@ -1078,6 +1078,7 @@ summary = ["/path/to/summary"]   # optional; runs as check_user; its output is i
 summary_required = false         # true: a failed summary, or one longer than 64 KiB, sends no question (as a failed check)
 apply = ["/path/to/apply"]       # required; runs as root after Apply; the first 10 lines it
                                  # writes to $PULLGATE_REPORT_FILE are added to the applied/failed message
+                                 # (a summary for $PULLGATE_SUMMARY_FILE: DESIGN.md section 11)
 health = ["/path/to/health"]     # optional; runs as root after apply
 drift = ["/path/to/drift"]       # optional; runs as root on the applied commit, read-only;
                                  # exit 1 means drift (see "Drift report")
@@ -1113,7 +1114,9 @@ The commands get these environment variables: `PULLGATE_SHA`,
 `PULLGATE_OLD_TREE` (the same for the applied commit),
 `PULLGATE_CHANGED_FILES` (a file with the changed paths, each ended by a NUL
 byte), `PULLGATE_FAILED_SHA`, `PULLGATE_ROLLBACK` and `PULLGATE_INSTANCE`
-(and `PULLGATE_INSTANCES_FILE` for a manager, above; `PULLGATE_DRIFT` and
+(and, for `apply`, `PULLGATE_REPORT_FILE` for a few lines to the owner and
+`PULLGATE_SUMMARY_FILE` for a short summary with counts and names of steps;
+`PULLGATE_INSTANCES_FILE` for a manager, above; `PULLGATE_DRIFT` and
 `PULLGATE_REAPPLY` for the drift report, below; `PULLGATE_AFTER_BOOT` for
 health after a boot, in "Applies that need a reboot").
 The full list of keys and what they do is in [DESIGN.md](DESIGN.md),

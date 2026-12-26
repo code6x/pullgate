@@ -131,6 +131,7 @@ can be less strict; each example sets what its `apply` needs.
 | `/etc/systemd/system/pullgate-boot@.service` | root, 0644 | health after the boot; enabled only with `[commands] reboot` (section 10) |
 | `/var/lib/pullgate/NAME/auto-approval` | root, 0600 | the approval that `auto` mode writes (section 13) |
 | `/var/lib/pullgate/NAME/decision.json` | root, 0600 | the last decision that root took: action, SHA, the approver's name, channel, time (section 13) |
+| `/var/lib/pullgate/NAME/apply-summary.json` | root, 0600 | the summary that the last apply wrote, after root's checks: counts and names of steps (section 11) |
 | `/var/lib/pullgate/NAME/trees/` | root, 0711 | the trees of one process (section 6) |
 | `/var/lib/pullgate/NAME/drift/` | root, 0700 | the drift folder; `pullgate run` makes it (section 25) |
 | `/var/lib/pullgate/NAME/drift/last.json` | root, 0600 | the drift record: the last drift run and the last drift notice (section 25) |
@@ -1240,11 +1241,50 @@ They run with an empty environment plus:
   shown as code (section 12), at most 1500 characters in all; a last line
   says how many lines were left out. A missing or empty file adds
   nothing. `health` does not get the file.
+- `PULLGATE_SUMMARY_FILE`: only for `apply`, and not in a rollback. The
+  path of an empty file, made and read like the report file, where
+  `apply` may write a short summary of what it did ("The summary of an
+  apply", below). The `summary` command does not get it: that one makes
+  the text of the question.
 
 **In a rollback**, `PULLGATE_SHA` and `PULLGATE_TREE` are the last good SHA
 and its tree; `PULLGATE_OLD_SHA` and `PULLGATE_OLD_TREE` are the SHA that
 just failed and its tree; `PULLGATE_CHANGED_FILES` lists the paths that
 differ between them. So `apply` must be safe to run again on an older tree.
+
+**The summary of an apply** (code6x/pullgate#153). The report file is
+free text for the owner. The summary is a small, fixed form, so that it
+can be shown to more readers. `apply` writes one JSON object to
+`PULLGATE_SUMMARY_FILE`, into the file that is there (not a new file with
+a rename):
+
+```json
+{"version": 1, "ok": 12, "changed": 2, "failed": 1, "skipped": 4,
+ "changed_steps": ["web : install the config"], "failed_steps": ["db : start"]}
+```
+
+- `version` (1) and the four counts are required; a count is a whole
+  number from 0 to 1000000. The two lists are optional: at most 20 names
+  each, and none when the count is 0.
+- A name is one line of 1 to 100 characters of plain text, with no control
+  or invisible character. Root does not repair a name: a wrong one makes
+  the whole summary bad.
+- The file is at most 4 KiB. There is no key for a reason, a value, a diff
+  or the text of an error, and an unknown key makes the summary bad.
+- **The recipe writes only what every reader may see.** Root checks the
+  form; it cannot know that a name holds a secret. A name must be text that
+  the recipe or the repo chose, never output of a program.
+
+After `apply` (also when it failed), and before `health`, root reads the
+file with the checks of the report file and writes a good summary to
+`/var/lib/pullgate/NAME/apply-summary.json`, with the SHA, the time and the
+deployment of the apply (section 28). The record of the apply before is
+removed when a new apply starts. A summary that is too large, broken or
+not the file of root is dropped with one log line, which never holds text
+of the file. An empty or missing file is no summary, and no log line. **A
+summary never changes the result of the apply**, and nothing that pullgate
+decides reads it. A rollback gives no summary: the record stays that of
+the failed apply.
 
 Their working directory is `PULLGATE_TREE`. Their umask is 022. Each has a timeout
 (`check_timeout`, `apply_timeout`); on timeout the whole process group is
