@@ -284,7 +284,7 @@ func TestExportOfTwoNamesForOneFile(t *testing.T) {
 	}
 }
 
-// A symlink that no host can have is a problem of the commit.
+// A symlink that Linux cannot have is a problem of the commit.
 func TestExportOfABadSymlink(t *testing.T) {
 	ctx := context.Background()
 	g, d := newGit(t)

@@ -425,7 +425,8 @@ reads `git ls-tree -r -l -z --full-tree SHA` and then each blob with
 
 - Each path part must not be empty, `.`, `..` or `.git` (in any case), and
   must not hold a NUL. A bad path stops the export. So do two names that
-  are one file on the volume of the host (macOS, Windows).
+  are one file on the volume of the host (macOS, Windows), and a name that
+  is too long for the host.
 - Regular files are written 0444 (0555 when the git mode is 100755), with
   `O_CREAT|O_EXCL|O_NOFOLLOW`, inside directories that pullgate made in this
   export. A repeated name, or a path below a file or a symlink of the tree,
@@ -433,7 +434,8 @@ reads `git ls-tree -r -l -z --full-tree SHA` and then each blob with
 - Symlinks (mode 120000) are written as symlinks. pullgate never follows a
   symlink of a tree. A symlink whose target is absolute or holds `..` gets a
   warning in the question; with `refuse_symlinks = true` it stops the
-  export. A command that reads the tree must not follow symlinks blindly.
+  export. A symlink with no target, or whose target holds a NUL or has more
+  than 4096 bytes, always stops it. A command that reads the tree must not follow symlinks blindly.
 - Submodules (mode 160000) are skipped and listed in the question as a
   warning.
 - The export stops when the tree has more than `max_files` entries or more
