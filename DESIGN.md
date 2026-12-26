@@ -5391,16 +5391,22 @@ the kept lines, the interval, and the heartbeat.
   `listener.toml`; any other file is removed and logged. It answers at
   most once a minute (`_host/answered-at`); a request before that is
   dropped with a log line. When that time cannot be written, it does not
-  answer. When `listener.toml` cannot be read, nobody can be checked: it
-  removes the requests with no answer and an error in the journal, so
+  answer. When `listener.toml` cannot be read, nobody can be checked, and
+  when its `spool_dir` is not the folder that root uses, the request is
+  not in its spool: then it removes the requests with no answer and an error in the journal, so
   the path unit does not start it again and again.
 - **The answer** goes to the outbox of `_host`: the result, its time and
   trigger, the first 10 kept lines (only as code, HTML-escaped), the
   interval and the heartbeat. It holds no heartbeat URL: the record has
   none, and root does not read the URL files for it. It is no notice: it
   does not count in `notices_per_day` and does not mark a result as seen.
+- With `private_chats = true` the answer goes to each approver of the
+  first channel, as the notices of the host check do. The reply of the
+  listener ("Asking …") goes only to the sender.
 - The service is read-only except for `/var/lib/pullgate/_host` and
-  `/var/spool/pullgate/_host`, with no network. It does not take the lock
+  `/var/spool/pullgate/_host`, with no network. Before that sandbox, the
+  same step as before a check (`--prepare`) makes these folders and the
+  missing lock files of the instances; it reads no request. It does not take the lock
   of the host check, so it answers also while a check runs ("a run
   started …").
 

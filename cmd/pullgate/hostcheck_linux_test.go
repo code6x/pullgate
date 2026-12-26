@@ -49,6 +49,22 @@ func TestHostAnswerWithABrokenConfig(t *testing.T) {
 	if !strings.Contains(logs.String(), "send /host again") {
 		t.Fatalf("log %s", &logs)
 	}
+	// spool_dir is not the folder that the path unit watches: the request
+	// must not stay there.
+	owner := "owner_id = 111\nchat_id = 111\ninstances = [\"config-repo\"]\nspool_dir = \"" + filepath.Join(base, "other") + "\"\n"
+	if err := os.WriteFile(filepath.Join(etc, "listener.toml"), []byte(owner), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.WriteCheck("111"); err != nil {
+		t.Fatal(err)
+	}
+	logs.Reset()
+	if code := hostCheckCmd(context.Background(), log, []string{"--answer"}, etc, st, sp, euid, &errOut); code != 78 {
+		t.Fatalf("exit %d: %s", code, &logs)
+	}
+	if d.HasCheck() || !strings.Contains(logs.String(), "spool_dir of listener.toml") {
+		t.Fatalf("the request is left, or no reason: %s", &logs)
+	}
 	for _, args := range [][]string{{"--answer", "--prepare"}, {"--answer", "--after-apply", "x"}, {"--answer", "x"}} {
 		if code := hostCheckCmd(context.Background(), log, args, etc, st, sp, euid, &errOut); code != 64 {
 			t.Errorf("%v: exit %d, want a usage error", args, code)

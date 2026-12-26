@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -59,11 +60,14 @@ func hostCheckCmd(ctx context.Context, log *slog.Logger, args []string, configDi
 	}
 	log = log.With("step", "host-check")
 	r, err := hostRunner(log, configDir, stateDir, euid)
+	if err == nil && *answer && filepath.Clean(r.Spool.Base) != filepath.Clean(spoolDir) {
+		err = fmt.Errorf("spool_dir of listener.toml is %s, but root and pullgate-host-status.path use %s. Fix: remove spool_dir, then restart the listener", r.Spool.Base, spoolDir)
+	}
 	if err != nil {
 		log.Error("config", "err", err)
 		if *answer {
-			// Nobody can be checked, so every request is refused. It must
-			// not stay: pullgate-host-status.path would start this again
+			// Nobody can be checked, or the request is not in the spool of
+			// listener.toml, so every request is refused. It must not stay: pullgate-host-status.path would start this again
 			// and again, until systemd stops the path unit for good.
 			_, bad, terr := spool.Dirs{Base: spoolDir, Name: spool.HostName}.TakeRequests(-1, nil)
 			log.Warn("the requests of /host are removed with no answer. Fix: repair listener.toml, then send /host again", "removed", len(bad), "err", terr)
