@@ -206,6 +206,34 @@ func TestHeartbeatNoPingWithDeadListener(t *testing.T) {
 	}
 }
 
+// TestHeartbeatNoPingWithAliveFileOfTheLastBoot: after a quick reboot the
+// alive file can be fresh while the new listener never polled Telegram.
+// It does not count until the listener writes it in this boot. With an
+// uptime that cannot be read, nothing counts.
+func TestHeartbeatNoPingWithAliveFileOfTheLastBoot(t *testing.T) {
+	f := newFx(t, "")
+	b := withBeat(t, f, false)
+	f.write("uptime", "180.50 100.00\n") // booted 3 minutes ago
+	f.alive(4 * time.Minute)
+	for _, up := range []string{"180.50 100.00\n", "", "no number\n", "NaN 1\n"} {
+		f.write("uptime", up)
+		if r, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil || r != OK {
+			t.Fatalf("run: %s %v", r, err)
+		}
+		if got, rec := b.paths(), f.rec(); len(got) != 0 || rec.Ping != PingSilent {
+			t.Fatalf("uptime %q: requests %q, ping %q; want none", up, got, rec.Ping)
+		}
+	}
+	f.write("uptime", "180.50 100.00\n")
+	f.alive(2 * time.Minute) // a poll of this boot
+	if _, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.paths(); len(got) != 1 {
+		t.Fatalf("requests %q, want one", got)
+	}
+}
+
 // TestHeartbeatBadURLFile: a URL file that is not root's private file,
 // a symlink, or holds an http:// URL is never used, and the error does
 // not show the URL.

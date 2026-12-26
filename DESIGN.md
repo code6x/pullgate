@@ -5179,6 +5179,9 @@ As the drift command (section 25):
    result of the apply, its state, its events or its rollback.
 2. **Once after each boot**: the first timer run after a boot (3 minutes
    after it) whose kernel boot ID differs from the one of the last run.
+   When a run is cut before it has a result (its unit is stopped, or the
+   host goes down), the next timer run runs the check again, also with
+   `interval = "off"`.
    It waits while any instance has an apply in progress, also one staged
    for a reboot whose health after the boot has not run yet. A run after
    an apply also records the boot ID, so the run of point 1 after the
@@ -5274,7 +5277,9 @@ and alerts on silence.
   newer, no redirects, a 10 second limit, any 2xx is a success) after a
   run with exit 0, **and** only while the listener is alive:
   `systemctl is-active pullgate-listen.service`, and the listener's alive
-  file is less than 10 minutes old. The listener writes this file
+  file is less than 10 minutes old and was written after the last boot
+  (its time is newer than now minus `/proc/uptime`: after a quick reboot
+  the file of the old listener is still fresh). The listener writes this file
   (`alive`, next to its state file, or the state file's name with
   `.alive` added when the state file is itself named `alive`; mode 0600)
   after a good poll of

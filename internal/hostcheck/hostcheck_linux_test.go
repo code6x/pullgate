@@ -95,10 +95,12 @@ func newFx(t *testing.T, hc string) *fx {
 		Log:            slog.New(slog.NewTextHandler(f.logs, nil)),
 		Now:            func() time.Time { return f.now },
 		BootIDFile:     filepath.Join(f.ctrl, "boot_id"),
+		UptimeFile:     filepath.Join(f.ctrl, "uptime"),
 		ListenerActive: func(context.Context) bool { return true },
 		LockWait:       2 * time.Second,
 	}
 	f.write("boot_id", "boot-1")
+	f.write("uptime", "200000.12 100.00\n")
 	if err := f.r.Prepare(); err != nil {
 		t.Fatal(err)
 	}
@@ -335,6 +337,62 @@ func TestIntervalOffHeldNoticeIsSentLater(t *testing.T) {
 	}
 	if r := f.run(); r != NotDue {
 		t.Fatalf("run: %s, want not due once sent", r)
+	}
+}
+
+// TestACutRunRunsAgain: a run that was cut (the unit was stopped, or the
+// host went down) has no result. The next timer run runs the check again,
+// with the same trigger, also with interval = "off" and after a boot run.
+func TestACutRunRunsAgain(t *testing.T) {
+	f := newFx(t, "interval = \"off\"\n")
+	f.run() // the first run
+	f.write("boot_id", "boot-2")
+	f.set(1, "a problem\n")
+	f.write("sleep", "30")
+	before := f.runs()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, err := f.r.Run(ctx); done <- err }()
+	for until := time.Now().Add(10 * time.Second); f.runs() == before; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("the check did not start")
+		}
+	}
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("a cut run must be an error")
+	}
+	if rec := f.rec(); rec.Result != state.HostStarted || rec.BootID != "boot-2" {
+		t.Fatalf("record %+v", rec)
+	}
+	_ = os.Remove(filepath.Join(f.ctrl, "sleep"))
+	if r := f.run(); r != Problems || f.rec().Trigger != TriggerBoot {
+		t.Fatalf("run after a cut run: %s, %+v; want the boot run again", r, f.rec())
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "(the first run after a boot)") {
+		t.Fatalf("notices %q", n)
+	}
+	if r := f.run(); r != NotDue {
+		t.Fatalf("run: %s, want not due once it has a result", r)
+	}
+}
+
+// TestACutRunAfterAnApplyRunsAgain: the apply got no result of the cut
+// run, so the timer runs the check and sends the result.
+func TestACutRunAfterAnApplyRunsAgain(t *testing.T) {
+	f := newFx(t, "")
+	f.run() // the first run
+	rec := f.rec()
+	rec.RunAt, rec.Trigger, rec.Result, rec.Exit = f.now, TriggerApply+" config-repo", state.HostStarted, -1
+	if err := f.r.Dir().SaveHostCheck(rec); err != nil {
+		t.Fatal(err)
+	}
+	f.set(1, "a problem\n")
+	if r := f.run(); r != Problems || f.rec().Trigger != TriggerTimer {
+		t.Fatalf("run: %s, %+v", r, f.rec())
+	}
+	if n := f.notices(); len(n) != 1 {
+		t.Fatalf("notices %q", n)
 	}
 }
 
