@@ -160,7 +160,7 @@ func TestParseRefuses(t *testing.T) {
 		"updates test server": {li, "", "\n[updates]\ntest_server = \"http://127.0.0.1:8080\"\n", "[updates] test_server"},
 		"add test server":     {li, "", "\n[add]\ntest_server = true\n", "[add] test_server"},
 		"bot api test server": {li, "chat_id =", "api_url = \"http://127.0.0.1:8080\"\nchat_id =", "api_url"},
-		"manager test server": {app, "branch = \"main\"", "branch = \"main\"\ndir = \"manager\"\n[instances]\ntest_server = true\nallow = []\n[limits]", "test_server"},
+		"manager test server": {app, "[commands]", "dir = \"manager\"\n[instances]\ntest_server = true\nallow = []\n[commands]", "[instances] test_server"},
 
 		// The channel users and the host keys.
 		"plugin as a channel user":        {li, "[[approver]]", "[[channel]]\nname = \"sink\"\nplugin = \"code6x.pullgate/channel-telegram\"\n[channel.settings]\nchat_id = 1\n\n[[approver]]", "is the user of the channel sink"},
