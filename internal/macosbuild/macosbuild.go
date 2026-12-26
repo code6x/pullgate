@@ -25,16 +25,22 @@ import (
 // pkg is the folder of the patched package below GOROOT.
 const pkg = "src/crypto/x509/internal/macos"
 
+// ErrGoChanged: the Go of this build has a file that nobody has compared
+// with the patch yet.
+var ErrGoChanged = errors.New("go changed a file that the patch for macOS 10.15 replaces")
+
 // change is one file of Go that the overlay replaces.
 type change struct {
-	name     string
-	sha256   string // of Go's own file, the same in Go 1.26.0 to 1.27.2
+	name string
+	// known are the SHA-256s of Go's own file that a person has read the
+	// patch against. The first is the one of Go 1.26.0 to 1.27.2.
+	known    []string
 	from, to string
 }
 
 var changes = []change{
 	{
-		name: "security.go", sha256: "1ba9ecfaa2764ecf63f324c8fc424b06a7191e61da1f94e30f62c78af8c4422a",
+		name: "security.go", known: []string{"1ba9ecfaa2764ecf63f324c8fc424b06a7191e61da1f94e30f62c78af8c4422a"},
 		from: `//go:cgo_import_dynamic x509_SecTrustCopyCertificateChain SecTrustCopyCertificateChain "/System/Library/Frameworks/Security.framework/Versions/A/Security"
 
 func SecTrustCopyCertificateChain(trustObj CFRef) (CFRef, error) {
@@ -74,7 +80,7 @@ func x509_SecTrustGetCertificateAtIndex_trampoline()
 `,
 	},
 	{
-		name: "security.s", sha256: "1bcdb3e38afa2cbb67357e402019d3302ef100b1da2e444ad5c996a5e3dabbfa",
+		name: "security.s", known: []string{"1bcdb3e38afa2cbb67357e402019d3302ef100b1da2e444ad5c996a5e3dabbfa"},
 		from: `TEXT ·x509_SecTrustCopyCertificateChain_trampoline(SB),NOSPLIT,$0-0
 	JMP x509_SecTrustCopyCertificateChain(SB)
 `,
@@ -88,7 +94,7 @@ TEXT ·x509_SecTrustGetCertificateAtIndex_trampoline(SB),NOSPLIT,$0-0
 
 // Overlay writes the patched files and overlay.json to dir, for
 // "go build -overlay", and returns the path of overlay.json. It stops when
-// Go's own file is not the one that the patch was made for.
+// Go's own file is not one that the patch was made for (ErrGoChanged).
 func Overlay(goroot, dir string) (string, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
@@ -104,8 +110,8 @@ func Overlay(goroot, dir string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) != c.sha256 {
-			return "", fmt.Errorf("%s is not the file that the patch for macOS 10.15 was made for: Go changed it (SHA-256 %x, not %s). Fix: compare it with the one of Go 1.27.2, then change the patch and the SHA-256 in internal/macosbuild, or end the support of macOS 10.15 and 11 (docs/releasing.md, \"The macOS builds\")", from, sum, c.sha256)
+		if sum := sha256.Sum256(b); !slices.Contains(c.known, hex.EncodeToString(sum[:])) {
+			return "", fmt.Errorf("%w: %s has the SHA-256 %x. Fix: compare it with the one of Go 1.27.2, then add the SHA-256 to internal/macosbuild and change the patch when it needs it, or end the support of macOS 10.15 and 11 (docs/releasing.md, \"The macOS builds\")", ErrGoChanged, from, sum)
 		}
 		if bytes.Count(b, []byte(c.from)) != 1 {
 			return "", fmt.Errorf("%s: the text to replace is not there once. This is a bug in internal/macosbuild", from)

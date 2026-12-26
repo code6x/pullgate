@@ -34,6 +34,9 @@ gh_version=2.102.0
 gh_sha256_amd64=b245f24eb2bf5f75b426b4c26da3651a107f8d5b6f4fddfbfccc5679041378b3
 gh_sha256_arm64=da922c20d1792e5b2cbf375593d7a658acf034c12c84e007e71c76ef959c337e
 
+# The oldest gh that --gh may be, as in install.sh.
+gh_min_version=2.93.0
+
 repo=code6x/pullgate
 cert_identity=https://github.com/code6x/pullgate/.github/workflows/release.yml@refs/heads/main
 root=/Library/pullgate
@@ -82,6 +85,38 @@ check_size() {
 
 # sha256 prints the SHA-256 of the file $1.
 sha256() { shasum -a 256 <"$1" | cut -d ' ' -f 1; }
+
+# at_least says whether the version X.Y.Z $1 is $2 or newer.
+at_least() {
+	/usr/bin/awk -v a="$1" -v b="$2" 'BEGIN {
+		split(a, x, "."); split(b, y, ".")
+		for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 > y[i] + 0)
+		exit 0
+	}'
+}
+
+# limit runs the program $2 with its arguments for at most $1 seconds. (macOS
+# has no timeout command.) Give it a program, not a function: only that
+# process is ended.
+limit() {
+	max=$1
+	shift
+	"$@" &
+	child=$!
+	(
+		nap=''
+		trap 'kill $nap; exit 0' TERM
+		sleep "$max" &
+		nap=$!
+		wait "$nap"
+		kill -9 "$child"
+	) >/dev/null 2>&1 &
+	guard=$!
+	code=0
+	wait "$child" || code=$?
+	kill "$guard" 2>/dev/null || :
+	return "$code"
+}
 
 # check_safe stops unless $1 belongs to root and no other user can change it:
 # by its mode, by an ACL, or as the volume ignores owners. Each answer that
@@ -141,18 +176,28 @@ look_agent() {
 	fi
 }
 
-# agent_stays says whether the agent runs, and still runs a bit later.
+# look_all is look_agent, and sets listener: the listener that the agent
+# started, when it runs.
+look_all() {
+	look_agent || return 1
+	listener=''
+	[ -z "$pid" ] || listener=$(pgrep -P "$pid" -f "$bin listen\$") || :
+}
+
+# agent_stays says whether the agent and its listener run, and are the same
+# a bit later. The agent starts a listener that ended again after 5 seconds,
+# so one that ends again and again is not the same.
 agent_stays() {
 	for _ in 1 2 3 4 5 6 7 8 9 10; do
-		look_agent || return 1
-		[ -z "$pid" ] || break
+		look_all || return 1
+		[ -z "$listener" ] || break
 		sleep 1
 	done
-	[ -n "$pid" ] || return 1
-	first=$pid
-	sleep 6
-	look_agent || return 1
-	[ "$pid" = "$first" ]
+	[ -n "$listener" ] || return 1
+	first="$pid $listener"
+	sleep 10
+	look_all || return 1
+	[ "$pid $listener" = "$first" ]
 }
 
 remove() {
@@ -171,7 +216,7 @@ remove() {
 # run_gh runs gh with no token and an empty home. The proxy variables stay:
 # gh gets the trusted root of Sigstore online.
 run_gh() {
-	/usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME="$tmp/home" GH_CONFIG_DIR="$tmp/home" GH_NO_UPDATE_NOTIFIER=1 \
+	limit 300 /usr/bin/env -i PATH=/usr/bin:/bin LC_ALL=C HOME="$tmp/home" GH_CONFIG_DIR="$tmp/home" GH_NO_UPDATE_NOTIFIER=1 \
 		GH_NO_EXTENSION_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1 GH_TELEMETRY=false NO_COLOR=1 \
 		https_proxy="${https_proxy-}" no_proxy="${no_proxy-}" "$gh" "$@" </dev/null
 }
@@ -198,16 +243,15 @@ check_release() {
 	fi
 	if [ -n "$gh" ]; then check_program "$gh"; else get_gh; fi
 	if ! have=$(run_gh --version 2>/dev/null); then
-		die "gh does not run on this Mac (it needs a newer macOS). Fix: check the release on another computer, then give its SHA-256 with --sha256 (README.md, \"An old macOS\")"
+		die "gh does not run on this Mac (most often it needs a newer macOS). Fix: check the release on another computer, then give its SHA-256 with --sha256 (README.md, \"An old macOS\")"
 	fi
-	have=$(printf '%s\n' "$have" | sed -n '1s/^gh version \([0-9]*\.[0-9]*\)\..*/\1/p')
-	case $have in
-	2.9[3-9] | 2.[1-9][0-9][0-9] | [3-9].*) ;;
-	*) die "$gh is not gh 2.93.0 or newer. Fix: leave out --gh, or give a newer one" ;;
-	esac
+	have=$(printf '%s\n' "$have" | sed -n '1s/^gh version \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p')
+	if [ -z "$have" ] || ! at_least "$have" "$gh_min_version"; then
+		die "$gh is not gh $gh_min_version or newer. Fix: leave out --gh, or give a newer one"
+	fi
 	if [ -n "$installed" ]; then
 		say "The installed pullgate checks the release."
-		"$bin" verify-release --file "$tmp/$archive" --bundle "$tmp/$bundle" --sha256 "$got" --gh "$gh" ||
+		limit 330 "$bin" verify-release --file "$tmp/$archive" --bundle "$tmp/$bundle" --sha256 "$got" --gh "$gh" ||
 			die "the installed pullgate refused the release. Nothing was installed. Fix: read the error above, and download the files again"
 		return
 	fi
@@ -243,12 +287,13 @@ put_new() {
 		return
 	fi
 	[ -n "$installed" ] || die "the new pullgate did not start, and there was no old one. Fix: sudo $bin doctor"
-	say "The new pullgate did not start. The old one comes back."
+	say "The new pullgate or its listener did not stay up. The old one comes back."
 	"$tmp/old" install-binary || die "the old pullgate was not put back. Fix: install its version with --version"
 	look_agent || pid=''
 	if [ -z "$before" ] || [ "$pid" != "$before" ]; then # else the old agent never stopped
 		"$bin" start || die "the old pullgate is back, but it did not start. Fix: sudo $bin doctor"
 	fi
+	agent_stays || die "the old pullgate is back, but it or its listener does not stay up. Fix: sudo $bin doctor, and sudo tail -n 50 $root/log/agent.log"
 	die "pullgate $version was not installed; the old version runs. Fix: read the errors above, and sudo tail -n 50 $root/log/agent.log"
 }
 
@@ -293,6 +338,7 @@ main() {
 		case $sum in *[!0-9a-f]*) usage "--sha256 needs 64 hex digits in lower case" ;; esac
 		[ ${#sum} -eq 64 ] || usage "--sha256 needs 64 hex digits in lower case"
 	fi
+	asked=$version
 	if [ -z "$version" ]; then
 		latest=$(curl -q --proto '=https' --tlsv1.2 --fail --silent --show-error --max-time 60 --output /dev/null \
 			--write-out '%{redirect_url}' "https://github.com/$repo/releases/latest") ||
@@ -302,6 +348,17 @@ main() {
 	fi
 	case $version in *[!0-9.]*) usage "the version is not X.Y.Z (without a v)" ;; esac
 	printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || usage "the version is not X.Y.Z (without a v)"
+	# A binary with no such version (it does not run, or a build by hand) is
+	# replaced.
+	current=''
+	[ -z "$installed" ] || current=$(limit 60 "$bin" version 2>/dev/null | sed -n 's/^pullgate \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')
+	if [ -n "$current" ] && at_least "$current" "$version"; then
+		if [ -z "$asked" ]; then
+			say "The installed pullgate $current is the newest release or newer ($version). Nothing to do. To install $version anyway, run this again with --version $version."
+			return
+		fi
+		[ "$current" = "$version" ] || say "This is a downgrade: replacing pullgate $current with the older pullgate $version, as --version asks."
+	fi
 	arch=amd64
 	# Also in a shell that runs under Rosetta.
 	[ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" != 1 ] || arch=arm64
@@ -311,6 +368,8 @@ main() {
 	check_dir "$root"
 	[ -e "$root/tmp" ] || [ -L "$root/tmp" ] || mkdir -m 700 "$root/tmp"
 	check_dir "$root/tmp"
+	# What a power loss left. Not one that is new: another run may use it.
+	find "$root/tmp" -maxdepth 1 -name 'install.*' -mmin +1440 -exec rm -rf {} +
 	umask 077
 	tmp=$(mktemp -d "$root/tmp/install.XXXXXXXX")
 	trap 'rm -rf "$tmp"' EXIT
@@ -332,6 +391,8 @@ main() {
 		else
 			download "https://github.com/$repo/releases/download/v$version/$f" "$tmp/$f" "$max"
 		fi
+		[ "$f" != SHA256SUMS ] || grep -Eqx "[0-9a-f]{64}  $archive" "$tmp/SHA256SUMS" ||
+			die "the release $version has no file $archive. Nothing was installed. Fix: give another version with --version; 0.18.0 and older have no macOS files"
 	done
 	got=$(sha256 "$tmp/$archive")
 	[ "$(grep -Ex "[0-9a-f]{64}  $archive" "$tmp/SHA256SUMS")" = "$got  $archive" ] ||
@@ -339,7 +400,7 @@ main() {
 	check_release
 	tar -xOzf "$tmp/$archive" pullgate >"$tmp/pullgate" || die "the archive holds no pullgate. Nothing was installed"
 	chmod 700 "$tmp/pullgate"
-	said=$("$tmp/pullgate" version) || die "the new pullgate does not run on this Mac. Nothing was installed. Fix: README.md, \"macOS\", names the oldest macOS"
+	said=$(limit 60 "$tmp/pullgate" version) || die "the new pullgate does not run on this Mac. Nothing was installed. Fix: README.md, \"macOS\", names the oldest macOS"
 	[ "$said" = "pullgate $version" ] || die "the new pullgate says \"$said\", not \"pullgate $version\". Nothing was installed. Do not use this release"
 	put_new
 }

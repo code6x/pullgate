@@ -7,10 +7,12 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
@@ -56,6 +58,10 @@ func checkSetup(ctx context.Context, root string, names []string, secrets bool) 
 		err = errors.New("launchd has not loaded the job, so nothing runs. Fix: run pullgate start")
 	}
 	fs = append(fs, finding{what: "the launchd job", err: err, warn: true})
+	// Not for /doctor: the listener that got it runs.
+	if loaded && secrets {
+		add("the listener runs", listenerStays(ctx, binFile(root), logFile(root)))
+	}
 	v, err := (&gitx.Git{Home: root}).CheckVersion(ctx)
 	what := "git"
 	if err == nil {
@@ -93,6 +99,53 @@ func checkSetup(ctx context.Context, root string, names []string, secrets bool) 
 		add("the instance "+n+": its config, scripts, keys and users", err)
 	}
 	return fs
+}
+
+// listenerStays checks that the listener of the agent runs, and is the same
+// at the next look. The agent starts a listener that ended again after
+// minRestart, so one that ends again and again is not.
+func listenerStays(ctx context.Context, bin, log string) error {
+	last := ""
+	for range 5 {
+		c, cancel := context.WithTimeout(ctx, 10*time.Second)
+		cmd := exec.CommandContext(c, "/bin/ps", "-axww", "-o", "pid=,ppid=,uid=,command=")
+		cmd.Env = []string{"PATH=/usr/bin:/bin"}
+		out, err := cmd.Output()
+		cancel()
+		if err != nil {
+			return fmt.Errorf("list the processes: %w. Fix: try again", err)
+		}
+		pid := listenerPID(string(out), bin)
+		if pid != "" && pid == last {
+			return nil
+		}
+		last = pid
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(3 * time.Second):
+		}
+	}
+	return fmt.Errorf("the listener does not run, or ends again and again: no question is sent and no tap counts. Fix: read the last lines of %s", log)
+}
+
+// listenerPID finds the listener in the output of ps: "BIN listen", a child
+// of root's "BIN agent" that launchd started.
+func listenerPID(ps, bin string) string {
+	agent, listeners := "", map[string]string{} // by their parent
+	for l := range strings.Lines(ps) {
+		f := strings.Fields(l)
+		if len(f) != 5 || f[3] != bin {
+			continue
+		}
+		switch {
+		case f[4] == "agent" && f[1] == "1" && f[2] == "0":
+			agent = f[0]
+		case f[4] == "listen":
+			listeners[f[1]] = f[0]
+		}
+	}
+	return listeners[agent]
 }
 
 func checkFolders(root string) error {

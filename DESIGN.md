@@ -6647,15 +6647,25 @@ where only root can write. It installs nothing unless every check passes:
    There is no gh of the host, as Homebrew's can be changed by a user.
 3. The new program says that it is the version asked for.
 
+Without `--version`, a newest release that is not newer than the installed
+version changes nothing. An older `--version` is installed, and the script
+says that this is a downgrade. gh and both programs run with a time limit
+in these checks.
+
 gh does not run on macOS 10.15 and 11. There, `--sha256` takes the place of
 step 2: the owner checks the release on another computer, and the archive must
 have exactly the SHA-256 that the owner gives.
 
 Then the new program copies itself to its place, in one rename. When the
 agent ran before, `pullgate start` restarts it, after it waited for a running
-apply (at most a minute, else the update stops). The new agent must stay up
-for a few seconds; else the old program comes back and starts again.
-`--remove` stops the agent and removes its launchd job. The files stay.
+apply (at most a minute, else the update stops). The new agent and its
+listener must stay up for ten seconds: an agent runs on when its listener ends
+again and again, but then nobody can approve. Else the old program comes back
+and starts again, and the script says when that one does not stay up either.
+`pullgate doctor` on the Mac also fails when the listener of a running agent
+does not stay up.
+`--remove` stops the agent at once, also in the middle of an apply, and
+removes its launchd job. The files stay.
 
 **The Intel build** has a patch of one function of Go, so that it starts on
 macOS 10.15 and 11 (`internal/macosbuild`; docs/releasing.md, "The macOS

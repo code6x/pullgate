@@ -132,3 +132,23 @@ func TestSetupRefuses(t *testing.T) {
 		t.Error("a script that others can change is read")
 	}
 }
+
+// TestListenerPID: only the listener of the agent that launchd started.
+func TestListenerPID(t *testing.T) {
+	const bin = "/Library/pullgate/bin/pullgate"
+	const agent, child = "  10     1     0 " + bin + " agent\n", "  11    10   400 " + bin + " listen\n"
+	for _, c := range []struct{ name, ps, want string }{
+		{"both run", "   1     0     0 /sbin/launchd\n" + agent + child, "11"},
+		{"in another order", child + agent, "11"},
+		{"no listener", agent, ""},
+		{"no agent", child, ""},
+		{"nothing", "", ""},
+		{"a listener of another process", agent + "  12     1   501 " + bin + " listen\n", ""},
+		{"an agent of another user", "  10     1   501 " + bin + " agent\n" + child, ""},
+		{"another program", agent + "  11    10   400 /tmp/pullgate listen\n", ""},
+	} {
+		if got := listenerPID(c.ps, bin); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
+	}
+}

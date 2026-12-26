@@ -2298,7 +2298,9 @@ less install-macos.sh
 sudo sh install-macos.sh
 ```
 
-It installs the newest release (`--version X.Y.Z` for another one). It checks
+It installs the newest release (`--version X.Y.Z` for another one). A release
+has files for macOS when it lists `pullgate_X.Y.Z_darwin_arm64.tar.gz` and
+`pullgate_X.Y.Z_darwin_amd64.tar.gz`; 0.18.0 and older have none. It checks
 the SHA-256 and the build attestation before it installs. For the
 attestation it downloads GitHub CLI, checks it against a SHA-256 in the
 script, and deletes it at the end. Everything of pullgate is in
@@ -2376,8 +2378,10 @@ sudo sh install-macos.sh
 
 The installed pullgate checks the new release, with the rules built into it.
 The script then replaces the binary and restarts the agent; it does not cut
-off a running apply. When the new version does not start, the old one comes
-back. pullgate sends no notice of a new release on macOS.
+off a running apply. When the new version or its listener does not stay up,
+the old one comes back. When the installed version is the newest one already,
+the script does nothing. `--version` with an older version is a downgrade; the
+script says so, and does it. pullgate sends no notice of a new release on macOS.
 
 ### Remove pullgate from a Mac
 
@@ -2385,7 +2389,8 @@ back. pullgate sends no notice of a new release on macOS.
 sudo sh install-macos.sh --remove
 ```
 
-This stops pullgate and removes its launchd job. The files stay, with the bot
+This stops pullgate at once and removes its launchd job. **It cuts off an apply
+that runs:** look at `pullgate status` first. The files stay, with the bot
 token, the configs and the state. To delete them and the two users too:
 
 ```sh

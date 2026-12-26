@@ -351,6 +351,12 @@ func (m *mac) firstInstall() {
 	if _, err := os.Lstat(other + ".ran"); err == nil {
 		m.t.Fatal("a gh that others can change ran as root")
 	}
+	oldGh := filepath.Join(filepath.Dir(m.gh), "old-gh")
+	writeFile(m.t, oldGh, "#!/bin/sh\necho 'gh version 2.92.9 (2026-01-01)'\n", 0o755)
+	refuse("an old gh", "is not gh 2.93.0 or newer", "--version", "0.0.1", "--from-dir", dir, "--gh", oldGh)
+	writeFile(m.t, filepath.Join(dir, "SHA256SUMS"), strings.Repeat("0", 64)+"  pullgate_0.0.1_linux_amd64.tar.gz\n", 0o644)
+	refuse("a release with no macOS file", "has no file "+archiveName("0.0.1"), args...)
+	writeFile(m.t, filepath.Join(dir, "SHA256SUMS"), sums, 0o644)
 	refuse("an empty --sha256", "needs a value", "--version", "0.0.1", "--from-dir", dir, "--sha256", "")
 	if err := exec.Command("/bin/chmod", "+a", "everyone allow add_file", macRoot).Run(); err != nil {
 		m.t.Fatal(err)
@@ -359,8 +365,24 @@ func (m *mac) firstInstall() {
 	if err := exec.Command("/bin/chmod", "-N", macRoot).Run(); err != nil {
 		m.t.Fatal(err)
 	}
+	// The rest of a run that a power loss ended goes, and one of today stays.
+	left, today := filepath.Join(macRoot, "tmp", "install.left"), filepath.Join(macRoot, "tmp", "install.today")
+	for _, d := range []string{left, today} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			m.t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(left, time.Time{}, time.Now().Add(-25*time.Hour)); err != nil {
+		m.t.Fatal(err)
+	}
 	if out, err := m.install(args...); err != nil || !strings.Contains(out, "Installed pullgate 0.0.1") {
 		m.t.Fatalf("install: %v\n%s", err, out)
+	}
+	if _, err := os.Lstat(left); err == nil {
+		m.t.Fatal("the rest of an old run is still there")
+	}
+	if err := os.Remove(today); err != nil {
+		m.t.Fatalf("the folder of another run: %v", err)
 	}
 	if out := m.must("version"); out != "pullgate 0.0.1\n" {
 		m.t.Fatalf("installed %q", out)
@@ -386,14 +408,19 @@ func (m *mac) updates() {
 		m.t.Fatalf("an update that the old version refuses: %v\n%s", err, out)
 	}
 	swapped := filepath.Join(macRoot, "tmp", "swapped") // one line for each install of 0.0.3
-	fake := "#!/bin/sh\ncase $1 in\nversion) echo pullgate 0.0.3 ;;\ninstall-binary) cat \"$0\" >" + m.bin + "; echo >>" + swapped + " ;;\n*) echo broken >&2; exit 1 ;;\nesac\n"
-	var b bytes.Buffer
-	gz := gzip.NewWriter(&b)
-	tw := tar.NewWriter(gz)
-	if err := errors.Join(tw.WriteHeader(&tar.Header{Name: "pullgate", Mode: 0o755, Size: int64(len(fake))}), func() error { _, err := io.WriteString(tw, fake); return err }(), tw.Close(), gz.Close()); err != nil {
-		m.t.Fatal(err)
+	// fake is a release with a shell script as its pullgate. Each install
+	// writes a line to swapped.
+	fake := func(v, cases string) []string {
+		text := "#!/bin/sh\ncase $1 in\nversion) echo pullgate " + v + " ;;\ninstall-binary) cp \"$0\" " + m.bin + ".new; chmod 755 " + m.bin + ".new; mv " + m.bin + ".new " + m.bin + "; echo >>" + swapped + " ;;\n" + cases + "*) echo broken >&2; exit 1 ;;\nesac\n"
+		var b bytes.Buffer
+		gz := gzip.NewWriter(&b)
+		tw := tar.NewWriter(gz)
+		if err := errors.Join(tw.WriteHeader(&tar.Header{Name: "pullgate", Mode: 0o755, Size: int64(len(text))}), func() error { _, err := io.WriteString(tw, text); return err }(), tw.Close(), gz.Close()); err != nil {
+			m.t.Fatal(err)
+		}
+		return []string{"--version", v, "--from-dir", m.release(v, b.Bytes()), "--gh", m.gh}
 	}
-	broken := []string{"--version", "0.0.3", "--from-dir", m.release("0.0.3", b.Bytes()), "--gh", m.gh}
+	broken := fake("0.0.3", "")
 	if out, err := m.install(broken...); err == nil || !strings.Contains(out, "the old version runs") {
 		m.t.Fatalf("an update that does not start: %v\n%s", err, out)
 	}
@@ -409,6 +436,17 @@ func (m *mac) updates() {
 	if out := m.must("version"); out != "pullgate 0.0.1\n" || len(processes(m.t, agentRE)) != 1 {
 		m.t.Fatalf("after an update that failed with a lost connection: %q, %v", out, processes(m.t, agentRE))
 	}
+	// The agent of this one runs, but its listener ends again and again.
+	deaf := fake("0.0.4", "start) /bin/launchctl kickstart -k system/"+macos.AgentLabel+" ;;\nagent) while :; do \"$0\" listen; sleep 5; done ;;\n")
+	if out, err := m.install(deaf...); err == nil || !strings.Contains(out, "its listener did not stay up") || !strings.Contains(out, "the old version runs") {
+		m.t.Fatalf("an update whose listener does not stay up: %v\n%s", err, out)
+	}
+	if b, err := os.ReadFile(swapped); err != nil || string(b) != "\n\n\n" {
+		m.t.Fatalf("the version without a listener was not installed: %q, %v", b, err)
+	}
+	if out := m.must("version"); out != "pullgate 0.0.1\n" || len(processes(m.t, listenRE)) != 1 {
+		m.t.Fatalf("after an update without a listener: %q, %v", out, processes(m.t, listenRE))
+	}
 	old := processes(m.t, agentRE)[0]
 	good := []string{"--version", "0.0.2", "--from-dir", m.release("0.0.2", nil), "--gh", m.gh}
 	if out, err := m.install(good...); err != nil || !strings.Contains(out, "Updated pullgate to 0.0.2, and it runs") {
@@ -419,6 +457,13 @@ func (m *mac) updates() {
 	}
 	if err := m.installLost(good...); err != nil || len(processes(m.t, agentRE)) != 1 {
 		m.t.Fatalf("a good install with a lost connection: %v, %v", err, processes(m.t, agentRE))
+	}
+	down := []string{"--version", "0.0.1", "--from-dir", m.release("0.0.1", nil), "--gh", m.gh}
+	if out, err := m.install(down...); err != nil || !strings.Contains(out, "This is a downgrade: replacing pullgate 0.0.2") {
+		m.t.Fatalf("a downgrade: %v\n%s", err, out)
+	}
+	if out, err := m.install(good...); err != nil || strings.Contains(out, "downgrade") {
+		m.t.Fatalf("the update after the downgrade: %v\n%s", err, out)
 	}
 }
 
@@ -510,7 +555,7 @@ sleep 87654 >/dev/null 2>&1 &
 	if p := processes(t, listenRE)[0]; p[0] != "_pullgate" {
 		t.Fatalf("the listener runs as %s", p[0])
 	}
-	if out := m.must("doctor"); strings.Contains(out, "FAIL") || strings.Contains(out, "WARN") {
+	if out := m.must("doctor"); strings.Contains(out, "FAIL") || strings.Contains(out, "WARN") || !strings.Contains(out, "OK the listener runs") {
 		t.Fatalf("doctor after the start:\n%s", out)
 	}
 

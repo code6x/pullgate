@@ -213,10 +213,16 @@ Officially Go 1.27 needs macOS 13. In fact Go calls one function that macOS
 For the Intel build, `internal/macosbuild` replaces this one call, through
 `go build -overlay`. **This is a part of the TLS check.** So:
 
-- The build stops when the two files of Go are not the ones that the patch was
-  made for (SHA-256). Then compare the new files with the old ones, read what
-  Go changed, and only then change the patch and the SHA-256s. CI finds this
-  with each pull request (`macOS builds`), before a release.
+- The build stops when a file of Go is not one that the patch was made for
+  (a list of SHA-256s for each file). Then compare the new file with the old
+  one, read what Go changed, and only then add its SHA-256, and change the
+  patch when it needs it. CI finds this with each pull request
+  (`macOS builds`), before a release. That check is not a required one.
+- **A release does not wait for macOS.** When the macOS build fails, Linux and
+  Windows go out, and this release has no macOS files: the Release run shows
+  an error, and its `install-test` fails on the two Macs. Macs keep the
+  version that they have. Fix the build in a `fix:` pull request, and make a
+  new release.
 - CI runs Go's own tests of the check by macOS (`TestPlatformVerifier`,
   `TestHybridPool`) with the patch and the newest Go, on an Intel Mac. It
   fails when Go skips one of them.
@@ -284,7 +290,8 @@ with a fake GitHub.
 `install-macos.sh` pins the same version of gh for a Mac, with the SHA-256s
 of its zip files (`gh_X.Y.Z_macOS_amd64.zip` and `…_arm64.zip`). Move it in the
 same pull request, after the same checks of these two files. `TestPinnedGhMacOS`
-checks that both scripts name the same version.
+checks that both scripts name the same version, and the same oldest gh for
+`--gh` (`gh_min_version`): change that one in both scripts too.
 
 To move the pin:
 

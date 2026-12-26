@@ -1,10 +1,14 @@
 package macosbuild
 
 import (
+	"crypto/sha256"
+	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -29,6 +33,11 @@ func TestOverlay(t *testing.T) {
 	}
 	dir := t.TempDir()
 	overlay, err := Overlay(goroot(t), filepath.Join(dir, "overlay"))
+	if errors.Is(err, ErrGoChanged) {
+		// The job "macOS builds" of CI fails for it. This test runs in a job
+		// that every pull request needs: a new Go must not stop them all.
+		t.Skip(err)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,30 +66,36 @@ func TestOverlay(t *testing.T) {
 	}
 }
 
-// TestOverlayStops: another file of Go stops the build.
+// TestOverlayStops: a file of Go that nobody has read stops the build. Each
+// of the known ones passes.
 func TestOverlayStops(t *testing.T) {
 	root := t.TempDir()
 	dir := filepath.Join(root, filepath.FromSlash(pkg))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range changes {
-		b, err := os.ReadFile(filepath.Join(goroot(t), filepath.FromSlash(pkg), c.name))
-		if err != nil {
+	old := changes
+	defer func() { changes = old }()
+	changes = slices.Clone(old)
+	for i, c := range changes {
+		if err := os.WriteFile(filepath.Join(dir, c.name), []byte(c.from), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if c.name == "security.s" {
-			b = append(b, '\n')
-		}
-		if err := os.WriteFile(filepath.Join(dir, c.name), b, 0o600); err != nil {
-			t.Fatal(err)
-		}
+		changes[i].known = append(slices.Clone(c.known), fmt.Sprintf("%x", sha256.Sum256([]byte(c.from))))
 	}
-	out := filepath.Join(root, "overlay")
-	if _, err := Overlay(root, out); err == nil || !strings.Contains(err.Error(), "security.s is not the file") {
-		t.Errorf("a changed file: %v", err)
+	if _, err := Overlay(root, filepath.Join(root, "good")); err != nil {
+		t.Errorf("the second known file: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(out, "overlay.json")); err == nil {
-		t.Error("an overlay was written")
+	for i := range changes {
+		all := changes[i].known
+		changes[i].known = old[i].known
+		out := filepath.Join(root, "bad", changes[i].name)
+		if _, err := Overlay(root, out); !errors.Is(err, ErrGoChanged) || !strings.Contains(err.Error(), changes[i].name) {
+			t.Errorf("an unknown %s: %v", changes[i].name, err)
+		}
+		if _, err := os.Stat(filepath.Join(out, "overlay.json")); err == nil {
+			t.Error("an overlay was written")
+		}
+		changes[i].known = all
 	}
 }

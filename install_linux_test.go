@@ -1464,6 +1464,12 @@ func TestPinnedGhMacOS(t *testing.T) {
 	if linux[0] != mac[0] {
 		t.Errorf("install.sh pins gh %s, and install-macos.sh pins %s. Fix: move both (docs/releasing.md, \"Move the pinned gh\")", linux[0], mac[0])
 	}
+	oldest := func(file string) string {
+		return regexp.MustCompile(`(?m)^gh_min_version=.*$`).FindString(string(readFile(t, file)))
+	}
+	if a, b := oldest("install.sh"), oldest("install-macos.sh"); a == "" || a != b {
+		t.Errorf("install.sh has %q, and install-macos.sh has %q. Fix: change both together", a, b)
+	}
 	seen := map[string]bool{}
 	for _, sum := range append(linux[1:], mac[1:]...) {
 		if seen[sum] {
