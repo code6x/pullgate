@@ -12,7 +12,9 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"syscall"
+	"time"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
@@ -31,12 +33,12 @@ const usage = `usage: pullgate COMMAND (as root, with sudo)
   install-binary make the folders in /Library/pullgate, and copy this
                  verified binary there (install-macos.sh runs it)
   setup --instance NAME --repo URL [--branch B] --apply SCRIPT
-        [--deploy-key FILE --known-hosts FILE] --owner-id ID --chat-id ID
-                 make the two system users, set up one instance, and read
-                 the bot token without echo
-  start          make the launchd job of the agent and start it: now, and
-                 at each boot
-  stop           stop the agent and remove its launchd job; the files in
+        [--deploy-key FILE --known-hosts FILE]
+                 make the two system users, set up one instance, read the
+                 bot token without echo, and pair with your Telegram
+  start          make the launchd job of the agent and start it (again): now,
+                 and at each boot. Run it after an edit of listener.toml
+  stop           stop the agent, also in the middle of an apply, and remove its launchd job; the files in
                  /Library/pullgate stay
   doctor [NAME]  check the setup: one line per check, exit 1 on a problem
   status NAME [--ask-again] [--pause] [--resume]
@@ -100,13 +102,22 @@ func runMacOS(ctx context.Context, args []string, out, errOut io.Writer) error {
 	case "install-binary":
 		return installBinary(macRoot)
 	case "start":
-		if _, err := loadListener(macRoot); err != nil {
+		lc, err := loadListener(macRoot)
+		if err != nil {
 			return fmt.Errorf("there is no setup that can start: %w", err)
+		}
+		if err := checkProgram(macRoot); err != nil {
+			return err
+		}
+		release, err := holdInstances(ctx, macRoot, lc, time.Minute)
+		defer release()
+		if err != nil {
+			return err
 		}
 		if err := agentJob(macRoot).Start(ctx); err != nil {
 			return err
 		}
-		_, err := fmt.Fprintln(out, "Started. pullgate also starts at each boot. Its log: "+logFile(macRoot))
+		_, err = fmt.Fprintln(out, "Started. pullgate also starts at each boot. Its log: "+logFile(macRoot))
 		return err
 	case "stop":
 		if err := agentJob(macRoot).Stop(ctx); err != nil {
@@ -153,6 +164,61 @@ func initialize(root string) error {
 	return nil
 }
 
+// checkProgram: only root can change the installed pullgate and its
+// folders.
+func checkProgram(root string) error {
+	if err := safedir.CheckParents(filepath.Dir(binFile(root)), 0); err != nil {
+		return err
+	}
+	return safedir.CheckFile(binFile(root), 0, false)
+}
+
+// holdInstances takes the lock of each instance, so that a new start does
+// not cut off an apply that runs. The function that it returns lets them
+// go. It waits at most max.
+func holdInstances(ctx context.Context, root string, lc *config.Listener, max time.Duration) (func(), error) {
+	var locks []*os.File
+	release := func() {
+		for _, l := range locks {
+			_ = l.Close()
+		}
+	}
+	end := time.Now().Add(max)
+	// Also an instance that listener.toml no longer names: the agent still
+	// runs it, with the list of its start.
+	names := slices.Clone(lc.Instances)
+	dirs, err := os.ReadDir(filepath.Join(root, "state"))
+	if err != nil {
+		return release, fmt.Errorf("read the state folder: %w. Fix: run pullgate doctor", err)
+	}
+	for _, e := range dirs {
+		if n := e.Name(); e.IsDir() && config.ValidName(n) && !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	for _, name := range names {
+		d := state.Dir{Path: filepath.Join(root, "state", name)}
+		if err := d.Ensure(); err != nil {
+			return release, err
+		}
+		for {
+			l, err := d.Lock(false)
+			if err == nil {
+				locks = append(locks, l)
+				break
+			}
+			if !errors.Is(err, state.ErrBusy) || time.Now().After(end) || ctx.Err() != nil {
+				return release, fmt.Errorf("the instance %s: %w. Fix: wait until its run or apply ends, then try again (sudo pullgate stop ends it at once)", name, err)
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	}
+	return release, nil
+}
+
 // installBinary copies this program, which the installer verified, to its
 // place. The rename is atomic, and works while the old one runs.
 func installBinary(root string) error {
@@ -184,6 +250,11 @@ func loadListener(root string) (*config.Listener, error) {
 	} {
 		if v[0] != v[1] {
 			return nil, fmt.Errorf("%s: %s: on macOS it is always %s. Fix: remove the key", c.Path, key, v[1])
+		}
+	}
+	for i, name := range c.Instances {
+		if slices.Contains(c.Instances[:i], name) {
+			return nil, fmt.Errorf("%s: instances: %q is listed twice. Fix: list each instance once", c.Path, name)
 		}
 	}
 	return c, nil

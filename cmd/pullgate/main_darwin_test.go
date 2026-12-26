@@ -6,6 +6,8 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -34,13 +36,22 @@ func TestDue(t *testing.T) {
 	}
 }
 
-func TestAsleep(t *testing.T) {
+// TestSleeps: an hour awake, with a long apply, is not a sleep. The rest
+// needs a clock that goes on while the measured time stands still: a real
+// sleep, so only the lookup is tested.
+func TestSleeps(t *testing.T) {
+	var s sleeps
 	now := time.Now()
-	if slept(now, now.Add(time.Hour)) {
-		t.Error("an hour awake, with a long apply, is not a sleep")
+	s.look(now)
+	s.look(now.Add(time.Hour))
+	if len(s.spans) != 0 {
+		t.Errorf("an hour awake counts as a sleep: %v", s.spans)
 	}
-	if !asleep(9*time.Hour, time.Second) || asleep(time.Minute, time.Second) {
-		t.Error("asleep")
+	s.last = time.Now()
+	from := s.last.Add(-9 * time.Hour)
+	s.add(from, from.Add(8*time.Hour))
+	if !s.at(from.Add(time.Hour)) || s.at(from.Add(-time.Minute)) || s.at(from.Add(8*time.Hour+time.Minute)) {
+		t.Error("the wrong times count as asleep")
 	}
 }
 
@@ -73,7 +84,51 @@ func TestTokenNeedsTerminal(t *testing.T) {
 	}
 	defer func() { _, _ = r.Close(), w.Close() }()
 	var out bytes.Buffer
-	if _, err := promptToken(r, &out); err == nil || !strings.Contains(err.Error(), "terminal") {
+	if _, err := promptToken(context.Background(), r, &out); err == nil || !strings.Contains(err.Error(), "terminal") {
 		t.Fatalf("got %v", err)
+	}
+}
+
+// TestSetupRefuses: setup stops before it asks for the token.
+func TestSetupRefuses(t *testing.T) {
+	ok := []string{"--instance", "example", "--repo", "/srv/repo", "--apply", "/srv/apply"}
+	for want, extra := range map[string][]string{
+		"--api-url takes only": {"--api-url", "https://bot.example.com"},
+		"needs --deploy-key":   {"--repo", "ssh://git@git.example.com/example/config.git"},
+		"are not complete":     {"--owner-id", "11"},
+		"not an ssh url":       {"--repo", "config.git"},
+	} {
+		err := setup(context.Background(), t.TempDir(), append(slices.Clone(ok), extra...), os.Stdin, io.Discard)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%v: %v", extra, err)
+		}
+	}
+	p := t.TempDir() + "/apply"
+	if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readScript(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(p, p+"2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readScript(p + "2"); err == nil {
+		t.Error("a link is read")
+	}
+	if out, err := exec.Command("/bin/chmod", "+a", "everyone allow write", p).CombinedOutput(); err != nil {
+		t.Fatalf("chmod: %v %s", err, out)
+	}
+	if _, err := readScript(p); err == nil {
+		t.Error("a script with an ACL is read")
+	}
+	if out, err := exec.Command("/bin/chmod", "-N", p).CombinedOutput(); err != nil {
+		t.Fatalf("chmod: %v %s", err, out)
+	}
+	if err := os.Chmod(p, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readScript(p); err == nil {
+		t.Error("a script that others can change is read")
 	}
 }

@@ -35,6 +35,9 @@ func CapLog(f *os.File, path string, max int64) error {
 		return err
 	}
 	defer func() { _ = in.Close() }()
+	if ifi, err := in.Stat(); err != nil || !os.SameFile(fi, ifi) {
+		return err // the output does not go to the log
+	}
 	old := path + ".1"
 	_ = os.Remove(old)
 	out, err := os.OpenFile(old, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscall.O_NOFOLLOW, 0o600) //nolint:gosec // as above
@@ -42,5 +45,8 @@ func CapLog(f *os.File, path string, max int64) error {
 		return err
 	}
 	_, err = io.Copy(out, io.LimitReader(in, 2*max))
-	return errors.Join(err, out.Close(), f.Truncate(0))
+	if err := errors.Join(err, out.Close()); err != nil {
+		return err
+	}
+	return f.Truncate(0)
 }

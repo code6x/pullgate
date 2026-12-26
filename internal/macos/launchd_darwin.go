@@ -93,10 +93,24 @@ func launchctl(ctx context.Context, args ...string) (string, error) {
 	return string(out), nil
 }
 
-// Loaded reports whether launchd has the job.
-func (j Job) Loaded(ctx context.Context) bool {
+// notFound is the exit code of launchctl print for a job that launchd does
+// not have.
+const notFound = 113
+
+// Loaded reports whether launchd has the job. An error that does not say
+// it is an error here.
+func (j Job) Loaded(ctx context.Context) (bool, error) {
 	_, err := launchctl(ctx, "print", "system/"+j.Label)
-	return err == nil
+	var ee *exec.ExitError
+	switch {
+	case err == nil:
+		return true, nil
+	case ctx.Err() != nil:
+		return false, ctx.Err()
+	case errors.As(err, &ee) && ee.ExitCode() == notFound:
+		return false, nil
+	}
+	return false, fmt.Errorf("ask launchd for the job %s: %w. Fix: try again, or restart the Mac", j.Label, err)
 }
 
 // Check checks the file of the job: root's, not writable by others, and
@@ -139,7 +153,7 @@ func (j Job) Start(ctx context.Context) error {
 	// launchd can still clean up after the job that ended.
 	var err error
 	for range 20 {
-		if _, err = launchctl(ctx, "bootstrap", "system", j.Path()); err == nil || j.Loaded(ctx) {
+		if _, err = launchctl(ctx, "bootstrap", "system", j.Path()); err == nil {
 			return nil
 		}
 		if !sleep(ctx, 500*time.Millisecond) {
@@ -163,8 +177,8 @@ func (j Job) Stop(ctx context.Context) error {
 func (j Job) unload(ctx context.Context) error {
 	var err error
 	for i := range 180 {
-		if !j.Loaded(ctx) {
-			return ctx.Err()
+		if loaded, lerr := j.Loaded(ctx); lerr != nil || !loaded {
+			return lerr
 		}
 		if i%20 == 0 {
 			_, err = launchctl(ctx, "bootout", "system/"+j.Label)

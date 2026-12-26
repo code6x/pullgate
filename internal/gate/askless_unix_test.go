@@ -363,8 +363,8 @@ func TestExpiredInSleep(t *testing.T) {
 		f.commit("first", "one", nil)
 		f.run()
 		old := f.ask()
-		since := f.now.Add(tc.sleep)
-		f.setup = func(e *Env) { e.AsleepSince = since }
+		from, to := f.now.Add(tc.sleep), f.now.Add(9*time.Hour)
+		f.setup = func(e *Env) { e.Asleep = func(at time.Time) bool { return at.After(from) && at.Before(to) } }
 		f.load()
 		f.now = f.now.Add(9 * time.Hour)
 		f.tap(old.Code, "apply")

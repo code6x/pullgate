@@ -17,8 +17,8 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/code6x/pullgate/internal/bootstrap"
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/pairing"
 	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/telegram"
 )
@@ -175,7 +175,7 @@ func (p *Pair) Run(ctx context.Context) (err error) {
 	if poll == 0 {
 		poll = 25
 	}
-	user, _, err := bootstrap.Pair(ctx, tg, bootstrap.PairOptions{Bot: me.Username, TTL: p.ttl(), Poll: poll, Now: now, Say: p.say, Again: "pullgate approver pair " + p.Name})
+	user, _, err := pairing.Pair(ctx, tg, pairing.Options{Bot: me.Username, TTL: p.ttl(), Poll: poll, Now: now, Say: p.say, Again: "pullgate approver pair " + p.Name})
 	if err != nil {
 		return err
 	}

@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"os/user"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -38,8 +39,22 @@ func EnsureUser(ctx context.Context, name string) error {
 	if !userRE.MatchString(name) {
 		return fmt.Errorf("%q is not the name of a system user of macOS", name)
 	}
-	if _, err := user.Lookup(name); err == nil {
+	// Only a sure "no" counts: a new record would change the one there.
+	var noUser user.UnknownUserError
+	switch _, err := user.Lookup(name); {
+	case err == nil:
 		return checkUser(name)
+	case !errors.As(err, &noUser):
+		return fmt.Errorf("look up the user %s: %w. Fix: try again", name, err)
+	}
+	for _, l := range []string{"/Users", "/Groups"} {
+		out, err := dscl(ctx, "-list", l)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(strings.Fields(out), name) {
+			return fmt.Errorf("there is a half-made user or group %s already. Fix: remove it (sudo dscl . -delete %s/%s), then run this again", name, l, name)
+		}
 	}
 	id, err := freeID(ctx)
 	if err != nil {

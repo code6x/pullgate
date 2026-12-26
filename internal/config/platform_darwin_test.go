@@ -67,7 +67,7 @@ func TestMacOSListenerKeys(t *testing.T) {
 		return LoadListener(p, uint32(os.Getuid()))
 	}
 	const ch = "[[channel]]\nname = \"telegram\"\nplugin = \"code6x.pullgate/channel-telegram\"\n[channel.settings]\nchat_id = 11\n"
-	const ap = "[[approver]]\nname = \"owner\"\nchannel = \"telegram\"\nid = \"11\"\nupdate = true\n"
+	const ap = "[[approver]]\nname = \"owner\"\nchannel = \"telegram\"\nid = \"11\"\n"
 	const inst = "instances = [\"example\"]\n"
 	c, err := load(inst + ch + ap)
 	if err != nil {
@@ -89,6 +89,10 @@ func TestMacOSListenerKeys(t *testing.T) {
 		{"approval_level:", "approval_level = \"signed\"\n" + inst + ch + ap},
 		{"[signing]:", inst + ch + ap + "[signing]\n"},
 		{"[[passkey]]:", inst + ch + ap + "[[passkey]]\n"},
+		{"[[approver]] update:", inst + ch + ap + "update = true\n"},
+		{"updates.check:", inst + ch + ap + "[updates]\ncheck = true\n"},
+		{"updates.gh:", inst + ch + ap + "[updates]\ngh = \"/x/gh\"\n"},
+		{"updates.test_server:", inst + ch + ap + "[updates]\ntest_server = \"http://127.0.0.1:1\"\n"},
 		{"[[approver]] reboot:", inst + ch + ap + "reboot = true\n"},
 		{"[[approver]] reboot:", inst + ch + ap + "reboot = false\n"},
 		{"the second [[channel]]:", inst + ch + ap + "[[channel]]\nname = \"b\"\nplugin = \"example.org/b\"\n"},

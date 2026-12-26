@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -66,12 +67,7 @@ func agent(ctx context.Context, root string, log *slog.Logger, out io.Writer) er
 	}
 	// Every instance must load at the start: then its spool is there
 	// before the listener looks for it.
-	for i, name := range lc.Instances {
-		for _, other := range lc.Instances[:i] {
-			if other == name {
-				return fmt.Errorf("%s: instances: %q is listed twice. Fix: list each instance once", lc.Path, name)
-			}
-		}
+	for _, name := range lc.Instances {
 		e, err := loadGate(root, name, lc, log, out)
 		if err != nil {
 			return err
@@ -86,8 +82,10 @@ func agent(ctx context.Context, root string, log *slog.Logger, out io.Writer) er
 		cancel()
 		wg.Wait()
 	}()
+	var sl sleeps
+	wg.Go(func() { sl.watch(ctx) })
 	for _, name := range lc.Instances {
-		wg.Go(func() { runInstance(ctx, root, name, lc, log, out) })
+		wg.Go(func() { runInstance(ctx, root, name, lc, sl.at, log, out) })
 	}
 	wg.Go(func() { runListener(ctx, root, token, owners, log, out) })
 	log.Info("the agent runs", "version", version, "instances", lc.Instances)
@@ -128,44 +126,72 @@ func due(now, next time.Time, interval time.Duration) bool {
 
 func clock() time.Time { return time.Now().Round(0) }
 
-// slept reports whether the Mac slept between two readings of time.Now():
-// the time of the clock went on, and the one that Go measures stood still.
-func slept(before, now time.Time) bool {
-	return asleep(now.Round(0).Sub(before.Round(0)), now.Sub(before))
+// sleeps keeps when the Mac slept.
+type sleeps struct {
+	mu    sync.Mutex
+	last  time.Time
+	spans [][2]time.Time
 }
 
-func asleep(clock, measured time.Duration) bool { return clock-measured > time.Minute }
+// look notes a sleep since the last look: the time of the clock went on by
+// a minute more than the time that Go measures, which stands still in a
+// sleep.
+func (s *sleeps) look(now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if from, to := s.last.Round(0), now.Round(0); !s.last.IsZero() && to.Sub(from)-now.Sub(s.last) > time.Minute {
+		s.add(from, to)
+	}
+	s.last = now
+}
+
+func (s *sleeps) add(from, to time.Time) {
+	s.spans = append(s.spans, [2]time.Time{from, to})
+	if n := len(s.spans); n > 1000 { // a Mac that naps many times a day
+		s.spans = s.spans[n-1000:]
+	}
+}
+
+// at says whether the Mac slept at t.
+func (s *sleeps) at(t time.Time) bool {
+	s.look(time.Now())
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.ContainsFunc(s.spans, func(p [2]time.Time) bool { return !t.Before(p[0]) && !t.After(p[1]) })
+}
+
+// watch looks every few seconds until ctx ends.
+func (s *sleeps) watch(ctx context.Context) {
+	for ctx.Err() == nil {
+		s.look(time.Now())
+		select {
+		case <-ctx.Done():
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
 
 // runInstance takes the decisions and the requests of one instance, and
 // fetches once a minute. It reads the config again each time, as the
 // timer and the path unit do on Linux.
-func runInstance(ctx context.Context, root, name string, lc *config.Listener, log *slog.Logger, out io.Writer) {
+func runInstance(ctx context.Context, root, name string, lc *config.Listener, asleep func(time.Time) bool, log *slog.Logger, out io.Writer) {
 	log = log.With("instance", name)
 	files := spool.Dirs{Base: filepath.Join(root, "spool"), Name: name}
 	auto := state.Dir{Path: filepath.Join(root, "state", name)}.AutoFile()
-	var next, sleepSince time.Time // sleepSince: a sleep that no run handled yet
-	before := time.Now()
+	var next time.Time
 	for ctx.Err() == nil {
 		wait := pollInterval
-		now := time.Now()
-		if slept(before, now) && sleepSince.IsZero() {
-			sleepSince = before.Round(0)
-			log.Info("the Mac slept", "since", sleepSince)
-		}
-		before = now
 		_, autoErr := os.Lstat(auto)
 		decided := files.HasInbox() || autoErr == nil
 		if fetch := due(clock(), next, fetchInterval) || files.HasCheck(); decided || fetch {
 			if fetch {
 				next = clock().Add(fetchInterval)
 			}
-			if err := step(ctx, root, name, lc, log, out, sleepSince, decided, fetch); err != nil {
+			if err := step(ctx, root, name, lc, log, out, asleep, decided, fetch); err != nil {
 				if ctx.Err() == nil {
 					log.Error("the instance", "err", err)
 				}
 				wait = 10 * time.Second // not again and again for the same file
-			} else if fetch {
-				sleepSince = time.Time{}
 			}
 		}
 		select {
@@ -175,12 +201,12 @@ func runInstance(ctx context.Context, root, name string, lc *config.Listener, lo
 	}
 }
 
-func step(ctx context.Context, root, name string, lc *config.Listener, log *slog.Logger, out io.Writer, sleepSince time.Time, decided, fetch bool) error {
+func step(ctx context.Context, root, name string, lc *config.Listener, log *slog.Logger, out io.Writer, asleep func(time.Time) bool, decided, fetch bool) error {
 	e, err := loadGate(root, name, lc, log, out)
 	if err != nil {
 		return err
 	}
-	e.AsleepSince = sleepSince
+	e.Asleep = asleep
 	if decided {
 		if _, err := e.Apply(ctx); err != nil {
 			return fmt.Errorf("apply: %w", err)
