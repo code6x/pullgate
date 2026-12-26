@@ -11,7 +11,7 @@
 // and the question in its own process, with no script; a one-time task of
 // Task Scheduler, which runs a copy of the old binary, swaps
 // pullgate.exe, starts the task of the agent, and puts the old one back
-// when the new one does not start (install_windows.go).
+// when the new one does not start (install_task.go).
 package selfupdate
 
 import (

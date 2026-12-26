@@ -45,7 +45,7 @@ type InProgress struct {
 	From    string    `json:"from"`
 	Started time.Time `json:"started"`
 	// Only on Windows, where a second process ends the update
-	// (install_windows.go): the question, the step, and the SHA-256 of
+	// (install_task.go): the question, the step, and the SHA-256 of
 	// the staged new and old pullgate.exe.
 	Question  int64  `json:"question,omitempty"`
 	Phase     string `json:"phase,omitempty"`

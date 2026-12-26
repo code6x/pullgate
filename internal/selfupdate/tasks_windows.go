@@ -25,18 +25,6 @@ const (
 	UpdateTask = `\pullgate-update`
 )
 
-// Tasks is what an update needs from Task Scheduler.
-type Tasks interface {
-	// Check fails when the task of the agent does not exist.
-	Check(ctx context.Context) error
-	StartAgent(ctx context.Context) error
-	StopAgent(ctx context.Context) error
-	// StartUpdate makes the update task, which runs "exe update-install"
-	// as SYSTEM now and at each boot until RemoveUpdate.
-	StartUpdate(ctx context.Context, exe string) error
-	RemoveUpdate(ctx context.Context) error
-}
-
 // Schtasks is Tasks with the schtasks.exe of Windows.
 type Schtasks struct{}
 
