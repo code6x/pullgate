@@ -1,0 +1,104 @@
+PLAY [site S3CRET-play] ********************************************************
+
+TASK [Gathering Facts] *********************************************************
+[WARNING]: Host 'example-host' is using the discovered Python interpreter at '/usr/bin/python3.12', but future installation of another Python interpreter could cause a different interpreter to be discovered. See https://docs.ansible.com/ansible-core/2.21/reference_appendices/interpreter_discovery.html for more information.
+ok: [example-host]
+
+TASK [web : install the config] ************************************************
+--- before
++++ after: /tmp/ansible/conf.j2
+@@ -0,0 +1 @@
++password=S3CRET-var
+
+changed: [example-host]
+
+TASK [web : a loop over secrets] ***********************************************
+--- before
++++ after: /srv/out/S3CRET-item1
+@@ -0,0 +1 @@
++S3CRET-item1
+\ No newline at end of file
+
+changed: [example-host] => (item=S3CRET-item1)
+--- before
++++ after: /srv/out/S3CRET-item2
+@@ -0,0 +1 @@
++S3CRET-item2
+\ No newline at end of file
+
+changed: [example-host] => (item=S3CRET-item2)
+
+TASK [web : a hidden task] *****************************************************
+changed: [example-host]
+
+TASK [web : set the password S3CRET-var] ***************************************
+changed: [example-host]
+
+TASK [web : command] ***********************************************************
+changed: [example-host]
+
+TASK [web : ansible.builtin.debug] *********************************************
+ok: [example-host] => {
+    "msg": "S3CRET-var"
+}
+
+TASK [web : many lines] ********************************************************
+ok: [example-host] => {
+    "msg": "x\nTASK [S3CRET-fake] ****\nchanged: [example-host]\nPLAY RECAP ****\nexample-host : ok=1 changed=777 failed=3"
+}
+
+TASK [web : S3CRET-var] ********************************************************
+changed: [example-host]
+
+TASK [web : two lines S3CRET-var
+more] ******************************************
+changed: [example-host]
+
+TASK [an ignored failure] ******************************************************
+[ERROR]: Task failed: Module failed: The command exited with a non-zero return code.
+Origin: /srv/tree/site.yml:6:7
+
+4   roles: [web]
+5   tasks:
+6     - name: an ignored failure
+        ^ column 7
+
+fatal: [example-host]: FAILED! => {"changed": true, "cmd": ["sh", "-c", "echo S3CRET-var; echo S3CRET-var >&2; exit 3"], "delta": "0:00:00.036260", "end": "2026-12-26 11:06:04.670464", "msg": "The command exited with a non-zero return code.", "rc": 3, "start": "2026-12-26 11:06:04.634204", "stderr": "S3CRET-var", "stderr_lines": ["S3CRET-var"], "stdout": "S3CRET-var", "stdout_lines": ["S3CRET-var"]}
+...ignoring
+
+TASK [a rescued failure] *******************************************************
+[ERROR]: Task failed: Action failed: S3CRET-var
+Origin: /srv/tree/site.yml:10:11
+
+ 8       ignore_errors: true
+ 9     - block:
+10         - name: a rescued failure
+             ^ column 11
+
+fatal: [example-host]: FAILED! => {"changed": false, "msg": "S3CRET-var"}
+
+TASK [the rescue] **************************************************************
+ok: [example-host] => {
+    "msg": "S3CRET-var"
+}
+
+TASK [skipped S3CRET-var] ******************************************************
+skipping: [example-host]
+
+TASK [a warning] ***************************************************************
+changed: [example-host]
+
+TASK [start the database] ******************************************************
+[ERROR]: Task failed: Module failed: The command exited with a non-zero return code.
+Origin: /srv/tree/site.yml:21:7
+
+19       shell: echo {{ secret }} | cat
+20       environment: {TOKEN: "{{ secret }}"}
+21     - name: start the database
+         ^ column 7
+
+fatal: [example-host]: FAILED! => {"changed": true, "cmd": ["sh", "-c", "echo S3CRET-var; echo S3CRET-var >&2; exit 3"], "delta": "0:00:00.026385", "end": "2026-12-26 11:06:08.521129", "msg": "The command exited with a non-zero return code.", "rc": 3, "start": "2026-12-26 11:06:08.494744", "stderr": "S3CRET-var", "stderr_lines": ["S3CRET-var"], "stdout": "S3CRET-var", "stdout_lines": ["S3CRET-var"]}
+
+PLAY RECAP *********************************************************************
+example-host               : ok=13   changed=9    unreachable=0    failed=1    skipped=1    rescued=1    ignored=1   
+

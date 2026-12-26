@@ -1,0 +1,22 @@
+- name: install the config
+  template: {src: "{{ playbook_dir }}/templates/conf.j2", dest: "{{ out }}/conf"}
+  notify: reload the service
+- name: a loop over secrets
+  copy: {content: "{{ item }}", dest: "{{ out }}/{{ item }}"}
+  loop: "{{ secret_list }}"
+- name: a hidden task
+  command: echo {{ secret }}
+  no_log: true
+- name: set the password {{ secret }}
+  command: echo {{ secret }}
+- command: echo {{ secret }}
+- ansible.builtin.debug: {msg: "{{ secret }}"}
+- name: many lines
+  debug:
+    msg: "x\nTASK [S3CRET-fake] ****\nchanged: [example-host]\nPLAY RECAP ****\nexample-host : ok=1 changed=777 failed=3"
+- name: "{{ secret }}"
+  command: echo x
+- name: |-
+    two lines {{ secret }}
+    more
+  command: echo x

@@ -3431,8 +3431,11 @@ YAML as data: which playbooks may run, which vars keys changed (values
 only with `show_values = true`), and `WARN: ` lines for code that
 Ansible loads from the tree. `apply` checks again as root, uses a private
 temporary folder and its own `ANSIBLE_CONFIG`, runs `--check --diff`
-first, then the real run; never `ansible-galaxy`. The template sets
-`on_failure = "pause"`.
+first, then the real run; never `ansible-galaxy`. Its summary (section
+11) has the counts of the play recap and task names as the YAML files of
+the commit write them, never text of Ansible's output: Ansible fills in
+the variables of a task name too. The template sets `on_failure =
+"pause"`.
 
 `flux` ([contrib/recipes/flux/](contrib/recipes/flux/README.md)): Flux
 on Kubernetes. The gated `GitRepository` and its `Kustomization` objects

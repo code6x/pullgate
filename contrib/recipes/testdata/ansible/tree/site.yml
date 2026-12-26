@@ -1,0 +1,24 @@
+- name: site {{ play_secret }}
+  hosts: all
+  vars: {play_secret: S3CRET-play, out: "{{ lookup('env', 'OUT') }}"}
+  roles: [web]
+  tasks:
+    - name: an ignored failure
+      command: sh -c "echo {{ secret }}; echo {{ secret }} >&2; exit 3"
+      ignore_errors: true
+    - block:
+        - name: a rescued failure
+          fail: {msg: "{{ secret }}"}
+      rescue:
+        - name: the rescue
+          debug: {msg: "{{ secret }}"}
+    - name: skipped {{ secret }}
+      command: echo {{ secret }}
+      when: false
+    - name: a warning
+      shell: echo {{ secret }} | cat
+      environment: {TOKEN: "{{ secret }}"}
+    - name: start the database
+      command: sh -c "echo {{ secret }}; echo {{ secret }} >&2; exit 3"
+    - name: never reached
+      debug: {msg: x}
