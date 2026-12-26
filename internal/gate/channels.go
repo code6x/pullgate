@@ -60,16 +60,20 @@ func (e *Env) outChannels() []ChannelSpool {
 
 // send writes one message to the outbox of each channel of chs, with
 // the IDs of the instance's approvers on that channel: a channel with
-// private_chats sends it only to them (DESIGN.md section 30).
-func (e *Env) send(chs []ChannelSpool, m spool.Message, what string) {
+// private_chats sends it only to them (DESIGN.md section 30). first is
+// true when the message is in the outbox of the first channel of the host.
+func (e *Env) send(chs []ChannelSpool, m spool.Message, what string) (first bool) {
 	for _, c := range chs {
 		if e.Approval != nil {
 			m.Approvers = e.Approval.IDs(c.Name)
 		}
 		if _, err := c.Spool.Send(c.Owners.ListenerGID, m); err != nil {
 			e.Log.Error("write "+what+" to the outbox", "channel", c.Name, "err", err)
+		} else if c.Name == e.channels()[0].Name {
+			first = true
 		}
 	}
+	return first
 }
 
 // drainUnused removes the spools of this instance that no channel uses.

@@ -64,6 +64,10 @@ type Env struct {
 	// configured is the number of [[channel]] tables (UseChannels); 0
 	// is one.
 	configured int
+	// privateFirst are the IDs of all approvers of the first channel when
+	// it has private_chats = true: each gets the notices of the host check
+	// in their own chat. nil: one chat (UseChannels).
+	privateFirst []string
 	// batch holds the decisions that root read from every inbox in this
 	// apply, in the order it read them; loaded tells it read them.
 	batch  []decision
@@ -78,8 +82,9 @@ type Env struct {
 	// HostCheck runs the host check after an apply or a rollback of this
 	// instance and returns its lines for the message (DESIGN.md section
 	// 32); "" adds nothing. nil: no host check.
-	// room is the most characters the lines may take (message.Len).
-	HostCheck func(ctx context.Context, room int) string
+	// room is the most characters the lines may take (message.Len). shown
+	// marks the result as seen by the owner; nil when it must not count.
+	HostCheck func(ctx context.Context, room int) (lines string, shown func(context.Context))
 	// BootIDFile is where the kernel's boot ID is read; "" is
 	// DefaultBootIDFile. Only tests set it.
 	BootIDFile string

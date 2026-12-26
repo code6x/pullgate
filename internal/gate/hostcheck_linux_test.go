@@ -2,9 +2,11 @@ package gate
 
 import (
 	"context"
+	"os"
 	"strings"
 	"testing"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -17,18 +19,30 @@ type hostHook struct {
 	lines  string
 	calls  int
 	states []*state.State
+	// shown counts the calls that mark the result as seen; onShown runs in
+	// each.
+	shown   int
+	onShown func()
 }
 
-func (h *hostHook) run(ctx context.Context, _ int) string {
+func (h *hostHook) run(context.Context, int) (string, func(context.Context)) {
 	h.calls++
 	h.states = append(h.states, h.f.state())
-	return h.lines
+	return h.lines, func(context.Context) {
+		h.shown++
+		if h.onShown != nil {
+			h.onShown()
+		}
+	}
 }
 
 func withHostHook(f *fixture, lines string) *hostHook {
 	h := &hostHook{f: f, lines: lines}
 	f.setup = func(e *Env) { e.HostCheck = h.run }
 	f.load()
+	if err := f.env.ensureSpools(); err != nil {
+		f.t.Fatal(err)
+	}
 	return h
 }
 
@@ -130,12 +144,98 @@ func TestHostCheckLinesKeepTheMessageInOneMessage(t *testing.T) {
 	long := "⚠ host check failed (exit 2)\n<pre>" + strings.Repeat("x", message.OutputMax) + "</pre>"
 	withHostHook(f, long)
 	report := strings.Repeat("r", message.Limit-200)
-	got := f.env.withHost(context.Background(), report)
+	got, shown := f.env.withHost(context.Background(), report)
+	if shown != nil {
+		t.Fatal("cut lines count as seen")
+	}
 	if message.Len(f.env.head())+message.Len(got) > message.Limit+100 || !strings.HasSuffix(got, "\n⚠ host check failed (exit 2) (the lines: pullgate status --host)") {
 		t.Fatalf("message of %d characters, end %q", message.Len(got), got[len(got)-80:])
 	}
-	short := f.env.withHost(context.Background(), "✅ Applied")
+	short, _ := f.env.withHost(context.Background(), "✅ Applied")
 	if short != "✅ Applied\n"+long {
 		t.Fatalf("a short message must keep all lines: %q", short)
+	}
+}
+
+// TestHostCheckSeenOnlyAfterTheOutbox: the result counts as seen after the
+// message of the apply is in the outbox, and not when the outbox cannot be
+// written: then the timer sends the result.
+func TestHostCheckSeenOnlyAfterTheOutbox(t *testing.T) {
+	f := newFixture(t, ``, "")
+	h := withHostHook(f, "host check: OK")
+	inOutbox := false
+	h.onShown = func() { inOutbox = replyWith(f.outbox(), "host check: OK") != "" }
+	f.env.replyHost(context.Background(), 1, "✅ Applied")
+	if h.shown != 1 || !inOutbox {
+		t.Fatalf("marked %d times, message in the outbox before that: %v", h.shown, inOutbox)
+	}
+	out := f.env.Spool.Outbox()
+	if err := os.RemoveAll(out); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(out, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.env.replyHost(context.Background(), 1, "✅ Applied")
+	if h.calls != 2 || h.shown != 1 {
+		t.Fatalf("%d calls, marked %d times: a message that was not written counts as seen", h.calls, h.shown)
+	}
+}
+
+// TestHostCheckSeenOnlyOnTheFirstChannel: the notices of the host check go
+// only to the first channel, so the message of an instance that only the
+// second channel serves does not count.
+func TestHostCheckSeenOnlyOnTheFirstChannel(t *testing.T) {
+	f := newFixture(t, ``, "")
+	h := withHostHook(f, "⚠ host check: PROBLEMS (1)")
+	twoChannels(f)
+	if err := f.env.ensureSpools(); err != nil {
+		t.Fatal(err)
+	}
+	f.env.replyHost(context.Background(), 1, "✅ Applied")
+	if h.shown != 1 {
+		t.Fatalf("both channels: marked %d times, want 1", h.shown)
+	}
+	f.env.Approval = config.NewApproval(config.LevelChat, []string{"telegram", "mail"}, map[string]map[string]string{
+		"mail": {helperID: "helper"},
+	})
+	f.env.replyHost(context.Background(), 1, "✅ Applied")
+	if ms := f.drain(f.second()); len(ms) == 0 {
+		t.Fatal("the second channel got no message")
+	}
+	if h.calls != 2 || h.shown != 1 {
+		t.Fatalf("%d calls, marked %d times: a message on the second channel only counts as seen", h.calls, h.shown)
+	}
+}
+
+// TestHostCheckSeenWithPrivateChats: with private_chats = true each
+// approver of the first channel gets the notices of the host check. The
+// message of an instance goes only to its own approvers, so it counts only
+// when these are all of them.
+func TestHostCheckSeenWithPrivateChats(t *testing.T) {
+	f := newFixture(t, ``, "")
+	h := withHostHook(f, "⚠ host check: PROBLEMS (1)")
+	l := &config.Listener{PrivateChats: true, Channels: []config.Channel{{Name: "telegram", Plugin: config.ChannelTelegram}},
+		Approvers: []config.Approver{{Name: "owner", Channel: "telegram", ID: fixtureApprover}, {Name: "helper", Channel: "telegram", ID: helperID}}}
+	if err := f.env.UseChannels(l); err != nil {
+		t.Fatal(err)
+	}
+	for i, c := range []struct {
+		ids  map[string]string
+		want int
+	}{
+		{map[string]string{fixtureApprover: "owner"}, 0},
+		{map[string]string{fixtureApprover: "owner", helperID: "helper"}, 1},
+	} {
+		f.env.Approval = config.NewApproval(config.LevelChat, []string{"telegram"}, map[string]map[string]string{"telegram": c.ids})
+		f.env.replyHost(context.Background(), 1, "✅ Applied")
+		if h.calls != i+1 || h.shown != c.want {
+			t.Fatalf("approvers %v: %d calls, marked %d times, want %d", c.ids, h.calls, h.shown, c.want)
+		}
+	}
+	f.env.Approval = nil
+	f.env.replyHost(context.Background(), 1, "✅ Applied")
+	if h.shown != 1 {
+		t.Fatal("with no approvers loaded, the message counts as seen by all")
 	}
 }

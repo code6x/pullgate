@@ -1719,7 +1719,7 @@ What you get on Telegram from the timer and boot runs: a notice only when
 the result changes (new problems, other problems, a failed check), one
 "host check: OK again" when the problems end, and at most
 `notices_per_day` in 24 hours. Problems that the message of an apply
-showed already are not sent again.
+showed already on the first channel are not sent again.
 
 Rules for the check, as for a drift command:
 

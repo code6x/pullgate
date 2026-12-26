@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"time"
 )
@@ -96,4 +97,85 @@ func (d Dir) SaveHostCheck(r *HostCheck) error {
 		return err
 	}
 	return WriteFileAtomic(d.HostCheckFile(), append(b, '\n'), 0o600)
+}
+
+// HostApply is the result of the host check after one apply (DESIGN.md
+// section 32): _host/apply-NAME.json, root, 0600. The apply writes an ID
+// to _host/apply-NAME.id before it starts the unit; the run writes this
+// file with that ID. So the apply never takes the result of another run,
+// also when the shared record was replaced meanwhile.
+type HostApply struct {
+	Version int        `json:"version"`
+	ID      string     `json:"id"`
+	Check   *HostCheck `json:"check"`
+}
+
+func (d Dir) hostApplyID(name string) string {
+	return filepath.Join(d.Path, "apply-"+name+".id")
+}
+
+func (d Dir) hostApplyFile(name string) string {
+	return filepath.Join(d.Path, "apply-"+name+".json")
+}
+
+// AskHostApply writes a new ID for the next run after an apply of the
+// instance name. The caller holds the lock of the instance.
+func (d Dir) AskHostApply(name string) (string, error) {
+	id, err := NewCode()
+	if err != nil {
+		return "", err
+	}
+	return id, WriteFileAtomic(d.hostApplyID(name), []byte(id+"\n"), 0o600)
+}
+
+// HostApplyID is the ID that the last apply of name waits for, or "" when
+// none waits.
+func (d Dir) HostApplyID(name string) (string, error) {
+	b, err := readPrivateFile(d.hostApplyID(name), 256)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read the ID of the apply: %w", err)
+	}
+	return string(bytes.TrimSpace(b)), nil
+}
+
+// SaveHostApply writes the result r of the run for the apply id of name.
+func (d Dir) SaveHostApply(name, id string, r *HostCheck) error {
+	b, err := json.MarshalIndent(HostApply{Version: 1, ID: id, Check: r}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return WriteFileAtomic(d.hostApplyFile(name), append(b, '\n'), 0o600)
+}
+
+// LoadHostApply is the result of the run for the apply id of name. A
+// missing file, or the result of another apply, is an error.
+func (d Dir) LoadHostApply(name, id string) (*HostCheck, error) {
+	b, err := readPrivateFile(d.hostApplyFile(name), maxHostCheck)
+	if err != nil {
+		return nil, fmt.Errorf("read the result after the apply: %w", err)
+	}
+	r := &HostApply{}
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(r); err != nil {
+		return nil, fmt.Errorf("the result after the apply %s is broken: %w", d.hostApplyFile(name), err)
+	}
+	if r.Version != 1 || r.Check == nil || id == "" || r.ID != id {
+		return nil, fmt.Errorf("%s holds the result of another apply", d.hostApplyFile(name))
+	}
+	return r.Check, nil
+}
+
+// DropHostApply removes both files of name: no apply of it waits.
+func (d Dir) DropHostApply(name string) error {
+	var errs []error
+	for _, p := range []string{d.hostApplyID(name), d.hostApplyFile(name)} {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }

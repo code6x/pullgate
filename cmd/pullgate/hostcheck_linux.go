@@ -101,18 +101,18 @@ func hostStatus(log *slog.Logger, configDir, stateDir string, euid uint32, stdou
 // rollback it starts pullgate-host-check@NAME.service, waits for it, and
 // returns the lines of its result for the message. It never fails the
 // apply: a missing result is a line that says so.
-func hostCheckHook(log *slog.Logger, configDir, stateDir, name string, euid uint32) func(ctx context.Context, room int) string {
-	return func(ctx context.Context, room int) string {
+func hostCheckHook(log *slog.Logger, configDir, stateDir, name string, euid uint32) func(ctx context.Context, room int) (string, func(context.Context)) {
+	return func(ctx context.Context, room int) (string, func(context.Context)) {
 		r, err := hostRunner(log, configDir, stateDir, euid)
 		if errors.Is(err, fs.ErrNotExist) {
-			return ""
+			return "", nil
 		}
 		if err != nil {
 			log.Warn("host check: listener.toml cannot be read; no host check after this apply", "err", err)
-			return "⚠ host check: listener.toml cannot be read. Fix: run pullgate doctor"
+			return "⚠ host check: listener.toml cannot be read. Fix: run pullgate doctor", nil
 		}
 		if r.Cfg == nil {
-			return ""
+			return "", nil
 		}
 		return hostcheck.Message(ctx, r, name, room, startUnit)
 	}

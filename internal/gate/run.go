@@ -55,8 +55,8 @@ func (e *Env) notice(text string) {
 	e.send(e.outChannels(), spool.Message{Kind: spool.KindNotice, Text: e.head() + "\n" + text}, "a notice")
 }
 
-func (e *Env) reply(q int64, text string) {
-	e.send(e.outChannels(), spool.Message{Kind: spool.KindReply, Question: q, Text: e.head() + "\n" + text}, "a reply")
+func (e *Env) reply(q int64, text string) (first bool) {
+	return e.send(e.outChannels(), spool.Message{Kind: spool.KindReply, Question: q, Text: e.head() + "\n" + text}, "a reply")
 }
 
 func (e *Env) edit(q int64, text string) {
