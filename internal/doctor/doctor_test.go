@@ -507,6 +507,7 @@ func TestConfigInstances(t *testing.T) {
 	c := regexp.MustCompile(`(?m)^(deploy_key|known_hosts) = .*$`).ReplaceAllString(string(b), "")
 	c = regexp.MustCompile(`(?m)^url = .*$`).ReplaceAllLiteralString(c, line("url"))
 	c = regexp.MustCompile(`(?m)^check_user = .*$`).ReplaceAllLiteralString(c, line("check_user"))
+	c = strings.Replace(c, "\n[config]\n", "\n[listener]\n"+line("user")+"\n[config]\n", 1)
 	b = []byte(strings.ReplaceAll(c, "/usr/local/bin/pullgate", filepath.Join(f.base, "bin/apply.sh")))
 	l, err := os.ReadFile(filepath.Join(f.base, "etc/listener.toml"))
 	if err != nil {
@@ -519,7 +520,7 @@ func TestConfigInstances(t *testing.T) {
 	}
 	f.write("etc/host-config.toml", string(b), 0o600)
 	add(`"host-config"`)
-	if s := f.out.String(); !strings.Contains(s, "the config instance: it changes the config of this host from pullgate") || strings.Contains(s, "are both config instances") {
+	if s := f.out.String(); !strings.Contains(s, "the config instance: it changes the config of this host from pullgate") || strings.Contains(s, "are both config instances") || strings.Contains(s, "PROBLEM  instance host-config") {
 		t.Fatalf("one:\n%s", s)
 	}
 	f.write("etc/second.toml", string(b), 0o600)

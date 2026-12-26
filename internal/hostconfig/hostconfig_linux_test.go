@@ -23,7 +23,6 @@ import (
 	"github.com/code6x/pullgate/internal/passkey/passkeytest"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/state"
-	"github.com/code6x/pullgate/internal/testgit"
 )
 
 const (
@@ -70,7 +69,12 @@ type host struct {
 
 func newHost(t *testing.T) *host {
 	t.Helper()
-	base := testgit.PrivateDir(t)
+	// Not t.TempDir: the name of a test with digits can look like a secret.
+	base, err := os.MkdirTemp("", "host-config-") //nolint:usetesting // see above
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
 	h := &host{t: t, tree: filepath.Join(base, "tree"), files: map[string][]byte{}, env: map[string]string{}}
 	h.Host = Host{Etc: filepath.Join(base, "etc"), State: filepath.Join(base, "state"), UID: uint32(os.Geteuid()), Now: time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)}
 	for _, d := range []string{h.Etc, h.State, h.tree} {

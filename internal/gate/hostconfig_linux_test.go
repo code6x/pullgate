@@ -264,7 +264,7 @@ func TestConfigInstanceAsksAgain(t *testing.T) {
 }
 
 // A refused change, and a summary that lies, ask nothing.
-func TestConfigInstanceDoesNotAsk(t *testing.T) {
+func TestConfigInstanceRefuses(t *testing.T) {
 	refused := func(f *configFix, want string) {
 		t.Helper()
 		r := f.run()
