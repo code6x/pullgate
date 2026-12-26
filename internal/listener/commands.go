@@ -2,6 +2,7 @@ package listener
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -38,9 +39,10 @@ type botCommand struct {
 	// Help is the lines of /help, in HTML.
 	Help []string
 	// Menu is the plain-text description in the menu, 1 to 256
-	// characters. A tap on a menu entry sends the bare command, so a
-	// command that needs NAME says so; the bare command answers with the
-	// list of instances.
+	// characters. A tap on a menu entry sends the command without an
+	// instance (in a group with the bot's name, which withoutName takes
+	// off), so a command that needs NAME says so; without NAME it answers
+	// with the list of instances.
 	Menu string
 }
 
@@ -92,6 +94,60 @@ func lookup(text string) *botCommand {
 		}
 	}
 	return nil
+}
+
+// withoutName takes the bot's own name off the first word of a message: in
+// a group, a tap on a menu entry sends "/check@NAME". Upper and lower case
+// are the same, and the rest of the text stays as it came. It returns
+// false for a command with any other name: that is for another bot. While
+// the own name is not known, the text stays as it came, and no command of
+// the table has an "@" in it, so it is refused.
+func (l *Listener) withoutName(text string) (string, bool) {
+	w := firstWord(text)
+	cmd, name, _ := strings.Cut(w, "@")
+	if !strings.HasPrefix(text, "/") || name == "" || l.botName == "" {
+		return text, true
+	}
+	if !strings.EqualFold(name, l.botName) {
+		return "", false
+	}
+	return cmd + strings.TrimPrefix(text, w), true
+}
+
+// NameGap is the least time between two getMe calls, while the bot's own
+// name is not known.
+const NameGap = time.Minute
+
+// nameTimeout bounds one getMe call: the taps wait for it. A test makes it
+// shorter.
+var nameTimeout = 10 * time.Second
+
+// askName asks Telegram for the bot's own name, at start and then at most
+// once per NameGap until it is known. A failure never stops the listener,
+// and only the first one is logged. Only the loop of Run uses it.
+func (l *Listener) askName(ctx context.Context) {
+	if l.botName != "" {
+		return
+	}
+	now, first := l.now(), l.nameAt.IsZero()
+	if d := now.Sub(l.nameAt); !first && d < NameGap && d > -NameGap {
+		return
+	}
+	l.nameAt = now
+	ctx, cancel := context.WithTimeout(ctx, nameTimeout)
+	defer cancel()
+	me, err := l.TG.GetMe(ctx)
+	if err == nil && me.Username == "" {
+		err = errors.New("telegram getMe: the answer has no username")
+	}
+	if err != nil {
+		if first {
+			l.Log.Warn("ask Telegram for the bot's own name; until it is known, a command with a name (/check@NAME, as the menu sends it in a group) is refused. pullgate tries again at most once a minute and logs only this first failure. Fix: until then, type the command without @NAME. With a second pullgate bot in the group, run pullgate status NAME on the host instead, because the other bot could take the command", "err", err)
+		}
+		return
+	}
+	l.botName = me.Username
+	l.Log.Info("the bot's own name is known")
 }
 
 // lacks is true when this host does not have what a command does (do).
