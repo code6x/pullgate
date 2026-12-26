@@ -232,16 +232,16 @@ func (w *walker) value(at, name string, v any) {
 			w.table(fmt.Sprintf("%s %d, ", at, i+1), t)
 		}
 	case []any:
-		prev := ""
-		for _, x := range v {
-			s, ok := x.(string)
-			if !ok {
+		argv := make([]string, len(v)) // "" is no text
+		for i, x := range v {
+			argv[i], _ = x.(string)
+		}
+		for i, x := range v {
+			if _, ok := x.(string); ok {
+				w.item(at, name, argv, i)
+			} else {
 				w.value(at, name, x)
-				prev = ""
-				continue
 			}
-			w.item(at, name, prev, s)
-			prev = s
 		}
 	case string:
 		w.text(at, name, v)
@@ -253,11 +253,24 @@ func (w *walker) value(at, name string, v any) {
 	}
 }
 
-// item checks one text of a list: an argument of a command, or NAME=value
-// of env.
-func (w *walker) item(at, name, prev, s string) {
-	if knownSecret(s) {
+// item checks the text i of a list: an argument of a command, or
+// NAME=value of env.
+func (w *walker) item(at, name string, argv []string, i int) {
+	s, prev := argv[i], ""
+	if i > 0 {
+		prev = argv[i-1]
+	}
+	if knownSecret(s) || scriptSecret(s) {
 		w.secret(at)
+		return
+	}
+	if isScript(argv, i) {
+		// Its words are checked. As a whole it is no NAME=value and no URL.
+		if random(s) {
+			w.secret(at)
+			return
+		}
+		w.hideValue(s)
 		return
 	}
 	if k, v, ok := strings.Cut(s, "="); ok {
@@ -265,17 +278,10 @@ func (w *walker) item(at, name, prev, s string) {
 			w.secret(at)
 			return
 		}
-	}
-	// A script, a URL, or --env=NAME=value: each NAME=value of its words.
-	for _, word := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(scriptEnds, r) }) {
-		if wordSecret(word) {
-			w.secret(at)
-			return
+		if !strings.Contains(k, "://") && strings.Contains(v, "://") {
+			w.hideValue(s)
+			s = v // the text is no URL, its value is
 		}
-	}
-	if k, v, ok := strings.Cut(s, "="); ok && !strings.Contains(k, "://") && strings.Contains(v, "://") {
-		w.hideValue(s)
-		s = v // the text is no URL, its value is
 	}
 	if strings.HasPrefix(prev, "-") && !strings.Contains(prev, "=") && !strings.HasPrefix(s, "-") && isSecret(optionName(prev), s) {
 		w.secret(at) // --token VALUE
@@ -284,28 +290,98 @@ func (w *walker) item(at, name, prev, s string) {
 	w.text(at, name, s)
 }
 
+var (
+	shellRE       = regexp.MustCompile(`^(?:ba|da|a|k|mk|z)?sh$`)
+	shellOptionRE = regexp.MustCompile(`^-[a-z]*c$`)
+)
+
+// isScript reports whether the argument i is the script of a shell: the
+// one after "sh -c".
+func isScript(argv []string, i int) bool {
+	return i >= 2 && shellOptionRE.MatchString(argv[i-1]) &&
+		slices.ContainsFunc(argv[:i-1], func(a string) bool { return shellRE.MatchString(filepath.Base(a)) })
+}
+
 // scriptEnds are the characters that end a word of a shell script.
 const scriptEnds = " \t\r\n;&|()<>'\"`"
 
-// shellVarRE is a value that a shell reads from another place: $NAME,
-// ${NAME}, or the $ of $(command).
-var shellVarRE = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})?$`)
+// scriptSecret looks at each word of a script, a URL, or
+// --env=NAME=value: the ones with NAME=value, also when the value is in
+// quotes.
+func scriptSecret(s string) bool {
+	for len(s) > 0 {
+		end := strings.IndexAny(s, scriptEnds)
+		if end < 0 {
+			end = len(s)
+		}
+		word, value := s[:end], ""
+		if strings.HasSuffix(word, "=") {
+			for rest := s[end:]; value == "" && rest != "" && (rest[0] == '"' || rest[0] == '\''); {
+				value, rest = quoted(rest)
+			}
+		}
+		if word != "" && wordSecret(word+value) {
+			return true
+		}
+		s = s[min(end+1, len(s)):]
+	}
+	return false
+}
+
+// quoted is the text in the quotes at the start of s, and what follows
+// them. In double quotes, a $(command) may have quotes of its own.
+func quoted(s string) (value, rest string) {
+	depth := 0
+	for i := 1; i < len(s); i++ {
+		switch {
+		case s[0] == '"' && s[i] == '\\':
+			i++
+		case s[0] == '"' && (strings.HasPrefix(s[i:], "$(") || (depth > 0 && s[i] == '(')):
+			depth++
+			if s[i] == '$' {
+				i++
+			}
+		case depth > 0 && s[i] == ')':
+			depth--
+		case depth == 0 && s[i] == s[0]:
+			return s[1:i], s[i+1:]
+		}
+	}
+	return s[1:], ""
+}
+
+// shellVarRE is what a shell reads from another place: $NAME, $1, ${NAME},
+// ${NAME:-}, ${NAME:?message}, $(command), `command`, or the $ at the end
+// of a word before a (command).
+var shellVarRE = regexp.MustCompile("\\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*]|\\{[A-Za-z0-9_]+(?::?-|:?\\?[^{}]*)?(?:\\}|$)|\\(.*\\)|$)|`[^`]*`")
+
+// fromShell reports whether a value is only read from another place, like
+// $TOKEN or "Bearer $TOKEN": besides that, nothing in it is a secret.
+func fromShell(v string) bool {
+	rest := shellVarRE.ReplaceAllString(v, "")
+	return rest != v && (rest == "" || notSecretRE.MatchString(strings.ToLower(strings.TrimSpace(rest))))
+}
 
 // wordSecret reports whether a word holds NAME=value with a secret, also
 // after another = or in the query of a URL.
 func wordSecret(word string) bool {
-	u := word // the URL of NAME=URL
+	u, keyStart := word, ":,{" // the URL of NAME=URL
 	if i := strings.Index(u, "://"); i >= 0 {
-		u = u[strings.LastIndex(u[:i], "=")+1:]
+		u, keyStart = u[strings.LastIndex(u[:i], "=")+1:], "?/:,{"
 	}
-	if urlSecret(u) {
+	if urlHasSecret(u, fromShell) {
 		return true
 	}
 	parts := strings.Split(word, "=")
 	for i := 1; i < len(parts); i++ {
 		k := parts[i-1]
-		k = k[strings.LastIndexAny(k, "?/:,{")+1:]
-		if v := strings.Join(parts[i:], "="); isSecret(optionName(k), v) && !shellVarRE.MatchString(v) {
+		k = k[strings.LastIndexAny(k, keyStart)+1:]
+		v := strings.Join(parts[i:], "=")
+		if keyStart[0] == '?' {
+			k = k[strings.LastIndex(k, "&")+1:]
+			v, _, _ = strings.Cut(v, "&")
+		}
+		if isSecret(optionName(k), v) && !fromShell(v) {
 			return true
 		}
 	}
@@ -380,6 +456,12 @@ func loose(s string) bool {
 // urlSecret reports whether s is a URL, or USER:PASSWORD@HOST, with a
 // password or a secret in its query.
 func urlSecret(s string) bool {
+	return urlHasSecret(s, func(string) bool { return false })
+}
+
+// urlHasSecret is urlSecret, but a value of the query for which fine is
+// true is no secret.
+func urlHasSecret(s string, fine func(string) bool) bool {
 	_, rest, ok := strings.Cut(s, "://")
 	if !ok {
 		return scpPasswordRE.MatchString(s) && !digestRE.MatchString(s)
@@ -393,7 +475,7 @@ func urlSecret(s string) bool {
 	}
 	for k, vs := range u.Query() {
 		for _, v := range vs {
-			if isSecret(optionName(k), v) {
+			if isSecret(optionName(k), v) && !fine(v) {
 				return true
 			}
 		}
