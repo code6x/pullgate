@@ -46,9 +46,8 @@ type updateRig struct {
 	tg     *faketg.Server
 	web    *sourcetest.Server
 	remote *testgit.Remote
-	seen   int // the messages before the last step
-	// checked is when commit sent the last /check.
-	checked time.Time
+	seen   int         // the messages before the last step
+	checks []time.Time // when commit sent each /check
 	// installer is install.ps1.
 	installer string
 }

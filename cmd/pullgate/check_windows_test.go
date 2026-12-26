@@ -228,15 +228,22 @@ func (r *updateRig) push(policy string) string {
 // commit pushes a commit with the policy, and asks the agent to look.
 func (r *updateRig) commit(policy string) string {
 	r.t.Helper()
-	// The listener takes one /check in 10 seconds. The wait comes before the
-	// push, so that the fetch of the agent does not find the commit first.
-	time.Sleep(time.Until(r.checked.Add(listener.CheckGap + time.Second)))
+	// The listener takes one /check in 10 seconds, and a few commands of
+	// one person in a minute. The wait comes before the push, so that the
+	// fetch of the agent does not find the commit first.
+	if n := len(r.checks); n > 0 {
+		time.Sleep(time.Until(r.checks[n-1].Add(listener.CheckGap + time.Second)))
+	}
+	if n := len(r.checks) - listener.MaxSenderWakesPerMinute; n >= 0 {
+		time.Sleep(time.Until(r.checks[n].Add(time.Minute + time.Second)))
+	}
 	sha := r.push(policy)
 	// The agent takes one a minute: a dropped /check would leave the commit
 	// to the fetch of the next minute.
 	r.forgetCheck("config-repo")
 	r.say("/check")
-	r.checked = time.Now()
+	r.checks = append(r.checks, time.Now())
+	r.wait("the /check to be taken", "Checking <b>config-repo</b>")
 	return sha
 }
 
