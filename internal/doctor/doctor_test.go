@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
@@ -487,6 +488,45 @@ func TestTwoManagersAreAProblem(t *testing.T) {
 	f.write("etc/listener.toml", strings.Replace(string(l), fmt.Sprintf("instances = [%q]", name), fmt.Sprintf("instances = [%q, \"second\"]", name), 1), 0o600)
 	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "are both managers") {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+}
+
+// Two config instances on one host are a problem, one is fine.
+func TestConfigInstances(t *testing.T) {
+	f := newFix(t)
+	b, err := os.ReadFile("../../contrib/examples/config-instance/host-config.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The repo, the program and the users of the fixture.
+	own, err := os.ReadFile(filepath.Join(f.base, "etc", name+".toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := func(key string) string { return regexp.MustCompile(`(?m)^` + key + ` = .*$`).FindString(string(own)) }
+	c := regexp.MustCompile(`(?m)^(deploy_key|known_hosts) = .*$`).ReplaceAllString(string(b), "")
+	c = regexp.MustCompile(`(?m)^url = .*$`).ReplaceAllLiteralString(c, line("url"))
+	c = regexp.MustCompile(`(?m)^check_user = .*$`).ReplaceAllLiteralString(c, line("check_user"))
+	c = strings.Replace(c, "\n[config]\n", "\n[listener]\n"+line("user")+"\n[config]\n", 1)
+	b = []byte(strings.ReplaceAll(c, "/usr/local/bin/pullgate", filepath.Join(f.base, "bin/apply.sh")))
+	l, err := os.ReadFile(filepath.Join(f.base, "etc/listener.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(names string) {
+		f.write("etc/listener.toml", strings.Replace(string(l), fmt.Sprintf("instances = [%q]", name), fmt.Sprintf("instances = [%q, %s]", name, names), 1), 0o600)
+		f.out.Reset()
+		f.run()
+	}
+	f.write("etc/host-config.toml", string(b), 0o600)
+	add(`"host-config"`)
+	if s := f.out.String(); !strings.Contains(s, "the config instance: it changes the config of this host from pullgate") || strings.Contains(s, "are both config instances") || strings.Contains(s, "PROBLEM  instance host-config") {
+		t.Fatalf("one:\n%s", s)
+	}
+	f.write("etc/second.toml", string(b), 0o600)
+	add(`"host-config", "second"`)
+	if s := f.out.String(); !strings.Contains(s, "host-config and second are both config instances") {
+		t.Fatalf("two:\n%s", s)
 	}
 }
 

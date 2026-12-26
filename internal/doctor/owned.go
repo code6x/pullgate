@@ -22,7 +22,10 @@ func (d *doc) checkOwnedFiles() {
 	if d.o.Public {
 		return
 	}
-	entries, err := owned.Load(d.o.StateDir, d.o.UID)
+	entries, err := d.o.Baseline, error(nil)
+	if entries == nil {
+		entries, err = owned.Load(d.o.StateDir, d.o.UID)
+	}
 	if err != nil {
 		d.problem("bootstrap baseline", err.Error())
 		return

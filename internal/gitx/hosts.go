@@ -12,6 +12,10 @@ import (
 	"strings"
 )
 
+// GitHubKnownHosts is the ed25519 host key of github.com, as GitHub
+// publishes it.
+const GitHubKnownHosts = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
+
 // Fingerprints are the SHA256 fingerprints of the keys in a known_hosts
 // text, one "type fingerprint" per key. A line that is not a key is an error.
 // A line is read as ssh reads it: only a space and a tab end a field. So a
@@ -31,7 +35,7 @@ func Fingerprints(text string) ([]string, error) {
 		if strings.HasPrefix(l, "@") {
 			return nil, fmt.Errorf("line %d has a marker (@cert-authority or @revoked), which pullgate does not read", i+1)
 		}
-		f := hostFields(l)
+		f := HostFields(l)
 		if len(f) < 3 {
 			return nil, fmt.Errorf("line %d is not a known_hosts line (host type key)", i+1)
 		}
@@ -48,8 +52,8 @@ func Fingerprints(text string) ([]string, error) {
 	return out, nil
 }
 
-// hostFields are the fields of a known_hosts line, as ssh splits it.
-func hostFields(l string) []string {
+// HostFields are the fields of a known_hosts line, as ssh splits it.
+func HostFields(l string) []string {
 	return strings.FieldsFunc(l, func(r rune) bool { return r == ' ' || r == '\t' })
 }
 
@@ -103,7 +107,7 @@ func KnowsHost(text, raw string) bool {
 	// path.Match reads [ ] as a class, ssh does not.
 	plain := strings.NewReplacer("[", `\[`, "]", `\]`, `\`, `\\`)
 	for _, l := range strings.Split(text, "\n") {
-		f := hostFields(l)
+		f := HostFields(l)
 		if len(f) < 3 || strings.HasPrefix(f[0], "#") {
 			continue
 		}

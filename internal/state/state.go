@@ -83,6 +83,10 @@ type Question struct {
 	// Channels are the channels that root sent the question to. Empty
 	// in a state of an older pullgate: then the one channel of the host.
 	Channels []string `json:"channels,omitempty"`
+	// ViewSHA256 is only for the config instance: the hash of the host's
+	// config that the question compared the commit with (DESIGN.md
+	// section 38).
+	ViewSHA256 string `json:"view_sha256,omitempty"`
 }
 
 // QuestionActions are the actions of a commit question and of a re-apply
@@ -304,7 +308,10 @@ func NewCode() (string, error) {
 
 // Dir is the state directory of one instance.
 type Dir struct {
-	Path string
+	// Restore takes the lock of the updates also when a change of the
+	// config was cut off: only for the one that ends it.
+	Restore bool
+	Path    string
 }
 
 func (d Dir) file(n string) string { return filepath.Join(d.Path, n) }

@@ -207,6 +207,36 @@ func TestApproverPair(t *testing.T) {
 	}
 }
 
+// TestPairRecord: pullgate host-config pair proves the account, and
+// changes no config.
+func TestPairRecord(t *testing.T) {
+	f := newPairFx(t, "private_chats = true")
+	before := f.read()
+	p := f.pair("", false)
+	var got []string
+	p.Command = "pullgate host-config pair --commit abc"
+	p.Record = func(channel, id string) error { got = append(got, channel+" "+id); return nil }
+	code, done := f.start(p)
+	f.tg.Say(444, 444, code, false)
+	if err := f.wait(done); err != nil {
+		t.Fatalf("pair: %v\n%s", err, f.out.String())
+	}
+	if !slices.Equal(got, []string{"telegram 444"}) || f.read() != before {
+		t.Fatalf("recorded %q, listener.toml:\n%s", got, f.read())
+	}
+	p.Record = func(string, string) error { return errors.New("no disk") }
+	f.out = &syncBuf{}
+	p.Out = f.out
+	code, done = f.start(p)
+	f.tg.Say(444, 444, code, false)
+	if err := f.wait(done); err == nil || !strings.Contains(err.Error(), "no disk") {
+		t.Fatalf("got %v", err)
+	}
+	if err := (&Pair{Path: f.path, ConfigDir: f.dir, UID: uint32(os.Geteuid()), Out: f.out}).Run(context.Background()); err == nil {
+		t.Fatal("no name and no Record")
+	}
+}
+
 // TestApproverPairWritesNothing: a code from a group, wrong codes, a
 // timeout, a person who is an approver already, and a name that is taken
 // write nothing, and the unit starts again.

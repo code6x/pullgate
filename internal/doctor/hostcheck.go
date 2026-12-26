@@ -71,7 +71,8 @@ func (d *doc) hostCheck(ctx context.Context, lc *config.Listener) {
 	switch {
 	case rec.RunAt.IsZero():
 		d.note(what, "not run yet. It runs 3 minutes after a boot and after each apply. To run it now: systemctl start pullgate-host-check.service")
-	case h.Every > 0 && d.o.now().Sub(rec.RunAt) > 2*h.Every:
+	case h.Every > 0 && d.o.Baseline == nil && // a new interval of the config instance: no run could be in time
+		d.o.now().Sub(rec.RunAt) > 2*h.Every:
 		d.problem(what, "the last run was at "+rec.RunAt.UTC().Format("2006-01-02 15:04 MST")+", more than 2 × interval ago. Fix: check systemctl status "+HostCheckTimer+" and journalctl -u pullgate-host-check.service")
 	case rec.Result == state.HostOK:
 		d.ok(what, line)
