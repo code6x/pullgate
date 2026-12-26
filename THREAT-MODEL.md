@@ -2531,6 +2531,39 @@ so a script that runs or parses a file of it may be taken over. Then:
   on 127.0.0.1 and only an administrator can set it. The attestation check
   stays.
 
+## macOS
+
+The threats and answers are those of Linux, with these differences
+(DESIGN.md, "macOS"):
+
+- *The listener* (T2) runs as its own user, `_pullgate`, and holds the bot
+  token, as on Linux. It has no systemd sandbox around it: a listener that is
+  taken over can read what every user of the Mac can read, and use the
+  network. It cannot read the token file, the deploy key or the state of
+  root, and it cannot select a commit. It gets the token through a pipe.
+- *A hostile commit in `check` or `summary`* (T3) gets the rights of
+  `_pullgatecheck`, a user that owns nothing. The only wall is the one
+  between two users of macOS. It can use the network, and take memory and
+  processes until its time limit. All its processes are killed at the end. A
+  `cron` or `at` job that it made for its user can start again later, with
+  the same few rights, and could disturb a later check, as with the default
+  sandbox on Linux.
+- *Files that others can change* (T4, T14): an ACL can give rights that the
+  mode does not show, and a volume can ignore owners. Both are refused.
+- *A git that another user can change* would run as root. pullgate takes git
+  only from folders where only root can write, never from Homebrew. It
+  checks the program and the folders above it, and trusts the rest of that
+  install (its libraries and helper programs).
+- *An apply that leaves something running* (T3): the process group is
+  killed, but macOS has no cgroup. A process that left the group lives on, as
+  root. The owner writes `apply`, so this is a fault and no attack; but a
+  commit that `apply` runs code of can use it, as it can use everything else
+  that root can do.
+- *Another administrator of the Mac* can become root with `sudo`, and is
+  trusted as root is.
+- *macOS 10.15 and 11* get no security fixes from Apple any more. pullgate
+  cannot protect a Mac whose system has known holes.
+
 ### T32. A hostile Flux repo (the `flux` recipe)
 
 *Attack.* A commit takes the gate away: it adds the gated

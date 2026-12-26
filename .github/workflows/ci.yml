@@ -62,6 +62,30 @@ jobs:
             CGO_ENABLED=0 GOOS=linux GOARCH="$arch" go build -trimpath -o "/tmp/pullgate-$arch" ./cmd/pullgate
           done
 
+  macos:
+    name: macOS tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # Apple silicon, and Intel.
+        os: [macos-latest, macos-15-intel]
+    env:
+      # The folders of tests. The default is below /var, a symlink on
+      # macOS, and pullgate refuses a symlink on the way.
+      TMPDIR: /private/tmp
+      PACKAGES: ./internal/config ./internal/gate ./internal/gitx/... ./internal/listener ./internal/message ./internal/passkey ./internal/plugin ./internal/safedir ./internal/source ./internal/spool ./internal/state ./internal/telegram ./internal/verify
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go vet $PACKAGES
+      - run: go test $PACKAGES
+
   windows:
     name: Windows tests and end-to-end test
     runs-on: windows-latest

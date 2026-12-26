@@ -106,6 +106,7 @@ type Listener struct {
 	LongPoll int           // getUpdates timeout in seconds
 	NoUpdate bool          // this host updates pullgate outside the listener: no /update, no /reboot and no /add
 	Windows  bool          // the Windows agent: /update works, /reboot and /add do not
+	MacOS    bool          // the macOS agent: as Windows
 
 	mu        sync.Mutex
 	st        State
@@ -952,7 +953,7 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 		text = append(text, fullText(full))
 	}
 	if len(failed) > 0 {
-		text = append(text, "Error: the request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check the journal of the listener, and that the host ran pullgate once for it.")
+		text = append(text, "Error: the request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check "+l.logName()+", and that the host ran pullgate once for it.")
 	}
 	l.sendReply(ctx, m, strings.Join(text, "\n"))
 }
@@ -1028,6 +1029,22 @@ func (l *Listener) wake(inst string, from int64) bool {
 // stuck client or a long paste cannot make the bot fill the chat.
 const HintGap = time.Minute
 
+// logName names the log of the listener.
+func (l *Listener) logName() string {
+	if l.MacOS {
+		return "/Library/pullgate/log/agent.log"
+	}
+	return "the journal of the listener"
+}
+
+// system names the system for an answer about a command that it lacks.
+func (l *Listener) system() string {
+	if l.MacOS {
+		return "macOS"
+	}
+	return "Windows"
+}
+
 // helpText is the answer to /help. It holds no secret and nothing about
 // the host beyond the instance names, which every question shows too.
 func (l *Listener) helpText() string {
@@ -1050,6 +1067,10 @@ func (l *Listener) helpText() string {
 	if l.Windows {
 		host[0] = "On the PC, as an administrator, with <code>pullgate.exe</code> in <code>%ProgramData%\\pullgate</code>:"
 		host = append(host, "", "Not on Windows: "+html.EscapeString(WindowsMissing)+".")
+	}
+	if l.MacOS {
+		host[0] = "On the Mac, with <code>sudo /Library/pullgate/bin/pullgate</code> in place of <code>pullgate</code>:"
+		host = append(host, "", "Not on macOS: "+html.EscapeString(MacOSMissing)+".")
 	}
 	text := strings.Join(append(append(lines,
 		"",
@@ -1103,12 +1124,12 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	}
 	if why == doReboot {
 		switch {
+		case l.lacks(doReboot):
+			l.sendReply(ctx, m, "/reboot is not supported on "+l.system()+".")
 		case !l.rebooter(m.From.ID):
 			// Root checks it again: a reboot needs reboot = true.
 			l.Log.Info("message ignored", "reason", "/reboot needs an approver with reboot = true", "from", fromID(m))
 			l.sendReply(ctx, m, "Only an approver with <code>reboot = true</code> in listener.toml may send /reboot.")
-		case l.lacks(doReboot):
-			l.sendReply(ctx, m, "/reboot is not supported on Windows.")
 		default:
 			l.reboot(ctx, m)
 		}
@@ -1116,12 +1137,12 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	}
 	if why == doAdd {
 		switch {
+		case l.lacks(doAdd):
+			l.sendReply(ctx, m, "/add is not supported on "+l.system()+".")
 		case !l.commander(m.From.ID):
 			// Root checks it again: an add needs update = true.
 			l.Log.Info("message ignored", "reason", "/add needs an approver with update = true", "from", fromID(m))
 			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> in listener.toml may send /add.")
-		case l.lacks(doAdd):
-			l.sendReply(ctx, m, "/add is not supported on Windows.")
 		case m.Text != "/add" && !l.Cfg.Add.Telegram:
 			// With the opt-in off, the fields of an add never come
 			// from a message: root writes the request on the host
@@ -1199,7 +1220,7 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 		text = append(text, fullText(full))
 	}
 	if len(failed) > 0 {
-		text = append(text, "Error: the check request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check the journal of the listener, and that the host ran pullgate once for it.")
+		text = append(text, "Error: the check request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check "+l.logName()+", and that the host ran pullgate once for it.")
 	}
 	l.sendReply(ctx, m, strings.Join(text, "\n"))
 }
@@ -1304,6 +1325,10 @@ func (l *Listener) update(ctx context.Context, m *telegram.Message) {
 			l.sendReply(ctx, m, "Error: the /update request was not saved. Fix: on the PC, as an administrator, run <code>pullgate doctor</code>, restart the task <code>pullgate</code>, then send /update again.")
 			return
 		}
+		if l.MacOS {
+			l.sendReply(ctx, m, "Error: the /update request was not saved. Fix: on the Mac, run <code>sudo /Library/pullgate/bin/pullgate doctor</code>, then send /update again.")
+			return
+		}
 		l.sendReply(ctx, m, "Error: the /update request was not saved. pullgate-update.service makes its directory on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-update.timer pullgate-update.path</code> and <code>systemctl start pullgate-update.service</code>, then send /update again.")
 		return
 	}
@@ -1345,7 +1370,7 @@ func (l *Listener) reboot(ctx context.Context, m *telegram.Message) {
 // /status.
 func (l *Listener) host(ctx context.Context, m *telegram.Message) {
 	if l.lacks(doHost) {
-		l.sendReply(ctx, m, "/host is not supported on Windows.")
+		l.sendReply(ctx, m, "/host is not supported on "+l.system()+".")
 		return
 	}
 	if l.Cfg.HostCheck == nil {

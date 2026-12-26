@@ -100,9 +100,9 @@ func (l *Listener) lacks(do string) bool {
 	case doUpdate:
 		return l.NoUpdate
 	case doReboot, doAdd:
-		return l.NoUpdate || l.Windows
+		return l.NoUpdate || l.Windows || l.MacOS
 	case doHost:
-		return l.Windows
+		return l.Windows || l.MacOS
 	}
 	return false
 }
@@ -111,10 +111,19 @@ func (l *Listener) lacks(do string) bool {
 // pullgate doctor there.
 const WindowsMissing = `mode = "auto", /reboot, /add, /host, recipes, plugins, sinks, drift reports, a manager instance, the level "signed", check and summary on a PC in a domain`
 
+// MacOSMissing is what pullgate does not have on macOS, for /help and
+// pullgate doctor there.
+const MacOSMissing = `/reboot, /add, /host, recipes, plugins, sinks, drift reports, promotion, a manager instance, the level "signed", check_sandbox`
+
+// MacOSCommands are the commands of the bot that work on macOS.
+func MacOSCommands() []string { return (&Listener{MacOS: true}).commandNames() }
+
 // WindowsCommands are the commands of the bot that work on Windows.
-func WindowsCommands() []string {
+func WindowsCommands() []string { return (&Listener{Windows: true}).commandNames() }
+
+func (l *Listener) commandNames() []string {
 	var out []string
-	for _, c := range (&Listener{Windows: true}).menu() {
+	for _, c := range l.menu() {
 		out = append(out, "/"+c.Command)
 	}
 	return out
