@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"sort"
 	"strconv"
@@ -23,6 +25,16 @@ import (
 // ChannelTelegram is the full plugin ID of the Telegram channel, built
 // into the pullgate binary.
 const ChannelTelegram = "code6x.pullgate/channel-telegram"
+
+// channelPluginRE is the form of a full plugin ID (plugin.ValidID; that
+// package imports this one).
+var channelPluginRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}/[a-z0-9][a-z0-9-]{0,62}$`)
+
+// approverIDRE is the form of a person's ID inside a channel that is not
+// channel-telegram: an account name, a number, an e-mail or a chat
+// address. It has no space, quote, control character or HTML character,
+// so it is safe in a log line and in a message.
+var approverIDRE = regexp.MustCompile(`^[A-Za-z0-9@+_.:=/-]{1,128}$`)
 
 // LegacyChannel and LegacyApprover are the names that the old keys of
 // listener.toml (owner_id, chat_id, api_url, token_file) map to.
@@ -117,7 +129,9 @@ type Channel struct {
 	// Name is the local name of the channel. It has the rules of an
 	// instance name.
 	Name string `toml:"name"`
-	// Plugin is the full plugin ID. For now only ChannelTelegram.
+	// Plugin is the full plugin ID: ChannelTelegram, or on Linux any
+	// plugin of the type channel in plugins.toml. pullgate channel-exec
+	// and root (plugin.BadChannels) check it against the catalog.
 	Plugin string `toml:"plugin"`
 	// SecretFile is the channel's secret (the bot token), a file that
 	// only the channel's user can read. Root never reads it, except
@@ -127,7 +141,9 @@ type Channel struct {
 	// systemd credential bot-token of the unit.
 	SecretFile string `toml:"secret_file,omitempty"`
 	// Settings go to the channel as they are. channel-telegram knows
-	// chat_id (required) and api_url.
+	// chat_id (or private_chats) and api_url, which the loader checks.
+	// The settings of any other plugin are not read here: its serve
+	// checks them.
 	Settings map[string]any `toml:"settings,omitempty"`
 	// User is the channel's own user, which owns its spool folders and
 	// runs it: updates.listener_user for the first channel, pullgate-NAME
@@ -158,8 +174,8 @@ type Approver struct {
 
 // normalizeChannels maps the old keys to one channel and one approver,
 // or checks the new [[channel]] and [[approver]] tables. Then it fills
-// TokenFile, ChatID and APIURL from the Telegram channel, which the
-// listener uses.
+// TokenFile from the first channel, and ChatID, PrivateChats and APIURL
+// too when it is channel-telegram.
 func (c *Listener) normalizeChannels() error {
 	legacy := c.OwnerID != 0 || c.ChatID != 0 || c.APIURL != "" || c.TokenFile != ""
 	if legacy && (len(c.Channels) > 0 || len(c.Approvers) > 0) {
@@ -191,6 +207,7 @@ func (c *Listener) normalizeChannels() error {
 		return fmt.Errorf("%s: [[approver]]: %d entries, at most %d", c.Path, len(c.Approvers), MaxApprovers)
 	}
 	names := map[string]bool{}
+	telegram := map[string]bool{}
 	for i := range c.Channels {
 		ch := &c.Channels[i]
 		key := fmt.Sprintf("%s: channel %d", c.Path, i+1)
@@ -201,8 +218,12 @@ func (c *Listener) normalizeChannels() error {
 			return fmt.Errorf("%s, name: %q is used twice. Fix: give each [[channel]] its own name", key, ch.Name)
 		}
 		names[ch.Name] = true
-		if ch.Plugin != ChannelTelegram {
-			return fmt.Errorf("%s, plugin: %q is not a channel that this pullgate runs. Fix: use %q", key, ch.Plugin, ChannelTelegram)
+		telegram[ch.Name] = ch.Plugin == ChannelTelegram
+		if !channelPluginRE.MatchString(ch.Plugin) {
+			return fmt.Errorf("%s, plugin: %q is not a full plugin ID. Fix: use %q, or the id of a [[plugin]] with type = \"channel\" in plugins.toml", key, ch.Plugin, ChannelTelegram)
+		}
+		if runtime.GOOS == "windows" && !telegram[ch.Name] {
+			return fmt.Errorf("%s, plugin: %q does not run on Windows: the agent has only the Telegram channel built in. Fix: use %q", key, ch.Plugin, ChannelTelegram)
 		}
 		if s := ch.SecretFile; s != "" && (!filepath.IsAbs(s) || filepath.Clean(s) != s) {
 			return fmt.Errorf("%s, secret_file: %q is not a clean absolute path", key, s)
@@ -214,8 +235,13 @@ func (c *Listener) normalizeChannels() error {
 		if len(b) > MaxChannelSettings {
 			return fmt.Errorf("%s, settings: %d bytes as JSON, at most %d", key, len(b), MaxChannelSettings)
 		}
-		if err := c.telegramSettings(key, ch, i == 0); err != nil {
-			return err
+		if telegram[ch.Name] {
+			if err := c.telegramSettings(key, ch, i == 0); err != nil {
+				return err
+			}
+		}
+		if i == 0 {
+			c.TokenFile = ch.SecretFile
 		}
 		if i > 0 {
 			if len(ChannelUserPrefix+ch.Name) > maxUserName {
@@ -241,8 +267,11 @@ func (c *Listener) normalizeChannels() error {
 		if !names[a.Channel] {
 			return fmt.Errorf("%s, channel: %q is not the name of a [[channel]]. Fix: name a [[channel]] of this file", key, a.Channel)
 		}
-		if !validTelegramID(a.ID) {
+		if telegram[a.Channel] && !validTelegramID(a.ID) {
 			return fmt.Errorf("%s, id: %q is not a Telegram user ID. Fix: write the user ID as a string of digits, such as id = \"123456789\"", key, a.ID)
+		}
+		if !approverIDRE.MatchString(a.ID) {
+			return fmt.Errorf("%s, id: %q is not the ID of a person inside a channel. Fix: write the ID as the channel plugin says, with 1 to 128 of the characters A-Z a-z 0-9 @ + _ . : = / -", key, a.ID)
 		}
 		if pairs[a.Channel+"\x00"+a.ID] {
 			return fmt.Errorf("%s, id: the channel %s has this id twice. Fix: keep one [[approver]] for each person and channel", key, a.Channel)
@@ -410,7 +439,6 @@ func (c *Listener) telegramSettings(key string, ch *Channel, first bool) error {
 		// The fields of the first channel, as the old keys had them.
 		c.ChatID = chat
 		c.PrivateChats = private
-		c.TokenFile = ch.SecretFile
 	}
 	return nil
 }
@@ -593,8 +621,10 @@ func ApprovalFor(inst *Instance, l *Listener) (*Approval, error) {
 		a.Relying, a.Page = l.Signing.Relying(), l.Signing.Page
 	}
 	for _, ch := range l.Channels {
-		// Every channel of this pullgate (channel-telegram) can show a
-		// question and bring back a decision.
+		// Every channel that runs can show a question and bring back a
+		// decision: channel-exec does not start one whose describe does
+		// not say so, and root leaves out a channel whose plugin does not
+		// pass the checks of the catalog (plugin.BadChannels).
 		ids := map[string]string{}
 		keys := false
 		for _, ap := range l.Approvers {

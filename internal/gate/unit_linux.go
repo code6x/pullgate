@@ -227,11 +227,13 @@ func (e *Env) HiddenDirs() []string { return e.hiddenDirs() }
 // The settings of the recipes (/etc/pullgate-recipes) stay readable.
 func (e *Env) hiddenDirs() []string {
 	d := []string{"/etc/pullgate", "/var/lib/pullgate", "/var/spool/pullgate", ListenerStateDir}
-	for i, c := range e.Channels {
-		if i > 0 {
-			// The state folder of each other channel (DESIGN.md
-			// section 30).
-			d = append(d, ChannelStateDir(c.Name))
+	if e.listener != nil {
+		for i, c := range e.listener.Channels {
+			if i > 0 {
+				// The state folder of each other channel (DESIGN.md
+				// section 30), also of one that is refused or left out.
+				d = append(d, ChannelStateDir(c.Name))
+			}
 		}
 	}
 	if e.Cfg.Path != "" {

@@ -62,6 +62,13 @@
 #    while [add] telegram is off, asked with the Telegram line and added
 #    when it is on. Then a request with replace = true: an instance with
 #    its own apply script moves to the recipe with a tap.
+# 14. Another channel than Telegram (DESIGN.md section 30): only files of
+#    /etc/pullgate change (the catalog, the secret, listener.toml), and
+#    fakeroom.py runs as the first channel under pullgate-listen.service.
+#    The question, the choice and the report go through it; it runs as
+#    the user pullgate and cannot read root's files; a choice of a
+#    stranger, or without the key of the room, applies nothing; and with
+#    a changed plugin file the run fails and nothing is applied.
 # After each loop, every message root wrote must have been read and sent
 # by the listener: the outbox is empty, and the listener logged no error
 # and no warning.
@@ -1605,6 +1612,212 @@ EOF
 	if [ -f /usr/bin/gh.full-loop ]; then
 		mv -f /usr/bin/gh.full-loop /usr/bin/gh
 	fi
+fi
+
+if [ -n "$installed" ] && [ -z "$update_to" ]; then
+	step "14. Another channel: skipped, it needs the binary under test"
+else
+	step "14. Another channel than Telegram, from the host config alone"
+	room=/var/lib/pullgate-listener/room
+	who=@owner:chat.example.com
+	key="room-key-made-by-the-test"
+	# room_question TEXT SECONDS: the number of the open question with TEXT.
+	room_question() {
+		i=0
+		while [ "$i" -lt "$2" ]; do
+			for post in "$room"/posts/*.txt; do
+				if grep -q -x 'choices: apply skip' "$post" 2>/dev/null && grep -q -F -- "$1" "$post"; then
+					basename "$post" .txt
+					return 0
+				fi
+			done
+			i=$((i + 1))
+			sleep 1
+		done
+		return 1
+	}
+	# room_says KEY FROM NUMBER CHOICE: one line of a person; it waits
+	# until the channel took it.
+	room_says() {
+		printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" >"$room/say.new"
+		chmod 0644 "$room/say.new"
+		mv "$room/say.new" "$room/say"
+		i=0
+		while [ -e "$room/say" ] && [ "$i" -lt 30 ]; do
+			i=$((i + 1))
+			sleep 1
+		done
+		[ ! -e "$room/say" ] || err "the room did not take the choice of $2"
+	}
+	systemctl stop pullgate-listen.service
+	install -m 0755 -o root -g root "$here/fakeroom.py" "$lib/channel-room"
+	cat >>/etc/pullgate/plugins.toml <<EOF
+
+[[plugin]]
+id = "example.chat/channel-room"
+type = "channel"
+path = "$lib/channel-room"
+version = "1.0.0"
+sha256 = "$(sha256sum "$lib/channel-room" | cut -d ' ' -f 1)"
+user = "pullgate"
+EOF
+	chmod 0644 /etc/pullgate/plugins.toml
+	printf '%s\n' "$key" >/etc/pullgate/bot-token
+	# The same instances; the owner is a person of the room now.
+	instances="$(python3 -I -c 'import json, tomllib
+print(json.dumps(tomllib.load(open("/etc/pullgate/listener.toml", "rb"))["instances"]))')" || die "listener.toml cannot be read"
+	cat >/etc/pullgate/listener.toml <<EOF
+instances = $instances
+
+[[channel]]
+name = "room"
+plugin = "example.chat/channel-room"
+[channel.settings]
+folder = "$room"
+
+[[approver]]
+name = "owner"
+channel = "room"
+id = "$who"
+update = true
+
+[updates]
+check = false
+EOF
+	since="$(date '+%Y-%m-%d %H:%M:%S')"
+	before="$(grep -c -x sendMessage "$tglog" || true)"
+	systemctl start pullgate-listen.service || err "pullgate-listen.service did not start with another channel"
+	sha4="$(commit 'a = 4' 'a commit through another channel')"
+	run_until_tip "$sha4"
+	n="$(room_question "$sha4" 60)" || {
+		journalctl --no-pager -o cat -u "pullgate-run@$name.service" -u pullgate-listen.service --since "$since" || true
+		die "the question did not reach the room"
+	}
+	# The channel's process, as in first-run.sh for channel-telegram.
+	journalctl --sync || true
+	journalctl --no-pager -o cat -u pullgate-listen.service --since "$since" | grep -q -E 'msg="the channel passed its checks".* plugin=example.chat/channel-room user=pullgate' ||
+		err "pullgate-listen.service did not run channel-room through pullgate channel-exec"
+	pid="$(systemctl show -p MainPID --value pullgate-listen.service)"
+	[ "$(stat -c %U "/proc/$pid")" = pullgate ] || err "channel-room does not run as the user pullgate"
+	chmod 0644 "/etc/pullgate/$name.toml"
+	for f in "/etc/pullgate/$name.toml" /etc/pullgate/listener.toml "/var/lib/pullgate/$name/state.json"; do
+		if nsenter -t "$pid" -m -S "$(id -u pullgate)" -G "$(id -g pullgate)" -- cat "$f" >/dev/null 2>&1; then
+			err "channel-room can read $f"
+		fi
+	done
+	chmod 0600 "/etc/pullgate/$name.toml"
+	room_says "$key" @stranger:chat.example.com "$n" apply
+	room_says "another key" "$who" "$n" apply
+	# The room logs each refused choice after it looked at it.
+	i=0
+	until [ "$(journalctl --no-pager -o cat -u pullgate-listen.service --since "$since" | grep -c -x 'refused a choice')" = 2 ]; do
+		i=$((i + 1))
+		[ "$i" -lt 30 ] || {
+			err "the room did not refuse both choices"
+			break
+		}
+		sleep 1
+	done
+	[ -z "$(ls -A "$spool/inbox")" ] || err "the room passed on a choice that it must refuse"
+	[ "$(applied_sha)" != "$sha4" ] || err "a refused choice was applied"
+	room_says "$key" "$who" "$n" apply
+	i=0
+	while [ "$i" -lt 60 ] && [ "$(applied_sha)" != "$sha4" ]; do
+		i=$((i + 1))
+		sleep 1
+	done
+	[ "$(applied_sha)" = "$sha4" ] || {
+		journalctl --no-pager -o cat -u "pullgate-apply@$name.service" -u pullgate-listen.service --since "$since" || true
+		die "the choice in the room did not apply $sha4"
+	}
+	[ "$(cat "$out/policy.toml")" = "a = 4" ] || err "the policy of $sha4 is not there"
+	i=0
+	until grep -q -r -F "Applied <code>$(printf %.12s "$sha4")" "$room/posts"; do
+		i=$((i + 1))
+		[ "$i" -lt 30 ] || {
+			err "the report did not reach the room"
+			break
+		}
+		sleep 1
+	done
+	[ "$(grep -c -x sendMessage "$tglog" || true)" = "$before" ] || err "the fake Telegram got a message after the change to another channel"
+	# As the README says: listener accept (it needs a terminal), then
+	# doctor finds no problem. The secret of the room is not the token
+	# that bootstrap recorded.
+	python3 -I -c 'import os, pty, sys
+def say(fd):
+    data = os.read(fd, 4096)
+    if b"Type yes" in data:
+        os.write(fd, b"yes\n")
+    return data
+sys.exit(os.waitstatus_to_exitcode(pty.spawn(["/usr/local/bin/pullgate", "listener", "accept"], say)))' >"$out/accept-room" 2>&1 </dev/null || {
+		cat "$out/accept-room"
+		err "pullgate listener accept failed for another channel"
+	}
+	pullgate doctor "$name" >"$out/doctor-room" 2>&1 || {
+		cat "$out/doctor-room"
+		err "pullgate doctor found a problem after the change to another channel"
+	}
+	for l in "channel room: plugin example.chat/channel-room, " "secret of the channel room: /etc/pullgate/bot-token"; do
+		grep -q "^ok *$l" "$out/doctor-room" || {
+			cat "$out/doctor-room"
+			err "pullgate doctor has no ok line: $l"
+		}
+	done
+	if grep -q -F "$key" "$out/doctor-room"; then
+		err "pullgate doctor printed the key of the room"
+	fi
+	# Another file than the catalog pins: root asks nothing and applies
+	# nothing, also not the choice on a question from before, and the
+	# channel does not start again.
+	sha5="$(commit 'a = 5' 'a commit before the plugin is changed')"
+	run_until_tip "$sha5"
+	n="$(room_question "$sha5" 60)" || die "the question for $sha5 did not reach the room"
+	cp -p "$lib/channel-room" "$out/channel-room.good"
+	printf '# changed\n' >>"$lib/channel-room"
+	room_says "$key" "$who" "$n" apply
+	i=0
+	while [ -n "$(ls -A "$spool/inbox")" ] && [ "$i" -lt 30 ]; do
+		i=$((i + 1))
+		sleep 1
+	done
+	[ -z "$(ls -A "$spool/inbox")" ] || err "the choice of a refused channel stays in the inbox"
+	[ "$(systemctl is-active "pullgate-apply@$name.path")" = active ] || err "the choice of a refused channel stopped pullgate-apply@$name.path"
+	if systemctl start "pullgate-run@$name.service" 2>/dev/null; then
+		err "pullgate run went on with a changed channel plugin"
+	fi
+	journalctl --sync || true
+	journalctl --no-pager -o cat -u "pullgate-run@$name.service" --since "$since" | grep -q 'SHA-256' || err "pullgate run did not name the changed plugin"
+	[ "$(applied_sha)" = "$sha4" ] || err "$sha5 was applied with a changed channel plugin"
+	since2="$(date '+%Y-%m-%d %H:%M:%S')"
+	systemctl restart pullgate-listen.service || true
+	i=0
+	until journalctl --no-pager -o cat -u pullgate-listen.service --since "$since2" | grep -q 'SHA-256'; do
+		i=$((i + 1))
+		[ "$i" -lt 30 ] || {
+			err "pullgate channel-exec did not refuse the changed plugin"
+			break
+		}
+		sleep 1
+	done
+	systemctl stop pullgate-listen.service
+	# The good plugin again: the old choice never counts, and the commit
+	# is asked again.
+	cp -p "$out/channel-room.good" "$lib/channel-room"
+	systemctl reset-failed pullgate-listen.service "pullgate-run@$name.service" "pullgate-apply@$name.service" 2>/dev/null || true
+	systemctl start pullgate-listen.service || err "pullgate-listen.service did not start with the good plugin again"
+	systemctl start "pullgate-run@$name.service" || err "pullgate run failed with the good plugin again"
+	n2="$(room_question "$sha5" 60)" || die "the commit was not asked again after the plugin was good again"
+	[ "$n2" != "$n" ] || err "the old question is still open in the room"
+	[ "$(applied_sha)" = "$sha4" ] || err "$sha5 was applied with no new choice"
+	room_says "$key" "$who" "$n2" apply
+	i=0
+	while [ "$i" -lt 60 ] && [ "$(applied_sha)" != "$sha5" ]; do
+		i=$((i + 1))
+		sleep 1
+	done
+	[ "$(applied_sha)" = "$sha5" ] || err "the choice in the room did not apply $sha5 after the plugin was good again"
+	systemctl stop pullgate-listen.service
 fi
 
 if [ "$fail" -ne 0 ]; then

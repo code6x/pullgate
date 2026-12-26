@@ -33,6 +33,9 @@ func (e *Env) Apply(ctx context.Context) (Result, error) {
 	if e.configChanged() {
 		return Busy, nil
 	}
+	if _, err := e.refuseChannels(); err != nil {
+		return "", err
+	}
 	e.batch, e.loaded = nil, false
 	e.drainUnused()
 	st, err := e.Dir.Load()
@@ -827,7 +830,11 @@ func (e *Env) hostReaders() bool {
 	if e.Approval == nil || e.unserved {
 		return false
 	}
-	ids := e.Approval.IDs(e.channels()[0].Name)
+	first := e.allChannels()[0].Name
+	if e.badChannels[first] != nil {
+		return false // it gets no message
+	}
+	ids := e.Approval.IDs(first)
 	return !slices.ContainsFunc(e.privateFirst, func(id string) bool { return !slices.Contains(ids, id) })
 }
 

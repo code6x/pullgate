@@ -70,7 +70,7 @@ func TestRunPublicNeedsNoSecret(t *testing.T) {
 	}
 	f.write("etc/bot-token", fakeToken+"\n", 0o600)
 	out := RunPublic(context.Background(), f.o)
-	for _, w := range []string{"All checks passed.", "checks", "note     bot token: not checked from Telegram", "git and the deploy key not checked from Telegram"} {
+	for _, w := range []string{"All checks passed.", "checks", "note     bot token: not checked from the chat", "git and the deploy key not checked from the chat"} {
 		if !strings.Contains(out, w) {
 			t.Errorf("no %q:\n%s", w, out)
 		}

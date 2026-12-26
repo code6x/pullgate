@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/bootstrap"
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/testgit"
@@ -1028,5 +1030,80 @@ func TestAddLongKeyIsShownInFull(t *testing.T) {
 	f.req(name+".toml", goodReq)
 	if q := f.ask(); !has(q, long) {
 		t.Fatalf("the key is cut: %s", q.Text)
+	}
+}
+
+// TestAddRefusedChannel: a channel whose plugin is refused adds nothing,
+// also not later, when the plugin is good again (DESIGN.md section 30). A
+// later channel with a waiting decision stops an Apply of the same start:
+// it may have been a Skip. A refused first channel is an error, and its
+// files do not stay to start the unit again and again.
+func TestAddRefusedChannel(t *testing.T) {
+	setup := func() (*fix, spool.Dirs, spool.Message, func(bad ...string) error) {
+		f := newFix(t)
+		f.a.Cfg.Channels = append(f.a.Cfg.Channels, config.Channel{Name: "other", Plugin: "example.chat/channel-other"})
+		f.a.Cfg.Approvers = append(f.a.Cfg.Approvers, config.Approver{Name: "other-admin", Channel: "other", ID: "777", Update: true})
+		later := spool.Dirs{Base: config.ChannelSpool(f.sp.Base, 1), Name: spool.AddName}
+		f.a.Channels = append(f.a.Channels, Channel{Name: "other", Spool: later, Owners: f.a.Channels[0].Owners})
+		all := slices.Clone(f.a.Channels)
+		f.req(name+".toml", goodReq)
+		return f, later, f.ask(), func(bad ...string) error {
+			f.a.Channels = slices.Clone(all)
+			f.a.BadChannels = func(*config.Listener) map[string]error {
+				m := map[string]error{}
+				for _, n := range bad {
+					m[n] = errors.New("its plugin is not good. Fix: repair the catalog")
+				}
+				return m
+			}
+			_, err := f.a.Run(context.Background())
+			return err
+		}
+	}
+	tap := func(d spool.Dirs, code, who string) {
+		t.Helper()
+		if err := d.WriteApproval(spool.Approval{QuestionID: code, Action: "apply", Approver: who}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	f, later, q, run := setup()
+	tap(later, q.Code, "777")
+	if err := run("other"); err != nil || later.HasInbox() || len(f.runs) != 0 {
+		t.Fatalf("a refused later channel: %v, its files stay, or it added %v", err, f.runs)
+	}
+	if q := f.state().Question; q == nil || !slices.Equal(q.Channels, []string{"telegram"}) {
+		t.Fatalf("the question must be closed for the refused channel only: %+v", q)
+	}
+	tap(later, q.Code, "777")
+	if err := run(); err != nil || len(f.runs) != 0 {
+		t.Fatalf("a refused channel answered its old question later: %v %v", err, f.runs)
+	}
+	// With nothing to remove, a refused later channel does not stop the
+	// first.
+	f.tap(q.Code, "apply", owner)
+	if err := run("other"); err != nil || len(f.runs) != 1 {
+		t.Fatalf("the first channel must still decide: %v %v", err, f.runs)
+	}
+
+	f, later, q, run = setup()
+	tap(later, q.Code, "777")
+	f.tap(q.Code, "apply", owner)
+	if err := run("other"); err != nil || len(f.runs) != 0 {
+		t.Fatalf("an Apply counted beside a removed decision: %v %v", err, f.runs)
+	}
+
+	f, _, q, run = setup()
+	f.tap(q.Code, "apply", owner)
+	var refused *plugin.RefusedError
+	if err := run("telegram", "other"); !errors.As(err, &refused) || !strings.Contains(err.Error(), "Fix: ") {
+		t.Fatalf("a refused first channel: %v", err)
+	}
+	if f.sp.HasInbox() || f.state().Question != nil {
+		t.Fatal("its files and its question must be gone")
+	}
+	f.tap(q.Code, "apply", owner)
+	if err := run(); err != nil || len(f.runs) != 0 {
+		t.Fatalf("a refused first channel answered its old question later: %v %v", err, f.runs)
 	}
 }

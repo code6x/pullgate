@@ -1,6 +1,7 @@
 package hostcheck
 
 import (
+	"errors"
 	"fmt"
 	"html"
 	"os"
@@ -282,5 +283,40 @@ func TestStatusAndAnswerSayTheSame(t *testing.T) {
 				t.Errorf("no %q in %q", l, got)
 			}
 		}
+	}
+}
+
+// TestRefusedFirstChannel: when the plugin of the first channel is
+// refused, nobody can approve: the watcher gets no OK, and the channel
+// gets no notice and no answer. Its request is removed. The notice goes
+// out when the plugin is good again.
+func TestRefusedFirstChannel(t *testing.T) {
+	f := answerFx(t, "")
+	b := withBeat(t, f, true)
+	f.run()
+	if got := b.paths(); len(got) != 1 || got[0] != "GET /ping/EXAMPLE" {
+		t.Fatalf("a good channel: requests %q", got)
+	}
+	f.r.Refused = errors.New("its plugin is not good. Fix: repair the catalog")
+	f.later()
+	f.set(1, "disk /var is 96% full\n")
+	f.run()
+	if n := f.notices(); len(n) != 0 {
+		t.Fatalf("a refused channel got a notice: %q", n)
+	}
+	if err := f.r.Spool.WriteCheck(askerID); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := f.r.Answer(); err == nil || res != NoRequest || f.r.Spool.HasCheck() || len(f.notices()) != 0 {
+		t.Fatalf("the request must go with no answer: %s %v", res, err)
+	}
+	if alive, why := f.r.listenerAlive(t.Context()); alive || !strings.Contains(why, "nobody can approve") {
+		t.Fatalf("alive %v: %s", alive, why)
+	}
+	f.r.Refused = nil
+	f.later()
+	f.run()
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "96%") {
+		t.Fatalf("the notice must come when the plugin is good again: %q", n)
 	}
 }

@@ -139,6 +139,38 @@ func TestAcceptPrivateChats(t *testing.T) {
 	}
 }
 
+// TestAcceptAnotherChannel: after the switch from Telegram to another
+// channel, bot-token holds a secret that bootstrap did not write. The
+// accept takes it out of the baseline and says so; without a yes, and for
+// Telegram, it stays.
+func TestAcceptAnotherChannel(t *testing.T) {
+	f := newAcceptFx(t)
+	if f.entries()["bot-token"] == "" {
+		t.Fatal("bootstrap must record the bot token")
+	}
+	f.write("instances = [\"config-repo\"]\n[[channel]]\nname = \"room\"\nplugin = \"example.chat/channel-room\"\n[[approver]]\nname = \"owner\"\nchannel = \"room\"\nid = \"@owner:chat.example.com\"\nupdate = true\n")
+	if err := os.WriteFile(filepath.Join(f.etc, "bot-token"), []byte("room-key-of-the-test\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.a.In = strings.NewReader("no\n")
+	if err := f.a.Run(context.Background()); err == nil || f.entries()["bot-token"] == "" {
+		t.Fatalf("with no yes, the baseline must stay: %v", err)
+	}
+	f.a.In = strings.NewReader("yes\n")
+	if err := f.a.Run(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.entries()["bot-token"]; ok || !strings.Contains(f.said.String(), "does not compare that file any more") {
+		t.Fatalf("bot-token must leave the baseline, and be named:\n%s", f.said.String())
+	}
+	if strings.Contains(f.said.String(), "room-key-of-the-test") {
+		t.Fatal("the secret is shown")
+	}
+	if err := f.add("example-app"); err != nil {
+		t.Fatalf("--add after the accept: %v", err)
+	}
+}
+
 // changeOnRead changes the file when the answer is read: after the
 // settings were shown.
 type changeOnRead struct {

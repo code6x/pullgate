@@ -48,7 +48,7 @@ func rebooter(log *slog.Logger, configDir, stateDir, spoolDir string, euid uint3
 	}
 	host, _ := os.Hostname()
 	r := &reboot.Rebooter{
-		Cfg: cfg, Reload: reload, StateBase: stateDir, ConfigDir: configDir, UID: euid, Host: host, Log: log,
+		Cfg: cfg, Reload: reload, BadChannels: badChannels(configDir, euid), StateBase: stateDir, ConfigDir: configDir, UID: euid, Host: host, Log: log,
 		Channels: []reboot.Channel{{Name: cfg.Channels[0].Name, Spool: spool.Dirs{Base: base, Name: spool.RebootName}, Owners: owners}},
 	}
 	if len(cfg.Channels) > 1 {

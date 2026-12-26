@@ -1,8 +1,13 @@
 package gate
 
 import (
+	"errors"
+	"io/fs"
+	"maps"
+	"os"
 	"slices"
 
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -16,15 +21,34 @@ type ChannelSpool struct {
 	Owners spool.Owners
 }
 
-// channels are the spools of every channel of the host: Channels, or
-// the one spool e.Spool of the first channel.
+// channels are the spools of every channel of the host whose plugin is
+// not refused: none, when the only one is.
 func (e *Env) channels() []ChannelSpool {
+	all := e.allChannels()
+	if len(e.badChannels) == 0 {
+		return all
+	}
+	var out []ChannelSpool
+	for _, c := range all {
+		if e.badChannels[c.Name] == nil {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// allChannels are the spools of every channel of the host, also of a
+// refused one: Channels, or the one spool e.Spool of the first channel.
+func (e *Env) allChannels() []ChannelSpool {
 	if len(e.Channels) > 0 {
 		return e.Channels
 	}
 	name := ""
-	if e.Approval != nil {
+	switch {
+	case e.Approval != nil:
 		name = e.Approval.Inbox()
+	case e.listener != nil && len(e.listener.Channels) > 0:
+		name = e.listener.Channels[0].Name
 	}
 	return []ChannelSpool{{Name: name, Spool: e.Spool, Owners: e.Owners}}
 }
@@ -42,18 +66,27 @@ func (e *Env) channel(name string) *ChannelSpool {
 // outChannels are the channels that get the notices, replies and edits
 // of this instance: those with an approver of the instance (none when
 // none of them is here). With no approvers loaded, the first channel, so
-// the owner still hears of it.
+// the owner still hears of it. A channel whose plugin is refused is left
+// out, unless no other one would get the message: then it waits in the
+// outbox, so that a result (of a boot, or an apply that was cut off) is
+// not lost and the owner sees it when the plugin is good again.
 func (e *Env) outChannels() []ChannelSpool {
-	all := e.channels()
 	if e.Approval == nil || len(e.Channels) == 0 {
 		// One channel (or no approvers loaded): the first.
-		return all[:1]
+		return e.allChannels()[:1]
 	}
-	var out []ChannelSpool
-	for _, c := range all {
-		if e.Approval.Uses(c.Name) {
+	var out, refused []ChannelSpool
+	for _, c := range e.allChannels() {
+		switch {
+		case !e.Approval.Uses(c.Name):
+		case e.badChannels[c.Name] != nil:
+			refused = append(refused, c)
+		default:
 			out = append(out, c)
 		}
+	}
+	if len(out) == 0 {
+		return refused
 	}
 	return out
 }
@@ -69,11 +102,84 @@ func (e *Env) send(chs []ChannelSpool, m spool.Message, what string) (first bool
 		}
 		if _, err := c.Spool.Send(c.Owners.ListenerGID, m); err != nil {
 			e.Log.Error("write "+what+" to the outbox", "channel", c.Name, "err", err)
-		} else if c.Name == e.channels()[0].Name {
+		} else if c.Name == e.allChannels()[0].Name {
 			first = true
 		}
 	}
 	return first
+}
+
+// refuseChannels looks at the plugin of every channel again, under the
+// lock: the owner may have removed or changed one while this start waited
+// for it. A channel that was refused before the wait stays refused in this
+// start: what it wrote meanwhile must not count. What a refused channel
+// wrote is removed, and the questions that it got are closed for it, so a
+// decision that it writes now never counts later, when the plugin is good
+// again. It returns how many requests it removed. A refused first channel
+// is an error.
+func (e *Env) refuseChannels() (requests int, err error) {
+	if e.checkPlugins == nil {
+		return 0, nil // no listener.toml here (tests)
+	}
+	bad := e.checkPlugins()
+	maps.Copy(bad, e.badChannels)
+	e.badChannels = bad
+	if len(bad) == 0 {
+		return 0, nil
+	}
+	first := plugin.FirstRefused(e.listener, bad)
+	_, requests = plugin.DropRefused(e.Log, e.Spool.Base, e.Cfg.Name, e.listener, e.badChannels)
+	if st, err := e.Dir.Load(); err != nil {
+		// The caller loads it too, and stops there.
+		e.Log.Error("the questions of a refused channel cannot be closed", "err", err)
+	} else if e.closeRefused(st, first != nil) {
+		if err := e.Dir.Save(st); err != nil {
+			return requests, err
+		}
+	}
+	if first != nil && requests > 0 {
+		// One may have been a tap on the button of a drift notice.
+		e.resendDrift()
+	}
+	return requests, first
+}
+
+// closeRefused takes the refused channels out of every question of st. A
+// question with no channel left is removed, and its commit is asked again
+// when the plugin is good. With first, the first channel is refused, so
+// nothing is applied, and the approval of the auto mode goes too: its file
+// would start the apply again and again. It reports whether st changed.
+func (e *Env) closeRefused(st *state.State, first bool) (changed bool) {
+	keep := st.Questions[:0]
+	for _, q := range st.Questions {
+		var left []string // of an auto question: it went to no channel
+		if !q.Auto {
+			left = plugin.StillAsked(q.Channels, e.listener, e.badChannels)
+		}
+		switch {
+		case q.Auto && !first:
+		case len(left) == 0:
+			e.Log.Warn("a question is closed: every channel that got it is refused. The commit is asked again when the plugin is good", "question", q.ID, "sha", q.SHA, "auto", q.Auto)
+			if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
+				delete(st.Marks, q.SHA)
+			}
+			if q.Open && q.Reapply {
+				e.resendDrift()
+			}
+			changed = true
+			continue
+		case len(q.Channels) > len(left):
+			q.Channels, changed = left, true
+		}
+		keep = append(keep, q)
+	}
+	st.Questions = keep
+	if first {
+		if err := os.Remove(e.Dir.AutoFile()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			e.Log.Error("the approval of the auto mode cannot be removed", "err", err)
+		}
+	}
+	return changed
 }
 
 // drainUnused removes the spools of this instance that no channel uses.
@@ -82,9 +188,10 @@ func (e *Env) drainUnused() {
 }
 
 // hasCheck is true when a channel wrote a request that root has not
-// taken yet.
+// taken yet. A refused channel counts: its files must go, or they start
+// the run again and again.
 func (e *Env) hasCheck() bool {
-	return slices.ContainsFunc(e.channels(), func(c ChannelSpool) bool { return c.Spool.HasCheck() })
+	return slices.ContainsFunc(e.allChannels(), func(c ChannelSpool) bool { return c.Spool.HasCheck() })
 }
 
 // ensureSpools makes the folders of every channel. Only the first

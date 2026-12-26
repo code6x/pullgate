@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/ghkeep"
 	"github.com/code6x/pullgate/internal/ghkeep/ghkeeptest"
+	"github.com/code6x/pullgate/internal/owned"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/testgit"
 )
@@ -335,12 +338,146 @@ func TestPromotionSinkWithoutTheOperation(t *testing.T) {
 	}
 }
 
+// roomDescribe is the answer of describe of a channel that is not
+// channel-telegram.
+const roomDescribe = `{"id":"example.chat/channel-room","version":"1.0.0","contract":"channel","contract_version":1,"operations":["describe","serve"],"can":["question","decision","command","notice"]}`
+
+// TestOtherChannelPlugin: doctor has a line for each channel, with any
+// plugin, and checks the owner and the mode of its secret. The checks of
+// a bot and a chat run only for channel-telegram (DESIGN.md section 30).
+func TestOtherChannelPlugin(t *testing.T) {
+	setup := func(t *testing.T, first bool) *fix {
+		f := newFix(t)
+		t.Setenv("CREDENTIALS_DIRECTORY", "")
+		f.o.Telegram = true
+		f.o.LookupUser = func(string) error { return nil }
+		me, err := user.Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\ncat >/dev/null\necho '" + roomDescribe + "'\n"
+		f.write("etc/channel-room", script, 0o755)
+		sum := sha256.Sum256([]byte(script))
+		f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.chat/channel-room\"\ntype = \"channel\"\npath = \""+filepath.Join(f.base, "etc", "channel-room")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n", 0o644)
+		b, err := os.ReadFile(f.o.Listener)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keep []string
+		for _, l := range strings.Split(string(b), "\n") {
+			if k, _, _ := strings.Cut(l, " ="); k == "owner_id" || k == "chat_id" || k == "api_url" || k == "token_file" {
+				continue
+			}
+			keep = append(keep, l)
+		}
+		room := "\n[[channel]]\nname = \"room\"\nplugin = \"example.chat/channel-room\"\nsettings = { server = \"https://chat.example.com\" }\n"
+		tg := fmt.Sprintf("\n[[channel]]\nname = \"telegram\"\nplugin = \"code6x.pullgate/channel-telegram\"\nsecret_file = %q\nsettings = { chat_id = 42, api_url = %q }\n", filepath.Join(f.base, "etc/bot-token"), f.tg.URL)
+		who := "\n[[approver]]\nname = \"owner\"\nchannel = \"room\"\nid = \"@owner:chat.example.com\"\nupdate = true\n"
+		body := strings.Join(keep, "\n") + tg + room + who + strings.NewReplacer("\"room\"", "\"telegram\"", "@owner:chat.example.com", "42").Replace(who)
+		if first {
+			body = strings.Join(keep, "\n") + room + who
+		}
+		f.write("etc/listener.toml", body, 0o600)
+		f.write("etc/channel-room.secret", "room-key-of-the-test\n", 0o600)
+		f.enabled["pullgate-channel@room.service"] = "enabled"
+		return f
+	}
+	t.Run("the only channel", func(t *testing.T) {
+		f := setup(t, true)
+		n := f.run()
+		out := f.out.String()
+		if n != 0 || !strings.Contains(out, "ok       channel room: plugin example.chat/channel-room, ") || !strings.Contains(out, "ok       secret of the channel room: "+filepath.Join(f.base, "etc/bot-token")) {
+			t.Fatalf("%d problems:\n%s", n, out)
+		}
+		if strings.Contains(out, "getMe") || strings.Contains(out, " bot token: ") || len(f.tg.Messages()) != 0 {
+			t.Fatalf("a check of Telegram on a host without Telegram:\n%s", out)
+		}
+		// The secret that others can read, or that is missing.
+		if err := os.Chmod(filepath.Join(f.base, "etc/bot-token"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  secret of the channel room: ") {
+			t.Fatalf("a secret that others can read: %d problems:\n%s", n, f.out.String())
+		}
+		if err := os.Remove(filepath.Join(f.base, "etc/bot-token")); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  secret of the channel room: ") {
+			t.Fatalf("no secret: %d problems:\n%s", n, f.out.String())
+		}
+	})
+	t.Run("after listener accept", func(t *testing.T) {
+		// The baseline of a paired host, after pullgate listener accept:
+		// it holds listener.toml, and no longer the token of Telegram.
+		f := setup(t, true)
+		h, err := owned.ListenerFileHash(f.o.Listener, f.o.UID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for want, entries := range map[int]map[string]string{0: {"listener.toml": h}, 1: {"listener.toml": h, "bot-token": owned.Hash([]byte("the old token\n"))}} {
+			if err := owned.Save(f.o.StateDir, entries); err != nil {
+				t.Fatal(err)
+			}
+			if n := f.run(); n != want {
+				t.Fatalf("%d problems, want %d:\n%s", n, want, f.out.String())
+			}
+		}
+	})
+	t.Run("two channels with one uid", func(t *testing.T) {
+		f := setup(t, false)
+		f.o.LookupIDs = func(string) (int, int, error) { return 990, 990, nil }
+		if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "PROBLEM  channels: ") || !strings.Contains(f.out.String(), "shares a uid or group with") {
+			t.Fatalf("%d problems:\n%s", n, f.out.String())
+		}
+	})
+	t.Run("a later channel with no user", func(t *testing.T) {
+		f := setup(t, false)
+		f.o.LookupUser = func(n string) error {
+			if n == "pullgate-room" {
+				return errors.New("no such user")
+			}
+			return nil
+		}
+		if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "useradd --system --no-create-home pullgate-room") {
+			t.Fatalf("want one problem with the fix, got %d:\n%s", n, f.out.String())
+		}
+	})
+	t.Run("beside Telegram", func(t *testing.T) {
+		f := setup(t, false)
+		n := f.run()
+		out := f.out.String()
+		for _, want := range []string{
+			"ok       channel telegram: plugin code6x.pullgate/channel-telegram, ",
+			"ok       channel room: plugin example.chat/channel-room, ", "runs it as pullgate-room",
+			"ok       secret of the channel room: " + filepath.Join(f.base, "etc/channel-room.secret"),
+			"ok       telegram: the token works",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("%d problems, no line %q:\n%s", n, want, out)
+			}
+		}
+		if n != 0 || strings.Contains(out, "room-key-of-the-test") {
+			t.Fatalf("%d problems, or the secret is shown:\n%s", n, out)
+		}
+		// A plugin file that is not the one of the catalog.
+		f.write("etc/channel-room", "#!/bin/sh\necho changed\n", 0o755)
+		if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  channel room: ") || !strings.Contains(f.out.String(), "SHA-256") {
+			t.Fatalf("a changed plugin: %d problems:\n%s", n, f.out.String())
+		}
+		// No catalog entry.
+		f.write("etc/"+plugin.File, "", 0o644)
+		if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  channel room: ") || !strings.Contains(f.out.String(), "not in the catalog") {
+			t.Fatalf("no catalog entry: %d problems:\n%s", n, f.out.String())
+		}
+	})
+}
+
 // Doctor checks the approval channel of listener.toml like a used
 // plugin: its file, its pin, its user and describe (DESIGN.md section
 // 30).
 func TestChannelPlugin(t *testing.T) {
 	f := newFix(t)
-	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "plugin code6x.pullgate/channel-telegram: ") || !strings.Contains(f.out.String(), "the approval channel: pullgate channel-exec runs it as") {
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "channel telegram: plugin code6x.pullgate/channel-telegram, ") || !strings.Contains(f.out.String(), "pullgate channel-exec runs it as") {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
 	}
 	for name, tc := range map[string]struct{ script, want string }{
@@ -362,7 +499,7 @@ func TestChannelPlugin(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.base, "etc", "channel-telegram"), []byte("#!/bin/sh\necho changed\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "plugin code6x.pullgate/channel-telegram: ") || !strings.Contains(f.out.String(), "SHA-256") {
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "PROBLEM  channel telegram: plugin code6x.pullgate/channel-telegram: ") || !strings.Contains(f.out.String(), "SHA-256") {
 		t.Fatalf("a changed channel: %d problems:\n%s", n, f.out.String())
 	}
 	// A channel plugin that is not in the catalog, or of another type.
@@ -377,7 +514,7 @@ func TestChannelPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"code6x.pullgate/channel-telegram\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "not-a-channel")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n", 0o644)
-	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "its type is \"sink\", not \"channel\"") {
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "of the type \"sink\", not \"channel\"") {
 		t.Fatalf("a channel of another type: %d problems:\n%s", n, f.out.String())
 	}
 }

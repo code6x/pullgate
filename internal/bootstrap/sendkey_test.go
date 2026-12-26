@@ -263,6 +263,34 @@ func TestNewDeployKeyGoesToTheFirstChannel(t *testing.T) {
 	f.wantKeyMessage(4242, "Compare it with the key on the terminal")
 }
 
+// TestNewDeployKeyWithAnotherChannel: when the first channel is not
+// Telegram, --add works, also with a secret that is no bot token. The key
+// is only on the terminal, and nothing goes to Telegram.
+func TestNewDeployKeyWithAnotherChannel(t *testing.T) {
+	f := newKeyFx(t, sharedURL)
+	f.o.Add, f.o.TokenStdin, f.o.APIURL = true, false, DefaultAPI
+	text := "instances = [\"other\"]\n[[channel]]\nname = \"room\"\nplugin = \"example.chat/channel-room\"\nsettings = { server = \"https://chat.example.com\" }\n" +
+		"[[approver]]\nname = \"owner\"\nchannel = \"room\"\nid = \"@owner:chat.example.com\"\nupdate = true\n"
+	for n, b := range map[string]string{"bot-token": "room-key-of-the-test\n", "listener.toml": text} {
+		if err := os.WriteFile(filepath.Join(f.etc, n), []byte(b), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Run(context.Background(), f.o); err != nil {
+		t.Fatalf("%v\n%s", err, f.out.String())
+	}
+	out := f.out.String()
+	if len(f.tg.Messages()) != 0 || !strings.Contains(out, testPub) || !strings.Contains(out, "example.chat/channel-room, and bootstrap sends the key only with") {
+		t.Fatalf("%d messages on Telegram:\n%s", len(f.tg.Messages()), out)
+	}
+	if strings.Contains(out, "room-key-of-the-test") || strings.Contains(out, "chat_id") {
+		t.Fatalf("the secret, or a chat of Telegram:\n%s", out)
+	}
+	if b, err := os.ReadFile(filepath.Join(f.etc, "listener.toml")); err != nil || !strings.Contains(string(b), "app-a") || !strings.Contains(string(b), "example.chat/channel-room") {
+		t.Fatalf("listener.toml: %v\n%s", err, b)
+	}
+}
+
 // A shared key is not sent.
 func TestSharedDeployKeyIsNotSent(t *testing.T) {
 	f, h, _ := firstOfTwo(t)

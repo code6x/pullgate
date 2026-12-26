@@ -25,6 +25,21 @@ chat_id = 123456789    # the private chat of the bot with you
 # [channel.settings]
 # chat_id = 987654321
 
+# A channel that is not Telegram (optional, Linux only): any plugin of the
+# type "channel" in plugins.toml. pullgate passes its settings on, and the
+# plugin checks them. As the first channel it runs as the listener user.
+# [[channel]]
+# name = "example"
+# plugin = "example.chat/channel-example"
+# [channel.settings]
+# server = "https://chat.example.com"
+#
+# [[approver]]
+# name = "owner"
+# channel = "example"
+# id = "@owner:chat.example.com"   # the ID of the person inside that channel
+# update = true
+
 # The people who may approve. An instance config may allow only some of
 # them: approvers = ["owner"].
 [[approver]]

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/testgit"
@@ -1158,5 +1159,69 @@ func TestBrokenState(t *testing.T) {
 	}
 	if ms := f.out(); len(ms) != 1 || !has(ms[0], "Error") {
 		t.Fatalf("the owner is told: %+v", ms)
+	}
+}
+
+// refuse makes the plugin of the channels bad, as plugin.BadChannels
+// says it under the lock.
+func (f *fix) refuse(names ...string) {
+	f.r.BadChannels = func(*config.Listener) map[string]error {
+		bad := map[string]error{}
+		for _, n := range names {
+			bad[n] = errors.New("its plugin is not good. Fix: repair the catalog")
+		}
+		return bad
+	}
+}
+
+// TestRebootRefusedChannel: a channel whose plugin is refused reboots
+// nothing, also not later, when the plugin is good again (DESIGN.md
+// section 30). A refused first channel is an error, and its files do not
+// stay to start the unit again and again.
+func TestRebootRefusedChannel(t *testing.T) {
+	f := newFix(t)
+	f.r.Cfg.Channels = append(f.r.Cfg.Channels, config.Channel{Name: "other", Plugin: "example.chat/channel-other"})
+	f.r.Cfg.Approvers = append(f.r.Cfg.Approvers, config.Approver{Name: "other-admin", Channel: "other", ID: "777", Reboot: true})
+	later := spool.Dirs{Base: config.ChannelSpool(f.sp.Base, 1), Name: spool.RebootName}
+	f.r.Channels = append(f.r.Channels, Channel{Name: "other", Spool: later, Owners: f.r.Channels[0].Owners})
+	if err := f.r.ensure(); err != nil {
+		t.Fatal(err)
+	}
+	all := slices.Clone(f.r.Channels)
+	q := f.ask(owner)
+	tap := func(d spool.Dirs, who string) {
+		t.Helper()
+		if err := d.WriteApproval(spool.Approval{QuestionID: q.Code, Action: "apply", Approver: who}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(bad ...string) error {
+		f.refuse(bad...)
+		f.r.Channels = slices.Clone(all)
+		_, err := f.r.Run(context.Background())
+		return err
+	}
+	tap(later, "777")
+	if err := run("other"); err != nil || later.HasInbox() || len(f.commands()) != 0 {
+		t.Fatalf("a refused later channel: %v, its files stay, or it ran %v", err, f.commands())
+	}
+	if q := f.state().Question; q == nil || !slices.Equal(q.Channels, []string{"telegram"}) {
+		t.Fatalf("the question must be closed for the refused channel only: %+v", q)
+	}
+	tap(later, "777")
+	if err := run(); err != nil || len(f.commands()) != 0 {
+		t.Fatalf("a refused channel answered its old question later: %v %v", err, f.commands())
+	}
+	tap(f.sp, owner)
+	var refused *plugin.RefusedError
+	if err := run("telegram"); !errors.As(err, &refused) || !strings.Contains(err.Error(), "Fix: ") {
+		t.Fatalf("a refused first channel: %v", err)
+	}
+	if f.sp.HasInbox() || f.state().Question != nil {
+		t.Fatal("its files and its question must be gone")
+	}
+	tap(f.sp, owner)
+	if err := run(); err != nil || len(f.commands()) != 0 {
+		t.Fatalf("a refused first channel answered its old question later: %v %v", err, f.commands())
 	}
 }

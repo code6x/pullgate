@@ -1848,8 +1848,37 @@ The signing page (`contrib/signing-page`) is a static file; its result
 comes back as a text that the approver sends to the chat, so the chat is
 the relay and the host opens no port. Root refuses evidence on a host
 without `[signing]`, and every `signed` config without a passkey, so a
-host never falls back to `chat` silently.
+host never falls back to `chat` silently. The seventh step is built: a
+`[[channel]]` may name any plugin of the type `channel`, not only
+channel-telegram.
 
+- **A channel plugin that is not from pullgate.** Its code can say
+  "approved" for an approver of its channel, so root's trust in it is the
+  trust in channel-telegram (below), and the owner chooses it in the host
+  config: no commit, recipe or channel can. It is pinned by SHA-256 in the
+  catalog, and channel-exec checks the file that it holds open. Root checks
+  the catalog entry, the type and the file again under the lock of `run`,
+  `apply`, `update`, `reboot` and `add`, before it reads a decision or
+  asks. When the check fails, also for a catalog that cannot be read, a
+  channel that still runs decides nothing: what it wrote is removed, and it
+  is taken out of every open question, so an "approved" that it wrote
+  then does not count after the owner repaired the catalog
+  (`TestChannelPluginRefused`, `TestFirstChannelPluginRefused`,
+  `TestRefusedBeforeTheLockStaysRefused`,
+  `TestUpdateRefusedChannel`, `TestRebootRefusedChannel`,
+  `TestAddRefusedChannel`, `TestAnotherChannelRefused`). It gets no
+  question, and the watcher of the host check gets no OK
+  (`TestRefusedFirstChannel`). A `[[plugin]]` that replaces
+  channel-telegram is checked too (`TestReplacedTelegramPluginRefused`).
+  Rest risk: root sees that a plugin is bad only when a start looks at it
+  in that time, and it checks the file and not the process: after root
+  changed the file and the catalog, an old process counts until its unit
+  starts again. So an owner who no longer trusts a plugin stops its unit,
+  removes it from the catalog, and starts each root unit once (README).
+  Root does not read its settings, and takes only IDs of a small set of
+  characters. It gets the same user, namespace, spool and secret rules as
+  channel-telegram (`test/units/full-loop.sh`, step 14). At the level
+  `signed` it cannot make a decision at all.
 - **A channel says "approved" for a question that the owner did not
   approve.** At the level `chat` root believes the channel, as it believes
   the listener today (T1): the channel is pinned in the catalog, runs as
