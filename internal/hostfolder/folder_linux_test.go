@@ -224,6 +224,9 @@ func TestParseTakesRecipePaths(t *testing.T) {
 		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/bash", "-ec", '''API_TOKEN="$(cat "/etc/pullgate/x")" AUTH="Bearer $T" exec /bin/x'''`},
 		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''curl https://h.example.com/x | mail me@example.com'''`},
 		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", "LIB=` + dir + ` exec /usr/local/bin/x"`},
+		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''AUTH="Authorization: Bearer $T"; curl -H "$AUTH" https://h.example.com'''`},
+		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''D=/x; AUTH="$USER:$PASS" y; TOKEN="$CREDENTIALS_DIRECTORY/token" y'''`},
+		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''TOKEN="${TOKEN:-${OTHER:-}}" y; TOKEN="${TOKEN:0:8}" y; TOKEN="${ARR[0]}" y; pass="ok"; echo "TOKEN='$T'"'''`},
 		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''T=$(grep '^API_TOKEN=' /etc/pullgate/env | cut -d= -f2) x'''`},
 		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''grep -q "token=" /etc/x && echo "ok"'''`},
 		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''X=1; TOKEN="${TOKEN:-$(cat /etc/x)}" x; TOKEN=${TOKEN:-$(cat /etc/x)} x; TOKEN="${1#x}" x'''`},
@@ -296,6 +299,10 @@ func TestParseRefusesSecrets(t *testing.T) {
 		"quotes in a command in quotes":     {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''Y="$(X="1" API_TOKEN="hunter2" /bin/x)"'''`, "hunter2"},
 		"a default after a variable":        {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''X=1; TOKEN="${TOKEN:-hunter2}" /bin/x'''`, "hunter2"},
 		"quotes that do not end":            {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''X=1; API_TOKEN="hunter2 /bin/x'''`, "hunter2"},
+		"a dollar in single quotes":         {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''DB_PASSWORD='$ecret99' exec /bin/x'''`, "ecret99"},
+		"a dollar in an option":             {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''mysqldump --password='$ecret99' db'''`, "ecret99"},
+		"a text between two commands":       {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''PASSWORD="$(date) hunter2 $(date)" x'''`, "hunter2"},
+		"a default in a default":            {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''TOKEN="${TOKEN:-${OTHER:-hunter2}}" x'''`, "hunter2"},
 		"NAME=value after a =":              {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--env=API_TOKEN=hunter2\"", "hunter2"},
 		"a random text as a key":            {app, "", sink + "aB3dE6fG9hJ2kL5mN8pQ1r = 1\n", "aB3dE6fG9hJ2kL5mN8pQ1r"},
 		"a bot token with an escape":        {app, "", sink + "x = \"123456789\\u003a" + x + "\"\n", x},
@@ -459,7 +466,7 @@ func TestPasskeyIsNoSecret(t *testing.T) {
 // The scan of a script does not need a time that grows with the square of
 // its length: a check would never end.
 func TestScriptSecretIsFast(t *testing.T) {
-	for _, part := range []string{`a="$(`, `a='`, `a=`, `token="`, `$(`, `x?a=b&`} {
+	for _, part := range []string{`a="$(`, `a='`, `a=`, `token="`, `$(`, `token="${A:-`, `token=${A:-`, `x?a=b&`} {
 		start := time.Now()
 		scriptSecret(strings.Repeat(part, 64<<10/len(part)))
 		if d := time.Since(start); d > 20*time.Second {
