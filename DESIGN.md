@@ -1592,7 +1592,11 @@ The end-to-end test (`test/e2e`, build tag `e2e`) builds the binary, makes a
 bare repo with two commits, runs `pullgate run`, the listener against the
 fake Telegram server, a tap, `pullgate apply`, and checks that the second
 commit was applied. Then it sends `/check` and checks the request, the run
-and the reply "No new commit".
+and the reply "No new commit". Another test moves a host from Telegram to a
+channel that is not Telegram, with changes only in the config folder, and
+checks the question, a refused choice, the apply and the report there; and
+that a plugin that is not in the catalog, has another type or another
+SHA-256 does not start, and that root then asks and applies nothing.
 
 The tests of `install.sh` (`install_linux_test.go`, at the root) run the
 script with `/bin/sh` against a fake release: a fake `curl`, `uname`, `gh`
@@ -2346,7 +2350,10 @@ no new pairing:
 - Under the update lock it reads the file again. It records only the
   bytes that it showed; a file that changed meanwhile is refused.
 - It changes only the entry `listener.toml` of the baseline, never the
-  file. Without that entry there is nothing to accept.
+  file. Without that entry there is nothing to accept. When the first
+  channel is not channel-telegram, it also removes the entry `bot-token`,
+  and says so before the question: that file now holds the secret of
+  another plugin, which bootstrap did not write.
 
 The messages of doctor and of `bootstrap --add` name the command.
 
@@ -2456,6 +2463,16 @@ The checks:
   one byte, follows no symlink, and prints nothing of the file.
 - **The repo.** `git ls-remote` of the branch, with the deploy key and the
   pinned host key, as a run fetches, in a new temporary home.
+- **Channels** (section 30): one line for each `[[channel]]`, with any
+  plugin: its plugin, file and version, and the user that channel-exec
+  runs it as. It makes the checks of channel-exec: the catalog entry, the
+  type, the file and its SHA-256, the user (no two channels share a uid or
+  a group), and describe (as the channel's
+  user in a namespace that hides root's files). It checks the owner and
+  the mode of the secret of each channel. For a plugin that is not
+  channel-telegram the checks of a bot and a chat below do not run, and
+  doctor reads the secret only for the hash of the baseline, until
+  `pullgate listener accept` (section 17).
 - **Telegram**, only with `--telegram`: `getMe` (the token works) and
   `getChat` with `chat_id` (the bot can reach the chat); with
   `private_chats = true`, `getChat` with the `id` of each approver of the
@@ -4328,10 +4345,11 @@ other user can change, with no reparse point.
 ## 30. Approval channels (spec; built in steps)
 
 This section is a spec (code6x/pullgate#115), built in steps
-(code6x/pullgate#137). Today Telegram is the only
-way to approve, and its code is part of the core (sections 8 and 9). The
+(code6x/pullgate#137). Before it, Telegram was the only
+way to approve, and its code was part of the core (sections 8 and 9). The
 spec below makes Telegram the first **approval channel**, a plugin
-(section 27), so that an owner can use another channel later.
+(section 27). An owner can use another channel by a change of the host
+config alone (the seventh step, and "Another channel plugin" below).
 
 **What is built (the first step, 2026-12-10).** `[[channel]]` and
 `[[approver]]` in `listener.toml`, with the old keys mapped to them (and
@@ -4473,13 +4491,12 @@ code differs:
   the host that cannot be read stops `run` and `apply` of every
   instance (as it stops every plugin, section 27) until it is fixed. The state folders of the other channels are hidden
   from a channel and from the check sandbox.
-  The plugin is still channel-telegram for every channel, with a second
-  Telegram bot. Two channels must not use the same bot: two
+  Two channels may use one plugin, each with its own user and secret.
+  Two Telegram channels must not use the same bot: two
   `getUpdates` loops on one token conflict (Telegram answers 409 to one
   of them), and each loop takes, and so drops, the updates of the other
   chat, so taps get lost. To ask each person in their own chat with one
-  bot, use `private_chats` (below, "Private chats"). Other channel
-  plugins are a later change.
+  bot, use `private_chats` (below, "Private chats").
 - Root asks an instance on each channel where the instance has an
   approver, with the IDs of the approvers of that channel only. A
   channel where it has none never gets its questions, notices or
@@ -4544,6 +4561,10 @@ code differs:
 - The approver IDs of each instance (T18b) are not part of the serve
   data yet: a channel shows commands to every approver of its own, and
   root checks each command against the instance's subset.
+
+**What is built (the seventh step).** A `[[channel]]` may name any
+plugin of the type `channel` (code6x/pullgate#239), as below in "Another
+channel plugin". Before it, only channel-telegram was allowed.
 
 A channel is the most sensitive plugin: it is where "who may approve"
 reaches the host. So the core keeps every decision that matters, and a
@@ -4853,6 +4874,107 @@ to the outbox of every other channel, and each channel closes or edits
 its message ("This question for SHA was decided by NAME on the channel
 X."). A decision that comes later
 is refused as a decision for a closed question.
+
+### Another channel plugin
+
+The `plugin` of a `[[channel]]` is the full ID of any `[[plugin]]` with
+`type = "channel"` in `/etc/pullgate/plugins.toml` (section 27). To go
+from Telegram to it, root installs the plugin file, removes the state file
+of the old channel, and changes three files of `/etc/pullgate`: the catalog
+entry, the secret, and `listener.toml`. No instance config, unit or repo
+changes. On Windows only channel-telegram works: the agent has it built
+in, and the loader refuses any other.
+
+Every rule of this section holds for it. As built:
+
+- **Root checks the plugin, not only channel-exec.** `run`, `apply`,
+  `pullgate update`, `pullgate reboot` and `pullgate add` check the plugin
+  of each channel under their lock, before they read what it wrote and
+  before they ask on it: it is in the catalog, it is of the type
+  `channel`, and its file has the owner, the mode and the SHA-256 that
+  section 27 needs. The channel-telegram that is part of the pullgate
+  binary needs no check. A `[[plugin]]` with that ID replaces it, and is
+  checked as any other; so a catalog that cannot be read refuses every
+  channel, and no catalog is fine for a host that has only Telegram.
+- **A channel that fails the check is refused.** It may still run, so:
+  - Its decisions and requests are removed and logged, unread. They never
+    count later, and they do not start the path units again and again.
+    Its requests count for the limit of one check a minute. `run` and
+    `apply` look at the plugin before they wait for the lock and again
+    under it; one bad look is enough.
+  - It is taken out of every open question. A question that no other
+    channel got is closed, and its commit is asked again when the plugin
+    is good (`/update`, `/reboot` and `/add` are sent again by a person).
+    So the old question cannot be answered later. For a re-apply
+    question, the next drift run sends its notice with the button again.
+  - It gets no question and no drift notice (that one comes later). A
+    notice, a reply or an edit of an instance goes to the other channels
+    of the instance. With none, it waits in the outbox of the refused
+    channel: the result of a boot, for example, must not get lost.
+  - As the first channel, the command stops with the error (exit 78), and
+    the approval of the `auto` mode is removed too (it is queued again
+    later). A decision of a later, good channel waits until the first one
+    is repaired; `pullgate-channel-wake.timer` starts the unit for it
+    again and again until then, and each start fails.
+  - As a later channel, it is left out, and the others go on. In
+    `pullgate add`, a removed decision may have been a Skip, so an Apply
+    in the same start is not used.
+  - For the host check (section 32), a refused first channel counts as a
+    listener that is not alive: no OK ping, no notice, and no answer to
+    `/host`.
+- **The check is of the file, not of the process.** After root changed
+  both the file and the catalog, a process of the old file counts as the
+  new plugin until its unit starts again. So stop the unit first (the
+  README has the steps).
+- **Its settings are not read by root.** They go to `serve` as they are
+  (at most 4096 bytes), and `serve` must refuse settings that it does not
+  know, with an error in the journal. Only for channel-telegram the loader
+  checks `chat_id`, `private_chats` and `api_url`.
+- **The IDs of its approvers** are 1 to 128 of the characters `A-Z a-z
+  0-9 @ + _ . : = / -` (an account name, an e-mail or a chat address), so
+  an ID is safe in a log line and in a message. On channel-telegram an ID
+  is a string of digits.
+- **Its secret** comes in the same way: `secret_file`, else the systemd
+  credential `bot-token` of the unit. The name of the credential, and of
+  the file `/etc/pullgate/bot-token` of the first channel, is the same for
+  every plugin. A plugin that needs no secret still needs the file; it may
+  be empty.
+- **Doctor** has a line for each channel, with any plugin, and checks the
+  owner and the mode of its secret (section 18).
+- **Only for channel-telegram:** `pullgate approver pair`, the message of
+  `bootstrap --add` with a new deploy key (with another first channel,
+  bootstrap prints the key only), `doctor --telegram`, and `pullgate
+  listen` (units from before channel-exec), which refuses another first
+  channel. Bootstrap sets up Telegram; the owner changes it after that.
+
+What a channel plugin must do, next to "What a channel does" above:
+
+- The texts of root are at most 4096 characters, in a small part of HTML:
+  only `<b>`, `<code>` and `<pre>`, with the text escaped (`&lt;`,
+  `&gt;`, `&amp;`, `&#34;`, `&#39;`). Root has cleaned the text already
+  (section 12). A channel may change the form, but not the words.
+- It writes each file of the spool as section 8 says: a name that starts
+  with `.tmp-`, then a rename, in its own folders only. After it showed a
+  message it saves its state, then writes the receipt, then removes the
+  outbox file, in this order.
+- For the heartbeat of the host check (section 32), the first channel
+  writes the file `alive` in the folder of its `state_file`, mode 0600,
+  after a good contact with its service, at most once a minute. Without
+  it no heartbeat is sent (fail closed).
+- The state file may hold the state of the plugin that ran there before.
+  channel-telegram refuses a state that it does not know, and says to
+  remove the file. So remove it when you change the plugin.
+- It passes the conformance suite, `internal/channel/channeltest`: that
+  suite starts the plugin as a program, so the plugin may be in any
+  language. The suite is a Go package of this repo, so it runs from a
+  checkout of it: write a test as in `internal/channel/channeltest/room`,
+  with the program, its version and a small `Chat`.
+
+The tests use two channels that are not Telegram:
+`internal/channel/channeltest/room` (it passes the suite, and the
+end-to-end test moves a host from Telegram to it), and
+`test/units/fakeroom.py` (step 14 of `full-loop.sh` runs it under the
+real units).
 
 ### Private chats
 
@@ -5850,8 +5972,9 @@ requests and the taps of every channel. Then:
    it must pass the same checks and have the same SHA-256 as at the
    question, and a key made for the question must still be that file
    (its SHA-256), else nothing is added ("Not added"). If an inbox of a
-   channel cannot be read, still holds taps after one take, or belongs to
-   a channel whose user cannot be looked up, the Apply is not used (that
+   channel cannot be read, still holds taps after one take, belongs to
+   a channel whose user cannot be looked up, or held taps of a refused
+   channel (section 30), the Apply is not used (that
    inbox may hold a Skip): the question closes, and `/add` asks again.
    Then it runs the steps
    of `bootstrap --add --recipe` with the request's fields and the

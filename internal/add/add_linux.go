@@ -31,6 +31,7 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/spool"
@@ -78,15 +79,19 @@ type Adder struct {
 	Level string
 	// Reload reads Cfg and Level again under the lock. A nil Cfg refuses
 	// every request and decision.
-	Reload    func() (*config.Listener, string)
-	StateBase string // /var/lib/pullgate
-	SpoolBase string // /var/spool/pullgate: a left spool folder makes a name taken
-	ConfigDir string // /etc/pullgate: the requests are in ConfigDir/add
-	Channels  []Channel
-	UID       uint32
-	Host      string
-	Log       *slog.Logger
-	Now       func() time.Time
+	Reload func() (*config.Listener, string)
+	// BadChannels returns the error of each channel of listener.toml
+	// whose plugin is refused (plugin.BadChannels). It is asked under the
+	// lock, after Reload. nil: none is.
+	BadChannels func(*config.Listener) map[string]error
+	StateBase   string // /var/lib/pullgate
+	SpoolBase   string // /var/spool/pullgate: a left spool folder makes a name taken
+	ConfigDir   string // /etc/pullgate: the requests are in ConfigDir/add
+	Channels    []Channel
+	UID         uint32
+	Host        string
+	Log         *slog.Logger
+	Now         func() time.Time
 	// Bootstrap is the host's bootstrap (with Setup); each add copies it.
 	Bootstrap *bootstrap.Options
 	// Preflight and RunBootstrap: nil are bootstrap.Preflight and
@@ -245,6 +250,10 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 		lc, level := a.Reload()
 		a.Cfg, a.Level, a.noConfig = lc, level, lc == nil
 	}
+	dropped, err := a.refuseChannels()
+	if err != nil {
+		return "", err
+	}
 	st, err := a.load()
 	if err != nil {
 		if n, _ := a.takeRequests(); n.count > 0 {
@@ -264,8 +273,8 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 	}
 	var decisions []pending
 	// A channel that is left out (its user cannot be looked up) may
-	// hold a Skip too.
-	inboxErr := a.ChannelLeftOut
+	// hold a Skip too, and so may the removed files of a refused one.
+	inboxErr := a.ChannelLeftOut || dropped > 0
 	for _, c := range a.Channels {
 		es, err := c.Spool.TakeApprovals(c.Owners.ListenerUID, 64)
 		for _, e := range es {
@@ -337,6 +346,36 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 		return lres, err
 	}
 	return res, nil
+}
+
+// refuseChannels looks at the plugin of every channel, under the lock
+// (DESIGN.md section 30): a refused one is taken out of Channels and out
+// of the open question, and what it wrote is removed, so that it never
+// counts later. It returns how many decisions it removed. A refused first
+// channel is an error.
+func (a *Adder) refuseChannels() (decisions int, err error) {
+	if a.BadChannels == nil || a.noConfig || a.Cfg == nil || len(a.Channels) == 0 {
+		return 0, nil // with no listener.toml every decision is refused
+	}
+	bad := a.BadChannels(a.Cfg)
+	if len(bad) == 0 {
+		return 0, nil
+	}
+	decisions, _ = plugin.DropRefused(a.Log, a.Channels[0].Spool.Base, spool.AddName, a.Cfg, bad)
+	a.Channels = slices.DeleteFunc(slices.Clone(a.Channels), func(c Channel) bool { return bad[c.Name] != nil })
+	if st, err := a.load(); err != nil {
+		a.Log.Error("the question of a refused channel cannot be closed", "err", err)
+	} else if q := st.Question; q != nil {
+		q.Channels = plugin.StillAsked(q.Channels, a.Cfg, bad)
+		if len(q.Channels) == 0 {
+			a.Log.Warn("the add question is closed: every channel that got it is refused. Send /add to ask again", "question", q.ID)
+			a.close(st, q, "its channel is refused")
+		}
+		if err := a.save(st); err != nil {
+			return decisions, err
+		}
+	}
+	return decisions, plugin.FirstRefused(a.Cfg, bad)
 }
 
 type requests struct {

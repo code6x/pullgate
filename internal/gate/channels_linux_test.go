@@ -1,19 +1,55 @@
 package gate
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	_ "github.com/code6x/pullgate/internal/channel" // the plugin type channel
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
 
 // helperID is the approver of the second channel in these tests.
 const helperID = "333"
+
+// mailPlugin is the plugin of the channel "mail": not channel-telegram.
+const mailPlugin = "example.chat/channel-mail"
+
+// mailCatalog writes the plugin file of mailPlugin and a catalog entry
+// of the type typ that pins it (plugins.toml), and returns the file.
+func (f *fixture) mailCatalog(typ string) string {
+	f.t.Helper()
+	u, err := user.Current()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	p := filepath.Join(f.base, "bin", "channel-mail")
+	body := []byte("#!/bin/sh\nexit 1\n")
+	if err := os.WriteFile(p, body, 0o700); err != nil {
+		f.t.Fatal(err)
+	}
+	if err := os.Chmod(p, 0o700); err != nil { // also when a test changed it
+		f.t.Fatal(err)
+	}
+	sum := sha256.Sum256(body)
+	cat := fmt.Sprintf("[[plugin]]\nid = %q\ntype = %q\npath = %q\nversion = \"1.0.0\"\nsha256 = %q\nuser = %q\n", mailPlugin, typ, p, hex.EncodeToString(sum[:]), u.Username)
+	if err := os.WriteFile(filepath.Join(f.cfg, plugin.File), []byte(cat), 0o600); err != nil {
+		f.t.Fatal(err)
+	}
+	return p
+}
 
 // twoChannels gives the fixture a second channel, "mail", with its own
 // spool under SPOOL/_channels/mail (DESIGN.md section 30, "More than one
@@ -25,9 +61,10 @@ func twoChannels(f *fixture) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	f.mailCatalog(plugin.ChannelType)
 	l := &config.Listener{Path: "listener.toml", Instances: []string{f.env.Cfg.Name}, Channels: []config.Channel{
 		{Name: "telegram", Plugin: config.ChannelTelegram},
-		{Name: "mail", Plugin: "channel-mail"},
+		{Name: "mail", Plugin: mailPlugin},
 	}}
 	l.Updates.ListenerUser = u.Username
 	// The tests do not run as root: the user pullgate-mail is the
@@ -269,9 +306,224 @@ func TestUseChannelsOneChannel(t *testing.T) {
 	}
 	// pullgate-zz-no-such does not exist: that channel is left out (no
 	// question there, no decision from it), and the first goes on.
-	l.Channels = append(l.Channels, config.Channel{Name: "zz-no-such", Plugin: "channel-mail"})
+	l.Channels = append(l.Channels, config.Channel{Name: "zz-no-such", Plugin: config.ChannelTelegram})
 	if err := f.env.UseChannels(l); err != nil || len(f.env.Channels) != 1 || f.env.channel("zz-no-such") != nil {
 		t.Fatalf("a channel whose user is missing must be left out: %v %+v", err, f.env.Channels)
+	}
+}
+
+// refusals are the ways a plugin does not pass the checks of the catalog.
+var refusals = map[string]struct {
+	spoil func(f *fixture)
+	want  string
+}{
+	"not in the catalog": {func(f *fixture) {
+		if err := os.Remove(filepath.Join(f.cfg, plugin.File)); err != nil {
+			f.t.Fatal(err)
+		}
+	}, "not in the catalog"},
+	"another SHA-256": {func(f *fixture) {
+		if err := os.WriteFile(filepath.Join(f.base, "bin", "channel-mail"), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			f.t.Fatal(err)
+		}
+	}, "SHA-256"},
+	"another type": {func(f *fixture) { f.mailCatalog("sink") }, "of the type \"sink\""},
+	"others can write the file": {func(f *fixture) {
+		if err := os.Chmod(filepath.Join(f.base, "bin", "channel-mail"), 0o777); err != nil {
+			f.t.Fatal(err)
+		}
+	}, "other users can change"},
+	"a catalog that cannot be read": {func(f *fixture) {
+		if err := os.WriteFile(filepath.Join(f.cfg, plugin.File), []byte("[[plugin]\n"), 0o600); err != nil {
+			f.t.Fatal(err)
+		}
+	}, "cannot be checked"},
+}
+
+// answer writes a decision of the channel mail into the spool d.
+func (f *fixture) answer(d spool.Dirs, code, action string) {
+	f.t.Helper()
+	if err := d.WriteApproval(spool.Approval{QuestionID: code, Action: action, Approver: helperID}); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+// TestChannelPluginRefused: a later channel whose plugin does not pass
+// the checks of the catalog decides nothing (DESIGN.md section 30), also
+// when it asked before. Root looks under the lock: the plugin is good
+// when the start reads its config, and bad when it takes the decisions.
+// What the channel wrote is removed, and it can never answer the open
+// question again, also after the plugin is good again.
+func TestChannelPluginRefused(t *testing.T) {
+	for n, tc := range refusals {
+		t.Run(n, func(t *testing.T) {
+			if n == "a catalog that cannot be read" {
+				t.Skip("it refuses every channel: TestFirstChannelPluginRefused")
+			}
+			f := newFixture(t, ``, "")
+			twoChannels(f)
+			tip := f.commit("first", "one", nil)
+			if r := f.run(); r != Sent {
+				t.Fatalf("run: %s", r)
+			}
+			second := f.second()
+			q := askMsgs(f.drain(second))
+			if len(q) != 1 {
+				t.Fatalf("questions on the second channel: %d", len(q))
+			}
+			f.answer(second, q[0].Code, "apply")
+			tc.spoil(f)
+			if r := f.apply(); r == Applied || f.state().Applied == tip {
+				t.Fatal("a decision of a channel whose plugin is refused was applied")
+			}
+			if second.HasInbox() || f.env.channel("mail") != nil {
+				t.Fatal("the decision must be removed, and the channel gets nothing")
+			}
+			if st := f.state(); len(st.Questions) != 1 || !slices.Equal(st.Questions[0].Channels, []string{"telegram"}) {
+				t.Fatalf("the question must be closed for the refused channel only: %+v", st.Questions)
+			}
+			// The plugin is good again: its old question stays closed.
+			twoChannels(f)
+			f.answer(second, q[0].Code, "apply")
+			if r := f.apply(); r == Applied || f.state().Applied == tip {
+				t.Fatal("a refused channel answered its old question later")
+			}
+			if f.env.channel("mail") == nil {
+				t.Fatal("a good plugin must be back")
+			}
+			// The first channel still decides.
+			f.tap(q[0].Code, "apply")
+			if r := f.apply(); r != Applied || f.state().Applied != tip {
+				t.Fatalf("the first channel must still decide: %s", r)
+			}
+		})
+	}
+}
+
+// oneMailChannel makes mail the only channel of the host.
+func oneMailChannel(f *fixture) {
+	f.t.Helper()
+	f.mailCatalog(plugin.ChannelType)
+	l := &config.Listener{Path: "listener.toml", Instances: []string{f.env.Cfg.Name}, Channels: []config.Channel{{Name: "mail", Plugin: mailPlugin}}}
+	if err := f.env.UseChannels(l); err != nil {
+		f.t.Fatal(err)
+	}
+	f.env.Approval = config.NewApproval(config.LevelChat, []string{"mail"}, map[string]map[string]string{"mail": {helperID: "helper"}})
+}
+
+// TestFirstChannelPluginRefused: as the first channel, a refused plugin
+// is an error of run and apply. Its decision and its request are removed
+// (they would start the path units again and again), its question is
+// closed, and it gets no question. When the plugin is good again, the old
+// decision does not count, and the commit is asked again.
+func TestFirstChannelPluginRefused(t *testing.T) {
+	for n, tc := range refusals {
+		t.Run(n, func(t *testing.T) {
+			f := newFixture(t, ``, "")
+			oneMailChannel(f)
+			tip := f.commit("first", "one", nil)
+			if r := f.run(); r != Sent {
+				t.Fatalf("run: %s", r)
+			}
+			q := f.ask()
+			f.answer(f.env.Spool, q.Code, "apply")
+			if err := f.env.Spool.WriteCheck(helperID); err != nil {
+				t.Fatal(err)
+			}
+			tc.spoil(f)
+			var refused *plugin.RefusedError
+			for step, do := range map[string]func(context.Context) (Result, error){"apply": f.env.Apply, "run": f.env.Run} {
+				if _, err := do(context.Background()); !errors.As(err, &refused) || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "Fix: ") {
+					t.Fatalf("%s with a refused first channel: %v", step, err)
+				}
+			}
+			if f.env.Spool.HasInbox() || f.env.Spool.HasCheck() {
+				t.Fatal("the files of a refused channel must be removed")
+			}
+			if st := f.state(); st.Applied != "" || len(st.Questions) != 0 || len(st.Marks) != 0 {
+				t.Fatalf("the question must be closed, and its commit free to ask: %+v", st)
+			}
+			if ms := askMsgs(f.outbox()); len(ms) != 0 {
+				t.Fatalf("a refused channel got a question: %+v", ms)
+			}
+			oneMailChannel(f)
+			f.answer(f.env.Spool, q.Code, "apply")
+			if r := f.apply(); r == Applied || f.state().Applied == tip {
+				t.Fatal("a refused channel answered its old question later")
+			}
+			if r := f.run(); r != Sent {
+				t.Fatalf("the commit must be asked again: %s", r)
+			}
+			f.answer(f.env.Spool, f.ask().Code, "apply")
+			if r := f.apply(); r != Applied || f.state().Applied != tip {
+				t.Fatalf("a good plugin must decide again: %s", r)
+			}
+		})
+	}
+}
+
+// TestReplacedTelegramPluginRefused: a [[plugin]] with the ID of
+// channel-telegram replaces the one of pullgate, so root checks it as any
+// other plugin.
+func TestReplacedTelegramPluginRefused(t *testing.T) {
+	f := newFixture(t, ``, "")
+	oneMailChannel(f)
+	cat := filepath.Join(f.cfg, plugin.File)
+	b, err := os.ReadFile(cat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cat, []byte(strings.Replace(string(b), mailPlugin, config.ChannelTelegram, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l := &config.Listener{Path: "listener.toml", Instances: []string{f.env.Cfg.Name}, Channels: []config.Channel{{Name: "telegram", Plugin: config.ChannelTelegram}}}
+	if err := f.env.UseChannels(l); err != nil || len(f.env.badChannels) != 0 {
+		t.Fatalf("a good replacement: %v %v", err, f.env.badChannels)
+	}
+	refusals["another SHA-256"].spoil(f)
+	if _, err := f.env.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "SHA-256") {
+		t.Fatalf("a changed replacement of channel-telegram: %v", err)
+	}
+}
+
+// TestRefusedRequestsAreLimited: the requests of a refused channel start
+// the run, but it fetches at most once a minute for them, as for any
+// other refused request.
+func TestRefusedRequestsAreLimited(t *testing.T) {
+	f := newFixture(t, ``, "")
+	twoChannels(f)
+	second := f.second()
+	refusals["not in the catalog"].spoil(f)
+	for i, want := range []Result{Nothing, CheckLimited} {
+		if err := second.Ensure(f.env.UID, f.env.Owners); err != nil {
+			t.Fatal(err)
+		}
+		if err := second.WriteCheck(helperID); err != nil {
+			t.Fatal(err)
+		}
+		if i == 0 {
+			f.commit("first", "one", nil)
+			want = Sent
+		}
+		if r := f.run(); r != want {
+			t.Fatalf("run %d: %s, want %s", i, r, want)
+		}
+		if second.HasCheck() {
+			t.Fatal("a request of a refused channel stays, so it starts the run again and again")
+		}
+	}
+}
+
+// TestRefusedChannelStateIsHidden: the check of a commit cannot see the
+// state folder of any other channel, also of a refused one.
+func TestRefusedChannelStateIsHidden(t *testing.T) {
+	f := newFixture(t, ``, "")
+	twoChannels(f)
+	refusals["not in the catalog"].spoil(f)
+	f.commit("first", "one", nil)
+	f.run()
+	if len(f.env.badChannels) != 1 || !slices.Contains(f.env.HiddenDirs(), ChannelStateDir("mail")) {
+		t.Fatalf("refused %v, hidden %v", f.env.badChannels, f.env.HiddenDirs())
 	}
 }
 
@@ -480,5 +732,162 @@ func TestOldQuestionOnlyOnTheFirstChannel(t *testing.T) {
 	}
 	if st := f.state(); st.Applied != "" || len(st.Questions) != 1 {
 		t.Fatalf("the question stays open: %+v", st)
+	}
+}
+
+// TestRefusedBeforeTheLockStaysRefused: a start that saw a refused plugin
+// and then waited for the lock takes nothing from that channel, also when
+// the owner repaired the catalog while it waited.
+func TestRefusedBeforeTheLockStaysRefused(t *testing.T) {
+	f := newFixture(t, ``, "")
+	oneMailChannel(f)
+	tip := f.commit("first", "one", nil)
+	f.run()
+	q := f.ask()
+	l, env := f.env.listener, f.env
+	lock, err := env.Dir.Lock(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refusals["not in the catalog"].spoil(f)
+	if err := env.UseChannels(l); err != nil || len(env.badChannels) != 1 {
+		t.Fatalf("the start sees the refused plugin: %v %v", err, env.badChannels)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := env.Apply(context.Background())
+		done <- err
+	}()
+	f.answer(env.Spool, q.Code, "apply")
+	f.mailCatalog(plugin.ChannelType)
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var refused *plugin.RefusedError
+	if err := <-done; !errors.As(err, &refused) {
+		t.Fatalf("the start must still refuse the channel: %v", err)
+	}
+	if st := f.state(); st.Applied == tip || len(st.Questions) != 0 || env.Spool.HasInbox() {
+		t.Fatalf("a decision of a refused channel counted: %+v", st)
+	}
+}
+
+// TestRefusedChannelKeepsTheResultOfABoot: the apply after a boot goes on
+// with a refused first channel, and its result is not lost: it waits in
+// the outbox. With a good channel beside it, only that one gets it.
+func TestRefusedChannelKeepsTheResultOfABoot(t *testing.T) {
+	f := newFixture(t, ``, "")
+	withReboot(f, "")
+	sha := f.stageNew("one")
+	oneMailChannel(f)
+	f.outbox()
+	refusals["not in the catalog"].spoil(f)
+	if err := f.env.UseChannels(f.env.listener); err != nil || len(f.env.badChannels) != 1 {
+		t.Fatalf("%v %v", err, f.env.badChannels)
+	}
+	f.boot(2)
+	if r := f.afterBoot(); r != Applied {
+		t.Fatalf("after the boot: %s", r)
+	}
+	if ms := f.outbox(); !contains(ms, "✅ Applied "+code(sha)) {
+		t.Fatalf("the result of the boot is lost: %+v", ms)
+	}
+
+	f = newFixture(t, ``, "")
+	twoChannels(f)
+	second := f.second()
+	if err := f.env.ensureSpools(); err != nil {
+		t.Fatal(err)
+	}
+	refusals["not in the catalog"].spoil(f)
+	f.env.badChannels = f.env.checkPlugins()
+	f.env.notice("a notice")
+	if a, b := f.outbox(), f.drain(second); len(a) != 1 || len(b) != 0 {
+		t.Fatalf("only the good channel gets it: %+v %+v", a, b)
+	}
+}
+
+// TestRefusedChannelGivesTheDriftButtonBack: a re-apply question that is
+// closed because its channel is refused, and a tap on the button that is
+// removed, let the next drift run send its notice again.
+func TestRefusedChannelGivesTheDriftButtonBack(t *testing.T) {
+	for _, tapped := range []bool{true, false} {
+		f := newFixture(t, ``, "")
+		f.withDrift("")
+		f.withReapply()
+		f.applyNew("one")
+		oneMailChannel(f)
+		f.setDrift("1", "a file differs\n")
+		if r := f.drift(); r != DriftFound {
+			t.Fatalf("drift: %s", r)
+		}
+		if err := f.env.Spool.WriteRequest(spool.RequestReapply, helperID); err != nil {
+			t.Fatal(err)
+		}
+		if tapped {
+			if r := f.run(); r != ReapplyAsked && r != Sent {
+				t.Fatalf("the re-apply is asked: %s", r)
+			}
+		}
+		f.outbox()
+		refusals["not in the catalog"].spoil(f)
+		if _, err := f.env.Run(context.Background()); err == nil {
+			t.Fatal("a refused first channel is an error")
+		}
+		oneMailChannel(f)
+		f.later()
+		if r := f.drift(); r != DriftFound {
+			t.Fatalf("drift: %s", r)
+		}
+		if ms := f.outbox(); len(ms) != 1 || ms[0].Kind != spool.KindDrift {
+			t.Fatalf("asked %v: the button must come back: %+v", tapped, ms)
+		}
+	}
+}
+
+// TestRefusedFirstChannelDropsTheAutoApproval: in the auto mode, the file
+// of the approval does not stay to start the apply again and again; the
+// commit is queued again when the plugin is good.
+func TestRefusedFirstChannelDropsTheAutoApproval(t *testing.T) {
+	f := newFixture(t, `mode = "auto"`, "")
+	oneMailChannel(f)
+	tip := f.commit("first", "one", nil)
+	if r := f.run(); r != AutoQueued {
+		t.Fatalf("run: %s", r)
+	}
+	refusals["not in the catalog"].spoil(f)
+	if _, err := f.env.Apply(context.Background()); err == nil {
+		t.Fatal("a refused first channel is an error")
+	}
+	if _, err := os.Lstat(f.env.Dir.AutoFile()); !errors.Is(err, fs.ErrNotExist) || len(f.state().Questions) != 0 {
+		t.Fatalf("the auto approval stays: %v %+v", err, f.state().Questions)
+	}
+	oneMailChannel(f)
+	if r := f.run(); r != AutoQueued {
+		t.Fatalf("the commit must be queued again: %s", r)
+	}
+	if r := f.apply(); r != Applied || f.state().Applied != tip {
+		t.Fatalf("apply: %s", r)
+	}
+}
+
+// TestNoDriftNoticeToARefusedChannel: a refused first channel gets no
+// drift notice; it goes out when the plugin is good again.
+func TestNoDriftNoticeToARefusedChannel(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.withDrift("")
+	f.applyNew("one")
+	oneMailChannel(f)
+	refusals["not in the catalog"].spoil(f)
+	f.env.badChannels = f.env.checkPlugins()
+	f.outbox()
+	f.setDrift("1", "a file differs\n")
+	if r := f.drift(); r != DriftFound || len(f.outbox()) != 0 {
+		t.Fatalf("a refused channel got the drift: %s", r)
+	}
+	oneMailChannel(f)
+	f.later()
+	if r := f.drift(); r != DriftFound || len(f.outbox()) != 1 {
+		t.Fatalf("the notice must come when the plugin is good again: %s", r)
 	}
 }

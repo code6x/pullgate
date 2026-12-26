@@ -150,6 +150,11 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	if e.configChanged() {
 		return Busy, nil
 	}
+	// Also when paused, as drainUnused.
+	dropped, err := e.refuseChannels()
+	if err != nil {
+		return "", err
+	}
 	e.drainUnused()   // also when paused: its files would start the run again and again
 	e.promoSeen = nil // the promotion rule asks GitHub again in each run
 	e.sinkAlerts()
@@ -170,6 +175,7 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	}
 	// Bad or refused files are removed and logged, and are no request.
 	requests, refused, terr := e.takeChecks()
+	refused += dropped
 	st, err := e.Dir.Load()
 	if err != nil {
 		if requests.Pause > 0 {

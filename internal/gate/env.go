@@ -64,6 +64,13 @@ type Env struct {
 	// configured is the number of [[channel]] tables (UseChannels); 0
 	// is one.
 	configured int
+	// listener is the listener.toml of UseChannels, checkPlugins looks at
+	// the plugin of each of its channels, and badChannels is what it found
+	// last: the error of each channel that gets no message and decides
+	// nothing, by name (refuseChannels).
+	listener     *config.Listener
+	checkPlugins func() map[string]error
+	badChannels  map[string]error
 	// privateFirst are the IDs of all approvers of the first channel when
 	// it has private_chats = true: each gets the notices of the host check
 	// in their own chat. nil: one chat (UseChannels).

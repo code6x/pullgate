@@ -328,7 +328,11 @@ func (o *Options) check() error {
 		if err != nil {
 			return err
 		}
-		o.say("--add: the host is paired. Kept from %s: the channels, %d approvers, chat_id %d, the instances %s.", o.listenerPath(), len(l.Approvers), l.ChatID, strings.Join(l.Instances, ", "))
+		chat := ""
+		if l.Channels[0].Plugin == config.ChannelTelegram {
+			chat = fmt.Sprintf("chat_id %d, ", l.ChatID)
+		}
+		o.say("--add: the host is paired. Kept from %s: the channels, %d approvers, %sthe instances %s.", o.listenerPath(), len(l.Approvers), chat, strings.Join(l.Instances, ", "))
 	}
 	if err := o.checkSetup(); err != nil {
 		return err

@@ -418,7 +418,7 @@ func TestNamesChecksOnlyThoseInstances(t *testing.T) {
 	f.o.Names = []string{name}
 	// The channel is the host's: with an instance of listener.toml that
 	// cannot be read, it cannot run (its check users are not known).
-	if n := f.run(); n != 1 || strings.Contains(f.out.String(), "instance broken") || !strings.Contains(f.out.String(), "plugin code6x.pullgate/channel-telegram: not run") {
+	if n := f.run(); n != 1 || strings.Contains(f.out.String(), "instance broken") || !strings.Contains(f.out.String(), "channel telegram: plugin code6x.pullgate/channel-telegram: not run") {
 		t.Fatalf("Names: %d problems:\n%s", n, f.out.String())
 	}
 	f.o.Names = []string{name, "missing"}

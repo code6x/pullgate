@@ -27,6 +27,13 @@ const answerFile = "answered-at"
 // the time of the last answer. The request holds only the fixed command
 // and who sent it; root checks that it is an approver of the first channel.
 func (r *Runner) Answer() (Result, error) {
+	if r.Refused != nil {
+		// The request must not stay, or its path unit starts this again
+		// and again.
+		_, n, err := r.Spool.Drop()
+		r.Log.Error("the requests of /host are removed with no answer: the first channel is refused", "removed", n, "err", errors.Join(r.Refused, err))
+		return NoRequest, r.Refused
+	}
 	got, bad, err := r.Spool.TakeRequests(r.Owners.ListenerUID, r.allow)
 	for _, b := range bad {
 		r.Log.Warn("a bad or refused file in the requests of /host, removed", "err", b)

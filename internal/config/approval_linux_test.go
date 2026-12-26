@@ -108,7 +108,8 @@ func TestListenerChannelRefused(t *testing.T) {
 		"second, same user":       "instances = [\"a\"]\n" + channel + strings.Replace(channel, "name = \"telegram\"", "name = \"tg2\"\nuser = \"pullgate\"", 1) + approver,
 		"bad channel user":        "instances = [\"a\"]\n" + channel + strings.Replace(channel, "name = \"telegram\"", "name = \"tg2\"\nuser = \"Bad User\"", 1) + approver,
 		"too many channels":       "instances = [\"a\"]\n" + channel + manyChannels(MaxChannels) + approver,
-		"other plugin":            "instances = [\"a\"]\n" + strings.Replace(channel, "channel-telegram", "channel-mail", 1) + approver,
+		"not a full plugin ID":    "instances = [\"a\"]\n" + strings.Replace(channel, "code6x.pullgate/channel-telegram", "channel-mail", 1) + approver,
+		"no plugin":               "instances = [\"a\"]\n" + strings.Replace(channel, "code6x.pullgate/channel-telegram", "", 1) + approver,
 		"bad channel name":        "instances = [\"a\"]\n" + strings.Replace(channel, "\"telegram\"", "\"Tele gram\"", 1) + approver,
 		"no chat_id":              "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "api_url = \"https://api.telegram.org\"", 1) + approver,
 		"chat_id 0":               "instances = [\"a\"]\n" + strings.Replace(channel, "chat_id = 42", "chat_id = 0", 1) + approver,
@@ -138,6 +139,43 @@ func TestListenerChannelRefused(t *testing.T) {
 				t.Fatalf("must be refused with the file name, got %v", err)
 			}
 		})
+	}
+}
+
+// TestListenerOtherPlugin: a [[channel]] may name any plugin of the type
+// channel. Its settings are not read here (the plugin checks them), and
+// the rules that are only for Telegram do not hold for it.
+func TestListenerOtherPlugin(t *testing.T) {
+	room := "instances = [\"a\"]\n\n[[channel]]\nname = \"room\"\nplugin = \"example.chat/channel-room\"\nsecret_file = \"/etc/pullgate/room-key\"\n[channel.settings]\nserver = \"https://chat.example.com\"\nchat_id = \"any\"\n"
+	who := func(ch, id string) string {
+		return "\n[[approver]]\nname = \"owner\"\nchannel = \"" + ch + "\"\nid = \"" + id + "\"\nupdate = true\n"
+	}
+	c, err := loadL(t, room+who("room", "@owner:chat.example.com"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.ChatID != 0 || c.PrivateChats || c.TokenFile != "/etc/pullgate/room-key" || c.Channels[0].Settings["chat_id"] != "any" || c.Approvers[0].ID != "@owner:chat.example.com" {
+		t.Fatalf("the first channel: %+v", c)
+	}
+	// Beside Telegram, with its own rules for each.
+	tg := "\n[[channel]]\nname = \"telegram\"\nplugin = \"code6x.pullgate/channel-telegram\"\nsettings = { chat_id = 42 }\n"
+	if c, err = loadL(t, room+who("room", "owner@example.com")+tg+strings.Replace(who("telegram", "111"), "\"owner\"", "\"helper\"", 1)); err != nil || len(c.Channels) != 2 || c.ChatID != 0 {
+		t.Fatalf("beside Telegram: %+v, %v", c, err)
+	}
+	for n, body := range map[string]string{
+		"no ID":                       room + who("room", ""),
+		"a space in the ID":           room + who("room", "the owner"),
+		"a newline in the ID":         room + who("room", `a\nb`),
+		"HTML in the ID":              room + who("room", "<b>"),
+		"a long ID":                   room + who("room", strings.Repeat("a", 129)),
+		"a room ID on Telegram":       room + who("room", "owner") + tg + strings.Replace(who("telegram", "@owner"), "\"owner\"", "\"helper\"", 1),
+		"large settings":              strings.Replace(room, "\"any\"", "\""+strings.Repeat("a", MaxChannelSettings)+"\"", 1) + who("room", "owner"),
+		"an approver of no channel":   room + who("telegram", "111"),
+		"the secret of the first one": room + who("room", "owner") + "\n[[channel]]\nname = \"two\"\nplugin = \"example.chat/channel-room\"\nsecret_file = \"/etc/pullgate/room-key\"\n",
+	} {
+		if _, err := loadL(t, body); err == nil || !strings.Contains(err.Error(), "listener.toml") {
+			t.Errorf("%s: must be refused with the file name, got %v", n, err)
+		}
 	}
 }
 

@@ -754,6 +754,40 @@ func (d Dirs) WriteAddRequest(approver, body string) error {
 	return err
 }
 
+// Drop removes, without reading them, every decision and every request
+// that waits (root): the files of a channel whose plugin was refused. It
+// returns how many of each it removed.
+func (d Dirs) Drop() (inbox, checks int, err error) {
+	inbox, ierr := dropFiles(d.Inbox())
+	checks, cerr := dropFiles(d.CheckDir())
+	return inbox, checks, errors.Join(ierr, cerr)
+}
+
+func dropFiles(dir string) (int, error) {
+	root, err := openSpoolRoot(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("open %s: %w", dir, err)
+	}
+	defer func() { _ = root.Close() }()
+	names, err := list(root)
+	if err != nil {
+		return 0, fmt.Errorf("read %s: %w", dir, err)
+	}
+	var errs []error
+	n := 0
+	for _, name := range names {
+		if err := root.RemoveAll(name); err != nil {
+			errs = append(errs, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", dir, name, err))
+			continue
+		}
+		n++
+	}
+	return n, errors.Join(errs...)
+}
+
 // RemoveAddRequest removes the request of /add with fields without
 // reading it (root, when its opt-in is off). It reports whether one was
 // there.

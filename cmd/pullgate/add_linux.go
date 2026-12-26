@@ -53,7 +53,7 @@ func adder(log *slog.Logger, configDir, stateDir, spoolDir string, euid uint32, 
 	hostBootstrap(o, configDir, stateDir, spoolDir, stdout, stderr)
 	host, _ := os.Hostname()
 	a := &add.Adder{
-		Cfg: cfg, Reload: reload, StateBase: stateDir, SpoolBase: base, ConfigDir: configDir, UID: euid, Host: host, Log: log,
+		Cfg: cfg, Reload: reload, BadChannels: badChannels(configDir, euid), StateBase: stateDir, SpoolBase: base, ConfigDir: configDir, UID: euid, Host: host, Log: log,
 		Bootstrap: o, SSHKeygen: o.SSHKeygen,
 		Channels: []add.Channel{{Name: cfg.Channels[0].Name, Spool: spool.Dirs{Base: base, Name: spool.AddName}, Owners: owners}},
 	}

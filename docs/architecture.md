@@ -21,8 +21,9 @@ Core does only this (on Linux; Windows has its own notes in
 2. Show one exact commit in a question
    ([section 9](../DESIGN.md#9-questions-and-approvals),
    [section 12](../DESIGN.md#12-the-message)).
-3. Ask the owner on Telegram (an approval channel; the spec of other
-   channels is [section 30](../DESIGN.md#30-approval-channels-spec-not-built-yet)).
+3. Ask the owner on an approval channel: Telegram, or another channel
+   plugin of the host config
+   ([section 30](../DESIGN.md#30-approval-channels-spec-built-in-steps)).
 4. Apply that commit as root, only after the tap
    ([section 10](../DESIGN.md#10-the-apply)), or with no tap in `auto`
    mode, when the host config says so
@@ -30,7 +31,7 @@ Core does only this (on Linux; Windows has its own notes in
 5. Run the health check, when the host config has one.
 6. When the apply or the health check fails: roll back, or hold the
    commit.
-7. Report to Telegram. Other reports, such as GitHub deployments, are
+7. Report to the channel. Other reports, such as GitHub deployments, are
    sinks: plugins that get the events outside the lock
    ([section 28](../DESIGN.md#28-lifecycle-events-and-sinks-sink), [section 22](../DESIGN.md#22-github-deployments-sink-github)).
 

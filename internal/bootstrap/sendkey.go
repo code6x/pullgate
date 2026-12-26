@@ -82,6 +82,9 @@ func (o *Options) pairedChat() (*ownerChat, error) {
 	if err != nil {
 		return nil, err
 	}
+	if ch := l.Channels[0]; ch.Plugin != config.ChannelTelegram {
+		return nil, fmt.Errorf("the first channel %s is %s, and bootstrap sends the key only with %s", ch.Name, ch.Plugin, config.ChannelTelegram)
+	}
 	c := &ownerChat{id: l.ChatID}
 	if l.PrivateChats {
 		for _, a := range l.Approvers {

@@ -1412,6 +1412,76 @@ and Skip come in at the same time, Skip wins.
 A later tap is refused. `pullgate doctor` checks the user and the unit
 of each channel.
 
+**Another channel than Telegram.** pullgate ships only channel-telegram,
+but a `[[channel]]` can run any plugin of the type `channel` (Linux only).
+A channel can say "approved", so install only one that you trust like a
+recipe that runs as root. No instance config, unit or repo changes. As
+root, for the first channel:
+
+1. Copy the plugin to a folder that only root can write, for example
+   `/usr/local/lib/pullgate/plugins/channel-example`, mode 0755.
+2. Add it to `/etc/pullgate/plugins.toml` (mode 0644):
+
+   ```toml
+   [[plugin]]
+   id = "example.chat/channel-example"
+   type = "channel"
+   path = "/usr/local/lib/pullgate/plugins/channel-example"
+   version = "1.0.0"
+   sha256 = "…"                # sha256sum of the file
+   user = "pullgate"           # the listener user; pullgate-NAME for a later channel
+   ```
+
+3. Stop the channel, and remove the state of the old plugin:
+   `systemctl stop pullgate-listen.service` and
+   `rm -f /var/lib/pullgate-listener/state.json`.
+4. Put the secret of the new channel in `/etc/pullgate/bot-token` (root,
+   mode 0600; the name is the same for every plugin; an empty file when it
+   needs no secret).
+5. In `listener.toml`, change the `[[channel]]` and its approvers. The
+   plugin says which settings it knows and what the ID of a person is:
+
+   ```toml
+   [[channel]]
+   name = "example"
+   plugin = "example.chat/channel-example"
+   [channel.settings]
+   server = "https://chat.example.com"
+
+   [[approver]]
+   name = "owner"
+   channel = "example"
+   id = "@owner:chat.example.com"
+   update = true
+   ```
+
+6. `systemctl start pullgate-listen.service`, then
+   `pullgate listener accept` and `pullgate doctor`. For a question that
+   was open, run `pullgate status NAME --ask-again`.
+
+To update the plugin, stop the channel first, or the old one still counts
+until its next start: `systemctl stop pullgate-listen.service`, replace the
+file, change `version` and `sha256` in `/etc/pullgate/plugins.toml`, then
+`systemctl start pullgate-listen.service` and `pullgate doctor`.
+
+pullgate checks the plugin (its file, SHA-256 and type) at each start of
+the channel and before each question and decision. When a check fails, it
+asks nothing there and applies nothing. What the channel wrote is removed,
+and its open questions are closed; after the fix, pullgate asks about the
+commit again.
+
+If you no longer trust a plugin: stop its unit, take its `[[plugin]]` out of
+`plugins.toml`, and start each root unit once: `pullgate-run@NAME.service`
+of each instance, `pullgate-update.service`, `pullgate-reboot.service` and
+`pullgate-add.service`. For a first channel each start fails, and that is
+right: it closes the questions that the plugin has seen, and removes what
+it wrote. When such a start does not fail, or the journal says `busy`,
+another start was still at work: start the unit again.
+
+`pullgate approver pair` works only with Telegram: for another channel,
+write the `[[approver]]` by hand. How to write a channel plugin: DESIGN.md
+section 30, "Another channel plugin".
+
 ## GitHub deployments (optional)
 
 If the config repo is on GitHub, pullgate can post each apply to it as a
@@ -1944,6 +2014,10 @@ Each entry has a full ID, the type, the path, the version, the SHA-256 of
 the file, a timeout, an output limit and the user of each operation.
 Before each call, root checks the file (owner, mode, folders) and its
 SHA-256; a changed file does not run. A commit never chooses a plugin.
+Keep this file correct: while pullgate cannot read it, or one entry is
+wrong, it asks nothing and applies nothing, also with only Telegram and
+also for `/update`, because an entry may replace the Telegram channel. Run
+`pullgate doctor` after each change. No file at all is fine.
 
 The plugins that pullgate ships need no entry: they are the pullgate
 binary itself, and `pullgate update` updates them with it. Add an entry
@@ -1958,7 +2032,8 @@ The rules: [DESIGN.md section 27](DESIGN.md#27-plugins-etcpullgatepluginstoml).
 The shipped plugins are the sinks `sink-http` and `sink-github`, the
 verifiers `verify-gh` and `verify-sigstore`, the release source
 `source-github`, and the approval channel `channel-telegram` (the
-Telegram listener as a plugin, DESIGN.md section 30). A channel runs as
+Telegram listener as a plugin, DESIGN.md section 30; for another one see
+"Another channel than Telegram" above). The first channel runs as
 the listener user (`updates.listener_user` of `listener.toml`, default
 `pullgate`), and no other plugin may run as that user. A verifier checks the evidence of a download (a
 recipe or a release), for example a Sigstore bundle, against a policy of
@@ -2276,6 +2351,10 @@ read the bot token or other files of `C:\ProgramData\pullgate`, so put all
 code in the one script. `check_sandbox`, `check_network`, `check_memory` and
 `check_tasks` do not work on Windows. On a PC in a Windows domain, `check`
 and `summary` do not run.
+
+The first cmdlet of a script (for example `Write-Output`) can take long on a
+PC with many PowerShell modules: about 22 seconds on a CI runner, in each run
+of `check` and of `summary`. `check_timeout` counts this time.
 
 Its listener runs as part of the SYSTEM agent.
 
