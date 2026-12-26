@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
 
@@ -137,6 +138,9 @@ func checkExportPath(path, mode string) error {
 		return fmt.Errorf("the commit contains a symlink at %q. Fix: replace the symlink with a regular file", path)
 	}
 	for _, part := range strings.Split(path, "/") {
+		if len(utf16.Encode([]rune(part))) > 255 {
+			return fmt.Errorf("a name is too long for Windows. Fix: make it shorter in the repo: %q", path)
+		}
 		if !winsecure.ValidPathPart(part) || strings.ContainsRune(part, '~') {
 			return fmt.Errorf("the commit contains a path Windows cannot safely export: %q. Fix: rename the path", path)
 		}

@@ -54,6 +54,7 @@ func NewAt(t testing.TB, d string) *Remote {
 	r := &Remote{t: t, Bare: filepath.Join(d, "remote.git"), Work: filepath.Join(d, "work")}
 	r.git(d, "init", "--quiet", "--bare", "--initial-branch=main", r.Bare)
 	r.git(d, "init", "--quiet", "--initial-branch=main", r.Work)
+	r.git(r.Bare, "config", "receive.autogc", "false") // a push does not take the environment to the bare repo
 	return r
 }
 
@@ -63,6 +64,9 @@ func (r *Remote) git(dir string, args ...string) string {
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
 		"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null",
+		// No cleanup in the background: its lock files come and go while
+		// the test looks at the repo.
+		"GIT_CONFIG_COUNT=2", "GIT_CONFIG_KEY_0=maintenance.auto", "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=gc.auto", "GIT_CONFIG_VALUE_1=0",
 		"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
 		"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com")
 	out, err := cmd.CombinedOutput()

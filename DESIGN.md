@@ -282,6 +282,16 @@ or `..` part, or one that is broken (`"gate/[a"`), can match no path:
   `pullgate status` and the journal of each run name it. A later release
   refuses it.
 
+On macOS and Windows a pattern matches in any letter case, because the
+volumes there usually take `Gate/a` and `gate/a` for one file: a commit
+with `Ansible.cfg` gives the warning for `"ansible.cfg"`. The match may give
+a warning for a name that is another file; those names come after the ones
+that match as written. A commit with two names that are one file on the
+host is refused, with a notice (section 6). On macOS, some letters have two
+forms that are one name (`é`, `й`, `が`, all of Korean): pullgate does not
+compare these forms, so use only `a-z`, `0-9` and `. _ -` in a pattern
+there.
+
 `"gate"` alone matches only a file of that name. When it is a folder of
 the applied commit, doctor has a note. Doctor also has a note for a
 pattern with `{a,b}`, a leading `!`, a space at an end, or the name of
@@ -414,7 +424,9 @@ reads `git ls-tree -r -l -z --full-tree SHA` and then each blob with
 `git cat-file --batch`. It writes the files itself:
 
 - Each path part must not be empty, `.`, `..` or `.git` (in any case), and
-  must not hold a NUL. A bad path stops the export.
+  must not hold a NUL. A bad path stops the export. So do two names that
+  are one file on the volume of the host (macOS, Windows), and a name that
+  is too long for the host.
 - Regular files are written 0444 (0555 when the git mode is 100755), with
   `O_CREAT|O_EXCL|O_NOFOLLOW`, inside directories that pullgate made in this
   export. A repeated name, or a path below a file or a symlink of the tree,
@@ -422,7 +434,8 @@ reads `git ls-tree -r -l -z --full-tree SHA` and then each blob with
 - Symlinks (mode 120000) are written as symlinks. pullgate never follows a
   symlink of a tree. A symlink whose target is absolute or holds `..` gets a
   warning in the question; with `refuse_symlinks = true` it stops the
-  export. A command that reads the tree must not follow symlinks blindly.
+  export. A symlink with no target, or whose target holds a NUL or has more
+  than 4096 bytes, always stops it. A command that reads the tree must not follow symlinks blindly.
 - Submodules (mode 160000) are skipped and listed in the question as a
   warning.
 - The export stops when the tree has more than `max_files` entries or more
@@ -1798,8 +1811,12 @@ so a host that reaches GitHub only through a proxy can still update
 `no_proxy`, with the values that curl would pick; `all_proxy` becomes
 `https_proxy` and `http_proxy`, because gh does not know it) and no other
 variable of its environment: gh gets the trusted root of Sigstore online.
-A value that is not a plain proxy URL is refused, and the login of the
-proxy is removed from the errors of gh. Recipe fetches give gh no proxy
+source-github and `verify-release` refuse a value that is not a plain
+proxy URL, or that curl in `install.sh` would refuse and print, or skip
+(a part of the login could end up in the host or in an error), with an error
+that names the variable and does not show the value. The login of the
+proxy is removed from the errors of gh, and source-github shows only the
+status of a proxy that refuses, never its text. Recipe fetches give gh no proxy
 (section 19).
 These steps have 8 minutes and `install.sh` then 12: together the 20
 minutes that `install.sh` had for its downloads before. Without
@@ -1877,7 +1894,10 @@ Then:
   error of this host or a release that is not genuine: gh needs the
   network for it, and its errors have no stable form. For `/update`, the warning comes each time.
 - **No answer from GitHub** (before the download): a log line; for
-  `/update`, a notice. A build from the source (`pullgate dev`) does
+  `/update`, a notice. **A proxy setting that is not a proxy URL**: a
+  notice that names the variable, for each `/update`, and also from the
+  timer, at most once in 23 hours: until it is fixed, no notice of a
+  security release can come. A build from the source (`pullgate dev`) does
   nothing and says so: it cannot know which release is newer.
 
 At most one `/update` per minute is acted on (`check_at` in root's state).
@@ -1913,6 +1933,9 @@ by hand), it closes the question.
 **Root's state**, `/var/lib/pullgate/_update/state.json` (root, 0600):
 `question` (id, code, version, sha256, asked, expires), `notified` and
 `warned` (release → time of its last notice), `check_at`, `check_note`,
+`proxy_note` (the time of the last notice of a wrong proxy setting; gone
+when the setting is right again, because an older pullgate refuses a state
+with a field that it does not know),
 and `in_progress` (version, from, started) while an update runs.
 
 **Apply.** `pullgate update` takes the lock (`_update/lock`; every

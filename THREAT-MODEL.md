@@ -391,7 +391,10 @@ changed" for them. A `watch` pattern that can match no path (`"gate/"`,
 `"gate/[a"`) would give no warning, so a new config with one is refused,
 and in a config that is there already it is read as the folder that it
 names, with a line in every question and a problem in doctor (DESIGN.md
-section 5). The listener's owner ID and chat ID are in a separate
+section 5). On macOS and Windows a pattern matches in any letter case, as
+the volumes there do. What is left on macOS: some letters have two forms
+that are one name there (`é`, `й`, `が`), so a pattern should have only
+`a-z`, `0-9` and `. _ -`. The listener's owner ID and chat ID are in a separate
 file that `apply` should not touch.
 
 Local doctor compares bootstrap-owned files and instance modes with the
@@ -737,7 +740,13 @@ with `env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh install.sh`. The proxy
 variables stay on purpose: TLS and the attestation protect what comes
 through a proxy. `verify-release` gives them to gh, and nothing else of
 its environment; a proxy can stop the check, and then nothing is
-installed. The old binary runs once, as root, to print its version; only
+installed. `pullgate update` refuses a value that is not a plain proxy
+URL, or that curl would refuse and print, or skip: it never goes out with
+no proxy, and it tells the owner which variable is wrong and never its
+value. When a proxy refuses, the error has
+only its status, never its text. What is left: a proxy whose answer Go
+cannot read can put text into the journal, also the login, which it knows
+already. The old binary runs once, as root, to print its version; only
 root can change it, so this gives nothing new to an attacker. The script
 restarts nothing.
 

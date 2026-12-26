@@ -41,6 +41,7 @@ import (
 	"github.com/code6x/pullgate/internal/source/sourcegithub"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
+	"github.com/code6x/pullgate/internal/verify/verifygh"
 )
 
 // RootPath is the PATH of every program root runs here, as in install.sh.
@@ -54,8 +55,16 @@ const QuestionTTL = 12 * time.Hour
 const CheckInterval = time.Minute
 
 // RepeatSecurity is how often the notice of a security release comes
-// again, until it is installed.
+// again, until it is installed, and that of a wrong proxy setting.
 const RepeatSecurity = 23 * time.Hour
+
+// recent says if a notice of the time last is younger than RepeatSecurity.
+// A time after now is not: the clock was ahead then, and the notice would
+// stay away until it is there again.
+func recent(now, last time.Time) bool {
+	d := now.Sub(last)
+	return d >= 0 && d < RepeatSecurity
+}
 
 // Limits of the programs that root runs here.
 const (
@@ -308,6 +317,13 @@ func (u *Updater) getRelease(ctx context.Context, version string) (string, strin
 	ctx, cancel := context.WithTimeout(ctx, sourceTimeout)
 	defer cancel()
 	c, id, ref := u.source()
+	if id == source.GitHub {
+		// Before the first request, and with the variables that gh gets too:
+		// so the reason names the variable, not GitHub or the release.
+		if err := verifygh.CheckProxy(); err != nil {
+			return "", "", err
+		}
+	}
 	rel, err := source.Resolve(ctx, c, id, source.ResolveIn{Ref: ref, Version: version})
 	if err != nil {
 		return "", "", fmt.Errorf("%w. Fix: check that this host reaches GitHub, then send /update", err)
@@ -767,7 +783,24 @@ func (u *Updater) look(ctx context.Context, st *State, requested bool) (Result, 
 	}
 	f := u.checkRelease(ctx)
 	now := u.now()
+	badProxy := errors.As(f.Err, &sourcegithub.BadProxy{})
+	if !badProxy && !st.ProxyNote.IsZero() {
+		st.ProxyNote = time.Time{}
+		if err := u.save(st); err != nil {
+			return "", err
+		}
+	}
 	switch {
+	case badProxy:
+		// It stays until somebody fixes it, and until then no notice of a
+		// security release comes: the timer says it too.
+		u.Log.Warn("could not look for a new release", "reason", f.Reason)
+		if !requested && recent(now, st.ProxyNote) {
+			return ResChecked, nil
+		}
+		st.ProxyNote = now
+		u.notice("Could not look for a new release: " + message.Code(f.Reason) + "." + logHint)
+		return ResChecked, u.save(st)
 	case f.Err != nil && !f.Fetched:
 		// The network, GitHub, or this host: no release to name.
 		u.Log.Warn("could not look for a new release", "err", f.Err, "reason", f.Reason)
@@ -843,7 +876,7 @@ func (u *Updater) look(ctx context.Context, st *State, requested bool) (Result, 
 		st.Notified = map[string]time.Time{}
 	}
 	last, done := st.Notified[f.Version]
-	if done && (!f.Security || now.Sub(last) < RepeatSecurity) {
+	if done && (!f.Security || recent(now, last)) {
 		return ResChecked, nil
 	}
 	st.Notified[f.Version] = now
