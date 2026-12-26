@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/sink"
+	"github.com/code6x/pullgate/internal/sink/sinkgithub"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -218,5 +220,139 @@ func TestApplySummaryBeforeAReboot(t *testing.T) {
 	}
 	if s := f.lastSummary(); s == nil || s.Deployment != f.state().InProgress.Deployment {
 		t.Fatalf("the record names the deployment of the staged apply: %+v", s)
+	}
+}
+
+const summarySink = "\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-slow\"\nsummary = true\n"
+
+// summaryEvents are the events of the sink hooks that have a summary.
+func summaryEvents(t *testing.T, f *fixture) string {
+	t.Helper()
+	var l []sink.Event
+	for _, e := range queuedEvents(t, f) {
+		if e.Data.Summary != nil {
+			l = append(l, e)
+		}
+	}
+	return eventNames(l)
+}
+
+// TestSummaryInTheEvents: only the event that ends the apply has the
+// summary, and never the one of an apply before or of a rollback.
+func TestSummaryInTheEvents(t *testing.T) {
+	f := newFixture(t, `on_failure = "rollback"`, summarySink)
+	if r, _ := f.askAndApply("first", "one", map[string]string{"apply-summary": goodSummary}); r != Applied {
+		t.Fatalf("apply: %s", r)
+	}
+	if got := summaryEvents(t, f); got != "applied" {
+		t.Fatalf("events with a summary: %s", got)
+	}
+	if r, _ := f.askAndApply("bad", "two", map[string]string{"fail-health": "1"}); r != RolledBack {
+		t.Fatalf("apply: %s", r)
+	}
+	if got := summaryEvents(t, f); got != "applied failed(rolling_back)" {
+		t.Fatalf("events with a summary: %s", got)
+	}
+	// The next apply writes none, so its event has none.
+	if r, _ := f.askAndApply("third", "three", map[string]string{"fail-health": "", "apply-summary": ""}); r != Applied && r != RolledBack {
+		t.Fatalf("apply: %s", r)
+	}
+	if got := summaryEvents(t, f); got != "applied failed(rolling_back)" {
+		t.Fatalf("events with a summary: %s", got)
+	}
+}
+
+// TestSummaryInBroken: a failed rollback is another deployment, so its
+// broken has no summary; a failed fix forward has the one of its apply.
+func TestSummaryInBroken(t *testing.T) {
+	f := newFixture(t, `on_failure = "rollback"`, summarySink)
+	f.applyNew("one")
+	f.touch("fail-rollback")
+	if r, _ := f.askAndApply("bad", "two", map[string]string{"fail-health": "1", "apply-summary": goodSummary}); r != RollbackError {
+		t.Fatalf("apply: %s", r)
+	}
+	if got := eventNames(queuedEvents(t, f)); !strings.HasSuffix(got, "broken(rollback_failed)") {
+		t.Fatalf("events: %s", got)
+	}
+	if got := summaryEvents(t, f); got != "failed(rolling_back)" {
+		t.Fatalf("events with a summary: %s", got)
+	}
+	f.askAndApply("still bad", "three", nil)
+	if got := summaryEvents(t, f); got != "failed(rolling_back) failed(broken) broken(fix_forward)" {
+		t.Fatalf("events with a summary: %s", got)
+	}
+}
+
+// TestBadSummaryIsNotInTheEvents: a summary that root dropped, and a
+// record that somebody broke, are in no event, and the event goes out.
+func TestBadSummaryIsNotInTheEvents(t *testing.T) {
+	f := newFixture(t, ``, summarySink)
+	log := f.logTo()
+	if r, _ := f.askAndApply("first", "one", map[string]string{"apply-summary": `{"version":1,"hunter2"`}); r != Applied {
+		t.Fatalf("apply: %s", r)
+	}
+	if got := eventNames(queuedEvents(t, f)); !strings.HasSuffix(got, " applied") || summaryEvents(t, f) != "" {
+		t.Fatalf("events: %s", got)
+	}
+	if err := os.WriteFile(f.env.Dir.ApplySummaryFile(), []byte("hunter2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if s := f.env.eventSummary(sink.Applied, "d1"); s != nil {
+		t.Fatalf("a broken record: %+v", s)
+	}
+	if !strings.Contains(log.String(), "the event has no summary") || strings.Contains(log.String(), "hunter2") {
+		t.Fatalf("the log:\n%s", log)
+	}
+}
+
+// TestSummaryAcrossAReboot: applied comes from health after the boot, and
+// has the summary of the apply that was staged.
+func TestSummaryAcrossAReboot(t *testing.T) {
+	f := newFixture(t, ``, summarySink)
+	withReboot(f, "")
+	f.prepend("apply.sh", `if [ -e "$PULLGATE_TREE/stage" ]; then cat "$PULLGATE_TREE/apply-summary" > "$PULLGATE_SUMMARY_FILE"; fi`)
+	f.applyNew("one")
+	f.commit("second", "two", map[string]string{"apply-summary": goodSummary, "stage": "1"})
+	f.run()
+	f.tap(f.ask().Code, "apply")
+	if r := f.apply(); r != Staged {
+		t.Fatalf("apply: %s", r)
+	}
+	f.boot(2)
+	if r := f.afterBoot(); r != Applied {
+		t.Fatalf("after the boot: %s", r)
+	}
+	if got := summaryEvents(t, f); got != "applied" {
+		t.Fatalf("events with a summary: %s", got)
+	}
+}
+
+// TestSummaryOnGitHub: from the file of apply to the status on GitHub,
+// with the shipped sink; off by default, and never with the old [github]
+// block.
+func TestSummaryOnGitHub(t *testing.T) {
+	const files = `{"version":1,"ok":1,"changed":2,"failed":1,"skipped":0,"changed_steps":["SHOWN-NOWHERE"],"failed_steps":["db : start"]}`
+	for _, on := range []bool{false, true} {
+		f := newGH(t, ``, "")
+		if on {
+			// newGH makes the old block. The same sink with summary = true.
+			setup := f.setup
+			f.setup = func(e *Env) {
+				setup(e)
+				e.Cfg.Sinks[0].Summary = true
+			}
+			f.load()
+		} else if f.env.Cfg.Sinks[0].Summary {
+			t.Fatal("the old [github] block has no summary")
+		}
+		if r, _ := f.askAndApply("first", "one", map[string]string{"fail-apply": "1", "apply-summary": files}); r != Held {
+			t.Fatalf("apply: %s", r)
+		}
+		sha := f.lastSummary().SHA
+		desc := sinkgithub.DescHeld
+		if on {
+			desc += "; " + f.lastSummary().Summary.Counts() + ": db : start"
+		}
+		f.want(create(sha), started(sha), post(sinkgithub.Failure, sha, desc))
 	}
 }

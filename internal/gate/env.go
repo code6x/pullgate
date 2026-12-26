@@ -119,6 +119,7 @@ func (e *Env) emit(name string, d sink.Data) {
 		e.openEvents()
 	}
 	if e.events != nil {
+		d.Summary = e.eventSummary(name, d.Deployment)
 		e.events.Emit(name, d)
 	}
 }

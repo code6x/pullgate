@@ -94,25 +94,35 @@ func parseSummary(b []byte) (*Summary, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, errors.New("there is more after the JSON object")
 	}
-	if f.Version != 1 {
-		return nil, errors.New("its version is not 1")
-	}
 	for _, c := range []struct {
 		key string
 		n   *int
 	}{{"ok", f.OK}, {"changed", f.Changed}, {"failed", f.Failed}, {"skipped", f.Skipped}} {
-		if c.n == nil || *c.n < 0 || *c.n > maxSummaryCount {
-			return nil, fmt.Errorf("the count %s is missing or not from 0 to %d", c.key, maxSummaryCount)
+		if c.n == nil {
+			return nil, fmt.Errorf("the count %s is missing", c.key)
 		}
 	}
-	s := &Summary{Version: 1, OK: *f.OK, Changed: *f.Changed, Failed: *f.Failed, Skipped: *f.Skipped, ChangedSteps: f.ChangedSteps, FailedSteps: f.FailedSteps}
-	if err := s.checkSteps(); err != nil {
+	s := &Summary{Version: f.Version, OK: *f.OK, Changed: *f.Changed, Failed: *f.Failed, Skipped: *f.Skipped, ChangedSteps: f.ChangedSteps, FailedSteps: f.FailedSteps}
+	if err := s.Check(); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *Summary) checkSteps() error {
+// Check checks the version, the counts and the names. A sink plugin calls
+// it again before it posts them.
+func (s *Summary) Check() error {
+	if s.Version != 1 {
+		return errors.New("its version is not 1")
+	}
+	for _, c := range []struct {
+		key string
+		n   int
+	}{{"ok", s.OK}, {"changed", s.Changed}, {"failed", s.Failed}, {"skipped", s.Skipped}} {
+		if c.n < 0 || c.n > maxSummaryCount {
+			return fmt.Errorf("the count %s is not from 0 to %d", c.key, maxSummaryCount)
+		}
+	}
 	for _, l := range []struct {
 		key   string
 		names []string
