@@ -205,8 +205,10 @@ has no name in the report: run the dry run by hand to see it. A line that
 stands for more than one task of a host says how many, for example `web /
 install {{ pkg }} (2 tasks)`. When one of them is fixed and another one
 changes at the same time, the text stays the same, and no new notice
-comes. With `strategy: free`, more than one host and a loop, the number
-can differ from run to run, and then the same drift gives a new notice.
+comes. With `strategy: free` or `host_pinned`, more than one host and a
+loop, the number can differ from run to run, and then the same drift gives
+a new notice; there, the report of a drift may also miss a task that failed,
+was ignored and reports `changed`.
 
 Still, never put a secret variable in a `name:`: Ansible writes the filled
 in name to its output, and `apply` writes that to the journal.
