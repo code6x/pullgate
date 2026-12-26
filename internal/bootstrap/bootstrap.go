@@ -726,7 +726,7 @@ func writeOwned(path string, data []byte, mode os.FileMode, gid int) error {
 
 // GitHubKnownHosts is the ed25519 host key of github.com, as GitHub
 // publishes it. Its fingerprint is GitHubFingerprint.
-const GitHubKnownHosts = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
+const GitHubKnownHosts = gitx.GitHubKnownHosts
 
 // GitHubFingerprint is the fingerprint that GitHub publishes for it.
 const GitHubFingerprint = "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"

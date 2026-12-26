@@ -10,7 +10,9 @@ import (
 	"strings"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/hostconfig"
 	"github.com/code6x/pullgate/internal/instances"
+	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 )
@@ -63,6 +65,47 @@ func (e *Env) writeView(t *trees, tag string) (string, error) {
 		return "", err
 	}
 	return p, nil
+}
+
+// configHost is this host, for the config instance.
+func (e *Env) configHost() hostconfig.Host {
+	return hostconfig.Host{Etc: filepath.Dir(e.Cfg.Path), State: filepath.Dir(e.Dir.Path), UID: e.UID, Now: e.now()}
+}
+
+// writeConfigView writes the config of the host for the check and the
+// summary of the config instance (DESIGN.md section 38), and returns its
+// path and its hash. The check group can read it: HostView refuses a
+// config with a secret.
+func (e *Env) writeConfigView(t *trees, tag string) (string, string, error) {
+	v, err := hostconfig.HostView(e.configHost(), e.Cfg)
+	if err != nil {
+		return "", "", err
+	}
+	p := filepath.Join(t.dir, tag+"-config.json")
+	if err := os.WriteFile(p, v.Encode(), 0o444); err != nil { //nolint:gosec // read-only data for the commands
+		return "", "", err
+	}
+	return p, v.Hash(), nil
+}
+
+// configToken binds the question to the view of the host and to the
+// warnings of the summary, which are the lines that the owner reads.
+func (e *Env) configToken(view, summary string) string {
+	warns, _ := message.SplitWarnings(summary)
+	return hostconfig.Token(view, warns)
+}
+
+// sameConfig: the config of the host is still the one that the question
+// showed. The apply command looks again, under the lock.
+func (e *Env) sameConfig(token string) error {
+	v, err := hostconfig.HostView(e.configHost(), e.Cfg)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(token, v.Hash()+"-") {
+		return errors.New("the config of this host changed after the question, so the old values of the question are not true any more")
+	}
+	return nil
 }
 
 func (e *Env) showRecipe(show func(string, string)) {
