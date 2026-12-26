@@ -4130,7 +4130,8 @@ path or `file:`), `sha`, `old_sha`,
 whose decision root took. It is the label that the owner chose in
 `listener.toml`, never the person's ID in a channel, and it is empty for
 `mode = "auto"`. The data never holds
-the output of a command, a secret, or a path of the host.
+the output of a command (but for the names in `summary`, below), a
+secret, or a path of the host.
 
 `summary` is in the data only for a sink with `summary = true` (off by
 default), and only in `applied`, `failed` and `broken` (after a fix
