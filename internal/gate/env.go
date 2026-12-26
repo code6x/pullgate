@@ -45,6 +45,13 @@ type Env struct {
 	Log         *slog.Logger
 	CmdOut      io.Writer // where the output of apply and health goes (the journal)
 	Now         func() time.Time
+	// viewSHA binds the question of this process, or, in an apply, the
+	// approval of the owner, to the host's config and to the lines that the
+	// question showed. Only for the config instance (DESIGN.md section 38).
+	viewSHA string
+	// RestoreConfig puts the old config back after a failed or killed
+	// apply of the config instance. pullgate run and apply set it.
+	RestoreConfig func(ctx context.Context) error
 	// ReceiptWait is how long a run waits for the receipt of a new
 	// question: 0 is DefaultReceiptWait, below 0 is no wait (tests).
 	ReceiptWait time.Duration
@@ -161,10 +168,26 @@ func (e *Env) configChanged() bool {
 	if err == nil {
 		sum := sha256.Sum256(b)
 		if hex.EncodeToString(sum[:]) == e.Cfg.SHA256 {
-			return false
+			return e.listenerChanged()
 		}
 	}
 	e.Log.Info("busy: the config changed after this start read it; the next start reads it again", "file", e.Cfg.Path)
+	return true
+}
+
+// listenerChanged is configChanged for listener.toml, which says who may
+// approve. Only on Linux: the agent of macOS reads it once.
+func (e *Env) listenerChanged() bool {
+	if runtime.GOOS != "linux" || e.listener == nil || e.listener.SHA256 == "" {
+		return false
+	}
+	b, err := os.ReadFile(e.listener.Path)
+	if err == nil {
+		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) == e.listener.SHA256 {
+			return false
+		}
+	}
+	e.Log.Info("busy: listener.toml changed after this start read it; the next start reads it again", "file", e.listener.Path)
 	return true
 }
 
@@ -189,6 +212,8 @@ type cmdEnv struct {
 	Report                                      string // PULLGATE_REPORT_FILE; only for apply
 	Summary                                     string // PULLGATE_SUMMARY_FILE; only for apply
 	Instances                                   string // PULLGATE_INSTANCES_FILE; only for a manager
+	Config                                      string // PULLGATE_CONFIG_FILE; only for the config instance
+	ConfigSHA                                   string // PULLGATE_CONFIG_SHA256; only for apply of the config instance
 	Rollback                                    bool
 	Drift                                       bool // PULLGATE_DRIFT=1; only for the drift command
 	Reapply                                     bool // PULLGATE_REAPPLY=1; apply and health of the same commit again
@@ -218,6 +243,12 @@ func (e *Env) environ(c cmdEnv) []string {
 	}
 	if c.Instances != "" {
 		env = append(env, "PULLGATE_INSTANCES_FILE="+c.Instances)
+	}
+	if c.Config != "" {
+		env = append(env, "PULLGATE_CONFIG_FILE="+c.Config)
+	}
+	if c.ConfigSHA != "" {
+		env = append(env, "PULLGATE_CONFIG_SHA256="+c.ConfigSHA)
 	}
 	if c.Drift {
 		env = append(env, "PULLGATE_DRIFT=1")
@@ -310,6 +341,7 @@ type prepared struct {
 	env   cmdEnv
 	files []string
 	tree  *gitx.Tree
+	view  string // the hash of the host's config; only for the config instance
 }
 
 // prepare exports sha (and old, if set) into t under the name tag, and
@@ -370,6 +402,11 @@ func (e *Env) prepare(ctx context.Context, t *trees, tag, sha, old string) (*pre
 	if e.Cfg.Instances != nil {
 		if p.env.Instances, err = e.writeView(t, tag); err != nil {
 			return nil, err
+		}
+	}
+	if e.Cfg.Config != nil {
+		if p.env.Config, p.view, err = e.writeConfigView(t, tag); err != nil {
+			return nil, fmt.Errorf("the config of this host cannot be compared with the commit: %w", err)
 		}
 	}
 	return p, nil

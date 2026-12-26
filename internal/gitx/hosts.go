@@ -12,6 +12,10 @@ import (
 	"strings"
 )
 
+// GitHubKnownHosts is the ed25519 host key of github.com, as GitHub
+// publishes it.
+const GitHubKnownHosts = "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n"
+
 // Fingerprints are the SHA256 fingerprints of the keys in a known_hosts
 // text, one "type fingerprint" per key. A line that is not a key is an error.
 // A line is read as ssh reads it: only a space and a tab end a field. So a

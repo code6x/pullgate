@@ -27,6 +27,7 @@ import (
 	"github.com/code6x/pullgate/internal/enroll"
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/hostcheck"
+	"github.com/code6x/pullgate/internal/hostconfig"
 	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/manager"
 	"github.com/code6x/pullgate/internal/passkey"
@@ -37,6 +38,7 @@ import (
 	"github.com/code6x/pullgate/internal/sink/firstparty"
 	"github.com/code6x/pullgate/internal/source"
 	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram"
 	"github.com/code6x/pullgate/internal/verify"
 	"github.com/code6x/pullgate/internal/verify/verifygh"
@@ -410,6 +412,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return usageErr(stderr, "unknown arguments after pullgate "+cmd+" "+name)
 		}
 		log = log.With("instance", name, "step", cmd)
+		if cmd != "status" {
+			// Before any config is read (DESIGN.md section 38).
+			if err := endConfigChange(ctx, log, cmd, name, *configDir, *stateDir, euid, startUnit); err != nil {
+				log.Error("a change of the config of this host was cut off, and its old files are not back; nothing runs before that", "err", err)
+				return 1
+			}
+		}
 		cfg, err := config.Load(*configDir, name, euid)
 		if err != nil {
 			log.Error("config", "err", err)
@@ -443,6 +452,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		if cmd == "run" || cmd == "apply" {
 			// After each apply and rollback (DESIGN.md section 32).
+			env.RestoreConfig = func(ctx context.Context) error {
+				return hostconfig.Restore(ctx, configHost(*configDir, *stateDir, euid), hostconfig.Systemctl(doctor.Systemctl), sayTo(stderr))
+			}
 			env.HostCheck = hostCheckHook(log, *configDir, *stateDir, name, euid)
 		}
 		switch cmd {
@@ -509,6 +521,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "config":
 		return configCmd(rest[1:], stdout, stderr)
+	case config.HostConfigCommand:
+		return hostConfigCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
 	case "instances":
 		return instancesCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
 	case "channel-wake":
@@ -595,6 +609,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "recipe":
 		if len(rest) >= 3 && (rest[1] == "update" || rest[1] == "use") {
+			if n, err := state.ConfigJournal(*stateDir); euid == 0 && (err != nil || n != "") {
+				if err == nil {
+					err = fmt.Errorf("a change of the config of this host is not done. Nothing was written. Fix: run systemctl start pullgate-apply@%s.service, then run this again", n)
+				}
+				_, _ = fmt.Fprintf(stderr, "pullgate recipe %s: %v\n", rest[1], err)
+				return 1
+			}
 			return recipeUpdate(ctx, log, rest[1:], *configDir, euid, stdout, stderr)
 		}
 		if len(rest) < 3 || rest[1] != "fetch" {

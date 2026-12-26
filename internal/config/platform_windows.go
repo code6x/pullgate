@@ -31,6 +31,9 @@ func validatePlatform(c *Instance) error {
 	if len(c.Sinks) > 0 {
 		return c.errf("[[sink]]", "sinks work only on Linux. Fix: remove the [[sink]] blocks")
 	}
+	if c.Config != nil {
+		return c.errf("[config]", "a config instance works only on Linux. Fix: remove the [config] block")
+	}
 	if c.GitHub != nil {
 		return c.errf("[github]", "GitHub deployment reports work only on Linux. Fix: remove the [github] block")
 	}

@@ -279,6 +279,10 @@ type Instance struct {
 	// manager, which adds instances from its folder of the host repo
 	// (DESIGN.md section 23). nil: an ordinary instance.
 	Instances *Instances `toml:"instances"`
+	// Config is the optional [config] block: this instance changes the
+	// config of the host itself, from a folder of the host repo (DESIGN.md
+	// section 38). nil: an ordinary instance.
+	Config *HostConfig `toml:"config"`
 	// Sinks are the optional [[sink]] blocks: the plugins that get the
 	// lifecycle events of this instance (DESIGN.md section 28).
 	Sinks []Sink `toml:"sink"`
@@ -329,6 +333,68 @@ type Instances struct {
 	// TestServer allows recipe URLs on http://127.0.0.1:PORT: only for
 	// tests with a fake release server.
 	TestServer bool `toml:"test_server,omitempty"`
+}
+
+// HostConfig is the [config] block of the config instance: what a commit
+// may do that weakens the gate. Only root changes it.
+type HostConfig struct {
+	// AllowAuto names the instances that a commit may set to
+	// mode = "auto", or point at another repo while they are in it.
+	AllowAuto []string `toml:"allow_auto"`
+	// AllowEmptyWatch names those whose [watch] paths a commit may empty.
+	AllowEmptyWatch []string `toml:"allow_empty_watch"`
+	// AllowHostCheckOff lets a commit turn [host_check] or its heartbeat
+	// off.
+	AllowHostCheckOff bool `toml:"allow_host_check_off"`
+}
+
+// HostConfigCommand is the subcommand of pullgate that the config instance
+// runs: pullgate host-config check|summary|apply|health.
+const HostConfigCommand = "host-config"
+
+// validateHostConfig: a config instance has no way to change the gate
+// without a tap on a question that shows everything.
+func (c *Instance) validateHostConfig() error {
+	h := c.Config
+	if h == nil {
+		return nil
+	}
+	const what = "the config instance ([config], DESIGN.md section 38)"
+	cmd := &c.Commands
+	for k, argv := range map[string][]string{"check": cmd.Check, "summary": cmd.Summary, "apply": cmd.Apply, "health": cmd.Health} {
+		if len(argv) != 3 || argv[1] != HostConfigCommand || argv[2] != k {
+			return c.errf("[commands] "+k, "%s runs only pullgate's own commands. Fix: set %s = [\"/usr/local/bin/pullgate\", \"%s\", \"%s\"]", what, k, HostConfigCommand, k)
+		}
+		if argv[0] != cmd.Apply[0] {
+			return c.errf("[commands] "+k, "the four commands of %s must be one program. Fix: use /usr/local/bin/pullgate in each", what)
+		}
+	}
+	switch {
+	case c.Mode != ModeAsk && c.Mode != ModeOff:
+		return c.errf("mode", "%s always asks. Fix: set mode = \"ask\"", what)
+	case c.OnFailure != OnFailurePause:
+		return c.errf("on_failure", "%s puts the old files back itself. Fix: set on_failure = \"pause\"", what)
+	case c.Repo.Dir == "":
+		return c.errf("[repo] dir", "%s needs the folder with listener.toml. Fix: set dir = \"pullgate\"", what)
+	case !cmd.SummaryRequired:
+		return c.errf("[commands] summary_required", "%s shows its changes in the summary. Fix: set summary_required = true", what)
+	case len(cmd.Drift) > 0 || len(cmd.Reboot) > 0:
+		return c.errf("[commands]", "%s has no drift and no reboot command. Fix: remove them", what)
+	case c.Instances != nil:
+		return c.errf("[instances]", "%s cannot be a manager too. Fix: use two instances", what)
+	case c.Promotion != nil:
+		return c.errf("[promotion]", "%s does not wait for another host. Fix: remove it", what)
+	case c.Limits.AllowOlder:
+		return c.errf("[limits] allow_older", "%s goes only forward. Fix: remove it", what)
+	}
+	for k, l := range map[string][]string{"allow_auto": h.AllowAuto, "allow_empty_watch": h.AllowEmptyWatch} {
+		for _, n := range l {
+			if !ValidName(n) || n == c.Name {
+				return c.errf("[config] "+k, "%q is not the name of another instance. Fix: name the instances that a commit may change so", n)
+			}
+		}
+	}
+	return nil
 }
 
 // Allow is one project whose recipes a manager may add.
@@ -808,6 +874,9 @@ func (c *Instance) validate() error {
 	if err := c.validateInstances(); err != nil {
 		return err
 	}
+	if err := c.validateHostConfig(); err != nil {
+		return err
+	}
 	if err := c.validateSinks(); err != nil {
 		return err
 	}
@@ -971,7 +1040,10 @@ func ExactKeys(md toml.MetaData) error {
 
 // Listener is the listener config.
 type Listener struct {
-	Path      string   `toml:"-"`
+	Path string `toml:"-"`
+	// SHA256 is the hash of the file that was read, in hex; "" when the
+	// config did not come from a file.
+	SHA256    string   `toml:"-"`
 	TokenFile string   `toml:"token_file"`
 	OwnerID   int64    `toml:"owner_id"`
 	ChatID    int64    `toml:"chat_id"`
@@ -1251,7 +1323,13 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	return parseListener(path, b, needToken)
+	c, err := parseListener(path, b, needToken)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(b)
+	c.SHA256 = hex.EncodeToString(sum[:])
+	return c, nil
 }
 
 // ParseListener checks the text of a listener config, as

@@ -255,6 +255,8 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 		return nil, bad("it sets [[sink]]; the sinks are host config, written by the owner")
 	case t["listener"] != nil:
 		return nil, bad("it sets [listener]; the listener user is pullgate's")
+	case t["config"] != nil:
+		return nil, bad("it sets [config]; the config instance is host config, made only by root")
 	case t["instances"] != nil:
 		return nil, bad("it sets [instances]; a manager instance is host config, made only by pullgate bootstrap --manager")
 	case t["approvers"] != nil, t["approval_level"] != nil, t["channels"] != nil, t["channel"] != nil, t["approver"] != nil:

@@ -3,6 +3,7 @@
 package state
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -172,6 +173,14 @@ func (d Dir) Lock(wait bool) (*os.File, error) {
 			return nil, ErrBusy
 		}
 		return nil, fmt.Errorf("take the lock: %w", err)
+	}
+	if !d.Restore && filepath.Base(d.Path) == UpdateLock {
+		// A change of the host's config was cut off, and nothing may be
+		// written on top of it (DESIGN.md section 38).
+		if n, err := (ConfigJournal(filepath.Dir(d.Path))); err != nil || n != "" {
+			_ = f.Close()
+			return nil, fmt.Errorf("a change of the config of this host was cut off, and its old files are not back yet. Fix: run systemctl start pullgate-apply@%s.service, which puts them back, then run this again", cmp.Or(n, "NAME"))
+		}
 	}
 	return f, nil
 }

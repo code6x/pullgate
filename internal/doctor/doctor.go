@@ -88,6 +88,11 @@ type Options struct {
 	// enables them, and enables nothing when doctor finds a problem.
 	BeforeEnable bool
 
+	// Baseline is what the files are compared with, instead of the saved
+	// baseline: the config instance runs doctor before it saves the new
+	// one (DESIGN.md section 38). nil is the saved one.
+	Baseline map[string]string
+
 	// Public leaves out every check that reads a secret: the bot token,
 	// Telegram, and git with the deploy key. /doctor from Telegram uses it
 	// (RunPublic, code6x/pullgate#50).
@@ -122,6 +127,7 @@ type doc struct {
 	problems int
 	keys     map[string][]string // deploy key path -> the instances that use it
 	managers []string            // the manager instances ([instances]) checked
+	configs  []string            // the config instances ([config]) checked
 	lc       *config.Listener    // the listener config, when it is valid
 	noGit    bool                // git is missing or too old: no other check runs it
 }
@@ -627,6 +633,13 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 	d.checkSandbox(ctx, cfg, env)
 	if cfg.Repo.Dir != "" {
 		d.ok(what, "it acts only on the folder "+cfg.Repo.Dir+" of the repo ([repo] dir); pullgate status "+name+" shows the commit it acted on")
+	}
+	if cfg.Config != nil {
+		d.ok(what, "the config instance: it changes the config of this host from "+cfg.Repo.Dir+" of its repo, after a tap of an approver with update = true")
+		d.configs = append(d.configs, name)
+		if len(d.configs) == 2 {
+			d.problem(what, "the instances "+strings.Join(d.configs, " and ")+" are both config instances ([config]); a host has one, and until then neither asks. Fix: remove [config] from all but one")
+		}
 	}
 	if m := cfg.Instances; m != nil {
 		d.manager(ctx, what, cfg)
