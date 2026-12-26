@@ -571,21 +571,22 @@ def recap(log, dry_run):
     and for a dry run the count of changed tasks. Ansible prints a recap
     after each playbook, and the last one counts all before it. No other
     line of the log is written: it could hold a value."""
-    with open(log, "rb") as f:
-        text = COLOUR.sub("", f.read(16 << 20).decode("utf-8", "replace"))
     out, inside, changed, plays = [], False, 0, 0
-    for line in text.splitlines():
-        if line.startswith("PLAY ["):
-            plays += 1
-        if line.startswith("PLAY RECAP"):
-            out, inside, changed = [], True, 0
-            continue
-        if line.startswith(("PLAY [", "TASK [", "RUNNING HANDLER [")):
-            inside = False
-        m = RECAP_HOST.match(line) if inside else None
-        if m:
-            out.append(m.group(1) + " : " + " ".join(re.findall(r"[a-z]+=\d+", m.group(2))))
-            changed += int(re.search(r"\bchanged=(\d+)", m.group(2)).group(1))
+    with open(log, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = COLOUR.sub("", line)
+            if line.startswith("PLAY ["):
+                plays += 1
+            if line.startswith("PLAY RECAP"):
+                out, inside, changed = [], True, 0
+                continue
+            if line.startswith(("PLAY [", "TASK [", "RUNNING HANDLER [")):
+                # The next playbook: only its own recap ends the run.
+                out, inside, changed = [], False, 0
+            m = RECAP_HOST.match(line) if inside else None
+            if m:
+                out.append(m.group(1) + " : " + " ".join(re.findall(r"[a-z]+=\d+", m.group(2))))
+                changed += int(re.search(r"\bchanged=(\d+)", m.group(2)).group(1))
     if dry_run:
         print("dry run: %d changed tasks in %d plays" % (changed, plays))
     else:
@@ -808,7 +809,7 @@ def read_run(log, known):
             if m.group(1) in results:
                 results[m.group(1)].add((n, m.group(2)))
                 if m.group(1) == "changed":
-                    changed.append(name)
+                    changed.append((n, m.group(2), name))
             else:
                 last_host = m.group(2)
                 tasks = failures.setdefault(last_host, [])
@@ -820,6 +821,9 @@ def read_run(log, known):
         counts = {"ok": len(results["ok"] | results["changed"]), "changed": len(results["changed"]),
                   "failed": 0, "skipped": len(results["skipping"])}
         counts = {k: min(v, MAX_COUNT) for k, v in counts.items()}
+    # A loop with a changed item and a failed one is a failed task.
+    lost = {(k, host) for host, tasks in failures.items() for k, _ in tasks}
+    changed = [t for k, host, t in changed if (k, host) not in lost]
     # A rescued failure is not a failure of the run. The recap says how
     # many are: they are the last ones of the host.
     failed = []

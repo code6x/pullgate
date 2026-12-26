@@ -235,6 +235,18 @@ func TestAnsibleSummaryOfAStoppedRun(t *testing.T) {
 	if want := (&state.Summary{Version: 1, OK: 2, Changed: 2, Failed: 1, ChangedSteps: []string{"one", "two"}, FailedSteps: []string{stopped}}); code != 1 || !reflect.DeepEqual(got, want) {
 		t.Fatalf("code %d, got %+v, want %+v", code, got, want)
 	}
+	// The report does not show the recap of the first one as the end.
+	report := filepath.Join(h.base, "report")
+	h.applySummary(tree, map[string]string{"FAKE_RUN_RC": "4", "FAKE_RUN_OUT": h.logFile(log), "PULLGATE_REPORT_FILE": report})
+	if r, _ := os.ReadFile(report); strings.Contains(string(r), "a : ok=1") {
+		t.Fatalf("the report has an old recap:\n%s", r)
+	}
+	// A loop with a changed item and a failed one is a failed task only.
+	log = "PLAY [all] ****\nTASK [one] ****\nchanged: [a]\nTASK [two] ****\nchanged: [a] => (item=1)\nfailed: [a] (item=2) => S3CRET\nPLAY RECAP ****\na : ok=1 changed=1 unreachable=0 failed=1 skipped=0\n"
+	got, _, _, _ = h.applySummary(tree, map[string]string{"FAKE_RUN_RC": "2", "FAKE_RUN_OUT": h.logFile(log)})
+	if want := (&state.Summary{Version: 1, OK: 1, Changed: 1, Failed: 1, ChangedSteps: []string{"one"}, FailedSteps: []string{"two"}}); !reflect.DeepEqual(got, want) {
+		t.Fatalf("a loop: got %+v, want %+v", got, want)
+	}
 }
 
 // TestAnsibleSummaryHostileNames: names made to be slow to compare do not
