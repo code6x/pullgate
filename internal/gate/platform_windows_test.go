@@ -93,7 +93,9 @@ foreach ($n in 'ProgramData', 'ProgramFiles', 'SystemRoot', 'windir', 'TEMP', 'T
 [IO.File]::WriteAllText("$Env:TEMP\mine.txt", 'x')
 $out = icacls $Env:TEMP
 if ($LASTEXITCODE -ne 0) { exit 10 }
-[Console]::Out.WriteLine("temp=$Env:TEMP same=$($Env:TEMP -eq $Env:TMP) rights=$(@($out -match ':\(').Count)")
+$same = $Env:TEMP -eq $Env:TMP
+$rights = @($out -match ':\(').Count
+[Console]::Out.WriteLine("temp=$Env:TEMP same=$same rights=$rights")
 if ($Env:SystemDrive -notmatch '^[A-Z]:$') { [Console]::Out.WriteLine("SystemDrive is '$Env:SystemDrive'"); exit 8 }
 if ($Env:PULLGATE_TEST_AGENT) { [Console]::Out.WriteLine('a variable of the agent came in'); exit 9 }
 [Console]::Out.WriteLine('programs run')
