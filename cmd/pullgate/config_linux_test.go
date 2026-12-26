@@ -70,6 +70,14 @@ func TestConfigDiff(t *testing.T) {
 	if code, out := diff(example, d); code != 0 || out != "⚠ GATE config-repo.toml: mode: \"ask\" → \"auto\"\n1 change(s), 1 of them of the gate.\n" {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
+	// An output that is cut off is no good comparison.
+	if full, err := os.OpenFile("/dev/full", os.O_WRONLY, 0); err == nil {
+		defer func() { _ = full.Close() }()
+		var errOut strings.Builder
+		if code := run([]string{"config", "diff", example, d}, full, &errOut); code != 1 || !strings.Contains(errOut.String(), "could not be written") {
+			t.Fatalf("a full disk: exit %d: %s", code, errOut.String())
+		}
+	}
 	set("mode = 1\n")
 	for _, dirs := range [][2]string{{example, d}, {d, example}} {
 		if code, out := diff(dirs[0], dirs[1]); code != 1 || !strings.Contains(out, "PROBLEM  config-repo.toml") || strings.Contains(out, "change(s)") {

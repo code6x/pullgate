@@ -63,6 +63,8 @@ func TestDiffKeys(t *testing.T) {
 		{"the check user", conf, `pullgate-check-config-repo`, `pullgate-check-x`, GateMark + ` config-repo.toml: commands.check_user: "pullgate-check-config-repo" → "pullgate-check-x"`},
 		{"approvers of an instance", conf, `mode = "ask"`, "mode = \"ask\"\napprovers = [\"owner\"]", GateMark + ` config-repo.toml: approvers: not set → ["owner"]`},
 		{"a control character", conf, `["policy/**"]`, `["policy/\u202e\u001bJ"]`, GateMark + ` config-repo.toml: watch.paths: ["policy/**"] → ["policy/\u202e\x1bJ"]`},
+		{"an invisible character", conf, `["policy/**"]`, "[\"policy\ufe0f/**\"]", GateMark + ` config-repo.toml: watch.paths: ["policy/**"] → ["policy\ufe0f/**"]`},
+		{"a letter that looks the same", conf, `["policy/**"]`, "[\"p\u043elicy/**\"]", GateMark + ` config-repo.toml: watch.paths: ["policy/**"] → ["p\u043elicy/**"]`},
 		{"the host name", conf, `host = "example-host"`, `host = "example-host-2"`, GateMark + ` config-repo.toml: host: "example-host" → "example-host-2"`},
 		{"a timeout", conf, "[commands]", "[commands]\napply_timeout = \"20m\"", none + `config-repo.toml: commands.apply_timeout: not set → "20m"`},
 		{"a comment", conf, "", "\n# more\n", none + `config-repo.toml: the same settings → only comments or the layout changed`},
@@ -108,6 +110,25 @@ func TestDiffRecipeVersion(t *testing.T) {
 	got = lines(t, exampleFiles(t), bump(func(s string) string { return strings.Replace(s, `apply.sh"`, `apply.sh", "--x"`, 1) }))
 	if strings.Count(got, GateMark) != 1 || !strings.Contains(got, GateMark+" example-app.toml: commands.apply:") {
 		t.Errorf("a new version with another command:\n%s", got)
+	}
+	// Another file name with the version in it, and a file besides the recipe
+	// whose path only looks like it.
+	got = lines(t, exampleFiles(t), bump(func(s string) string { return strings.Replace(s, "example_1.3.0_recipe", "example_VERSION_recipe", 1) }))
+	if !strings.Contains(got, GateMark+" example-app.recipe.toml: recipe:") {
+		t.Errorf("a file name with VERSION:\n%s", got)
+	}
+	const dir = "/usr/local/lib/pullgate/recipes/example-org/example-recipe/"
+	for _, arg := range []string{"/opt/mirror" + dir + "V/apply.sh", dir + "V", "cat " + dir + "V/x", "--lib=/x" + dir + "V/x"} {
+		at := func(v string) map[string][]byte {
+			files := with(t, "example-app.toml", "1.2.3/apply.sh\"", "1.2.3/apply.sh\", \""+strings.ReplaceAll(arg, "V", "1.2.3")+"\"")
+			for _, n := range []string{"example-app.toml", "example-app.recipe.toml"} {
+				files[n] = []byte(strings.ReplaceAll(string(files[n]), "1.2.3", v))
+			}
+			return files
+		}
+		if got = lines(t, at("1.2.3"), at("1.3.0")); !strings.Contains(got, GateMark+" example-app.toml: commands.apply:") {
+			t.Errorf("%s has no mark:\n%s", arg, got)
+		}
 	}
 	got = lines(t, exampleFiles(t), bump(func(s string) string { return strings.ReplaceAll(s, "example-recipe", "other-recipe") }))
 	if strings.Count(got, "\n") != strings.Count(got, GateMark) || !strings.Contains(got, "example-app.recipe.toml: recipe:") {
@@ -165,6 +186,29 @@ func TestDiffAllowList(t *testing.T) {
 	}
 }
 
+// An inline list of tables is compared as [[...]] is, and one repo may have
+// an entry for each of its signer workflows.
+func TestDiffInlineTables(t *testing.T) {
+	inline := func(id string) map[string][]byte {
+		files := with(t, "listener.toml", "[[approver]]\nname = \"owner\"\nchannel = \"telegram\"\nid = \"123456789\"\nupdate = true\nreboot = true", "")
+		files["listener.toml"] = append([]byte("approver = [{name = \"owner\", channel = \"telegram\", id = \"123456789\", update = true, reboot = true}, {name = \"b\", channel = \"telegram\", id = \""+id+"\"}]\n"), files["listener.toml"]...)
+		return files
+	}
+	if got, want := lines(t, inline("5"), inline("6")), GateMark+` listener.toml: approver["b" on "telegram"].id: "5" → "6"`+"\n"; got != want {
+		t.Errorf("got %s\nwant %s", got, want)
+	}
+	allow := func(more string) map[string][]byte {
+		return with(t, "listener.toml", "", "\n[add]\ntelegram = true\ntelegram_allow = ["+more+"{repo = \"example-org/a\"}]\n")
+	}
+	got := lines(t, allow(""), allow(`{repo = "example-org/a", signer_workflow = ".github/workflows/x.yml"}, `))
+	if strings.Contains(got, `["example-org/a"].`) || !strings.Contains(got, `add.telegram_allow["example-org/a" on ".github/workflows/x.yml"].signer_workflow: not set →`) {
+		t.Errorf("a second workflow:\n%s", got)
+	}
+	if value(1.0) != "1.0" || value(int64(1)) != "1" || value(1e300) != "1e+300" {
+		t.Error("the types of numbers look the same")
+	}
+}
+
 func TestDiffFiles(t *testing.T) {
 	a := exampleFiles(t)
 	b := maps.Clone(a)
@@ -206,7 +250,7 @@ func TestDiffChannelOrder(t *testing.T) {
 // A key that no list knows is marked: fail closed.
 func TestGateUnknownKey(t *testing.T) {
 	in := &Instance{}
-	if !gate("a.toml", "limits.some_new_key", "1", "2", in, in, Options{}) || !gate("a.toml", "commands.new_timeout", "1", "2", in, in, Options{}) || gate("a.toml", "commands.apply_timeout", "1", "2", in, in, Options{}) {
+	if !gate("a.toml", "limits.some_new_key", in, in, Options{}) || !gate("a.toml", "commands.new_timeout", in, in, Options{}) || gate("a.toml", "commands.apply_timeout", in, in, Options{}) {
 		t.Error("only the harmless keys have no mark")
 	}
 }

@@ -86,10 +86,17 @@ func (o *Options) checkFromRepo() error {
 	if err != nil {
 		return fmt.Errorf("--from-repo: %w", err)
 	}
-	if in.KnownHosts == "" && host != "github.com" && !exists(filepath.Join(o.EtcDir, hostRepoName+".known_hosts")) {
+	if in.KnownHosts == "" && !strings.EqualFold(host, "github.com") && !knowsRepo(filepath.Join(o.EtcDir, hostRepoName+".known_hosts"), in.URL) {
 		return fmt.Errorf("--from-repo: pullgate knows the host keys of github.com only. Fix: run ssh-keyscan for %s, compare the fingerprints with the ones your git host publishes, and give --known-hosts FILE", host)
 	}
 	return nil
+}
+
+// knowsRepo reports whether the known hosts file p has the git host of url:
+// a run before this one may have had another host.
+func knowsRepo(p, url string) bool {
+	b, err := os.ReadFile(p) //nolint:gosec // a file in root's config folder; it is only searched here
+	return err == nil && gitx.KnowsHost(string(b), url)
 }
 
 // fromRepo is "pullgate bootstrap --from-repo": it sets up every instance
@@ -127,9 +134,6 @@ func (o *Options) fromRepo(ctx context.Context) error {
 		return err
 	}
 	paired := !pending[hostfolder.ListenerFile] && !pending[tokenFile]
-	if err := o.checkFolderHere(); err != nil {
-		return err
-	}
 	if len(pending) == 0 {
 		o.say("Every file of the folder is on this host already. Checking the host with pullgate doctor:")
 		if o.Setup.Doctor(ctx, false, nil) == 0 {
@@ -137,6 +141,9 @@ func (o *Options) fromRepo(ctx context.Context) error {
 			return nil
 		}
 		o.say("The files are the same, but doctor found a problem: the setup goes on.")
+	}
+	if err := o.checkFolderHere(); err != nil {
+		return err
 	}
 	if err := o.canConfirm(paired); err != nil {
 		return err
@@ -255,7 +262,7 @@ func (o *Options) readFolder(ctx context.Context) (string, error) {
 			}
 		}
 		kh = filepath.Join(o.EtcDir, hostRepoName+".known_hosts")
-		same := config.CheckConfigFile(kh, o.Setup.UID) == nil
+		same := config.CheckConfigFile(kh, o.Setup.UID) == nil && knowsRepo(kh, in.URL)
 		if same && in.KnownHosts != "" {
 			given, err1 := os.ReadFile(in.KnownHosts)
 			there, err2 := os.ReadFile(kh) //nolint:gosec // checked just above
@@ -472,6 +479,10 @@ func (o *Options) missingFiles() error {
 		if i > 0 {
 			if ch.SecretFile != "" {
 				need("the secret of the channel "+ch.Name+", mode 0600", ch.SecretFile, l.ChannelUser(i))
+				if !o.noCredential(ch.Name) {
+					missing = append(missing, fmt.Sprintf("%q (the channel %s has secret_file, so its unit must not wait for %s: make this file with the two lines [Service] and LoadCredential= ; the owner is root)",
+						filepath.Join(o.Setup.UnitDir, "pullgate-channel@"+ch.Name+".service.d", "secret-file.conf"), ch.Name, filepath.Join(o.EtcDir, "channel-"+ch.Name+".secret")))
+				}
 			} else { // systemd reads it as root, as a credential of the unit
 				need("the secret of the channel "+ch.Name+", mode 0600", filepath.Join(o.EtcDir, "channel-"+ch.Name+".secret"), "root")
 			}
@@ -509,10 +520,9 @@ func (o *Options) missingFiles() error {
 			need("the deploy key of "+in.Name+", mode 0600", k, "root")
 		}
 		if in.Recipe != nil {
-			continue
+			continue // its setup may install programs: plan names the missing ones
 		}
-		c := in.Config.Commands
-		for _, argv := range [][]string{c.Check, c.Summary, c.Apply, c.Health, c.Drift, c.Reboot} {
+		for _, argv := range commandsOf(in) {
 			program("a program of "+in.Name, argv)
 		}
 	}
@@ -525,6 +535,48 @@ func (o *Options) missingFiles() error {
 	}
 	return nil
 }
+
+func commandsOf(in *hostfolder.Instance) [][]string {
+	c := in.Config.Commands
+	return [][]string{c.Check, c.Summary, c.Apply, c.Health, c.Drift, c.Reboot}
+}
+
+// noCredential reports whether a drop-in clears the LoadCredential= of the
+// unit of a channel: without it, the unit does not start when the channel
+// takes its secret from secret_file (contrib/systemd/pullgate-channel@.service).
+func (o *Options) noCredential(ch string) bool {
+	for _, d := range []string{"pullgate-channel@.service.d", "pullgate-channel@" + ch + ".service.d"} {
+		files, _ := filepath.Glob(filepath.Join(o.Setup.UnitDir, d, "*.conf"))
+		for _, p := range files {
+			b, _ := os.ReadFile(p) //nolint:gosec // a unit file of root; only this line is looked for
+			for _, l := range strings.Split(string(b), "\n") {
+				if k, v, ok := strings.Cut(l, "="); ok && strings.TrimSpace(k) == "LoadCredential" && strings.TrimSpace(v) == "" {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// recipeNotes are what the folder cannot say about an instance with a
+// recipe: its own settings on the host, and programs that are not there.
+func (o *Options) recipeNotes(in *hostfolder.Instance) {
+	dir := filepath.Join(o.recipesEtc(), in.Name)
+	if _, err := os.Lstat(dir); err != nil {
+		o.say("    ⚠ %s is not on this host. If the recipe has its settings there, its setup writes the defaults, which may check less than the settings of the old host (for example no check of the signature of an image). To keep them, stop now, put the old folder there as root, then run this again", dir)
+	}
+	for _, argv := range commandsOf(in) {
+		if len(argv) > 0 && !strings.HasPrefix(argv[0], filepath.Clean(o.Fetcher.Dir)+"/") {
+			if _, err := os.Lstat(argv[0]); err != nil {
+				o.say("    ⚠ the program %s is not on this host. If the setup of the recipe does not install it, stop now and put it there, or correct the path in the repo", visible(fmt.Sprintf("%q", argv[0])))
+			}
+		}
+	}
+}
+
+// recipesEtc is where the recipes keep their settings: /etc/pullgate-recipes.
+func (o *Options) recipesEtc() string { return filepath.Clean(o.EtcDir) + "-recipes" }
 
 // plan prints every setting of the folder, and then what matters most of
 // it, for the owner to read before the confirmation. Every setting, so
@@ -562,17 +614,21 @@ func (o *Options) plan() error {
 			if err != nil {
 				return fmt.Errorf("%s%s: %w", in.Name, hostfolder.KnownHostsSuffix, err)
 			}
-			mark := ""
-			if host, _ := gitx.SSHHost(c.Repo.URL); host == "github.com" && !slices.Equal(fps, []string{"ssh-ed25519 " + GitHubFingerprint}) {
-				mark = "⚠ NOT the GitHub key that pullgate knows: "
+			host, _ := gitx.SSHHost(c.Repo.URL)
+			for _, fp := range fps {
+				mark := ""
+				if strings.EqualFold(host, "github.com") && fp != "ssh-ed25519 "+GitHubFingerprint {
+					mark = "⚠ NOT the GitHub key that pullgate knows; compare it with the ones that GitHub publishes: "
+				}
+				o.say("    host key of the git host: %s%s", mark, visible(fp))
 			}
-			o.say("    host keys of the git host: %s%s", mark, visible(strings.Join(fps, ", ")))
 		}
 		if r := in.Recipe; r != nil {
 			o.say("    recipe (root runs its setup): %s v%s, SHA-256 %s, release source %s", r.Src.Slug(), r.Src.Version, r.SHA256, r.Src.SourceID())
 			if r.SignerWorkflow != "" && r.SignerWorkflow != config.DefaultSignerWorkflow {
 				o.say("    ⚠ the recipe may be signed by another workflow: %s", visible(r.SignerWorkflow))
 			}
+			o.recipeNotes(in)
 		}
 		who := c.Commands.CheckUser
 		if o.oldUsers[who] {
@@ -607,6 +663,14 @@ func (o *Options) plan() error {
 		root := ""
 		if slices.Contains(users, "root") {
 			root = " ⚠ AS ROOT"
+		}
+		slices.Sort(users)
+		for _, u := range slices.Compact(users) {
+			if o.oldUsers[u] {
+				root += " as " + u + " (⚠ this user was on the host before)"
+			} else if u != "" && u != "root" {
+				root += " as " + u
+			}
 		}
 		o.say("  plugin %s (%s)%s: %s", p.ID, p.Type, root, visible(fmt.Sprintf("%q", append([]string{p.Path}, p.Args...))))
 		if len(p.Env) > 0 {

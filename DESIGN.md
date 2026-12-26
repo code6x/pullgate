@@ -6369,6 +6369,8 @@ root and no host, and it prints every problem it finds. In this order:
    absolute path or a word like `none`; a text with 20 letters and digits in
    a row that look random (upper case, lower case and digits, mixed) is
    refused under any key but those of a `[[passkey]]`, which are public.
+   The names of the keys are looked at in the same way, and the escapes of
+   TOML are resolved first.
    `deploy_key`, `known_hosts` and each `..._file` must be a clean absolute
    path, and not below a folder where other users write (`/tmp`, `/home`,
    `/dev` ...); a `..._file` in the `settings` of a plugin is left to the
@@ -6390,10 +6392,14 @@ root and no host, and it prints every problem it finds. In this order:
    repo has a `deploy_key` and a `known_hosts`. `known_hosts` is always
    `/etc/pullgate/NAME.known_hosts`: the file `NAME.known_hosts` of the
    folder is what goes there, and it must have a line for the host and port
-   of the url. A `deploy_key` in `/etc/pullgate` ends with `.key`; instances
+   of the url (for a port that is not 22, `[host]:port`; ssh would also take
+   a line without the port). A line is read as ssh reads it, and one with
+   another character than plain ASCII is refused: it could show one key
+   here and give ssh another one. A `deploy_key` in `/etc/pullgate` ends with `.key`; instances
    of one repo may share one. Each path of a command in the folder of the
    recipes is in the folder of the project and version that
-   `NAME.recipe.toml` names. A test server (`test_server`, an `api_url` with
+   `NAME.recipe.toml` names; the path of a plugin, and a command of
+   `listener.toml`, is in the folder of any recipe that the folder names. A test server (`test_server`, an `api_url` with
    `http://`) is refused.
 
 `mode = "auto"`, an empty `watch`, and a recipe that no command uses are
@@ -6433,13 +6439,19 @@ no message starts it, so rule 1 holds for every run of the gate.
    and exist before the next step because a secret file belongs to one.
 5. **Missing files.** Each secret file, each key outside `/etc/pullgate`,
    and each program of a plugin or of a command that is not in the folder of
-   the recipes is looked for, not read. All
-   that are missing are named at once, and the run ends.
+   the recipes is looked for, not read. For a later channel with
+   `secret_file`, also the drop-in that clears `LoadCredential=`: its unit
+   does not start without it. All that are missing are named at once, and the
+   run ends. The setup of a recipe may install programs, so a missing program
+   of an instance with a recipe is only a ⚠ in the list of step 6. Another ⚠
+   there says when `/etc/pullgate-recipes/NAME` is missing: the folder does
+   not hold the settings of a recipe, and its setup writes the defaults,
+   which may check less.
 6. **Confirm.** It prints the commit and every setting of every file, with
    no comment and no control character, so that a new key is never left out.
    Then it repeats what matters most: the commands of root, the check and
    the summary (they run before the tap) with their user, each recipe, each
-   plugin with its environment, the fingerprints of each `NAME.known_hosts`,
+   plugin with its users and its environment, the fingerprints of each `NAME.known_hosts`,
    and each approver and passkey, with ⚠ at what
    weakens the gate. Nothing that the folder
    names has run before this. Then:
@@ -6480,8 +6492,9 @@ the next run goes on where it stopped.
 reads, and needs no root.
 
 - **One line per key**: the file, the dotted key, the old value and the new
-  one. The values are whole: nothing is cut off. A control character is
-  written as an escape. A key that a file does not have is `not set`.
+  one. The values are whole: nothing is cut off. Each character that is
+  not plain ASCII is written as an escape: it may be invisible, or look like
+  another one. A key that a file does not have is `not set`.
 - **An element of a table array has a name**, not a number:
   `approver["owner" on "telegram"].id`, `channel["telegram"].settings.chat_id`.
   So a new element does not look like a change of the others. A change of the
@@ -6493,19 +6506,22 @@ reads, and needs no root.
   the keys that do **not**, so a key that nobody thought of is marked:
   - the `..._timeout` keys of `[commands]` in `NAME.toml`;
   - a higher version of the same recipe: the version in `NAME.recipe.toml` with
-    its `sha256`, and the commands whose paths below the folder of the
-    version stay the same (an argument that is the folder itself is marked). A lower version is marked, because it may have a known hole.
+    its `sha256` and its file name. Each command is looked at alone: it has
+    no mark when every argument is the same, or is the same path below the
+    folder of the new version. An argument that is the folder itself, or a
+    script that holds the path, is marked. A lower version is marked,
+    because it may have a known hole.
     Another project, source, file name, signer workflow or instance
     of the recipe is marked, and so is a new `sha256` of the same version;
   - `README.md`, and a TOML file with a new comment or layout only.
 
   So all of `listener.toml` is marked, with `[host_check]` (`interval =
-  "off"`, an empty `command`, a removed heartbeat file), and all of
+  "off"`, a removed table, a removed heartbeat file), and all of
   `plugins.toml`, the known hosts, `host` (each question shows it), `mode`, `on_failure`, `[repo]`,
   `[watch]`, `[limits]`, `allow`, and a file that is new or removed.
 
 The exit code is 0 when the folders were compared, also with changes, and 1
-when one has a problem.
+when one has a problem or the output could not be written whole.
 
 ## Windows
 

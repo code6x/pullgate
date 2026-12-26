@@ -11,6 +11,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/recipe"
 )
@@ -96,7 +97,7 @@ func Diff(before, after *Folder, o Options) ([]Change, error) {
 			for _, k := range slices.Compact(keys) {
 				x, y := cmp.Or(old[k], NotSet), cmp.Or(cur[k], NotSet)
 				if x != y {
-					out = append(out, Change{File: n, Key: k, Old: x, New: y, Gate: gate(n, k, x, y, oi, ni, o)})
+					out = append(out, Change{File: n, Key: k, Old: x, New: y, Gate: gate(n, k, oi, ni, o)})
 				}
 			}
 		}
@@ -108,7 +109,7 @@ func Diff(before, after *Folder, o Options) ([]Change, error) {
 				c.Old, c.New = "notes", "other notes"
 			}
 			if strings.HasSuffix(n, KnownHostsSuffix) {
-				c = Change{File: n, Old: strconv.Quote(string(a)), New: strconv.Quote(string(b)), Gate: true}
+				c = Change{File: n, Old: strconv.QuoteToASCII(string(a)), New: strconv.QuoteToASCII(string(b)), Gate: true}
 			}
 			out = append(out, c)
 		}
@@ -126,7 +127,7 @@ func (f *Folder) instance(name string) *Instance {
 }
 
 // gate reports whether a change of the key k of the file n guards the gate.
-func gate(n, k, x, y string, before, after *Instance, o Options) bool {
+func gate(n, k string, before, after *Instance, o Options) bool {
 	if n == ListenerFile || before == nil || after == nil {
 		return true
 	}
@@ -139,23 +140,50 @@ func gate(n, k, x, y string, before, after *Instance, o Options) bool {
 	if slices.Contains(harmless, k) {
 		return false
 	}
-	if bump && strings.HasPrefix(k, "commands.") {
-		// The same command in the folder of the new version.
-		const dir = "\x00" // never in x or y: they are quoted text
-		return strings.ReplaceAll(x, before.Recipe.Dir(o.RecipeDir)+"/", dir) != strings.ReplaceAll(y, after.Recipe.Dir(o.RecipeDir)+"/", dir)
+	if !bump {
+		return true
+	}
+	if a, b := argvOf(before, k), argvOf(after, k); len(a) > 0 && len(a) == len(b) {
+		// The same command, in the folder of the new version.
+		for i := range a {
+			if a[i] != b[i] && !sameInRecipe(a[i], b[i], before.Recipe.Dir(o.RecipeDir), after.Recipe.Dir(o.RecipeDir)) {
+				return true
+			}
+		}
+		return false
 	}
 	return true
 }
 
+// argvOf is the command of the key k, nil for another key.
+func argvOf(in *Instance, k string) []string {
+	c := in.Config.Commands
+	return map[string][]string{"commands.check": c.Check, "commands.summary": c.Summary, "commands.apply": c.Apply,
+		"commands.health": c.Health, "commands.drift": c.Drift, "commands.reboot": c.Reboot}[k]
+}
+
+// sameInRecipe reports whether the arguments a and b are the same file of
+// the recipe, below the folder of the old version and of the new one. The
+// whole argument must be the path, also as --name=PATH: a text that only
+// holds the path may be another file.
+func sameInRecipe(a, b, oldDir, newDir string) bool {
+	if !pathArgRE.MatchString(a) || !pathArgRE.MatchString(b) {
+		return false
+	}
+	i, j := strings.Index(a, "/"), strings.Index(b, "/")
+	x, ok1 := strings.CutPrefix(a[i:], oldDir+"/")
+	y, ok2 := strings.CutPrefix(b[j:], newDir+"/")
+	return ok1 && ok2 && a[:i] == b[:j] && x == y && cleanPath(a[i:]) && cleanPath(b[j:])
+}
+
 // sameRecipe reports whether b is a higher version of the recipe a: the
-// same source, base and project, and the same file name but for the
+// same source, base and project, and the file name that a has in that
 // version.
 func sameRecipe(a, b *Recipe) bool {
 	if a == nil || b == nil || !higher(b.Src.Version, a.Src.Version) {
 		return false
 	}
-	file := func(r *Recipe) string { return strings.ReplaceAll(r.Src.File, r.Src.Version, "VERSION") }
-	return a.Src.Plugin == b.Src.Plugin && a.Src.Base == b.Src.Base && a.Src.Test == b.Src.Test && a.Src.Slug() == b.Src.Slug() && file(a) == file(b)
+	return a.Src.Plugin == b.Src.Plugin && a.Src.Base == b.Src.Base && a.Src.Test == b.Src.Test && a.Src.Slug() == b.Src.Slug() && a.Src.WithVersion(b.Src.Version).File == b.Src.File
 }
 
 // higher reports whether the version a is higher than b. A version that is
@@ -184,16 +212,16 @@ func keysOf(b []byte, there bool) string {
 	}
 	var out []string
 	for _, l := range strings.Split(string(b), "\n") {
-		f := strings.Fields(l)
+		f := gitx.HostFields(l)
 		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
 			continue
 		}
 		fps, err := gitx.Fingerprints(l + "\n")
 		if err != nil || strings.HasPrefix(f[0], "@") || !keyType(f[1]) {
-			out = append(out, strconv.Quote(l)) // a marker, or no key: as it is
+			out = append(out, strconv.QuoteToASCII(l)) // a marker, or no key: as it is
 			continue
 		}
-		out = append(out, strconv.Quote(f[0])+" "+strings.Join(fps, " "))
+		out = append(out, strconv.QuoteToASCII(f[0])+" "+strings.Join(fps, " "))
 	}
 	return "[" + strings.Join(out, ", ") + "]"
 }
@@ -212,6 +240,11 @@ func flatten(b []byte) (map[string]string, error) {
 }
 
 func flat(out map[string]string, at string, v any) {
+	if l, ok := v.([]any); ok { // [{...}, {...}] is the same as [[...]]
+		if t := tables(l); t != nil {
+			v = t
+		}
+	}
 	switch v := v.(type) {
 	case map[string]any:
 		if len(v) == 0 && at != "" {
@@ -219,7 +252,7 @@ func flat(out map[string]string, at string, v any) {
 		}
 		for k, x := range v {
 			if !bareKey(k) {
-				k = strconv.Quote(k)
+				k = strconv.QuoteToASCII(k)
 			}
 			if at != "" {
 				k = at + "." + k
@@ -243,6 +276,19 @@ func flat(out map[string]string, at string, v any) {
 	default:
 		out[at] = value(v)
 	}
+}
+
+// tables is a list of only tables, else nil.
+func tables(l []any) []map[string]any {
+	var out []map[string]any
+	for _, x := range l {
+		t, ok := x.(map[string]any)
+		if !ok {
+			return nil
+		}
+		out = append(out, t)
+	}
+	return out
 }
 
 // keyType: a key type is shown with no quotes, so it has only plain
@@ -273,17 +319,22 @@ func identity(at string, t map[string]any) string {
 	var id []string
 	for _, k := range keys {
 		if s, ok := t[k].(string); ok {
-			id = append(id, strconv.Quote(s))
+			id = append(id, strconv.QuoteToASCII(s))
 		}
+	}
+	// One repo may have an entry for each of its signer workflows.
+	if s, ok := t["signer_workflow"].(string); ok && at == "add.telegram_allow" && s != config.DefaultSignerWorkflow {
+		id = append(id, strconv.QuoteToASCII(s))
 	}
 	return cmp.Or(strings.Join(id, " on "), "entry")
 }
 
-// value is a TOML value as text, with no control character.
+// value is a TOML value as text, in plain ASCII: a character that cannot be
+// seen, or that looks like another one, is an escape.
 func value(v any) string {
 	switch v := v.(type) {
 	case string:
-		return strconv.Quote(v)
+		return strconv.QuoteToASCII(v)
 	case []any:
 		var s []string
 		for _, x := range v {
@@ -293,7 +344,7 @@ func value(v any) string {
 	case map[string]any:
 		var s []string
 		for _, k := range slices.Sorted(maps.Keys(v)) {
-			s = append(s, strconv.Quote(k)+" = "+value(v[k]))
+			s = append(s, strconv.QuoteToASCII(k)+" = "+value(v[k]))
 		}
 		return "{" + strings.Join(s, ", ") + "}"
 	case []map[string]any:
@@ -302,6 +353,12 @@ func value(v any) string {
 			s = append(s, value(x))
 		}
 		return "[" + strings.Join(s, ", ") + "]"
+	case float64: // 1.0 is not 1
+		s := strconv.FormatFloat(v, 'g', -1, 64)
+		if strings.Trim(s, "-0123456789") == "" {
+			s += ".0"
+		}
+		return s
 	default:
 		return fmt.Sprint(v)
 	}

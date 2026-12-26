@@ -15,6 +15,31 @@ import (
 // diff OLD NEW" (section 37), each key that differs between two of them.
 // It only reads the folders, so any user can run it, for example in CI.
 func configCmd(args []string, stdout, stderr io.Writer) int {
+	// A list that is cut off must not look like a good one.
+	w := &checkedWriter{w: stdout}
+	code := configRun(args, w, stderr)
+	if w.err != nil {
+		_, _ = fmt.Fprintf(stderr, "pullgate: the output could not be written: %v. It is not whole. Fix: look at where the output goes, then run this again\n", w.err)
+		return 1
+	}
+	return code
+}
+
+// checkedWriter keeps the first error of a write.
+type checkedWriter struct {
+	w   io.Writer
+	err error
+}
+
+func (c *checkedWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	if c.err == nil {
+		c.err = err
+	}
+	return n, err
+}
+
+func configRun(args []string, stdout, stderr io.Writer) int {
 	dirs := 0
 	if len(args) > 0 {
 		dirs = map[string]int{"check": 1, "diff": 2}[args[0]]

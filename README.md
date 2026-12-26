@@ -902,12 +902,18 @@ It does the steps of `pullgate bootstrap` for every instance of the folder:
    missing, it names all of them, with their owners, and stops. Place them,
    then run it again.
 4. It shows every setting of the folder, then what runs as root, what runs
-   before your tap, and who may approve. Then it asks for the bot token. You confirm with the code, as with any bootstrap: **read the list
-   first.** The Telegram account that sends the code must be an
-   `[[approver]]` with `update = true` in the folder.
+   before your tap, and who may approve. Then it asks for the bot token. You
+   confirm with the code, as with any bootstrap: **read the list first.** The
+   Telegram account that sends the code must be an `[[approver]]` with
+   `update = true` in the folder.
 5. It fetches and checks each recipe, makes the deploy keys, runs the setup
    of the recipes, writes the config files as they are in the folder, runs
    `pullgate doctor`, and enables the units only when doctor passes.
+
+The settings of a recipe (`/etc/pullgate-recipes/NAME`) are not in the
+folder. Without them the setup of the recipe writes its defaults, and these
+may check less than your old host did. The list of step 4 has a ⚠ for it: to
+keep the settings, stop there and put the old folder on the host first.
 
 When it stops in the middle, run it again: it goes on. It then asks you to
 type `yes`, or takes `--commit SHA`, the commit that you read. When every file
@@ -1823,7 +1829,8 @@ reports. It never fixes anything.
 
 3. Start the timer, which runs it every hour: as root,
    `systemctl enable --now pullgate-drift@NAME.timer`. The timer is
-   optional, so `bootstrap` does not enable it.
+   optional, so `bootstrap` does not enable it (only `bootstrap --from-repo`
+   does, for an instance of the folder with `drift`).
 
 Rules for the drift command:
 
