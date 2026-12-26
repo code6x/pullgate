@@ -50,8 +50,10 @@ func (c Change) Line() string {
 // harmless are the keys of NAME.toml that do not guard the gate. Every
 // other key does, also one that a later version adds: a key that is
 // missing here is marked, never the other way round. A bump of the version
-// of a recipe is looked at in gate.
-var harmless = []string{"commands.check_timeout", "commands.apply_timeout", "commands.drift_timeout", "commands.boot_timeout"}
+// of a recipe is looked at in gate. check_timeout and drift_timeout are not
+// here: a time that is too short takes the warnings out of each question, or
+// ends each look for a drift.
+var harmless = []string{"commands.apply_timeout", "commands.boot_timeout"}
 
 // Diff compares two folders that passed Parse, key by key. o are the
 // options of Parse. A file that differs always gives at least one change.

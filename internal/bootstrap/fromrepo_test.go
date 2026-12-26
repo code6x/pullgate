@@ -204,6 +204,40 @@ func TestFolderUsersUnitsAndMissingFiles(t *testing.T) {
 	if err := o.missingFiles(); err == nil || strings.Contains(f.out.String()[before:], drop) {
 		t.Errorf("the drop-in is there: %v\n%s", err, f.out.String())
 	}
+	// systemd reads the drop-ins by their file name, from both folders: the
+	// last line counts, in [Service] only.
+	all := filepath.Join(o.Setup.UnitDir, "pullgate-channel@.service.d")
+	if err := os.MkdirAll(all, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		file, conf string
+		want       bool
+	}{
+		{"z.conf", "[Service]\nLoadCredential=secret:/etc/pullgate/x\n", false},
+		{"a.conf", "[Service]\nLoadCredential=secret:/etc/pullgate/x\n", true},
+		{"z.conf", "[Service]\nLoadCredential=\nLoadCredential=secret:/etc/pullgate/x\n", false},
+		{"z.conf", "[Service]\nLoadCredential=secret:/etc/pullgate/x\nLoadCredential=\n", true},
+		// The folder of the unit itself wins over the one of the template.
+		{"secret-file.conf", "[Service]\nLoadCredential=secret:/etc/pullgate/x\n", true},
+	} {
+		p := filepath.Join(all, c.file)
+		if err := os.WriteFile(p, []byte(c.conf), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if got := o.noCredential("second"); got != c.want {
+			t.Errorf("%s %q: got %v", c.file, c.conf, got)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(all, "x.conf"), []byte("[Unit]\nLoadCredential=\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if o.noCredential("other") {
+		t.Error("a line of another section counts")
+	}
 	// A key of the folder that replaces the one of GitHub. The case of the
 	// name is no way around the mark.
 	in := &o.folder.Instances[0]

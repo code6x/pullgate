@@ -541,22 +541,33 @@ func commandsOf(in *hostfolder.Instance) [][]string {
 	return [][]string{c.Check, c.Summary, c.Apply, c.Health, c.Drift, c.Reboot}
 }
 
-// noCredential reports whether a drop-in clears the LoadCredential= of the
-// unit of a channel: without it, the unit does not start when the channel
+// noCredential reports whether the drop-ins clear the LoadCredential= of
+// the unit of a channel: without it, the unit does not start when the channel
 // takes its secret from secret_file (contrib/systemd/pullgate-channel@.service).
+// As in systemd, the drop-ins are read by their file name, the folder of the
+// unit wins over the one of the template, and a later line counts.
 func (o *Options) noCredential(ch string) bool {
+	drops := map[string]string{} // file name: path
 	for _, d := range []string{"pullgate-channel@.service.d", "pullgate-channel@" + ch + ".service.d"} {
 		files, _ := filepath.Glob(filepath.Join(o.Setup.UnitDir, d, "*.conf"))
 		for _, p := range files {
-			b, _ := os.ReadFile(p) //nolint:gosec // a unit file of root; only this line is looked for
-			for _, l := range strings.Split(string(b), "\n") {
-				if k, v, ok := strings.Cut(l, "="); ok && strings.TrimSpace(k) == "LoadCredential" && strings.TrimSpace(v) == "" {
-					return true
-				}
+			drops[filepath.Base(p)] = p
+		}
+	}
+	none := false
+	for _, n := range slices.Sorted(maps.Keys(drops)) {
+		b, _ := os.ReadFile(drops[n]) // a unit file of root; only this line is looked for
+		section := ""
+		for _, l := range strings.Split(string(b), "\n") {
+			if l = strings.TrimSpace(l); strings.HasPrefix(l, "[") {
+				section = l
+			}
+			if k, v, ok := strings.Cut(l, "="); ok && section == "[Service]" && strings.TrimSpace(k) == "LoadCredential" {
+				none = strings.TrimSpace(v) == ""
 			}
 		}
 	}
-	return false
+	return none
 }
 
 // recipeNotes are what the folder cannot say about an instance with a

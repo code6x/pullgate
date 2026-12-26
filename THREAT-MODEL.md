@@ -914,6 +914,18 @@ text: the owner still sees what is sent, and a command does only what the
 listener allows for it. A failed menu call is logged and never stops the
 listener, so a refused menu cannot be used to stop the questions.
 
+*The bot's name in a command* (code6x/pullgate#261). In a group, a command
+from the menu comes as `/check@my_pullgate_bot`, and a group can have
+several bots, also the pullgate bots of two hosts. A `/pause` or
+`/reboot` for one host must not work on the other. So the listener takes
+only its own name off a command. It gets the name from Telegram (`getMe`),
+never from the message. A command with any other name does nothing. While
+the name is not known, a command with a name writes no request. The
+listener takes the name off before all checks, and changes none of them:
+the approver, the chat, no edit, the exact text. A failed `getMe` never stops the listener, and
+each try ends after 10 seconds, at most one try a minute, so it cannot be
+used to stop the taps.
+
 ### T19. What the bot tells
 
 *Attack or accident.* Someone sends the bot messages to learn what it runs,
@@ -921,7 +933,10 @@ or the owner's client sends many messages.
 
 *Defense.* Only an `[[approver]]` of the channel, in the owner's chat,
 gets an answer: `/help`, the usage text of `/check`, or "Not a command". Others get nothing, so the bot
-does not tell strangers that it exists. The `/help` text is fixed: the
+does not tell strangers that it exists. A command with the name of another
+bot gets nothing either, also from an approver, once the listener knows its
+own name (before that, an approver gets the usage text or "Not a
+command"). The `/help` text is fixed: the
 commands, the instance names and the `pullgate status` commands. It holds
 no secret, no path and nothing about the host beyond the instance names,
 which every question shows too (with the `host` value). It never repeats the text of a message.
@@ -2588,6 +2603,15 @@ health script must be under the protected root, and also a check or
 summary script. The approval still names one full SHA from the gate's own
 state.
 
+**`apply` and `health` on Windows** run as SYSTEM and get a fixed list of
+variables (DESIGN.md, "Windows", "`apply` and `health`"). The values come
+from Windows, not from the environment of the agent. `PATH` has only folders
+that administrators can change. `TEMP` is a new folder for each run that only
+SYSTEM and Administrators can use: in the open `%SystemRoot%\Temp`, a user of
+the PC could make a folder with a known name first, and SYSTEM would run what
+is in it. Every user can also create folders in `%ProgramData%`, so a script
+must not trust a folder there that it did not make or check.
+
 **`check` and `summary` on Windows** read files that nobody approved yet
 (DESIGN.md, "Windows", "`check` and `summary`"). The commit may be hostile,
 so a script that runs or parses a file of it may be taken over. Then:
@@ -2595,8 +2619,10 @@ so a script that runs or parses a file of it may be taken over. Then:
 - *It has no rights to take.* It runs under a virtual account that exists
   only for this run, not under SYSTEM. The token has no administrator
   group, no privilege that helps to become another user (such as
-  `SeImpersonatePrivilege`), and low integrity. The agent checks the token
-  before it uses it. No account, or a token with more rights: the command
+  `SeImpersonatePrivilege`), and low integrity. Only the groups that
+  every user has (such as Users) and those of the logon itself stay on.
+  Every other group, such as Performance Log Users, only denies. The agent
+  checks the token before it uses it. No account, or a token with more rights: the command
   does not run, and nothing is asked.
 - *It cannot read the bot token, the deploy key, the configs, the state or
   the spool.* Their ACL has no entry for it, and pullgate adds none: the

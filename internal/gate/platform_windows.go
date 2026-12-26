@@ -61,9 +61,46 @@ func (e *Env) runApplyCommand(ctx context.Context, argv []string, c cmdEnv, out 
 	if err != nil {
 		return fmt.Errorf("find Windows PowerShell: %w. Fix: check the Windows installation", err)
 	}
+	// Every user can create files in the Temp folder of Windows, so the
+	// script gets a new folder in it that only SYSTEM and Administrators
+	// can use.
+	temp, err := randomTemp(system, applyPrefix)
+	if err != nil {
+		return err
+	}
+	if err := winsecure.Mkdir(temp); err != nil {
+		return err
+	}
+	defer e.removeTemp(temp)
+	usual, err := usualEnv(system, temp)
+	if err != nil {
+		return err
+	}
 	prog, args := powerShell(system, argv)
-	env := append(e.environ(c), "PATH="+system, "SystemRoot="+filepath.Dir(system))
-	return runInJob(ctx, prog, args, env, c.Tree, out, nil)
+	return runInJob(ctx, prog, args, append(e.environ(c), usual...), c.Tree, out, nil)
+}
+
+// usualEnv is what Windows itself and most programs need in their
+// environment (DESIGN.md, "Windows"). Every value comes from Windows, none
+// from the environment of the agent. PATHEXT is not optional: PowerShell
+// sets a missing one to ".CPL", and then it runs no .exe at all.
+func usualEnv(system, temp string) ([]string, error) {
+	win := filepath.Dir(system)
+	data, err := windows.KnownFolderPath(windows.FOLDERID_ProgramData, 0)
+	if err != nil {
+		return nil, fmt.Errorf("find the ProgramData folder: %w. Fix: check the Windows installation", err)
+	}
+	programs, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0)
+	if err != nil {
+		return nil, fmt.Errorf("find the Program Files folder: %w. Fix: check the Windows installation", err)
+	}
+	return []string{
+		"ProgramData=" + data, "ProgramFiles=" + programs,
+		"PATH=" + system + ";" + win + ";" + filepath.Join(system, "WindowsPowerShell", "v1.0"),
+		"PATHEXT=.COM;.EXE;.BAT;.CMD", "ComSpec=" + filepath.Join(system, "cmd.exe"),
+		"SystemRoot=" + win, "windir=" + win, "SystemDrive=" + filepath.VolumeName(win),
+		"TEMP=" + temp, "TMP=" + temp,
+	}, nil
 }
 
 // powerShell is Windows PowerShell with the script argv[0] and its
