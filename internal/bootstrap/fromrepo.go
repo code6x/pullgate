@@ -556,7 +556,7 @@ func (o *Options) noCredential(ch string) bool {
 	}
 	none := false
 	for _, n := range slices.Sorted(maps.Keys(drops)) {
-		b, _ := os.ReadFile(drops[n]) //nolint:gosec // a unit file of root; only this line is looked for
+		b, _ := os.ReadFile(drops[n]) // a unit file of root; only this line is looked for
 		section := ""
 		for _, l := range strings.Split(string(b), "\n") {
 			if l = strings.TrimSpace(l); strings.HasPrefix(l, "[") {
