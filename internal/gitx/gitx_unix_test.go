@@ -402,3 +402,14 @@ func TestParseLsTreeRejectsBadLines(t *testing.T) {
 		}
 	}
 }
+
+// Every option of ssh counts: without one, ssh can use a key, a host key or a
+// file that is not the one of the config.
+func TestSSHCommand(t *testing.T) {
+	want := "ssh -F /dev/null -i '/etc/pullgate/a key' -o IdentitiesOnly=yes -o IdentityAgent=none" +
+		" -o UserKnownHostsFile='/etc/pullgate/known hosts' -o GlobalKnownHostsFile=/dev/null" +
+		" -o StrictHostKeyChecking=yes -o CheckHostIP=no -o BatchMode=yes"
+	if got := sshCommand("/etc/pullgate/a key", "/etc/pullgate/known hosts"); got != want {
+		t.Errorf("ssh command:\n%s\nwant:\n%s", got, want)
+	}
+}

@@ -74,7 +74,7 @@ func (g *Git) sshCommand() string {
 	return shellQuote(filepath.ToSlash(g.sshExecutable())) + " -F /dev/null -i " + shellQuote(filepath.ToSlash(g.Key)) +
 		" -o IdentitiesOnly=yes -o IdentityAgent=none" +
 		" -o " + shellQuote("UserKnownHostsFile="+strconv.Quote(filepath.ToSlash(g.KnownHosts))) +
-		" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o BatchMode=yes"
+		" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o CheckHostIP=no -o BatchMode=yes" // CheckHostIP: see platform_unix.go
 }
 
 func shellQuote(s string) string {
