@@ -2084,8 +2084,8 @@ optional heartbeat URL. The risks:
   `state.json` and an inbox: each try fails. As with drift, a command
   that asks a daemon over its socket to change something is not stopped:
   a host check must only read. The fixed `--prepare` step runs outside
-  the sandbox (`ExecStartPre=+`); it makes two folders and runs nothing
-  of the owner.
+  the sandbox (`ExecStartPre=+`); it makes two folders and the missing
+  lock files of the instances, and runs nothing of the owner.
 - **The check blocks, skips or changes an apply.** The apply saves its
   state, events and result first; the host check runs after that, and
   its result is only a line of the message. It never rolls back, holds
@@ -2093,7 +2093,7 @@ optional heartbeat URL. The risks:
   waits at most `timeout` plus 2 minutes for its unit, then sends its
   message with "no result" (and the timer sends the result later). A
   timer run never runs during an apply: it takes each instance lock with
-  no wait and skips the run when one is busy, so an apply waits for a
+  no wait and skips the run when one is busy or has no lock file, so an apply waits for a
   timer run at most `timeout` (at most 25 minutes). A tap that waits so
   past the time limit of its question is refused as expired: the gate
   fails closed. The host lines are cut so
@@ -2176,12 +2176,11 @@ of the host for a while. The risks:
   state folder), of the adds, of the updates and of the host check; it waits at most
   5 minutes, then refuses. An apply in progress, cut off, or staged for a
   boot refuses the reboot too. Root keeps the locks until the shutdown
-  stops it. Two gaps remain, and in both the state of the cut apply
-  holds it (T10), as after a power loss: an instance that never ran has
-  no lock file yet, so its first run could start in that window
-  (code6x/pullgate#179); and an apply unit that was already waiting for
-  its lock can get it after the shutdown stopped root, with its context
-  cancelled.
+  stops it. The lock file of an instance that never ran is made first, so
+  its first run waits too. One gap remains, and the state of the cut
+  apply holds it (T10), as after a power loss: an apply unit that was
+  already waiting for its lock can get it after the shutdown stopped
+  root, with its context cancelled.
 - **Reboot loops and old taps.** Root asks at most once in 10 minutes,
   starts at most one reboot in 10 minutes, and at most 3 in 24 hours. The question expires after 10
   minutes, and its code works once: the code is gone before the reboot,
