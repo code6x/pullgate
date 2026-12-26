@@ -1224,10 +1224,14 @@ else
 			err "pullgate-boot@$name.service did not log result=$1: $(journalctl --no-pager -o cat -u "pullgate-boot@$name.service" --since "$since" | tail -n 5)"
 	}
 	# stage BOOT_ID: the phase boot of the applied commit, as apply
-	# writes it after exit 10.
+	# writes it after exit 10. It takes the lock of the instance, as every
+	# pullgate command does: a run of the timer at the same time would
+	# write its own state over this one.
 	stage() {
-		python3 -I -c 'import json, sys
+		timeout 120 python3 -I -c 'import fcntl, json, os, sys
 p, boot = sys.argv[1], sys.argv[2]
+lock = open(os.path.join(os.path.dirname(p), "lock"), "r+")
+fcntl.flock(lock, fcntl.LOCK_EX)
 with open(p) as f:
     st = json.load(f)
 st["in_progress"] = {"phase": "boot", "sha": st["applied"], "old_sha": "", "started": "2026-01-01T00:00:00Z", "boot_id": boot, "staged": "2026-01-01T00:00:00Z"}
