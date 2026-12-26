@@ -6491,16 +6491,17 @@ reads, and needs no root.
   also when only a comment changed.
 - **`⚠ GATE`** marks each key that guards the gate. The list in the code is of
   the keys that do **not**, so a key that nobody thought of is marked:
-  - `host` and the `..._timeout` keys of `[commands]` in `NAME.toml`;
-  - a new version of the same recipe: the version in `NAME.recipe.toml` with
+  - the `..._timeout` keys of `[commands]` in `NAME.toml`;
+  - a higher version of the same recipe: the version in `NAME.recipe.toml` with
     its `sha256`, and the commands that differ only in the folder of the
-    version. Another project, source, file name, signer workflow or instance
+    version. A lower version is marked, because it may have a known hole.
+    Another project, source, file name, signer workflow or instance
     of the recipe is marked, and so is a new `sha256` of the same version;
-  - `README.md`, and a file with a new comment or layout only.
+  - `README.md`, and a TOML file with a new comment or layout only.
 
   So all of `listener.toml` is marked, with `[host_check]` (`interval =
   "off"`, an empty `command`, a removed heartbeat file), and all of
-  `plugins.toml`, the known hosts, `mode`, `on_failure`, `[repo]`,
+  `plugins.toml`, the known hosts, `host` (each question shows it), `mode`, `on_failure`, `[repo]`,
   `[watch]`, `[limits]`, `allow`, and a file that is new or removed.
 
 The exit code is 0 when the folders were compared, also with changes, and 1

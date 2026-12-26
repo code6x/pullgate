@@ -50,7 +50,7 @@ func (c Change) Line() string {
 // other key does, also one that a later version adds: a key that is
 // missing here is marked, never the other way round. A bump of the version
 // of a recipe is looked at in gate.
-var harmless = []string{"host", "commands.check_timeout", "commands.apply_timeout", "commands.drift_timeout", "commands.boot_timeout"}
+var harmless = []string{"commands.check_timeout", "commands.apply_timeout", "commands.drift_timeout", "commands.boot_timeout"}
 
 // Diff compares two folders that passed Parse, key by key. o are the
 // options of Parse. A file that differs always gives at least one change.
@@ -147,15 +147,34 @@ func gate(n, k, x, y string, before, after *Instance, o Options) bool {
 	return true
 }
 
-// sameRecipe reports whether b is another version of the recipe a: the
+// sameRecipe reports whether b is a higher version of the recipe a: the
 // same source, base and project, and the same file name but for the
 // version.
 func sameRecipe(a, b *Recipe) bool {
-	if a == nil || b == nil || a.Src.Version == b.Src.Version {
+	if a == nil || b == nil || !higher(b.Src.Version, a.Src.Version) {
 		return false
 	}
 	file := func(r *Recipe) string { return strings.ReplaceAll(r.Src.File, r.Src.Version, "VERSION") }
 	return a.Src.Plugin == b.Src.Plugin && a.Src.Base == b.Src.Base && a.Src.Test == b.Src.Test && a.Src.Slug() == b.Src.Slug() && file(a) == file(b)
+}
+
+// higher reports whether the version a is higher than b. A version that is
+// not X.Y.Z is not: an old release may have a known hole.
+func higher(a, b string) bool {
+	x, y := strings.Split(a, "."), strings.Split(b, ".")
+	if len(x) != 3 || len(y) != 3 {
+		return false
+	}
+	c := 0
+	for i := range x {
+		m, err1 := strconv.ParseUint(x[i], 10, 64)
+		n, err2 := strconv.ParseUint(y[i], 10, 64)
+		if err1 != nil || err2 != nil {
+			return false
+		}
+		c = cmp.Or(c, cmp.Compare(m, n))
+	}
+	return c > 0
 }
 
 // keysOf is the fingerprints of a known hosts file, with the hosts.
@@ -170,7 +189,7 @@ func keysOf(b []byte, there bool) string {
 			continue
 		}
 		fps, err := gitx.Fingerprints(l + "\n")
-		if err != nil || strings.HasPrefix(f[0], "@") {
+		if err != nil || strings.HasPrefix(f[0], "@") || !keyType(f[1]) {
 			out = append(out, strconv.Quote(l)) // a marker, or no key: as it is
 			continue
 		}
@@ -226,6 +245,12 @@ func flat(out map[string]string, at string, v any) {
 	}
 }
 
+// keyType: a key type is shown with no quotes, so it has only plain
+// characters.
+func keyType(s string) bool {
+	return strings.Trim(s, "abcdefghijklmnopqrstuvwxyz0123456789-@.") == ""
+}
+
 func bareKey(k string) bool {
 	return k != "" && strings.Trim(k, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-") == ""
 }
@@ -242,6 +267,8 @@ func identity(at string, t map[string]any) string {
 		keys = []string{"id"}
 	case "channel", "sink":
 		keys = []string{"name"}
+	case "instances.allow", "add.telegram_allow":
+		keys = []string{"repo", "source", "base"}
 	}
 	var id []string
 	for _, k := range keys {

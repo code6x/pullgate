@@ -63,7 +63,7 @@ func TestDiffKeys(t *testing.T) {
 		{"the check user", conf, `pullgate-check-config-repo`, `pullgate-check-x`, GateMark + ` config-repo.toml: commands.check_user: "pullgate-check-config-repo" → "pullgate-check-x"`},
 		{"approvers of an instance", conf, `mode = "ask"`, "mode = \"ask\"\napprovers = [\"owner\"]", GateMark + ` config-repo.toml: approvers: not set → ["owner"]`},
 		{"a control character", conf, `["policy/**"]`, `["policy/\u202e\u001bJ"]`, GateMark + ` config-repo.toml: watch.paths: ["policy/**"] → ["policy/\u202e\x1bJ"]`},
-		{"the host name", conf, `host = "example-host"`, `host = "example-host-2"`, none + `config-repo.toml: host: "example-host" → "example-host-2"`},
+		{"the host name", conf, `host = "example-host"`, `host = "example-host-2"`, GateMark + ` config-repo.toml: host: "example-host" → "example-host-2"`},
 		{"a timeout", conf, "[commands]", "[commands]\napply_timeout = \"20m\"", none + `config-repo.toml: commands.apply_timeout: not set → "20m"`},
 		{"a comment", conf, "", "\n# more\n", none + `config-repo.toml: the same settings → only comments or the layout changed`},
 		{"the hash of the same version", rec, `0000"`, `0001"`, GateMark + ` example-app.recipe.toml: sha256: "` + strings.Repeat("0", 64) + `" → "` + strings.Repeat("0", 63) + `1"`},
@@ -115,6 +115,56 @@ func TestDiffRecipeVersion(t *testing.T) {
 	}
 }
 
+// An older version may have a hole that is fixed: it is no harmless bump.
+func TestDiffRecipeDowngrade(t *testing.T) {
+	files := exampleFiles(t)
+	for _, n := range []string{"example-app.toml", "example-app.recipe.toml"} {
+		files[n] = []byte(strings.ReplaceAll(string(files[n]), "1.2.3", "1.2.2"))
+	}
+	got := lines(t, exampleFiles(t), files)
+	if got == "" || strings.Count(got, "\n") != strings.Count(got, GateMark) {
+		t.Errorf("a downgrade:\n%s", got)
+	}
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{{"1.10.0", "1.9.0", true}, {"1.9.0", "1.10.0", false}, {"2.0.0", "1.9.9", true}, {"1.0.0", "1.0.0", false}, {"1.0.0-rc", "0.1.0", false}, {"x", "0.1.0", false}, {"99999999999999999999.0.0", "1.0.0", false}} {
+		if higher(c.a, c.b) != c.want {
+			t.Errorf("higher(%s, %s) is not %v", c.a, c.b, c.want)
+		}
+	}
+}
+
+// The key type of a known hosts line is text of the folder: it writes no
+// control character and no mark of its own into the line.
+func TestDiffHostileKeyType(t *testing.T) {
+	a := exampleFiles(t)
+	b := maps.Clone(a)
+	b["config-repo.known_hosts"] = []byte(strings.ReplaceAll(string(a["config-repo.known_hosts"]), "ssh-ed25519", "ssh-ed25519\u202e\x1b[2J],→"))
+	f, errs := Parse(b, Options{})
+	if len(errs) > 0 {
+		return // refused: as good
+	}
+	cs, err := Diff(parsed(t, a), f, Options{})
+	if err != nil || len(cs) != 1 {
+		t.Fatalf("%v %v", cs, err)
+	}
+	if l := cs[0].Line(); strings.ContainsAny(l, "\u202e\x1b") || !strings.HasPrefix(l, GateMark) || !strings.Contains(l, `→ ["github.com ssh-ed25519`) {
+		t.Errorf("%q", l)
+	}
+}
+
+// A new entry of an allow list does not look like a change of another.
+func TestDiffAllowList(t *testing.T) {
+	entry := func(repo string) string { return "\n[[add.telegram_allow]]\nrepo = \"example-org/" + repo + "\"\n" }
+	old := with(t, "listener.toml", "", "\n[add]\ntelegram = true\n"+entry("b"))
+	cur := with(t, "listener.toml", "", "\n[add]\ntelegram = true\n"+entry("a")+entry("b"))
+	got := lines(t, old, cur)
+	if strings.Contains(got, `"example-org/b"].repo`) || !strings.Contains(got, `add.telegram_allow["example-org/a"].repo: not set → "example-org/a"`) {
+		t.Errorf("%s", got)
+	}
+}
+
 func TestDiffFiles(t *testing.T) {
 	a := exampleFiles(t)
 	b := maps.Clone(a)
@@ -156,7 +206,7 @@ func TestDiffChannelOrder(t *testing.T) {
 // A key that no list knows is marked: fail closed.
 func TestGateUnknownKey(t *testing.T) {
 	in := &Instance{}
-	if !gate("a.toml", "limits.some_new_key", "1", "2", in, in, Options{}) || !gate("a.toml", "commands.new_timeout", "1", "2", in, in, Options{}) || gate("a.toml", "host", "1", "2", in, in, Options{}) {
+	if !gate("a.toml", "limits.some_new_key", "1", "2", in, in, Options{}) || !gate("a.toml", "commands.new_timeout", "1", "2", in, in, Options{}) || gate("a.toml", "commands.apply_timeout", "1", "2", in, in, Options{}) {
 		t.Error("only the harmless keys have no mark")
 	}
 }

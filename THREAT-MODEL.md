@@ -2517,7 +2517,7 @@ with control characters, or a removed key whose default is weaker.
 with the parser of the host and prints one line per key that differs, old and
 new value whole, with escapes for control characters. `⚠ GATE` marks every key
 but those on a short list of harmless ones, so a new or unknown key is marked.
-A removed key has a line too. A new version of a recipe has no mark only when
+A removed key has a line too. A higher version of a recipe has no mark only when
 the source, the project, the file name and the commands stay the same.
 
 *Left.* It shows, it does not stop: it is a help for the reviewer of the pull
