@@ -1,3 +1,5 @@
+//go:build unix
+
 // Package safedir checks that no other user can write a directory or the
 // files in it (rule 6, DESIGN.md section 6).
 package safedir
@@ -51,7 +53,11 @@ func CheckParents(dir string, uid uint32) error {
 			return fmt.Errorf("check %s: %w", p, err)
 		}
 		if fi.Mode()&fs.ModeSymlink != 0 {
-			return fmt.Errorf("%s is a symlink; root uses only real directories here. Fix: use a path without symlinks: %w", p, ErrSymlink)
+			fix := "use a path without symlinks"
+			if real, err := filepath.EvalSymlinks(abs); err == nil {
+				fix = "use the real path " + real // on macOS, /etc, /var and /tmp are symlinks
+			}
+			return fmt.Errorf("%s is a symlink; root uses only real directories here. Fix: %s: %w", p, fix, ErrSymlink)
 		}
 		if !fi.IsDir() {
 			return fmt.Errorf("%s is not a directory", p)
@@ -68,6 +74,9 @@ func CheckParents(dir string, uid uint32) error {
 			if p == abs || !sticky || own != 0 {
 				return fmt.Errorf("%s can be written by group or others (mode %04o); another user could change git's files. Fix: chmod go-w %s", p, fi.Mode().Perm(), p)
 			}
+		}
+		if err := checkMore(p); err != nil {
+			return err
 		}
 		parent := filepath.Dir(p)
 		if parent == p {
@@ -105,7 +114,7 @@ func CheckTree(dir string, uid uint32) error {
 		if fi.Mode().Perm()&0o022 != 0 {
 			return fmt.Errorf("%s can be written by group or others (mode %04o). Fix: chmod -R go-w %s", p, fi.Mode().Perm(), dir)
 		}
-		return nil
+		return checkMore(p)
 	})
 }
 
@@ -136,5 +145,5 @@ func CheckFile(path string, uid uint32, private bool) error {
 	if fi.Mode().Perm()&mask != 0 {
 		return fmt.Errorf("%s has mode %04o, which other users can change or read. Fix: %s %s", path, fi.Mode().Perm(), fix, path)
 	}
-	return nil
+	return checkMore(path)
 }

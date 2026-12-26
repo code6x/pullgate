@@ -12,6 +12,16 @@ import (
 	"github.com/code6x/pullgate/internal/winsecure"
 )
 
+// DefaultListenerUser and DefaultCheckUser have no use on Windows, where
+// the agent holds the listener.
+const (
+	DefaultListenerUser = "pullgate"
+	DefaultCheckUser    = "pullgate-check"
+)
+
+func validateKeys(*Instance) error         { return nil }
+func validateListenerKeys(*Listener) error { return nil }
+
 func validatePlatform(c *Instance) error {
 	if c.Promotion != nil {
 		return c.errf("[promotion]", "promotion works only on Linux, as [github] does. Fix: remove the [promotion] block")

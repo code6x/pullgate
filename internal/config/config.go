@@ -245,9 +245,6 @@ const (
 	ReapplyAsk = "ask"
 )
 
-// DefaultListenerUser is the [listener] user when the config sets none.
-const DefaultListenerUser = "pullgate"
-
 // ListenerUser is the [listener] section of an instance.
 type ListenerUser struct {
 	User string `toml:"user"`
@@ -672,7 +669,7 @@ func (c *Instance) defaults() {
 		c.Repo.Branch = "main"
 	}
 	if c.Commands.CheckUser == "" {
-		c.Commands.CheckUser = "pullgate-check"
+		c.Commands.CheckUser = DefaultCheckUser
 	}
 	if c.Commands.CheckTimeout.Duration == 0 {
 		c.Commands.CheckTimeout.Duration = 5 * time.Minute
@@ -860,6 +857,10 @@ func Load(dir, name string, uid uint32) (*Instance, error) {
 	}
 	sum := sha256.Sum256(b)
 	c.SHA256 = hex.EncodeToString(sum[:])
+	// Before the defaults, which would hide what the file sets.
+	if err := validateKeys(c); err != nil {
+		return nil, err
+	}
 	c.defaults()
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -877,6 +878,10 @@ func Parse(path, name string, b []byte) (*Instance, error) {
 	}
 	c := &Instance{Name: name, Path: path}
 	if err := decodeBytes(path, b, c); err != nil {
+		return nil, err
+	}
+	// Before the defaults, which would hide what the file sets.
+	if err := validateKeys(c); err != nil {
 		return nil, err
 	}
 	c.defaults()
@@ -1236,6 +1241,9 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 	if err := decodeFile(path, c); err != nil {
 		return nil, err
 	}
+	if err := validateListenerKeys(c); err != nil {
+		return nil, err
+	}
 	// The old keys are told apart from the new tables before the
 	// defaults fill api_url and token_file.
 	if err := c.normalizeChannels(); err != nil {
@@ -1243,7 +1251,7 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 	}
 	listenerDefaults(c)
 	if c.Updates.ListenerUser == "" {
-		c.Updates.ListenerUser = "pullgate"
+		c.Updates.ListenerUser = DefaultListenerUser
 	}
 	if err := CheckAPIURL(c.APIURL, "https://api.telegram.org"); err != nil {
 		return nil, fmt.Errorf("%s: api_url: %w", path, err)

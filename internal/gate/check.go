@@ -240,7 +240,7 @@ func (e *Env) limitCheck(st *state.State) Result {
 // sent the questions_per_day notice.
 func (e *Env) checkReply(st *state.State, res Result, err error, limitSent bool) {
 	if err != nil {
-		e.notice("The check failed. See the journal of the host: <code>journalctl -u pullgate-run@" + e.Cfg.Name + ".service</code>")
+		e.notice("The check failed. " + runLog(e.Cfg.Name))
 		return
 	}
 	tip := st.LastTip
