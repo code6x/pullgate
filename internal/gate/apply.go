@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/sink"
@@ -564,6 +565,9 @@ func (e *Env) notStarted(st *state.State, q state.Question, err error) error {
 		next = "The branch is at " + code(st.LastTip) + " now, so " + code(q.SHA) + " is not asked again. The next run looks at the branch. If it asks nothing, push a new commit."
 	case q.Auto:
 		next = "The next run tries again."
+	}
+	if refused := new(gitx.Refused); errors.As(err, &refused) && !errors.Is(err, context.Canceled) {
+		next = "Fix git first. " + next
 	}
 	if serr := e.Dir.Save(st); serr != nil {
 		e.Log.Error("save the state after an apply that did not start", "sha", q.SHA, "err", serr)

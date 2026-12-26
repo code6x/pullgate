@@ -2016,7 +2016,8 @@ from outside out of it, with `GIT_CONFIG_GLOBAL`. That variable came in
 git 2.32. An older git ignores it without a word, so pullgate refuses an
 older git: `pullgate run` stops before it fetches, `pullgate apply` applies
 nothing and does not count it as a failed apply, and `pullgate bootstrap`
-stops before it writes anything. The same holds for a git whose version
+stops before it writes anything. The owner gets a notice, at most once a
+day, and as the answer to each `/check`. The same holds for a git whose version
 cannot be read, and for a test version of 2.32.0 (`2.32.0.rc1`). The error
 names the git, its version and the fix. This holds on Windows too.
 
@@ -2077,8 +2078,10 @@ doctor shows a note, and one more for the units whose drop-in has no `~`
 line, as they then block nothing. When the host has systemd 239 or newer,
 remove the five files and run `systemctl daemon-reload`: they are not needed
 then, and keep the sandbox weak. A note of doctor names those that are
-still there. A listener that runs gets the full list at its next start
-(`systemctl restart pullgate-listen.service`).
+still there. Doctor reads only the files: a listener or a channel that runs
+keeps the weak filter until it starts again. So also run `systemctl restart
+pullgate-listen.service`, and the same for each
+`pullgate-channel@NAME.service` that runs.
 
 The run and listener units were seen to start with such drop-ins on
 systemd 237 (Ubuntu 18.04, pullgate 0.7.0). The one of the listener blocked

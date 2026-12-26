@@ -19,6 +19,10 @@ import (
 // (code6x/pullgate#233).
 const MinSystemd = 239
 
+// reloadUnits makes the units run without an old drop-in: a listener or a
+// channel that runs keeps its filter until it starts again.
+const reloadUnits = "run systemctl daemon-reload, and restart pullgate-listen.service and each running pullgate-channel@NAME.service"
+
 // OldSystemdFix says what to do about the units of NeedDropin.
 const OldSystemdFix = "Fix: update the host to systemd 239 or newer, or make a drop-in for each of these units, as the README says in its section on the versions of git and systemd, then run systemctl daemon-reload. The drop-in gives a weaker sandbox"
 
@@ -164,17 +168,17 @@ func (d *doc) systemd(ctx context.Context) {
 	if v >= MinSystemd {
 		d.ok("systemd", strconv.Itoa(v)+": the units need "+strconv.Itoa(MinSystemd)+" or newer")
 		if len(weak) > 0 {
-			d.note("systemd", "drop-ins for a systemd older than "+strconv.Itoa(MinSystemd)+" are still there and make the sandbox of these units weaker for nothing: "+strings.Join(weak, ", ")+". Fix: remove each file from the folder UNIT.d in "+d.o.UnitDir+", then run systemctl daemon-reload")
+			d.note("systemd", "drop-ins for a systemd older than "+strconv.Itoa(MinSystemd)+" are still there and make the sandbox of these units weaker for nothing: "+strings.Join(weak, ", ")+". Fix: remove each file from the folder UNIT.d in "+d.o.UnitDir+", "+reloadUnits)
 		}
 		return
 	}
 	// The more serious line comes later, for the same reason.
 	need := NeedDropin(d.o.UnitDir, d.o.Units)
 	if len(need) == 0 {
-		d.note("systemd", "systemd "+strconv.Itoa(v)+" is older than "+strconv.Itoa(MinSystemd)+" and does not know SystemCallFilter=@system-service. The drop-ins in "+d.o.UnitDir+" replace it, so the units start, with a weaker sandbox. Fix, when you can: update the host, then remove these drop-ins and run systemctl daemon-reload")
+		d.note("systemd", "systemd "+strconv.Itoa(v)+" is older than "+strconv.Itoa(MinSystemd)+" and does not know SystemCallFilter=@system-service. The drop-ins in "+d.o.UnitDir+" replace it, so the units start, with a weaker sandbox. Fix, when you can: update the host, then remove these drop-ins, "+reloadUnits)
 	}
 	if len(open) > 0 {
-		d.note("systemd", "with no line SystemCallFilter=~ after the empty one, the drop-ins of these units block no system call at all: "+strings.Join(open, ", ")+". Fix: write them again as the README says in its section on the versions of git and systemd, then run systemctl daemon-reload")
+		d.note("systemd", "with no line SystemCallFilter=~ after the empty one, the drop-ins of these units block no system call at all: "+strings.Join(open, ", ")+". Fix: write them again as the README says in its section on the versions of git and systemd, "+reloadUnits)
 	}
 	if len(need) > 0 {
 		d.problem("systemd", OldSystemd(v, need))

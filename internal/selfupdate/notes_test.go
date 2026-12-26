@@ -35,6 +35,17 @@ const changelog = `# Changelog
 * an old feature that is installed already ([#67](https://example.com/67))
 `
 
+// A breaking change is shown first: it may need work on the host before
+// the update.
+func TestNotesShowBreakingChanges(t *testing.T) {
+	text := "## [0.6.0](x) (2026-12-10)\n\n\n### ⚠ BREAKING CHANGES\n\n* update git first ([#9](x))\n\n### Bug Fixes\n\n* a fix ([#9](x))\n"
+	n, ok := parseNotes(text, "0.5.0", "0.6.0")
+	want := "<b>0.6.0</b>\n⚠ BREAKING CHANGES:\n• update git first (#9)\nBug Fixes:\n• a fix (#9)"
+	if got := strings.Join(n.Lines, "\n"); !ok || got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
 func TestNotesOneVersion(t *testing.T) {
 	n, ok := parseNotes(changelog, "0.5.0", "0.6.0")
 	if !ok {

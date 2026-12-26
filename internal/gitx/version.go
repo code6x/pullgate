@@ -22,7 +22,10 @@ const (
 	minMinor   = 32
 )
 
-const fixVersion = "Fix: install git " + MinVersion + " or newer; see the section on the versions of git and systemd in the README"
+// fixVersion ends each error. A message shows only the first
+// message.MaxLine characters of an error, so keep the errors short: the
+// owner must see the fix.
+const fixVersion = "Fix: install git " + MinVersion + " or newer (README, \"The versions of git and systemd\")"
 
 // versionTimeout is the most time for "git version"; tests set it.
 var versionTimeout = 30 * time.Second
@@ -65,11 +68,27 @@ type goodVersion struct {
 	text string
 }
 
+// Refused is the error of CheckVersion: nothing works until there is
+// another git on the host.
+type Refused struct{ err error }
+
+func (r *Refused) Error() string { return r.err.Error() }
+func (r *Refused) Unwrap() error { return r.err }
+
 // CheckVersion refuses a git that is older than MinVersion, whose version
 // cannot be read, or that does not run (fail closed). It returns the
 // version and the path of the program. Every git command of this package
 // calls it first; only the first call of a process starts git.
+// The error is a *Refused.
 func (g *Git) CheckVersion(ctx context.Context) (string, error) {
+	text, err := g.checkVersion(ctx)
+	if err != nil {
+		return "", &Refused{err}
+	}
+	return text, nil
+}
+
+func (g *Git) checkVersion(ctx context.Context) (string, error) {
 	if err := g.checkCommand(); err != nil {
 		return "", err
 	}
@@ -98,13 +117,13 @@ func (g *Git) CheckVersion(ctx context.Context) (string, error) {
 		}
 		said := strings.Join(strings.Fields(errOut.buf.String()), " ")
 		if said != "" {
-			said = fmt.Sprintf(" (it said %.300q)", said)
+			said = fmt.Sprintf(" (it said %.60q)", said)
 		}
 		return "", fmt.Errorf("git does not run: %s version: %w%s. pullgate needs git %s or newer. %s", path, err, said, MinVersion, fixVersion)
 	}
 	v, err := parseVersion(out.buf.String())
 	if err != nil {
-		return "", fmt.Errorf("%w (%s). pullgate needs git %s or newer: an older git ignores GIT_CONFIG_GLOBAL without a word, and could read config from outside. %s", err, path, MinVersion, fixVersion)
+		return "", fmt.Errorf("%w (%s). pullgate needs git %s or newer: an older one ignores GIT_CONFIG_GLOBAL. %s", err, path, MinVersion, fixVersion)
 	}
 	text := v + " (" + path + ")"
 	if statErr == nil {

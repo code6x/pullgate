@@ -434,7 +434,9 @@ having the host manage itself.
 ### T6. A rollback that fails
 
 *Attack or accident.* `apply` fails, and running it again on the old tree
-fails too. The host may be half changed.
+fails too. The host may be half changed. Or `apply` leaves a git on the
+host that pullgate refuses (DESIGN.md section 6), and without git there is
+no old tree to apply.
 
 *Defense.* With `on_failure = "rollback"`, a failed rollback makes the
 instance **broken** (DESIGN.md section 10) and reports it once, with the

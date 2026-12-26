@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/gitx/gitpath"
+	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -74,6 +75,25 @@ func TestBadGitIsRefused(t *testing.T) {
 				t.Fatalf("a bad git ran more than \"git version\": %q", calls)
 			}
 		})
+	}
+}
+
+// A message on the phone shows the fix, and not only what is wrong.
+func TestTheFixFitsInAMessage(t *testing.T) {
+	long := strings.Repeat("a library is not there ", 20)
+	for name, script := range map[string]string{
+		"too old": "echo 'git version 2.25.1'",
+		"fails":   "echo '" + long + "' >&2; exit 127",
+	} {
+		fake := testgit.NewFakeGit(t, script)
+		_, err := (&Git{Home: "/"}).CheckVersion(context.Background())
+		if err == nil {
+			t.Fatalf("%s: not refused", name)
+		}
+		shown := message.Reason(strings.ReplaceAll(err.Error(), fake.Path, "/usr/bin/git"))
+		if !strings.Contains(shown, "Fix: install git 2.32 or newer") {
+			t.Errorf("%s: the fix is cut off: %s", name, shown)
+		}
 	}
 }
 

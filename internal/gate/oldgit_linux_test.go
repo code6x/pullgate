@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -46,8 +47,9 @@ func TestRunRefusesAnOldGit(t *testing.T) {
 	if slices.ContainsFunc(git.Calls(), func(c string) bool { return c != "version" }) {
 		t.Fatalf("the old git ran: %q", git.Calls())
 	}
-	if msgs := f.outbox(); len(msgs) != 0 {
-		t.Fatalf("the refused run asked: %v", msgs)
+	// The owner is told once, not at each run of the timer.
+	if ms := f.outbox(); len(ms) != 1 || !contains(ms, "pullgate does not look for new commits here") || !contains(ms, "git 2.25.1 is too old") {
+		t.Fatalf("want one notice: %+v", ms)
 	}
 
 	git.Set("echo 'git version 2.32.0'")
@@ -56,6 +58,49 @@ func TestRunRefusesAnOldGit(t *testing.T) {
 	}
 	if n := git.Asked(); n != 3 {
 		t.Fatalf("one run must ask for the version once, asked %d times", n-2)
+	}
+}
+
+// The notice comes again after a day, and each /check gets the reason as
+// its answer.
+func TestOldGitNotices(t *testing.T) {
+	f := newFixture(t, "", "")
+	f.commit("first", "1", nil)
+	testgit.NewFakeGit(t, "echo 'git version 2.30.2'")
+	refused := func(after time.Duration, check bool, want int) {
+		t.Helper()
+		f.now = f.now.Add(after)
+		if check {
+			f.request()
+		}
+		if _, err := f.env.Run(context.Background()); err == nil {
+			t.Fatal("git 2.30.2 was not refused")
+		}
+		ms := f.outbox()
+		if len(ms) != want || (want > 0 && !contains(ms, "git 2.30.2 is too old")) || contains(ms, "The check failed") {
+			t.Fatalf("after %s, check %v: want %d notices: %+v", after, check, want, ms)
+		}
+	}
+	refused(0, false, 1)
+	refused(23*time.Hour, false, 0)
+	refused(2*time.Hour, false, 1)
+	refused(time.Hour, true, 1)
+	refused(2*time.Minute, false, 0)
+	refused(25*time.Hour, true, 1) // one message, not two
+}
+
+// A run that is stopped while git answers tells nothing: git is not bad.
+func TestStoppedRunSendsNoGitNotice(t *testing.T) {
+	f := newFixture(t, "", "")
+	f.commit("first", "1", nil)
+	testgit.NewFakeGit(t, "echo 'git version 2.30.2'")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := f.env.Run(ctx); err == nil {
+		t.Fatal("a stopped run is an error")
+	}
+	if ms := f.outbox(); len(ms) != 0 {
+		t.Fatalf("a stopped run sent: %+v", ms)
 	}
 }
 
@@ -135,7 +180,11 @@ func TestOldGitAtTheTapIsNoFailedApply(t *testing.T) {
 				t.Fatal(r)
 			}
 			q := f.ask()
-			askedAgain(t, f, q, oldGitAtTheTap(t, f, q), sha)
+			out := oldGitAtTheTap(t, f, q)
+			if !contains(out, "Fix git first. ") {
+				t.Fatalf("the reply must say what to do: %+v", out)
+			}
+			askedAgain(t, f, q, out, sha)
 		})
 	}
 }
@@ -147,7 +196,7 @@ func TestOldGitAtTheTapOfAReapply(t *testing.T) {
 	f.requestReapply()
 	f.run()
 	out := oldGitAtTheTap(t, f, f.ask())
-	if len(out) != 1 || !strings.Contains(out[0].Text, "git 2.31.9 is too old") || !strings.Contains(out[0].Text, "Nothing was applied. If the drift stays, the next drift run sends its notice with the button again.") {
+	if len(out) != 1 || !strings.Contains(out[0].Text, "git 2.31.9 is too old") || !strings.Contains(out[0].Text, "Nothing was applied. Fix git first. If the drift stays, the next drift run sends its notice with the button again.") {
 		t.Fatalf("one reply with the reason: %+v", out)
 	}
 	f.later()

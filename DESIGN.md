@@ -137,6 +137,7 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/lib/pullgate/NAME/events/` and `events/SINK/` | root, 0700 | the events that wait for each sink, the sequence, the lost count, the delivery record; only with `[[sink]]` (section 28) |
 | `/var/lib/pullgate/NAME/events/SINK/alerted` | root, 0600 | the time of the last notice of the sink's alert (section 28) |
 | the GitHub token file (`secret_file` of sink-github) | `pullgate-sink`, 0600 (root, 0600 for an old `[github]` block) | the token of the GitHub deployments (section 22) and of the promotion rule (section 26); only sink-github reads it |
+| `/var/lib/pullgate/NAME/git-refused` | root, 0600 | the time of the last notice that git is refused (section 6) |
 | `/var/lib/pullgate/NAME/promotion-refused` | root, 0600 | the time of the last "token refused" notice of the promotion rule (section 26) |
 | `/var/spool/pullgate/` and `/var/spool/pullgate/NAME/` | root, 0755 | the spool |
 | `/var/spool/pullgate/NAME/outbox` | root, group listener, 0770 (no setgid) | messages from root to the listener |
@@ -355,7 +356,9 @@ On Windows this watches only the launcher `git.exe` of the config, not the
 other files of Git for Windows that it starts.
 The check comes before the clone is made and before the fetch, so a run
 with an old git leaves nothing half made, and the next run works when git
-was updated. An apply checks it before it saves `in_progress` (section 10),
+was updated. The owner gets a notice with the reason and the fix, at most
+once a day for each instance, and as the answer to each `/check`: a host
+must not go silent, for example after an update of pullgate. An apply checks it before it saves `in_progress` (section 10),
 so an apply with an old git leaves nothing half made either: no command
 runs, and it is not a failed try. pullgate also uses `--no-write-fetch-head`
 (git 2.29) and `--no-mailmap`; git 2.32 has both.
@@ -712,7 +715,8 @@ no request, stops: another run took the request):
    handled before (mark)", "the last apply of SHA failed and it is held",
    or, in `auto` mode, "New commit SHA … it is applied now, without a tap"
    (section 13). A run that fails sends "The check failed. See the journal
-   of the host", without the error text.
+   of the host", without the error text. Only for a git that is refused
+   (section 6), the reply has the reason and the fix.
 
 **A request while the lock is held.** A run started by the timer exits
 "busy" when another process holds the lock. A run that sees a check request
@@ -1011,9 +1015,14 @@ its SHA mark is cleared, so the next run asks again with a correct summary.
 Before the first step, root checks the version of git (section 6). A git
 that is refused ends the apply there, as every other error before step 1
 does: no command runs, no failed try is counted, no commit is held, and
-nothing is rolled back. The question is used, so the owner is told, and the
-next run asks again (after a re-apply of section 25: the next drift run
-sends its button again).
+nothing is rolled back. The question is used, so the owner is told to fix
+git first, and the first run with a good git asks again (after a re-apply of
+section 25: the next drift run sends its button again).
+
+An apply that itself leaves an old git on the host, or none, and then fails
+cannot be rolled back: the export of the old tree needs git. With
+`on_failure = "rollback"` the instance becomes broken, and the reason names
+git; with `"pause"` the commit is held, as after every failed apply.
 
 The steps, with the state synced to disk at each arrow:
 
@@ -1764,8 +1773,8 @@ never a failed check), then prints `notes X.Y.Z`. Root reads the file
 (no symlink, a regular file, at most 256 KiB, UTF-8) only after that line,
 and removes it after each look. It takes the sections of the versions newer
 than the installed one, up to the new one (for 0.4.0 → 0.6.0: 0.5.0 and
-0.6.0). It shows only `Features`, `Bug Fixes` and `Security`: a version
-line, the heading, one line per entry, with its text and the pull request
+0.6.0). It shows only `⚠ BREAKING CHANGES`, `Features`, `Bug Fixes` and
+`Security`: a version line, the heading, one line per entry, with its text and the pull request
 (`#67`); links, commit ids and the `, closes …` part are removed, and an
 entry is cut at 200 characters. Control and invisible characters
 become `?` (section 12), and all of it is HTML-escaped. At most 12 lines
@@ -2379,7 +2388,10 @@ The checks:
   no list at all (no `~` line after the empty one): they block no system
   call. On systemd 239 or newer, a note names each unit whose drop-in still
   removes its list of allowed calls, and the file to remove: the update of
-  the host does not remove it, and it keeps the sandbox weak. It is one note
+  the host does not remove it, and it keeps the sandbox weak. Doctor reads
+  the files and not the running units, so the note also says to restart the
+  listener and the channels: they keep the old filter until then. It is one
+  note
   for all units, before the line of git, because a reply to `/doctor` keeps
   only its last lines. The README has the drop-ins. They block the groups
   that the run unit blocks, without the ones that a unit needs (`@mount` for

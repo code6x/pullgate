@@ -21,7 +21,7 @@ const (
 
 // The sections of a version that the notes show, as release-please names
 // them. Other sections (Documentation, Miscellaneous) are left out.
-var notesSections = []string{"Features", "Bug Fixes", "Security"}
+var notesSections = []string{"⚠ BREAKING CHANGES", "Features", "Bug Fixes", "Security"}
 
 var (
 	reVersionHead = regexp.MustCompile(`^## \[?(\d+\.\d+\.\d+)\]?(?:\(|\s|$)`)

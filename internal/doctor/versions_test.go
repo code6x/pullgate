@@ -153,7 +153,7 @@ func TestLeftoverDropins(t *testing.T) {
 	f.withFiltered()
 	withSystemd(t, 239, nil)
 	const weaker = "note     systemd: drop-ins for a systemd older than 239 are still there and make the sandbox of these units weaker for nothing: "
-	fix := ". Fix: remove each file from the folder UNIT.d in " + f.o.UnitDir + ", then run systemctl daemon-reload\n"
+	fix := ". Fix: remove each file from the folder UNIT.d in " + f.o.UnitDir + ", " + reloadUnits + "\n"
 	f.dropin("pullgate-listen.service", "50-old-systemd.conf", "[Service]\nSystemCallFilter=\nSystemCallFilter=~@resources\n")
 	f.dropin("pullgate-run@.service", "50-old-systemd.conf", "[Service]\nSystemCallFilter=\n")
 	n := f.run()
