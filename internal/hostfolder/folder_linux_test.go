@@ -139,17 +139,37 @@ func TestParseRefuses(t *testing.T) {
 		// The recipe.
 		"another version than the commands": {rec, "v1.2.3/example_1.2.3", "v1.2.4/example_1.2.4", "is not in /usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.4"},
 		"a path that leaves the recipe":     {app, "1.2.3/apply.sh", "1.2.3/../1.2.2/apply.sh", "is not in"},
-		"recipe on another host":            {rec, "https://github.com", "https://git.example.com", "is not a file of a GitHub release"},
+		"recipe on another host":            {rec, "https://github.com", "https://git.example.com", "it is not the URL of a file"},
 		"recipe on a test server":           {rec, "https://github.com", "http://127.0.0.1:9", "test server"},
 		"recipe and project":                {rec, "sha256 =", "project = \"a/b\"\nsha256 =", "set together"},
 		"no recipe":                         {rec, url, "", "it is missing"},
 		"project without a source":          {rec, url, named, "source"},
 		"project of source-github":          {rec, url, named + "source = \"code6x.pullgate/source-github\"\nbase = \"https://github.com\"", "source"},
 		"base with a query":                 {rec, url, named + "source = \"example.tools/source-folder\"\nbase = \"https://files.example.com/x?a=b\"", "base"},
-		"bad version":                       {rec, url, strings.Replace(named, "1.2.3", "latest", 1) + "source = \"example.tools/source-folder\"\nbase = \"https://files.example.com\"", "is not X.Y.Z"},
+		"bad version":                       {rec, url, strings.Replace(named, "1.2.3", "latest", 1) + "source = \"example.tools/source-folder\"\nbase = \"https://files.example.com\"", "project, version or file"},
 		"bad sha256":                        {rec, sum, "abc", "sha256"},
 		"bad recipe_instance":               {rec, `recipe_instance = "example"`, `recipe_instance = "../x"`, "recipe_instance"},
 		"bad signer_workflow":               {rec, "sha256 =", "signer_workflow = \"release.yml\"\nsha256 =", "signer_workflow"},
+
+		"source that is not in the catalog": {rec, url, named + "source = \"example.tools/none\"\nbase = \"https://files.example.com\"", "is not a release source"},
+		"source that is a sink":             {rec, url, named + "source = \"code6x.pullgate/sink-http\"\nbase = \"https://files.example.com\"", "is not a release source"},
+		"an old version in --lib=":          {app, "1.2.3/apply.sh\"", "1.2.3/apply.sh\", \"--lib=/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.2/lib\"", "is not in"},
+		"host check of no recipe":           {li, "", "\n[host_check]\ncommand = [\"/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.2/check\"]\n", "nothing would install it"},
+
+		// Test servers.
+		"updates test server": {li, "", "\n[updates]\ntest_server = \"http://127.0.0.1:8080\"\n", "[updates] test_server"},
+		"add test server":     {li, "", "\n[add]\ntest_server = true\n", "[add] test_server"},
+		"bot api test server": {li, "chat_id =", "api_url = \"http://127.0.0.1:8080\"\nchat_id =", "api_url"},
+		"manager test server": {app, "branch = \"main\"", "branch = \"main\"\ndir = \"manager\"\n[instances]\ntest_server = true\nallow = []\n[limits]", "test_server"},
+
+		// The channel users and the host keys.
+		"plugin as a channel user":        {li, "[[approver]]", "[[channel]]\nname = \"sink\"\nplugin = \"code6x.pullgate/channel-telegram\"\n[channel.settings]\nchat_id = 1\n\n[[approver]]", "is the user of the channel sink"},
+		"host keys of another host":       {"config-repo.toml", "git@github.com:", "git@git.example.com:", "it has no line for git.example.com"},
+		"host keys of another port":       {"config-repo.toml", "git@github.com:", "ssh://git@github.com:2222/", "it has no line for github.com:2222"},
+		"host keys with a marker":         {"config-repo.known_hosts", "github.com ssh-ed25519", "@cert-authority github.com ssh-ed25519", "marker"},
+		"known_hosts of another instance": {app, "/etc/pullgate/example-app.known_hosts", "/etc/pullgate/config-repo.known_hosts", "it is not /etc/pullgate/example-app.known_hosts"},
+		"deploy_key that is a config":     {app, "/etc/pullgate/example-app.key", "/etc/pullgate/listener.toml", "[repo] deploy_key"},
+		"deploy_key with a space":         {app, "/etc/pullgate/example-app.key", "/etc/pullgate/deploy key.key", "[repo] deploy_key"},
 
 		// Paths of root's files.
 		"deploy key below /tmp":    {app, "/etc/pullgate/example-app.key", "/tmp/example-app.key", "where not only root can write"},
@@ -205,6 +225,12 @@ func TestParseRefusesSecrets(t *testing.T) {
 		"a token as the next one":     {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--token\", \"hunter2\"", "hunter2"},
 		"a token in env of a plugin":  {pl, "", plug("env = [\"API_TOKEN=hunter2\"]\n"), "hunter2"},
 		"a heartbeat URL":             {li, "", "\n[host_check]\ncommand = [\"/usr/local/sbin/host-check\"]\nheartbeat_url_file = \"https://example.com/hunter2\"\n", "hunter2"},
+		"a bot token in a URL":        {"README.md", "", "https://api.telegram.org/bot" + bot + "/getMe", bot},
+		"a bot token in a path":       {li, "[channel.settings]", fmt.Sprintf("secret_file = %q\n[channel.settings]", "/etc/pullgate/bot"+x), x},
+		"a password with a slash":     {app, "git@github.com:", "https://me:hun/ter2@git.example.com/", "hun/ter2"},
+		"a password in the scp form":  {app, "git@github.com:", "me:hunter2@github.com:", "hunter2"},
+		"a token in a query":          {app, "", sink + "url = \"https://hooks.example.com/x?access_token=hunter2\"\n", "hunter2"},
+		"an authorization header":     {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"Authorization: Bearer hunter2\"", "hunter2"},
 		"a private key as deploy_key": {app, "\"/etc/pullgate/example-app.key\"", "\"\"\"-----BEGIN OPENSSH " + "PRIVATE KEY-----\nhunter2\n\"\"\"", "hunter2"},
 		"a private key as host keys":  {"config-repo.known_hosts", "", "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nhunter2\n", "hunter2"},
 	} {
@@ -223,6 +249,9 @@ func TestParseRefusesSecrets(t *testing.T) {
 	for _, c := range []struct{ file, old, new string }{
 		{app, "", sink + "url = \"https://hooks.example.com/pullgate\"\ntoken = \"/etc/pullgate/x.token\"\n"},
 		{app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--token-file\", \"/etc/pullgate/x\", \"--token\", \"/etc/pullgate/x\""},
+		{app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--no-password\", \"compose.yaml\", \"--ask-password\", \"site.yml\", \"--sort-key\", \"name\", \"/srv/apps/Example-Company-Production-Config-2026/compose.yaml\""},
+		{app, "example-org/example-app-config.git", "example-org/ExampleApplicationDeploymentConfig2026.git"},
+		{app, "", sink + "url = \"https://hooks.example.com/x\"\nauth = \"bearer\"\nproject_key = \"OPS\"\nmax_token = 5\nauth_token = \"none\"\ntemplate_file = \"message.tmpl\"\n"},
 		{pl, "", plug("env = [\"EXAMPLE_LEVEL=2\", \"API_TOKEN=/etc/pullgate/x\"]\n")},
 	} {
 		if _, errs := Parse(with(t, c.file, c.old, c.new), Options{}); len(errs) > 0 {
@@ -250,8 +279,10 @@ func TestReadDirRefuses(t *testing.T) {
 	if err := os.Symlink(d, d+"-link"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ReadDir(d + "-link"); err == nil {
-		t.Error("a link to a folder was taken")
+	for _, p := range []string{d + "-link", d + "-link/"} {
+		if _, err := ReadDir(p); err == nil {
+			t.Errorf("%s: a link to a folder was taken", p)
+		}
 	}
 	for i := range MaxFiles + 1 {
 		if err := os.WriteFile(filepath.Join(d, fmt.Sprintf("a%d.toml", i)), nil, 0o600); err != nil {
@@ -275,8 +306,54 @@ func TestSecretsTakesTheOtherExamples(t *testing.T) {
 		all[filepath.Base(p)] = b
 	}
 	for n := range maps.Keys(all) {
-		if errs := secrets(n, all[n]); len(errs) > 0 {
+		if errs, _ := secrets(n, all[n], Options{}); len(errs) > 0 {
 			t.Errorf("%s", text(errs))
 		}
+	}
+}
+
+// A secret in a form that the scan does not know is in no error of a
+// parser either.
+func TestErrorsHideLongValues(t *testing.T) {
+	for _, v := range []string{
+		"0123456789abcdef0123456789abcdef01234567",          // hex
+		"ab+cd/ef+gh/ij+kl/mn+op/qr+st/uv+wx/yz01234567==",  // base64
+		"https://hooks.example.com/0123456789abcdef0123456", // the secret is the path
+	} {
+		for _, key := range []string{"mode", "on_failure"} {
+			old := map[string]string{"mode": "ask", "on_failure": "pause"}[key]
+			_, errs := Parse(with(t, "example-app.toml", key+` = "`+old+`"`, fmt.Sprintf("%s = %q", key, v)), Options{})
+			if got := text(errs); len(errs) == 0 || strings.Contains(got, v) || !strings.Contains(got, key) || !strings.Contains(got, "(not shown)") {
+				t.Errorf("%s = %s:\n%s", key, v, got)
+			}
+		}
+	}
+	rec := "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example_1.2.3_recipe.tar.gz"
+	_, errs := Parse(with(t, "example-app.recipe.toml", rec, rec+"?x=0123456789abcdef0123456789abcdef"), Options{})
+	if got := text(errs); len(errs) == 0 || strings.Contains(got, "0123456789abcdef") {
+		t.Errorf("recipe: %s", got)
+	}
+}
+
+// A key cannot write lines or terminal codes into the output, and a key of
+// many parts cannot use up the memory.
+func TestHostileKeys(t *testing.T) {
+	_, errs := Parse(with(t, "example-app.toml", "", "\n[\"x\\n::notice::hi\\u001b[2J\"]\ntoken = \"hunter2\"\n"), Options{})
+	if got := text(errs); len(errs) != 1 || strings.Contains(got, "notice") || strings.Contains(got, "\x1b") {
+		t.Errorf("%q", got)
+	}
+	for _, part := range []string{"a.", "\"b c\" . "} {
+		_, errs = Parse(with(t, "plugins.toml", "", strings.Repeat(part, 5000)+"a = 1\n"), Options{})
+		if got := text(errs); len(errs) != 1 || !strings.Contains(got, "too many parts") {
+			t.Errorf("%q", got)
+		}
+	}
+}
+
+// A [[passkey]] is public: its long values are taken.
+func TestPasskeyIsNoSecret(t *testing.T) {
+	id := strings.Repeat("aB3", 14)
+	if errs, _ := secrets("listener.toml", []byte("[[passkey]]\ncredential_id = \""+id+"\"\npublic_key = \""+id+"\"\n"), Options{}); len(errs) > 0 {
+		t.Fatal(text(errs))
 	}
 }

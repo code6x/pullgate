@@ -1,11 +1,14 @@
 package gitx
 
 import (
+	"crypto/hmac"
+	"crypto/sha1" //nolint:gosec // the hashed host names of known_hosts are HMAC-SHA1
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
 	"strings"
 )
 
@@ -19,6 +22,9 @@ func Fingerprints(text string) ([]string, error) {
 		l = strings.TrimSpace(l)
 		if l == "" || strings.HasPrefix(l, "#") {
 			continue
+		}
+		if strings.HasPrefix(l, "@") {
+			return nil, fmt.Errorf("line %d has a marker (@cert-authority or @revoked), which pullgate does not read", i+1)
 		}
 		f := strings.Fields(l)
 		if len(f) < 3 {
@@ -58,4 +64,38 @@ func SSHHost(raw string) (string, error) {
 		return "", errors.New("the repo URL has no good host. Fix: use ssh://user@host/path or user@host:path")
 	}
 	return h, nil
+}
+
+// KnowsHost reports whether a known_hosts text has a line for host, which
+// is HOST or HOST:PORT as SSHHost gives it.
+func KnowsHost(text, host string) bool {
+	if h, port, ok := strings.Cut(host, ":"); ok {
+		host = "[" + h + "]:" + port
+	}
+	host = strings.ToLower(host)
+	for _, l := range strings.Split(text, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 3 || strings.HasPrefix(f[0], "#") {
+			continue
+		}
+		if p := strings.Split(f[0], "|"); len(p) == 4 && p[0] == "" && p[1] == "1" {
+			salt, err1 := base64.StdEncoding.DecodeString(p[2])
+			want, err2 := base64.StdEncoding.DecodeString(p[3])
+			m := hmac.New(sha1.New, salt)
+			_, _ = m.Write([]byte(host))
+			if err1 == nil && err2 == nil && hmac.Equal(m.Sum(nil), want) {
+				return true
+			}
+			continue
+		}
+		for _, p := range strings.Split(strings.ToLower(f[0]), ",") {
+			if p == host {
+				return true
+			}
+			if ok, err := path.Match(p, host); err == nil && ok && !strings.HasPrefix(p, "[") {
+				return true
+			}
+		}
+	}
+	return false
 }

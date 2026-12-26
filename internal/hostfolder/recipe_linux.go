@@ -59,7 +59,9 @@ func parseRecipe(file string, b []byte, o Options) (*Recipe, error) {
 		return fail("recipe", "it is set together with project, version, file, source or base. Fix: give recipe (a URL of a GitHub release), or the other keys")
 	case r.URL != "":
 		if r.Src, err = recipe.ParseURL(r.URL); err != nil {
-			return fail("recipe", "%w", err)
+			// Not its own text: it names command line flags, and may show
+			// a URL that holds a secret.
+			return fail("recipe", "it is not the URL of a file of a GitHub release; it is not shown, as it may hold a secret. Fix: give https://github.com/OWNER/REPO/releases/download/vX.Y.Z/FILE.tar.gz, or use project, version, file, source and base for another release source")
 		}
 	case !named:
 		return fail("recipe", "it is missing. Fix: give the URL of the recipe file of a GitHub release, or project, version, file, source and base")
@@ -69,7 +71,7 @@ func parseRecipe(file string, b []byte, o Options) (*Recipe, error) {
 		return fail("base", "it is not https://HOST[/PATH] (no user, query or trailing /); it is not shown, as it may hold a password. Fix: give the base URL of the release source")
 	default:
 		if r.Src, err = recipe.NewSource(r.Source, r.Base, r.Project, r.Version, r.File); err != nil {
-			return fail("project, version or file", "%w", err)
+			return fail("project, version or file", "one of them is not good. Fix: write project = \"OWNER/REPO\", version = \"X.Y.Z\" and file = \"FILE.tar.gz\" (A-Z a-z 0-9 _ . + -)")
 		}
 	}
 	switch {

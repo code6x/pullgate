@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -19,8 +20,8 @@ var secretForms = []struct {
 	name string
 	re   *regexp.Regexp
 }{
-	{"a Telegram bot token", regexp.MustCompile(`\b[0-9]{6,20}:[A-Za-z0-9_-]{30,}`)},
-	{"a GitHub token", regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`)},
+	{"a Telegram bot token", regexp.MustCompile(`(?:^|[^0-9])[0-9]{6,20}:[A-Za-z0-9_-]{30,}`)},
+	{"a GitHub token", regexp.MustCompile(`(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})`)},
 	{"a GitLab token", regexp.MustCompile(`\bgl(?:pat|dt|rt|cbt|ptt|ft|soat|imt|agent|oas)-[A-Za-z0-9_-]{20,}`)},
 	{"a private key", regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY|\bAGE-SECRET-KEY-`)},
 	{"a Slack token", regexp.MustCompile(`\bxox[a-z]-[A-Za-z0-9-]{10,}|\bxapp-[A-Za-z0-9-]{10,}`)},
@@ -28,18 +29,58 @@ var secretForms = []struct {
 	{"an API key", regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}`)},
 	{"a webhook URL", regexp.MustCompile(`(?i)hooks\.slack\.com/services/|discord(?:app)?\.com/api/webhooks/`)},
 	{"a heartbeat URL", regexp.MustCompile(`(?i)\bhc-ping\.com/[0-9a-z]`)},
+	{"an Authorization header", regexp.MustCompile(`(?i)\bauthorization:\s*(?:bearer|basic|token)\s+[^\s"'<$]{6,}`)},
 	{"a URL with a password", regexp.MustCompile(`(?i)\b[a-z][a-z0-9+.-]*://[^\s/"'@:]*:[^\s/"'@]+@`)},
 	{"a URL with a token", regexp.MustCompile(`(?i)\bhttps?://[^\s/"'@]+@`)},
 }
 
 var (
 	// secretNameRE is a key that holds a secret, by its name.
-	secretNameRE = regexp.MustCompile(`(?:^|_)(?:token|secret|password|passwd|passphrase|pass|pwd|credentials?|auth|authorization|bearer|key|apikey)$`)
-	opaqueRE     = regexp.MustCompile(`[A-Za-z0-9_-]{32,}`)
-	upperRE      = regexp.MustCompile(`[A-Z]`)
-	lowerRE      = regexp.MustCompile(`[a-z]`)
-	digitRE      = regexp.MustCompile(`[0-9]`)
+	secretNameRE = regexp.MustCompile(`(?:^|_)(?:token|secret|password|passwd|passphrase|pwd|credentials?|authorization|bearer|(?:api|private|secret|access|signing|encryption|auth)_?key)$`)
+	// passwordRE is one whose value may be a number.
+	passwordRE = regexp.MustCompile(`(?:^|_)(?:password|passwd|passphrase|pwd|secret)$`)
+	// notSecretRE are values of such a key that are no secret.
+	notSecretRE = regexp.MustCompile(`^(?:none|off|on|true|false|auto|env|file|stdin|default|[0-9]{0,3})$`)
+	// scpPasswordRE is user:password@host.
+	scpPasswordRE = regexp.MustCompile(`^[^/\s@:]+:[^\s@]+@[^\s@]+$`)
+	runRE         = regexp.MustCompile(`[A-Za-z0-9]{20,}`)
+	// looseRE is what may be a part of a secret, with a digit. Such a value is not
+	// refused, but no error shows it.
+	looseRE    = regexp.MustCompile(`[A-Za-z0-9+/=_-]{20,}`)
+	plainKeyRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+	// deepKeyRE is a key of more than 32 parts: the TOML decoder needs
+	// memory with the square of the parts.
+	deepKeyRE = regexp.MustCompile(`(?:(?:"[^"\n]*"|'[^'\n]*'|[A-Za-z0-9_-]+)[ \t]*\.[ \t]*){32}`)
 )
+
+// random reports whether s holds a long text that looks random: 20 letters
+// and digits in a row with upper case, lower case and digits, where the
+// kind changes at least at every third character. A name like
+// Example-Company-2026 or ExampleCompanyProduction2026 does not.
+func random(s string) bool {
+	kind := func(c byte) int {
+		switch {
+		case c >= '0' && c <= '9':
+			return 1
+		case c >= 'a' && c <= 'z':
+			return 2
+		}
+		return 4
+	}
+	for _, m := range runRE.FindAllString(s, -1) {
+		changes, kinds := 0, kind(m[0])
+		for i := 1; i < len(m); i++ {
+			kinds |= kind(m[i])
+			if kind(m[i]) != kind(m[i-1]) {
+				changes++
+			}
+		}
+		if kinds == 7 && changes*3 >= len(m) {
+			return true
+		}
+	}
+	return false
+}
 
 // writable are folders where other users can write or that do not outlive
 // a boot: no file of root belongs there.
@@ -47,43 +88,67 @@ var writable = []string{"/tmp", "/var/tmp", "/dev", "/proc", "/sys", "/home", "/
 
 // secrets finds what must not be in git, and paths of secrets that are
 // not a good path of root. The errors name the key, never the value.
-func secrets(file string, b []byte) []error {
+// hide are the values that are taken but that no error may show.
+func secrets(file string, b []byte, o Options) (errs []error, hide []string) {
 	for _, f := range secretForms {
 		if loc := f.re.FindIndex(b); loc != nil {
 			line := 1 + strings.Count(string(b[:loc[0]]), "\n")
-			return []error{fmt.Errorf("%s: line %d looks like %s; it is not shown. A secret never goes in git: everybody who can read the repo has it now. Fix: make a new secret, put it in a file of root on the host, and write only the path of that file here", file, line, f.name)}
+			return []error{fmt.Errorf("%s: line %d looks like %s; it is not shown. A secret never goes in git: everybody who can read the repo has it now. Fix: make a new secret, put it in a file of root on the host, and write only the path of that file here", file, line, f.name)}, nil
 		}
 	}
 	if !strings.HasSuffix(file, ".toml") {
-		return nil
+		return nil, nil
+	}
+	if loc := deepKeyRE.FindIndex(b); loc != nil {
+		return []error{fmt.Errorf("%s: line %d has a key of too many parts. Fix: correct it", file, 1+strings.Count(string(b[:loc[0]]), "\n"))}, nil
 	}
 	var t map[string]any
 	if _, err := toml.Decode(string(b), &t); err != nil {
 		// Not the text of the error: it may show a value.
 		var pe toml.ParseError
 		if errors.As(err, &pe) {
-			return []error{fmt.Errorf("%s: line %d is not good TOML. Fix: correct it (a text needs quotes)", file, pe.Position.Line)}
+			return []error{fmt.Errorf("%s: line %d is not good TOML. Fix: correct it (a text needs quotes)", file, pe.Position.Line)}, nil
 		}
-		return []error{fmt.Errorf("%s: it is not good TOML. Fix: correct it", file)}
+		return []error{fmt.Errorf("%s: it is not good TOML. Fix: correct it", file)}, nil
 	}
-	w := &walker{file: file}
+	w := &walker{file: file, test: o.Test}
 	w.table("", t)
-	return w.errs
+	return w.errs, w.hide
+}
+
+// redact is err with each of the values in hide left out of its text.
+func redact(err error, hide []string) error {
+	t := err.Error()
+	for _, v := range hide {
+		for _, form := range []string{strconv.Quote(v), v, strings.Trim(strconv.Quote(v), `"`)} {
+			t = strings.ReplaceAll(t, form, "(not shown)")
+		}
+	}
+	if t == err.Error() {
+		return err
+	}
+	return errors.New(t)
 }
 
 // walker looks at each value of a TOML file.
 type walker struct {
 	file string
 	errs []error
+	hide []string
+	test bool // paths below /tmp are fine
 }
 
 func (w *walker) secret(key string) {
-	w.errs = append(w.errs, fmt.Errorf("%s: %s: the value looks like a secret; it is not shown. A secret never goes in git. Fix: put it in a file of root on the host, and write the path of that file here (a key like secret_file)", w.file, key))
+	w.errs = append(w.errs, fmt.Errorf("%s: %s: the value looks like a secret; it is not shown. A secret never goes in git. Fix: put it in a file of root on the host, and write the path of that file here (a key like secret_file). If it is no secret, write it in another way: under another key, or in a file that the command reads", w.file, key))
 }
 
 func (w *walker) table(prefix string, t map[string]any) {
 	for _, k := range slices.Sorted(maps.Keys(t)) {
-		w.value(prefix+k, strings.ToLower(k), t[k])
+		shown := k
+		if !plainKeyRE.MatchString(k) {
+			shown = "(a key with other characters than A-Z a-z 0-9 _ -)"
+		}
+		w.value(prefix+shown, strings.ToLower(k), t[k])
 	}
 }
 
@@ -112,7 +177,7 @@ func (w *walker) value(at, name string, v any) {
 		w.text(at, name, v)
 	case bool:
 	default: // a number, a date: password = 1234
-		if secretName(name) {
+		if passwordRE.MatchString(name) {
 			w.secret(at)
 		}
 	}
@@ -121,11 +186,11 @@ func (w *walker) value(at, name string, v any) {
 // item checks one text of a list: an argument of a command, or NAME=value
 // of env.
 func (w *walker) item(at, name, prev, s string) {
-	if k, v, ok := strings.Cut(s, "="); ok && secretName(optionName(k)) && v != "" && !cleanPath(v) {
+	if k, v, ok := strings.Cut(s, "="); ok && isSecret(optionName(k), v) {
 		w.secret(at)
 		return
 	}
-	if strings.HasPrefix(prev, "-") && !strings.Contains(prev, "=") && secretName(optionName(prev)) && !strings.HasPrefix(s, "-") && !cleanPath(s) {
+	if strings.HasPrefix(prev, "-") && !strings.Contains(prev, "=") && !strings.HasPrefix(s, "-") && isSecret(optionName(prev), s) {
 		w.secret(at) // --token VALUE
 		return
 	}
@@ -133,43 +198,61 @@ func (w *walker) item(at, name, prev, s string) {
 }
 
 func (w *walker) text(at, name, s string) {
-	if s == "" {
-		return
-	}
+	// The settings of a plugin are its own: there, a key like
+	// template_file may hold another thing than a path.
+	settings := strings.Contains(at, "settings.")
 	switch {
-	case name == "credential_id" || name == "public_key":
-		return // a [[passkey]]: public
-	case name == "deploy_key" || name == "known_hosts" || strings.HasSuffix(name, "_file"):
-		if !cleanPath(s) {
+	case s == "" || name == "credential_id" || name == "public_key": // a [[passkey]]: public
+		return
+	case name == "deploy_key" || name == "known_hosts" || (strings.HasSuffix(name, "_file") && !settings):
+		if !cleanPath(s) || random(s) {
 			w.errs = append(w.errs, fmt.Errorf("%s: %s: it is not a clean absolute path; it is not shown, as it may be the secret itself. Fix: write the full path of the file, like /etc/pullgate/NAME", w.file, at))
 			return
 		}
 		for _, d := range writable {
-			if within(d, s) {
-				w.errs = append(w.errs, fmt.Errorf("%s: %s: %q is below %s, where not only root can write. Fix: use a file of root, like /etc/pullgate/NAME", w.file, at, s, d))
+			if within(d, s) && !w.test {
+				w.errs = append(w.errs, fmt.Errorf("%s: %s: the path is below %s, where not only root can write. Fix: use a file of root, like /etc/pullgate/NAME", w.file, at, d))
 			}
 		}
-		return
-	case secretName(name) && !cleanPath(s):
+	case isSecret(name, s) || urlSecret(s) || (random(s) && !strings.HasPrefix(s, "ssh-")):
 		w.secret(at)
 		return
 	}
-	if u, err := url.Parse(s); err == nil && u.User != nil {
-		if _, has := u.User.Password(); has {
-			w.secret(at)
-			return
-		}
-	}
-	for _, m := range opaqueRE.FindAllString(s, -1) {
-		if upperRE.MatchString(m) && lowerRE.MatchString(m) && digitRE.MatchString(m) {
-			w.secret(at)
-			return
-		}
+	if strings.Contains(s, "://") || (!cleanPath(s) && looseRE.MatchString(s) && strings.ContainsAny(s, "0123456789")) {
+		w.hide = append(w.hide, s)
 	}
 }
 
-// secretName reports whether a key with this name holds a secret.
-func secretName(n string) bool { return secretNameRE.MatchString(n) }
+// urlSecret reports whether s is a URL, or USER:PASSWORD@HOST, with a
+// password or a secret in its query.
+func urlSecret(s string) bool {
+	_, rest, ok := strings.Cut(s, "://")
+	if !ok {
+		return scpPasswordRE.MatchString(s)
+	}
+	u, err := url.Parse(s)
+	if err != nil {
+		return strings.Contains(rest, "@") // it may hold a password with a /
+	}
+	if _, has := u.User.Password(); has {
+		return true
+	}
+	for k, vs := range u.Query() {
+		for _, v := range vs {
+			if isSecret(optionName(k), v) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isSecret reports whether a key with this name holds a secret, and v is
+// one: not empty, not a path, and not a word like "none".
+func isSecret(name, v string) bool {
+	return secretNameRE.MatchString(name) && !strings.HasPrefix(name, "no_") && !strings.HasPrefix(name, "ask_") &&
+		!cleanPath(v) && !notSecretRE.MatchString(v)
+}
 
 // optionName is --api-token or API_TOKEN as a key: api_token.
 func optionName(s string) string {

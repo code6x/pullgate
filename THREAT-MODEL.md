@@ -2461,14 +2461,17 @@ config that the host would refuse, or read in another way than the reviewer.
 *Defense.* The folder holds paths of secrets, never a secret: `pullgate
 config check` refuses the forms of well-known tokens and keys anywhere in
 the text, a key with the name of a secret whose value is no path, and a long
-random text. It does so before a parser runs, and never prints the value,
-so the log of a CI run does not show it either. The other checks are the
+text of mixed letters and digits that looks random. It does so before the
+parser of a config runs, and never prints the value. A long value that it
+lets pass (hex, base64, a URL) is left out of every error, so the log of a
+CI run does not show it either. The other checks are the
 code of the host's loaders, so a config means the same in both places, and
 an unknown file or key is an error. The command only reads the folder.
 Nothing on a host reads the folder yet: rule 1 stays as it is.
 
 *Left.* The scan cannot know every form of a secret: a short password under
-a harmless name passes. A secret that was committed once is in the history:
+a harmless name passes, and so does a token of only hex digits, which looks
+like a hash. A secret that was committed once is in the history:
 make a new one. The folder shows the setup of the gate (who may approve,
 what is watched, which commands run) to everybody who can read the repo:
 use a private repo.

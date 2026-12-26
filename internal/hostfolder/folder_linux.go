@@ -23,6 +23,9 @@ import (
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/sink"
 	_ "github.com/code6x/pullgate/internal/sink/firstparty" // the plugins that pullgate ships
+	"github.com/code6x/pullgate/internal/source"
+
+	"golang.org/x/sys/unix"
 )
 
 // The names of the files.
@@ -45,8 +48,11 @@ const EtcDir = "/etc/pullgate"
 // Options change the checks.
 type Options struct {
 	// Test is only for tests: it allows a recipe on http://127.0.0.1:PORT,
-	// and spool_dir and state_file in listener.toml.
+	// spool_dir and
+	// state_file in listener.toml, other test servers, and paths in /tmp.
 	Test bool
+	// EtcDir is the config folder of the host; "" is the default.
+	EtcDir string
 	// RecipeDir is the folder of the recipes; "" is recipe.DefaultDir.
 	RecipeDir string
 }
@@ -75,7 +81,7 @@ type Folder struct {
 // ReadDir reads the files of the folder dir: only regular files, no link
 // and no other folder, at most MaxFiles of at most MaxFile bytes.
 func ReadDir(dir string) (map[string][]byte, error) {
-	d, err := os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0) //nolint:gosec // the folder to check, read as data
+	d, err := os.OpenFile(filepath.Clean(dir), os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, fmt.Errorf("open the folder: %w. Fix: give the folder with listener.toml (a folder, not a link)", err)
 	}
@@ -89,7 +95,7 @@ func ReadDir(dir string) (map[string][]byte, error) {
 	}
 	files := map[string][]byte{}
 	for _, n := range names {
-		b, err := readFile(filepath.Join(dir, n))
+		b, err := readFile(d, n)
 		if err != nil {
 			return nil, fmt.Errorf("%q: %w", n, err)
 		}
@@ -98,14 +104,16 @@ func ReadDir(dir string) (map[string][]byte, error) {
 	return files, nil
 }
 
-func readFile(p string) ([]byte, error) {
-	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // read as data
-	if errors.Is(err, syscall.ELOOP) {
+// readFile reads the file name of the open folder d.
+func readFile(d *os.File, name string) ([]byte, error) {
+	fd, err := unix.Openat(int(d.Fd()), name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if errors.Is(err, unix.ELOOP) {
 		return nil, errors.New("it is a link. Fix: put the file itself in the folder")
 	}
 	if err != nil {
 		return nil, err
 	}
+	f := os.NewFile(uintptr(fd), name)
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	if err != nil {
@@ -143,13 +151,14 @@ func kind(file string) (name, what string, ok bool) {
 // finds, not only the first one; the Folder is nil when there is one.
 // No problem holds a value that seems to be a secret.
 func Parse(files map[string][]byte, o Options) (*Folder, []error) {
+	if o.EtcDir == "" {
+		o.EtcDir = EtcDir
+	}
 	if o.RecipeDir == "" {
 		o.RecipeDir = recipe.DefaultDir
 	}
 	var errs []error
-	bad := func(file, format string, a ...any) {
-		errs = append(errs, fmt.Errorf("%s: %w", file, fmt.Errorf(format, a...)))
-	}
+	var hide []string
 	order := slices.Sorted(maps.Keys(files))
 	// The secrets first: the parsers show some values in their errors, so
 	// no parser runs while a file may hold one.
@@ -158,10 +167,26 @@ func Parse(files map[string][]byte, o Options) (*Folder, []error) {
 			errs = append(errs, fmt.Errorf("%q does not belong in the folder. Fix: remove it; the folder holds only %s, %s, NAME.toml, NAME%s, NAME%s (NAME: [a-z0-9][a-z0-9-]{0,31}) and %s", n, ListenerFile, plugin.File, RecipeSuffix, KnownHostsSuffix, ReadmeFile))
 			continue
 		}
-		errs = append(errs, secrets(n, files[n])...)
+		e, h := secrets(n, files[n], o)
+		errs, hide = append(errs, e...), append(hide, h...)
 	}
 	if len(errs) > 0 {
 		return nil, errs
+	}
+	// What the scan let pass may still be a secret in a form that it does
+	// not know: no error shows it.
+	f, errs := parse(files, order, o)
+	for i := range errs {
+		errs[i] = redact(errs[i], hide)
+	}
+	return f, errs
+}
+
+// parse is Parse after the scan for secrets.
+func parse(files map[string][]byte, order []string, o Options) (*Folder, []error) {
+	var errs []error
+	bad := func(file, format string, a ...any) {
+		errs = append(errs, fmt.Errorf("%s: %w", file, fmt.Errorf(format, a...)))
 	}
 
 	f := &Folder{Files: files}
@@ -221,7 +246,7 @@ func Parse(files map[string][]byte, o Options) (*Folder, []error) {
 	if len(errs) > 0 {
 		return nil, errs // the checks below need every file
 	}
-	errs = append(errs, f.checkHost(insts)...)
+	errs = append(errs, f.checkHost(insts, o)...)
 	for _, n := range slices.Sorted(maps.Keys(insts)) {
 		errs = append(errs, f.checkInstance(insts[n], o)...)
 	}
@@ -236,7 +261,7 @@ func Parse(files map[string][]byte, o Options) (*Folder, []error) {
 
 // checkHost checks what listener.toml and plugins.toml say together with
 // the instances.
-func (f *Folder) checkHost(insts map[string]*Instance) []error {
+func (f *Folder) checkHost(insts map[string]*Instance, o Options) []error {
 	var errs []error
 	l := f.Listener
 	seen := map[string]bool{}
@@ -254,9 +279,6 @@ func (f *Folder) checkHost(insts map[string]*Instance) []error {
 		}
 	}
 	for _, ch := range l.Channels {
-		if ch.Plugin == config.ChannelTelegram {
-			continue
-		}
 		if err := plugin.ChannelEntry(f.Catalog, ch); err != nil {
 			errs = append(errs, fmt.Errorf("%s: channel %s: %w", ListenerFile, ch.Name, err))
 		}
@@ -264,7 +286,11 @@ func (f *Folder) checkHost(insts map[string]*Instance) []error {
 	// A plugin gets the secrets of its own user: so it runs neither as the
 	// listener, who holds the token, nor as a check user, who runs code of
 	// a commit before the tap. Root checks the same again at each call.
-	taken := map[string]string{l.Updates.ListenerUser: "the listener user"}
+	taken := map[string]string{}
+	for i, ch := range l.Channels {
+		taken[l.ChannelUser(i)] = "the user of the channel " + ch.Name
+	}
+	taken[l.Updates.ListenerUser] = "the listener user"
 	for _, n := range slices.Sorted(maps.Keys(insts)) {
 		taken[insts[n].Config.Commands.CheckUser] = "the check user of " + n
 	}
@@ -280,7 +306,58 @@ func (f *Folder) checkHost(insts map[string]*Instance) []error {
 			}
 		}
 	}
+	if !o.Test {
+		test := func(key string) {
+			errs = append(errs, fmt.Errorf("%s: %s: it names a test server. Fix: remove the key", ListenerFile, key))
+		}
+		if l.Updates.TestServer != "" {
+			test("[updates] test_server")
+		}
+		if l.Add.TestServer {
+			test("[add] test_server")
+		}
+		for _, ch := range l.Channels {
+			if u, _ := ch.Settings["api_url"].(string); strings.HasPrefix(u, "http://") {
+				test("channel " + ch.Name + ", api_url")
+			}
+		}
+	}
+	host := [][]string{l.Reboot.Command}
+	if l.HostCheck != nil {
+		host = append(host, l.HostCheck.Command)
+	}
+	for _, argv := range host {
+		for _, a := range argv {
+			for _, p := range recipePaths(a, o) {
+				if !slices.ContainsFunc(slices.Collect(maps.Values(insts)), func(in *Instance) bool {
+					return in.Recipe != nil && within(in.Recipe.Dir(o.RecipeDir), p)
+				}) {
+					errs = append(errs, fmt.Errorf("%s: the command of [host_check] or [reboot] has %q, a file of a recipe that no NAME%s names, so nothing would install it. Fix: write the project and version of a recipe of this folder", ListenerFile, p, RecipeSuffix))
+				}
+			}
+		}
+	}
 	return errs
+}
+
+// recipePaths are the paths in the folder of the recipes that an argument
+// holds, also as --lib=PATH.
+func recipePaths(arg string, o Options) []string {
+	var out []string
+	for {
+		i := strings.Index(arg, o.RecipeDir+"/")
+		if i < 0 {
+			break
+		}
+		arg = arg[i:]
+		end := strings.IndexAny(arg, ":, \t")
+		if end < 0 {
+			end = len(arg)
+		}
+		out = append(out, arg[:end])
+		arg = arg[end:]
+	}
+	return out
 }
 
 // checkInstance checks one instance with the rest of the folder.
@@ -301,6 +378,15 @@ func (f *Folder) checkInstance(in *Instance, o Options) []error {
 	} else if ch, ok := l.ChannelOfUser(u); ok {
 		bad("[commands] check_user", "%s is the user of the channel %s; a check that is taken over could write approvals. Fix: use a user of its own, like pullgate-check-%s", u, ch, in.Name)
 	}
+	if m := c.Instances; m != nil && m.TestServer && !o.Test {
+		bad("[instances] test_server", "it allows a test server. Fix: remove the key")
+	}
+	if r := in.Recipe; r != nil && r.Source != "" {
+		if e := f.Catalog.Find(r.Source); e == nil || e.Type != source.Type {
+			errs = append(errs, fmt.Errorf("%s%s: source: %s is not a release source of %s. Fix: add a [[plugin]] with this id and type = %q, or correct the id", in.Name, RecipeSuffix, r.Source, plugin.File, source.Type))
+		}
+	}
+	kh := filepath.Join(o.EtcDir, in.Name+KnownHostsSuffix)
 	local, _ := gitx.LocalPath(c.Repo.URL)
 	switch {
 	case local != "":
@@ -308,13 +394,19 @@ func (f *Folder) checkInstance(in *Instance, o Options) []error {
 			bad("[repo] url", "a local repo has no host keys. Fix: remove %s%s", in.Name, KnownHostsSuffix)
 		}
 	case c.Repo.DeployKey == "" || c.Repo.KnownHosts == "":
-		bad("[repo]", "an ssh url needs deploy_key and known_hosts. Fix: set both, like %q and %q", filepath.Join(EtcDir, in.Name+".key"), filepath.Join(EtcDir, in.Name+KnownHostsSuffix))
+		bad("[repo]", "an ssh url needs deploy_key and known_hosts. Fix: set both, like %q and %q", filepath.Join(o.EtcDir, in.Name+".key"), kh)
+	case c.Repo.KnownHosts != kh:
+		bad("[repo] known_hosts", "it is not %s, the file that pullgate makes for this instance. Fix: write that path", kh)
+	case !gitx.SafePath(c.Repo.DeployKey), filepath.Dir(c.Repo.DeployKey) == filepath.Clean(o.EtcDir) && !strings.HasSuffix(c.Repo.DeployKey, ".key"):
+		bad("[repo] deploy_key", "it is not a path of A-Za-z0-9._/- to a key file. Fix: write a path like %s", filepath.Join(o.EtcDir, in.Name+".key"))
 	default:
 		host, err := gitx.SSHHost(c.Repo.URL)
 		if err != nil {
 			bad("[repo] url", "%w", err)
 		} else if host != "github.com" && in.KnownHosts == nil {
 			bad("[repo] url", "pullgate knows the host keys of github.com only. Fix: add %s%s with the lines of ssh-keyscan for %s, after you compared the fingerprints with the ones that the git host publishes", in.Name, KnownHostsSuffix, host)
+		} else if in.KnownHosts != nil && !gitx.KnowsHost(string(in.KnownHosts), host) {
+			errs = append(errs, fmt.Errorf("%s%s: it has no line for %s, the host of [repo] url. Fix: add the lines of ssh-keyscan for it, after you compared the fingerprints with the ones that the git host publishes", in.Name, KnownHostsSuffix, host))
 		}
 	}
 	for i, s := range c.Sinks {
@@ -326,7 +418,7 @@ func (f *Folder) checkInstance(in *Instance, o Options) []error {
 			bad(fmt.Sprintf("sink %d, plugin", i+1), "%s is a %s, not a sink. Fix: name a sink", s.Plugin, e.Type)
 		}
 	}
-	errs = append(errs, checkRecipeDir(in, o)...)
+	errs = append(errs, f.checkRecipeDir(in, o)...)
 	if c.Mode == config.ModeAuto {
 		f.Notes = append(f.Notes, fmt.Sprintf("%s.toml: mode = \"auto\": every new commit is applied as root with no tap", in.Name))
 	}
@@ -339,23 +431,27 @@ func (f *Folder) checkInstance(in *Instance, o Options) []error {
 // checkRecipeDir: each path of a command in the folder of the recipes is
 // in the folder of the recipe of this instance. Else a change of the
 // version in one of the two files would run the old scripts, or none.
-func checkRecipeDir(in *Instance, o Options) []error {
+func (f *Folder) checkRecipeDir(in *Instance, o Options) []error {
 	var errs []error
 	c := in.Config.Commands
+	used := false
 	for _, cmd := range []struct {
 		key  string
 		argv []string
 	}{{"check", c.Check}, {"summary", c.Summary}, {"apply", c.Apply}, {"health", c.Health}, {"drift", c.Drift}, {"reboot", c.Reboot}} {
 		for _, a := range cmd.argv {
-			if !within(o.RecipeDir, a) {
-				continue
-			}
-			if in.Recipe == nil {
-				errs = append(errs, fmt.Errorf("%s.toml: [commands] %s: %q is a file of a recipe, but there is no %s%s, so nothing would install it. Fix: add that file", in.Name, cmd.key, a, in.Name, RecipeSuffix))
-			} else if want := in.Recipe.Dir(o.RecipeDir); !within(want, a) {
-				errs = append(errs, fmt.Errorf("%s.toml: [commands] %s: %q is not in %s, the folder of the recipe in %s%s. Fix: write the same project and version in both files", in.Name, cmd.key, a, want, in.Name, RecipeSuffix))
+			for _, p := range recipePaths(a, o) {
+				if in.Recipe == nil {
+					errs = append(errs, fmt.Errorf("%s.toml: [commands] %s: %q is a file of a recipe, but there is no %s%s, so nothing would install it. Fix: add that file", in.Name, cmd.key, p, in.Name, RecipeSuffix))
+				} else if want := in.Recipe.Dir(o.RecipeDir); !within(want, p) {
+					errs = append(errs, fmt.Errorf("%s.toml: [commands] %s: %q is not in %s, the folder of the recipe in %s%s. Fix: write the same project and version in both files", in.Name, cmd.key, p, want, in.Name, RecipeSuffix))
+				}
+				used = true
 			}
 		}
+	}
+	if in.Recipe != nil && !used {
+		f.Notes = append(f.Notes, fmt.Sprintf("%s%s: no command of %s.toml is in the folder of this recipe", in.Name, RecipeSuffix, in.Name))
 	}
 	return errs
 }
