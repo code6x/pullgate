@@ -1479,6 +1479,38 @@ func TestPinnedGhMacOS(t *testing.T) {
 	}
 }
 
+// TestLimitMacOS runs two functions of install-macos.sh: the time limit
+// ends a program that hangs, and versions compare by number.
+func TestLimitMacOS(t *testing.T) {
+	script := string(readFile(t, "install-macos.sh"))
+	text := "set -eu\n"
+	for _, name := range []string{"at_least", "limit"} {
+		f := regexp.MustCompile(`(?ms)^` + name + `\(\) \{\n.*?^\}\n`).FindString(script)
+		if f == "" {
+			t.Fatalf("install-macos.sh has no function %s", name)
+		}
+		text += strings.ReplaceAll(f, "/usr/bin/awk", "awk")
+	}
+	text += `
+[ "$(limit 20 echo hi)" = hi ] || echo "the output is lost"
+x=0; limit 20 sh -c 'exit 7' || x=$?; [ "$x" = 7 ] || echo "the exit code is $x"
+x=0; y=$(limit 1 sleep 30) || x=$?; [ "$x" = 137 ] || echo "a program that hangs: $x$y"
+at_least 2.93.0 2.93.0 || echo same
+at_least 0.18.0 0.9.0 || echo newer
+at_least 3.0.0 2.93.5 || echo major
+! at_least 2.92.9 2.93.0 || echo older
+! at_least 0.18.1 0.18.10 || echo patch
+`
+	start := time.Now()
+	out, err := exec.Command("/bin/sh", "-c", text).Output()
+	if err != nil || len(out) != 0 {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("the limit of 1 second took %s", d)
+	}
+}
+
 // TestPinnedGh: the gh that the script downloads is 2.93.0 or newer, and
 // the script has a SHA-256 for each CPU.
 func TestPinnedGh(t *testing.T) {

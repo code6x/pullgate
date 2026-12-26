@@ -103,13 +103,16 @@ limit() {
 	shift
 	"$@" &
 	child=$!
+	# The time of its start: when the script is cut off and the number of the
+	# process is used again, the new one is not ended.
+	born=$(ps -o lstart= -p "$child") || :
 	(
 		nap=''
 		trap 'kill $nap; exit 0' TERM
 		sleep "$max" &
 		nap=$!
 		wait "$nap"
-		kill -9 "$child"
+		[ -n "$born" ] && [ "$(ps -o lstart= -p "$child")" = "$born" ] && kill -9 "$child"
 	) >/dev/null 2>&1 &
 	guard=$!
 	code=0

@@ -56,7 +56,7 @@ func TestOverlay(t *testing.T) {
 		return out
 	}
 	if err := Imports(build("amd64", "-overlay", overlay)); err != nil {
-		t.Error(err)
+		t.Skip(err) // as above: build.sh makes the same check in "macOS builds"
 	}
 	if err := Imports(build("amd64")); err == nil || !strings.Contains(err.Error(), "_SecTrustCopyCertificateChain") {
 		t.Errorf("without the overlay: %v", err)
@@ -97,5 +97,8 @@ func TestOverlayStops(t *testing.T) {
 			t.Error("an overlay was written")
 		}
 		changes[i].known = all
+		if _, err := Overlay(t.TempDir(), out); !errors.Is(err, ErrGoChanged) {
+			t.Errorf("a file that Go removed: %v", err)
+		}
 	}
 }

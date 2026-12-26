@@ -437,7 +437,7 @@ func (m *mac) updates() {
 		m.t.Fatalf("after an update that failed with a lost connection: %q, %v", out, processes(m.t, agentRE))
 	}
 	// The agent of this one runs, but its listener ends again and again.
-	deaf := fake("0.0.4", "start) /bin/launchctl kickstart -k system/"+macos.AgentLabel+" ;;\nagent) while :; do \"$0\" listen; sleep 5; done ;;\n")
+	deaf := fake("0.0.4", "start) /bin/launchctl kickstart -k system/"+macos.AgentLabel+" ;;\nagent) while :; do \"$0\" listen; sleep 5; done ;;\nlisten) sleep 3; exit 1 ;;\n")
 	if out, err := m.install(deaf...); err == nil || !strings.Contains(out, "its listener did not stay up") || !strings.Contains(out, "the old version runs") {
 		m.t.Fatalf("an update whose listener does not stay up: %v\n%s", err, out)
 	}
@@ -555,7 +555,7 @@ sleep 87654 >/dev/null 2>&1 &
 	if p := processes(t, listenRE)[0]; p[0] != "_pullgate" {
 		t.Fatalf("the listener runs as %s", p[0])
 	}
-	if out := m.must("doctor"); strings.Contains(out, "FAIL") || strings.Contains(out, "WARN") || !strings.Contains(out, "OK the listener runs") {
+	if out := m.must("doctor"); strings.Contains(out, "FAIL") || strings.Contains(out, "WARN") || !strings.Contains(out, "OK the listener\n") {
 		t.Fatalf("doctor after the start:\n%s", out)
 	}
 

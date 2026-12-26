@@ -107,6 +107,9 @@ func Overlay(goroot, dir string) (string, error) {
 	for _, c := range changes {
 		from := filepath.Join(goroot, filepath.FromSlash(pkg), c.name)
 		b, err := os.ReadFile(from) //nolint:gosec // a file of the Go installation
+		if errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("%w: %w (docs/releasing.md, \"The macOS builds\")", ErrGoChanged, err)
+		}
 		if err != nil {
 			return "", err
 		}

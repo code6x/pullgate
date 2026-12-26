@@ -59,8 +59,12 @@ func checkSetup(ctx context.Context, root string, names []string, secrets bool) 
 	}
 	fs = append(fs, finding{what: "the launchd job", err: err, warn: true})
 	// Not for /doctor: the listener that got it runs.
+	runs := false // long enough that Telegram had to answer
 	if loaded && secrets {
-		add("the listener runs", listenerStays(ctx, binFile(root), logFile(root)))
+		var young bool
+		young, err = listenerStays(ctx, binFile(root), logFile(root))
+		add("the listener", err)
+		runs = err == nil && !young
 	}
 	v, err := (&gitx.Git{Home: root}).CheckVersion(ctx)
 	what := "git"
@@ -76,6 +80,9 @@ func checkSetup(ctx context.Context, root string, names []string, secrets bool) 
 	}
 	if fi, err := os.Stat(lc.Path); err != nil || fi.Mode().Perm()&0o004 == 0 {
 		add("the mode of listener.toml", fmt.Errorf("the user of the listener cannot read it. Fix: chmod 644 %s (it holds no secret)", lc.Path))
+	}
+	if runs {
+		fs = append(fs, finding{what: "the last answer of Telegram", err: checkAlive(listener.AliveFile(lc.StateFile), time.Now()), warn: true})
 	}
 	if secrets {
 		_, err = lc.ReadToken(0) // the error never holds the token
@@ -103,49 +110,62 @@ func checkSetup(ctx context.Context, root string, names []string, secrets bool) 
 
 // listenerStays checks that the listener of the agent runs, and is the same
 // at the next look. The agent starts a listener that ended again after
-// minRestart, so one that ends again and again is not.
-func listenerStays(ctx context.Context, bin, log string) error {
+// minRestart, so one that ends again and again is not. young: it runs for less than two
+// minutes.
+func listenerStays(ctx context.Context, bin, log string) (young bool, err error) {
 	last := ""
 	for range 5 {
 		c, cancel := context.WithTimeout(ctx, 10*time.Second)
-		cmd := exec.CommandContext(c, "/bin/ps", "-axww", "-o", "pid=,ppid=,uid=,command=")
+		cmd := exec.CommandContext(c, "/bin/ps", "-axww", "-o", "pid=,ppid=,uid=,etime=,command=")
 		cmd.Env = []string{"PATH=/usr/bin:/bin"}
 		out, err := cmd.Output()
 		cancel()
 		if err != nil {
-			return fmt.Errorf("list the processes: %w. Fix: try again", err)
+			return false, fmt.Errorf("list the processes: %w. Fix: try again", err)
 		}
-		pid := listenerPID(string(out), bin)
+		pid, age := listenerPID(string(out), bin)
 		if pid != "" && pid == last {
-			return nil
+			// [[DD-]HH:]MM:SS
+			return len(age) == len("00:00") && age < "02:00", nil
 		}
 		last = pid
 		select {
 		case <-ctx.Done():
-			return ctx.Err()
+			return false, ctx.Err()
 		case <-time.After(3 * time.Second):
 		}
 	}
-	return fmt.Errorf("the listener does not run, or ends again and again: no question is sent and no tap counts. Fix: read the last lines of %s", log)
+	return false, fmt.Errorf("it does not run, or ends again and again: no question is sent and no tap counts. Fix: read the last lines of %s", log)
+}
+
+// checkAlive looks at the time of the file that the listener writes after a
+// good poll, at most once a minute. A poll takes less than a minute.
+func checkAlive(p string, now time.Time) error {
+	fi, err := os.Lstat(p)
+	if err == nil && now.Sub(fi.ModTime()) < 5*time.Minute {
+		return nil
+	}
+	return errors.New("the listener got none in the last 5 minutes (a Mac that just woke up needs a minute). Fix: check the network and the bot token, and read the log of pullgate")
 }
 
 // listenerPID finds the listener in the output of ps: "BIN listen", a child
 // of root's "BIN agent" that launchd started.
-func listenerPID(ps, bin string) string {
-	agent, listeners := "", map[string]string{} // by their parent
+func listenerPID(ps, bin string) (pid, age string) {
+	agent, listeners := "", map[string][2]string{} // by their parent
 	for l := range strings.Lines(ps) {
 		f := strings.Fields(l)
-		if len(f) != 5 || f[3] != bin {
+		if len(f) != 6 || f[4] != bin {
 			continue
 		}
 		switch {
-		case f[4] == "agent" && f[1] == "1" && f[2] == "0":
+		case f[5] == "agent" && f[1] == "1" && f[2] == "0":
 			agent = f[0]
-		case f[4] == "listen":
-			listeners[f[1]] = f[0]
+		case f[5] == "listen":
+			listeners[f[1]] = [2]string{f[0], f[3]}
 		}
 	}
-	return listeners[agent]
+	l := listeners[agent]
+	return l[0], l[1]
 }
 
 func checkFolders(root string) error {
