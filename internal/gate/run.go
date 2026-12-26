@@ -298,7 +298,9 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	}
 	limitNote := st.LimitNote
 	res, err := e.fetchAndDecide(ctx, st)
-	if requested {
+	if refused := new(gitx.Refused); errors.As(err, &refused) && !stopped(ctx, err) {
+		e.gitRefused(refused, requested)
+	} else if requested {
 		e.checkReply(st, res, err, !st.LimitNote.Equal(limitNote))
 	}
 	// A tap on the re-apply button of a drift notice: after the normal
@@ -318,6 +320,20 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		err = serr
 	}
 	return res, err
+}
+
+// gitRefusedFile keeps the time of the last notice of gitRefused.
+const gitRefusedFile = "git-refused"
+
+// gitRefused tells the owner that no run looks for commits, because of
+// the git of the host: at most once a day, and for each check request. A
+// host stops asking when an update of pullgate needs a newer git, and
+// without this only the journal says so (code6x/pullgate#233).
+func (e *Env) gitRefused(err error, requested bool) {
+	if !e.onceADay(gitRefusedFile, err.Error()) && !requested {
+		return
+	}
+	e.notice("⚠ pullgate does not look for new commits here: " + message.Reason(err.Error()) + ". When git is good, the next run goes on by itself.")
 }
 
 func (e *Env) fetchAndDecide(ctx context.Context, st *state.State) (Result, error) {

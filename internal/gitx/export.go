@@ -185,7 +185,7 @@ func (g *Git) writeBlobs(ctx context.Context, dest string, blobs []entry) ([]Sym
 	if err := g.checkTree(g.Dir); err != nil {
 		return nil, fmt.Errorf("git refused: %w", err)
 	}
-	if err := g.checkCommand(); err != nil {
+	if _, err := g.CheckVersion(ctx); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, g.timeout())

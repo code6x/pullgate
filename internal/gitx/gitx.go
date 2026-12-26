@@ -1,8 +1,9 @@
 // Package gitx runs git as root, safely (rule 6, DESIGN.md section 6).
 //
-// Every call checks the git directory first, runs git with an empty
-// environment and no system or global config, with hooks and fsmonitor
-// off, only the ssh and file protocols, a timeout and an output cap.
+// Every call checks the git directory and the version of git first, runs
+// git with an empty environment and no system or global config, with hooks
+// and fsmonitor off, only the ssh and file protocols, a timeout and an
+// output cap.
 package gitx
 
 import (
@@ -80,6 +81,11 @@ func (g *Git) baseArgs() []string {
 	}
 }
 
+// command is a git command with baseArgs before args.
+func (g *Git) command(ctx context.Context, args ...string) *exec.Cmd {
+	return g.program(ctx, append(g.baseArgs(), args...)...)
+}
+
 // capWriter keeps at most n bytes and drops the rest.
 type capWriter struct {
 	buf bytes.Buffer
@@ -112,7 +118,7 @@ func (g *Git) Run(ctx context.Context, args ...string) ([]byte, error) {
 // runUnchecked runs git without the directory check. Only Init uses it,
 // on a new, empty directory under checked parents.
 func (g *Git) runUnchecked(ctx context.Context, args ...string) ([]byte, error) {
-	if err := g.checkCommand(); err != nil {
+	if _, err := g.CheckVersion(ctx); err != nil {
 		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(ctx, g.timeout())
@@ -132,8 +138,13 @@ func (g *Git) runUnchecked(ctx context.Context, args ...string) ([]byte, error) 
 }
 
 // Init makes the bare repo when it does not exist yet. The directory above
-// it must be safe (rule 6).
+// it must be safe (rule 6). It checks the version of git first, also when
+// the repo exists: so a run says it before it fetches, and a git that is
+// too old leaves no empty directory that a later Init would take as good.
 func (g *Git) Init(ctx context.Context) error {
+	if _, err := g.CheckVersion(ctx); err != nil {
+		return err
+	}
 	if _, err := os.Lstat(g.Dir); err == nil {
 		return g.checkTree(g.Dir)
 	}

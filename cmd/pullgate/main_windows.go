@@ -21,6 +21,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
+	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/selfupdate"
 	"github.com/code6x/pullgate/internal/verify"
@@ -186,10 +187,15 @@ func doctorWindows(root string, names []string, out io.Writer) error {
 		return fmt.Errorf("cannot find the pullgate boot task: %w. Fix: run install.ps1 as an administrator", err)
 	}
 	_, _ = fmt.Fprintln(out, "OK protected data directories and boot task")
-	_, err = gitExecutable()
+	git, err := gitExecutable()
 	if err != nil {
 		return err
 	}
+	v, err := (&gitx.Git{WindowsRoot: root, WindowsGit: git, Home: root}).CheckVersion(context.Background()) // it has its own timeout
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "OK git %s: pullgate needs %s or newer\n", v, gitx.MinVersion)
 	c, err := loadListener(root)
 	if err != nil {
 		return err

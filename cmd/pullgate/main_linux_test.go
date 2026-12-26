@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"log/slog"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/hostcheck"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -184,9 +186,22 @@ func TestPauseWithoutApprovers(t *testing.T) {
 // TestRunningState: pullgate approver pair starts a unit again unless it
 // was inactive or failed, so also a unit that waits to restart.
 func TestRunningState(t *testing.T) {
-	for out, want := range map[string]bool{"active\n": true, "activating\n": true, "reloading": true, "deactivating": true, "": true, "inactive\n": false, "failed\n": false} {
-		if got := runningState(out); got != want {
-			t.Errorf("runningState(%q) = %v, want %v", out, got, want)
+	d := t.TempDir()
+	old := hostcheck.SystemctlPaths
+	t.Cleanup(func() { hostcheck.SystemctlPaths = old })
+	// Only the second path has a systemctl, as on Ubuntu 18.04.
+	prog := filepath.Join(d, "systemctl")
+	hostcheck.SystemctlPaths = []string{filepath.Join(d, "usr", "systemctl"), prog}
+	if !unitRunning(context.Background(), "x.service") {
+		t.Error("a systemctl that does not run must count as running")
+	}
+	for out, want := range map[string]bool{"active": true, "activating": true, "reloading": true, "deactivating": true, "": true, "inactive": false, "failed": false} {
+		body := "#!/bin/sh\n[ \"$*\" = 'show --property=ActiveState x.service' ] || exit 1\necho 'ActiveState=" + out + "'\n"
+		if err := os.WriteFile(prog, []byte(body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if got := unitRunning(context.Background(), "x.service"); got != want {
+			t.Errorf("ActiveState=%s: %v, want %v", out, got, want)
 		}
 	}
 }

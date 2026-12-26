@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/code6x/pullgate/internal/hostcheck"
 )
 
 // The "systemd" sandbox of check and summary (check_sandbox = "systemd",
@@ -414,35 +416,34 @@ func runnable(path string) error {
 func (e *Env) stopUnit(unit string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, Systemctl, "kill", "--signal=KILL", unit) //nolint:gosec // fixed program, our own unit name
+	cmd := exec.CommandContext(ctx, hostcheck.Systemctl(), "kill", "--signal=KILL", unit) //nolint:gosec // fixed program, our own unit name
 	cmd.Env = []string{"PATH=" + cmdPath}
 	cmd.Dir = "/"
 	_ = cmd.Run()
 }
 
-// Systemctl is the systemctl program.
-var Systemctl = "/usr/bin/systemctl"
-
 // SystemdVersion reads the version of the running systemd manager
-// (systemctl show --property=Version: "255.4-1ubuntu8"). The manager, not
-// the systemd-run program, must know every property of the unit.
+// (systemctl show --property=Version: "Version=255.4-1ubuntu8"). The
+// manager, not the systemd-run program, must know every property of the
+// unit. It does not use --value: that came in systemd 230.
 func SystemdVersion(ctx context.Context) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, Systemctl, "show", "--property=Version", "--value")
+	prog := hostcheck.Systemctl()
+	cmd := exec.CommandContext(ctx, prog, "show", "--property=Version") //nolint:gosec // systemctl of the system, fixed arguments
 	cmd.Env = []string{"PATH=" + cmdPath, "LC_ALL=C"}
 	b, err := cmd.Output()
 	if err != nil {
-		return 0, fmt.Errorf("%s show --property=Version: %w", Systemctl, err)
+		return 0, fmt.Errorf("%s show --property=Version: %w", prog, err)
 	}
-	v := strings.TrimSpace(string(b))
+	v := strings.TrimPrefix(strings.TrimSpace(string(b)), "Version=")
 	i := 0
 	for i < len(v) && v[i] >= '0' && v[i] <= '9' {
 		i++
 	}
 	n, err := strconv.Atoi(v[:i])
 	if err != nil || i > 6 {
-		return 0, fmt.Errorf("%s show --property=Version: no version in its output", Systemctl)
+		return 0, fmt.Errorf("%s show --property=Version: no version in its output", prog)
 	}
 	return n, nil
 }

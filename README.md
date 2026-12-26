@@ -20,8 +20,11 @@ the host applies it, with a health check and a rollback or a hold.
 - **Forward only** by default. A force push or an older commit is refused.
 - **Root never runs git in a directory another user can write.**
 
-It runs on Linux with systemd and on Windows with Task Scheduler. It needs `git` and
-`ssh`. No server, no web UI.
+It runs on Linux with systemd and on Windows with Task Scheduler. It needs
+`git` 2.32 or newer and `ssh`, and on Linux systemd 239 or newer (an older
+systemd needs a drop-in: see
+[The versions of git and systemd](#the-versions-of-git-and-systemd)). No
+server, no web UI.
 
 Read [DESIGN.md](DESIGN.md) for how it works and
 [THREAT-MODEL.md](THREAT-MODEL.md) for what it protects and where it stops.
@@ -160,7 +163,10 @@ pullgate bootstrap --instance config-repo --repo git@github.com:example/config-r
    `/etc/pullgate` and `/var/spool/pullgate` (root, 0755) and
    `/var/lib/pullgate` (root, 0711), and writes the units of this version
    to `/etc/systemd/system` (a changed unit is replaced; keep your changes
-   in a drop-in), then runs `systemctl daemon-reload`.
+   in a drop-in), then runs `systemctl daemon-reload`. It checks git and
+   systemd first: with a git older than 2.32, or a systemd older than 239
+   without the drop-ins, it stops before it writes anything
+   ([The versions of git and systemd](#the-versions-of-git-and-systemd)).
 2. Make a Telegram bot with BotFather first. Bootstrap asks for its token
    with `systemd-ask-password`, in the terminal where it runs: it does not
    show the token, does not keep it in the shell history, and does not
@@ -269,7 +275,8 @@ pullgate doctor
 
 **`pullgate doctor [NAME] [--telegram] [--github]`** prints one line per check: `ok`,
 `note` (worth a look, not a problem), or `PROBLEM` with the fix in the same
-line. It exits 1 on any problem. It checks that the units of this version
+line. It exits 1 on any problem. It checks the versions of git and systemd;
+that the units of this version
 are installed and enabled and that the listener runs; that the configs,
 the token file, the deploy key, the known hosts file and the programs are
 safe; the owners and modes of the state and the spool directories, as the
@@ -2074,6 +2081,96 @@ The run unit sets `MemoryDenyWriteExecute=yes`, which also holds for
 `check` and `summary`. A command that needs a JIT (for example Node.js) does
 not work there.
 
+### The versions of git and systemd
+
+`pullgate doctor` has one line for each. `/doctor` in Telegram shows a
+problem with them too.
+
+**git 2.32 or newer.** pullgate runs git as root and keeps every config
+from outside out of it, with `GIT_CONFIG_GLOBAL`. That variable came in
+git 2.32. An older git ignores it without a word, so pullgate refuses an
+older git: `pullgate run` stops before it fetches, `pullgate apply` applies
+nothing and does not count it as a failed apply, and `pullgate bootstrap`
+stops before it writes anything. The owner gets a notice, at most once a
+day, and as the answer to each `/check`. The same holds for a git whose version
+cannot be read, and for a test version of 2.32.0 (`2.32.0.rc1`). The error
+names the git, its version and the fix. This holds on Windows too.
+
+| system | its git | |
+|---|---|---|
+| Ubuntu 22.04, Debian 12 and newer | 2.34, 2.39 | works |
+| Debian 11 | 2.30 | too old |
+| Ubuntu 20.04 | 2.25 | too old |
+| Ubuntu 18.04 | 2.17 | too old |
+
+On a system with an older git, install a newer one from a package
+repository that you trust, or build it. On Linux, pullgate looks for git only
+in `/usr/local/bin`, `/usr/bin` and `/bin`, in this order, whatever the
+`PATH` of your shell is. So give a git that you build from source the prefix
+`/usr/local` (without it, git goes to the home folder of the user who builds
+it): `make prefix=/usr/local`, then as root
+`make prefix=/usr/local install`. An older pullgate did not check the
+version, and ran with git 2.29 to 2.31. On such a host, update git before
+you update pullgate.
+
+**systemd 239 or newer.** Five units name the group `@system-service` in
+`SystemCallFilter=`. It came in systemd 239. An older systemd ignores the
+name and keeps a list of allowed system calls that is nearly empty. Then
+the unit dies at its start with SIGSEGV and logs nothing
+(`code=killed, status=11/SEGV` in the journal). On such a host, make a
+drop-in for each of the five units, before `pullgate bootstrap`. As root:
+
+<!-- old-systemd -->
+```sh
+dropin() {
+  mkdir -p "/etc/systemd/system/$1.d"
+  printf '[Service]\nSystemCallFilter=\nSystemCallFilter=%s\n' "$2" \
+    >"/etc/systemd/system/$1.d/50-old-systemd.conf"
+}
+groups='@swap @reboot @module @raw-io @clock @debug @cpu-emulation @obsolete'
+dropin pullgate-run@.service "~@resources @mount $groups"
+dropin pullgate-deliver@.service "~@resources @mount $groups"
+dropin pullgate-listen.service "~@resources $groups"
+dropin pullgate-channel@.service "~@resources $groups"
+dropin pullgate-channel-wake.service "~@mount $groups"
+systemctl daemon-reload
+```
+
+The empty `SystemCallFilter=` removes the list of the unit. The next line
+blocks groups of system calls: every group that the run unit blocks, but not
+those that a unit needs. The listener and channel units need `@mount`
+(`pullgate channel-exec` makes its own mount namespace), and the wake unit
+may use `@resources`.
+
+**This is a weaker sandbox.** The shipped units allow a list of system
+calls and block all others. With the drop-in, a unit blocks a few groups
+and allows all others. So a `check` command or a channel that is taken over
+reaches more of the kernel. All other settings of the units stay, but an
+old systemd also ignores the settings that it does not know (it logs each
+one). pullgate never writes this drop-in by itself: without it,
+`pullgate bootstrap` stops and `pullgate doctor` shows a problem; with it,
+doctor shows a note, and one more for the units whose drop-in has no `~`
+line, as they then block nothing. When the host has systemd 239 or newer,
+remove the five files and run `systemctl daemon-reload`: they are not needed
+then, and keep the sandbox weak. A note of doctor names those that are
+still there. Doctor reads only the files: a listener or a channel that runs
+keeps the weak filter until it starts again. So also run `systemctl restart
+pullgate-listen.service`, and the same for each
+`pullgate-channel@NAME.service` that runs.
+
+The run and listener units were seen to start with such drop-ins on
+systemd 237 (Ubuntu 18.04, pullgate 0.7.0). The one of the listener blocked
+only `@resources` then. CI does not test an old systemd, and nothing older
+than 237 was tried.
+
+Two more things need a newer systemd:
+
+- `LoadCredential=` (the bot token, from a file that only root can read)
+  came in systemd 247. On an older one, put the token in a file of the
+  listener user (`pullgate`, mode 0600), name it as `secret_file` in
+  the `[[channel]]` of `listener.toml`, and run `pullgate listener accept`.
+- `check_sandbox = "systemd"` needs systemd 248 (section [Config](#config)).
+
 ### Update from 0.1.0
 
 To update a host from 0.1.0: update the binary, and copy the units of
@@ -2149,7 +2246,8 @@ Apache-2.0. See [LICENSE](LICENSE).
 ## Windows
 
 Windows 10 or Windows Server 2016 and newer on amd64 are supported. Install
-Git for Windows and GitHub CLI for all users in Program Files. Use an
+Git for Windows (2.32 or newer) and GitHub CLI for all users in Program
+Files. Use an
 elevated Windows PowerShell console for the steps below. The boot task
 runs under SYSTEM, so it keeps running after you sign out.
 

@@ -39,7 +39,7 @@ func TestCheckSandboxLine(t *testing.T) {
 		{"systemd", "check_sandbox = \"systemd\"\n", 255, nil, 0, "ok       check sandbox: systemd (no network, 1G, 256 tasks)"},
 		{"systemd with network", "check_sandbox = \"systemd\"\ncheck_network = true\ncheck_memory = \"512M\"\ncheck_tasks = 64\n", 248, nil, 0, "ok       check sandbox: systemd (with network (check_network = true), 512M, 64 tasks)"},
 		{"systemd too old", "check_sandbox = \"systemd\"\n", 247, nil, 1, "PROBLEM  check sandbox: systemd: this host has systemd 247, but check_sandbox = \"systemd\" needs systemd 248 or newer"},
-		{"no systemd", "check_sandbox = \"systemd\"\n", 0, errors.New("no systemd-run"), 1, "PROBLEM  check sandbox: systemd: its version cannot be read"},
+		{"no systemd", "check_sandbox = \"systemd\"\n", 0, errors.New("no systemd-run"), 2, "PROBLEM  check sandbox: systemd: its version cannot be read"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newFix(t)
