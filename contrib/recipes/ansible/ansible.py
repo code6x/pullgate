@@ -9,11 +9,15 @@ says what each rule is for. Run it with python3 -I.
   ansible.py relevant --tree T --playbook P... --inventory I --limit L --changed LIST  (exit 3: no)
   ansible.py summary  --tree T --old T --playbook P... --inventory I --limit L [--show-values] [--use-tree-config] [--dry-run-first]
   ansible.py recap    --log FILE [--dry-run]
+  ansible.py names    --tree T                       (the plain names of the tasks, as JSON)
+  ansible.py steps    --names FILE --log FILE --rc N [--dry-run]   (PULLGATE_SUMMARY_FILE)
 """
 
 import argparse
+import json
 import os
 import re
+import signal
 import stat
 import sys
 
@@ -627,6 +631,192 @@ def changed_tasks(log):
     return 10 if out else 0
 
 
+# --- the summary of an apply (PULLGATE_SUMMARY_FILE) ---
+#
+# Everything that Ansible prints can hold a secret: a diff, a message, the
+# item of a loop, and also the name of a task, because Ansible fills in its
+# variables. So no text of the log goes into the summary. It holds only
+# numbers of the play recap, fixed texts of this file, and names as they
+# stand in the YAML files of the commit, read before the playbooks run.
+
+NO_NAME = "(a task with no plain name in the repo)"
+STOPPED = "(ansible-playbook stopped before its end)"
+FACTS = "Gathering Facts"
+MAX_STEPS = 20
+MAX_NAME = 100
+MAX_COUNT = 1000000
+MAX_SUMMARY = 4096
+SUMMARY_SECONDS = 30
+PLAY_TASKS = ("pre_tasks", "tasks", "post_tasks", "handlers")
+BLOCK_TASKS = ("block", "rescue", "always")
+COLOUR = re.compile(r"\x1b\[[0-9;]*m")
+MODULE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
+# Characters that show as nothing; pullgate refuses a name with one.
+BLANK = re.compile("[\u115f\u1160\u3164\uffa0\u2800\u180b-\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+
+
+def task_names(tree):
+    """The names of the tasks of every YAML file as written, the keys of
+    their tasks (Ansible names a task with no name by its module), and the
+    names of the roles."""
+    names, modules, roles = set(), set(), set()
+
+    def walk(tasks):
+        for t in tasks if isinstance(tasks, list) else []:
+            if not isinstance(t, dict):
+                continue
+            if isinstance(t.get("name"), str) and not isinstance(t["name"], VaultValue):
+                names.add(t["name"])
+            modules.update(k for k in t if isinstance(k, str) and MODULE.match(k))
+            for k in PLAY_TASKS + BLOCK_TASKS:
+                walk(t.get(k))
+    for rel in yaml_files(tree):
+        parts = rel.split("/")
+        for i, p in enumerate(parts[:-2]):
+            if p == "roles":
+                roles.update("/".join(parts[i + 1:j]) for j in range(i + 2, len(parts)))
+        if var_owner(rel)[0] or "vars" in parts[:-1] or "defaults" in parts[:-1]:
+            continue
+        p = safe_path(tree, rel)
+        if not p:
+            continue
+        try:
+            walk(load(p, rel))
+        except (Refuse, OSError):
+            continue
+    return {"names": sorted(names), "modules": sorted(modules), "roles": sorted(roles)}
+
+
+def fits(raw, text):
+    """True when text can be raw with its {{ }} filled in."""
+    if "{%" in raw or "{#" in raw:
+        return False
+    lit = re.split(r"\{\{.*?\}\}", raw, flags=re.S)
+    if len(lit) < 2 or not re.search(r"\w", "".join(lit)):
+        return False
+    first, last = lit[0], lit[-1]
+    if len(text) < len(first) + len(last) or not text.startswith(first) or not text.endswith(last):
+        return False
+    pos, end = len(first), len(text) - len(last)
+    for part in lit[1:-1]:
+        i = text.find(part, pos, end)
+        if i < 0:
+            return False
+        pos = i + len(part)
+    return True
+
+
+def repo_name(header, known):
+    """The name of a task as the repo writes it, for the name that Ansible
+    printed; NO_NAME when it is not clear which one it is."""
+    role, sep, rest = header.partition(" : ")
+    tries = [("", header)]
+    if sep and role in known["roles"]:
+        tries.append((role + sep, rest))
+    found = {prefix + raw for prefix, text in tries for raw in known["names"] if fits(raw, text)}
+    for prefix, text in tries:
+        if text == FACTS or text in known["modules"] or (text in known["names"] and "{{" not in text and "{%" not in text):
+            found.add(prefix + text)
+    return found.pop() if len(found) == 1 else NO_NAME
+
+
+def plain_name(name):
+    """One line of plain text that pullgate takes as a name."""
+    name = BLANK.sub("?", " ".join(name.split()))
+    name = "".join(c if c.isprintable() and c != "\ufffd" else "?" for c in name) or NO_NAME
+    return name if len(name) <= MAX_NAME else name[:MAX_NAME - 1] + "\u2026"
+
+
+def read_run(log, known):
+    """The counts of the last play recap (None: there is none), and the
+    names of the changed and the failed tasks."""
+    head = re.compile(r"^(?:TASK|RUNNING HANDLER) \[(.*)\] \**\s*$")
+    result = re.compile(r"^(changed|fatal|failed): \[([^\]\s]+)")
+    line_re = re.compile(r"^(\S+)\s+: ok=(\d+)\s+changed=(\d+)\s+unreachable=(\d+)\s+failed=(\d+)(?:\s+skipped=(\d+))?")
+    name, n, changed, failures, counts, bad = NO_NAME, 0, [], {}, None, {}
+    in_recap, last_host, seen = False, None, {}
+    with open(log, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = COLOUR.sub("", line)
+            if line.startswith("PLAY ["):
+                in_recap = False
+            if line.startswith(("TASK [", "RUNNING HANDLER [")):
+                m = head.match(line)
+                n += 1
+                in_recap, last_host, name = False, None, NO_NAME
+                if m:
+                    if m.group(1) not in seen:
+                        seen[m.group(1)] = repo_name(m.group(1), known)
+                    name = seen[m.group(1)]
+                continue
+            if line.startswith("PLAY RECAP"):
+                # One comes after each playbook, and counts all before it.
+                in_recap = True
+                counts, bad = {"ok": 0, "changed": 0, "failed": 0, "skipped": 0}, {}
+                continue
+            if in_recap:
+                m = line_re.match(line)
+                if m:
+                    ok, ch, unreachable, failed, skipped = (int(x or 0) for x in m.groups()[1:])
+                    for k, v in (("ok", ok), ("changed", ch), ("failed", failed + unreachable), ("skipped", skipped)):
+                        counts[k] = min(counts[k] + v, MAX_COUNT)
+                    bad[m.group(1)] = failed + unreachable
+                continue
+            if line.startswith("...ignoring"):
+                # It belongs to the result before it.
+                if failures.get(last_host) and failures[last_host][-1][0] == n:
+                    failures[last_host].pop()
+                continue
+            m = result.match(line)
+            if not m:
+                continue
+            if m.group(1) == "changed":
+                changed.append(name)
+            else:
+                last_host = m.group(2)
+                tasks = failures.setdefault(last_host, [])
+                if not tasks or tasks[-1][0] != n:
+                    tasks.append((n, name))
+    if not bad:
+        counts = None  # a recap with no host is not one that this code knows
+    # A rescued failure is not a failure of the run. The recap says how
+    # many are: they are the last ones of the host.
+    failed = []
+    for host, tasks in failures.items():
+        if bad.get(host, 0) > 0:
+            failed += tasks[-bad[host]:]
+    return counts, changed, [t for _, t in sorted(failed)]
+
+
+def steps(names, log, rc, dry_run):
+    with open(names, encoding="utf-8") as f:
+        known = {k: set(v) for k, v in json.load(f).items()}
+    counts, changed, failed = read_run(log, known)
+    if counts is None:
+        if rc == 0:
+            return 1  # not the output that this code knows: no summary
+        counts, changed, failed = {"ok": 0, "changed": 0, "failed": 0, "skipped": 0}, [], []
+    if rc != 0 and counts["failed"] == 0:
+        counts["failed"], failed = 1, [STOPPED]
+    if dry_run:
+        # The real run did not start: nothing changed.
+        counts.update(ok=0, changed=0, skipped=0)
+        changed, failed = [], ["dry run: " + t for t in failed]
+    out = {"version": 1}
+    out.update(counts)
+    for key, count, all_names in (("changed_steps", counts["changed"], changed), ("failed_steps", counts["failed"], failed)):
+        uniq = list(dict.fromkeys(plain_name(t) for t in all_names))
+        out[key] = uniq[:MAX_STEPS] if count else []
+
+    def text():
+        return json.dumps(out, ensure_ascii=False)
+    while len(text().encode()) > MAX_SUMMARY - 1:
+        longest = max(("changed_steps", "failed_steps"), key=lambda k: len(out[k]))
+        out[longest].pop()
+    print(text())
+    return 0
+
+
 def main(argv):
     ap = argparse.ArgumentParser()
     ap.add_argument("cmd")
@@ -637,6 +827,8 @@ def main(argv):
     ap.add_argument("--limit", default="")
     ap.add_argument("--changed")
     ap.add_argument("--log")
+    ap.add_argument("--names")
+    ap.add_argument("--rc", type=int, default=0)
     ap.add_argument("--show-values", action="store_true")
     ap.add_argument("--use-tree-config", action="store_true")
     ap.add_argument("--dry-run-first", action="store_true")
@@ -652,6 +844,14 @@ def main(argv):
             summary(a.old, a.tree, a.playbook, a.inventory, a.limit, a.show_values, a.use_tree_config, a.dry_run_first, a.changed)
         elif a.cmd == "recap":
             recap(a.log, a.dry_run)
+        elif a.cmd in ("names", "steps"):
+            # Never hold the apply: SIGALRM ends this process.
+            signal.alarm(SUMMARY_SECONDS)
+            sys.stdout.reconfigure(encoding="utf-8")
+            if a.cmd == "names":
+                print(json.dumps(task_names(a.tree)))
+                return 0
+            return steps(a.names, a.log, a.rc, a.dry_run)
         elif a.cmd == "changed":
             return changed_tasks(a.log)
         else:

@@ -1,0 +1,5 @@
+- hosts: all
+  tasks:
+    - name: a loop that fails
+      command: sh -c "echo {{ item }}; exit 3"
+      loop: "{{ secret_list }}"

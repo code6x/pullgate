@@ -21,7 +21,32 @@ an_py rules --tree "$PULLGATE_TREE" || pg_die "apply: the tree fails the rules o
 # 2. A private temporary folder, and a config of apply (not the tree's,
 # unless use_tree_config = true).
 an_env
+# No cowsay: ansible.py reads the headers of the tasks.
+ANSIBLE_NOCOWS=1
+export ANSIBLE_NOCOWS
 cd -- "$PULLGATE_TREE"
+
+# The names of the tasks as the commit writes them, read before a playbook
+# runs. The summary takes its names only from here.
+if [ -n "${PULLGATE_SUMMARY_FILE:-}" ]; then
+	an_py names --tree "$PULLGATE_TREE" >"$AN_TMP/names" 2>/dev/null || rm -f -- "$AN_TMP/names"
+fi
+
+# write_summary LOG RC [--dry-run]: the summary of the apply for
+# PULLGATE_SUMMARY_FILE: counts and names of tasks, never text of the log.
+# It never changes the result of the apply.
+write_summary() {
+	[ -n "${PULLGATE_SUMMARY_FILE:-}" ] || return 0
+	_log=$1
+	_rc=$2
+	shift 2
+	if [ -f "$AN_TMP/names" ] &&
+		an_py steps --names "$AN_TMP/names" --log "$_log" --rc "$_rc" "$@" >"$AN_TMP/summary" 2>/dev/null &&
+		cat "$AN_TMP/summary" >"$PULLGATE_SUMMARY_FILE"; then
+		return 0
+	fi
+	echo "apply: no summary: the output of ansible-playbook could not be read. The apply goes on." >&2
+}
 
 # The arguments, the same for the dry run and the real run.
 set -- -i "$INVENTORY" -c "$CONNECTION"
@@ -42,7 +67,10 @@ set +f
 
 # 3. The dry run. A failed dry run stops the apply.
 if [ "$DRY_RUN_FIRST" = true ]; then
-	if ! "$AP" --check --diff "$@" >"$AN_TMP/dry.log" 2>&1; then
+	rc=0
+	"$AP" --check --diff "$@" >"$AN_TMP/dry.log" 2>&1 || rc=$?
+	if [ "$rc" != 0 ]; then
+		write_summary "$AN_TMP/dry.log" "$rc" --dry-run
 		# Not the whole log: --diff can show the values of secrets.
 		grep -E '^(PLAY|TASK|fatal|failed|ERROR)' "$AN_TMP/dry.log" | tail -n 20 || true
 		pg_die "apply: the dry run (ansible-playbook --check --diff) failed (see above). The real run did not start."
@@ -62,5 +90,6 @@ an_py recap --tree "$PULLGATE_TREE" --log "$AN_TMP/run.log" >"$AN_TMP/recap" || 
 while IFS= read -r line; do
 	pg_report "$line"
 done <"$AN_TMP/recap"
+write_summary "$AN_TMP/run.log" "$rc"
 [ "$rc" = 0 ] || pg_die "apply: ansible-playbook failed with exit $rc (see above)."
 echo "ansible: the playbooks ran."

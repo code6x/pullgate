@@ -1,0 +1,269 @@
+//go:build linux
+
+package recipes_test
+
+import (
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/code6x/pullgate/internal/state"
+)
+
+// Tests of the summary that apply writes to PULLGATE_SUMMARY_FILE
+// (code6x/pullgate#153). Every secret of the test data holds this text.
+const ansibleSecret = "S3CRET"
+
+const (
+	noName  = "(a task with no plain name in the repo)"
+	stopped = "(ansible-playbook stopped before its end)"
+)
+
+// secretTree is the repo of testdata/ansible/tree.
+func secretTree(t *testing.T) map[string]string {
+	t.Helper()
+	root := filepath.Join("testdata", "ansible", "tree")
+	files := map[string]string{}
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		files[rel] = string(must(os.ReadFile(p)))
+		return err
+	})
+	if err != nil || len(files) < 5 {
+		t.Fatalf("the test data: %v %v", files, err)
+	}
+	return files
+}
+
+// recorded is the path of testdata/ansible/NAME.txt.
+func recorded(t *testing.T, name string) string {
+	t.Helper()
+	p, err := filepath.Abs(filepath.Join("testdata", "ansible", name+".txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// applySummary runs apply with a new summary file, and returns what root
+// would keep of it (nil: apply wrote none).
+func (h *host) applySummary(tree string, env map[string]string) (s *state.Summary, raw, out string, code int) {
+	h.t.Helper()
+	f := filepath.Join(h.base, "summary.json")
+	write(h.t, f, "", 0o600)
+	e := map[string]string{"PULLGATE_TREE": tree, "PULLGATE_SUMMARY_FILE": f}
+	for k, v := range env {
+		e[k] = v
+	}
+	out, code = h.run("apply", e)
+	raw = string(must(os.ReadFile(f)))
+	if raw == "" {
+		return nil, raw, out, code
+	}
+	s, err := state.ParseSummary([]byte(raw))
+	if err != nil {
+		h.t.Fatalf("root drops the summary: %v\n%s", err, raw)
+	}
+	return s, raw, out, code
+}
+
+func (h *host) logFile(text string) string {
+	p := filepath.Join(h.base, "ansible.out")
+	write(h.t, p, text, 0o644)
+	return p
+}
+
+// siteSummary is the summary of testdata/ansible/site.txt.
+var siteSummary = &state.Summary{
+	Version: 1, OK: 13, Changed: 9, Failed: 1, Skipped: 1,
+	ChangedSteps: []string{"web : install the config", "web : a loop over secrets", "web : a hidden task",
+		"web : set the password {{ secret }}", "web : command", noName, "a warning"},
+	FailedSteps: []string{"start the database"},
+}
+
+// TestAnsibleSummaryHasNoSecret: the real output of Ansible for a playbook
+// with a secret in every place. The counts and the names of the tasks as
+// the repo writes them come into the summary, and no secret.
+func TestAnsibleSummaryHasNoSecret(t *testing.T) {
+	h := newAnsibleHost(t, "")
+	tree := h.tree(secretTree(t))
+	failed := func(dry string, ok int, name string) *state.Summary {
+		return &state.Summary{Version: 1, OK: ok, Failed: 1, ChangedSteps: []string{}, FailedSteps: []string{dry + name}}
+	}
+	for _, c := range []struct {
+		file, name string
+		run        *state.Summary
+	}{
+		{"site", "start the database", siteSummary},
+		{"nolog", "a hidden failure", failed("", 1, "a hidden failure")},
+		{"loopfail", "a loop that fails", failed("", 1, "a loop that fails")},
+		// Two playbooks in one run, in colour: a recap after each one.
+		{"two-colour", "the failure of {{ secret }}", &state.Summary{Version: 1, OK: 4, Changed: 2, Failed: 1,
+			ChangedSteps: []string{"the first change", "the second change"}, FailedSteps: []string{"the failure of {{ secret }}"}}},
+	} {
+		log := recorded(t, c.file)
+		if c.file != "nolog" && !strings.Contains(string(must(os.ReadFile(log))), ansibleSecret) {
+			t.Fatalf("%s: the test data has no secret", c.file)
+		}
+		got, raw, _, code := h.applySummary(tree, map[string]string{"FAKE_RUN_OUT": log, "FAKE_RUN_RC": "2"})
+		if code != 1 || !reflect.DeepEqual(got, c.run) {
+			t.Errorf("%s: code %d\ngot  %+v\nwant %+v", c.file, code, got, c.run)
+		}
+		if strings.Contains(raw, ansibleSecret) {
+			t.Errorf("%s: a secret in the summary: %s", c.file, raw)
+		}
+		// The same output of a dry run that failed: nothing changed.
+		got, raw, out, code := h.applySummary(tree, map[string]string{"FAKE_DRIFT_OUT": log, "FAKE_DRY_RC": "2"})
+		if want := failed("dry run: ", 0, c.name); code != 1 || !reflect.DeepEqual(got, want) || !strings.Contains(out, "The real run did not start") {
+			t.Errorf("%s, dry run: code %d\ngot  %+v\nwant %+v", c.file, code, got, want)
+		}
+		if strings.Contains(raw, ansibleSecret) {
+			t.Errorf("%s, dry run: a secret in the summary: %s", c.file, raw)
+		}
+	}
+}
+
+// TestAnsibleSummaryWithRealAnsible runs the same playbook with the
+// ansible-playbook of this host, when there is one.
+func TestAnsibleSummaryWithRealAnsible(t *testing.T) {
+	ap, err := exec.LookPath("ansible-playbook")
+	if err != nil {
+		t.Skip("no ansible-playbook on this host; TestAnsibleSummaryHasNoSecret uses its recorded output")
+	}
+	h := newAnsibleHost(t, "")
+	write(t, h.docker, "#!/bin/sh\nLC_ALL=C.UTF-8 exec '"+ap+"' \"$@\"\n", 0o755)
+	out := filepath.Join(h.base, "out")
+	if err := os.Mkdir(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	got, raw, log, code := h.applySummary(h.tree(secretTree(t)), map[string]string{"OUT": out})
+	if strings.Contains(raw, ansibleSecret) {
+		t.Fatalf("a secret in the summary: %s", raw)
+	}
+	if code != 1 || !strings.Contains(log, ansibleSecret) || got == nil || !reflect.DeepEqual(got.FailedSteps, siteSummary.FailedSteps) || !reflect.DeepEqual(got.ChangedSteps, siteSummary.ChangedSteps) || got.Changed != siteSummary.Changed {
+		t.Fatalf("code %d, got %+v, want %+v\n%s", code, got, siteSummary, log)
+	}
+}
+
+// TestAnsibleSummaryNames: a name goes into the summary only as the YAML
+// files of the commit write it.
+func TestAnsibleSummaryNames(t *testing.T) {
+	h := newAnsibleHost(t, "")
+	long := strings.Repeat("ж", 150)
+	tree := h.tree(repo(map[string]string{
+		"site.yml": "- hosts: all\n  tasks:\n" +
+			"    - {name: plain, debug: }\n    - {name: \"for {{ a }}\", debug: }\n    - {name: \"x {{ a }}\", debug: }\n    - {name: \"{{ a }} y\", debug: }\n" +
+			"    - {name: \"{% if a %}b{% endif %}\", debug: }\n    - {name: \"esc \\a \\u202e z\", debug: }\n    - {name: " + long + ", debug: }\n    - {name: for free, debug: }\n    - {name: \"bad \\ufffd\", debug: }\n    - {name: \"  \", debug: }\n    - ansible.builtin.copy: {}\n",
+		"group_vars/prod.yml":       "users:\n  - name: S3CRET-user\n",
+		"roles/web/vars/main.yml":   "users:\n  - name: S3CRET-user\n",
+		"roles/web/tasks/main.yml":  "- name: in a role\n  debug:\n",
+		"roles/web/tasks/vault.yml": "$ANSIBLE_VAULT;1.1;AES256\n616263\n",
+	}))
+	for header, want := range map[string]string{
+		"plain":                   "plain",
+		"for free":                noName, // a name of its own, or "for {{ a }}"
+		"bad \ufffd":              "bad ?",
+		"for S3CRET":              "for {{ a }}",
+		"x S3CRET":                "x {{ a }}",
+		"x S3CRET y":              noName, // two names fit
+		"b":                       noName,
+		"S3CRET":                  noName,
+		"S3CRET-user":             noName, // vars are no tasks
+		"  ":                      noName,
+		"web : in a role":         "web : in a role",
+		"S3CRET : in a role":      noName, // no role of the repo
+		"plain S3CRET=1":          noName,
+		"copy S3CRET":             noName,
+		"ansible.builtin.copy":    "ansible.builtin.copy",
+		"Gathering Facts":         "Gathering Facts",
+		"esc \a \u202e z":         "esc ? ? z",
+		long:                      strings.Repeat("ж", 99) + "…",
+		"S3CRET] ****\nTASK [b":   noName,
+		"for S3CRET\nand S3CRET2": noName,
+	} {
+		log := h.logFile("PLAY [all] ****\n\nTASK [" + header + "] *****\nchanged: [example-host] => (item=S3CRET)\n\nPLAY RECAP ****\nexample-host : ok=1 changed=1 unreachable=0 failed=0 skipped=0 rescued=0 ignored=0\n")
+		got, raw, out, code := h.applySummary(tree, map[string]string{"FAKE_RUN_OUT": log})
+		if code != 0 || got == nil || !reflect.DeepEqual(got.ChangedSteps, []string{want}) || strings.Contains(raw, ansibleSecret) {
+			t.Errorf("%q: code %d, got %+v, want %q\n%s", header, code, got, want, out)
+		}
+	}
+}
+
+// TestAnsibleSummaryOfTwoHosts: "...ignoring" belongs to the result
+// before it, so the real failure of the other host keeps its name.
+func TestAnsibleSummaryOfTwoHosts(t *testing.T) {
+	h := newAnsibleHost(t, "")
+	tree := h.tree(repo(map[string]string{"site.yml": "- hosts: all\n  tasks:\n    - {name: early, debug: }\n    - {name: both, debug: }\n"}))
+	got, _, _, code := h.applySummary(tree, map[string]string{"FAKE_RUN_RC": "2", "FAKE_RUN_OUT": h.logFile(
+		"PLAY [all] ****\nTASK [early] ****\nfatal: [b]: FAILED! => {}\nTASK [both] ****\nfatal: [b]: FAILED! => {}\nfatal: [a]: FAILED! => {}\n...ignoring\n" +
+			"PLAY RECAP ****\na : ok=2 changed=0 unreachable=0 failed=0 skipped=0 rescued=0 ignored=1\nb : ok=1 changed=0 unreachable=1 failed=0 skipped=0 rescued=1 ignored=0\n")})
+	if want := (&state.Summary{Version: 1, OK: 3, Failed: 1, ChangedSteps: []string{}, FailedSteps: []string{"both"}}); code != 1 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("code %d, got %+v, want %+v", code, got, want)
+	}
+}
+
+// TestAnsibleSummaryFitsTheLimits: many long names are cut to what root
+// takes; the counts stay.
+func TestAnsibleSummaryFitsTheLimits(t *testing.T) {
+	h := newAnsibleHost(t, "")
+	var yml, log strings.Builder
+	yml.WriteString("- hosts: all\n  tasks:\n")
+	log.WriteString("PLAY [all] ****\n")
+	for i := range 60 {
+		n := string(rune('a'+i%26)) + string(rune('a'+i/26)) + strings.Repeat("ж", 97)
+		yml.WriteString("    - {name: " + n + ", debug: }\n")
+		res := "changed: [example-host]\n"
+		if i >= 30 {
+			res = "fatal: [example-host]: FAILED! => {}\n"
+		}
+		log.WriteString("TASK [" + n + "] ****\n" + res)
+	}
+	log.WriteString("PLAY RECAP ****\nexample-host : ok=30 changed=30 unreachable=0 failed=30\n")
+	got, raw, _, code := h.applySummary(h.tree(repo(map[string]string{"site.yml": yml.String()})), map[string]string{"FAKE_RUN_OUT": h.logFile(log.String()), "FAKE_RUN_RC": "2"})
+	if code != 1 || got == nil || got.Changed != 30 || got.Failed != 30 || len(got.ChangedSteps) < 8 || len(got.FailedSteps) < 8 || len(raw) > state.MaxSummaryFile {
+		t.Fatalf("code %d, %d bytes: %+v", code, len(raw), got)
+	}
+}
+
+// TestAnsibleSummaryNeverChangesTheApply: with no summary, a summary file
+// that cannot be written, or an output that nobody can read, apply ends as
+// before.
+func TestAnsibleSummaryNeverChangesTheApply(t *testing.T) {
+	h := newAnsibleHost(t, "")
+	tree := h.tree(secretTree(t))
+	const dropped = "no summary: the output of ansible-playbook could not be read. The apply goes on."
+	strange := h.logFile("{\"plays\": \"S3CRET\"}\n")
+	got, _, out, code := h.applySummary(tree, map[string]string{"FAKE_RUN_OUT": strange})
+	if got != nil || code != 0 || strings.Count(out, dropped) != 1 {
+		t.Fatalf("an unknown output: code %d, %+v\n%s", code, got, out)
+	}
+	// The same for a recap that this code cannot read.
+	if got, _, _, code := h.applySummary(tree, map[string]string{"FAKE_RUN_OUT": h.logFile("PLAY RECAP ****\n* host example-host\n")}); got != nil || code != 0 {
+		t.Fatalf("an unknown recap: code %d, %+v", code, got)
+	}
+	strange = h.logFile("{\"plays\": \"S3CRET\"}\n")
+	// It failed with no recap: a fixed text says so.
+	got, raw, _, code := h.applySummary(tree, map[string]string{"FAKE_RUN_OUT": strange, "FAKE_RUN_RC": "4"})
+	if code != 1 || got == nil || got.Failed != 1 || !reflect.DeepEqual(got.FailedSteps, []string{stopped}) || strings.Contains(raw, ansibleSecret) {
+		t.Fatalf("no recap: code %d, %+v", code, got)
+	}
+	// A folder in the place of the file: it cannot be written.
+	for rc, want := range map[string]int{"0": 0, "2": 1} {
+		out, code := h.run("apply", map[string]string{"PULLGATE_TREE": tree, "PULLGATE_SUMMARY_FILE": h.base,
+			"FAKE_RUN_OUT": recorded(t, "site"), "FAKE_RUN_RC": rc})
+		if code != want || strings.Count(out, dropped) != 1 {
+			t.Fatalf("rc %s: code %d, want %d\n%s", rc, code, want, out)
+		}
+	}
+	// An older pullgate, or a rollback: no file, no word about it.
+	if out, code := h.run("apply", map[string]string{"PULLGATE_TREE": tree}); code != 0 || strings.Contains(out, "summary") {
+		t.Fatalf("no summary file: code %d\n%s", code, out)
+	}
+}

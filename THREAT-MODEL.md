@@ -1487,7 +1487,11 @@ run (erring on the side of "may run"), the changed vars keys, and puts
 `WARN: ` lines first for code that Ansible loads from the tree. `apply`
 runs as root only after the tap, with a config of its own (not the
 tree's `ansible.cfg`, unless the host settings say so), and never
-downloads collections.
+downloads collections. The summary of the apply (T3, "The summary file of
+`apply`") holds no text of Ansible's output, because each part of it can
+hold a secret, also the name of a task with a variable in it. It has only
+the counts of the play recap, fixed texts, and task names as the YAML
+files of the commit write them.
 
 *Left.* After the tap, the playbooks run as root: they are code that the
 owner approved. The dry run is also code of the commit, so it runs only
