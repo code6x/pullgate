@@ -5434,8 +5434,8 @@ runs every 5 minutes): "Expired: … Nothing was rebooted."
    (`_add/lock`, section 34: an add runs a setup as root), of the updates
    (`_update/lock`, which bootstrap takes too) and of the host check
    (`_host/lock`). The lock of the adds comes first. When root holds the
-   lock of the updates, it tries again each lock that had no file, and
-   lists the instances again, so an instance that was added while root
+   lock of the updates, it tries the lock of the adds again when it had no
+   file, and lists the instances again, so an instance that was added while root
    waited is locked too. When such a new lock is busy, it lets every
    lock go and starts again: an add waits for the lock of the updates, so
    root must not hold that one meanwhile. It waits for a busy lock, at most 5 minutes in all;
