@@ -154,7 +154,7 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/spool/pullgate/_host/check` | as `NAME/check` above | the request of `/host` (section 32) |
 | `/var/lib/pullgate/_reboot/` | root, 0700 | the lock and the state (`state.json`, root, 0600) of `/reboot`: the open question, the marker with the boot ID, the last reboot (section 33) |
 | `/var/spool/pullgate/_reboot/` (and `_channels/N/_reboot/`) | as `NAME/` above | the outbox, inbox and check request of `/reboot` |
-| `/var/lib/pullgate-listener/alive` | the listener user, 0600 | written after a good poll of Telegram, at most once a minute; root reads only its time, for the heartbeat (section 32) |
+| `/var/lib/pullgate-listener/alive` | the listener user, 0600 | written after a good contact of the channel with its service (for channel-telegram, a good poll), at most once a minute; root reads only its time, for the heartbeat (section 32) |
 | the files of `heartbeat_url_file` and `heartbeat_fail_url_file` | root, 0600 | one https URL each: a secret (section 32) |
 | `/usr/local/bin/.pullgate.prev` | root | the old binary during an update (a hard link) |
 
@@ -575,7 +575,7 @@ back the messages of the others.
 
 **Receipts** (the listener writes, root reads and removes). For each
 outbox file it handled, the listener writes `receipts/NAME`, where NAME
-is the name of the outbox file: `sent\n` when Telegram took the message,
+is the name of the outbox file: `sent\n` when the service of the channel took the message,
 `failed\n` when it removed the file without a send (it could not read or
 parse it, Telegram refused it for good, or it was a day old and no chat
 got it). It writes
@@ -809,7 +809,7 @@ a regular file, the exact form, an approver of the instance; any other
 file is removed and does nothing):
 
 - `pause`: if there is no pause file, root writes one with the reason
-  `paused from Telegram at TIME` (the prefix `state.TelegramPause`; no
+  `paused from the channel at TIME` (the prefix `state.ChannelPause`; no
   other reason starts with it). A pause file that is there is never
   changed, so that a pause that pullgate or root set keeps its reason. The
   pause is never rate-limited; its reply goes out at most once a minute.
@@ -852,7 +852,9 @@ that they cannot undo a safety stop:
 
 - `resume`: root lifts the pause only if the pause file is one that
   `/pause` wrote: a regular file of root, with one link, of exactly one
-  line `paused from Telegram at YYYY-MM-DD HH:MM UTC`. A pause by pullgate
+  line `paused from the channel at YYYY-MM-DD HH:MM UTC`, or the line
+  `paused from Telegram at YYYY-MM-DD HH:MM UTC` that older versions
+  wrote (an older pullgate does not lift the new line). A pause by pullgate
   itself (a cut-off apply), by root (`pullgate status --pause`) or with
   any other text stays, and the reply says to run `pullgate status NAME
   --resume` as root. `/resume` never ends the broken state (section 10).
@@ -1034,7 +1036,7 @@ them are fixed by a new commit. So the instance becomes broken instead:
   asked with the warning.
 - The broken state never ends by itself. It does not stop a pause: a
   pause file still stops everything. Root ends it with `pullgate status
-  NAME --resume`. No command from Telegram can end it.
+  NAME --resume`. No command from the channel can end it.
 - During a fix forward, `PULLGATE_FAILED_SHA` is the failed SHA.
 - When it starts, every question asked before is dropped (the open one
   is closed in the chat), so no tap on a question without the warning
@@ -1802,7 +1804,7 @@ bootstrap takes it too, section 17), reads the
 approvals as in section 9 (code with a constant-time compare, time, once),
 and takes the version and the SHA-256 **from its own state**. Skip: a reply,
 nothing else. Apply, forward only (the version must be newer than its
-own; never an older one from Telegram):
+own; never an older one from the channel):
 
 1. Write `in_progress` (synced). Get the three files of the release
    X.Y.Z again through the release source, as above. An error installs
@@ -5321,8 +5323,9 @@ and alerts on silence.
   the file of the old listener is still fresh). The listener writes this file
   (`alive`, next to its state file, or the state file's name with
   `.alive` added when the state file is itself named `alive`; mode 0600)
-  after a good poll of
-  Telegram, at most once a minute; root reads only its time, and its owner
+  after a good contact of
+  the channel with its service (for channel-telegram, a good poll of
+  Telegram), at most once a minute; root reads only its time, and its owner
   must be the listener user.
 - **No ping** after problems, a failed check, or a dead listener: the
   silence is the alert. With `heartbeat_fail_url_file`, pullgate pings
@@ -5980,7 +5983,7 @@ repo = "git@github.com:example-org/config-repo.git"
 - **The question** starts with a fixed line before the add:
 
   ```
-  ⚠ asked from Telegram: the fields came from a message of owner, not from a file of root
+  ⚠ asked from the chat: the fields came from a message of owner, not from a file of root
   ⚠ add example-app: example-org/example-recipe v1.2.3 (its setup and apply run as root)
   ```
 

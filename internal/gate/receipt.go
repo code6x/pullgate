@@ -122,7 +122,7 @@ func (e *Env) delivery(q *state.Question, now time.Time) string {
 	case q.Outbox == "":
 		return "unknown (asked by an older version)"
 	case d == state.DeliverySent:
-		return "sent (the listener sent it to Telegram)"
+		return "sent (the channel took it)"
 	case d == state.DeliveryFailed:
 		return "question not delivered: the listener could not read or send it. Fix: run \"pullgate doctor\" as root, then \"pullgate status " + e.Cfg.Name + " --ask-again\""
 	case now.Sub(q.Asked) >= ReceiptLate:

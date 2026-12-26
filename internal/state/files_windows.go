@@ -74,22 +74,22 @@ func (d Dir) PauseReason() string {
 	return line
 }
 
-func (d Dir) TelegramPaused(_ uint32) bool {
+func (d Dir) ChannelPaused(_ uint32) bool {
 	f, err := openStateFile(d.PauseFile())
 	if err != nil {
 		return false
 	}
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
-	return err == nil && telegramPauseFile(f, fi)
+	return err == nil && channelPauseFile(f, fi)
 }
 
-// ResumeTelegram removes the pause file only if it is a /pause one
-// (TelegramPaused). It checks and deletes the file through one handle that
+// ResumeChannel removes the pause file only if it is a /pause one
+// (ChannelPaused). It checks and deletes the file through one handle that
 // does not share write or delete access, so nobody can replace the file
 // between the check and the delete (status --pause takes no lock). It
 // reports whether the pause was lifted.
-func (d Dir) ResumeTelegram(_ uint32) (bool, error) {
+func (d Dir) ResumeChannel(_ uint32) (bool, error) {
 	if err := winsecure.Check(d.Path, true); err != nil {
 		return false, err
 	}
@@ -111,7 +111,7 @@ func (d Dir) ResumeTelegram(_ uint32) (bool, error) {
 		return false, nil
 	}
 	fi, err := f.Stat()
-	if err != nil || !telegramPauseFile(f, fi) {
+	if err != nil || !channelPauseFile(f, fi) {
 		return false, nil
 	}
 	info := fileDispositionInfo{DeleteFile: true}

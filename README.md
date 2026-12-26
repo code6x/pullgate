@@ -1037,8 +1037,8 @@ chat may not set `replace`, and may not name `deploy_key`, `known_hosts`
 or a local repo (paths of root's files): for those, root writes a request
 file. If
 anything is wrong, a "❌ Not taken" message says why and nothing is kept.
-Else the question comes as above, with a first line `⚠ asked from
-Telegram`. Skip or expiry removes the request; send it again to ask
+Else the question comes as above, with a first line `⚠ asked from the
+chat`. Skip or expiry removes the request; send it again to ask
 again.
 
 **The risk:** whoever controls the Telegram account of an approver with
@@ -1787,8 +1787,9 @@ heartbeat_fail_url_file = "/etc/pullgate/heartbeat-fail-url"  # optional
   journal, `status`, `doctor` or Telegram; it logs only its host name.
 - pullgate pings the URL (HTTPS GET, 10 seconds, no body, no redirects)
   after a run that ended with exit 0, **and** only while the listener is
-  alive: `pullgate-listen.service` is active, and its last good poll of
-  Telegram is less than 10 minutes old.
+  alive: `pullgate-listen.service` is active, and the last good contact of
+  the channel with its service (for Telegram, a good poll) is less than 10
+  minutes old.
 - On problems, a failed check or a dead listener it does not ping, so the
   watcher alerts. With `heartbeat_fail_url_file` it pings that URL then,
   for services that take an explicit fail ping.

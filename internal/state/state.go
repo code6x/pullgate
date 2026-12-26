@@ -372,14 +372,19 @@ func (d Dir) Pause(reason string) error {
 	return WriteFileAtomic(d.PauseFile(), []byte(reason+"\n"), 0o644)
 }
 
-// TelegramPause starts the reason of a pause that came from /pause
+// ChannelPause starts the reason of a pause that came from /pause
 // (code6x/pullgate#32). No other reason starts with it.
+const ChannelPause = "paused from the channel at "
+
+// TelegramPause is the start that older versions wrote for /pause. Only
+// /resume and the check of the reason still read it (code6x/pullgate#239).
 const TelegramPause = "paused from Telegram at "
 
-// telegramPauseRE is the whole first line of a pause from /pause.
-var telegramPauseRE = regexp.MustCompile(`^` + regexp.QuoteMeta(TelegramPause) + `[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC$`)
+// channelPauseRE is the whole first line of a pause from /pause, of this
+// version or an older one.
+var channelPauseRE = regexp.MustCompile(`^(?:` + regexp.QuoteMeta(ChannelPause) + `|` + regexp.QuoteMeta(TelegramPause) + `)[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC$`)
 
-func telegramPauseFile(f *os.File, fi os.FileInfo) bool {
+func channelPauseFile(f *os.File, fi os.FileInfo) bool {
 	if !fi.Mode().IsRegular() || fi.Size() > 100 {
 		return false
 	}
@@ -387,7 +392,7 @@ func telegramPauseFile(f *os.File, fi os.FileInfo) bool {
 	if err != nil {
 		return false
 	}
-	return telegramPauseRE.MatchString(strings.TrimSuffix(string(b), "\n")) && strings.Count(string(b), "\n") == 1
+	return channelPauseRE.MatchString(strings.TrimSuffix(string(b), "\n")) && strings.Count(string(b), "\n") == 1
 }
 
 // Resume removes the pause file.

@@ -1,4 +1,4 @@
-// Command pullgate pulls a git repo, asks the owner on Telegram to apply one
+// Command pullgate pulls a git repo, asks the owner in a chat (like Telegram) to apply one
 // exact commit, and applies it as root. See DESIGN.md.
 package main
 
@@ -434,7 +434,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		switch cmd {
 		case "run":
-			// /doctor from Telegram: root runs the checks that need no
+			// /doctor from the channel: root runs the checks that need no
 			// secret, after it reads the request (code6x/pullgate#50).
 			env.Doctor = func(ctx context.Context) string {
 				return doctor.RunPublic(ctx, &doctor.Options{

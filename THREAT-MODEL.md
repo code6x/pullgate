@@ -425,7 +425,7 @@ warning. The failed commit and the old commit are never asked again, and
 no rollback is tried against the half state. In `auto` mode the owner is
 asked too. Only a fix forward that passes `health`, or root with
 `pullgate status NAME --resume`, ends it. It never ends by itself, and no
-message from Telegram ends it, so a stolen bot token or a compromised
+message from the channel ends it, so a stolen bot token or a compromised
 listener (T2) cannot lift it: the most they can do is not deliver a tap.
 A pause file still stops everything, also while broken. With `on_failure = "pause"` there is no
 rollback: the failed SHA is held, and the owner can fix it forward. The
@@ -815,7 +815,7 @@ approver account, not a compromised listener. So the most they can do:
   approvers that root took can go into the new file once more: their
   command runs a second time, a second later. That is harmless for every
   command but `/resume`: a `/resume` run twice can lift a `/pause` from
-  Telegram that came in between, never a pause by root or pullgate. The
+  the channel that came in between, never a pause by root or pullgate. The
   window is the time between the listener's read and its write of one
   small file.
 
@@ -971,7 +971,7 @@ counts only with the code of the open question, within 12 hours, once. It
 cannot name a version or a file.
 
 *Attack: a published release that is bad* (T16 failed). Forward only:
-root never installs the same or an older version from Telegram (its own
+root never installs the same or an older version from the channel (its own
 check, and `install.sh --forward-only`). The owner taps Apply after reading
 the release notes. The notes in the question and the notice come only
 from `CHANGELOG.md` in the tarball, read after the SHA-256 and the
@@ -2260,7 +2260,7 @@ add is worth as much as an update of pullgate.
   them again when it takes the request and again at Apply; the fields go
   through the parser, the size limit and the name checks of a request
   file; a refused one is removed and never kept; the question starts
-  with a fixed `⚠ asked from Telegram` line, so the owner sees that the
+  with a fixed `⚠ asked from the chat` line, so the owner sees that the
   fields did not come from root; and every check before the question
   (SHA-256, verify-gh, the template) and every limit still runs. A
   request from the chat may not name `deploy_key`, `known_hosts` or a
@@ -2272,7 +2272,7 @@ add is worth as much as an update of pullgate.
   cannot send as an approver (T1): Telegram sets the sender. A listener
   that was taken over (T2) can write such a request with the switch on,
   but it cannot do more than with the switch off plus naming an allowed
-  recipe: root still asks, and a question with the Telegram line still
+  recipe: root still asks, and a question with the chat line still
   needs the tap.
 - **A listener that was taken over** (T2), or a channel plugin user with
   an approver that has the flag, can write `/add`, read the question with

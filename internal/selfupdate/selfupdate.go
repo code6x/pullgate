@@ -687,7 +687,7 @@ func (u *Updater) decided(ctx context.Context, st *State, a spool.Approval, ch s
 	// Forward only (rule 5): the version comes from root's own state.
 	if !newer(q.Version, u.Version) {
 		u.Log.Warn("refused: the release is not newer", "version", q.Version, "installed", u.Version)
-		u.reply(q.ID, "Refused: "+message.Code(q.Version)+" is not newer than "+message.Code(u.Version)+". pullgate never installs an older version from Telegram.")
+		u.reply(q.ID, "Refused: "+message.Code(q.Version)+" is not newer than "+message.Code(u.Version)+". pullgate never installs an older version from the channel.")
 		return ResFailed, nil
 	}
 	return u.install(ctx, st, q)
