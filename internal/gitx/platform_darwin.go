@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 
 	"github.com/code6x/pullgate/internal/gitx/gitpath"
@@ -17,19 +18,20 @@ func toolPath() string { return gitpath.Tools }
 func (g *Git) checkCommand() error {
 	p := findGit()
 	if p == "" {
-		return fmt.Errorf("git does not run: this Mac has no git in %s (/usr/bin/git is only a stub, and Homebrew's git is not used). pullgate needs git %s or newer. Fix: run \"xcode-select --install\", or install git from MacPorts", gitpath.Path, MinVersion)
+		return fmt.Errorf("git does not run: there is no git in %s (/usr/bin/git is a stub; Homebrew's does not count). Fix: install git %s or newer (run xcode-select --install, or use MacPorts)", gitpath.Path, MinVersion)
 	}
+	uid := uint32(os.Geteuid()) //nolint:gosec // a uid fits in uint32
 	real, err := filepath.EvalSymlinks(p)
 	if err == nil {
-		err = safedir.CheckParents(filepath.Dir(p), g.UID)
+		err = safedir.CheckParents(filepath.Dir(p), uid)
 	}
 	if err == nil && real != p {
-		err = safedir.CheckParents(filepath.Dir(real), g.UID)
+		err = safedir.CheckParents(filepath.Dir(real), uid)
 	}
 	if err == nil {
 		// Root's own file, or (tests) one of this user.
-		if err = safedir.CheckFile(real, 0, false); err != nil && g.UID != 0 {
-			err = safedir.CheckFile(real, g.UID, false)
+		if err = safedir.CheckFile(real, 0, false); err != nil && uid != 0 {
+			err = safedir.CheckFile(real, uid, false)
 		}
 	}
 	if err != nil {

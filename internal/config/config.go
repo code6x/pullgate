@@ -664,6 +664,9 @@ func (c *Instance) defaults() {
 	}
 	if c.Host == "" {
 		c.Host, _ = os.Hostname()
+		if len(c.Host) > 64 {
+			c.Host = c.Host[:64] // the most that validate allows
+		}
 	}
 	if c.Repo.Branch == "" {
 		c.Repo.Branch = "main"

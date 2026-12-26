@@ -53,6 +53,7 @@ func TestACL(t *testing.T) {
 			t.Fatalf("check %d with no ACL: %v", i, err)
 		}
 	}
+	t.Cleanup(func() { _ = exec.Command("/bin/chmod", "-RN", sub).Run() }) // else the entry keeps the folder
 	acl(t, sub, "everyone deny delete")
 	acl(t, f, "everyone deny write")
 	for i, err := range all() {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -126,7 +127,12 @@ func TestNoGitIsRefused(t *testing.T) {
 // doctor in the shell of root must check the git that the units run.
 func TestThePathOfTheProcessDoesNotCount(t *testing.T) {
 	ctx := context.Background()
-	if gitpath.Path != "/usr/local/bin:/usr/bin:/bin" {
+	want := "/usr/local/bin:/usr/bin:/bin"
+	if runtime.GOOS == "darwin" {
+		// Never /usr/bin, whose git is a stub (DESIGN.md, "macOS").
+		want = "/opt/local/bin:/usr/local/git/bin:/Library/Developer/CommandLineTools/usr/bin"
+	}
+	if gitpath.Path != want {
 		t.Fatalf("the folders of git: %s; also change the README and DESIGN.md section 6", gitpath.Path)
 	}
 	fixed := gitpath.Path
