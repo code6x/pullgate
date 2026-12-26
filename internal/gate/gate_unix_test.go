@@ -52,6 +52,23 @@ func TestFirstRunAsksWithAllFilesThenApplies(t *testing.T) {
 	}
 }
 
+// When the applied commit cannot be exported any more (here: a smaller
+// max_files), the notice names it, and does not blame the new commit.
+func TestNoticeOfABadAppliedCommit(t *testing.T) {
+	f := newFixture(t, ``, "")
+	f.commit("more files", "one", map[string]string{"a": "1\n", "b": "1\n"})
+	a := f.applyNew("one")
+	b := f.commit("fewer files", "two", map[string]string{"a": "", "b": ""})
+	f.env.Cfg.Limits.MaxFiles = 2
+	if r := f.run(); r != CheckFailed {
+		t.Fatalf("run: %s", r)
+	}
+	ms := f.outbox()
+	if len(ms) != 1 || !strings.Contains(ms[0].Text, code(b)+" is refused") || !strings.Contains(ms[0].Text, "in the applied commit "+a[:12]+", not this one: the commit has ") || !strings.Contains(ms[0].Text, "Fix: ") {
+		t.Fatalf("messages: %+v", ms)
+	}
+}
+
 func TestSecondCommitGetsOldTreeAndForwardOnly(t *testing.T) {
 	f := newFixture(t, ``, "")
 	a := f.applyNew("one")

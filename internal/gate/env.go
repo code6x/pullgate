@@ -347,6 +347,10 @@ func (e *Env) prepare(ctx context.Context, t *trees, tag, sha, old string) (*pre
 	if old != "" {
 		p.env.OldTree = filepath.Join(t.dir, tag+"-old")
 		if _, err := e.Git.Export(ctx, old, p.env.OldTree, e.limits(), e.gid()); err != nil {
+			var h *gitx.HostileError
+			if errors.As(err, &h) {
+				return nil, &gitx.HostileError{Msg: "in the applied commit " + old[:12] + ", not this one: " + h.Msg}
+			}
 			return nil, err
 		}
 	}

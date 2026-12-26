@@ -5,7 +5,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/source/sourcegithub"
 	"github.com/code6x/pullgate/internal/spool"
 )
 
@@ -73,5 +76,76 @@ func TestNoticeOfANetworkErrorOfGH(t *testing.T) {
 	one(t, ms, spool.KindNotice, "could not be checked", "not offered", "can be a network error of this host", "or a release that is not genuine", "Do not install it by hand")
 	if strings.Contains(ms[0].Text, "failed a check") {
 		t.Fatalf("the notice blames the release: %s", ms[0].Text)
+	}
+}
+
+// A proxy setting that is no proxy URL: the owner gets a notice that names
+// the variable, also from the timer (else no notice of a security release
+// comes, and nobody knows). It is short enough to be shown whole, and does
+// not show the value.
+func TestNoticeOfABadProxy(t *testing.T) {
+	const good, bad = "http://192.0.2.1:3128", "http://made-up-user:12/34@192.0.2.1:3128"
+	for _, tt := range []struct {
+		name string // the variable that the notice names
+		env  map[string]string
+	}{
+		{"https_proxy", map[string]string{"https_proxy": bad}},
+		{"ALL_PROXY", map[string]string{"ALL_PROXY": bad}},
+		// These go only to gh.
+		{"http_proxy", map[string]string{"http_proxy": bad}},
+		{"http_proxy", map[string]string{"https_proxy": good, "http_proxy": bad}},
+		{"all_proxy", map[string]string{"https_proxy": good, "all_proxy": bad}},
+	} {
+		noProxy(t)
+		for k, v := range tt.env {
+			t.Setenv(k, v)
+		}
+		r, log := proxyRig(t)
+		want := "Could not look for a new release: " + message.Code(sourcegithub.BadProxy{Name: tt.name}.Error()) + "." + logHint
+		if strings.Contains(want, "…") || strings.Contains(want, "made-up-user") {
+			t.Errorf("the notice: %s", want)
+		}
+		notice := func(who string, ms []spool.Message) {
+			t.Helper()
+			if m := one(t, ms, spool.KindNotice); !strings.HasSuffix(m.Text, want) {
+				t.Errorf("%v, %s: %s", tt.env, who, m.Text)
+			}
+		}
+		// From the timer once in 23 hours, for /update each time.
+		if res := r.run(); res != ResChecked {
+			t.Errorf("%v: %q", tt.env, res)
+		}
+		notice("the timer", r.outbox())
+		if r.run(); len(r.outbox()) != 0 {
+			t.Errorf("%v: a second notice from the timer", tt.env)
+		}
+		res, ms := r.update()
+		if res != ResChecked {
+			t.Errorf("%v, /update: %q", tt.env, res)
+		}
+		notice("/update", ms)
+		r.now = r.now.Add(RepeatSecurity)
+		r.run()
+		notice("the timer, a day later", r.outbox())
+		// The clock was ahead at the last notice.
+		r.now = r.now.Add(-365 * 24 * time.Hour)
+		r.run()
+		notice("the timer, after a clock that was ahead", r.outbox())
+		if b, err := os.ReadFile(log); err == nil && strings.Contains(string(b), "attestation") {
+			t.Errorf("%v: gh ran:\n%s", tt.env, b)
+		}
+		// The setting is right again: the state has nothing of it, so the
+		// pullgate before this one can read it too.
+		if b, err := os.ReadFile(r.u.stateFile()); err != nil || !strings.Contains(string(b), "proxy_note") {
+			t.Fatalf("the state: %v\n%s", err, b)
+		}
+		noProxy(t)
+		t.Setenv("https_proxy", good)
+		if res := r.run(); res != ResNoticed {
+			t.Errorf("%v, repaired: %q", tt.env, res)
+		}
+		if b, err := os.ReadFile(r.u.stateFile()); err != nil || strings.Contains(string(b), "proxy_note") {
+			t.Errorf("the state after the repair: %v\n%s", err, b)
+		}
 	}
 }

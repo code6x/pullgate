@@ -759,6 +759,10 @@ func TestDailyNotice(t *testing.T) {
 	r.now = r.now.Add(RepeatSecurity)
 	r.run()
 	one(t, r.outbox(), spool.KindNotice, "Security release")
+	// Also when the clock was ahead at the last notice.
+	r.now = r.now.Add(-time.Hour)
+	r.run()
+	one(t, r.outbox(), spool.KindNotice, "Security release")
 	// check = false stops the notice.
 	no := false
 	r.u.Cfg.Updates.Check = &no
