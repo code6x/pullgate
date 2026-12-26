@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"html"
 	"path"
+	"runtime"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -176,8 +178,53 @@ func Len(s string) int { return len(utf16.Encode([]rune(s))) }
 // Match reports whether p matches the watch pattern. "*" and the other
 // path.Match patterns work inside one path part; "**" matches any number
 // of parts. A pattern without "/" matches the last part (the file name)
-// too, so "*.toml" matches "a/b.toml".
+// too, so "*.toml" matches "a/b.toml". On macOS and Windows the letter case
+// does not count: "Gate/a" and "gate/a" are one file there.
 func Match(pattern, p string) bool {
+	return matchPath(pattern, p) || foldNames && newFolded(p).match(pattern, fold(pattern))
+}
+
+// foldNames says that the volumes of this system usually take two names
+// that differ only in letter case for one file.
+var foldNames = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+
+// foldLong are the letters that a volume may take for two or more others.
+var foldLong = map[rune]string{'ß': "ss", 'ẞ': "ss", 'ﬀ': "ff", 'ﬁ': "fi", 'ﬂ': "fl", 'ﬃ': "ffi", 'ﬄ': "ffl", 'ﬅ': "st", 'ﬆ': "st"}
+
+// fold gives two names the same text when a volume may take them for one
+// file. It may do that for a few names that are two files: a warning too
+// many is fine, a missing one is not.
+func fold(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.Is(unicode.Cf, r) {
+			continue // the older file system of macOS ignores zero-width characters
+		}
+		if l, ok := foldLong[r]; ok {
+			b.WriteString(l)
+			continue
+		}
+		b.WriteRune(unicode.ToLower(unicode.ToUpper(r)))
+	}
+	return b.String()
+}
+
+// folded is a path in the forms that match a pattern in any letter case.
+type folded struct{ fold, lower, upper string }
+
+func newFolded(p string) folded {
+	return folded{fold(p), strings.ToLower(p), strings.ToUpper(p)}
+}
+
+// match compares with the pattern and its fold. A [class] has another
+// meaning when it is folded ("[^A-Z]", "[A-_]"), so the pattern as it is
+// written must also fail for the path in lower and in upper case.
+func (f folded) match(pattern, foldedPattern string) bool {
+	return matchPath(foldedPattern, f.fold) ||
+		strings.Contains(pattern, "[") && (matchPath(pattern, f.lower) || matchPath(pattern, f.upper))
+}
+
+func matchPath(pattern, p string) bool {
 	if !strings.Contains(pattern, "/") && pattern != "**" {
 		if ok, _ := path.Match(pattern, path.Base(p)); ok {
 			return true
@@ -210,18 +257,34 @@ func matchParts(pat, parts []string) bool {
 	return len(parts) == 0
 }
 
-// Watched returns the files that match any watch pattern.
+// Watched returns the files that match any watch pattern. Those that match
+// only in another letter case come last: a message shows the first ones,
+// and many odd names must not push out the path that the pattern names.
 func Watched(patterns, files []string) []string {
-	var out []string
-	for _, f := range files {
+	var out, other []string
+	var foldedPatterns []string
+	if foldNames {
 		for _, p := range patterns {
-			if Match(p, f) {
-				out = append(out, f)
+			foldedPatterns = append(foldedPatterns, fold(p))
+		}
+	}
+	for _, f := range files {
+		if slices.ContainsFunc(patterns, func(p string) bool { return matchPath(p, f) }) {
+			out = append(out, f)
+			continue
+		}
+		if !foldNames {
+			continue
+		}
+		n := newFolded(f)
+		for i, p := range patterns {
+			if n.match(p, foldedPatterns[i]) {
+				other = append(other, f)
 				break
 			}
 		}
 	}
-	return out
+	return append(out, other...)
 }
 
 // Fit joins head and body lines with newlines, then tail, if it is not

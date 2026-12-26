@@ -282,6 +282,16 @@ or `..` part, or one that is broken (`"gate/[a"`), can match no path:
   `pullgate status` and the journal of each run name it. A later release
   refuses it.
 
+On macOS and Windows a pattern matches in any letter case, because the
+volumes there usually take `Gate/a` and `gate/a` for one file: a commit
+with `Ansible.cfg` gives the warning for `"ansible.cfg"`. The match may give
+a warning for a name that is another file; those names come after the ones
+that match as written. A commit with two names that are one file on the
+host is refused, with a notice (section 6). On macOS, some letters have two
+forms that are one name (`é`, `й`, `が`, all of Korean): pullgate does not
+compare these forms, so use only `a-z`, `0-9` and `. _ -` in a pattern
+there.
+
 `"gate"` alone matches only a file of that name. When it is a folder of
 the applied commit, doctor has a note. Doctor also has a note for a
 pattern with `{a,b}`, a leading `!`, a space at an end, or the name of
@@ -414,7 +424,8 @@ reads `git ls-tree -r -l -z --full-tree SHA` and then each blob with
 `git cat-file --batch`. It writes the files itself:
 
 - Each path part must not be empty, `.`, `..` or `.git` (in any case), and
-  must not hold a NUL. A bad path stops the export.
+  must not hold a NUL. A bad path stops the export. So do two names that
+  are one file on the volume of the host (macOS, Windows).
 - Regular files are written 0444 (0555 when the git mode is 100755), with
   `O_CREAT|O_EXCL|O_NOFOLLOW`, inside directories that pullgate made in this
   export. A repeated name, or a path below a file or a symlink of the tree,

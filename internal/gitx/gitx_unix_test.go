@@ -4,6 +4,7 @@ package gitx
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -230,6 +231,56 @@ func TestExport(t *testing.T) {
 	}
 	if err := RemoveTree(dest); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Two names of a commit that are one file on the volume (macOS): the commit
+// is refused as bad, and not tried again without a word.
+func TestExportOfTwoNamesForOneFile(t *testing.T) {
+	ctx := context.Background()
+	g, d := newGit(t)
+	if err := os.WriteFile(filepath.Join(d, "probe"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Lstat(filepath.Join(d, "PROBE"))
+	one := err == nil
+	for _, names := range [][2]string{{"README.md", "readme.md"}, {"Gate/a", "gate/b"}, {"Gate/a", "gate"}, {"Gate", "gate/a"}} {
+		r := testgit.New(t)
+		r.Commit("one", map[string]string{"x": "x\n"})
+		blob := r.Git("rev-parse", "HEAD:x")
+		for _, n := range names {
+			r.Git("-c", "core.ignoreCase=false", "update-index", "--add", "--cacheinfo", "100644,"+blob+","+n)
+		}
+		r.Git("commit", "--quiet", "-m", "two names")
+		r.Push("HEAD")
+		sha := r.Git("rev-parse", "HEAD")
+		if _, err := g.Fetch(ctx, r.Bare, "main"); err != nil {
+			t.Fatal(err)
+		}
+		dest := filepath.Join(d, "tree")
+		_, err := g.Export(ctx, sha, dest, Limits{}, -1)
+		var h *HostileError
+		if one && (!errors.As(err, &h) || !strings.Contains(h.Msg, "same file on this host") || !strings.HasSuffix(h.Msg, `: "`+strings.TrimSuffix(names[1], "/b")+`"`) && names[1] != "gate/a" || !strings.Contains(h.Msg, "Fix: ")) || !one && err != nil {
+			t.Errorf("%v, one file: %v: %v", names, one, err)
+		}
+		if err := RemoveTree(dest); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The same on a volume where the case counts: the name is there.
+	if err := os.Mkdir(filepath.Join(d, "gate"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	var h *HostileError
+	if _, err := mkParents(d, "gate/b", map[string]bool{d: true}); !errors.As(err, &h) || !strings.HasSuffix(h.Msg, `: "gate"`) {
+		t.Errorf("a folder that is there: %v", err)
+	}
+	long := strings.Repeat("x", 300)
+	if _, err := mkParents(d, long+"/b", map[string]bool{d: true}); !errors.As(err, &h) || !strings.HasPrefix(h.Msg, "this host cannot have a file with this name") {
+		t.Errorf("a name that is too long: %v", err)
+	}
+	if _, err := mkParents(filepath.Join(d, "none"), "gate/b", map[string]bool{}); err == nil || errors.As(err, &h) {
+		t.Errorf("another error is not a bad commit: %v", err)
 	}
 }
 

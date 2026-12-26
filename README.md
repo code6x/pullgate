@@ -1095,6 +1095,8 @@ check_sandbox = "default"        # "default" or "systemd": a transient unit for 
 [watch]
 # A warning for each changed path that matches: "gate/**" for all of the
 # folder gate, not "gate/" or "gate". pullgate doctor checks the patterns.
+# On macOS and Windows the letter case does not count. On macOS, use only
+# a-z, 0-9 and . _ - in a pattern: "é" or "й" has two forms there.
 paths = ["policy/**", "*.toml"]
 
 [limits]

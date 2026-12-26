@@ -391,7 +391,10 @@ changed" for them. A `watch` pattern that can match no path (`"gate/"`,
 `"gate/[a"`) would give no warning, so a new config with one is refused,
 and in a config that is there already it is read as the folder that it
 names, with a line in every question and a problem in doctor (DESIGN.md
-section 5). The listener's owner ID and chat ID are in a separate
+section 5). On macOS and Windows a pattern matches in any letter case, as
+the volumes there do. What is left on macOS: some letters have two forms
+that are one name there (`é`, `й`, `が`), so a pattern should have only
+`a-z`, `0-9` and `. _ -`. The listener's owner ID and chat ID are in a separate
 file that `apply` should not touch.
 
 Local doctor compares bootstrap-owned files and instance modes with the

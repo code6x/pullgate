@@ -2,6 +2,7 @@ package gitx
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -181,6 +182,15 @@ func TestWindowsFetchAndExport(t *testing.T) {
 	}
 	if content, err := os.ReadFile(filepath.Join(dest, "note.txt")); err != nil || string(content) != "expected file contents\n" {
 		t.Fatalf("wrong exported file: %v", err)
+	}
+	// Two names that are one file here: the commit is refused as bad.
+	file, dir := "100644 blob "+blob+"\t", "040000 tree "+tree+"\t"
+	for _, two := range []string{file + "README.md\n" + file + "readme.md\n", dir + "Gate\n" + dir + "gate\n", dir + "Gate\n" + file + "gate\n", file + "Gate\n" + dir + "gate\n"} {
+		sha := run("", "commit-tree", run(two, "mktree"), "-m", "two names")
+		var h *HostileError
+		if _, err := remote.Export(ctx, sha, filepath.Join(base, "two"), Limits{}, -1); !errors.As(err, &h) || !strings.Contains(h.Msg, "same file on this host") {
+			t.Errorf("two names for one file: %v\n%s", err, two)
+		}
 	}
 }
 
