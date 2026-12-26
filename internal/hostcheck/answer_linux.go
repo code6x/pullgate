@@ -106,7 +106,7 @@ func (r *Runner) answerText(rec *state.HostCheck) string {
 		head += "<pre>" + strings.Join(show, "\n") + "</pre>\n"
 	}
 	// The record keeps only the first lines of the problems.
-	if more := max(rec.Problems, len(lines)) - len(show); more > 0 {
+	if more := max(rec.Problems, len(lines)) - len(show); len(lines) > 0 && more > 0 {
 		head += "and " + strconv.Itoa(more) + " more. As root: <code>pullgate status --host</code>\n"
 	}
 	return strings.TrimSpace(head + tail)

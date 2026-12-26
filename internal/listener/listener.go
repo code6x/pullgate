@@ -1375,7 +1375,7 @@ func (l *Listener) host(ctx context.Context, m *telegram.Message) {
 	}
 	l.lastCheck[key] = now
 	l.Log.Info("host request taken", "from", fromID(m))
-	l.sendReply(ctx, m, "Asking for the last result of the host check…")
+	l.sendReply(ctx, m, "Asking for the last result of the host check… (The host answers at most once a minute.)")
 }
 
 // addNoFields is the reply to /add with words after it, when the opt-in

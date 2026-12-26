@@ -665,7 +665,8 @@ func status(cfg *config.HostCheck, rec *state.HostCheck) (head string, lines []s
 	default:
 		head = "host check: not run yet\n"
 	}
-	if rec.Text != "" {
+	// While a run has no result, the lines are of the run before it.
+	if rec.Text != "" && rec.Result != state.HostStarted {
 		lines = strings.Split(rec.Text, "\n")
 	}
 	interval := cfg.Interval

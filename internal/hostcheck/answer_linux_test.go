@@ -253,6 +253,18 @@ func TestAnswerWithABrokenRecord(t *testing.T) {
 	}
 }
 
+// TestAnswerDuringARun: a run that has no result yet shows no lines of the
+// run before it: the owner would take them for the state of now.
+func TestAnswerDuringARun(t *testing.T) {
+	f := answerFx(t, "")
+	rec := &state.HostCheck{Result: state.HostStarted, RunAt: f.now, Trigger: TriggerTimer, Problems: 30, Text: "an old problem"}
+	for _, got := range []string{f.r.answerText(rec), Status(f.r.Cfg, rec)} {
+		if !strings.Contains(got, "has no result yet") || strings.Contains(got, "an old problem") || strings.Contains(got, "more") {
+			t.Errorf("text %q", got)
+		}
+	}
+}
+
 // TestStatusAndAnswerSayTheSame: every line of pullgate status --host is in
 // the answer.
 func TestStatusAndAnswerSayTheSame(t *testing.T) {
