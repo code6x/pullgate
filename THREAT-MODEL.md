@@ -2482,7 +2482,8 @@ lets pass (hex, base64, a URL) is left out of every error, so the log of a
 CI run does not show it either. The other checks are the
 code of the host's loaders, so a config means the same in both places, and
 an unknown file or key is an error. The command only reads the folder.
-Nothing on a host reads the folder yet: rule 1 stays as it is.
+No run of the gate reads the folder: rule 1 stays as it is. Only root, by
+hand, sets up a host from it (T42).
 
 *Left.* The scan cannot know every form of a secret: a short password under
 a harmless name passes, and so does a token of only hex digits, which looks
@@ -2490,6 +2491,39 @@ like a hash. A secret that was committed once is in the history:
 make a new one. The folder shows the setup of the gate (who may approve,
 what is watched, which commands run) to everybody who can read the repo:
 use a private repo.
+
+### T42. A new host from a folder that somebody else changed (`bootstrap --from-repo`)
+
+*Attack.* Somebody who can push to the host repo, but not approve, changes
+the folder before the owner sets up a host from it (DESIGN.md section 36):
+their own ID as approver, `mode = "auto"`, a recipe or a plugin of their own,
+a `host_check` that runs their command as root.
+
+*Defense.* The command runs only when root starts it on the host. Before
+anything that the folder names runs, it prints the commit, every setting of
+the folder, and again the ones that matter most: the commands of root, the
+check that runs before a tap and its user, the recipes with their SHA-256,
+the plugins with their environment, and the approvers. A command never runs as
+the account of a person: a user that exists must be a system user. The
+owner confirms with the one-time code, which shows only on the terminal, or
+with `yes` or `--commit SHA` when the host is paired already. The account
+that sends the code must be an approver with `update = true` in the folder,
+and a private `chat_id` must be its chat: a folder where the attacker
+replaced the owner sets up nothing. `mode = "auto"` needs a flag on the
+command line. A recipe passes the checks of a download (section 19 of
+DESIGN.md) and its pinned hash; a plugin has the pinned hash of the catalog.
+On a host that has a config, a folder that differs changes nothing: the
+command cannot be used to weaken a gate.
+
+*Left.* The attacker can add a second approver, a recipe or a command next
+to the good ones. Only the printed list shows it: the owner must read it, or
+read the commit and give `--commit`. The folder does not hold the settings of
+a recipe (`/etc/pullgate-recipes/NAME`): without them its setup writes the
+defaults, which may check less than the old host did. The list has a ⚠ for
+that. Users with the names of the folder are
+made before the confirmation; they have no shell and no password. A copy of
+the key of the host repo is the key of each instance of the same repo: it can
+only read that repo.
 
 ## 6. Out of scope
 

@@ -52,6 +52,9 @@ type Options struct {
 	// spool_dir and
 	// state_file in listener.toml, other test servers, and paths in /tmp.
 	Test bool
+	// SameUserOK lets the listener user be a check user too. Only for
+	// tests not run as root, where every user is the test user.
+	SameUserOK bool
 	// EtcDir is the config folder of the host; "" is the default.
 	EtcDir string
 	// RecipeDir is the folder of the recipes; "" is recipe.DefaultDir.
@@ -413,7 +416,9 @@ func (f *Folder) checkInstance(in *Instance, o Options) []error {
 	if c.Listener.User != l.Updates.ListenerUser {
 		bad("[listener] user", "%q, but %s has the listener user %q. Fix: remove the key, or write the same user", c.Listener.User, ListenerFile, l.Updates.ListenerUser)
 	}
-	if u := c.Commands.CheckUser; u == l.Updates.ListenerUser {
+	if u := c.Commands.CheckUser; o.SameUserOK && u == l.Updates.ListenerUser {
+		// a test
+	} else if u == l.Updates.ListenerUser {
 		bad("[commands] check_user", "%s is the listener user; a check that is taken over could write approvals. Fix: use a user of its own, like pullgate-check-%s", u, in.Name)
 	} else if ch, ok := l.ChannelOfUser(u); ok {
 		bad("[commands] check_user", "%s is the user of the channel %s; a check that is taken over could write approvals. Fix: use a user of its own, like pullgate-check-%s", u, ch, in.Name)

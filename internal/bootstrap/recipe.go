@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -27,12 +28,13 @@ import (
 // the instance of the manifest for each --instance, and its config, made
 // from the template before anything is written.
 type recipeRun struct {
-	src     recipe.Source
-	res     *recipe.Result
-	dir     string                      // the version folder
-	picks   map[string]*recipe.Instance // by --instance name
-	configs map[string][]byte           // the config from the template, by --instance name
-	notes   map[string][]string         // what a rewrite kept against the template, or lost, by --instance name
+	src      recipe.Source
+	res      *recipe.Result
+	dir      string                      // the version folder
+	picks    map[string]*recipe.Instance // by --instance name
+	configs  map[string][]byte           // the config from the template, by --instance name
+	workflow string                      // the signer workflow of the folder (--from-repo), or ""
+	notes    map[string][]string         // what a rewrite kept against the template, or lost, by --instance name
 }
 
 // local is what an instance's config is made with: from the command
@@ -498,7 +500,7 @@ func (o *Options) runSetup(ctx context.Context, name string, rr *recipeRun) erro
 func (o *Options) writeRecord(name string, rr *recipeRun) error {
 	r := recipe.InstanceRecord{
 		URL: rr.src.URL, Repo: rr.src.Slug(), Version: rr.src.Version, File: rr.src.File, SHA256: rr.res.SHA256,
-		Dir: rr.dir, Instance: rr.picks[name].Name, Bundle: o.Fetcher.Bundle, SignerWorkflow: o.Fetcher.Workflow,
+		Dir: rr.dir, Instance: rr.picks[name].Name, Bundle: o.Fetcher.Bundle, SignerWorkflow: cmp.Or(rr.workflow, o.Fetcher.Workflow),
 		Host: o.host(), Installed: o.Now().UTC().Format(time.RFC3339), ManagedBy: o.ManagedBy,
 	}
 	if rr.src.URL == "" {
