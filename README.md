@@ -2413,7 +2413,7 @@ signed in.
 | Mac | the oldest macOS | tested |
 |---|---|---|
 | Apple silicon (`darwin_arm64`) | 13 | CI, on a current macOS |
-| Intel (`darwin_amd64`) | 10.15, as best effort | CI, on macOS 15. **macOS 10.15 and 11: not tested** |
+| Intel (`darwin_amd64`) | 10.15, as best effort | CI, on macOS 15, and by hand on macOS 10.15.8 with 0.19.2 (2026-12-26). **macOS 11: not tested** |
 
 Apple no longer fixes security bugs in macOS 10.15 and 11. pullgate cannot
 protect a Mac whose system has known holes. The Intel build has a small patch
@@ -2424,7 +2424,42 @@ pullgate needs git 2.32 or newer, from Apple's command line tools
 (`xcode-select --install`), from the git installer for macOS or from
 MacPorts. It does not use the git of Homebrew: a user who is not root can
 change it. The newest command line tools of macOS 10.15 have git 2.24.3,
-which is too old; use MacPorts there.
+which is too old. There, use MacPorts, or build git from its source into
+`/usr/local/git`: pullgate looks there too. Only root may be able to change
+that git and the folders above it, also `/usr/local`.
+
+**When you build git on a Mac:** git's own build takes libraries of Homebrew
+when they are there. Another user can change these, and root would load them at
+the next fetch. pullgate does not check the libraries of git. So turn this off,
+in the folder of git's source:
+
+```sh
+cat > config.mak <<'E'
+prefix = /usr/local/git
+NO_HOMEBREW = 1
+NO_FINK = 1
+NO_DARWIN_PORTS = 1
+NO_GETTEXT = 1
+NO_OPENSSL = 1
+NO_CURL = 1
+NO_EXPAT = 1
+NO_PERL = 1
+NO_PYTHON = 1
+NO_TCLTK = 1
+NO_RUST = 1
+E
+make
+otool -L git
+```
+
+The first line is the name of git itself. Every other line must be a file in
+`/usr/lib` or `/System/Library`. If not, do not install it. Then:
+
+```sh
+sudo make install
+```
+
+This git has no curl, so it fetches over ssh only.
 
 ### Install on a Mac
 

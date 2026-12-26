@@ -6964,7 +6964,8 @@ of Homebrew does not count. With no git, the run stops at its start and the
 error says how to get one. The oldest git is 2.32, as on Linux (section 6).
 The newest command line tools for macOS 10.15 hold git 2.24.3, which is
 refused with a message that names the version needed; there, git must come
-from MacPorts. ssh is the one of macOS.
+from MacPorts, or from its source, built into `/usr/local/git`. ssh is the
+one of macOS.
 
 ### Commands
 
