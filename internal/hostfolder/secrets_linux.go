@@ -260,28 +260,56 @@ func (w *walker) item(at, name, prev, s string) {
 		w.secret(at)
 		return
 	}
-	// Each =, as in --env=NAME=value, but not one that is a part of a URL.
-	for from := 0; ; {
-		i := strings.Index(s[from:], "=")
-		if i < 0 || strings.Contains(s[:from+i], "://") {
-			break
-		}
-		k, v := s[from:from+i], s[from+i+1:]
-		from += i + 1
+	if k, v, ok := strings.Cut(s, "="); ok {
 		if isSecret(optionName(k), v) || urlSecret(v) {
 			w.secret(at)
 			return
 		}
-		if strings.Contains(v, "://") {
-			w.hideValue(s)
-			s, from = v, 0 // the text is no URL, its value is
+	}
+	// A script, a URL, or --env=NAME=value: each NAME=value of its words.
+	for _, word := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune(scriptEnds, r) }) {
+		if wordSecret(word) {
+			w.secret(at)
+			return
 		}
+	}
+	if k, v, ok := strings.Cut(s, "="); ok && !strings.Contains(k, "://") && strings.Contains(v, "://") {
+		w.hideValue(s)
+		s = v // the text is no URL, its value is
 	}
 	if strings.HasPrefix(prev, "-") && !strings.Contains(prev, "=") && !strings.HasPrefix(s, "-") && isSecret(optionName(prev), s) {
 		w.secret(at) // --token VALUE
 		return
 	}
 	w.text(at, name, s)
+}
+
+// scriptEnds are the characters that end a word of a shell script.
+const scriptEnds = " \t\r\n;&|()<>'\"`"
+
+// shellVarRE is a value that a shell reads from another place: $NAME,
+// ${NAME}, or the $ of $(command).
+var shellVarRE = regexp.MustCompile(`^\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*\})?$`)
+
+// wordSecret reports whether a word holds NAME=value with a secret, also
+// after another = or in the query of a URL.
+func wordSecret(word string) bool {
+	u := word // the URL of NAME=URL
+	if i := strings.Index(u, "://"); i >= 0 {
+		u = u[strings.LastIndex(u[:i], "=")+1:]
+	}
+	if urlSecret(u) {
+		return true
+	}
+	parts := strings.Split(word, "=")
+	for i := 1; i < len(parts); i++ {
+		k := parts[i-1]
+		k = k[strings.LastIndexAny(k, "?/:,{")+1:]
+		if v := strings.Join(parts[i:], "="); isSecret(optionName(k), v) && !shellVarRE.MatchString(v) {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *walker) text(at, name, s string) {

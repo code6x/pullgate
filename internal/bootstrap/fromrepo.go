@@ -550,7 +550,7 @@ func (o *Options) noCredential(ch string) bool {
 		for _, p := range files {
 			b, _ := os.ReadFile(p) //nolint:gosec // a unit file of root; only this line is looked for
 			for _, l := range strings.Split(string(b), "\n") {
-				if strings.TrimSpace(l) == "LoadCredential=" {
+				if k, v, ok := strings.Cut(l, "="); ok && strings.TrimSpace(k) == "LoadCredential" && strings.TrimSpace(v) == "" {
 					return true
 				}
 			}
