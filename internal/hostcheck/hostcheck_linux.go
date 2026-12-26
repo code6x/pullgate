@@ -198,12 +198,6 @@ func (r *Runner) Run(ctx context.Context) (Result, error) {
 		if trigger != TriggerBoot && trigger != TriggerFirst {
 			trigger = TriggerTimer
 		}
-		if rec.Cuts+1 >= MaxCuts {
-			// For example, the check takes all the memory, and systemd
-			// stops the unit. Without this it would run on every tick of
-			// the timer, and the owner would hear nothing.
-			return r.finish(ctx, d, rec, trigger, "", -1, "the last "+strconv.Itoa(MaxCuts)+" runs were cut before they had a result; see journalctl -u 'pullgate-host-check*'")
-		}
 	case r.Cfg.Every > 0 && due(now, rec.RunAt, r.Cfg.Every):
 		trigger = TriggerTimer
 	case (strings.HasPrefix(rec.Trigger, TriggerApply+" ") || r.Cfg.Every == 0) && rec.Key != rec.SentKey && r.noticeRoom(rec, now):
@@ -218,6 +212,16 @@ func (r *Runner) Run(ctx context.Context) (Result, error) {
 	default:
 		r.Log.Info("not due: the interval has not passed, and there was no boot since the last run", "last", rec.RunAt, "interval", r.Cfg.Interval)
 		return NotDue, nil
+	}
+	if rec.Result == state.HostStarted && rec.Cuts+1 >= MaxCuts {
+		// For example, the check takes all the memory, and systemd stops the
+		// unit, or the host goes down. Without this it would run on every
+		// tick of the timer, or after each boot, and the owner would hear
+		// nothing.
+		if boot != "" {
+			rec.BootID = boot
+		}
+		return r.finish(ctx, d, rec, trigger, "", -1, "the last "+strconv.Itoa(MaxCuts)+" runs were cut before they had a result; see journalctl -u 'pullgate-host-check*'")
 	}
 	locks, why := r.instanceLocks()
 	defer func() {

@@ -427,6 +427,33 @@ func TestACheckThatIsAlwaysCut(t *testing.T) {
 	}
 }
 
+// TestACheckThatTakesTheHostDown: each run after a boot is cut by the next
+// boot. After MaxCuts of them the check counts as failed, with a notice,
+// and does not run after this boot; it runs after the next one.
+func TestACheckThatTakesTheHostDown(t *testing.T) {
+	f := newFx(t, "interval = \"off\"\n")
+	f.run() // the first run
+	rec := f.rec()
+	rec.Trigger, rec.Result, rec.Cuts = TriggerBoot, state.HostStarted, MaxCuts-1
+	if err := f.r.Dir().SaveHostCheck(rec); err != nil {
+		t.Fatal(err)
+	}
+	f.write("boot_id", "boot-2")
+	if r := f.run(); r != Failed || f.runs() != 1 || f.rec().BootID != "boot-2" {
+		t.Fatalf("run: %s, %d runs, %+v", r, f.runs(), f.rec())
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "were cut") {
+		t.Fatalf("notices %q", n)
+	}
+	if r := f.run(); r != NotDue {
+		t.Fatalf("run: %s", r)
+	}
+	f.write("boot_id", "boot-3")
+	if r := f.run(); r != OK || f.runs() != 2 {
+		t.Fatalf("run after the next boot: %s, %d runs", r, f.runs())
+	}
+}
+
 // TestACutRunAfterAnApplyRunsAgain: the apply got no result of the cut
 // run, so the timer runs the check and sends the result.
 func TestACutRunAfterAnApplyRunsAgain(t *testing.T) {

@@ -5181,8 +5181,8 @@ As the drift command (section 25):
    after it) whose kernel boot ID differs from the one of the last run.
    When a run is cut before it has a result (its unit is stopped, or the
    host goes down), the next timer run runs the check again, also with
-   `interval = "off"`. After 3 cut runs in a row it does not try again at
-   once: the check counts as failed (with its notice), and the next run
+   `interval = "off"`. After 3 cut runs in a row (also when each one took
+   the host down) it does not try again at once: the check counts as failed (with its notice), and the next run
    comes as usual.
    It waits while any instance has an apply in progress, also one staged
    for a reboot whose health after the boot has not run yet. A run after
