@@ -151,10 +151,19 @@ func systemctlActive(ctx context.Context) bool {
 	return cmd.Run() == nil
 }
 
-// Systemctl is the path of the system's systemctl.
+// SystemctlPaths are the places where a system has its systemctl; the
+// first one that exists counts. Ubuntu 18.04 has only the second one. Only
+// tests change it.
+var SystemctlPaths = []string{"/usr/bin/systemctl", "/bin/systemctl"}
+
+// Systemctl is the path of the system's systemctl. Every command of
+// pullgate that runs systemctl takes it from here.
 func Systemctl() string {
-	if _, err := os.Stat("/usr/bin/systemctl"); err == nil {
-		return "/usr/bin/systemctl"
+	p := ""
+	for _, p = range SystemctlPaths {
+		if _, err := os.Stat(p); err == nil {
+			break
+		}
 	}
-	return "/bin/systemctl"
+	return p
 }

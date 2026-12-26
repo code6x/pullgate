@@ -317,3 +317,30 @@ func TestHeartbeatNotSet(t *testing.T) {
 		t.Fatalf("ping %q", rec.Ping)
 	}
 }
+
+// TestSystemctlPath: the first systemctl that is there. Ubuntu 18.04 has
+// only /bin/systemctl.
+func TestSystemctlPath(t *testing.T) {
+	if len(SystemctlPaths) != 2 || SystemctlPaths[0] != "/usr/bin/systemctl" || SystemctlPaths[1] != "/bin/systemctl" {
+		t.Fatalf("paths %q", SystemctlPaths)
+	}
+	old := SystemctlPaths
+	t.Cleanup(func() { SystemctlPaths = old })
+	d := t.TempDir()
+	usr, bin := filepath.Join(d, "usr-bin"), filepath.Join(d, "bin")
+	SystemctlPaths = []string{usr, bin}
+	if p := Systemctl(); p != bin {
+		t.Fatalf("no systemctl: %s, want the last path, which then fails", p)
+	}
+	for _, p := range []string{bin, usr} { // only /bin, then both
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n[ \"$1\" = is-active ]\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if got := Systemctl(); got != p {
+			t.Fatalf("got %s, want %s", got, p)
+		}
+		if !systemctlActive(context.Background()) {
+			t.Fatalf("%s did not run", p)
+		}
+	}
+}

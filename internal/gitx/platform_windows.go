@@ -87,8 +87,9 @@ func (g *Git) fetchURL(url, local string) string {
 	return url
 }
 
-func (g *Git) command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, g.WindowsGit, append(g.baseArgs(), args...)...) //nolint:gosec // path comes from protected host config
+// program is git with exactly args.
+func (g *Git) program(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, g.WindowsGit, args...) //nolint:gosec // path comes from protected host config
 	cmd.Env = []string{
 		"PATH=" + filepath.Dir(g.WindowsGit),
 		"HOME=" + g.Home,

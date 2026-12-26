@@ -40,7 +40,8 @@ func gitErrorAtTap(t *testing.T, f *fixture, c string) []spool.Message {
 func askedAgain(t *testing.T, f *fixture, old spool.Message, out []spool.Message, sha string) {
 	t.Helper()
 	if len(out) != 1 || out[0].Kind != spool.KindReply || out[0].Question != old.Question ||
-		!strings.Contains(out[0].Text, "Nothing was applied. The next run asks again") ||
+		!strings.Contains(out[0].Text, "Nothing was applied. ") ||
+		!strings.Contains(out[0].Text, "The next run asks again") ||
 		!strings.Contains(out[0].Text, "could not be applied: <code>") {
 		t.Fatalf("one reply with the reason, got %+v", out)
 	}

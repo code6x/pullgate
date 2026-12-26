@@ -241,17 +241,26 @@ func (e *Env) promoHead(st *state.State, tip string) string {
 const promoRefusedFile = "promotion-refused"
 
 // promoRefused logs the alert of the promotion sink (like a refused
-// token), and sends it as a notice, both at most once a day. The time is
-// written before the notice, so a crash never repeats it the same day.
+// token), and sends it as a notice, both at most once a day.
 func (e *Env) promoRefused(text string) {
-	now := e.now()
-	if last, err := e.Dir.ReadTime(promoRefusedFile); err == nil && !last.After(now) && now.Sub(last) < 24*time.Hour {
-		return
-	}
-	if err := e.Dir.WriteTime(promoRefusedFile, now); err != nil {
-		e.Log.Error("save the time of the token-refused notice; the notice waits", "err", err, "reason", text)
+	if !e.onceADay(promoRefusedFile, text) {
 		return
 	}
 	e.Log.Error(text)
 	e.notice("⚠ " + message.Reason(text) + ".")
+}
+
+// onceADay is true when the notice about reason, whose last time is in
+// file, may be sent now. The time is written before the notice, so a
+// crash never repeats it the same day.
+func (e *Env) onceADay(file, reason string) bool {
+	now := e.now()
+	if last, err := e.Dir.ReadTime(file); err == nil && !last.After(now) && now.Sub(last) < 24*time.Hour {
+		return false
+	}
+	if err := e.Dir.WriteTime(file, now); err != nil {
+		e.Log.Error("save the time of a notice; the notice waits", "file", file, "err", err, "reason", reason)
+		return false
+	}
+	return true
 }

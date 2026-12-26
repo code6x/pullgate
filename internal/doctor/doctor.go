@@ -28,6 +28,7 @@ import (
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/ghkeep"
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/hostcheck"
 	"github.com/code6x/pullgate/internal/instances"
 	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/plugin"
@@ -122,6 +123,7 @@ type doc struct {
 	keys     map[string][]string // deploy key path -> the instances that use it
 	managers []string            // the manager instances ([instances]) checked
 	lc       *config.Listener    // the listener config, when it is valid
+	noGit    bool                // git is missing or too old: no other check runs it
 }
 
 func (d *doc) ok(what, text string) { _, _ = fmt.Fprintf(d.o.Out, "ok       %s: %s\n", what, text) }
@@ -144,6 +146,8 @@ func Run(ctx context.Context, o *Options) int {
 	} else {
 		d.ok("version", "pullgate "+o.Version)
 	}
+	d.systemd(ctx)
+	d.noGit = !d.git(ctx)
 	// token_file may be empty: the example unit gives the token as a
 	// systemd credential, which a root shell does not have. token checks it.
 	lc, err := config.LoadListenerForUpdate(o.Listener, o.UID)
@@ -686,6 +690,10 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 		d.note(what, "git and the deploy key not checked from the chat. Run pullgate doctor as root to check them")
 		return
 	}
+	if d.noGit {
+		d.note(what, "git and the deploy key not checked: see the problem of git above")
+		return
+	}
 	remote := o.Remote
 	if remote == nil {
 		remote = lsRemote
@@ -786,11 +794,11 @@ func lsRemote(ctx context.Context, cfg *config.Instance, uid uint32) error {
 	return nil
 }
 
-// Systemctl runs systemctl with a fixed path and returns its first line.
+// Systemctl runs the systemctl of the system and returns its first line.
 func Systemctl(ctx context.Context, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", args...) //nolint:gosec // fixed program
+	cmd := exec.CommandContext(ctx, hostcheck.Systemctl(), args...) //nolint:gosec // systemctl of the system
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "SYSTEMD_PAGER=", "SYSTEMD_COLORS=0"}
 	out, err := cmd.Output()
 	s := strings.TrimSpace(string(out))

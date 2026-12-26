@@ -137,6 +137,7 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/lib/pullgate/NAME/events/` and `events/SINK/` | root, 0700 | the events that wait for each sink, the sequence, the lost count, the delivery record; only with `[[sink]]` (section 28) |
 | `/var/lib/pullgate/NAME/events/SINK/alerted` | root, 0600 | the time of the last notice of the sink's alert (section 28) |
 | the GitHub token file (`secret_file` of sink-github) | `pullgate-sink`, 0600 (root, 0600 for an old `[github]` block) | the token of the GitHub deployments (section 22) and of the promotion rule (section 26); only sink-github reads it |
+| `/var/lib/pullgate/NAME/git-refused` | root, 0600 | the time of the last notice that git is refused (section 6) |
 | `/var/lib/pullgate/NAME/promotion-refused` | root, 0600 | the time of the last "token refused" notice of the promotion rule (section 26) |
 | `/var/spool/pullgate/` and `/var/spool/pullgate/NAME/` | root, 0755 | the spool |
 | `/var/spool/pullgate/NAME/outbox` | root, group listener, 0770 (no setgid) | messages from root to the listener |
@@ -337,9 +338,40 @@ Before each git command, root checks the **git directory**:
 If a check fails, pullgate stops with an error that names the path, and runs
 no git.
 
+**The version of git** (code6x/pullgate#233). pullgate needs git 2.32 or
+newer, on every platform. The reason is `GIT_CONFIG_GLOBAL` (below): it came
+in git 2.32, and an older git ignores it without a word. Such a git still
+reads the global config of `HOME`. Here that is a folder of root, so not much
+could come in, but the rule "no global config" (rule 6) would not hold, and
+nobody would see it. The check is in `internal/gitx`, in front of every
+git command: it runs `git version` (which reads no repo), and
+refuses a git that is older, whose version cannot be read, or that does not
+run or gives no answer in 30 seconds (fail closed). `2.32.0.rc1` is older
+than 2.32.0, so it is refused. The error names the program, its version,
+the version that is needed, and the fix, in one line. A good answer is kept
+for the process, for the same file (its path, inode, size and time), so
+one process runs `git version` once, and a long-running one (the Windows
+agent) asks again when git was replaced. A bad answer is not kept.
+On Windows this watches only the launcher `git.exe` of the config, not the
+other files of Git for Windows that it starts.
+The check comes before the clone is made and before the fetch, so a run
+with an old git leaves nothing half made, and the next run works when git
+was updated. The owner gets a notice with the reason and the fix, at most
+once a day for each instance, and as the answer to each `/check`: a host
+must not go silent, for example after an update of pullgate. An apply checks it before it saves `in_progress` (section 10),
+so an apply with an old git leaves nothing half made either: no command
+runs, and it is not a failed try. pullgate also uses `--no-write-fetch-head`
+(git 2.29) and `--no-mailmap`; git 2.32 has both.
+
+**Which git.** On Linux, pullgate looks for git only in `/usr/local/bin`,
+`/usr/bin` and `/bin`, in this order. This is also the `PATH` of every git
+command. The `PATH` of the pullgate process does not count, so `pullgate
+doctor` and `pullgate bootstrap` in the shell of root check the git that the
+units run. On Windows it is the `git.exe` of the config.
+
 Each git command runs:
 
-- with an empty environment, plus `PATH`, `HOME` set to the state
+- with an empty environment, plus `PATH` (above), `HOME` set to the state
   directory, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
   `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=`, `LC_ALL=C` and
   `GIT_SSH_COMMAND` (below);
@@ -683,7 +715,8 @@ no request, stops: another run took the request):
    handled before (mark)", "the last apply of SHA failed and it is held",
    or, in `auto` mode, "New commit SHA … it is applied now, without a tap"
    (section 13). A run that fails sends "The check failed. See the journal
-   of the host", without the error text.
+   of the host", without the error text. Only for a git that is refused
+   (section 6), the reply has the reason and the fix.
 
 **A request while the lock is held.** A run started by the timer exits
 "busy" when another process holds the lock. A run that sees a check request
@@ -979,6 +1012,18 @@ its SHA mark is cleared, so the next run asks again with a correct summary.
 
 ## 10. The apply
 
+Before the first step, root checks the version of git (section 6). A git
+that is refused ends the apply there, as every other error before step 1
+does: no command runs, no failed try is counted, no commit is held, and
+nothing is rolled back. The question is used, so the owner is told to fix
+git first, and the first run with a good git asks again (after a re-apply of
+section 25: the next drift run sends its button again).
+
+An apply that itself leaves an old git on the host, or none, and then fails
+cannot be rolled back: the export of the old tree needs git. With
+`on_failure = "rollback"` the instance becomes broken, and the reason names
+git; with `"pause"` the commit is held, as after every failed apply.
+
 The steps, with the state synced to disk at each arrow:
 
 1. Write `in_progress = {phase: "apply", sha, old_sha}` →
@@ -1100,7 +1145,9 @@ it". A recipe template may set `reboot` (it names a program, like
    While the instance is paused or off it runs no health, keeps the phase,
    and sends a notice: "the host rebooted, but NAME is paused, so health
    after the boot did not run", with the fix (resume, then `systemctl
-   start pullgate-boot@NAME.service`). Else it exports a fresh
+   start pullgate-boot@NAME.service`). It does the same when git is
+   refused (section 6) and there is a `health`: that is no failed health,
+   and a rollback needs git too. Else it exports a fresh
    tree of the staged SHA and runs `health` with `PULLGATE_AFTER_BOOT=1`,
    for at most `boot_timeout` (no `health`: the boot is the check). Then:
    - success: step 3 above ("applied"), or "rolled back" after
@@ -1329,7 +1376,8 @@ The four keys are a config error on Windows, and `check_network`,
 1024; the default is `1G`), so it is a whole number of pages;
 `check_tasks` is from 8 to 65536 (the default is 256). `PrivateIPC=`
 came in systemd 248, the newest of the settings, so `pullgate doctor`
-shows a problem for an older systemd. `doctor` and `/doctor` show one line
+shows a problem for an older systemd. (The shipped units need systemd 239:
+section 18.) `doctor` and `/doctor` show one line
 for the sandbox: `ok check sandbox: systemd (no network, 1G, 256 tasks)`,
 or `note check sandbox: default (…)`. With `"systemd"`, doctor also shows a
 problem when `check_user` is in another group than its own, or when the
@@ -1733,8 +1781,8 @@ never a failed check), then prints `notes X.Y.Z`. Root reads the file
 (no symlink, a regular file, at most 256 KiB, UTF-8) only after that line,
 and removes it after each look. It takes the sections of the versions newer
 than the installed one, up to the new one (for 0.4.0 → 0.6.0: 0.5.0 and
-0.6.0). It shows only `Features`, `Bug Fixes` and `Security`: a version
-line, the heading, one line per entry, with its text and the pull request
+0.6.0). It shows only `⚠ BREAKING CHANGES`, `Features`, `Bug Fixes` and
+`Security`: a version line, the heading, one line per entry, with its text and the pull request
 (`#67`); links, commit ids and the `, closes …` part are removed, and an
 entry is cut at 200 characters. Control and invisible characters
 become `?` (section 12), and all of it is HTML-escaped. At most 12 lines
@@ -2105,6 +2153,10 @@ A trap removes the temporary directory and a new file that was not renamed
 yet, at every exit. A failure exits with 1, and its last line says that
 nothing was installed. What the script trusts: THREAT-MODEL.md, T17.
 
+The script does not look at the versions of git and systemd: it installs
+only the binary. `pullgate bootstrap` and `pullgate doctor` check them
+(sections 17 and 18).
+
 On Windows, `install.ps1` does the same checks on files that the owner
 downloaded: the SHA-256 of `SHA256SUMS`, then the attestation, through
 the installed `pullgate.exe verify-release` when there is one, else with
@@ -2149,7 +2201,12 @@ of `--apply` (section 20).
    new instance (no `NAME.toml`) needs `--apply`. Nothing is asked or
    written before these pass.
    The check users (below) and the binary of the units (below) are
-   checked here too.
+   checked here too. So are the versions of the host
+   (code6x/pullgate#233): a git that pullgate refuses (section 6), and a
+   systemd older than 239 with a unit that has no drop-in for it (section
+   18, "git and systemd"). A systemd version that cannot be read does
+   not stop it here: doctor calls it a problem in step 5, and then no unit
+   is enabled. `pullgate add` makes these checks before its question.
    **Then the setup:** the base directories (below), then the listener
    user `pullgate` and the check user of
    each instance (`check_user` of an existing `NAME.toml`, else
@@ -2318,6 +2375,41 @@ a secret, and redacted (section 9).
 
 The checks:
 
+- **git and systemd** (code6x/pullgate#233), also from `/doctor`. One line
+  for each. *git:* the check of section 6; a git that is refused is a
+  problem, and then doctor does not try to read the repo, so the deploy
+  key does not get the blame. *systemd:* the shipped units need systemd
+  239, because an older one does not know `@system-service` in
+  `SystemCallFilter=`: it ignores the name, the list of allowed calls is
+  nearly empty, and the unit dies with SIGSEGV before its first log line.
+  The version comes from `systemctl show --property=Version`. Like every
+  systemctl call of pullgate, it uses `/usr/bin/systemctl`, or
+  `/bin/systemctl` when the first is not there (Ubuntu 18.04).
+  So on an older systemd (or when its version cannot be read) doctor shows
+  a problem that names each unit that has the group and no drop-in
+  `/etc/systemd/system/UNIT.d/*.conf` that resets the list (an empty
+  `SystemCallFilter=`, and no new list with `@system-service` after it).
+  doctor reads the drop-ins as systemd does: only the lines of `[Service]`;
+  a line that ends in a backslash goes on in the next one; quotes do not
+  count; and the first line after the empty one says what the list holds,
+  the allowed calls or, with `~`, the blocked ones. Only the folder of the
+  template counts, not the one of a single instance. When every unit has
+  the drop-in, it is a note: the units start, with a weaker sandbox
+  (THREAT-MODEL.md T2). One more note names the units whose drop-in leaves
+  no list at all (no `~` line after the empty one): they block no system
+  call. On systemd 239 or newer, a note names each unit whose drop-in still
+  removes its list of allowed calls, and the file to remove: the update of
+  the host does not remove it, and it keeps the sandbox weak. Doctor reads
+  the files and not the running units, so the note also says to restart the
+  listener and the channels: they keep the old filter until then. It is one
+  note
+  for all units, before the line of git, because a reply to `/doctor` keeps
+  only its last lines. The README has the drop-ins. They block the groups
+  that the run unit blocks, without the ones that a unit needs (`@mount` for
+  the listener and channel units, `@resources` for the wake unit). A test
+  runs the commands of the README and compares the drop-ins with the units.
+  pullgate never writes them by itself, and the shipped units stay as they
+  are.
 - **Version and units.** The version of the binary. Each unit that this
   version carries (`pullgate units`) is installed in `/etc/systemd/system`
   (else a problem); one that differs from it is a note. The units the
@@ -6142,7 +6234,8 @@ at creation. The Linux state paths continue to use Unix modes and
 `flock`.
 
 The Windows Git runner takes an absolute Git for Windows executable
-from a trusted installation. It checks the protected clone and local
+from a trusted installation. It must be git 2.32 or newer (section 6), and
+`pullgate doctor` shows its version. It checks the protected clone and local
 remote before invoking Git. The Windows export rejects symlinks and
 paths that could name a device, an alternate stream, or a short alias.
 

@@ -12,6 +12,110 @@ import (
 	"github.com/code6x/pullgate/internal/winsecure"
 )
 
+// TestMain lets a copy of this test program be a fake git: a program with
+// the name git.exe runs no test. It writes its arguments to "calls" next to
+// it, and "git version" prints the file "version" next to it, or exits
+// with 1 when there is none.
+func TestMain(m *testing.M) {
+	exe, err := os.Executable()
+	if err != nil || !strings.EqualFold(filepath.Base(exe), "git.exe") {
+		os.Exit(m.Run())
+	}
+	args := strings.Join(os.Args[1:], " ")
+	calls, err := os.OpenFile(filepath.Join(filepath.Dir(exe), "calls"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if err != nil {
+		os.Exit(2)
+	}
+	_, _ = calls.WriteString(args + "\n")
+	_ = calls.Close()
+	if args == "version" {
+		v, err := os.ReadFile(filepath.Join(filepath.Dir(exe), "version"))
+		if err != nil {
+			os.Exit(1)
+		}
+		_, _ = os.Stdout.Write(v) //nolint:forbidigo // this process is the fake git
+	}
+	os.Exit(0)
+}
+
+// Every way into git refuses a git.exe that is too old, that says no
+// version or that fails, before any other git command runs. When git is
+// good, the same clone works.
+func TestWindowsRefusesABadGit(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, err := os.ReadFile(exe)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	for _, c := range []struct{ name, version, want string }{
+		{"too old", "git version 2.31.1.windows.1\r\n", "git 2.31.1.windows.1 is too old"},
+		{"no version", "junk\r\n", "the version of git cannot be read"},
+		{"fails", "", "git does not run"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			git, version := filepath.Join(dir, "git.exe"), filepath.Join(dir, "version")
+			if err := os.WriteFile(git, program, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if c.version != "" {
+				if err := os.WriteFile(version, []byte(c.version), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			base := filepath.Join(t.TempDir(), "protected")
+			if err := winsecure.Mkdir(base); err != nil {
+				t.Fatal(err)
+			}
+			g := &Git{WindowsRoot: base, WindowsGit: git, Home: base, Dir: filepath.Join(base, "local.git")}
+			check := func(what string, err error) {
+				t.Helper()
+				if err == nil {
+					t.Fatalf("%s: a bad git was not refused", what)
+				}
+				for _, w := range []string{c.want, git, "git " + MinVersion + " or newer", "Fix: "} {
+					if !strings.Contains(err.Error(), w) {
+						t.Errorf("%s: no %q in: %v", what, w, err)
+					}
+				}
+			}
+			_, err := g.CheckVersion(ctx)
+			check("version", err)
+			check("init", g.Init(ctx))
+			if _, err := os.Lstat(g.Dir); err == nil {
+				t.Fatal("init made the clone with a bad git")
+			}
+			// Also when the clone is there already.
+			if err := winsecure.Mkdir(g.Dir); err != nil {
+				t.Fatal(err)
+			}
+			check("init, the clone exists", g.Init(ctx))
+			_, err = g.Run(ctx, "rev-parse", "HEAD")
+			check("run", err)
+			_, err = g.HasCommit(ctx, strings.Repeat("a", 40))
+			check("has commit", err)
+			calls, err := os.ReadFile(filepath.Join(dir, "calls"))
+			if err != nil || strings.ReplaceAll(string(calls), "version\n", "") != "" {
+				t.Fatalf("a bad git ran more than \"git version\": %q %v", calls, err)
+			}
+
+			if err := os.WriteFile(version, []byte("git version 2.32.0.windows.1\r\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if v, err := g.CheckVersion(ctx); err != nil || v != "2.32.0.windows.1 ("+git+")" {
+				t.Fatalf("a good git: %q %v", v, err)
+			}
+			if _, err := g.Run(ctx, "rev-parse", "HEAD"); err != nil {
+				t.Fatalf("a good git: %v", err)
+			}
+		})
+	}
+}
+
 func TestWindowsExportPath(t *testing.T) {
 	for _, path := range []string{"dir/file.txt", "normal name.ps1"} {
 		if err := checkExportPath(path, "100644"); err != nil {
@@ -64,6 +168,9 @@ func TestWindowsFetchAndExport(t *testing.T) {
 	local := &Git{WindowsRoot: base, WindowsGit: git, Home: base, Dir: filepath.Join(base, "local.git")}
 	if err := local.Init(ctx); err != nil {
 		t.Fatal(err)
+	}
+	if v, err := local.CheckVersion(ctx); err != nil || !strings.Contains(v, git) {
+		t.Fatalf("the version of Git for Windows: %q %v", v, err)
 	}
 	if tip, err := local.Fetch(ctx, remote.Dir, "main"); err != nil || tip != sha {
 		t.Fatalf("wrong fetched commit %q: %v", tip, err)
