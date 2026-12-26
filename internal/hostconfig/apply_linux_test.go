@@ -187,6 +187,70 @@ func TestUnitStaysDown(t *testing.T) {
 	h.same(old)
 }
 
+// The report of Telegram has one short line: it names the unit that is down
+// now, not the one that made the change fail.
+func TestReportNamesTheUnitThatIsDown(t *testing.T) {
+	t.Parallel()
+	h := newHost(t)
+	h.change()
+	report := filepath.Join(h.State, "report")
+	if err := os.WriteFile(report, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h.env["PULLGATE_REPORT_FILE"] = report
+	h.doctor = func(b map[string]string) []string {
+		if b == nil {
+			return nil
+		}
+		h.scFail = "restart pullgate-listen.service" // only in the restore
+		return []string{strings.Repeat("a long problem ", 40)}
+	}
+	if n := h.cmd().Apply(context.Background()); n != ExitFailed {
+		t.Fatalf("exit %d\n%s", n, h.out.String())
+	}
+	b, err := os.ReadFile(report)
+	if err != nil || !strings.Contains(string(b), "systemctl restart pullgate-listen.service") {
+		t.Fatalf("report: %s %v", b, err)
+	}
+	if err := restart(context.Background(), func(context.Context, ...string) (string, error) {
+		return "", errors.New("exit 1")
+	}, []string{"a", "b"}); err == nil || strings.Contains(err.Error(), "\n") {
+		t.Fatalf("more than one line: %v", err)
+	}
+}
+
+// A stop while the units are looked at: every answer is unclear then, so a
+// restore would start units that root stopped. Nothing is changed.
+func TestStopWhileLookingAtUnits(t *testing.T) {
+	t.Parallel()
+	h := newHost(t)
+	h.change()
+	old := h.snapshot()
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	c := h.cmd()
+	sc := c.Systemctl
+	c.Systemctl = func(ctx context.Context, args ...string) (string, error) {
+		stop()
+		if args[0] == "is-active" { // as doctor.Systemctl answers after a stop
+			return "no answer", context.Canceled
+		}
+		return sc(ctx, args...)
+	}
+	if n := c.Apply(ctx); n != ExitFailed {
+		t.Fatalf("exit %d\n%s", n, h.out.String())
+	}
+	h.same(old)
+	for _, l := range h.calls {
+		if strings.HasPrefix(l, "restart") {
+			t.Errorf("a unit was started: %q", h.calls)
+		}
+	}
+	if n, _ := state.ConfigJournal(h.State); n != "" {
+		t.Error("a journal is there")
+	}
+}
+
 // A restore that cannot end says so first, and keeps the journal.
 func TestRestoreFails(t *testing.T) {
 	t.Parallel()

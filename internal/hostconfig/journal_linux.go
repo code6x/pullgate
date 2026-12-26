@@ -278,5 +278,13 @@ func restart(ctx context.Context, sc Systemctl, units []string) error {
 			errs = append(errs, fmt.Errorf("%s does not run after its restart: %s %w. Fix: see journalctl -u %s", u, out, err, u))
 		}
 	}
-	return errors.Join(errs...)
+	if len(errs) == 0 {
+		return nil
+	}
+	// In one line: the report shows only the first one.
+	err := errs[0]
+	for _, e := range errs[1:] {
+		err = fmt.Errorf("%w; %w", err, e)
+	}
+	return err
 }

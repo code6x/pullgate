@@ -227,6 +227,11 @@ func (c *Cmd) change(ctx context.Context, v *View, p *Plan) error {
 		}
 	}
 	units = activeUnits(ctx, c.Systemctl, units, c.say)
+	if err := ctx.Err(); err != nil {
+		// Its answers are not clear then: a restore would start a unit that
+		// root stopped.
+		return err
+	}
 	c.step("journal")
 	j, err := h.writeJournal(v.Instance, p.Write, old, units)
 	if err == nil {
@@ -238,7 +243,8 @@ func (c *Cmd) change(ctx context.Context, v *View, p *Plan) error {
 	c.say("pullgate host-config: %v. Putting the old config back.", err)
 	rerr := restoreLocked(context.WithoutCancel(ctx), h, c.Systemctl, c.say)
 	if errors.Is(rerr, errUnits) {
-		return fmt.Errorf("%w; %w", err, rerr)
+		// First the unit that is down now: the report is cut.
+		return fmt.Errorf("%w; the old files came back because of: %w", rerr, err)
 	}
 	if rerr != nil {
 		return fmt.Errorf("%w: %w. The next run tries again. It was put back because of: %w", errNotWhole, rerr, err)
