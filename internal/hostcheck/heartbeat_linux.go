@@ -106,7 +106,7 @@ func (r *Runner) ping(ctx context.Context, file, done string) string {
 }
 
 // listenerAlive says whether the listener can send notices: its unit is
-// active, and its alive file (written after each good poll of Telegram)
+// active, and its alive file (written after each good contact of the channel with its service)
 // is less than AliveMax old and was written in this boot. why says what is
 // wrong. The time of the boot is now minus the uptime, not a boot ID in the
 // file: the units of the listener hide /proc/sys (ProcSubset=pid), so it
@@ -121,21 +121,21 @@ func (r *Runner) listenerAlive(ctx context.Context) (bool, string) {
 	}
 	fi, err := os.Lstat(r.AliveFile)
 	if err != nil || !fi.Mode().IsRegular() {
-		return false, "the listener has no alive file " + r.AliveFile + " (it never polled Telegram with success)"
+		return false, "the listener has no alive file " + r.AliveFile + " (the channel never reached its service)"
 	}
 	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != r.Owners.ListenerUID {
 		return false, "the alive file " + r.AliveFile + " is not owned by the listener user"
 	}
 	age := r.now().Sub(fi.ModTime())
 	if age > AliveMax || age < -time.Minute {
-		return false, "the listener's last good poll of Telegram is " + age.Round(time.Second).String() + " old (more than " + AliveMax.String() + ")"
+		return false, "the channel's last good contact with its service is " + age.Round(time.Second).String() + " old (more than " + AliveMax.String() + ")"
 	}
 	up, ok := r.uptime()
 	if !ok {
 		return false, "the uptime of the host cannot be read, so the alive file may be from before the last boot"
 	}
 	if up < age {
-		return false, "the listener did not poll Telegram with success since the last boot"
+		return false, "the channel did not reach its service since the last boot"
 	}
 	return true, ""
 }

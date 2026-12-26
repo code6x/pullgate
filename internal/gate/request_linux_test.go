@@ -63,8 +63,8 @@ func TestPauseRequest(t *testing.T) {
 	f.applyNew("one")
 	f.requestKind(spool.RequestPause)
 	f.run()
-	if !f.env.Dir.Paused() || !strings.HasPrefix(f.env.Dir.PauseReason(), state.TelegramPause+"2026-11-11 12:00") {
-		t.Fatalf("not paused from Telegram: %q", f.env.Dir.PauseReason())
+	if !f.env.Dir.Paused() || !strings.HasPrefix(f.env.Dir.PauseReason(), state.ChannelPause+"2026-11-11 12:00") {
+		t.Fatalf("not paused from the channel: %q", f.env.Dir.PauseReason())
 	}
 	if !contains(f.outbox(), "is paused. Nothing is fetched") {
 		t.Fatal("no reply")
@@ -118,35 +118,52 @@ func TestListenerCannotPauseByOtherFiles(t *testing.T) {
 	}
 }
 
-func TestResumeLiftsOnlyATelegramPause(t *testing.T) {
-	cases := map[string]func(f *fixture){
-		"root --pause":   func(f *fixture) { _ = f.env.Status(new(strings.Builder), StatusFlags{Pause: true}) },
-		"cut off":        func(f *fixture) { _ = f.env.Dir.Pause("the apply of x was cut off") },
-		"planted prefix": func(f *fixture) { _ = f.env.Dir.Pause(state.TelegramPause + "2026-11-11 12:00 UTC and more") },
-		"two lines":      func(f *fixture) { _ = f.env.Dir.Pause(state.TelegramPause + "2026-11-11 12:00 UTC\nx") },
-		"telegram":       nil,
+// /resume lifts the pause of /pause, with the text of this version or of
+// an older one (code6x/pullgate#239). It lifts no other pause.
+func TestResumeLiftsOnlyAChannelPause(t *testing.T) {
+	const at = "2026-11-11 12:00 UTC"
+	pause := func(reason string) func(f *fixture) {
+		return func(f *fixture) { _ = f.env.Dir.Pause(reason) }
 	}
-	for name, pause := range cases {
+	cases := map[string]struct {
+		set   func(f *fixture) // nil: /pause itself
+		lifts bool
+	}{
+		"/pause":          {nil, true},
+		"old version":     {pause("paused from Telegram at " + at), true},
+		"new text":        {pause("paused from the channel at " + at), true},
+		"root --pause":    {func(f *fixture) { _ = f.env.Status(new(strings.Builder), StatusFlags{Pause: true}) }, false},
+		"cut off":         {pause("the apply of x was cut off"), false},
+		"planted prefix":  {pause(state.ChannelPause + at + " and more"), false},
+		"old, and more":   {pause(state.TelegramPause + at + " and more"), false},
+		"two lines":       {pause(state.ChannelPause + at + "\nx"), false},
+		"old, two lines":  {pause(state.TelegramPause + at + "\nx"), false},
+		"no date":         {pause(state.ChannelPause), false},
+		"both prefixes":   {pause(state.ChannelPause + state.TelegramPause + at), false},
+		"another channel": {pause("paused from the chat at " + at), false},
+		"text before":     {pause("x " + state.TelegramPause + at), false},
+	}
+	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			f := newFixture(t, ``, "")
 			f.applyNew("one")
-			if pause == nil {
+			if c.set == nil {
 				f.requestKind(spool.RequestPause)
 				f.run()
 			} else {
-				pause(f)
+				c.set(f)
 			}
 			f.outbox()
 			f.requestKind(spool.RequestResume)
 			f.run()
 			out := f.outbox()
-			if pause == nil {
+			if c.lifts {
 				if f.env.Dir.Paused() || !contains(out, "goes on") {
-					t.Fatal("/resume must lift a /pause")
+					t.Fatalf("/resume must lift this pause: %+v", out)
 				}
 				return
 			}
-			if !f.env.Dir.Paused() || !contains(out, "this pause was not set from Telegram") {
+			if !f.env.Dir.Paused() || !contains(out, "this pause was not set from the channel") {
 				t.Fatalf("/resume must not lift this pause: %+v", out)
 			}
 		})
@@ -225,8 +242,14 @@ func TestAskAgainOnlyExpiredOrLost(t *testing.T) {
 	}
 }
 
-func TestTelegramPauseFileForm(t *testing.T) {
-	good := state.TelegramPause + "2026-11-11 12:00 UTC"
+func TestChannelPauseFileForm(t *testing.T) {
+	for _, prefix := range []string{state.ChannelPause, state.TelegramPause} {
+		testPauseFileForm(t, prefix)
+	}
+}
+
+func testPauseFileForm(t *testing.T, prefix string) {
+	good := prefix + "2026-11-11 12:00 UTC"
 	for name, setup := range map[string]func(f *fixture){
 		"hard link": func(f *fixture) {
 			_ = f.env.Dir.Pause(good)
@@ -238,18 +261,18 @@ func TestTelegramPauseFileForm(t *testing.T) {
 			_ = os.Symlink(other, f.env.Dir.PauseFile())
 		},
 		"trailing space": func(f *fixture) { _ = f.env.Dir.Pause(good + " ") },
-		"not UTC":        func(f *fixture) { _ = f.env.Dir.Pause(state.TelegramPause + "2026-11-11 12:00 CET") },
+		"not UTC":        func(f *fixture) { _ = f.env.Dir.Pause(prefix + "2026-11-11 12:00 CET") },
 	} {
-		t.Run(name, func(t *testing.T) {
+		t.Run(prefix+name, func(t *testing.T) {
 			f := newFixture(t, ``, "")
 			if err := f.env.Dir.Ensure(); err != nil {
 				t.Fatal(err)
 			}
 			setup(f)
-			if f.env.Dir.TelegramPaused(f.env.UID) {
+			if f.env.Dir.ChannelPaused(f.env.UID) {
 				t.Fatal("must not count as a /pause")
 			}
-			if ok, _ := f.env.Dir.ResumeTelegram(f.env.UID); ok || !f.env.Dir.Paused() {
+			if ok, _ := f.env.Dir.ResumeChannel(f.env.UID); ok || !f.env.Dir.Paused() {
 				t.Fatal("must not be lifted")
 			}
 		})

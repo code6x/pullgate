@@ -99,19 +99,19 @@ func (d Dir) PauseReason() string {
 	return line
 }
 
-// ResumeTelegram removes the pause file only if it is a /pause one
-// (TelegramPaused). It moves the file aside first and checks that the file
+// ResumeChannel removes the pause file only if it is a /pause one
+// (ChannelPaused). It moves the file aside first and checks that the file
 // it moved is the one it checked; if not (root wrote a new pause in
 // between), it puts that one back without replacing anything, and keeps
 // the pause. It reports whether the pause was lifted.
-func (d Dir) ResumeTelegram(uid uint32) (bool, error) {
+func (d Dir) ResumeChannel(uid uint32) (bool, error) {
 	f, err := os.OpenFile(d.PauseFile(), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return false, nil
 	}
 	defer func() { _ = f.Close() }()
 	checked, err := f.Stat()
-	if err != nil || !linuxTelegramPauseFile(f, checked, uid) {
+	if err != nil || !linuxChannelPauseFile(f, checked, uid) {
 		return false, nil
 	}
 	tmp := d.file(".resume-tmp")
@@ -131,10 +131,10 @@ func (d Dir) ResumeTelegram(uid uint32) (bool, error) {
 	return true, os.Remove(tmp)
 }
 
-// TelegramPaused reports whether the pause file is one that /pause wrote:
+// ChannelPaused reports whether the pause file is one that /pause wrote:
 // a regular file of uid, not linked twice, of one line that is exactly the
 // reason of /pause. Any other pause (by pullgate itself or by root) is not.
-func (d Dir) TelegramPaused(uid uint32) bool {
+func (d Dir) ChannelPaused(uid uint32) bool {
 	f, err := os.OpenFile(d.PauseFile(), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return false
@@ -144,7 +144,7 @@ func (d Dir) TelegramPaused(uid uint32) bool {
 	if err != nil {
 		return false
 	}
-	return linuxTelegramPauseFile(f, fi, uid)
+	return linuxChannelPauseFile(f, fi, uid)
 }
 
 // Lock takes the lock of the instance. With wait false it fails at once
@@ -206,9 +206,9 @@ func (d Dir) LockReadOnly() (*os.File, error) {
 	return f, nil
 }
 
-func linuxTelegramPauseFile(f *os.File, fi os.FileInfo, uid uint32) bool {
+func linuxChannelPauseFile(f *os.File, fi os.FileInfo, uid uint32) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	return ok && st.Uid == uid && st.Nlink == 1 && telegramPauseFile(f, fi)
+	return ok && st.Uid == uid && st.Nlink == 1 && channelPauseFile(f, fi)
 }
 
 // readPrivateFile reads a small private file of root (the drift record):

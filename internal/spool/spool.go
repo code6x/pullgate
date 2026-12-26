@@ -63,8 +63,8 @@ type Approval struct {
 	// code).
 	QuestionID string `json:"question_id"`
 	Action     string `json:"action"` // "apply" or "skip"
-	// Approver is the person's ID inside the channel, such as the
-	// Telegram user ID that tapped.
+	// Approver is the ID, inside the channel, of the person who chose
+	// (for Telegram, the user ID).
 	Approver string `json:"approver"`
 	// Evidence is the optional proof of the level "signed": a passkey
 	// signature (passkey.Evidence). Root checks it against its own record
@@ -110,8 +110,8 @@ func (d Dirs) Receipts() string { return filepath.Join(d.inst(), "receipts") }
 
 // Receipt contents. A receipt holds nothing from the message.
 const (
-	ReceiptSent   = "sent\n"   // Telegram took the message
-	ReceiptFailed = "failed\n" // the file was unreadable, or Telegram refused it, and it was removed
+	ReceiptSent   = "sent\n"   // the channel's service took the message
+	ReceiptFailed = "failed\n" // the file was unreadable, or the channel's service refused it, and it was removed
 )
 
 // MaxReceipt is the largest receipt file root reads.

@@ -1,4 +1,4 @@
-// Package message builds the text of the Telegram messages (DESIGN.md
+// Package message builds the text of the messages to the channel (DESIGN.md
 // section 12): it cleans text from the commit, matches the watch list, and
 // cuts the question to fit one message.
 package message

@@ -3,7 +3,7 @@
 // Package add is "pullgate add": root adds one instance from a checked
 // recipe, after a question with Apply and Skip, with no root shell
 // (DESIGN.md section 34). A request is a file of root in
-// /etc/pullgate/add; /add on Telegram only says "look now".
+// /etc/pullgate/add; /add in the chat only says "look now".
 package add
 
 import (

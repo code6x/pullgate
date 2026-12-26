@@ -64,7 +64,7 @@ func TestBuiltinVerifierGH(t *testing.T) {
 	t.Cleanup(func() { verifierRule = old })
 	dir := testgit.PrivateDir(t)
 	verifierRule = ghkeeptest.Rule(t, dir)
-	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "but a recipe fetch cannot use a gh: no gh can check a recipe: there is no "+verifierRule.HostGH+", and there is no kept copy of the pinned gh") || !strings.Contains(f.out.String(), "Fix: send /update in Telegram") {
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "but a recipe fetch cannot use a gh: no gh can check a recipe: there is no "+verifierRule.HostGH+", and there is no kept copy of the pinned gh") || !strings.Contains(f.out.String(), "Fix: send /update in the channel") {
 		t.Fatalf("no gh: %d problems:\n%s", n, f.out.String())
 	}
 	good := ghkeeptest.Script("2.100.0", "")
@@ -316,13 +316,17 @@ func TestPromotionSinkWithoutTheOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.write("etc/"+name+".toml", string(b)+"\n[promotion]\nfrom = \"test-host\"\nsink = \"hooks\"\n\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-one\"\n", 0o600)
-	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "[promotion] asks this sink, but the plugin example.tools/sink-one has no operation promotion") {
-		t.Fatalf("%d problems:\n%s", n, f.out.String())
-	}
-	f.write("ops", `"describe","publish","promotion"`, 0o600)
-	if n := f.run(); n != 0 {
-		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	// Named, and taken as the only sink that may answer (no sink key).
+	for _, key := range []string{"sink = \"hooks\"\n", ""} {
+		f.write("ops", `"describe","publish"`, 0o600)
+		f.write("etc/"+name+".toml", string(b)+"\n[promotion]\nfrom = \"test-host\"\n"+key+"\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-one\"\n", 0o600)
+		if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "[promotion] asks this sink, but the plugin example.tools/sink-one has no operation promotion") {
+			t.Fatalf("%q: %d problems:\n%s", key, n, f.out.String())
+		}
+		f.write("ops", `"describe","publish","promotion"`, 0o600)
+		if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "[promotion] asks this sink: the plugin example.tools/sink-one decides when a commit is asked") {
+			t.Fatalf("%q: %d problems:\n%s", key, n, f.out.String())
+		}
 	}
 	// promotion as another user than publish cannot read the secret.
 	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.tools/sink-one\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "sink-one")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n[plugin.users]\npromotion = \"nobody\"\n", 0o644)

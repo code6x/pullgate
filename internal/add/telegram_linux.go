@@ -25,7 +25,7 @@ import (
 const TelegramDirName = "telegram"
 
 // TelegramLine starts the question of a request from the chat.
-const TelegramLine = "⚠ asked from Telegram"
+const TelegramLine = "⚠ asked from the chat"
 
 // telegramOff is the notice when a /add with fields reaches root, but
 // root's config has the opt-in off.
