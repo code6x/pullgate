@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -51,7 +52,11 @@ func TestHostAnswerWithABrokenConfig(t *testing.T) {
 	}
 	// spool_dir is not the folder that the path unit watches: the request
 	// must not stay there.
-	owner := "owner_id = 111\nchat_id = 111\ninstances = [\"config-repo\"]\nspool_dir = \"" + filepath.Join(base, "other") + "\"\n"
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	owner := "owner_id = 111\nchat_id = 111\ninstances = [\"config-repo\"]\nspool_dir = \"" + filepath.Join(base, "other") + "\"\n[updates]\nlistener_user = \"" + u.Username + "\"\n"
 	if err := os.WriteFile(filepath.Join(etc, "listener.toml"), []byte(owner), 0o600); err != nil {
 		t.Fatal(err)
 	}
