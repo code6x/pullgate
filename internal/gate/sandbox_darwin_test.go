@@ -56,7 +56,7 @@ func TestStateACL(t *testing.T) {
 	if err := d.Ensure(); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.Save(&state.State{}); err != nil {
+	if err := d.Save(&state.State{Version: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := d.Load(); err != nil {
