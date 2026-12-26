@@ -1292,7 +1292,9 @@ characters), each as code (section 12), before the report lines. After a
 reboot (section 10), only the "staged" message had them. A message that would be too long (section
 12) keeps the counts without the names. `pullgate
 status NAME` shows the counts and every name; `/status` only the counts
-(section 13).
+(section 13). With `summary = true` in a `[[sink]]` (off by default), the
+events of that sink have it too, for example for GitHub, where everyone
+who can read the repo reads it (sections 22 and 28).
 
 Their working directory is `PULLGATE_TREE`. Their umask is 022. Each has a timeout
 (`check_timeout`, `apply_timeout`); on timeout the whole process group is
