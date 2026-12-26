@@ -334,6 +334,11 @@ func (f *Folder) checkHost(insts map[string]*Instance, o Options) []error {
 		}
 	}
 	host := [][]string{l.Reboot.Command}
+	for _, p := range f.Catalog.Plugins {
+		if !p.Builtin {
+			host = append(host, []string{p.Path})
+		}
+	}
 	if l.HostCheck != nil {
 		host = append(host, l.HostCheck.Command)
 	}
@@ -343,7 +348,7 @@ func (f *Folder) checkHost(insts map[string]*Instance, o Options) []error {
 				if !slices.ContainsFunc(slices.Collect(maps.Values(insts)), func(in *Instance) bool {
 					return in.Recipe != nil && within(in.Recipe.Dir(o.RecipeDir), p)
 				}) {
-					errs = append(errs, fmt.Errorf("%s: the command of [host_check] or [reboot] has %q, a file of a recipe that no NAME%s names, so nothing would install it. Fix: write the project and version of a recipe of this folder", ListenerFile, p, RecipeSuffix))
+					errs = append(errs, fmt.Errorf("%s: a command of [host_check] or [reboot], or the path of a plugin of plugins.toml, is %q, a file of a recipe that no NAME%s names, so nothing would install it. Fix: write the project and version of a recipe of this folder", ListenerFile, p, RecipeSuffix))
 				}
 			}
 		}
@@ -359,6 +364,10 @@ func recipePaths(arg string, o Options) []string {
 	if _, v, ok := strings.Cut(arg, "="); ok {
 		forms = append(forms, filepath.Clean(v))
 	}
+	ends := ":,"
+	if !pathArgRE.MatchString(arg) { // a script: there, a space ends a path
+		ends += " \t\n;&|()<>'\"`"
+	}
 	var out []string
 	for _, a := range forms {
 		for {
@@ -367,7 +376,7 @@ func recipePaths(arg string, o Options) []string {
 				break
 			}
 			a = a[i:]
-			end := strings.IndexAny(a, ":,")
+			end := strings.IndexAny(a, ends)
 			if end < 0 {
 				end = len(a)
 			}
@@ -379,6 +388,9 @@ func recipePaths(arg string, o Options) []string {
 	}
 	return out
 }
+
+// pathArgRE is an argument that is a path, or --name=PATH.
+var pathArgRE = regexp.MustCompile(`^(?:[A-Za-z0-9_-]+=)?/`)
 
 var sameRE = regexp.MustCompile(`/(?:\.?/)+`)
 
