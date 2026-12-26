@@ -926,7 +926,7 @@ already must be a system user, never the account of a person. A manager in the
 folder (below) is set up too, but all entries of its `instances.toml` are new
 to it on a new host: it refuses a commit with more than one new entry, or with
 an instance that the folder has too. After the setup, the host does not
-read the folder by itself.
+read the folder by itself, unless it has a config instance (below).
 
 ### Change a host from its folder, with a tap
 
