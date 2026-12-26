@@ -412,9 +412,10 @@ func written(v string) string {
 				closing = '}'
 			}
 			for n, depth := 0, 0; n < len(rest); n++ {
-				if rest[n] == rest[0] {
+				switch rest[n] {
+				case rest[0]:
 					depth++
-				} else if rest[n] == closing {
+				case closing:
 					depth--
 				}
 				if depth == 0 {
