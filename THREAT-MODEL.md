@@ -1651,7 +1651,12 @@ Telegram. Before the drift report, only the output of `check` and
 `summary` (as `check_user`, which cannot read root's files) went there. A
 drift command that prints a diff of a host file could so send a secret
 that someone wrote into that file by hand. The docs and the examples say:
-print names and short facts, never the content of a host file.
+print names and short facts, never the content of a host file. The
+`drift` of the `ansible` recipe follows T29: no text of Ansible's output,
+only the names of plays and tasks as the YAML files of the applied commit
+write them, and how many tasks a line stands for. What is left there: a
+name that is only a variable, with a value that is also a name in the
+repo, shows as that name.
 
 **What is left.** A read-only file system does not stop a command that
 asks a daemon over its socket (systemd, dockerd, podman) to change

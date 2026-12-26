@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -26,7 +27,7 @@ const fakeAnsible = `#!/bin/sh
 	echo "  cwd=$(pwd)"
 	echo "  ANSIBLE_CONFIG=${ANSIBLE_CONFIG-unset} HOME=$HOME"
 	echo "  ANSIBLE_HOME=$ANSIBLE_HOME ANSIBLE_LOCAL_TEMP=$ANSIBLE_LOCAL_TEMP ANSIBLE_REMOTE_TEMP=$ANSIBLE_REMOTE_TEMP"
-	echo "  format: ${ANSIBLE_STDOUT_CALLBACK-} ${ANSIBLE_NOCOWS-} ${ANSIBLE_NOCOLOR-}"
+	echo "  format: ${ANSIBLE_STDOUT_CALLBACK-} ${ANSIBLE_NOCOWS-} ${ANSIBLE_NOCOLOR-} ${ANSIBLE_CHECK_MODE_MARKERS-}"
 	[ -z "$ANSIBLE_CONFIG" ] || [ ! -f "$ANSIBLE_CONFIG" ] || echo "  config: $(tr '\n' ' ' <"$ANSIBLE_CONFIG")"
 } >>"$FAKE_LOG"
 case " $* " in
@@ -421,7 +422,12 @@ func TestAnsibleFetch(t *testing.T) {
 // changed task, exit 0, 1 or 2.
 func TestAnsibleDrift(t *testing.T) {
 	h := newAnsibleHost(t, "")
-	tr := h.tree(repo(nil))
+	tr := h.tree(repo(map[string]string{
+		"site.yml":                    "- hosts: web\n  roles: [web]\n  tasks:\n    - {name: files, debug: }\n- name: db\n  hosts: all\n  roles: [db]\n",
+		"roles/web/tasks/main.yml":    "- name: install the config\n  debug: msg=hi\n",
+		"roles/web/handlers/main.yml": "- name: reload\n  debug: msg=hi\n",
+		"roles/db/tasks/main.yml":     "- name: start\n  debug: msg=hi\n",
+	}))
 	// No changed task: no drift.
 	none := filepath.Join(h.base, "none.out")
 	write(t, none, "PLAY [web] ****\nTASK [x] ****\nok: [example-host]\nPLAY RECAP ****\nexample-host : ok=1 changed=0\n", 0o644)
@@ -433,7 +439,7 @@ func TestAnsibleDrift(t *testing.T) {
 	if !strings.Contains(log, "ansible-playbook --check --diff -i inventory.ini -c local --limit example-host -- site.yml\n") || strings.Count(log, "ansible-playbook ") != 1 {
 		t.Fatalf("one dry run with the arguments of apply:\n%s", log)
 	}
-	if !strings.Contains(log, "format: ansible.builtin.default 1 1") {
+	if !strings.Contains(log, "format: ansible.builtin.default 1 1 0\n") {
 		t.Fatalf("the output format is fixed by the environment:\n%s", log)
 	}
 	if !strings.Contains(log, "cwd="+tr) || !strings.Contains(log, "config: [defaults] retry_files_enabled = False") || strings.Contains(log, "ansible-galaxy") {
@@ -508,5 +514,124 @@ func TestAnsibleDrift(t *testing.T) {
 	h2 := newAnsibleHost(t, "inventory = \"-x\"\n")
 	if out, code := h2.run("drift", map[string]string{"PULLGATE_TREE": tr}); code != 2 {
 		t.Fatalf("a bad setting: code %d:\n%s", code, out)
+	}
+}
+
+// TestAnsibleDriftNames: the drift report has the names as the YAML files
+// of the commit write them. Ansible fills in their variables, so nothing
+// of its output comes into the report.
+func TestAnsibleDriftNames(t *testing.T) {
+	h := newAnsibleHost(t, "")
+	long := strings.Repeat("x", 120)
+	tr := h.tree(repo(map[string]string{
+		"site.yml": "- name: site {{ secret }}\n  hosts: all\n  roles: [web]\n  tasks:\n" +
+			"    - {name: \"set {{ secret }}\", debug: }\n    - {name: \"{{ secret }}\", debug: }\n    - {name: \"esc \\a z\", debug: }\n    - ansible.builtin.copy: {}\n" +
+			"- hosts: [web, db]\n  tasks:\n    - {name: plain, debug: }\n" +
+			"- hosts: \"{{ secret }}\"\n  tasks:\n    - {name: plain, debug: }\n    - name: >\n        a folded\n        name\n      debug:\n" +
+			"    - {name: " + long + "1, debug: }\n    - {name: " + long + "2, debug: }\n",
+		"roles/web/tasks/main.yml": "- name: in a role\n  debug:\n- name: \" led by a blank\"\n  debug:\n",
+		"accounts.yml":             "- name: S3CRET-account\n- {hosts: [S3CRET, S3CRET2], owner: demo}\n",
+	}))
+	const noPlay = "(a play with no plain name in the repo)"
+	for _, c := range []struct {
+		name, play string
+		tasks      []string
+		want       string
+	}{
+		{"filled in", "site S3CRET", []string{"set S3CRET"}, "site {{ secret }} / set {{ secret }}\n"},
+		{"only a variable", "site S3CRET", []string{"S3CRET"}, "site {{ secret }} / " + noName + "\n"},
+		{"the hosts name the play", "web,db", []string{"plain", "web : in a role", "ansible.builtin.copy"}, "web,db / ansible.builtin.copy\nweb,db / plain\nweb,db / web : in a role\n"},
+		{"a play named by a variable", "S3CRET", []string{"plain"}, noPlay + " / plain\n"},
+		{"a name of data", "web,db", []string{"S3CRET-account"}, "web,db / " + noName + "\n"},
+		{"a control character", "web,db", []string{"esc \a z"}, "web,db / esc ? z\n"},
+		{"a value of two lines", "web,db", []string{"set S3CRET\nand S3CRET"}, "web,db / " + noName + "\n"},
+		{"a play of two lines", "site S3CRET\nS3CRET", []string{"plain"}, noPlay + " / plain\n"},
+		{"hosts of data", "S3CRET,S3CRET2", []string{"plain"}, noPlay + " / plain\n"},
+		{"a key that is no module", "web,db", []string{"debug", "when"}, "web,db / " + noName + "\nweb,db / debug\n"},
+		// The count does not say if two values are the same.
+		{"the same unknown name", "web,db", []string{"S3CRET", "S3CRET"}, "web,db / " + noName + " (2 tasks)\n"},
+		{"names of two lines, the first one the same", "web,db", []string{"S3CRET\na", "S3CRET\nb"}, "web,db / " + noName + " (2 tasks)\n"},
+		{"a name that starts with a blank", "web,db", []string{"web :  led by a blank"}, "web,db / web : led by a blank\n"},
+		{"a folded name", "web,db", []string{"a folded name"}, "web,db / a folded name\n"},
+		// One more task on the same line is another drift, so the text must
+		// change.
+		{"two unknown names", "web,db", []string{"S3CRET", "S3CRET 2"}, "web,db / " + noName + " (2 tasks)\n"},
+		{"a loop of included tasks", "web,db", []string{"set S3CRET", "set S3CRET 2"}, "web,db / set {{ secret }} (2 tasks)\n"},
+		{"two long names", "web,db", []string{long + "1", long + "2"}, "web,db / " + long[:99] + "… (2 tasks)\n"},
+	} {
+		log := "PLAY [" + c.play + "] ****\n"
+		for _, n := range c.tasks {
+			log += "\nTASK [" + n + "] ****\n--- before\n+++ after\n+S3CRET\nchanged: [example-host] => (item=S3CRET)\n"
+		}
+		log += "\nPLAY RECAP ****\nexample-host : ok=9 changed=" + strconv.Itoa(len(c.tasks)) + "\n"
+		out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": h.logFile(log)})
+		if code != 1 || out != c.want {
+			t.Errorf("%s: code %d\ngot  %q\nwant %q", c.name, code, out, c.want)
+		}
+	}
+	// A changed task before any header that the parser knows has no name:
+	// an error, never "no drift".
+	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": h.logFile("changed: [example-host]\nPLAY RECAP ****\nexample-host : ok=1 changed=1\n")}); code != 2 {
+		t.Errorf("no header: code %d:\n%s", code, out)
+	}
+	plays := "PLAY [S3CRET] ****\nTASK [plain] ****\nchanged: [example-host]\nPLAY [S3CRET 2] ****\nTASK [plain] ****\nchanged: [example-host]\nPLAY RECAP ****\nexample-host : ok=2 changed=2\n"
+	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": h.logFile(plays)}); code != 1 || out != noPlay+" / plain (2 tasks)\n" {
+		t.Errorf("two unknown plays: code %d:\n%s", code, out)
+	}
+	// strategy: free prints the header again for another host.
+	free := "PLAY [web,db] ****\nTASK [plain] ****\nchanged: [a]\nTASK [debug] ****\nok: [a]\nTASK [plain] ****\nchanged: [b]\nPLAY RECAP ****\na : ok=2 changed=1\nb : ok=1 changed=1\n"
+	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": h.logFile(free)}); code != 1 || out != "web,db / plain\n" {
+		t.Errorf("one task of two hosts: code %d:\n%s", code, out)
+	}
+	// A task that is delegated is a task of the host before the arrow.
+	deleg := "PLAY [web,db] ****\nTASK [plain] ****\nchanged: [a]\nTASK [plain] ****\nchanged: [a -> b(192.0.2.1)]\nPLAY RECAP ****\na : ok=2 changed=2\n"
+	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": h.logFile(deleg)}); code != 1 || out != "web,db / plain (2 tasks)\n" {
+		t.Errorf("a delegated task: code %d:\n%s", code, out)
+	}
+	// One task for two other hosts is one result: it does not hide a task
+	// that the parser missed.
+	hidden := "PLAY [web,db] ****\nTASK [plain] ****\nchanged: [a -> b] => (item=1)\nchanged: [a -> c] => (item=2)\n < TASK [x] >\nchanged: [a]\nPLAY RECAP ****\na : ok=2 changed=2\n"
+	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": h.logFile(hidden)}); code != 2 {
+		t.Errorf("a task that is missed next to a delegated loop: code %d:\n%s", code, out)
+	}
+	// A log that is too long is an error, also when its start has a recap.
+	big := "PLAY [web,db] ****\nTASK [plain] ****\nok: [a]\nPLAY RECAP ****\na : ok=1 changed=0\n" + strings.Repeat("\n", 16<<20) + plays
+	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": h.logFile(big)}); code != 2 {
+		t.Errorf("a log that is too long: code %d:\n%s", code, out)
+	}
+	// Two playbooks: the recap of the second one counts both.
+	two := func(end string) string {
+		return h.logFile("PLAY [web,db] ****\nTASK [plain] ****\nchanged: [example-host]\nPLAY RECAP ****\nexample-host : ok=1 changed=1\n\n" +
+			"PLAY [web,db] ****\nTASK [a folded name] ****\nchanged: [example-host]\n" + end)
+	}
+	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": two("PLAY RECAP ****\nexample-host : ok=2 changed=2\n")}); code != 1 || out != "web,db / a folded name\nweb,db / plain\n" {
+		t.Errorf("two playbooks: code %d:\n%s", code, out)
+	}
+	for _, end := range []string{"", "PLAY RECAP ****\nexample-host : ok=3 changed=3\n"} {
+		if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": two(end)}); code != 2 {
+			t.Errorf("two playbooks, the end %q: code %d:\n%s", end, code, out)
+		}
+	}
+	// The names cannot be read: an error, and Ansible does not run.
+	py := filepath.Join(h.base, "python3")
+	write(t, py, "#!/bin/sh\ncase \" $* \" in *\" names \"*) echo S3CRET; exit 1 ;; esac\nexec python3 \"$@\"\n", 0o755)
+	h2 := newAnsibleHost(t, "python3 = \""+py+"\"\n")
+	if out, code := h2.run("drift", map[string]string{"PULLGATE_TREE": h2.tree(repo(nil))}); code != 2 || !strings.Contains(out, "names of the tasks could not be read") || strings.Contains(out, ansibleSecret) || strings.Contains(h2.dockerLog(), "ansible-playbook ") {
+		t.Errorf("no names: code %d:\n%s", code, out)
+	}
+	// The recorded output of a real run, with a secret in every place. Its
+	// recap counts an ignored failure as changed, which is an error here
+	// (exit 2), so the test counts one less.
+	log := string(must(os.ReadFile(recorded(t, "site"))))
+	if !strings.Contains(log, "changed=9 ") || !strings.Contains(log, ansibleSecret) {
+		t.Fatal("the recorded output is another one")
+	}
+	out, code := h.run("drift", map[string]string{"PULLGATE_TREE": h.tree(secretTree(t)), "FAKE_DRIFT_OUT": h.logFile(strings.Replace(log, "changed=9 ", "changed=8 ", 1))})
+	want := ""
+	for _, n := range []string{noName + " (2 tasks)", "a warning", "web : a hidden task", "web : a loop over secrets", "web : command", "web : install the config", "web : set the password {{ secret }}"} {
+		want += "site {{ play_secret }} / " + n + "\n"
+	}
+	if code != 1 || out != want {
+		t.Errorf("the recorded output: code %d\ngot  %q\nwant %q", code, out, want)
 	}
 }

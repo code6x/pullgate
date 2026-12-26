@@ -3595,7 +3595,9 @@ drift_notices_per_day = 3                  # the default
 - It must **only read**: use `--check`, `config`, `inspect`,
   `is-active`, `cmp`. A recipe may ship a drift command: the `ansible`
   recipe has `drift`, a `--check --diff` of the applied commit that prints
-  one sorted line `PLAY / TASK` per changed task.
+  one sorted line `PLAY / TASK` per changed task, with the names as the
+  repo writes them: Ansible fills in the variables of a name, so its own
+  output could show a value.
 - Its output **leaves root's trust zone**: it goes to an outbox file that
   the listener user can read, and to Telegram. The drift command runs as
   root and can read every file, so it must print names and short facts
