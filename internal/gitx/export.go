@@ -264,15 +264,18 @@ func writeOne(r *bufio.Reader, dest string, b entry, made map[string]bool) (targ
 		return "", err
 	}
 	if b.mode == "120000" {
+		if size == 0 {
+			return "", hostile("a symlink has no target. Fix: make the link again in the repo: %q", b.path)
+		}
 		if size > 4096 {
-			return "", fmt.Errorf("the symlink %q is too long", b.path)
+			return "", hostile("the target of a symlink is too long. Fix: make it shorter in the repo: %q", b.path)
 		}
 		buf := make([]byte, size)
 		if _, err := io.ReadFull(r, buf); err != nil {
 			return "", fmt.Errorf("git cat-file: %w", err)
 		}
 		if strings.ContainsRune(string(buf), 0) {
-			return "", fmt.Errorf("the symlink %q holds a NUL", b.path)
+			return "", hostile("the target of a symlink holds a NUL. Fix: make the link again in the repo: %q", b.path)
 		}
 		target = string(buf)
 		if err := os.Symlink(target, full); err != nil {
@@ -314,8 +317,11 @@ func writeErr(name, full string, err error) error {
 	if _, lerr := os.Lstat(full); lerr == nil {
 		return hostile("two names of the commit are the same file on this host, often only the letter case differs. Fix: rename one in the repo: %q", name)
 	}
-	if errors.Is(err, syscall.ENAMETOOLONG) || errors.Is(err, syscall.EILSEQ) {
-		return hostile("this host cannot have a file with this name (%v). Fix: rename it in the repo: %q", err, name)
+	if errors.Is(err, syscall.ENAMETOOLONG) {
+		return hostile("a name or a symlink target is too long for this host. Fix: make it shorter in the repo: %q", name)
+	}
+	if errors.Is(err, syscall.EILSEQ) {
+		return hostile("this host cannot have a file with this name. Fix: rename it in the repo: %q", name)
 	}
 	return fmt.Errorf("write %q: %w", name, err)
 }

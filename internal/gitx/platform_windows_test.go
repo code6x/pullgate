@@ -128,6 +128,12 @@ func TestWindowsExportPath(t *testing.T) {
 			t.Fatalf("accepted %q", path)
 		}
 	}
+	if err := checkExportPath("a/"+strings.Repeat("x", 256), "100644"); err == nil || !strings.HasPrefix(err.Error(), "a name is too long") {
+		t.Fatalf("a long name: %v", err)
+	}
+	if err := checkExportPath("a/"+strings.Repeat("x", 255), "100644"); err != nil {
+		t.Fatalf("a name of the most length: %v", err)
+	}
 	if err := checkExportPath("link", "120000"); err == nil {
 		t.Fatal("accepted a symlink")
 	}

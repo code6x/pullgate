@@ -276,11 +276,36 @@ func TestExportOfTwoNamesForOneFile(t *testing.T) {
 		t.Errorf("a folder that is there: %v", err)
 	}
 	long := strings.Repeat("x", 300)
-	if _, err := mkParents(d, long+"/b", map[string]bool{d: true}); !errors.As(err, &h) || !strings.HasPrefix(h.Msg, "this host cannot have a file with this name") {
+	if _, err := mkParents(d, long+"/b", map[string]bool{d: true}); !errors.As(err, &h) || !strings.HasPrefix(h.Msg, "a name or a symlink target is too long for this host. Fix: ") || strings.Contains(h.Msg, d) {
 		t.Errorf("a name that is too long: %v", err)
 	}
 	if _, err := mkParents(filepath.Join(d, "none"), "gate/b", map[string]bool{}); err == nil || errors.As(err, &h) {
 		t.Errorf("another error is not a bad commit: %v", err)
+	}
+}
+
+// A symlink that no host can have is a problem of the commit.
+func TestExportOfABadSymlink(t *testing.T) {
+	ctx := context.Background()
+	g, d := newGit(t)
+	r := testgit.New(t)
+	for what, target := range map[string]string{"has no target": "", "holds a NUL": "a\x00b", "is too long": strings.Repeat("a/", 2100)} {
+		f := filepath.Join(d, "target")
+		if err := os.WriteFile(f, []byte(target), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		blob := r.Git("hash-object", "-w", f)
+		r.Git("update-index", "--add", "--cacheinfo", "120000,"+blob+",link")
+		r.Git("commit", "--quiet", "-m", what)
+		r.Push("HEAD")
+		if _, err := g.Fetch(ctx, r.Bare, "main"); err != nil {
+			t.Fatal(err)
+		}
+		var h *HostileError
+		_, err := g.Export(ctx, r.Git("rev-parse", "HEAD"), filepath.Join(d, "tree"), Limits{}, -1)
+		if !errors.As(err, &h) || !strings.Contains(h.Msg, what+". Fix: ") || !strings.HasSuffix(h.Msg, `"link"`) {
+			t.Errorf("%s: %v", what, err)
+		}
 	}
 }
 
