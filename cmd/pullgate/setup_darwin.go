@@ -119,7 +119,7 @@ func setup(ctx context.Context, root string, args []string, in *os.File, out io.
 	defer cancel()
 	info, err := telegram.New(*api, token).GetChat(tctx, *chat)
 	if err != nil || info.Type != "private" || info.ID != *owner {
-		return errors.New("Telegram does not confirm the private chat with the bot. Fix: send /start to the bot in Telegram, and check the ID and the token")
+		return errors.New("cannot confirm the private chat with the bot. Fix: send /start to the bot in Telegram, and check the ID and the token")
 	}
 	for _, u := range []string{config.DefaultListenerUser, config.DefaultCheckUser} {
 		if err := macos.EnsureUser(ctx, u); err != nil {

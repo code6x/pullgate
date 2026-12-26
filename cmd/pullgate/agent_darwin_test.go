@@ -1,0 +1,342 @@
+//go:build e2e
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"os"
+	"os/exec"
+	"os/user"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/code6x/pullgate/internal/listener"
+	"github.com/code6x/pullgate/internal/macos"
+	"github.com/code6x/pullgate/internal/telegram/faketg"
+	"github.com/code6x/pullgate/internal/testgit"
+)
+
+// mac is a real setup in /Library/pullgate with the real launchd job, and
+// a fake Telegram.
+type mac struct {
+	t     *testing.T
+	bin   string
+	tg    *faketg.Server
+	token string
+}
+
+const macOwner = 4242
+
+// pg runs a command of the installed pullgate, and returns its output.
+func (m *mac) pg(args ...string) (string, error) {
+	m.t.Helper()
+	out, err := exec.Command(m.bin, args...).CombinedOutput()
+	if bytes.Contains(out, []byte(m.token)) {
+		m.t.Fatalf("pullgate %s printed the token", args[0])
+	}
+	return string(out), err
+}
+
+func (m *mac) must(args ...string) string {
+	m.t.Helper()
+	out, err := m.pg(args...)
+	if err != nil {
+		m.t.Fatalf("pullgate %s: %v\n%s", strings.Join(args, " "), err, out)
+	}
+	return out
+}
+
+// setup runs pullgate setup in a terminal, and types typed at its prompt.
+func (m *mac) setup(typed string, args ...string) (string, error) {
+	m.t.Helper()
+	script := `set timeout 60
+spawn -noecho {*}$argv
+expect {
+  "it is not shown" { sleep 1; send -- "$env(TYPED)\r"; exp_continue }
+  eof
+}
+exit [lindex [wait] 3]`
+	cmd := exec.Command("/usr/bin/expect", append([]string{"-c", script, "--", m.bin, "setup"}, args...)...)
+	cmd.Env = append(os.Environ(), "TYPED="+typed)
+	out, err := cmd.CombinedOutput()
+	if typed != "" && bytes.Contains(out, []byte(typed)) {
+		m.t.Fatal("setup showed what was typed at the prompt of the token")
+	}
+	return string(out), err
+}
+
+func (m *mac) wait(what string, ready func() bool) {
+	m.t.Helper()
+	for end := time.Now().Add(90 * time.Second); !ready(); time.Sleep(200 * time.Millisecond) {
+		if time.Now().After(end) {
+			m.t.Fatalf("timed out: %s", what)
+		}
+	}
+}
+
+// question waits for the question about the commit sha.
+func (m *mac) question(sha string) faketg.Sent {
+	m.t.Helper()
+	var q faketg.Sent
+	m.wait("the question for "+sha, func() bool {
+		for _, s := range m.tg.Messages() {
+			if len(s.Buttons) == 2 && strings.Contains(s.Text, "Full: <code>"+sha+"</code>") {
+				q = s
+				return true
+			}
+		}
+		return false
+	})
+	return q
+}
+
+func (m *mac) message(what string, parts ...string) {
+	m.t.Helper()
+	m.wait("the message "+what, func() bool {
+		for _, s := range m.tg.Messages() {
+			ok := true
+			for _, p := range parts {
+				ok = ok && strings.Contains(s.Text, p)
+			}
+			if ok {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// processes are the processes whose command matches re, as "user pid".
+func processes(t *testing.T, re string) [][2]string {
+	t.Helper()
+	out, err := exec.Command("/bin/ps", "-axo", "user=,pid=,command=").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var found [][2]string
+	for line := range strings.Lines(string(out)) {
+		f := strings.Fields(line)
+		if len(f) > 2 && regexp.MustCompile(re).MatchString(strings.Join(f[2:], " ")) {
+			found = append(found, [2]string{f[0], f[1]})
+		}
+	}
+	return found
+}
+
+const (
+	agentRE  = `^/Library/pullgate/bin/pullgate agent$`
+	listenRE = `^/Library/pullgate/bin/pullgate listen$`
+)
+
+func newMac(t *testing.T) *mac {
+	t.Helper()
+	if os.Geteuid() != 0 || os.Getenv("CI") == "" {
+		t.Skip("needs root, and changes the Mac: only on CI, with sudo")
+	}
+	var b [24]byte
+	_, _ = rand.Read(b[:])
+	m := &mac{t: t, bin: binFile(macRoot), token: "123:" + hex.EncodeToString(b[:])}
+	m.tg = faketg.New(t, m.token)
+	clean := func() {
+		_ = agentJob(macRoot).Stop(context.Background())
+		if err := os.RemoveAll(macRoot); err != nil {
+			t.Error(err)
+		}
+	}
+	clean()
+	t.Cleanup(func() {
+		log, _ := os.ReadFile(logFile(macRoot))
+		if bytes.Contains(log, []byte(m.token)) {
+			t.Error("the log holds the token")
+		}
+		if t.Failed() {
+			t.Logf("agent.log:\n%s", log)
+			for _, s := range m.tg.Messages() {
+				t.Logf("%s: %s", s.Method, s.Text)
+			}
+		}
+		clean()
+	})
+	built := filepath.Join(t.TempDir(), "pullgate")
+	if out, err := exec.Command("go", "build", "-o", built, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	if out, err := exec.Command(built, "install-binary").CombinedOutput(); err != nil {
+		t.Fatalf("install-binary: %v\n%s", err, out)
+	}
+	return m
+}
+
+func writeFile(t *testing.T, p, text string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(p, []byte(text), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(p, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestMacOSEndToEnd: the setup with the token typed in a terminal, the
+// real launchd job, a question, a tap, an apply, a health check that
+// fails with its rollback, and the end of every process.
+func TestMacOSEndToEnd(t *testing.T) {
+	m := newMac(t)
+	const name = "config-repo"
+	at := func(p string) string { return filepath.Join(macRoot, p) }
+	if err := os.Mkdir(at("repo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	remote := testgit.NewAt(t, at("repo"))
+	first := remote.Commit("first", map[string]string{"policy.txt": "good one\n"})
+	applied := at("applied.txt")
+	script := filepath.Join(t.TempDir(), "apply.sh")
+	// It leaves a process in its group behind.
+	writeFile(t, script, `#!/bin/sh
+set -eu
+sleep 98765 >/dev/null 2>&1 &
+cat "$PULLGATE_TREE/policy.txt" >'`+applied+`'
+`, 0o755)
+	args := []string{"--instance", name, "--repo", remote.Bare, "--apply", script,
+		"--owner-id", strconv.Itoa(macOwner), "--chat-id", strconv.Itoa(macOwner), "--api-url", m.tg.URL}
+
+	// Nothing is written after a bad token, and none is shown.
+	if out, err := m.setup("not a token at all", args...); err == nil || !strings.Contains(out, "not a bot token") {
+		t.Fatalf("setup with a bad token: %v\n%s", err, out)
+	}
+	if out, err := m.setup("124:"+strings.Repeat("x", 30), args...); err == nil || !strings.Contains(out, "cannot confirm") {
+		t.Fatalf("setup with the token of no bot: %v\n%s", err, out)
+	}
+	for _, p := range []string{"bot-token", "listener.toml", name + ".toml", name + "-apply"} {
+		if _, err := os.Lstat(at(p)); err == nil {
+			t.Fatalf("%s was written by a setup that failed", p)
+		}
+	}
+	if out, err := m.pg("start"); err == nil {
+		t.Fatalf("start with no setup: %s", out)
+	}
+	if out, err := m.setup(m.token, args...); err != nil {
+		t.Fatalf("setup: %v\n%s", err, out)
+	}
+	if fi, err := os.Stat(at("bot-token")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("the token file: %v %v", fi, err)
+	}
+	if out, err := m.setup(m.token, args...); err == nil || !strings.Contains(out, "is there already") {
+		t.Fatalf("a second setup: %v\n%s", err, out)
+	}
+
+	// check, summary and health, added by hand as the README says.
+	who := at("tmp") // a folder that the check must not read
+	writeFile(t, at("check.sh"), `#!/bin/sh
+set -eu
+if ls '`+who+`' 2>/dev/null || cat '`+at("bot-token")+`' 2>/dev/null; then echo "the check can read files of root"; exit 1; fi
+test -r "$PULLGATE_TREE/policy.txt"
+sleep 87654 >/dev/null 2>&1 &
+`, 0o755)
+	writeFile(t, at("summary.sh"), "#!/bin/sh\necho \"summary by $(id -un), groups $(id -G)\"\n", 0o755)
+	writeFile(t, at("health.sh"), "#!/bin/sh\ngrep -q good '"+applied+"'\n", 0o755)
+	cfg, err := os.ReadFile(at(name + ".toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := strings.Replace("on_failure = \"rollback\"\nhost = \"example-host\"\n"+string(cfg), "[commands]\n",
+		fmt.Sprintf("[commands]\ncheck = [%q]\nsummary = [%q]\nhealth = [%q]\n", at("check.sh"), at("summary.sh"), at("health.sh")), 1)
+	writeFile(t, at(name+".toml"), text, 0o644)
+
+	if out := m.must("doctor"); !strings.Contains(out, "WARN the launchd job") || strings.Contains(out, "FAIL") {
+		t.Fatalf("doctor before the start:\n%s", out)
+	}
+	m.must("start")
+	m.wait("the agent and the listener", func() bool {
+		return len(processes(t, agentRE)) == 1 && len(processes(t, listenRE)) == 1
+	})
+	if p := processes(t, listenRE)[0]; p[0] != "_pullgate" {
+		t.Fatalf("the listener runs as %s", p[0])
+	}
+	if out := m.must("doctor"); strings.Contains(out, "FAIL") || strings.Contains(out, "WARN") {
+		t.Fatalf("doctor after the start:\n%s", out)
+	}
+
+	// The tap of the owner counts, and no other one.
+	q := m.question(first)
+	u, err := user.Lookup("_pullgatecheck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "summary by _pullgatecheck, groups " + u.Gid; !regexp.MustCompile(regexp.QuoteMeta(want)+`(\D|$)`).MatchString(q.Text) || strings.Contains(q.Text, want+" ") {
+		t.Fatalf("no %q (and no other group) in the question:\n%s", want, q.Text)
+	}
+	if left := processes(t, `^sleep 87654$`); len(left) != 0 {
+		t.Fatalf("the check left processes: %v", left)
+	}
+	m.tg.Tap(macOwner+1, macOwner, q.ID, q.Buttons[0].CallbackData)
+	m.wait("the answer to the wrong user", func() bool { return len(m.tg.CallbackAnswers()) > 0 })
+	if m.tg.CallbackAnswers()[0] != listener.Closed {
+		t.Fatalf("the wrong user got %q", m.tg.CallbackAnswers()[0])
+	}
+	if _, err := os.Lstat(applied); err == nil {
+		t.Fatal("apply ran before the tap of the owner")
+	}
+	m.tg.Tap(macOwner, macOwner, q.ID, q.Buttons[0].CallbackData)
+	m.wait("the status of the first commit", func() bool {
+		return strings.Contains(m.must("status", name), "applied:     "+first)
+	})
+	if b, err := os.ReadFile(applied); err != nil || string(b) != "good one\n" {
+		t.Fatalf("applied %q, %v", b, err)
+	}
+	if left := processes(t, `^sleep 98765$`); len(left) != 0 {
+		t.Fatalf("the apply left processes: %v", left)
+	}
+
+	// A health check that fails brings the first commit back.
+	bad := remote.Commit("second", map[string]string{"policy.txt": "bad\n"})
+	m.tg.Say(macOwner, macOwner, "/check", false)
+	q = m.question(bad)
+	m.tg.Tap(macOwner, macOwner, q.ID, q.Buttons[0].CallbackData)
+	m.message("about the rollback", "❌", bad[:7])
+	m.wait("the rollback", func() bool {
+		b, err := os.ReadFile(applied)
+		return err == nil && string(b) == "good one\n"
+	})
+	if out := m.must("status", name); !strings.Contains(out, "applied:     "+first) {
+		t.Fatalf("after the rollback:\n%s", out)
+	}
+
+	m.tg.Say(macOwner, macOwner, "/doctor", false)
+	m.message("of /doctor", "every check of the setup passed")
+	m.tg.Say(macOwner, macOwner, "/help", false)
+	m.message("of /help", "Not on macOS")
+
+	// launchd starts the agent again after a crash, with a new listener:
+	// the old one ends with its pipe.
+	oldAgent, oldListener := processes(t, agentRE)[0], processes(t, listenRE)[0]
+	if out, err := exec.Command("/bin/kill", "-KILL", oldAgent[1]).CombinedOutput(); err != nil {
+		t.Fatalf("kill: %v: %s", err, out)
+	}
+	m.wait("a new agent and a new listener", func() bool {
+		a, l := processes(t, agentRE), processes(t, listenRE)
+		return len(a) == 1 && len(l) == 1 && a[0] != oldAgent && l[0] != oldListener
+	})
+
+	m.must("stop")
+	if a, l := processes(t, agentRE), processes(t, listenRE); len(a)+len(l) != 0 {
+		t.Fatalf("after the stop: %v %v", a, l)
+	}
+	if _, err := os.Lstat(agentJob(macRoot).Path()); err == nil {
+		t.Fatal("the launchd job is still there")
+	}
+	if _, err := os.Lstat(filepath.Join(macos.JobsDir, macos.AgentLabel+".plist")); err == nil {
+		t.Fatal("the file of the job is still there")
+	}
+	if _, err := os.Lstat(at("bot-token")); err != nil {
+		t.Fatal("the stop removed the data")
+	}
+}
