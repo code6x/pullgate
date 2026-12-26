@@ -4,6 +4,7 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -283,19 +284,32 @@ func (m *mac) install(args ...string) (string, error) {
 	return string(out), err
 }
 
-// installLost runs install-macos.sh with an output that nobody reads any
-// more, as after a lost connection.
+// installLost runs install-macos.sh, and reads its output no more from the
+// moment when the installed pullgate said that the release is good, as after
+// a lost connection. The swap comes next.
 func (m *mac) installLost(args ...string) error {
 	m.t.Helper()
 	r, w, err := os.Pipe()
 	if err != nil {
 		m.t.Fatal(err)
 	}
-	_ = r.Close()
-	defer func() { _ = w.Close() }()
 	cmd := exec.Command("/bin/sh", append([]string{"../../install-macos.sh"}, args...)...)
 	cmd.Stdout, cmd.Stderr = w, w
-	return cmd.Run()
+	err = cmd.Start()
+	_ = w.Close()
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	var out strings.Builder
+	for lines := bufio.NewScanner(r); !strings.HasPrefix(out.String(), "verified") && !strings.Contains(out.String(), "\nverified"); {
+		if !lines.Scan() {
+			_ = cmd.Wait()
+			m.t.Fatalf("the installer ended before the swap:\n%s", out.String())
+		}
+		out.WriteString(lines.Text() + "\n")
+	}
+	_ = r.Close()
+	return cmd.Wait()
 }
 
 // firstInstall installs 0.0.1, after each kind of bad release was refused.
@@ -371,7 +385,8 @@ func (m *mac) updates() {
 	if out, err := m.install("--version", "0.0.2", "--from-dir", bad, "--gh", m.gh); err == nil || !strings.Contains(out, "the installed pullgate refused the release") {
 		m.t.Fatalf("an update that the old version refuses: %v\n%s", err, out)
 	}
-	fake := "#!/bin/sh\ncase $1 in\nversion) echo pullgate 0.0.3 ;;\ninstall-binary) cat \"$0\" >" + m.bin + " ;;\n*) echo broken >&2; exit 1 ;;\nesac\n"
+	swapped := filepath.Join(macRoot, "tmp", "swapped") // one line for each install of 0.0.3
+	fake := "#!/bin/sh\ncase $1 in\nversion) echo pullgate 0.0.3 ;;\ninstall-binary) cat \"$0\" >" + m.bin + "; echo >>" + swapped + " ;;\n*) echo broken >&2; exit 1 ;;\nesac\n"
 	var b bytes.Buffer
 	gz := gzip.NewWriter(&b)
 	tw := tar.NewWriter(gz)
@@ -387,6 +402,9 @@ func (m *mac) updates() {
 	}
 	if err := m.installLost(broken...); err == nil {
 		m.t.Fatal("an update that does not start passed, with a lost connection")
+	}
+	if b, err := os.ReadFile(swapped); err != nil || string(b) != "\n\n" {
+		m.t.Fatalf("the broken version was not installed twice: %q, %v", b, err)
 	}
 	if out := m.must("version"); out != "pullgate 0.0.1\n" || len(processes(m.t, agentRE)) != 1 {
 		m.t.Fatalf("after an update that failed with a lost connection: %q, %v", out, processes(m.t, agentRE))

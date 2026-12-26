@@ -40,7 +40,7 @@ root=/Library/pullgate
 bin=$root/bin/pullgate
 label=io.github.code6x.pullgate
 
-# A message that cannot be shown stops nothing.
+# A message that cannot be shown does not stop put_new, which ignores SIGPIPE.
 say() { printf '%s\n' "$*" || :; }
 die() {
 	printf 'install-macos.sh: %s\n' "$*" >&2

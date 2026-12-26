@@ -2304,6 +2304,8 @@ attestation it downloads GitHub CLI, checks it against a SHA-256 in the
 script, and deletes it at the end. Everything of pullgate is in
 `/Library/pullgate`, and only root can change it. Behind a proxy, give it on
 the command line: `sudo https_proxy=http://HOST:PORT sh install-macos.sh`.
+Put no password into it: other users of the Mac can see it while the script
+runs.
 
 **An old macOS.** GitHub CLI does not run on macOS 10.15 and 11. Check the
 release on another computer
