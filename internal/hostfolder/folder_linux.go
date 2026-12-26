@@ -337,22 +337,28 @@ func (f *Folder) checkHost(insts map[string]*Instance, o Options) []error {
 		}
 	}
 	host := [][]string{l.Reboot.Command}
-	for _, p := range f.Catalog.Plugins {
-		if !p.Builtin {
-			host = append(host, []string{p.Path})
-		}
-	}
 	if l.HostCheck != nil {
 		host = append(host, l.HostCheck.Command)
 	}
+	inRecipe := func(p string) bool {
+		return slices.ContainsFunc(slices.Collect(maps.Values(insts)), func(in *Instance) bool {
+			return in.Recipe != nil && within(in.Recipe.Dir(o.RecipeDir), p)
+		})
+	}
+	const why = "a file of a recipe that no NAME" + RecipeSuffix + " names, so nothing would install it. Fix: write the project and version of a recipe of this folder"
 	for _, argv := range host {
 		for _, a := range argv {
 			for _, p := range recipePaths(a, o) {
-				if !slices.ContainsFunc(slices.Collect(maps.Values(insts)), func(in *Instance) bool {
-					return in.Recipe != nil && within(in.Recipe.Dir(o.RecipeDir), p)
-				}) {
-					errs = append(errs, fmt.Errorf("%s: a command of [host_check] or [reboot], or the path of a plugin of plugins.toml, is %q, a file of a recipe that no NAME%s names, so nothing would install it. Fix: write the project and version of a recipe of this folder", ListenerFile, p, RecipeSuffix))
+				if !inRecipe(p) {
+					errs = append(errs, fmt.Errorf("%s: the command of [host_check] or [reboot] has %q, %s", ListenerFile, p, why))
 				}
+			}
+		}
+	}
+	for _, e := range f.Catalog.Plugins {
+		for _, p := range recipePaths(e.Path, o) {
+			if !e.Builtin && !inRecipe(p) {
+				errs = append(errs, fmt.Errorf("%s: %s: path is %q, %s", plugin.File, e.ID, p, why))
 			}
 		}
 	}
@@ -368,8 +374,8 @@ func recipePaths(arg string, o Options) []string {
 		forms = append(forms, filepath.Clean(v))
 	}
 	ends := ":,"
-	if !pathArgRE.MatchString(arg) { // a script: there, a space ends a path
-		ends += " \t\n;&|()<>'\"`"
+	if !pathArgRE.MatchString(arg) || strings.ContainsAny(arg, ";&|<>$\n") || strings.Contains(arg, " "+o.RecipeDir) { // a script: there, a space ends a path
+		ends += "}" + scriptEnds
 	}
 	var out []string
 	for _, a := range forms {
