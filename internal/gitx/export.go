@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 // Limits cap the size of an exported tree.
@@ -263,24 +264,27 @@ func writeOne(r *bufio.Reader, dest string, b entry, made map[string]bool) (targ
 		return "", err
 	}
 	if b.mode == "120000" {
+		if size == 0 {
+			return "", hostile("a symlink has no target. Fix: make the link again in the repo: %q", b.path)
+		}
 		if size > 4096 {
-			return "", fmt.Errorf("the symlink %q is too long", b.path)
+			return "", hostile("the target of a symlink is too long. Fix: make it shorter in the repo: %q", b.path)
 		}
 		buf := make([]byte, size)
 		if _, err := io.ReadFull(r, buf); err != nil {
 			return "", fmt.Errorf("git cat-file: %w", err)
 		}
 		if strings.ContainsRune(string(buf), 0) {
-			return "", fmt.Errorf("the symlink %q holds a NUL", b.path)
+			return "", hostile("the target of a symlink holds a NUL. Fix: make the link again in the repo: %q", b.path)
 		}
 		target = string(buf)
 		if err := os.Symlink(target, full); err != nil {
-			return "", fmt.Errorf("write %q: %w", b.path, err)
+			return "", writeErr(b.path, full, err)
 		}
 	} else {
 		fh, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_EXCL|syscallNoFollow, 0o600) //nolint:gosec // path checked by CheckPath and mkParents
 		if err != nil {
-			return "", fmt.Errorf("write %q: %w", b.path, err)
+			return "", writeErr(b.path, full, err)
 		}
 		_, cerr := io.CopyN(fh, r, size)
 		mode := os.FileMode(0o444)
@@ -303,18 +307,37 @@ func writeOne(r *bufio.Reader, dest string, b entry, made map[string]bool) (targ
 	return target, nil
 }
 
+// writeErr is the error err of making full for the name of the commit, in
+// the new, empty folder of an export. When something is there already, it
+// comes from the commit too: the volume takes both names for one file.
+// That, and a name that the volume cannot have, are problems of the commit:
+// trying again cannot help. Windows has several errors for a name that is
+// there, so this looks.
+func writeErr(name, full string, err error) error {
+	if _, lerr := os.Lstat(full); lerr == nil {
+		return hostile("two names of the commit are the same file on this host, often only the letter case differs. Fix: rename one in the repo: %q", name)
+	}
+	if errors.Is(err, syscall.ENAMETOOLONG) {
+		return hostile("a name or a symlink target is too long for this host. Fix: make it shorter in the repo: %q", name)
+	}
+	if errors.Is(err, syscall.EILSEQ) {
+		return hostile("this host cannot have a file with this name. Fix: rename it in the repo: %q", name)
+	}
+	return fmt.Errorf("write %q: %w", name, err)
+}
+
 // mkParents makes the directories above path inside dest. Each one must
 // be made in this export, so no symlink of the tree can be on the way.
 func mkParents(dest, path string, made map[string]bool) (string, error) {
 	parts := strings.Split(path, "/")
 	dir := dest
-	for _, p := range parts[:len(parts)-1] {
+	for i, p := range parts[:len(parts)-1] {
 		dir = filepath.Join(dir, p)
 		if made[dir] {
 			continue
 		}
 		if err := os.Mkdir(dir, 0o700); err != nil {
-			return "", fmt.Errorf("write %q: %w", path, err)
+			return "", writeErr(strings.Join(parts[:i+1], "/"), dir, err)
 		}
 		made[dir] = true
 	}

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"html"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -45,6 +46,44 @@ func TestMatch(t *testing.T) {
 		}
 	}
 	for _, c := range no {
+		if Match(c[0], c[1]) {
+			t.Errorf("%q must not match %q", c[0], c[1])
+		}
+	}
+}
+
+// On a volume that ignores letter case, a watched path in another case is
+// the same file, so it must give the warning.
+func TestMatchIgnoresCaseOnSuchVolumes(t *testing.T) {
+	defer func(v bool) { foldNames = v }(foldNames)
+	yes := [][2]string{
+		{"ansible.cfg", "Ansible.cfg"}, {"ansible.cfg", "a/ANSIBLE.CFG"}, {"gate/**", "Gate/a"}, {"Gate/**", "gate/a"},
+		{"etc/*/conf", "ETC/x/Conf"}, {"[a-c]x.toml", "BX.toml"}, {"[A-Z]*.toml", "Main.toml"}, {"настройки/**", "Настройки/a"},
+		{"[^A-Z]*", "Foo"}, {"[A-z]x", "_X"}, {"[A-_]*", "bx"},
+		// Other letters that a volume takes for the plain ones.
+		{"ansible.cfg", "an\u017fible.cfg"}, {"kernel", "\u212aernel"}, {"config/**", "con\ufb01g/a"}, {"pass", "pa\u00df"}, {"gate/**", "ga\u200cte/a"},
+	}
+	for _, c := range yes {
+		foldNames = true
+		if !Match(c[0], c[1]) || len(Watched([]string{c[0]}, []string{c[1]})) != 1 {
+			t.Errorf("%q must match %q", c[0], c[1])
+		}
+		if c[0] == "[A-Z]*.toml" {
+			continue // it matches as it is written too
+		}
+		foldNames = false
+		if Match(c[0], c[1]) {
+			t.Errorf("%q must not match %q where the letter case counts", c[0], c[1])
+		}
+	}
+	foldNames = true
+	// The path that a pattern names comes before the odd ones.
+	files := []string{"gate/CON\u200cFIG.toml", "gate/CONFIG.toml", "gate/config.toml", "other", "policy/main.toml"}
+	want := []string{"gate/config.toml", "policy/main.toml", "gate/CON\u200cFIG.toml", "gate/CONFIG.toml"}
+	if got := Watched([]string{"gate/config.toml", "policy/**"}, files); !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	for _, c := range [][2]string{{"gate/**", "gates/a"}, {"ansible.cfg", "ansible_cfg"}, {"etc/*/conf", "ETC/x/y/conf"}, {"[", "x"}} {
 		if Match(c[0], c[1]) {
 			t.Errorf("%q must not match %q", c[0], c[1])
 		}
