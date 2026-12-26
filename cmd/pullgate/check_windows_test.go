@@ -18,44 +18,42 @@ import (
 // NAME=denied when Windows refused the access, NAME=OPEN when it could, and
 // NAME=ERROR for every other error: that proves nothing. ROOT is the
 // protected folder.
+//
+// probe and checkScript use no cmdlet: the first cmdlet of a script makes
+// PowerShell look through all modules of the machine, about 22 seconds in
+// each run of check or summary on a CI runner (issue 235).
 const probe = `
-$sw = [Diagnostics.Stopwatch]::StartNew()
-$age = 'unknown'; try { $age = ([DateTime]::Now - [Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds.ToString('F1') } catch {}
-$marks = "T summary age=$age"
-function T($n) { $script:marks += " $n=" + $sw.Elapsed.TotalSeconds.ToString('F1') }
-[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
-T 'newobject'
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $root = 'ROOT'
-Write-Output ('root=' + ($root -eq (Join-Path $Env:ProgramData 'pullgate')))
-T 'firstoutput'
+[Console]::Out.WriteLine('root=' + ($root -eq [IO.Path]::Combine($Env:ProgramData, 'pullgate')))
 $tree = $Env:PULLGATE_TREE
 function Test-Denied([string]$Name, [scriptblock]$Try) {
-    try { & $Try; Write-Output "$Name=OPEN" } catch {
+    try { & $Try; [Console]::Out.WriteLine("$Name=OPEN") } catch {
         $e = $_.Exception.GetBaseException()
-        if ($e -is [UnauthorizedAccessException]) { Write-Output "$Name=denied" } else { Write-Output "$Name=ERROR $($e.GetType().Name)" }
+        if ($e -is [UnauthorizedAccessException]) { [Console]::Out.WriteLine("$Name=denied") } else { [Console]::Out.WriteLine("$Name=ERROR $($e.GetType().Name)") }
     }
 }
 function Test-Write([string]$Name, [string]$Dir) {
-    Test-Denied $Name { [IO.File]::WriteAllText((Join-Path $Dir 'planted.txt'), 'x') }
+    # Without a folder the write would try another place: that proves nothing.
+    if (-not [IO.Path]::IsPathRooted($Dir)) { [Console]::Out.WriteLine("$Name=ERROR no folder"); return }
+    Test-Denied $Name { [IO.File]::WriteAllText([IO.Path]::Combine($Dir, 'planted.txt'), 'x') }
 }
-$policy = [IO.File]::ReadAllText((Join-Path $tree 'policy.txt')).Trim()
-Write-Output "policy=$policy"
+$policy = [IO.File]::ReadAllText(([IO.Path]::Combine($tree, 'policy.txt'))).Trim()
+[Console]::Out.WriteLine("policy=$policy")
 if ($policy -eq 'nosummary') { exit 7 }
-if ($policy -eq 'last') { Write-Output ('old=' + [IO.File]::ReadAllText((Join-Path $Env:PULLGATE_OLD_TREE 'policy.txt')).Trim()); exit 0 }
-[IO.File]::WriteAllText((Join-Path $Env:TEMP 'mine.txt'), 'x')
-Write-Output 'temp=ok'
+if ($policy -eq 'last') { [Console]::Out.WriteLine('old=' + [IO.File]::ReadAllText([IO.Path]::Combine($Env:PULLGATE_OLD_TREE, 'policy.txt')).Trim()); exit 0 }
+[IO.File]::WriteAllText(([IO.Path]::Combine($Env:TEMP, 'mine.txt')), 'x')
+[Console]::Out.WriteLine('temp=ok')
 # A folder that denies SYSTEM must not stay on the disk.
-$mine = [IO.Directory]::CreateDirectory((Join-Path $Env:TEMP 'mine')).FullName
+$mine = [IO.Directory]::CreateDirectory([IO.Path]::Combine($Env:TEMP, 'mine')).FullName
 [IO.File]::WriteAllText("$mine\big.txt", 'x')
 [void](icacls $mine /inheritance:r /grant:r "*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):(F)" /deny '*S-1-5-18:(OI)(CI)(F)')
-Write-Output "icacls=$LASTEXITCODE"
-T 'icacls'
+[Console]::Out.WriteLine("icacls=$LASTEXITCODE")
 $me = [Security.Principal.WindowsIdentity]::GetCurrent()
-Write-Output ('virtual=' + $me.User.Value.StartsWith('S-1-5-111-'))
-Write-Output ('admin=' + (New-Object Security.Principal.WindowsPrincipal $me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
-Write-Output ('low=' + [bool]((whoami /groups) -match 'S-1-16-4096'))
-Write-Output ('privileges=' + ((((whoami /priv) -match '^Se') -replace ' .*', '') -join ','))
-T 'whoami'
+[Console]::Out.WriteLine('virtual=' + $me.User.Value.StartsWith('S-1-5-111-'))
+[Console]::Out.WriteLine('admin=' + [Security.Principal.WindowsPrincipal]::new($me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+[Console]::Out.WriteLine('low=' + [bool]((whoami /groups) -match 'S-1-16-4096'))
+[Console]::Out.WriteLine('privileges=' + ((((whoami /priv) -match '^Se') -replace ' .*', '') -join ','))
 Test-Denied 'token' { [void][IO.File]::ReadAllBytes("$root\bot-token.dpapi") }
 Test-Denied 'listener' { [void][IO.File]::ReadAllBytes("$root\listener.toml") }
 Test-Denied 'state' { [void][IO.Directory]::GetFileSystemEntries("$root\state") }
@@ -71,30 +69,27 @@ Test-Denied 'delete-tree' { [IO.File]::Delete("$tree\policy.txt") }
 Test-Write 'write-script' $PSScriptRoot
 Test-Write 'write-windows' $Env:SystemRoot
 Test-Write 'write-public' "$Env:SystemDrive\Users\Public"
-T 'denies'
 # Processes that try to live on, in the job and out of it.
 $left = '-NoProfile -Command "Start-Sleep 900 # pullgate-left-behind"'
-try { [void](Start-Process powershell.exe -ArgumentList $left -PassThru); Write-Output 'child=started' } catch { Write-Output 'child=no' }
+# Process.Start uses the shell to start it, as Start-Process does.
+try {
+    if ([Diagnostics.Process]::Start('powershell.exe', $left)) { [Console]::Out.WriteLine('child=started') } else { [Console]::Out.WriteLine('child=no') }
+} catch { [Console]::Out.WriteLine('child=no') }
 try {
     $made = ([wmiclass]'Win32_Process').Create("powershell.exe $left")
-    Write-Output ('wmi=' + $made.ReturnValue)
-} catch { Write-Output 'wmi=no' }
-T 'processes'
-Write-Output $marks
-Write-Output 'end=ok'
+    [Console]::Out.WriteLine('wmi=' + $made.ReturnValue)
+} catch { [Console]::Out.WriteLine('wmi=no') }
+[Console]::Out.WriteLine('end=ok')
 `
 
 // checkScript goes by the text of policy.txt. The examples of
 // contrib/windows follow both scripts.
 const checkScript = `
-$sw = [Diagnostics.Stopwatch]::StartNew()
-$age = 'unknown'; try { $age = ([DateTime]::Now - [Diagnostics.Process]::GetCurrentProcess().StartTime).TotalSeconds.ToString('F1') } catch {}
-function T($n) { [Console]::Out.WriteLine("T check $n age0=$age s=" + $sw.Elapsed.TotalSeconds.ToString('F1')) }
-$policy = [IO.File]::ReadAllText((Join-Path $Env:PULLGATE_TREE 'policy.txt')).Trim()
-if ($policy -eq 'bad') { T 'before-first-cmdlet'; Write-Output "the policy is bad in $Env:PULLGATE_TREE"; T 'after'; exit 1 }
+$policy = [IO.File]::ReadAllText(([IO.Path]::Combine($Env:PULLGATE_TREE, 'policy.txt'))).Trim()
+if ($policy -eq 'bad') { [Console]::Out.WriteLine("the policy is bad in $Env:PULLGATE_TREE"); exit 1 }
 if ($policy -eq 'nothing') { exit 3 }
-if ($policy -eq 'slow') { T 'before-first-cmdlet'; Start-Sleep 600 }
-if ($policy -eq 'memory') { T 'before-first-cmdlet'; $ErrorActionPreference = 'Stop'; $big = New-Object byte[] 1500000000 }
+if ($policy -eq 'slow') { [Threading.Thread]::Sleep(600000) }
+if ($policy -eq 'memory') { $ErrorActionPreference = 'Stop'; $big = [byte[]]::new(1500000000) }
 `
 
 // TestWindowsCheckAndSummary runs check and summary for real: from the
@@ -103,12 +98,6 @@ if ($policy -eq 'memory') { T 'before-first-cmdlet'; $ErrorActionPreference = 'S
 func TestWindowsCheckAndSummary(t *testing.T) {
 	if os.Getenv("CI") == "" {
 		t.Skip("it installs pullgate on this PC, so it runs only on CI")
-	}
-	begin := time.Now()
-	last := begin
-	step := func(name string) {
-		t.Logf("timing: %s took %s (at %s)", name, time.Since(last).Round(100*time.Millisecond), time.Since(begin).Round(100*time.Millisecond))
-		last = time.Now()
 	}
 	exe := filepath.Join(t.TempDir(), "pullgate.exe")
 	if b, err := exec.Command("go", "build", "-ldflags", "-X main.version=900.0.0", "-o", exe, ".").CombinedOutput(); err != nil {
@@ -134,14 +123,10 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 		t.Fatalf("icacls: %v: %s", err, out)
 	}
 	r := newUpdateRig(t, exe, map[string]string{
-		"check": checkScript + strings.NewReplacer("$bad = 0", "T 'encoding'\n$bad = 0", "if ($bad) { exit 1 }", "T 'json'\nif ($bad) { exit 1 }").Replace(example("check.ps1")), "summary": strings.ReplaceAll(probe, "ROOT", root) + example("summary.ps1"),
+		"check": checkScript + example("check.ps1"), "summary": strings.ReplaceAll(probe, "ROOT", root) + example("summary.ps1"),
 		"apply": "[IO.File]::WriteAllText('" + root + "\\applied.txt', $Env:PULLGATE_SHA)\r\nexit 0\r\n",
 	})
 
-	step("build, install, first question")
-	for _, m := range r.tg.Messages() {
-		t.Logf("message: %s", m.Text)
-	}
 	// The start removed what an older agent left.
 	if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("the folder of an older run is still there: %v", err)
@@ -184,17 +169,12 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 		t.Fatalf("a folder of a check is left: %v, %v", left, err)
 	}
 
-	step("checks of the first question")
 	// A failed check: the owner hears why, and there is no question.
 	for _, bad := range []struct{ policy, text string }{{"bad", "the policy is bad in NEW"}, {"json", "data.json: not valid JSON"},
 		{"slow", "timed out after 45s"}, {"memory", "OutOfMemoryException"}} {
 		r.commit(bad.policy)
 		if m := r.wait("the failed check", "The check of"); len(m.Buttons) != 0 || !strings.Contains(m.Text, bad.text) {
 			t.Fatalf("the message of a failed check: %d buttons, %s", len(m.Buttons), m.Text)
-		}
-		step("failed check " + bad.policy)
-		for _, m := range r.tg.Messages()[r.seen:] {
-			t.Logf("message: %s", m.Text)
 		}
 		r.noQuestion()
 	}
@@ -208,26 +188,20 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 	})
 	r.noQuestion()
 
-	step("exit 3")
 	// A summary that fails: the question says so.
 	r.commit("nosummary")
 	r.wait("the question without its summary", "The summary command failed")
 
-	step("nosummary")
 	good := r.commit("good")
 	ask = r.wait("the question after a good check", "policy=good")
-	step("good question")
-	t.Logf("message: %s", ask.Text)
 	r.tg.Tap(updateOwner, updateOwner, ask.ID, ask.Buttons[0].CallbackData)
 	r.until("the apply", 2*time.Minute, func() bool {
 		b, err := os.ReadFile(filepath.Join(r.root, "applied.txt"))
 		return err == nil && string(b) == good
 	})
 
-	step("apply")
 	r.commit("last")
 	r.wait("the question with the old tree", "old=good")
-	step("last")
 
 	out, err := exec.Command(r.exe, "doctor").CombinedOutput()
 	if err != nil || !strings.Contains(string(out), "works on Windows: check and summary scripts") {
@@ -235,7 +209,6 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 	}
 	r.say("/doctor")
 	r.wait("/doctor", "OK: the instance config")
-	step("doctor")
 }
 
 // commit pushes a commit with the policy, and asks the agent to look.
@@ -248,6 +221,9 @@ func (r *updateRig) commit(policy string) string {
 	sha := r.remote.Commit("policy "+policy, map[string]string{"policy.txt": policy + "\n", "data.json": data})
 	protectRemoteOwner(r.t, r.remote.Bare)
 	time.Sleep(11 * time.Second) // the listener takes one /check in 10 seconds
+	// The agent takes one a minute: a dropped /check would leave the commit
+	// to the fetch of the next minute.
+	r.forgetCheck("config-repo")
 	r.say("/check")
 	return sha
 }

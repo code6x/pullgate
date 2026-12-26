@@ -361,9 +361,16 @@ func (r *updateRig) updateTaskGone() {
 func (r *updateRig) resetGap() {
 	r.t.Helper()
 	time.Sleep(10 * time.Second)
-	dir := state.Dir{Path: filepath.Join(r.root, "state", "_update")}
+	r.forgetCheck("_update")
+}
+
+// forgetCheck removes the time of the last check from the state of name,
+// so the agent takes the next one now.
+func (r *updateRig) forgetCheck(name string) {
+	r.t.Helper()
+	dir := state.Dir{Path: filepath.Join(r.root, "state", name)}
 	var lock *os.File
-	r.until("the lock of the updates", time.Minute, func() bool {
+	r.until("the lock of "+name, time.Minute, func() bool {
 		var err error
 		lock, err = dir.Lock(false)
 		return err == nil
@@ -374,7 +381,7 @@ func (r *updateRig) resetGap() {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	st := map[string]any{}
+	st := map[string]json.RawMessage{} // the other values stay as they are
 	if err := json.Unmarshal(b, &st); err != nil {
 		r.t.Fatal(err)
 	}
