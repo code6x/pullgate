@@ -283,6 +283,21 @@ func (m *mac) install(args ...string) (string, error) {
 	return string(out), err
 }
 
+// installLost runs install-macos.sh with an output that nobody reads any
+// more, as after a lost connection.
+func (m *mac) installLost(args ...string) error {
+	m.t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	_ = r.Close()
+	defer func() { _ = w.Close() }()
+	cmd := exec.Command("/bin/sh", append([]string{"../../install-macos.sh"}, args...)...)
+	cmd.Stdout, cmd.Stderr = w, w
+	return cmd.Run()
+}
+
 // firstInstall installs 0.0.1, after each kind of bad release was refused.
 func (m *mac) firstInstall() {
 	m.t.Helper()
@@ -363,18 +378,29 @@ func (m *mac) updates() {
 	if err := errors.Join(tw.WriteHeader(&tar.Header{Name: "pullgate", Mode: 0o755, Size: int64(len(fake))}), func() error { _, err := io.WriteString(tw, fake); return err }(), tw.Close(), gz.Close()); err != nil {
 		m.t.Fatal(err)
 	}
-	if out, err := m.install("--version", "0.0.3", "--from-dir", m.release("0.0.3", b.Bytes()), "--gh", m.gh); err == nil || !strings.Contains(out, "the old version runs") {
+	broken := []string{"--version", "0.0.3", "--from-dir", m.release("0.0.3", b.Bytes()), "--gh", m.gh}
+	if out, err := m.install(broken...); err == nil || !strings.Contains(out, "the old version runs") {
 		m.t.Fatalf("an update that does not start: %v\n%s", err, out)
 	}
 	if out := m.must("version"); out != "pullgate 0.0.1\n" || len(processes(m.t, agentRE)) != 1 {
 		m.t.Fatalf("after an update that failed: %q, %v", out, processes(m.t, agentRE))
 	}
+	if err := m.installLost(broken...); err == nil {
+		m.t.Fatal("an update that does not start passed, with a lost connection")
+	}
+	if out := m.must("version"); out != "pullgate 0.0.1\n" || len(processes(m.t, agentRE)) != 1 {
+		m.t.Fatalf("after an update that failed with a lost connection: %q, %v", out, processes(m.t, agentRE))
+	}
 	old := processes(m.t, agentRE)[0]
-	if out, err := m.install("--version", "0.0.2", "--from-dir", m.release("0.0.2", nil), "--gh", m.gh); err != nil || !strings.Contains(out, "Updated pullgate to 0.0.2, and it runs") {
+	good := []string{"--version", "0.0.2", "--from-dir", m.release("0.0.2", nil), "--gh", m.gh}
+	if out, err := m.install(good...); err != nil || !strings.Contains(out, "Updated pullgate to 0.0.2, and it runs") {
 		m.t.Fatalf("update: %v\n%s", err, out)
 	}
 	if a := processes(m.t, agentRE); m.must("version") != "pullgate 0.0.2\n" || len(a) != 1 || a[0] == old {
 		m.t.Fatalf("after the update: %v", a)
+	}
+	if err := m.installLost(good...); err != nil || len(processes(m.t, agentRE)) != 1 {
+		m.t.Fatalf("a good install with a lost connection: %v, %v", err, processes(m.t, agentRE))
 	}
 }
 

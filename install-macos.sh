@@ -40,7 +40,8 @@ root=/Library/pullgate
 bin=$root/bin/pullgate
 label=io.github.code6x.pullgate
 
-say() { printf '%s\n' "$*"; }
+# A message that cannot be shown stops nothing.
+say() { printf '%s\n' "$*" || :; }
 die() {
 	printf 'install-macos.sh: %s\n' "$*" >&2
 	exit 1
@@ -226,7 +227,7 @@ put_new() {
 	fi
 	# From here on, a Ctrl-C or a lost connection does not stop the script:
 	# the old program must come back when the new one does not start.
-	trap '' HUP INT TERM
+	trap '' HUP INT TERM PIPE
 	"$tmp/pullgate" install-binary || die "the new pullgate was not installed. Fix: read the error above"
 	if [ -z "$loaded" ]; then
 		say "Installed pullgate $version in $bin."
@@ -297,6 +298,7 @@ main() {
 			--write-out '%{redirect_url}' "https://github.com/$repo/releases/latest") ||
 			die "cannot ask GitHub for the newest release. Fix: check the network, or give --version"
 		version=${latest##*/v}
+		[ -n "$version" ] || die "GitHub did not name the newest release. Fix: give --version"
 	fi
 	case $version in *[!0-9.]*) usage "the version is not X.Y.Z (without a v)" ;; esac
 	printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || usage "the version is not X.Y.Z (without a v)"

@@ -51,7 +51,12 @@ func main() {
 	// pullgate sets the mode of its own files itself. 022 is what the
 	// owner's apply command expects (DESIGN.md section 11).
 	syscall.Umask(0o022)
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	sigs := []os.Signal{syscall.SIGTERM}
+	// install-macos.sh ignores Ctrl-C while it swaps the program.
+	if !signal.Ignored(syscall.SIGINT) {
+		sigs = append(sigs, syscall.SIGINT)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), sigs...)
 	defer stop()
 	if err := runMacOS(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "pullgate:", err)
@@ -121,8 +126,11 @@ func runMacOS(ctx context.Context, args []string, out, errOut io.Writer) error {
 		if err := agentJob(macRoot).Start(ctx); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(out, "Started. pullgate also starts at each boot. Its log: "+logFile(macRoot))
-		return err
+		// The agent runs. A lost terminal must not look like a failed start:
+		// install-macos.sh would put the old version back.
+		signal.Ignore(syscall.SIGPIPE)
+		_, _ = fmt.Fprintln(out, "Started. pullgate also starts at each boot. Its log: "+logFile(macRoot))
+		return nil
 	case "stop":
 		if err := agentJob(macRoot).Stop(ctx); err != nil {
 			return err

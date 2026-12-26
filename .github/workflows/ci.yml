@@ -55,7 +55,8 @@ jobs:
           if ! /usr/bin/python3 -c 'import yaml' || [ ! -x /usr/bin/sqlite3 ]; then
             sudo apt-get update && sudo apt-get install -y python3-yaml sqlite3
           fi
-      - run: go test -race ./...
+      # contrib/recipes alone takes about 10 minutes with -race.
+      - run: go test -race -timeout 20m ./...
       - name: Build static binaries
         run: |
           for arch in amd64 arm64; do
@@ -140,15 +141,14 @@ jobs:
           go-version: stable # the Go of the release
       - name: The TLS check of the patched Intel build
         if: runner.arch == 'X64'
+        timeout-minutes: 5
         # The tests of Go itself, with the patch (internal/macosbuild): macOS
         # checks good chains, expired certificates and wrong names. They need
         # the test root of Go in the System keychain, else they are skipped.
         run: |
-          set -euo pipefail
-          sudo security authorizationdb write com.apple.trust-settings.admin allow
+          set -euxo pipefail
           sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain \
             "$(go env GOROOT)/src/crypto/x509/platform_root_cert.pem"
-          sudo security authorizationdb remove com.apple.trust-settings.admin
           overlay="$(go run ./cmd/macos-build overlay "$RUNNER_TEMP/overlay")"
           go test -overlay "$overlay" -count=1 -v -run '^(TestPlatformVerifier|TestHybridPool)$' crypto/x509 | tee "$RUNNER_TEMP/tls.txt"
           for t in TestPlatformVerifier TestHybridPool; do
