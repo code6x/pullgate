@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.19.2](https://github.com/code6x/pullgate/compare/v0.19.1...v0.19.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* a command from the bot's menu works in a group ([#270](https://github.com/code6x/pullgate/issues/270)) ([148f0da](https://github.com/code6x/pullgate/commit/148f0daa60d9fecdacba512f332313b781406fdd))
+* **windows:** apply and health can run programs ([#271](https://github.com/code6x/pullgate/issues/271)) ([1312e1b](https://github.com/code6x/pullgate/commit/1312e1bb7ee1dfc3e0124c18bdb83a4c371f4c40))
+
+## [0.19.1](https://github.com/code6x/pullgate/compare/v0.19.0...v0.19.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **windows:** check and summary work where INTERACTIVE is in a local group ([#267](https://github.com/code6x/pullgate/issues/267)) ([14a8eb4](https://github.com/code6x/pullgate/commit/14a8eb405ee00108756d465ce8205ecfe009ca0f))
+
 ## [0.19.0](https://github.com/code6x/pullgate/compare/v0.18.0...v0.19.0) (2026-12-26)
 
 
