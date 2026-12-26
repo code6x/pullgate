@@ -43,6 +43,14 @@ func NewWindows(cfg *config.Instance, root, git string, log *slog.Logger, out io
 	}, nil
 }
 
+// seeLog: the agent keeps no log on Windows.
+const seeLog = "Fix: run pullgate doctor on the PC."
+
+const listenerLog = "that the pullgate task runs"
+
+// runLog: the agent keeps no log on Windows.
+func runLog(string) string { return "Fix: run <code>pullgate doctor</code> on the PC." }
+
 func (e *Env) takeAuto() (*spool.Approval, error) { return nil, nil }
 
 func (e *Env) runApplyCommand(ctx context.Context, argv []string, c cmdEnv, out io.Writer) error {

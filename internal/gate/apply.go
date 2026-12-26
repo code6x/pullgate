@@ -390,9 +390,7 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 	now := e.now()
 	q := st.Remove(i) // the code works once
 	if now.Before(q.Asked) || !now.Before(q.Expires) {
-		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-			st.SetMark(q.SHA, state.MarkExpired, now)
-		}
+		e.markExpired(st, q, now)
 		if q.Reapply {
 			e.resendDrift() // the next drift run sends the button again
 		}
@@ -530,8 +528,9 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 	}
 	defer t.remove()
 
+	e.dropSummary()
 	wasBroken := st.Broken
-	report, err := e.tryApply(ctx, t, "apply", sha, old, failedSHA(st), false, false)
+	report, err := e.tryApply(ctx, t, "apply", sha, old, failedSHA(st), dep, false, false)
 	if stopped(ctx, err) {
 		return "", err // in_progress stays: the next start pauses
 	}
@@ -541,6 +540,12 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 	return e.finishApply(ctx, st, t, q.ID, sha, old, report, err, wasBroken, false)
 }
 
+// retries says whether decide asks again about a SHA with m.Tries failed
+// tries, when its mark is "failed".
+func (e *Env) retries(st *state.State, m *state.Mark) bool {
+	return m.Tries > 0 && st.Broken == nil && e.Cfg.OnFailure == config.OnFailureRollback && m.Tries < e.Cfg.Limits.MaxFailedTries
+}
+
 // notStarted ends an Apply that failed with err before in_progress was
 // saved: no command ran. The question is gone and its code is used, so
 // the mark "asked" is removed (else no later run asks this commit again),
@@ -548,7 +553,7 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 // a new tap (in mode = "auto", a new run). It returns err.
 func (e *Env) notStarted(st *state.State, q state.Question, err error) error {
 	if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-		if m.Tries > 0 && st.Broken == nil && e.Cfg.OnFailure == config.OnFailureRollback && m.Tries < e.Cfg.Limits.MaxFailedTries {
+		if e.retries(st, m) {
 			// It failed before: decide asks it again by this mark, and
 			// its tries still count for max_failed_tries.
 			m.Mark = state.MarkFailed
@@ -655,7 +660,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		}
 		e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeRollingBack})
 		e.emit(sink.RollbackStarted, sink.Data{SHA: old, OldSHA: sha, Deployment: rdep})
-		_, rerr := e.tryApply(ctx, t, "rb", old, sha, sha, true, false)
+		_, rerr := e.tryApply(ctx, t, "rb", old, sha, sha, rdep, true, false)
 		if stopped(ctx, rerr) {
 			return "", rerr
 		}
@@ -745,10 +750,11 @@ func stopped(ctx context.Context, err error) bool {
 }
 
 // tryApply exports fresh trees and runs apply, then health. Outside a
-// rollback, apply gets a report file; report is its text for the
-// message (DESIGN.md section 11), "" when it is empty.
+// rollback, apply gets a report file and a summary file; report is the
+// text of both for the message (DESIGN.md section 11), "" when they are
+// empty. The summary also goes to its record for the deployment dep.
 // With reapply, sha and old are the same applied SHA (DESIGN.md section 25).
-func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed string, rollback, reapply bool) (report string, err error) {
+func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed, dep string, rollback, reapply bool) (report string, err error) {
 	p, err := e.prepare(ctx, t, tag, sha, old)
 	if err != nil {
 		return "", fmt.Errorf("prepare: %w", err)
@@ -756,25 +762,32 @@ func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed stri
 	p.env.Failed = failed
 	p.env.Rollback = rollback
 	p.env.Reapply = reapply
+	var madeSummary os.FileInfo
+	summary := ""
 	if !rollback {
 		p.env.Report = filepath.Join(t.dir, tag+"-report")
-		f, err := os.OpenFile(p.env.Report, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		made, err := makeFile(p.env.Report)
 		if err != nil {
 			return "", fmt.Errorf("prepare: make the report file: %w", err)
 		}
-		made, serr := f.Stat()
-		_ = f.Close()
-		if serr != nil {
-			return "", fmt.Errorf("prepare: the report file: %w", serr)
+		defer func() { report = strings.Trim(summary+"\n"+e.readReport(p.env.Report, made), "\n") }()
+		p.env.Summary = filepath.Join(t.dir, tag+"-summary")
+		if madeSummary, err = makeFile(p.env.Summary); err != nil {
+			// The summary never changes the apply.
+			e.Log.Warn("make the summary file of apply; this apply has no summary", "err", err)
+			p.env.Summary = ""
 		}
-		defer func() { report = e.readReport(p.env.Report, made) }()
 	}
-	if err := e.runRoot(ctx, "apply", e.Cfg.Commands.Apply, p.env); err != nil {
+	err = e.runRoot(ctx, "apply", e.Cfg.Commands.Apply, p.env)
+	if madeSummary != nil && !stopped(ctx, err) {
+		summary = summaryText(e.takeSummary(p.env.Summary, madeSummary, sha, dep))
+	}
+	if err != nil {
 		return "", stagedOr(err, len(e.Cfg.Commands.Reboot) > 0, reapply)
 	}
 	if argv := e.Cfg.Commands.Health; len(argv) > 0 {
 		h := p.env
-		h.Report = "" // the report file is for apply only
+		h.Report, h.Summary = "", "" // both files are for apply only
 		if err := e.runRoot(ctx, "health", argv, h); err != nil {
 			return "", err
 		}
@@ -782,34 +795,85 @@ func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed stri
 	return "", nil
 }
 
+// takeSummary reads the summary file of apply, checks it, writes it to its
+// record and returns it. A missing, too large or broken one is nil: it is
+// dropped with one log line that never holds text of the file. It never
+// changes the apply.
+func (e *Env) takeSummary(path string, made os.FileInfo, sha, dep string) *state.Summary {
+	b, _, err := readMade(path, made, state.MaxSummaryFile)
+	if len(b) == 0 && (err == nil || errors.Is(err, fs.ErrNotExist)) {
+		return nil // apply wrote none
+	}
+	var s *state.Summary
+	if err == nil {
+		s, err = state.ParseSummary(b)
+	}
+	if err == nil {
+		err = e.Dir.SaveApplySummary(state.ApplySummary{SHA: sha, Deployment: dep, At: e.now(), Summary: *s})
+	}
+	if err != nil {
+		e.Log.Warn("the summary of apply is dropped; the apply goes on", "sha", sha, "err", err)
+		return nil
+	}
+	return s
+}
+
+// dropSummary removes the summary of the apply before, when a new apply
+// starts. A record that stays names its own commit and deployment.
+func (e *Env) dropSummary() {
+	if err := e.Dir.DropApplySummary(); err != nil {
+		e.Log.Warn("remove the summary of the apply before", "err", err)
+	}
+}
+
+// makeFile makes an empty file for apply (root's, 0600).
+func makeFile(path string) (os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // in root's own trees directory
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return f.Stat()
+}
+
+// errNotMade: the file is not the one that root made.
+var errNotMade = errors.New("it is not the file that pullgate made")
+
+// readMade reads a file of makeFile after apply: only the same file that
+// root made (made), not a link and not another file put in its place (a
+// hard link to another file has another inode). more says that it is
+// longer than max; then b is its first max+1 bytes.
+func readMade(path string, made os.FileInfo, max int64) (b []byte, more bool, err error) {
+	f, err := os.OpenFile(path, reportReadFlags, 0) //nolint:gosec // root made this file in its own trees directory
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = f.Close() }()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || !os.SameFile(fi, made) {
+		return nil, false, errNotMade
+	}
+	b, err = io.ReadAll(io.LimitReader(f, max+1))
+	return b, int64(len(b)) > max, err
+}
+
 // maxReport is the most bytes of the report file that root reads.
 const maxReport = 64 << 10
 
-// readReport reads the report file of apply: the same file that root
-// made (made), not a link, at most maxReport bytes. A file that cannot be read is logged and
-// shown as a short note; it never stops the report of the apply.
+// readReport reads the report file of apply, at most maxReport bytes. A
+// file that cannot be read is logged and shown as a short note; it never
+// stops the report of the apply.
 func (e *Env) readReport(path string, made os.FileInfo) string {
-	f, err := os.OpenFile(path, reportReadFlags, 0) //nolint:gosec // root made this file in its own trees directory
-	if errors.Is(err, fs.ErrNotExist) {
+	b, truncated, err := readMade(path, made, maxReport)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return "" // apply removed it: no report
-	}
-	if err != nil {
-		e.Log.Warn("read the report file of apply", "err", err)
-		return "(The report file of apply could not be read. See the journal.)"
-	}
-	defer func() { _ = f.Close() }()
-	// Only the file that root made: not a link, not another file put in
-	// its place (a hard link to another file has another inode).
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || !os.SameFile(fi, made) {
+	case errors.Is(err, errNotMade):
 		e.Log.Warn("the report file of apply is not the file that root made", "path", path)
 		return "(The report file of apply is not the file that pullgate made, so it is not shown.)"
-	}
-	b, err := io.ReadAll(io.LimitReader(f, maxReport+1))
-	if err != nil {
+	case err != nil:
 		e.Log.Warn("read the report file of apply", "err", err)
-		return "(The report file of apply could not be read. See the journal.)"
+		return "(The report file of apply could not be read. " + seeLog + ")"
 	}
-	truncated := len(b) > maxReport
 	if truncated {
 		b = b[:maxReport]
 	}
@@ -871,10 +935,14 @@ func (e *Env) withHost(ctx context.Context, text string) (full string, shown fun
 	return text + "\n" + l, shown
 }
 
-// withReport adds the report of apply to a message.
+// withReport adds the summary and the report of apply to a message. When
+// the message would be too long, the names of the summary stay out.
 func withReport(text, report string) string {
 	if report == "" {
 		return text
+	}
+	if message.Len(text)+message.Len(report)+reportHead > message.Limit {
+		report = countsOnly(report)
 	}
 	return text + "\n" + report
 }

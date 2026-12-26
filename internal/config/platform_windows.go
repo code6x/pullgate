@@ -8,9 +8,21 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/BurntSushi/toml"
+
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/winsecure"
 )
+
+// DefaultListenerUser and DefaultCheckUser have no use on Windows, where
+// the agent holds the listener.
+const (
+	DefaultListenerUser = "pullgate"
+	DefaultCheckUser    = "pullgate-check"
+)
+
+func validateKeys(*Instance, toml.MetaData) error         { return nil }
+func validateListenerKeys(*Listener, toml.MetaData) error { return nil }
 
 func validatePlatform(c *Instance) error {
 	if c.Promotion != nil {

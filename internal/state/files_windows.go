@@ -220,6 +220,17 @@ type fileDispositionInfo struct {
 	DeleteFile bool
 }
 
-// readPrivateFile reads a small private file. Windows has no drift
-// report; the state file checks apply.
-func readPrivateFile(path string, _ int64) ([]byte, error) { return readStateFile(path) }
+// readPrivateFile reads a small private file of at most max bytes, with the
+// checks of the state file.
+func readPrivateFile(path string, max int64) ([]byte, error) {
+	f, err := openStateFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err == nil && int64(len(b)) > max {
+		return nil, fmt.Errorf("%s is larger than %d bytes. Fix: remove it", path, max)
+	}
+	return b, err
+}

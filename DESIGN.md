@@ -131,6 +131,7 @@ can be less strict; each example sets what its `apply` needs.
 | `/etc/systemd/system/pullgate-boot@.service` | root, 0644 | health after the boot; enabled only with `[commands] reboot` (section 10) |
 | `/var/lib/pullgate/NAME/auto-approval` | root, 0600 | the approval that `auto` mode writes (section 13) |
 | `/var/lib/pullgate/NAME/decision.json` | root, 0600 | the last decision that root took: action, SHA, the approver's name, channel, time (section 13) |
+| `/var/lib/pullgate/NAME/apply-summary.json` | root, 0600 | the summary that the last apply wrote, after root's checks: counts and names of steps (section 11) |
 | `/var/lib/pullgate/NAME/trees/` | root, 0711 | the trees of one process (section 6) |
 | `/var/lib/pullgate/NAME/drift/` | root, 0700 | the drift folder; `pullgate run` makes it (section 25) |
 | `/var/lib/pullgate/NAME/drift/last.json` | root, 0600 | the drift record: the last drift run and the last drift notice (section 25) |
@@ -1240,11 +1241,60 @@ They run with an empty environment plus:
   shown as code (section 12), at most 1500 characters in all; a last line
   says how many lines were left out. A missing or empty file adds
   nothing. `health` does not get the file.
+- `PULLGATE_SUMMARY_FILE`: only for `apply`, and not in a rollback. The
+  path of an empty file, made and read like the report file, where
+  `apply` may write a short summary of what it did ("The summary of an
+  apply", below). The `summary` command does not get it: that one makes
+  the text of the question.
 
 **In a rollback**, `PULLGATE_SHA` and `PULLGATE_TREE` are the last good SHA
 and its tree; `PULLGATE_OLD_SHA` and `PULLGATE_OLD_TREE` are the SHA that
 just failed and its tree; `PULLGATE_CHANGED_FILES` lists the paths that
 differ between them. So `apply` must be safe to run again on an older tree.
+
+**The summary of an apply** (code6x/pullgate#153). The report file is
+free text for the owner. The summary is a small, fixed form, so that it
+can be shown to more readers. `apply` writes one JSON object to
+`PULLGATE_SUMMARY_FILE`, into the file that is there (not a new file with
+a rename):
+
+```json
+{"version": 1, "ok": 12, "changed": 2, "failed": 1, "skipped": 4,
+ "changed_steps": ["web : install the config"], "failed_steps": ["db : start"]}
+```
+
+- `version` (1) and the four counts are required; a count is a whole
+  number from 0 to 1000000. The two lists are optional: at most 20 names
+  each, and none when the count is 0.
+- A name is one line of 1 to 100 characters of plain text, with no control
+  or invisible character. Root does not repair a name: a wrong one makes
+  the whole summary bad.
+- The file is at most 4 KiB. There is no key for a reason, a value, a diff
+  or the text of an error, and an unknown key makes the summary bad.
+- **The recipe writes only what every reader may see.** Root checks the
+  form; it cannot know that a name holds a secret. A name must be text that
+  the recipe or the repo chose, never output of a program.
+
+After `apply` (also when it failed), and before `health`, root reads the
+file with the checks of the report file and writes a good summary to
+`/var/lib/pullgate/NAME/apply-summary.json`, with the SHA, the time and the
+deployment of the apply (section 28). The record of the apply before is
+removed when a new apply starts. A summary that is too large, broken or
+not the file of root is dropped with one log line, which never holds text
+of the file. An empty or missing file is no summary, and no log line. **A
+summary never changes the result of the apply**, and nothing that pullgate
+decides reads it. A rollback gives no summary: the record stays that of
+the failed apply.
+
+Who sees it: the `applied`, `failed` or "staged" message has the counts
+and, of each list, the first names (at most 5, and at most about 500
+characters), each as code (section 12), before the report lines. After a
+reboot (section 10), only the "staged" message had them. A message that would be too long (section
+12) keeps the counts without the names. `pullgate
+status NAME` shows the counts and every name; `/status` only the counts
+(section 13). With `summary = true` in a `[[sink]]` (off by default), the
+events of that sink have it too, for example for GitHub, where everyone
+who can read the repo reads it (sections 22 and 28).
 
 Their working directory is `PULLGATE_TREE`. Their umask is 022. Each has a timeout
 (`check_timeout`, `apply_timeout`); on timeout the whole process group is
@@ -1522,6 +1572,10 @@ with the approver's name from `listener.toml`, never an ID of a
 channel. It is only a record: root writes it after the state, logs an
 error to write it and goes on; a record that cannot be read is shown on
 the line, and names nobody in a reply or an event.
+After an apply that wrote a good summary (section 11), the line `summary:`
+has its counts, its commit and its time. On the host, `pullgate status`
+then also prints each name (`failed step:`, `changed step:`); `/status`
+does not, because its message keeps only the last lines.
 In the phase `boot` or `boot-rollback` (section 10), the line `in
 progress:` says "waiting for the reboot since TIME (staged SHA)", or,
 after the boot, "booted; health after the boot runs, or has not run
@@ -2934,13 +2988,28 @@ post nothing. A create has `ref` = the full SHA, the environment,
 for CI), `production_environment: false`, `transient_environment: false`,
 and no payload. Statuses keep `auto_inactive` (true). Each description is
 fixed text of at most 140 characters: never output of a command, never a
-host name. The one exception is the approver: the create of an apply and
+host name. There are two exceptions. The first is the summary (below). The
+second is the approver: the create of an apply and
 its status `in_progress` end with ", approved by NAME" when the event
 `apply_started` names an approver ("pullgate apply, approved by
 second-admin"). The plugin sends the name only when it has the form of an
 approver name of `listener.toml` (`[a-z0-9][a-z0-9-]{0,31}`); else it
 leaves it out. Everyone who can read the deployments of the repo reads
 the name: for a public repo, everyone.
+
+**The summary of an apply** (off by default). With `summary = true` in
+the `[[sink]]` (section 28), the status that ends the apply (`applied`,
+`failed`, `broken` after a fix forward) also has the counts of the
+summary that the recipe wrote and root checked (section 11), and the names
+of the failed steps: "held: the host may be in a half state; ok 5, changed 2,
+failed 1, skipped 0: db : start". The names of the changed steps are not
+sent: GitHub shows only this one line, and they do not fit. The plugin
+checks the summary again, writes `_` for `@`, `#` and `://` (so a name is
+no mention and no full link), and cuts the line at 140 characters. When GitHub refuses the text
+(`422`), it sends the status again with the fixed text only. The token
+needs no new right. Everyone who can read the deployments of the repo
+reads the summary: for a public repo, everyone. The old `[github]` block
+has no such key.
 
 **The remote id.** The plugin answers a remote id for the deployment of
 the event (section 28): `ID@TAG/STATE`. `ID` is GitHub's deployment id.
@@ -3385,8 +3454,11 @@ YAML as data: which playbooks may run, which vars keys changed (values
 only with `show_values = true`), and `WARN: ` lines for code that
 Ansible loads from the tree. `apply` checks again as root, uses a private
 temporary folder and its own `ANSIBLE_CONFIG`, runs `--check --diff`
-first, then the real run; never `ansible-galaxy`. The template sets
-`on_failure = "pause"`.
+first, then the real run; never `ansible-galaxy`. Its summary (section
+11) has the counts of the play recap and task names as the YAML files of
+the commit write them, never text of Ansible's output: Ansible fills in
+the variables of a task name too. The template sets `on_failure =
+"pause"`.
 
 `flux` ([contrib/recipes/flux/](contrib/recipes/flux/README.md)): Flux
 on Kubernetes. The gated `GitRepository` and its `Kustomization` objects
@@ -4043,6 +4115,7 @@ service. An instance names its sinks in `/etc/pullgate/NAME.toml`:
 name = "hooks"                                 # the local name: [a-z0-9][a-z0-9-]{0,31}, not seq or kick
 plugin = "code6x.pullgate/sink-http"           # an id of the catalog, type sink
 secret_file = "/etc/pullgate/NAME.hooks-secret" # optional: owned by the sink's user, 0600
+summary = false                                # optional: true adds the summary of an apply
 [sink.settings]                                # sent to the plugin as they are (JSON, at most 4 KiB)
 url = "https://hooks.example.com/pullgate"
 ```
@@ -4065,7 +4138,18 @@ path or `file:`), `sha`, `old_sha`,
 whose decision root took. It is the label that the owner chose in
 `listener.toml`, never the person's ID in a channel, and it is empty for
 `mode = "auto"`. The data never holds
-the output of a command, a secret, or a path of the host.
+the output of a command (but for the names in `summary`, below), a
+secret, or a path of the host.
+
+`summary` is in the data only for a sink with `summary = true` (off by
+default), and only in `applied`, `failed` and `broken` (after a fix
+forward): the counts and the names of the changed and the failed steps,
+as the recipe wrote them for this apply and root checked them (section
+11). Root puts it only in the queue of that sink, and `pullgate deliver`
+takes it out of an event that waited when the owner turned it off. A rollback has none: its
+events, and `broken` after a failed rollback, never have the summary of
+another deployment. With no good summary the event goes out without one.
+Who can read what the sink posts can read these names.
 
 | event | when | `sha`, `old_sha` | `deployment`, `outcome`, `cdevent` |
 |---|---|---|---|
@@ -6469,3 +6553,139 @@ check fails with that reason, and `/doctor` says so.
 recipes, sinks, plugins, drift reports, a manager instance, `check` and
 `summary` on a PC in a domain, and the level `signed` (its decisions are refused: the sign counts are not built for
 Windows). `/help` and `pullgate doctor` say what works.
+
+## macOS
+
+This section says what differs from Linux. What it does not name works as
+on Linux, and most of it is the same code (files with the build tag
+`unix`). The macOS parts are built in steps. A release holds a macOS build
+only when install, update and `doctor` work there.
+
+### The service
+
+One launchd job, `/Library/LaunchDaemons/io.github.code6x.pullgate.plist`,
+runs `pullgate agent` as root. launchd starts it at boot, with nobody
+signed in, and again when it ends (`RunAtLoad`, `KeepAlive`). The agent has
+a loop for each instance, as on Windows: it looks at the spool every two
+seconds, and fetches every minute or on a check request. It reads the
+config of the instance again for each run and each apply, so an edit of
+`NAME.toml` counts from the next one. An edit of `listener.toml` needs a
+restart of the job. A lock on the folder keeps a second agent out.
+
+**The listener runs as its own user**, as on Linux, and not inside the
+agent, as on Windows. The spool, its owners and its checks are those of
+section 8. The agent starts `pullgate listen` as the user `_pullgate`, with
+only its own group, a clean environment and the folder `/`. It gives it the
+bot token through a pipe, never in an argument, the environment or a file.
+The pipe stays open: the listener ends when it closes, so it never lives
+longer than the agent. When the listener ends, the agent starts it again,
+after 5 seconds at first and at most one minute.
+
+Why not a second launchd job for the listener: launchd cannot hand a file
+of root to a job of another user, so the token would have to belong to the
+listener's user, and an update would have to stop and start two jobs.
+
+### Files
+
+Everything is in `/Library/pullgate`, a folder of root that others can
+only read:
+
+| path | owner, mode | what |
+|---|---|---|
+| `bin/pullgate` | root 0755 | the binary |
+| `NAME.toml`, `listener.toml` | root 0644 | the configs |
+| `bot-token` | root 0600 | the bot token |
+| `state/`, `spool/` | as in section 4 | state and spool |
+| `listener/` | `_pullgate` 0700 | the state of the listener |
+| `log/agent.log` | root 0600, folder 0700 | the log of the agent, with the output of apply and health |
+| `gh/gh` | root 0755 | the pinned GitHub CLI that checks a release |
+| `tmp/` | root 0700 | the temporary folder of the agent |
+
+Not `/etc` and `/var`: they are symlinks on macOS. Not `/usr/local`: on
+many Macs a user who is not root owns folders in it (Homebrew). The agent
+cuts its log at 10 MiB and keeps one older part, `agent.log.1`.
+
+**The token** is in a file of root with mode 0600, not in the System
+keychain. A program of root can read the System keychain too, so it would
+protect the token no better. `pullgate setup` reads the token from the
+terminal without echo, and never prints it.
+
+**The setup** (`pullgate setup`) makes the two system users and one
+instance. The approver comes from the pairing of section 17
+(`internal/pairing`): setup prints a one-time code, and the person who sends
+it in a private chat with the bot is the owner. No option sets an ID.
+`--api-url` takes only the real Bot API or a test server on `127.0.0.1`. The
+apply script is copied to `NAME-apply`, root 0700; its source may belong to
+the user who runs `sudo`, but no other user may be able to change it.
+`pullgate start` makes the launchd job. It takes the lock of each instance
+first, so a new start does not cut off an apply. `pullgate stop` waits for
+nothing.
+
+**The checks** are the owner, mode and link checks of sections 4 and 6,
+with three more for macOS:
+
+- *Real paths.* `/etc`, `/var` and `/tmp` are symlinks to `/private/…`. A
+  path of root's own files may have no symlink on the way, so such a path is
+  refused, and the error names the real one.
+- *Extended ACLs.* An ACL entry can give a user rights that the mode does
+  not show. A file or folder with an entry that does anything but deny is
+  refused (`internal/safedir/acl_darwin.go`), also one that only new files
+  would inherit. An ACL that cannot be read is refused too.
+- *Volumes that ignore owners.* On such a volume root sees every file as
+  its own, and every user can change it. A path there is refused.
+
+### git
+
+`/usr/bin/git` is only a stub: without the command line tools of Apple it
+opens a dialog, and waits. So pullgate never runs it. It takes the first git
+of these folders: `/opt/local/bin` (MacPorts), `/usr/local/git/bin` (the git
+installer for macOS), `/Library/Developer/CommandLineTools/usr/bin`. Only
+root may be able to change the program and the folders above it, so the git
+of Homebrew does not count. With no git, the run stops at its start and the
+error says how to get one. The oldest git is 2.32, as on Linux (section 6).
+The newest command line tools for macOS 10.15 hold git 2.24.3, which is
+refused with a message that names the version needed; there, git must come
+from MacPorts. ssh is the one of macOS.
+
+### Commands
+
+`apply` and `health` run as root in their own process group, with the
+environment of section 11 and `PATH=/usr/bin:/bin:/usr/sbin:/sbin` (no
+folder that a user may own). At the end, also a good one, and at a
+timeout, every process of the group is killed. **There is no cgroup on
+macOS:** a process that starts its own session or group (a daemon), or a
+job that the script gave to launchd, `cron` or `at`, is not found and lives
+on. When the agent itself is killed with SIGKILL, a running apply lives on
+too; the next agent finds the apply cut off, as after a crash (section 10).
+
+`check` and `summary` run as the user `_pullgatecheck`, never as root, with
+no other group than those that macOS gives every local user (`everyone`,
+`localaccounts`). Before and after each one, every process of that user is
+killed, also one that left the group, until none is left; when one does not
+end in 10 seconds, the command counts as failed. This is the "default"
+sandbox of section 11 without the unit around it: there is no limit on memory, tasks or the
+network, and the commands can read what every user of the Mac can read.
+Only one runs at a time, as the kill would end the one of another
+instance. `check_user` must exist, must not be root, and must not share a
+user or a group with the listener, as on Linux.
+
+### Sleep
+
+A Mac that sleeps runs nothing. After it wakes, the next fetch is due at
+most one minute later (the agent compares the time of the clock, not the
+time that it was awake). A question that got too old in the sleep expires at
+that run. Nobody could answer it then, so the same run asks again, with a
+new code, when its commit is still the newest one. This needs no
+`[limits] reask_after`, and counts for `questions_per_day`. The agent sees a
+sleep when the clock went on by a minute more than the time that Go
+measures, which stands still in a sleep. A timeout of a command counts only
+the time that the Mac was awake.
+
+### What macOS does not have
+
+`/update` (`install-macos.sh` updates pullgate), `/reboot`, `/add`,
+`/host`, recipes, plugins, sinks, `[promotion]`,
+`[github]`, drift reports, a manager instance, the level `signed`, more
+than one channel, and `check_sandbox` with its keys. Each such key in a
+config is an error that names the key. `/help` and `pullgate doctor` say
+what works. `mode = "auto"` works.

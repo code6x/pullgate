@@ -92,7 +92,7 @@ func (e *Env) pauseRequest(st *state.State) {
 	switch {
 	case err != nil:
 		e.Log.Error("write the pause file", "err", err)
-		text = "Error: " + e.Cfg.Name + " could not be paused. See the journal of the host."
+		text = "Error: " + e.Cfg.Name + " could not be paused. " + seeLog
 	case !wrote:
 		text = "⏸ " + e.Cfg.Name + " was paused already: " + message.Code(e.Dir.PauseReason())
 	default:
@@ -118,7 +118,7 @@ func (e *Env) resumeRequest(st *state.State) {
 		lifted, err := e.Dir.ResumeChannel(e.UID)
 		if err != nil {
 			e.Log.Error("remove the pause file", "err", err)
-			text = "Error: " + e.Cfg.Name + " could not be resumed. See the journal of the host."
+			text = "Error: " + e.Cfg.Name + " could not be resumed. " + seeLog
 			break
 		}
 		if !lifted && st.InProgress.Booting() {
@@ -161,7 +161,7 @@ func (e *Env) askAgainRequest(st *state.State) {
 		// Save first: the listener forgets the code only when root has.
 		if err := e.Dir.Save(st); err != nil {
 			e.Log.Error("save the state", "err", err)
-			e.notice("Error: the question could not be closed. See the journal of the host.")
+			e.notice("Error: the question could not be closed. " + seeLog)
 			return
 		}
 		if q != nil && !q.Auto {
@@ -240,7 +240,7 @@ func (e *Env) limitCheck(st *state.State) Result {
 // sent the questions_per_day notice.
 func (e *Env) checkReply(st *state.State, res Result, err error, limitSent bool) {
 	if err != nil {
-		e.notice("The check failed. See the journal of the host: <code>journalctl -u pullgate-run@" + e.Cfg.Name + ".service</code>")
+		e.notice("The check failed. " + runLog(e.Cfg.Name))
 		return
 	}
 	tip := st.LastTip

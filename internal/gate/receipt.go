@@ -64,7 +64,7 @@ func (e *Env) takeReceipts(st *state.State) bool {
 		} else {
 			q.Delivery = state.DeliveryFailed
 			e.Log.Warn("question not delivered: the listener could not read or send it, and removed it. "+
-				"Fix: see the journal of pullgate-listen.service and run \"pullgate doctor\" as root; then \"pullgate status "+e.Cfg.Name+" --ask-again\"",
+				"Fix: see "+listenerLog+" and run \"pullgate doctor\" as root; then \"pullgate status "+e.Cfg.Name+" --ask-again\"",
 				"sha", q.SHA, "question", q.ID)
 		}
 	}

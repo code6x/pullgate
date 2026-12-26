@@ -235,6 +235,10 @@ func (d *Deliverer) sink(ctx context.Context, s config.Sink) error {
 			}
 			continue
 		}
+		if !s.Summary {
+			// The owner turned it off while the event waited.
+			ev.Data.Summary = nil
+		}
 		in := PublishIn{Event: ev, RemoteID: st.remote(ev.Data.Deployment), Settings: settings, SecretFile: s.SecretFile}
 		var out PublishOut
 		var cerr error

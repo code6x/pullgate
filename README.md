@@ -1078,6 +1078,8 @@ summary = ["/path/to/summary"]   # optional; runs as check_user; its output is i
 summary_required = false         # true: a failed summary, or one longer than 64 KiB, sends no question (as a failed check)
 apply = ["/path/to/apply"]       # required; runs as root after Apply; the first 10 lines it
                                  # writes to $PULLGATE_REPORT_FILE are added to the applied/failed message
+                                 # (a summary, counts and names of steps, for $PULLGATE_SUMMARY_FILE is
+                                 # shown there and in "pullgate status": DESIGN.md section 11)
 health = ["/path/to/health"]     # optional; runs as root after apply
 drift = ["/path/to/drift"]       # optional; runs as root on the applied commit, read-only;
                                  # exit 1 means drift (see "Drift report")
@@ -1113,7 +1115,9 @@ The commands get these environment variables: `PULLGATE_SHA`,
 `PULLGATE_OLD_TREE` (the same for the applied commit),
 `PULLGATE_CHANGED_FILES` (a file with the changed paths, each ended by a NUL
 byte), `PULLGATE_FAILED_SHA`, `PULLGATE_ROLLBACK` and `PULLGATE_INSTANCE`
-(and `PULLGATE_INSTANCES_FILE` for a manager, above; `PULLGATE_DRIFT` and
+(and, for `apply`, `PULLGATE_REPORT_FILE` for a few lines to the owner and
+`PULLGATE_SUMMARY_FILE` for a short summary with counts and names of steps;
+`PULLGATE_INSTANCES_FILE` for a manager, above; `PULLGATE_DRIFT` and
 `PULLGATE_REAPPLY` for the drift report, below; `PULLGATE_AFTER_BOOT` for
 health after a boot, in "Applies that need a reboot").
 The full list of keys and what they do is in [DESIGN.md](DESIGN.md),
@@ -1513,6 +1517,17 @@ the Telegram ID. Everyone who can read the deployments of the repo can
 read it, so for a public repo, everyone: choose names that you are fine
 to show, such as `owner` or `second-admin`.
 
+**The summary of each apply on GitHub** is off by default. With `summary =
+true` in the `[[sink]]`, the last status of an apply also says what it
+did, when the recipe writes a summary (the `ansible` recipe does): "held:
+the host may be in a half state; ok 5, changed 2, failed 1, skipped 0: db : start".
+It has the counts and the names of the failed steps, cut at the 140
+characters that GitHub allows: never a value, a diff or the text of an
+error. All names are on the host, in `pullgate status NAME`. **Everyone who
+can read the repo can read it; for a public repo, everyone.** The names can
+say how the host is set up, so turn it on only when that is fine. The token
+needs no other right than the one below (Deployments: Read and write).
+
 **1. Make a token.** On GitHub: Settings, Developer settings, Personal
 access tokens, **Fine-grained tokens**, Generate new token. Pick:
 
@@ -1537,6 +1552,7 @@ name = "github"
 plugin = "code6x.pullgate/sink-github"
 secret_file = "/etc/pullgate/NAME.github-token"   # pullgate-sink, mode 0600
 settings = { repository = "owner/config-repo", environment = "example-host" }
+# summary = true   # optional: also the summary of each apply (who can read it: above)
 # for GitHub Enterprise, add to settings: api_url = "https://ghe.example.com/api/v3"
 ```
 
@@ -1996,6 +2012,12 @@ secret_file = "/etc/pullgate/config-repo.hooks-secret"
 [sink.settings]
 url = "https://hooks.example.com/pullgate"
 ```
+
+With `summary = true` in a `[[sink]]` (before `[sink.settings]`), the
+events `applied`, `failed` and `broken` (after a failed fix forward) also have the summary that the
+recipe wrote: the counts and the names of the changed and the failed
+steps. It is off by default, and set for each sink: turn it on only when
+everyone who reads what the sink posts may read those names.
 
 The receiver checks the header `X-Pullgate-Signature-256: sha256=HEX`
 (the HMAC-SHA256 of the body with the secret) and drops an event whose

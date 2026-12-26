@@ -308,6 +308,13 @@ or during the review.
   `O_NOFOLLOW`), at most 64 KiB. So `apply` cannot make root show another
   file by a symlink or a hard link. Its lines are cleaned and shown as code, at most
   10 lines and 1500 characters. A rollback and `health` get no report file.
+- **The summary file of `apply`** (DESIGN.md section 11). Root makes and
+  reads it like the report file. It takes only a small JSON object of a
+  fixed form: counts and short names of one line, with no control or
+  invisible character, at most 4 KiB. Anything else is dropped as a whole,
+  with a log line that never quotes the file, and the apply is not
+  changed. The names go to the chat as code, like all text from the repo. *Left:* root cannot tell that a name holds a secret. The recipe
+  must write only names that every reader may see.
 - **Hostile text shown as a link in a trusted message.** A commit picks its
   own file names, subjects and command output. Telegram turns text that
   looks like a domain or a URL (`README.md`, `login.example.com`), an
@@ -1215,6 +1222,20 @@ a channel, and only in the form of an approver name. Everyone who can
 read the repo's deployments reads it; for a public repo, everyone. The
 README says to choose names that may be shown.
 
+*The summary of an apply* is on GitHub only when the owner sets `summary =
+true` for the sink. Then the last status of an apply has the counts and
+the names of the failed steps: names that the recipe wrote for its
+readers, checked by root (T3, "The summary file of `apply`") and by the
+plugin again. They are text of the repo or of the recipe, not of the host's
+output, but root cannot know what a recipe puts there: a recipe that
+writes a secret as a name shows it. The names can also say how the host
+is set up, so on a public repo leave it off, unless the names may be
+shown. `@`, `#` and `://` become `_`, so a name has no `@NAME`, no `#NUMBER`
+and no full link. Turning it off also takes the summary out of the events
+that still wait. The text is also in the `deployment_status` event: a workflow that puts the
+description in a shell script would run it (one more reason for no
+deployment workflows, below).
+
 *What the token can do.* It should be a fine-grained token for one repo
 with only Deployments: read and write (GitHub adds Metadata: read). It
 cannot push code, change settings or read secrets. But each new deployment
@@ -1237,7 +1258,7 @@ the listener, the spool, Telegram, a log line, an error, `pullgate
 status`, or the environment of `check`, `summary`, `apply` and `health`
 (tests use a known fake token and look for it everywhere). A recipe
 template cannot set `[github]` or `[[sink]]`. Every description is fixed
-text. The client takes no proxy, no redirect and no TLS older than 1.2,
+text, but for the name of the approver and the summary (above). The client takes no proxy, no redirect and no TLS older than 1.2,
 reads at most 64 KiB of an answer and only the deployment id from it, and
 never logs or shows GitHub's answer text. The remote id that the delivery
 keeps holds no secret: the deployment id, a hash of the API url, the repo
@@ -1480,7 +1501,11 @@ run (erring on the side of "may run"), the changed vars keys, and puts
 `WARN: ` lines first for code that Ansible loads from the tree. `apply`
 runs as root only after the tap, with a config of its own (not the
 tree's `ansible.cfg`, unless the host settings say so), and never
-downloads collections.
+downloads collections. The summary of the apply (T3, "The summary file of
+`apply`") holds no text of Ansible's output, because each part of it can
+hold a secret, also the name of a task with a variable in it. It has only
+the counts of the play recap, fixed texts, and task names as the YAML
+files of the commit write them.
 
 *Left.* After the tap, the playbooks run as root: they are code that the
 owner approved. The dry run is also code of the commit, so it runs only
@@ -1701,7 +1726,10 @@ A sink (DESIGN.md section 28) gets the lifecycle events of an instance.
 - **A sink that lies.** A sink can answer `accepted` and drop the event,
   or send it elsewhere. The event holds the instance, the host label, the
   repo url, SHAs and outcomes: no secret, no command output, no path of
-  the host. Add only sinks that you trust with that.
+  the host. Add only sinks that you trust with that. A sink with `summary
+  = true` also gets the counts and the step names of each apply; no other
+  sink does (T24 says what they can show). A test checks the queue of each
+  sink.
 - **A sink's text.** Its reason shows in `pullgate status`, `/status` and
   doctor: one line, printable characters only, at most 200 characters.
 - **A lost event.** Delivery is at least once while the event waits, but
@@ -2523,6 +2551,41 @@ so a script that runs or parses a file of it may be taken over. Then:
 - *The fake release server of tests* (`[updates] test_server`) can only be
   on 127.0.0.1 and only an administrator can set it. The attestation check
   stays.
+
+## macOS
+
+The threats and answers are those of Linux, with these differences
+(DESIGN.md, "macOS"):
+
+- *The listener* (T2) runs as its own user, `_pullgate`, and holds the bot
+  token, as on Linux. It has no systemd sandbox around it: a listener that is
+  taken over can read what every user of the Mac can read, and use the
+  network. It cannot read the token file, the deploy key or the state of
+  root, and it cannot select a commit. It gets the token through a pipe.
+- *A hostile commit in `check` or `summary`* (T3) gets the rights of
+  `_pullgatecheck`, a user that owns nothing. The only wall is the one
+  between two users of macOS. It can use the network, and take memory and
+  processes until its time limit. All its processes are killed at the end. A
+  `cron` or `at` job that it made for its user can start again later, with
+  the same few rights, and could disturb a later check, as with the default
+  sandbox on Linux.
+- *Files that others can change* (T4, T14): an ACL can give rights that the
+  mode does not show, and a volume can ignore owners. Both are refused.
+- *A git that another user can change* would run as root. pullgate takes git
+  only from folders where only root can write, never from Homebrew. It
+  checks the program and the folders above it, and trusts the rest of that
+  install (its libraries and helper programs).
+- *An apply that leaves something running* (T3): the process group is
+  killed, but macOS has no cgroup. A process that left the group lives on, as
+  root. The owner writes `apply`, so this is a fault and no attack; but a
+  commit that `apply` runs code of can use it, as it can use everything else
+  that root can do.
+- *Another administrator of the Mac* can become root with `sudo`, and is
+  trusted as root is.
+- *The setup* (T21) pairs with the same one-time code as `pullgate
+  bootstrap`. No option sets an owner ID or another server of Telegram.
+- *macOS 10.15 and 11* get no security fixes from Apple any more. pullgate
+  cannot protect a Mac whose system has known holes.
 
 ### T32. A hostile Flux repo (the `flux` recipe)
 

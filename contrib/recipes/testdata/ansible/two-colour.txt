@@ -1,0 +1,57 @@
+PLAY [all] *********************************************************************
+
+TASK [the first change] ********************************************************
+[1;35m[WARNING]: Host 'example-host' is using the discovered Python interpreter at '/usr/bin/python3.12', but future installation of another Python interpreter could cause a different interpreter to be discovered. See https://docs.ansible.com/ansible-core/2.21/reference_appendices/interpreter_discovery.html for more information.[0m
+[0;33mchanged: [example-host][0m
+
+TASK [rescued in the first playbook] *******************************************
+[0;31m[ERROR]: Task failed: Action failed: S3CRET-var[0m
+[0;31mOrigin: /srv/tree/first.yml:7:11[0m
+[0;31m[0m
+[0;31m5       command: echo {{ secret }}[0m
+[0;31m6     - block:[0m
+[0;31m7         - name: rescued in the first playbook[0m
+[0;31m            ^ column 11[0m
+[0;31m[0m
+[0;31mfatal: [example-host]: FAILED! => {"changed": false, "msg": "S3CRET-var"}[0m
+
+TASK [the rescue of the first playbook] ****************************************
+[0;32mok: [example-host] => {[0m
+[0;32m    "msg": "S3CRET-var"[0m
+[0;32m}[0m
+
+PLAY RECAP *********************************************************************
+[0;33mexample-host[0m               : [0;32mok=2   [0m [0;33mchanged=1   [0m unreachable=0    failed=0    skipped=0    [0;32mrescued=1   [0m ignored=0   
+
+
+PLAY [all] *********************************************************************
+
+TASK [ignored in the second playbook] ******************************************
+[0;31m[ERROR]: Task failed: Action failed: S3CRET-var[0m
+[0;31mOrigin: /srv/tree/second.yml:4:7[0m
+[0;31m[0m
+[0;31m2   gather_facts: false[0m
+[0;31m3   tasks:[0m
+[0;31m4     - name: ignored in the second playbook[0m
+[0;31m        ^ column 7[0m
+[0;31m[0m
+[0;31mfatal: [example-host]: FAILED! => {"changed": false, "msg": "S3CRET-var"}[0m
+[0;36m...ignoring[0m
+
+TASK [the second change] *******************************************************
+[0;33mchanged: [example-host][0m
+
+TASK [the failure of S3CRET-var] ***********************************************
+[0;31m[ERROR]: Task failed: Module failed: The command exited with a non-zero return code.[0m
+[0;31mOrigin: /srv/tree/second.yml:9:7[0m
+[0;31m[0m
+[0;31m7     - name: the second change[0m
+[0;31m8       command: echo {{ secret }}[0m
+[0;31m9     - name: the failure of {{ secret }}[0m
+[0;31m        ^ column 7[0m
+[0;31m[0m
+[0;31mfatal: [example-host]: FAILED! => {"changed": true, "cmd": ["sh", "-c", "echo S3CRET-var; exit 3"], "delta": "0:00:00.012459", "end": "2026-12-26 11:47:34.794842", "msg": "The command exited with a non-zero return code.", "rc": 3, "start": "2026-12-26 11:47:34.782383", "stderr": "", "stderr_lines": [], "stdout": "S3CRET-var", "stdout_lines": ["S3CRET-var"]}[0m
+
+PLAY RECAP *********************************************************************
+[0;31mexample-host[0m               : [0;32mok=4   [0m [0;33mchanged=2   [0m unreachable=0    [0;31mfailed=1   [0m skipped=0    [0;32mrescued=1   [0m [1;35mignored=1   [0m
+

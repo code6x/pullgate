@@ -48,6 +48,9 @@ type Env struct {
 	// ReceiptWait is how long a run waits for the receipt of a new
 	// question: 0 is DefaultReceiptWait, below 0 is no wait (tests).
 	ReceiptWait time.Duration
+	// Asleep says whether the host slept at a time. A question that
+	// expired then is asked again (DESIGN.md, "macOS"). nil: never.
+	Asleep func(time.Time) bool
 	// Doctor runs the checks of pullgate doctor that need no secret, for
 	// this instance, and returns the redacted text (doctor.RunPublic,
 	// code6x/pullgate#50). nil: /doctor answers that it is not available.
@@ -119,6 +122,7 @@ func (e *Env) emit(name string, d sink.Data) {
 		e.openEvents()
 	}
 	if e.events != nil {
+		d.Summary = e.eventSummary(name, d.Deployment)
 		e.events.Emit(name, d)
 	}
 }
@@ -183,6 +187,7 @@ const MaxCmdOutput = message.SummaryMax
 type cmdEnv struct {
 	SHA, OldSHA, Tree, OldTree, Changed, Failed string
 	Report                                      string // PULLGATE_REPORT_FILE; only for apply
+	Summary                                     string // PULLGATE_SUMMARY_FILE; only for apply
 	Instances                                   string // PULLGATE_INSTANCES_FILE; only for a manager
 	Rollback                                    bool
 	Drift                                       bool // PULLGATE_DRIFT=1; only for the drift command
@@ -207,6 +212,9 @@ func (e *Env) environ(c cmdEnv) []string {
 	}
 	if c.Report != "" {
 		env = append(env, "PULLGATE_REPORT_FILE="+c.Report)
+	}
+	if c.Summary != "" {
+		env = append(env, "PULLGATE_SUMMARY_FILE="+c.Summary)
 	}
 	if c.Instances != "" {
 		env = append(env, "PULLGATE_INSTANCES_FILE="+c.Instances)

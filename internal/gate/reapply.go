@@ -131,7 +131,8 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 		return "", err
 	}
 	defer t.remove()
-	report, err := e.tryApply(ctx, t, "apply", sha, sha, "", false, true)
+	e.dropSummary()
+	report, err := e.tryApply(ctx, t, "apply", sha, sha, "", dep, false, true)
 	if stopped(ctx, err) {
 		return "", err // in_progress stays: the next start pauses
 	}

@@ -116,7 +116,7 @@ func (e *Env) unitArgs(unit string, argv []string, c cmdEnv) []string {
 	bind(&inner.OldTree, "old")
 	bind(&inner.Changed, "changed")
 	bind(&inner.Instances, "instances.json")
-	inner.Report = ""
+	inner.Report, inner.Summary = "", ""
 
 	a := []string{SystemdRun, "--wait", "--pipe", "--quiet", "--collect", "--unit=" + unit, "--service-type=exec"}
 	p := func(s string) { a = append(a, "--property="+s) }
@@ -217,9 +217,6 @@ func (e *Env) HiddenProgram(path string) string {
 	}
 	return ""
 }
-
-// cmdPath is the PATH of every command.
-const cmdPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 // HiddenDirs are the folders that the transient unit cannot see.
 func (e *Env) HiddenDirs() []string { return e.hiddenDirs() }

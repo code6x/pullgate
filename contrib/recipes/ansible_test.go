@@ -32,9 +32,11 @@ const fakeAnsible = `#!/bin/sh
 case " $* " in
 *" --check "*)
 	[ -z "$FAKE_DRY_FAIL" ] || { echo "dry run failed: password=hunter2"; exit 2; }
-	[ -z "$FAKE_DRIFT_OUT" ] || { cat "$FAKE_DRIFT_OUT"; exit 0; }
+	[ -z "$FAKE_DRIFT_OUT" ] || { cat "$FAKE_DRIFT_OUT"; exit "${FAKE_DRY_RC:-0}"; }
 	;;
-*) [ -z "$FAKE_RUN_FAIL" ] || { echo "PLAY RECAP"; echo "example-host : ok=1 changed=0 failed=1"; exit 2; } ;;
+*)
+	[ -z "$FAKE_RUN_OUT" ] || { cat "$FAKE_RUN_OUT"; exit "${FAKE_RUN_RC:-0}"; }
+	[ -z "$FAKE_RUN_FAIL" ] || { echo "PLAY RECAP"; echo "example-host : ok=1 changed=0 failed=1"; exit 2; } ;;
 esac
 echo "PLAY [web] ****"
 echo "TASK [x] ****"

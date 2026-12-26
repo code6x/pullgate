@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/plugin"
@@ -51,7 +52,7 @@ const (
 )
 
 // The descriptions: fixed text of at most 140 characters, never output of
-// a command, never a host name.
+// a command, never a host name. With summary = true, withSummary adds to it.
 const (
 	DescApplyStarted     = "the apply started"
 	DescApplied          = "applied: the apply and the health check passed"
@@ -230,6 +231,36 @@ func approverOf(d sink.Data) string {
 		return ""
 	}
 	return d.Approver
+}
+
+// MaxDescription is the most characters that GitHub takes in the
+// description of a status.
+const MaxDescription = 140
+
+// markRE keeps the characters of a name that GitHub could turn into a
+// mention or a link to an issue or a page out of a description.
+var markRE = regexp.MustCompile(`[@#]|://`)
+
+// withSummary adds the summary of the apply to the description of its last
+// status: the counts, and of the names only those of the failed steps that
+// fit. It is desc alone when the event has no summary, or not a good one.
+func withSummary(desc string, d sink.Data) string {
+	s := d.Summary
+	if s == nil || s.Check() != nil || (d.Event != sink.Applied && d.Event != sink.Failed && d.Event != sink.Broken) {
+		return desc
+	}
+	out := desc + "; " + s.Counts()
+	if utf8.RuneCountInString(out) > MaxDescription {
+		return desc
+	}
+	if len(s.FailedSteps) == 0 {
+		return out
+	}
+	names := []rune(out + ": " + markRE.ReplaceAllString(strings.Join(s.FailedSteps, ", "), "_"))
+	if len(names) > MaxDescription {
+		names = append(names[:MaxDescription-1], '…')
+	}
+	return string(names)
 }
 
 // Status posts a status on the deployment id.
@@ -489,7 +520,14 @@ func (i *Impl) Publish(ctx context.Context, in sink.PublishIn) sink.PublishOut {
 	if who := approverOf(d); who != "" {
 		desc += ", approved by " + who
 	}
-	if a := c.Status(ctx, id, st.state, desc); a.Kind != Sent {
+	full := withSummary(desc, d)
+	a := c.Status(ctx, id, st.state, full)
+	if a.Code == http.StatusUnprocessableEntity && full != desc {
+		// GitHub does not take the text: the status counts more than the
+		// summary, so it goes out with the fixed text.
+		a = c.Status(ctx, id, st.state, desc)
+	}
+	if a.Kind != Sent {
 		return fail(a, remoteOf(id, c.S, ""))
 	}
 	return sink.PublishOut{Result: sink.Accepted, RemoteID: remoteOf(id, c.S, st.state)}
