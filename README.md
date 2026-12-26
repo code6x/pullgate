@@ -472,6 +472,9 @@ the same way. Set the proxy in a drop-in of `pullgate-update.service`
 Environment=https_proxy=http://proxy.example:3128
 ```
 
+Always write `http://` and the port: without a port, pullgate and `gh` use
+80, and curl in `install.sh` uses 1080.
+
 A login (`http://USER:PASSWORD@HOST:PORT`) must have each special
 character as `%XX` (`@` is `%40`, `/` is `%2F`), and systemd needs that
 `%` twice: `%%40`. Every user of the host can read `Environment=`: with a

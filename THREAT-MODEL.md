@@ -738,9 +738,9 @@ variables stay on purpose: TLS and the attestation protect what comes
 through a proxy. `verify-release` gives them to gh, and nothing else of
 its environment; a proxy can stop the check, and then nothing is
 installed. `pullgate update` refuses a value that is not a plain proxy
-URL, or that Go and curl would read in different ways: it never goes out
-with no proxy, and it tells the owner which
-variable is wrong and never its value. When a proxy refuses, the error has
+URL, or that curl would refuse and print, or skip: it never goes out with
+no proxy, and it tells the owner which variable is wrong and never its
+value. When a proxy refuses, the error has
 only its status, never its text. What is left: a proxy whose answer Go
 cannot read can put text into the journal, also the login, which it knows
 already. The old binary runs once, as root, to print its version; only

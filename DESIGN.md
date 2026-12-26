@@ -1799,8 +1799,8 @@ so a host that reaches GitHub only through a proxy can still update
 `https_proxy` and `http_proxy`, because gh does not know it) and no other
 variable of its environment: gh gets the trusted root of Sigstore online.
 source-github and `verify-release` refuse a value that is not a plain
-proxy URL, or that Go and curl would read in different ways (a part of the
-login could end up in the host or in an error of curl), with an error
+proxy URL, or that curl in `install.sh` would refuse and print, or skip
+(a part of the login could end up in the host or in an error), with an error
 that names the variable and does not show the value. The login of the
 proxy is removed from the errors of gh, and source-github shows only the
 status of a proxy that refuses, never its text. Recipe fetches give gh no proxy

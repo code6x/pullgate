@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/source"
@@ -125,20 +124,26 @@ func (i *Impl) client(test bool) *http.Client {
 	}
 }
 
-// proxyHostRE is a host name, or an IPv4 address.
-var proxyHostRE = regexp.MustCompile(`^[\p{L}\p{N}._-]+$`)
+var (
+	// proxyHostRE is a host name, or an IPv4 address.
+	proxyHostRE = regexp.MustCompile(`^[\p{L}\p{M}\p{N}._-]+$`)
+	// curlGuessRE is a host for which curl takes another scheme than http
+	// when the value has none. It does not know that scheme for a proxy.
+	curlGuessRE = regexp.MustCompile(`(?i)^(ftp|dict|ldap|imap|smtp|pop3)\.`)
+)
 
 // ProxyURL is the proxy URL v of the environment, or nil when v is not a
-// scheme, a login, a host and a port with nothing after them, which Go and
-// curl read in the same way. Else a login that is not escaped would end up
-// in the host, one of them would go out with no proxy, or curl (in
-// install.sh) would print the value in its error.
+// scheme, a login, a host and a port with nothing after them, or when curl
+// (in install.sh) cannot take it. Else a login that is not escaped would end
+// up in the host, one of them would go out with no proxy, or curl would
+// print the value in its error.
 func ProxyURL(v string) *url.URL {
-	if !strings.Contains(v, "://") {
+	guess := !strings.Contains(v, "://")
+	if guess {
 		v = "http://" + v
 	}
 	u, err := url.Parse(v)
-	if err != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || strings.Contains(v, "#") ||
+	if err != nil || strings.HasSuffix(u.Host, ":") || guess && curlGuessRE.MatchString(u.Host) || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || strings.Contains(v, "#") ||
 		strings.Count(v, "@") > 1 || !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, u.Scheme) {
 		return nil
 	}
@@ -155,7 +160,7 @@ func ProxyURL(v string) *url.URL {
 		}
 	}
 	pass, _ := u.User.Password()
-	if strings.ContainsFunc(u.User.Username()+pass, unicode.IsControl) {
+	if strings.ContainsFunc(u.User.Username()+pass, func(r rune) bool { return r < ' ' }) {
 		return nil
 	}
 	return u
