@@ -6520,8 +6520,7 @@ Windows). `/help` and `pullgate doctor` say what works.
 
 This section says what differs from Linux. What it does not name works as
 on Linux, and most of it is the same code (files with the build tag
-`unix`). The macOS parts are built in steps. A release holds a macOS build
-only when install, update and `doctor` work there.
+`unix`).
 
 ### The service
 
@@ -6560,7 +6559,6 @@ only read:
 | `state/`, `spool/` | as in section 4 | state and spool |
 | `listener/` | `_pullgate` 0700 | the state of the listener |
 | `log/agent.log` | root 0600, folder 0700 | the log of the agent, with the output of apply and health |
-| `gh/gh` | root 0755 | the pinned GitHub CLI that checks a release |
 | `tmp/` | root 0700 | the temporary folder of the agent |
 
 Not `/etc` and `/var`: they are symlinks on macOS. Not `/usr/local`: on
@@ -6595,6 +6593,36 @@ with three more for macOS:
   would inherit. An ACL that cannot be read is refused too.
 - *Volumes that ignore owners.* On such a volume root sees every file as
   its own, and every user can change it. A path there is refused.
+
+### Install, update and remove
+
+`install-macos.sh` does all three; `/Library/pullgate/tmp` holds its files,
+where only root can write. It installs nothing unless every check passes:
+
+1. The SHA-256 of the archive `pullgate_X.Y.Z_darwin_ARCH.tar.gz` is the one
+   line of `SHA256SUMS`.
+2. The build attestation, with the identity of section 16. At a first
+   install, gh checks it. Later the installed pullgate does
+   (`pullgate verify-release`, section 29), so the old version checks the new
+   one. The gh is a pinned version that the script downloads and checks
+   against its own SHA-256, and deletes at the end; `--gh` gives another one.
+   There is no gh of the host, as Homebrew's can be changed by a user.
+3. The new program says that it is the version asked for.
+
+gh does not run on macOS 10.15 and 11. There, `--sha256` takes the place of
+step 2: the owner checks the release on another computer, and the archive must
+have exactly the SHA-256 that the owner gives.
+
+Then the new program copies itself to its place, in one rename. When the
+agent ran before, `pullgate start` restarts it, after it waited for a running
+apply (at most a minute, else the update stops). The new agent must stay up
+for a few seconds; else the old program comes back and starts again.
+`--remove` stops the agent and removes its launchd job. The files stay.
+
+**The Intel build** has a patch of one function of Go, so that it starts on
+macOS 10.15 and 11 (`internal/macosbuild`; docs/releasing.md, "The macOS
+builds"). The patch asks macOS for the certificates of a checked chain one by
+one, as Go did it before. macOS makes the check itself in both forms.
 
 ### git
 

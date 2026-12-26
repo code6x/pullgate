@@ -2563,6 +2563,16 @@ The threats and answers are those of Linux, with these differences
   trusted as root is.
 - *The setup* (T21) pairs with the same one-time code as `pullgate
   bootstrap`. No option sets an owner ID or another server of Telegram.
+- *A swapped release* (T17): `install-macos.sh` makes the checks of
+  `install.sh`: SHA-256, build attestation, version. With `--sha256`, for a
+  Mac where gh does not run, the owner answers for the attestation. The
+  script itself comes over HTTPS from the repo, as on Linux: read it first.
+- *The patch of Go* in the Intel build touches the TLS check. macOS still
+  decides if a chain is good; the patch only changes how Go gets its
+  certificates for the check of the host name. A build stops when Go changes
+  these files, and CI runs Go's own tests with the patch. A fault here could
+  let a false server take the bot token; the approval of a commit still needs
+  a code of root's state.
 - *macOS 10.15 and 11* get no security fixes from Apple any more. pullgate
   cannot protect a Mac whose system has known holes.
 

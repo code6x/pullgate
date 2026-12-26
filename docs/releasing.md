@@ -56,7 +56,9 @@ installed. Use `security:` only for the fix of a security problem.
    `-trimpath`), packs each with `LICENSE`, `README.md` and `CHANGELOG.md` into
    `pullgate_<version>_linux_<arch>.tar.gz`. It also builds Windows amd64
    and packs `pullgate.exe`, `install.ps1`, `LICENSE`, `README.md` and `CHANGELOG.md` into
-   `pullgate_<version>_windows_amd64.tar.gz`. It packs each recipe of
+   `pullgate_<version>_windows_amd64.tar.gz`, and both macOS programs with
+   `contrib/macos/build.sh` into `pullgate_<version>_darwin_<arch>.tar.gz`
+   ("The macOS builds" below). It packs each recipe of
    `contrib/recipes/` with `contrib/recipes/build.sh` into
    `pullgate_<version>_recipe_<name>.tar.gz` (DESIGN.md section 24). It
    writes `SHA256SUMS` for all the archives.
@@ -69,7 +71,8 @@ installed. Use `security:` only for the fix of a security problem.
    (`install-release.yml`): on a fresh runner, it installs the release
    with its own `install.sh --version`, runs the README install commands
    of the tag, and a full loop under the units (`test/units/full-loop.sh`).
-   A failure here does not undo the release: fix it in a `fix:` pull
+   On two fresh Macs (Apple silicon and Intel), it installs the release
+   with its `install-macos.sh`. A failure here does not undo the release: fix it in a `fix:` pull
    request and make a new release. You can also start this workflow by
    hand, with a version from 0.3.0 on. The Release run keeps its
    concurrency group until this job ends (up to 20 minutes): do not merge
@@ -198,6 +201,29 @@ gh attestation verify "pullgate_${VERSION}_linux_${ARCH}.tar.gz" \
 
 Both checks must say OK before you install the binary.
 
+## The macOS builds
+
+`contrib/macos/build.sh` makes both programs on Linux, with the newest Go.
+Go's linker puts an ad-hoc signature on the one for Apple silicon, which
+that Mac needs. There is no signature of an Apple developer account: a file
+that `curl` downloads has no quarantine mark, so macOS does not ask for one.
+
+Officially Go 1.27 needs macOS 13. In fact Go calls one function that macOS
+10.15 and 11 do not have: `SecTrustCopyCertificateChain`, in `crypto/x509`.
+For the Intel build, `internal/macosbuild` replaces this one call, through
+`go build -overlay`. **This is a part of the TLS check.** So:
+
+- The build stops when the two files of Go are not the ones that the patch was
+  made for (SHA-256). Then compare the new files with the old ones, read what
+  Go changed, and only then change the patch and the SHA-256s. CI finds this
+  with each pull request (`macOS builds`), before a release.
+- CI runs Go's own tests of `crypto/x509` with the patch, on an Intel Mac.
+- The build stops when the program imports a symbol that is not in
+  `internal/macosbuild/symbols-10.15.txt`. Add one only when Apple's
+  documentation says that macOS 10.15 has it.
+- When Go needs more than a small patch, the support of macOS 10.15 and 11
+  ends: remove the overlay, and say so in the README.
+
 ## The agent file on Windows
 
 After `/update` on Windows, the update task of the old version waits for
@@ -252,6 +278,11 @@ tarball does not pass, the issue says so at the top and the run fails.
 The run also fails when the advisories cannot be read. The workflow only
 writes the issue; it never changes `install.sh`. Its code is `cmd/gh-pin-check` and `internal/ghpin`, tested
 with a fake GitHub.
+
+`install-macos.sh` pins the same version of gh for a Mac, with the SHA-256s
+of its zip files (`gh_X.Y.Z_macOS_amd64.zip` and `…_arm64.zip`). Move it in the
+same pull request, after the same checks of these two files. `TestPinnedGhMacOS`
+checks that both scripts name the same version.
 
 To move the pin:
 

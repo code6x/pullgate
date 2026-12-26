@@ -1,3 +1,5 @@
+//go:build linux || windows
+
 // Package selfupdate is "pullgate update" (DESIGN.md section 15). Root
 // looks for a new release of pullgate with the copy of install.sh that is
 // built into the binary, sends a notice or asks the owner, and installs

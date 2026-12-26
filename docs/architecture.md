@@ -14,8 +14,9 @@ runtime.**
 
 ## 1. pullgate is a gate
 
-Core does only this (on Linux; Windows has its own notes in
-[DESIGN.md "Windows"](../DESIGN.md#windows)):
+Core does only this (on Linux; macOS and Windows have their own notes in
+[DESIGN.md "macOS"](../DESIGN.md#macos) and
+["Windows"](../DESIGN.md#windows)):
 
 1. Fetch a branch safely ([DESIGN.md section 6](../DESIGN.md#6-git-safely-rule-6)).
 2. Show one exact commit in a question

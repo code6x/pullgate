@@ -8,6 +8,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -28,7 +29,7 @@ func run(args []string) error {
 	if len(args) == 2 {
 		switch args[0] {
 		case "overlay":
-			root, err := exec.Command("go", "env", "GOROOT").Output()
+			root, err := exec.CommandContext(context.Background(), "go", "env", "GOROOT").Output()
 			if err != nil {
 				return fmt.Errorf("go env GOROOT: %w", err)
 			}

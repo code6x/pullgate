@@ -137,3 +137,50 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: sudo sh test/units/full-loop.sh --installed "$VERSION"
+
+  # The same on two Macs, with install-macos.sh: SHA-256, the pinned gh and
+  # the build attestation, a start of the program, an update by the installed
+  # one, and the removal. The full loop with a tap runs in ci.yml.
+  install-macos:
+    name: install ${{ inputs.version || github.event.release.tag_name }} on macOS (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    env:
+      INPUT_VERSION: ${{ inputs.version }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: The version
+        id: version
+        shell: bash
+        run: |
+          set -eu
+          v="${INPUT_VERSION:-${RELEASE_TAG#v}}"
+          if ! [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::The version is not X.Y.Z. Give the version without the v, for example 0.3.0."
+            exit 1
+          fi
+          echo "version=$v" >>"$GITHUB_OUTPUT"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/v${{ steps.version.outputs.version }}
+          persist-credentials: false
+      - name: install-macos.sh, as the README says
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -eu
+          if [ ! -f install-macos.sh ]; then
+            echo "$VERSION has no macOS build"
+            exit 0
+          fi
+          sudo sh install-macos.sh --version "$VERSION"
+          test "$(/Library/pullgate/bin/pullgate version)" = "pullgate $VERSION"
+          # Again: now the installed pullgate checks the release.
+          sudo sh install-macos.sh --version "$VERSION" | tee /dev/stderr | grep -q "The installed pullgate checks the release"
+          sudo sh install-macos.sh --remove

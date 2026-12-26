@@ -1450,6 +1450,29 @@ func TestInstallChecksTheUserID(t *testing.T) {
 	}
 }
 
+// TestPinnedGhMacOS: install-macos.sh pins the same gh as install.sh, with
+// its own SHA-256 for each CPU.
+func TestPinnedGhMacOS(t *testing.T) {
+	pin := func(file string) []string {
+		m := regexp.MustCompile(`(?m)^gh_version=(.+)\ngh_sha256_amd64=([0-9a-f]{64})\ngh_sha256_arm64=([0-9a-f]{64})$`).FindStringSubmatch(string(readFile(t, file)))
+		if m == nil {
+			t.Fatalf("%s has no gh_version with a SHA-256 for each CPU", file)
+		}
+		return m[1:]
+	}
+	linux, mac := pin("install.sh"), pin("install-macos.sh")
+	if linux[0] != mac[0] {
+		t.Errorf("install.sh pins gh %s, and install-macos.sh pins %s. Fix: move both (docs/releasing.md, \"Move the pinned gh\")", linux[0], mac[0])
+	}
+	seen := map[string]bool{}
+	for _, sum := range append(linux[1:], mac[1:]...) {
+		if seen[sum] {
+			t.Errorf("the SHA-256 %s is there twice", sum)
+		}
+		seen[sum] = true
+	}
+}
+
 // TestPinnedGh: the gh that the script downloads is 2.93.0 or newer, and
 // the script has a SHA-256 for each CPU.
 func TestPinnedGh(t *testing.T) {

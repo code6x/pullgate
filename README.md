@@ -1,7 +1,7 @@
 # pullgate
 
-pullgate lets a Linux or Windows host change only through its own updates. The host
-pulls a git repo by itself. It applies a new commit only after its owner
+pullgate lets a Linux, macOS or Windows host change only through its own
+updates. The host pulls a git repo by itself. It applies a new commit only after its owner
 taps **Apply** on a Telegram question that names that exact commit. Then
 the host applies it, with a health check and a rollback or a hold.
 
@@ -15,12 +15,13 @@ the host applies it, with a health check and a rollback or a hold.
   `summary` commands read the commit as data, as an unprivileged user.
 - **The listener opens no port.** On Linux it is the approval channel
   channel-telegram: root checks it and hides its own files from it, then
-  it runs as its own user and holds the bot token. On Windows it runs
-  inside the SYSTEM agent.
+  it runs as its own user and holds the bot token. So it does on macOS. On
+  Windows it runs inside the SYSTEM agent.
 - **Forward only** by default. A force push or an older commit is refused.
 - **Root never runs git in a directory another user can write.**
 
-It runs on Linux with systemd and on Windows with Task Scheduler. It needs
+It runs on Linux with systemd, on macOS with launchd and on Windows with
+Task Scheduler. It needs
 `git` 2.32 or newer and `ssh`, and on Linux systemd 239 or newer (an older
 systemd needs a drop-in: see
 [The versions of git and systemd](#the-versions-of-git-and-systemd)). No
@@ -53,7 +54,8 @@ path unit ─> pullgate apply NAME (root)
 ## Install on Linux
 
 On Linux, pullgate runs on amd64 or arm64. There are three ways to get
-the binary. See [Windows](#windows) for Windows setup.
+the binary. See [macOS](#macos) for a Mac, and [Windows](#windows) for
+Windows.
 
 **With the install script** (as root, on the host itself). Download the
 script, read it, then run it:
@@ -2246,6 +2248,131 @@ tool wrote a big part of it.
 ## License
 
 Apache-2.0. See [LICENSE](LICENSE).
+
+## macOS
+
+pullgate runs on a Mac as a launchd job. It starts at boot, with nobody
+signed in.
+
+| Mac | the oldest macOS | tested |
+|---|---|---|
+| Apple silicon (`darwin_arm64`) | 13 | CI, on a current macOS |
+| Intel (`darwin_amd64`) | 10.15, as best effort | CI, on macOS 15. **macOS 10.15 and 11: not tested** |
+
+Apple no longer fixes security bugs in macOS 10.15 and 11. pullgate cannot
+protect a Mac whose system has known holes. The Intel build has a small patch
+of Go for these two systems. When Go needs more than a small patch, their
+support ends.
+
+pullgate needs git 2.32 or newer, from Apple's command line tools
+(`xcode-select --install`), from the git installer for macOS or from
+MacPorts. It does not use the git of Homebrew: a user who is not root can
+change it. The newest command line tools of macOS 10.15 have git 2.24.3,
+which is too old; use MacPorts there.
+
+### Install on a Mac
+
+Download the script, read it, then run it:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/code6x/pullgate/main/install-macos.sh
+less install-macos.sh
+sudo sh install-macos.sh
+```
+
+It installs the newest release (`--version X.Y.Z` for another one). It checks
+the SHA-256 and the build attestation before it installs. For the
+attestation it downloads GitHub CLI, checks it against a SHA-256 in the
+script, and deletes it at the end. Everything of pullgate is in
+`/Library/pullgate`, and only root can change it.
+
+**An old macOS.** GitHub CLI does not run on macOS 10.15 and 11. Check the
+release on another computer
+([how](docs/releasing.md#verify-a-download), with
+`pullgate_X.Y.Z_darwin_amd64.tar.gz`), then give the SHA-256 of the file that
+you checked. The Mac installs only a file with this SHA-256:
+
+```sh
+sudo sh install-macos.sh --version X.Y.Z --sha256 THE_SHA256
+```
+
+### Set up a Mac
+
+You need the token of your own bot (from @BotFather). For a repo over SSH,
+put a deploy key that can only read the repo, and the known hosts file of
+the git host, into `/Library/pullgate` as root:
+
+```sh
+sudo install -o root -g wheel -m 600 deploy-key known-hosts /Library/pullgate/
+sudo /Library/pullgate/bin/pullgate setup \
+  --instance config-repo --repo ssh://git@git.example.com/owner/config-repo.git \
+  --deploy-key /Library/pullgate/deploy-key --known-hosts /Library/pullgate/known-hosts \
+  --apply "$PWD/apply.sh"
+sudo /Library/pullgate/bin/pullgate doctor
+sudo /Library/pullgate/bin/pullgate start
+sudo /Library/pullgate/bin/pullgate status config-repo
+```
+
+`setup` makes two system users, `_pullgate` (the listener) and
+`_pullgatecheck` (`check` and `summary`). It reads the bot token without
+showing it. Then it prints a one-time code: send it to the bot in a private
+chat, and you are the approver. It copies your script to
+`/Library/pullgate/config-repo-apply`, as a file of root.
+
+The script gets the same `PULLGATE_*` variables as on Linux. Its `PATH` is
+`/usr/bin:/bin:/usr/sbin:/sbin`. pullgate kills what the script leaves in its
+process group. macOS has no cgroup, so a process that starts its own session
+lives on: start a service with `launchctl`, not in the script.
+
+For `check`, `summary` and `health`, put the scripts as root into
+`/Library/pullgate` and name them in `/Library/pullgate/config-repo.toml`
+([Config](#config)). They count from the next run. After an edit of
+`listener.toml`, run `sudo /Library/pullgate/bin/pullgate start` again.
+
+- **Paths:** `/etc`, `/var` and `/tmp` are links on macOS. pullgate refuses a
+  path with a link; the error names the real one (`/private/etc/…`).
+- **Sleep:** after a sleep, the Mac fetches at once. A question that got too
+  old while the Mac slept is asked again.
+- **Log:** `sudo tail -n 50 /Library/pullgate/log/agent.log`
+
+**What works on macOS:** `check`, `summary`, `apply` and `health`, the modes
+`ask`, `auto` and `off`, and the commands `/check`, `/status`, `/pause`,
+`/resume`, `/ask_again`, `/doctor` and `/help`. Not on macOS: `/update` (use the
+script, as below), `/reboot`, `/add`, `/host`, recipes, plugins, sinks,
+promotion, drift reports, a manager instance, the level `signed`, and
+`check_sandbox`. Each key of a config that does nothing on macOS is an error
+that names the key.
+
+### Update pullgate on a Mac
+
+Run the install script of the new release:
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/code6x/pullgate/main/install-macos.sh
+sudo sh install-macos.sh
+```
+
+The installed pullgate checks the new release, with the rules built into it.
+The script then replaces the binary and restarts the agent; it does not cut
+off a running apply. When the new version does not start, the old one comes
+back. pullgate sends no notice of a new release on macOS.
+
+### Remove pullgate from a Mac
+
+```sh
+sudo sh install-macos.sh --remove
+```
+
+This stops pullgate and removes its launchd job. The files stay, with the bot
+token, the configs and the state. To delete them and the two users too:
+
+```sh
+sudo rm -rf /Library/pullgate
+for u in _pullgate _pullgatecheck; do
+  sudo dscl . -delete /Users/$u
+  sudo dscl . -delete /Groups/$u
+done
+```
 
 ## Windows
 
