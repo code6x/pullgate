@@ -6463,3 +6463,121 @@ check fails with that reason, and `/doctor` says so.
 recipes, sinks, plugins, drift reports, a manager instance, `check` and
 `summary` on a PC in a domain, and the level `signed` (its decisions are refused: the sign counts are not built for
 Windows). `/help` and `pullgate doctor` say what works.
+
+## macOS
+
+This section says what differs from Linux. What it does not name works as
+on Linux, and most of it is the same code (files with the build tag
+`unix`). The macOS parts are built in steps. A release holds a macOS build
+only when install, update and `doctor` work there.
+
+### The service
+
+One launchd job, `/Library/LaunchDaemons/io.github.code6x.pullgate.plist`,
+runs `pullgate agent` as root. launchd starts it at boot, with nobody
+signed in, and again when it ends (`RunAtLoad`, `KeepAlive`). The agent has
+a loop for each instance, as on Windows: it looks at the spool every two
+seconds, and fetches every minute or on a check request. It reads the
+config of the instance again for each run and each apply, so an edit of
+`NAME.toml` counts from the next one. An edit of `listener.toml` needs a
+restart of the job. A lock on the folder keeps a second agent out.
+
+**The listener runs as its own user**, as on Linux, and not inside the
+agent, as on Windows. The spool, its owners and its checks are those of
+section 8. The agent starts `pullgate listen` as the user `_pullgate`, with
+only its own group, a clean environment and the folder `/`. It gives it the
+bot token through a pipe, never in an argument, the environment or a file.
+The pipe stays open: the listener ends when it closes, so it never lives
+longer than the agent. When the listener ends, the agent starts it again,
+after 5 seconds at first and at most one minute.
+
+Why not a second launchd job for the listener: launchd cannot hand a file
+of root to a job of another user, so the token would have to belong to the
+listener's user, and an update would have to stop and start two jobs.
+
+### Files
+
+Everything is in `/Library/pullgate`, a folder of root that others can
+only read:
+
+| path | owner, mode | what |
+|---|---|---|
+| `bin/pullgate` | root 0755 | the binary |
+| `NAME.toml`, `listener.toml` | root 0644 | the configs |
+| `bot-token` | root 0600 | the bot token |
+| `state/`, `spool/` | as in section 4 | state and spool |
+| `listener/` | `_pullgate` 0700 | the state of the listener |
+| `log/agent.log` | root 0600, folder 0700 | the log of the agent, with the output of apply and health |
+| `gh/gh` | root 0755 | the pinned GitHub CLI that checks a release |
+| `tmp/` | root 0700 | the temporary folder of the agent |
+
+Not `/etc` and `/var`: they are symlinks on macOS. Not `/usr/local`: on
+many Macs a user who is not root owns folders in it (Homebrew). The agent
+cuts its log at 10 MiB and keeps one older part, `agent.log.1`.
+
+**The token** is in a file of root with mode 0600, not in the System
+keychain. A program of root can read the System keychain too, so it would
+protect the token no better. `pullgate setup` reads the token from the
+terminal without echo, and never prints it.
+
+**The checks** are the owner, mode and link checks of sections 4 and 6,
+with three more for macOS:
+
+- *Real paths.* `/etc`, `/var` and `/tmp` are symlinks to `/private/…`. A
+  path of root's own files may have no symlink on the way, so such a path is
+  refused, and the error names the real one.
+- *Extended ACLs.* An ACL entry can give a user rights that the mode does
+  not show. A file or folder with an entry that does anything but deny is
+  refused (`internal/safedir/acl_darwin.go`), also one that only new files
+  would inherit. An ACL that cannot be read is refused too.
+- *Volumes that ignore owners.* On such a volume root sees every file as
+  its own, and every user can change it. A path there is refused.
+
+### git
+
+`/usr/bin/git` is only a stub: without the command line tools of Apple it
+opens a dialog, and waits. So pullgate never runs it. It takes the first git
+of these folders: `/opt/local/bin` (MacPorts), `/usr/local/git/bin` (the git
+installer for macOS), `/Library/Developer/CommandLineTools/usr/bin`. Only
+root may be able to change the program and the folders above it, so the git
+of Homebrew does not count. With no git, the run stops at its start and the
+error says how to get one. The oldest git is 2.32, as on Linux (section 6).
+The newest command line tools for macOS 10.15 hold git 2.24.3, which is
+refused with a message that names the version needed; there, git must come
+from MacPorts. ssh is the one of macOS.
+
+### Commands
+
+`apply` and `health` run as root in their own process group, with the
+environment of section 11 and `PATH=/usr/bin:/bin:/usr/sbin:/sbin` (no
+folder that a user may own). At the end, also a good one, and at a
+timeout, every process of the group is killed. **There is no cgroup on
+macOS:** a process that starts its own session or group (a daemon), or a
+job that the script gave to launchd, `cron` or `at`, is not found and lives
+on. When the agent itself is killed with SIGKILL, a running apply lives on
+too; the next agent finds the apply cut off, as after a crash (section 10).
+
+`check` and `summary` run as the user `_pullgatecheck`, never as root, with
+no other group. After each one, every process of that user is killed, also
+one that left the group. This is the "default" sandbox of section 11
+without the unit around it: there is no limit on memory, tasks or the
+network, and the commands can read what every user of the Mac can read.
+Only one runs at a time, as the kill would end the one of another
+instance. `check_user` must exist, must not be root, and must not share a
+user or a group with the listener, as on Linux.
+
+### Sleep
+
+A Mac that sleeps runs nothing. After it wakes, the next fetch is due at
+most one minute later (the agent compares the time of the clock, not the
+time that it was awake). A question that got too old in the sleep expires at
+that run and is asked again, by the rules of section 9. A timeout of a
+command counts only the time that the Mac was awake.
+
+### What macOS does not have
+
+`/reboot`, `/add`, `/host`, recipes, plugins, sinks, `[promotion]`,
+`[github]`, drift reports, a manager instance, the level `signed`, more
+than one channel, and `check_sandbox` with its keys. Each such key in a
+config is an error that names the key. `/help` and `pullgate doctor` say
+what works. `mode = "auto"` works.
