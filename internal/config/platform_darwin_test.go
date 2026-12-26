@@ -89,7 +89,8 @@ func TestMacOSListenerKeys(t *testing.T) {
 		{"approval_level:", "approval_level = \"signed\"\n" + inst + ch + ap},
 		{"[signing]:", inst + ch + ap + "[signing]\n"},
 		{"[[passkey]]:", inst + ch + ap + "[[passkey]]\n"},
-		{"approver 1, reboot:", inst + ch + ap + "reboot = true\n"},
+		{"[[approver]] reboot:", inst + ch + ap + "reboot = true\n"},
+		{"[[approver]] reboot:", inst + ch + ap + "reboot = false\n"},
 		{"the second [[channel]]:", inst + ch + ap + "[[channel]]\nname = \"b\"\nplugin = \"example.org/b\"\n"},
 		{"channel 1, plugin:", inst + "[[channel]]\nname = \"b\"\nplugin = \"example.org/b\"\n"},
 	} {

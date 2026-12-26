@@ -120,6 +120,9 @@ func (d Dirs) Ensure(uid uint32, o Owners) error {
 		if err == nil {
 			err = readBack(f, d.inst()+"/"+s.name, s.uid, s.gid, s.mode)
 		}
+		if err == nil {
+			err = safedir.CheckMore(filepath.Join(d.inst(), s.name))
+		}
 		_ = f.Close()
 		if err != nil {
 			return fmt.Errorf("fix %s/%s: %w", d.inst(), s.name, err)

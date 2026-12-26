@@ -39,27 +39,27 @@ func (e *Env) endSandbox() error {
 		return nil
 	}
 	for end := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		n, err := processesOf(e.Sandbox.UID)
+		ps, err := processesOf(e.Sandbox.UID)
 		if err != nil {
 			return fmt.Errorf("the processes of check_user cannot be listed: %w", err)
 		}
-		if n == 0 {
+		if len(ps) == 0 {
 			return nil
 		}
 		if time.Now().After(end) {
-			return fmt.Errorf("%d processes of check_user do not end. Fix: end them (sudo pkill -KILL -u %d), or restart the Mac", n, e.Sandbox.UID)
+			return fmt.Errorf("%d processes of check_user do not end. Fix: end them (sudo pkill -KILL -u %d), or restart the Mac", len(ps), e.Sandbox.UID)
 		}
 		e.killSandbox()
 	}
 }
 
-// processesOf counts the processes that run as uid or were started by it.
-func processesOf(uid int) (int, error) {
+// processesOf returns the processes that run as uid or were started by it.
+func processesOf(uid int) (map[int32]bool, error) {
 	pids := map[int32]bool{}
 	for _, name := range []string{"kern.proc.uid", "kern.proc.ruid"} {
 		ps, err := unix.SysctlKinfoProcSlice(name, uid)
 		if err != nil {
-			return 0, err
+			return nil, err
 		}
 		for _, p := range ps {
 			if p.Proc.P_stat != zombie {
@@ -67,7 +67,7 @@ func processesOf(uid int) (int, error) {
 			}
 		}
 	}
-	return len(pids), nil
+	return pids, nil
 }
 
 // zombie is SZOMB of <sys/proc.h>: a process that ended.

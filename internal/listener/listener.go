@@ -1124,12 +1124,12 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	}
 	if why == doReboot {
 		switch {
+		case l.lacks(doReboot):
+			l.sendReply(ctx, m, "/reboot is not supported on "+l.system()+".")
 		case !l.rebooter(m.From.ID):
 			// Root checks it again: a reboot needs reboot = true.
 			l.Log.Info("message ignored", "reason", "/reboot needs an approver with reboot = true", "from", fromID(m))
 			l.sendReply(ctx, m, "Only an approver with <code>reboot = true</code> in listener.toml may send /reboot.")
-		case l.lacks(doReboot):
-			l.sendReply(ctx, m, "/reboot is not supported on "+l.system()+".")
 		default:
 			l.reboot(ctx, m)
 		}
@@ -1137,12 +1137,12 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	}
 	if why == doAdd {
 		switch {
+		case l.lacks(doAdd):
+			l.sendReply(ctx, m, "/add is not supported on "+l.system()+".")
 		case !l.commander(m.From.ID):
 			// Root checks it again: an add needs update = true.
 			l.Log.Info("message ignored", "reason", "/add needs an approver with update = true", "from", fromID(m))
 			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> in listener.toml may send /add.")
-		case l.lacks(doAdd):
-			l.sendReply(ctx, m, "/add is not supported on "+l.system()+".")
 		case m.Text != "/add" && !l.Cfg.Add.Telegram:
 			// With the opt-in off, the fields of an add never come
 			// from a message: root writes the request on the host

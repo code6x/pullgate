@@ -78,9 +78,9 @@ func validateListenerKeys(c *Listener, md toml.MetaData) error {
 			return refuse(fmt.Sprintf("channel %d, plugin", i+1), fmt.Sprintf("%q does not run on macOS, only %q", ch.Plugin, ChannelTelegram))
 		}
 	}
-	for i, a := range c.Approvers {
-		if a.Reboot {
-			return refuse(fmt.Sprintf("approver %d, reboot", i+1), "/reboot works only on Linux")
+	for _, k := range md.Keys() {
+		if k.String() == "approver.reboot" { // also reboot = false
+			return refuse("[[approver]] reboot", "/reboot works only on Linux")
 		}
 	}
 	return nil

@@ -60,7 +60,7 @@ func shellQuote(s string) string {
 // program is git with exactly args. With no git, its path is empty and it
 // does not start (never a name that Go looks up in the PATH of this process).
 func (g *Git) program(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, findGit(), args...) //nolint:gosec // a git of gitpath.Path, args built here
+	cmd := exec.CommandContext(ctx, g.find(), args...) //nolint:gosec // a git of gitpath.Path, args built here
 	cmd.Env = g.env()
 	cmd.Dir = g.Home
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

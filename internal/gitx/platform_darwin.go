@@ -44,10 +44,14 @@ func lookGit() (string, error) {
 	return "", unsafe
 }
 
-// findGit is the git of every command: it checks the program each time,
-// so one that appears after checkCommand is checked too.
-func findGit() string {
+// find is the git of a command. It checks the program each time. When it
+// is no longer the one whose version was checked, there is no git: another
+// one in the list can be too old.
+func (g *Git) find() string {
 	p, _ := lookGit()
+	if g.checked != "" && p != g.checked {
+		return ""
+	}
 	return p
 }
 

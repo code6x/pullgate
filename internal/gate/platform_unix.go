@@ -146,7 +146,7 @@ func (e *Env) runSandboxed(parent context.Context, argv []string, c cmdEnv) (str
 		}
 	}
 	err := cmd.Run()
-	if kerr := e.endSandbox(); kerr != nil && err == nil {
+	if kerr := e.endSandbox(); kerr != nil { // counts more than the exit code
 		err = kerr
 	}
 	if err != nil && parent.Err() != nil {

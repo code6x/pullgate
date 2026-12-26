@@ -54,6 +54,9 @@ type Git struct {
 	// Folder is [repo] dir: a folder of the repo that is the whole tree
 	// of the instance. Empty means the whole repo (DESIGN.md section 5).
 	Folder string
+	// checked is the git whose version CheckVersion checked. On macOS
+	// the commands run only this one.
+	checked string
 }
 
 func (g *Git) timeout() time.Duration {
