@@ -11,7 +11,7 @@ goes into core and what goes into a recipe.
 
 - `cmd/pullgate/` - the one binary. Subcommands: `run`, `listen`, `apply`,
   `status`, `doctor`, `bootstrap`, `update`, `reboot`, `add`, `units`, `recipe`,
-  `instances`, `approver`, `config`, `channel-wake`, `version`.
+  `instances`, `approver`, `config`, `host-config`, `channel-wake`, `version`.
 - `cmd/macos-build/` - a tool of CI and the release, not shipped: the patch
   of Go for the Intel build of macOS, and the check of its symbols. Its code
   is in `internal/macosbuild/` (docs/releasing.md, "The macOS builds").
@@ -41,6 +41,9 @@ goes into core and what goes into a recipe.
     config of a host: its checks (`pullgate config check`) and the
     comparison of two folders (`pullgate config diff`; DESIGN.md sections
     35 and 37). No side effects.
+  - `internal/hostconfig/` - the config instance (`pullgate host-config`):
+    the rules of what a commit may change in `/etc/pullgate`, the pairing,
+    the apply with its journal, and the restore (DESIGN.md section 38).
   - `internal/doctor/` - `pullgate doctor`: one line per check of the
     setup (DESIGN.md section 18).
   - `internal/bootstrap/` - `pullgate bootstrap`: the setup of a host and
