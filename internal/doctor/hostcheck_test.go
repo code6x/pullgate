@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/owned"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -78,6 +79,18 @@ func TestHostCheck(t *testing.T) {
 	}
 	now = now.Add(2 * time.Hour)
 	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "more than 2 × interval ago") {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	// In an apply of the config instance the interval may be a new one.
+	b, err := owned.Load(f.o.StateDir, f.o.UID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b == nil {
+		b = map[string]string{}
+	}
+	f.o.Baseline = b
+	if n := f.run(); n != 0 || strings.Contains(f.out.String(), "more than 2 × interval ago") {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
 	}
 	if strings.Contains(f.out.String(), "EXAMPLE") {

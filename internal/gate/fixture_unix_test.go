@@ -23,6 +23,9 @@ import (
 
 func TestMain(m *testing.M) {
 	syscall.Umask(0o077)
+	if os.Getenv("PG_HOSTCONFIG") == "1" {
+		os.Exit(hostConfigMain(os.Args[1:]))
+	}
 	os.Exit(m.Run())
 }
 
