@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -18,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/source"
@@ -123,16 +125,37 @@ func (i *Impl) client(test bool) *http.Client {
 	}
 }
 
+// proxyHostRE is a host name, or an IPv4 address.
+var proxyHostRE = regexp.MustCompile(`^[\p{L}\p{N}._-]+$`)
+
 // ProxyURL is the proxy URL v of the environment, or nil when v is not a
-// scheme, a login and a host with nothing after them, as Go reads it: a
-// login that is not escaped would end up in the host or the path.
+// scheme, a login, a host and a port with nothing after them, which Go and
+// curl read in the same way. Else a login that is not escaped would end up
+// in the host, one of them would go out with no proxy, or curl (in
+// install.sh) would print the value in its error.
 func ProxyURL(v string) *url.URL {
 	if !strings.Contains(v, "://") {
 		v = "http://" + v
 	}
 	u, err := url.Parse(v)
-	if err != nil || u.Hostname() == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || strings.Contains(v, "#") ||
-		!slices.Contains([]string{"http", "https", "socks5", "socks5h"}, u.Scheme) {
+	if err != nil || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || strings.Contains(v, "#") ||
+		strings.Count(v, "@") > 1 || !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, u.Scheme) {
+		return nil
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		if _, err := netip.ParseAddr(u.Hostname()); err != nil {
+			return nil
+		}
+	} else if !proxyHostRE.MatchString(u.Hostname()) {
+		return nil
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.ParseUint(p, 10, 16); err != nil || n == 0 {
+			return nil
+		}
+	}
+	pass, _ := u.User.Password()
+	if strings.ContainsFunc(u.User.Username()+pass, unicode.IsControl) {
 		return nil
 	}
 	return u

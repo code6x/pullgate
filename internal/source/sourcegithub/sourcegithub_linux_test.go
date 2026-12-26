@@ -187,7 +187,8 @@ func TestEnvProxy(t *testing.T) {
 			t.Errorf("%s: %v %v, want %q", tt.name, got, err, tt.want)
 		}
 	}
-	for _, good := range []string{"proxy.example:3128", "http://u:p%40x@proxy.example:3128/", "socks5h://proxy.example:1080", "http://[::1]:3128"} {
+	for _, good := range []string{"proxy.example:3128", "http://u:p%40x@proxy.example:3128/", "socks5h://proxy.example:1080", "http://[::1]:3128",
+		"http://proxy_1.example", "http://192.0.2.1:65535", "https://u@proxy.example:443", "http://прокси.example:3128"} {
 		if ProxyURL(good) == nil {
 			t.Errorf("%q is refused", good)
 		}
@@ -198,7 +199,12 @@ func TestEnvProxy(t *testing.T) {
 	for _, name := range []string{"https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"} {
 		for _, bad := range []string{"ftp://made-up-user:12@proxy.example", "http://made-up-user:12/34@proxy.example:3128", "made-up-user:12/34@proxy.example:3128",
 			"http://made-up-user:12?4@proxy.example:1", "http://made-up-user:12?@proxy.example:1", "http://made-up-user:12#4@proxy.example:1", "http://made-up-user:p%zz@proxy.example:1",
-			"http://made-up-user:12\\34@proxy.example:1", "http://made-up-user:12:3128", "http://proxy.example:3128/made-up-user", "http://:3128", "http://"} {
+			"http://made-up-user:12\\34@proxy.example:1", "http://made-up-user:12:3128", "http://proxy.example:3128/made-up-user", "http://:3128", "http://",
+			// Go takes these, and curl does not: it prints them, or goes out
+			// with no proxy.
+			"http://made-up-user:p@12@proxy.example:1", "socks5h://made-up-user:p12:1080", "http://made-up-user:p%0012@proxy.example:1", "http://made-up-user%0a:p@proxy.example:1",
+			"http://made-up-user;p,proxy.example:1", "http://made-up-user：p＠proxy.example:1", "http://[made-up-user]:1",
+			"http://proxy.example:70000", "http://proxy.example:0"} {
 			got, err := envProxy(func(k string) string {
 				if k == name {
 					return bad
