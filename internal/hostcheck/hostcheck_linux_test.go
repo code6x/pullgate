@@ -377,6 +377,56 @@ func TestACutRunRunsAgain(t *testing.T) {
 	}
 }
 
+// TestACheckThatIsAlwaysCut: after MaxCuts cut runs the check counts as
+// failed, with one notice and no heartbeat ping, and the timer goes back to
+// the interval: it does not run the check on every tick for ever.
+func TestACheckThatIsAlwaysCut(t *testing.T) {
+	f := newFx(t, "")
+	b := withBeat(t, f, false)
+	f.write("sleep", "30")
+	cut := func() {
+		t.Helper()
+		before := f.runs()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := f.r.Run(ctx); done <- err }()
+		for until := time.Now().Add(10 * time.Second); f.runs() == before; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(until) {
+				t.Fatal("the check did not start")
+			}
+		}
+		cancel()
+		if err := <-done; err == nil {
+			t.Fatal("a cut run must be an error")
+		}
+		f.now = f.now.Add(5 * time.Minute)
+	}
+	for range MaxCuts {
+		cut()
+	}
+	if r := f.run(); r != Failed || f.runs() != MaxCuts {
+		t.Fatalf("run: %s, %d runs; want failed with no new run", r, f.runs())
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "were cut before they had a result") {
+		t.Fatalf("notices %q", n)
+	}
+	if got := b.paths(); len(got) != 0 {
+		t.Fatalf("requests %q, want none", got)
+	}
+	if r := f.run(); r != NotDue || f.runs() != MaxCuts {
+		t.Fatalf("run: %s, %d runs; want not due", r, f.runs())
+	}
+	_ = os.Remove(filepath.Join(f.ctrl, "sleep"))
+	f.later()
+	if r := f.run(); r != OK || f.rec().Cuts != 0 {
+		t.Fatalf("run: %s, %+v", r, f.rec())
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "OK again") {
+		t.Fatalf("notices %q", n)
+	}
+}
+
 // TestACutRunAfterAnApplyRunsAgain: the apply got no result of the cut
 // run, so the timer runs the check and sends the result.
 func TestACutRunAfterAnApplyRunsAgain(t *testing.T) {

@@ -5181,7 +5181,9 @@ As the drift command (section 25):
    after it) whose kernel boot ID differs from the one of the last run.
    When a run is cut before it has a result (its unit is stopped, or the
    host goes down), the next timer run runs the check again, also with
-   `interval = "off"`.
+   `interval = "off"`. After 3 cut runs in a row it does not try again at
+   once: the check counts as failed (with its notice), and the next run
+   comes as usual.
    It waits while any instance has an apply in progress, also one staged
    for a reboot whose health after the boot has not run yet. A run after
    an apply also records the boot ID, so the run of point 1 after the
@@ -5334,7 +5336,8 @@ and alerts on silence.
 `/var/lib/pullgate/_host/host-check.json` (root, 0600, read with unknown
 fields refused): the time, boot ID and trigger (`first` for the first run ever, `timer`,
 `boot`, `apply NAME`) of the last run, its result (`started` while it runs, so a killed
-run never reads as OK; then `ok`, `problems`, `failed`), its exit, the
+run never reads as OK; then `ok`, `problems`, `failed`), its exit, how
+many runs in a row were cut before it, the
 number of problems, the kept lines, the key and since when it holds, the
 key that the owner saw and when, the times of the notices of the last
 24 hours, and what the last run did with the heartbeat (`ok`, `fail`,

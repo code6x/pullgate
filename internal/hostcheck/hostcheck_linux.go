@@ -84,6 +84,11 @@ const DefaultBootIDFile = "/proc/sys/kernel/random/boot_id"
 // DefaultUptimeFile is the kernel's uptime: the seconds since the boot.
 const DefaultUptimeFile = "/proc/uptime"
 
+// MaxCuts is how many cut runs in a row there may be before the timer stops
+// trying at once: then the check counts as failed, and the next run comes
+// when the interval has passed, or after a boot or an apply.
+const MaxCuts = 3
+
 // cmdPath is the PATH of the check command.
 const cmdPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -192,6 +197,12 @@ func (r *Runner) Run(ctx context.Context) (Result, error) {
 		trigger = rec.Trigger
 		if trigger != TriggerBoot && trigger != TriggerFirst {
 			trigger = TriggerTimer
+		}
+		if rec.Cuts+1 >= MaxCuts {
+			// For example, the check takes all the memory, and systemd
+			// stops the unit. Without this it would run on every tick of
+			// the timer, and the owner would hear nothing.
+			return r.finish(ctx, d, rec, trigger, "", -1, "the last "+strconv.Itoa(MaxCuts)+" runs were cut before they had a result; see journalctl -u 'pullgate-host-check*'")
 		}
 	case r.Cfg.Every > 0 && due(now, rec.RunAt, r.Cfg.Every):
 		trigger = TriggerTimer
@@ -323,8 +334,12 @@ func (r *Runner) AfterApply(ctx context.Context, name string) (Result, error) {
 // result needs and pings the heartbeat. The record says "started" while
 // the command runs, so a run that is killed never reads as OK.
 func (r *Runner) check(ctx context.Context, d state.Dir, rec *state.HostCheck, trigger, boot string) (Result, error) {
-	now := r.now()
-	rec.RunAt, rec.Trigger, rec.Result, rec.Exit = now, trigger, state.HostStarted, -1
+	if rec.Result == state.HostStarted {
+		rec.Cuts++ // the last run was cut
+	} else {
+		rec.Cuts = 0
+	}
+	rec.RunAt, rec.Trigger, rec.Result, rec.Exit = r.now(), trigger, state.HostStarted, -1
 	if boot != "" {
 		rec.BootID = boot
 	}
@@ -335,6 +350,14 @@ func (r *Runner) check(ctx context.Context, d state.Dir, rec *state.HostCheck, t
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("the host check was stopped: %w", ctx.Err())
 	}
+	return r.finish(ctx, d, rec, trigger, out, exit, why)
+}
+
+// finish writes the result of a run into the record, sends the notice that
+// it needs and pings the heartbeat.
+func (r *Runner) finish(ctx context.Context, d state.Dir, rec *state.HostCheck, trigger, out string, exit int, why string) (Result, error) {
+	now := r.now()
+	rec.Cuts = 0
 	res := r.result(rec, out, exit, why)
 	r.Log.Info("host check", "trigger", trigger, "result", string(res), "exit", exit, "problems", rec.Problems)
 	if strings.HasPrefix(trigger, TriggerApply+" ") {
