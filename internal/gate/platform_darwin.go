@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/code6x/pullgate/internal/config"
 )
 
 // cmdPath is the PATH of every command: only folders of macOS itself. On
@@ -16,6 +18,10 @@ import (
 const cmdPath = "/usr/bin:/bin:/usr/sbin:/sbin"
 
 const agentLog = "/Library/pullgate/log/agent.log"
+
+// badChannels: macOS has no plugins. The agent itself starts the one
+// channel, and the config refuses any other (config.LoadListener).
+func badChannels(string, uint32, *config.Listener) map[string]error { return nil }
 
 // seeLog says where the log is.
 const seeLog = "See the log on the Mac, " + agentLog + "."

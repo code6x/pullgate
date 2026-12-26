@@ -93,16 +93,7 @@ func (e *Env) expire(st *state.State) {
 			keep = append(keep, q)
 			continue
 		}
-		// Nobody could answer while the host slept: no mark, so this run
-		// asks again.
-		again := !e.AsleepSince.IsZero() && q.Expires.After(e.AsleepSince) && !now.Before(q.Expires) && !q.Reapply
-		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-			if again {
-				delete(st.Marks, q.SHA)
-			} else {
-				st.SetMark(q.SHA, state.MarkExpired, now)
-			}
-		}
+		again := e.markExpired(st, q, now)
 		switch {
 		case q.Open && again && !q.Auto:
 			e.edit(q.ID, "This question for "+code(q.SHA)+" expired while the host slept. If the commit is still the newest one, it is asked again with a new code.")
@@ -115,6 +106,21 @@ func (e *Env) expire(st *state.State) {
 		e.Log.Info("question expired", "question", q.ID, "sha", q.SHA)
 	}
 	st.Questions = keep
+}
+
+// markExpired marks the SHA of the question q, which expired. When q
+// expired while the host slept, nobody could answer it: then there is no
+// mark, so the next run asks again, and it returns true.
+func (e *Env) markExpired(st *state.State, q state.Question, now time.Time) bool {
+	again := !e.AsleepSince.IsZero() && q.Expires.After(e.AsleepSince) && !now.Before(q.Expires) && !q.Reapply
+	if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
+		if again {
+			delete(st.Marks, q.SHA)
+		} else {
+			st.SetMark(q.SHA, state.MarkExpired, now)
+		}
+	}
+	return again
 }
 
 func (e *Env) closeOpen(st *state.State, why string) {
