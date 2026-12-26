@@ -1078,7 +1078,8 @@ summary = ["/path/to/summary"]   # optional; runs as check_user; its output is i
 summary_required = false         # true: a failed summary, or one longer than 64 KiB, sends no question (as a failed check)
 apply = ["/path/to/apply"]       # required; runs as root after Apply; the first 10 lines it
                                  # writes to $PULLGATE_REPORT_FILE are added to the applied/failed message
-                                 # (a summary for $PULLGATE_SUMMARY_FILE: DESIGN.md section 11)
+                                 # (a summary, counts and names of steps, for $PULLGATE_SUMMARY_FILE is
+                                 # shown there and in "pullgate status": DESIGN.md section 11)
 health = ["/path/to/health"]     # optional; runs as root after apply
 drift = ["/path/to/drift"]       # optional; runs as root on the applied commit, read-only;
                                  # exit 1 means drift (see "Drift report")

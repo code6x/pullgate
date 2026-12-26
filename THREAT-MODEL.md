@@ -313,7 +313,7 @@ or during the review.
   fixed form: counts and short names of one line, with no control or
   invisible character, at most 4 KiB. Anything else is dropped as a whole,
   with a log line that never quotes the file, and the apply is not
-  changed. *Left:* root cannot tell that a name holds a secret. The recipe
+  changed. The names go to the chat as code, like all text from the repo. *Left:* root cannot tell that a name holds a secret. The recipe
   must write only names that every reader may see.
 - **Hostile text shown as a link in a trusted message.** A commit picks its
   own file names, subjects and command output. Telegram turns text that

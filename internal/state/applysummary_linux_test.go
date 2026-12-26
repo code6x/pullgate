@@ -1,6 +1,7 @@
 package state
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -29,7 +30,7 @@ func TestApplySummaryRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := ApplySummary{Version: 1, SHA: "abc", Deployment: "d", At: time.Unix(1, 0).UTC(), Summary: *s}
+	want := ApplySummary{Version: 1, SHA: strings.Repeat("a", 40), Deployment: "d", At: time.Unix(1, 0).UTC(), Summary: *s}
 	if err := d.SaveApplySummary(want); err != nil {
 		t.Fatal(err)
 	}
@@ -37,13 +38,40 @@ func TestApplySummaryRecord(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(*got, want) {
 		t.Fatalf("read again: %+v %v", got, err)
 	}
-	for _, bad := range []string{"{", `{"version":2}`, `{"version":1,"x":1}`, `{"version":1,"summary":{"ok":0,"changed":1,"failed":0,"skipped":0,"changed_steps":["a\nb"]}}`} {
-		if err := os.WriteFile(d.ApplySummaryFile(), []byte(bad), 0o600); err != nil {
+	// A broken record is refused, and the error never quotes it: /status
+	// sends the error.
+	good, err := os.ReadFile(d.ApplySummaryFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const secret = "hunter2"
+	for old, bad := range map[string]string{
+		string(good):                         "{" + secret,
+		"}}\n":                               "}}" + secret,
+		`"at":"1970`:                         `"at":"` + secret,
+		`"version":1,"sha"`:                  `"version":2,"sha"`,
+		strings.Repeat("a", 40):              secret,
+		`"summary":{"version":1,`:            `"summary":{"version":1,"` + secret + `":1,`,
+		`"ok":5,`:                            "",
+		`"skipped":0`:                        `"skipped":-1`,
+		strings.Repeat(`\u003c`, 90) + `"]}`: `a\n` + secret + `"]}`,
+	} {
+		b := strings.Replace(string(good), old, bad, 1)
+		if b == string(good) {
+			t.Fatalf("%q is not in the record", old)
+		}
+		if err := os.WriteFile(d.ApplySummaryFile(), []byte(b), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if x, err := d.LastApplySummary(); err == nil || x != nil {
-			t.Errorf("a broken record is taken: %s", bad)
+		if x, err := d.LastApplySummary(); err == nil || x != nil || strings.Contains(err.Error(), secret) {
+			t.Errorf("%q instead of %.40q: %+v %v", bad, old, x, err)
 		}
+	}
+	if err := os.WriteFile(d.ApplySummaryFile(), append(good, bytes.Repeat([]byte(" "), maxSummaryRecord)...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.LastApplySummary(); err == nil {
+		t.Error("a record that is too large is read")
 	}
 	if err := d.DropApplySummary(); err != nil {
 		t.Fatal(err)
