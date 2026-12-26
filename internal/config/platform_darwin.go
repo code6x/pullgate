@@ -26,6 +26,7 @@ var onlyLinux = []struct {
 	{[]string{"sink"}, "[[sink]]", "sinks work only on Linux"},
 	{[]string{"github"}, "[github]", "GitHub deployment reports work only on Linux"},
 	{[]string{"instances"}, "[instances]", "a manager instance works only on Linux"},
+	{[]string{"config"}, "[config]", "a config instance works only on Linux"},
 	{[]string{"drift"}, "[drift]", "the drift report works only on Linux"},
 	{[]string{"commands", "drift"}, "[commands] drift", "the drift report works only on Linux"},
 	{[]string{"commands", "drift_timeout"}, "[commands] drift_timeout", "the drift report works only on Linux"},

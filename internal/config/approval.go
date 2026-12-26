@@ -616,6 +616,15 @@ func ApprovalFor(inst *Instance, l *Listener) (*Approval, error) {
 			subset[n] = true
 		}
 	}
+	if inst.Config != nil {
+		// A tap there may change who approves: only for those who may
+		// update pullgate itself (DESIGN.md section 38).
+		for _, ap := range l.Approvers {
+			if (subset == nil || subset[ap.Name]) && !ap.Update {
+				return nil, inst.errf("approvers", "the [[approver]] %s on the channel %s has no update = true, so they may not approve the config of the host. Fix: name only approvers with update = true in approvers of this instance", ap.Name, ap.Channel)
+			}
+		}
+	}
 	a := &Approval{Level: level, byID: map[string]map[string]string{}, inbox: l.Channels[0].Name, creds: l.creds}
 	if l.Signing != nil {
 		a.Relying, a.Page = l.Signing.Relying(), l.Signing.Page

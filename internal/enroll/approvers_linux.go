@@ -2,6 +2,7 @@ package enroll
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -101,6 +102,12 @@ type Pair struct {
 	Now    func() time.Time
 	TTL    time.Duration // how long the code works; 0 is 10 minutes
 	Poll   int           // the long poll in seconds; 0 is 25
+	// Record gets the channel and the ID of the person instead of
+	// listener.toml: pullgate host-config pair (DESIGN.md section 38). Name
+	// is then not used, and Command is the command to run again. It runs
+	// under the lock of the updates.
+	Record  func(channel, id string) error
+	Command string
 }
 
 // PairTTL is how long a pairing code works.
@@ -112,7 +119,7 @@ func (p *Pair) say(format string, a ...any) { _, _ = fmt.Fprintf(p.Out, format+"
 // any error. The unit of the channel is stopped while the code is read
 // (one bot has one reader), and started again after, also on an error.
 func (p *Pair) Run(ctx context.Context) (err error) {
-	if !config.ValidName(p.Name) {
+	if p.Record == nil && !config.ValidName(p.Name) {
 		return fmt.Errorf("%q is not an approver name. Fix: use [a-z0-9][a-z0-9-]{0,31}, such as second-admin", p.Name)
 	}
 	loaded, l, err := load(p.Path, p.UID)
@@ -131,7 +138,7 @@ func (p *Pair) Run(ctx context.Context) (err error) {
 		return fmt.Errorf("the channel %s of %s is %s, not %s: only a Telegram channel can pair. Fix: give --channel of a Telegram channel", ch.Name, p.Path, ch.Plugin, config.ChannelTelegram)
 	}
 	for _, a := range l.Approvers {
-		if a.Name == p.Name && a.Channel == ch.Name {
+		if p.Record == nil && a.Name == p.Name && a.Channel == ch.Name {
 			return fmt.Errorf("%s has an [[approver]] %s on the channel %s already. Fix: remove it first with pullgate approver remove %s --channel %s", p.Path, p.Name, ch.Name, p.Name, ch.Name)
 		}
 	}
@@ -175,11 +182,14 @@ func (p *Pair) Run(ctx context.Context) (err error) {
 	if poll == 0 {
 		poll = 25
 	}
-	user, _, err := pairing.Pair(ctx, tg, pairing.Options{Bot: me.Username, TTL: p.ttl(), Poll: poll, Now: now, Say: p.say, Again: "pullgate approver pair " + p.Name})
+	user, _, err := pairing.Pair(ctx, tg, pairing.Options{Bot: me.Username, TTL: p.ttl(), Poll: poll, Now: now, Say: p.say, Again: cmp.Or(p.Command, "pullgate approver pair "+p.Name)})
 	if err != nil {
 		return err
 	}
 	id := strconv.FormatInt(user, 10)
+	if p.Record != nil {
+		return withLock(p.StateDir, func() error { return p.Record(ch.Name, id) })
+	}
 	if a, ok := l.ApproverFor(ch.Name, id); ok {
 		return fmt.Errorf("this Telegram user is the approver %s of the channel %s already. Nothing was written. Fix: to rename them, run pullgate approver remove %s --channel %s first; else pair another person", a.Name, ch.Name, a.Name, ch.Name)
 	}

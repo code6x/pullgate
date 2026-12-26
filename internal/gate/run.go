@@ -650,7 +650,19 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 			q.Summary, q.SummaryCut = out, cut
 		}
 	}
-	return e.askQuestion(ctx, st, tip, q.Text(), ask, false)
+	text := q.Text()
+	if e.Cfg.Config != nil {
+		// The owner must see every change of the gate, whole: root looks
+		// itself, also when the check said that it fits.
+		if !q.WarningsWhole(text) {
+			st.SetMark(tip, state.MarkCheckFailed, now)
+			e.Log.Warn("the question cannot show every change whole; not asking", "sha", tip)
+			e.notice("⚠ " + code(tip) + " is not asked: one question cannot show all of its changes whole. Fix: make smaller commits, and apply them one after the other.")
+			return CheckFailed, nil
+		}
+		e.viewSHA = e.configToken(p.view, q.Summary)
+	}
+	return e.askQuestion(ctx, st, tip, text, ask, false)
 }
 
 // askQuestion records a question for tip and writes it to the outbox, or,
@@ -676,6 +688,9 @@ func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, 
 			return "", errors.New("no approvers are loaded for this instance, so it does not ask. Fix: run pullgate doctor, and check listener.toml and approvers")
 		}
 		nq.Channels = slices.Clone(e.Approval.Channels)
+	}
+	if !reapply {
+		nq.ViewSHA256 = e.viewSHA
 	}
 	if ask {
 		// Saved with the question before the file exists, so a receipt

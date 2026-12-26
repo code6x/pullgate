@@ -657,6 +657,9 @@ func (o *Options) plan() error {
 		if len(c.Watch.Paths) == 0 {
 			o.say("    ⚠ [watch] is empty: no path gets a warning")
 		}
+		if h := c.Config; h != nil {
+			o.say("    ⚠ the config instance: a commit of %s changes the config of this host after a tap. With no more than that tap it may set mode = \"auto\" for %q, empty the watch list of %q, turn off the host check: %v", visible(c.Repo.Dir), h.AllowAuto, h.AllowEmptyWatch, h.AllowHostCheckOff)
+		}
 		if c.Instances != nil {
 			o.say("    ⚠ a manager: it adds instances from its repo. On a new host every entry of its instances.toml is new to it: it refuses more than one new entry in one commit, and an instance that this folder sets up")
 		}
