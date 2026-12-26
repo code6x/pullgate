@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/winsecure"
 )
 
@@ -18,36 +19,42 @@ import (
 // NAME=denied when Windows refused the access, NAME=OPEN when it could, and
 // NAME=ERROR for every other error: that proves nothing. ROOT is the
 // protected folder.
+//
+// probe and checkScript use no cmdlet: the first cmdlet of a script makes
+// PowerShell look through all modules of the machine, about 22 seconds in
+// each run of check or summary on a CI runner (issue 235).
 const probe = `
-[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $root = 'ROOT'
-Write-Output ('root=' + ($root -eq (Join-Path $Env:ProgramData 'pullgate')))
+[Console]::Out.WriteLine('root=' + ($root -eq [IO.Path]::Combine($Env:ProgramData, 'pullgate')))
 $tree = $Env:PULLGATE_TREE
 function Test-Denied([string]$Name, [scriptblock]$Try) {
-    try { & $Try; Write-Output "$Name=OPEN" } catch {
+    try { & $Try; [Console]::Out.WriteLine("$Name=OPEN") } catch {
         $e = $_.Exception.GetBaseException()
-        if ($e -is [UnauthorizedAccessException]) { Write-Output "$Name=denied" } else { Write-Output "$Name=ERROR $($e.GetType().Name)" }
+        if ($e -is [UnauthorizedAccessException]) { [Console]::Out.WriteLine("$Name=denied") } else { [Console]::Out.WriteLine("$Name=ERROR $($e.GetType().Name)") }
     }
 }
 function Test-Write([string]$Name, [string]$Dir) {
-    Test-Denied $Name { [IO.File]::WriteAllText((Join-Path $Dir 'planted.txt'), 'x') }
+    # Without a folder the write would try another place: that proves nothing.
+    if (-not [IO.Path]::IsPathRooted($Dir)) { [Console]::Out.WriteLine("$Name=ERROR no folder"); return }
+    Test-Denied $Name { [IO.File]::WriteAllText([IO.Path]::Combine($Dir, 'planted.txt'), 'x') }
 }
-$policy = [IO.File]::ReadAllText((Join-Path $tree 'policy.txt')).Trim()
-Write-Output "policy=$policy"
+$policy = [IO.File]::ReadAllText(([IO.Path]::Combine($tree, 'policy.txt'))).Trim()
+[Console]::Out.WriteLine("policy=$policy")
 if ($policy -eq 'nosummary') { exit 7 }
-if ($policy -eq 'last') { Write-Output ('old=' + [IO.File]::ReadAllText((Join-Path $Env:PULLGATE_OLD_TREE 'policy.txt')).Trim()); exit 0 }
-[IO.File]::WriteAllText((Join-Path $Env:TEMP 'mine.txt'), 'x')
-Write-Output 'temp=ok'
+if ($policy -eq 'last') { [Console]::Out.WriteLine('old=' + [IO.File]::ReadAllText([IO.Path]::Combine($Env:PULLGATE_OLD_TREE, 'policy.txt')).Trim()); exit 0 }
+[IO.File]::WriteAllText(([IO.Path]::Combine($Env:TEMP, 'mine.txt')), 'x')
+[Console]::Out.WriteLine('temp=ok')
 # A folder that denies SYSTEM must not stay on the disk.
-$mine = [IO.Directory]::CreateDirectory((Join-Path $Env:TEMP 'mine')).FullName
+$mine = [IO.Directory]::CreateDirectory([IO.Path]::Combine($Env:TEMP, 'mine')).FullName
 [IO.File]::WriteAllText("$mine\big.txt", 'x')
 [void](icacls $mine /inheritance:r /grant:r "*$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value):(F)" /deny '*S-1-5-18:(OI)(CI)(F)')
-Write-Output "icacls=$LASTEXITCODE"
+[Console]::Out.WriteLine("icacls=$LASTEXITCODE")
 $me = [Security.Principal.WindowsIdentity]::GetCurrent()
-Write-Output ('virtual=' + $me.User.Value.StartsWith('S-1-5-111-'))
-Write-Output ('admin=' + (New-Object Security.Principal.WindowsPrincipal $me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
-Write-Output ('low=' + [bool]((whoami /groups) -match 'S-1-16-4096'))
-Write-Output ('privileges=' + ((((whoami /priv) -match '^Se') -replace ' .*', '') -join ','))
+[Console]::Out.WriteLine('virtual=' + $me.User.Value.StartsWith('S-1-5-111-'))
+[Console]::Out.WriteLine('admin=' + [Security.Principal.WindowsPrincipal]::new($me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+[Console]::Out.WriteLine('low=' + [bool]((whoami /groups) -match 'S-1-16-4096'))
+[Console]::Out.WriteLine('privileges=' + ((((whoami /priv) -match '^Se') -replace ' .*', '') -join ','))
 Test-Denied 'token' { [void][IO.File]::ReadAllBytes("$root\bot-token.dpapi") }
 Test-Denied 'listener' { [void][IO.File]::ReadAllBytes("$root\listener.toml") }
 Test-Denied 'state' { [void][IO.Directory]::GetFileSystemEntries("$root\state") }
@@ -65,22 +72,25 @@ Test-Write 'write-windows' $Env:SystemRoot
 Test-Write 'write-public' "$Env:SystemDrive\Users\Public"
 # Processes that try to live on, in the job and out of it.
 $left = '-NoProfile -Command "Start-Sleep 900 # pullgate-left-behind"'
-try { [void](Start-Process powershell.exe -ArgumentList $left -PassThru); Write-Output 'child=started' } catch { Write-Output 'child=no' }
+# Process.Start uses the shell to start it, as Start-Process does.
+try {
+    if ([Diagnostics.Process]::Start('powershell.exe', $left)) { [Console]::Out.WriteLine('child=started') } else { [Console]::Out.WriteLine('child=no') }
+} catch { [Console]::Out.WriteLine('child=no') }
 try {
     $made = ([wmiclass]'Win32_Process').Create("powershell.exe $left")
-    Write-Output ('wmi=' + $made.ReturnValue)
-} catch { Write-Output 'wmi=no' }
-Write-Output 'end=ok'
+    [Console]::Out.WriteLine('wmi=' + $made.ReturnValue)
+} catch { [Console]::Out.WriteLine('wmi=no') }
+[Console]::Out.WriteLine('end=ok')
 `
 
 // checkScript goes by the text of policy.txt. The examples of
 // contrib/windows follow both scripts.
 const checkScript = `
-$policy = [IO.File]::ReadAllText((Join-Path $Env:PULLGATE_TREE 'policy.txt')).Trim()
-if ($policy -eq 'bad') { Write-Output "the policy is bad in $Env:PULLGATE_TREE"; exit 1 }
+$policy = [IO.File]::ReadAllText(([IO.Path]::Combine($Env:PULLGATE_TREE, 'policy.txt'))).Trim()
+if ($policy -eq 'bad') { [Console]::Out.WriteLine("the policy is bad in $Env:PULLGATE_TREE"); exit 1 }
 if ($policy -eq 'nothing') { exit 3 }
-if ($policy -eq 'slow') { Start-Sleep 600 }
-if ($policy -eq 'memory') { $ErrorActionPreference = 'Stop'; $big = New-Object byte[] 1500000000 }
+if ($policy -eq 'slow') { [Threading.Thread]::Sleep(600000) }
+if ($policy -eq 'memory') { $ErrorActionPreference = 'Stop'; $big = [byte[]]::new(1500000000) }
 `
 
 // TestWindowsCheckAndSummary runs check and summary for real: from the
@@ -191,7 +201,8 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 		return err == nil && string(b) == good
 	})
 
-	r.commit("last")
+	// With no /check: the agent finds a commit by its own fetch, too.
+	r.push("last")
 	r.wait("the question with the old tree", "old=good")
 
 	out, err := exec.Command(r.exe, "doctor").CombinedOutput()
@@ -202,8 +213,8 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 	r.wait("/doctor", "OK: the instance config")
 }
 
-// commit pushes a commit with the policy, and asks the agent to look.
-func (r *updateRig) commit(policy string) string {
+// push pushes a commit with the policy.
+func (r *updateRig) push(policy string) string {
 	r.t.Helper()
 	data := "{}"
 	if policy == "json" {
@@ -211,8 +222,28 @@ func (r *updateRig) commit(policy string) string {
 	}
 	sha := r.remote.Commit("policy "+policy, map[string]string{"policy.txt": policy + "\n", "data.json": data})
 	protectRemoteOwner(r.t, r.remote.Bare)
-	time.Sleep(11 * time.Second) // the listener takes one /check in 10 seconds
+	return sha
+}
+
+// commit pushes a commit with the policy, and asks the agent to look.
+func (r *updateRig) commit(policy string) string {
+	r.t.Helper()
+	// The listener takes one /check in 10 seconds, and a few commands of
+	// one person in a minute. The wait comes before the push, so that the
+	// fetch of the agent does not find the commit first.
+	if n := len(r.checks); n > 0 {
+		time.Sleep(time.Until(r.checks[n-1].Add(listener.CheckGap + time.Second)))
+	}
+	if n := len(r.checks) - listener.MaxSenderWakesPerMinute; n >= 0 {
+		time.Sleep(time.Until(r.checks[n].Add(time.Minute + time.Second)))
+	}
+	sha := r.push(policy)
+	// The agent takes one a minute: a dropped /check would leave the commit
+	// to the fetch of the next minute.
+	r.forgetCheck("config-repo")
 	r.say("/check")
+	r.checks = append(r.checks, time.Now())
+	r.wait("the /check to be taken", "Checking <b>config-repo</b>")
 	return sha
 }
 

@@ -2179,6 +2179,10 @@ code in the one script. `check_sandbox`, `check_network`, `check_memory` and
 `check_tasks` do not work on Windows. On a PC in a Windows domain, `check`
 and `summary` do not run.
 
+The first cmdlet of a script (for example `Write-Output`) can take long on a
+PC with many PowerShell modules: about 22 seconds on a CI runner, in each run
+of `check` and of `summary`. `check_timeout` counts this time.
+
 Its listener runs as part of the SYSTEM agent.
 
 What works on Windows: check and summary scripts before the question,
