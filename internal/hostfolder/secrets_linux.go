@@ -49,6 +49,7 @@ var (
 	// looseRE is what may be a part of a secret, with a digit. Such a value is not
 	// refused, but no error shows it.
 	looseRE    = regexp.MustCompile(`[A-Za-z0-9+/=_-]{20,}`)
+	hexRE      = regexp.MustCompile(`^[0-9a-fA-F]{20,}$`)
 	nameRE     = regexp.MustCompile(`^[a-z0-9]{1,16}(?:[-_.][a-z0-9]{1,16})+$`)
 	plainKeyRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 )
@@ -92,6 +93,10 @@ func tooDeep(b []byte) int {
 				}
 			}
 			i += len(end) - 1
+			// A long text may end with up to two quotes of its own.
+			for n := 0; len(end) == 3 && n < 2 && i+1 < len(b) && b[i+1] == c; n++ {
+				i++
+			}
 		case '.':
 			if dots++; dots >= maxKeyParts {
 				return line
@@ -244,9 +249,15 @@ func (w *walker) value(at, name string, v any) {
 // item checks one text of a list: an argument of a command, or NAME=value
 // of env.
 func (w *walker) item(at, name, prev, s string) {
-	if k, v, ok := strings.Cut(s, "="); ok && (isSecret(optionName(k), v) || urlSecret(v)) {
-		w.secret(at)
-		return
+	if k, v, ok := strings.Cut(s, "="); ok {
+		if isSecret(optionName(k), v) || urlSecret(v) {
+			w.secret(at)
+			return
+		}
+		if strings.Contains(v, "://") {
+			w.hideValue(s)
+			s = v // the text is no URL, its value is
+		}
 	}
 	if strings.HasPrefix(prev, "-") && !strings.Contains(prev, "=") && !strings.HasPrefix(s, "-") && isSecret(optionName(prev), s) {
 		w.secret(at) // --token VALUE
@@ -276,6 +287,12 @@ func (w *walker) text(at, name, s string) {
 		w.secret(at)
 		return
 	}
+	w.hideValue(s)
+}
+
+// hideValue keeps s, and its parts, out of the errors when it may hold a
+// secret.
+func (w *walker) hideValue(s string) {
 	if strings.Contains(s, "://") || (!cleanPath(s) && loose(s)) {
 		w.hide = append(w.hide, s)
 	}
@@ -292,7 +309,13 @@ func (w *walker) text(at, name, s string) {
 // loose reports whether s may hold a part of a secret. A name of words with
 // a - between them, like example-production-web-01, is no such text.
 func loose(s string) bool {
-	return looseRE.MatchString(s) && strings.ContainsAny(s, "0123456789") && !nameRE.MatchString(s)
+	if !looseRE.MatchString(s) {
+		return false
+	}
+	if hexRE.MatchString(strings.ReplaceAll(s, "-", "")) { // also a UUID
+		return true
+	}
+	return strings.ContainsAny(s, "0123456789") && !nameRE.MatchString(s)
 }
 
 // urlSecret reports whether s is a URL, or USER:PASSWORD@HOST, with a

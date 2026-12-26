@@ -90,7 +90,7 @@ func KnowsHost(text, raw string) bool {
 		host = "[" + host + "]:" + port
 	}
 	// path.Match reads [ ] as a class, ssh does not.
-	plain := strings.NewReplacer("[", "(", "]", ")", "\\", "/")
+	plain := strings.NewReplacer("[", `\[`, "]", `\]`, `\`, `\\`)
 	for _, l := range strings.Split(text, "\n") {
 		f := strings.Fields(l)
 		if len(f) < 3 || strings.HasPrefix(f[0], "#") {
@@ -109,7 +109,7 @@ func KnowsHost(text, raw string) bool {
 		found := false
 		for _, p := range strings.Split(strings.ToLower(f[0]), ",") {
 			p, not := strings.CutPrefix(p, "!")
-			ok, err := path.Match(plain.Replace(p), plain.Replace(host))
+			ok, err := path.Match(plain.Replace(p), host)
 			if err != nil || !ok {
 				continue
 			}

@@ -284,10 +284,13 @@ func (f *Folder) checkHost(insts map[string]*Instance, o Options) []error {
 			errs = append(errs, fmt.Errorf("%s: channel %s: %w", ListenerFile, ch.Name, err))
 			continue
 		}
+		if i > 0 {
+			continue // channel-exec gives it the user of its [[channel]]
+		}
 		p := f.Catalog.Find(ch.Plugin)
 		for _, op := range []string{plugin.Describe, channel.OpServe} {
-			if u := p.UserOf(op); !p.Builtin && u != l.ChannelUser(i) {
-				errs = append(errs, fmt.Errorf("%s: %s runs %s as %s, but the channel %s runs as %s. Fix: set user = %q, without users", plugin.File, p.ID, op, u, ch.Name, l.ChannelUser(i), l.ChannelUser(i)))
+			if u := p.UserOf(op); u != l.ChannelUser(0) {
+				errs = append(errs, fmt.Errorf("%s: the channel %s runs as the listener user %s, but the plugin %s runs %s as %s. Fix: set user = %q for this plugin in %s, without users, or change [updates] listener_user", ListenerFile, ch.Name, l.ChannelUser(0), p.ID, op, u, l.ChannelUser(0), plugin.File))
 			}
 		}
 	}
@@ -364,14 +367,14 @@ func recipePaths(arg string, o Options) []string {
 				break
 			}
 			a = a[i:]
-			end := strings.IndexAny(a, ":, \t")
+			end := strings.IndexAny(a, ":,")
 			if end < 0 {
 				end = len(a)
 			}
 			if p := a[:end]; !slices.Contains(out, p) {
 				out = append(out, p)
 			}
-			a = a[end:]
+			a = a[len(o.RecipeDir):]
 		}
 	}
 	return out

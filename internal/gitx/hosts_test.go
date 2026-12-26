@@ -32,6 +32,8 @@ func TestKnowsHost(t *testing.T) {
 		{"2001:db8::1", "ssh://git@[2001:db8::1]/x.git", true},
 		{"[2001:db8::1]:2222", "ssh://git@[2001:db8::1]:2222/x.git", true},
 		{"2001:db8::2", "ssh://git@[2001:db8::1]/x.git", false},
+		{"(git.example.com):2222", "ssh://git@git.example.com:2222/x.git", false},
+		{"[*.example.com]:2222", "ssh://git@git.example.com:2222/x.git", true},
 		{"|1|x|y", "ssh://git@git.example.com/x.git", false},
 	} {
 		if got := KnowsHost("# keys\n"+c.line+key, c.host); got != c.want {

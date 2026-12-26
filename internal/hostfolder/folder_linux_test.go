@@ -156,17 +156,19 @@ func TestParseRefuses(t *testing.T) {
 		"an old version in --lib=":          {app, "1.2.3/apply.sh\"", "1.2.3/apply.sh\", \"--lib=/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.2/lib\"", "is not in"},
 		"an old version, doubled slash":     {app, "/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.3/apply.sh", "/usr/local/lib//pullgate/./recipes/example-org/example-recipe/1.2.2/apply.sh", "is not in"},
 		"an old version, by a parent":       {app, "/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.3/apply.sh", "/usr/local/lib/x/../pullgate/recipes/example-org/example-recipe/1.2.2/apply.sh", "is not in"},
+		"a folder with a space":             {app, "1.2.3/apply.sh", "1.2.3 backup/apply.sh", "is not in"},
 		"host check of no recipe":           {li, "", "\n[host_check]\ncommand = [\"/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.2/check\"]\n", "nothing would install it"},
 
 		// Test servers.
-		"updates test server":    {li, "", "\n[updates]\ntest_server = \"http://127.0.0.1:8080\"\n", "[updates] test_server"},
-		"add test server":        {li, "", "\n[add]\ntest_server = true\n", "[add] test_server"},
-		"bot api test server":    {li, "chat_id =", "api_url = \"http://127.0.0.1:8080\"\nchat_id =", "api_url"},
-		"bot api, upper case":    {li, "chat_id =", "api_url = \"HTTP://127.0.0.1:8080\"\nchat_id =", "api_url"},
-		"github test server":     {app, "", "\n[github]\nrepository = \"example-org/example-app-config\"\nenvironment = \"example-host\"\ntoken_file = \"/etc/pullgate/x\"\napi_url = \"http://127.0.0.1:80\"\n", "api_url"},
-		"channel plugin as root": {"plugins.toml", "", "[[plugin]]\nid = \"code6x.pullgate/channel-telegram\"\ntype = \"channel\"\npath = \"/usr/local/lib/x\"\nversion = \"1\"\nsha256 = \"" + sum + "\"\nuser = \"pullgate\"\nusers = { serve = \"root\" }\n", "runs serve as root"},
-		"names in an error":      {li, `["config-repo"`, `["example-production-web-01", "config-repo"`, "there is no example-production-web-01.toml"},
-		"manager test server":    {app, "[commands]", "dir = \"manager\"\n[instances]\ntest_server = true\nallow = []\n[commands]", "[instances] test_server"},
+		"updates test server":              {li, "", "\n[updates]\ntest_server = \"http://127.0.0.1:8080\"\n", "[updates] test_server"},
+		"add test server":                  {li, "", "\n[add]\ntest_server = true\n", "[add] test_server"},
+		"bot api test server":              {li, "chat_id =", "api_url = \"http://127.0.0.1:8080\"\nchat_id =", "api_url"},
+		"bot api, upper case":              {li, "chat_id =", "api_url = \"HTTP://127.0.0.1:8080\"\nchat_id =", "api_url"},
+		"github test server":               {app, "", "\n[github]\nrepository = \"example-org/example-app-config\"\nenvironment = \"example-host\"\ntoken_file = \"/etc/pullgate/x\"\napi_url = \"http://127.0.0.1:80\"\n", "api_url"},
+		"channel plugin as root":           {"plugins.toml", "", "[[plugin]]\nid = \"code6x.pullgate/channel-telegram\"\ntype = \"channel\"\npath = \"/usr/local/lib/x\"\nversion = \"1\"\nsha256 = \"" + sum + "\"\nuser = \"pullgate\"\nusers = { serve = \"root\" }\n", "runs serve as root"},
+		"another listener than the plugin": {li, "", "\n[updates]\nlistener_user = \"notify\"\n", "runs serve as pullgate"},
+		"names in an error":                {li, `["config-repo"`, `["example-production-web-01", "config-repo"`, "there is no example-production-web-01.toml"},
+		"manager test server":              {app, "[commands]", "dir = \"manager\"\n[instances]\ntest_server = true\nallow = []\n[commands]", "[instances] test_server"},
 
 		// The channel users and the host keys.
 		"plugin as a channel user":        {li, "[[approver]]", "[[channel]]\nname = \"sink\"\nplugin = \"code6x.pullgate/channel-telegram\"\n[channel.settings]\nchat_id = 1\n\n[[approver]]", "is the user of the channel sink"},
@@ -260,7 +262,7 @@ func TestParseRefusesSecrets(t *testing.T) {
 		{app, "", sink + "url = \"https://hooks.example.com/pullgate\"\ntoken = \"/etc/pullgate/x.token\"\n"},
 		{app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--token-file\", \"/etc/pullgate/x\", \"--token\", \"/etc/pullgate/x\""},
 		{app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--no-password\", \"compose.yaml\", \"--ask-password\", \"site.yml\", \"--sort-key\", \"name\", \"/srv/apps/Example-Company-Production-Config-2026/compose.yaml\""},
-		{app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"nginx:1.27@sha256:" + strings.Repeat("0a", 32) + "\", \"registry.example.com:5000/app@sha256:" + strings.Repeat("0a", 32) + "\", \"mailto:ops@example.com\", \"--ask-pass\", \"site.yml\""},
+		{app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"nginx:1.27@sha256:" + strings.Repeat("0a", 32) + "\", \"registry.example.com:5000/app@sha256:" + strings.Repeat("0a", 32) + "\", \"mailto:ops@example.com\", \"--ask-pass\", \"site.yml\", \"--url=ssh://git@git.example.com/config.git\""},
 		{app, "example-org/example-app-config.git", "example-org/ExampleApplicationDeploymentConfig2026.git"},
 		{app, "", sink + "url = \"https://hooks.example.com/x\"\nauth = \"bearer\"\nproject_key = \"OPS\"\nmax_token = 5\nauth_token = \"none\"\ntemplate_file = \"message.tmpl\"\n"},
 		{pl, "", plug("env = [\"EXAMPLE_LEVEL=2\", \"API_TOKEN=/etc/pullgate/x\"]\n")},
@@ -327,7 +329,9 @@ func TestSecretsTakesTheOtherExamples(t *testing.T) {
 // parser either.
 func TestErrorsHideLongValues(t *testing.T) {
 	for _, v := range []string{
-		"0123456789abcdef0123456789abcdef01234567",          // hex
+		"0123456789abcdef0123456789abcdef01234567", // hex
+		strings.Repeat("deadbeef", 4),
+		"0a1b2c3d-1111-2222-3333-0a1b2c3d4e5f",
 		"ab+cd/ef+gh/ij+kl/mn+op/qr+st/uv+wx/yz01234567==",  // base64
 		"https://hooks.example.com/0123456789abcdef0123456", // the secret is the path
 	} {
@@ -362,6 +366,10 @@ func TestHostileKeys(t *testing.T) {
 		strings.Repeat(`"b c" . `, 5000) + "a = 1",
 		strings.Repeat(`"\"".`, 12000) + "a = 1",
 		strings.Repeat("a={", 16000),
+		`x = {z = """b"""", ` + strings.Repeat("a.", 5000) + "a = 1}",
+		`x = {z = """b""""", ` + strings.Repeat("a.", 5000) + "a = 1}",
+		"x = {z = " + strings.Repeat("'", 3) + "b" + strings.Repeat("'", 4) + ", " + strings.Repeat("a.", 5000) + "a = 1}",
+		`x = ["""x"""", ` + strings.Repeat("{a=", 5000),
 		"a = " + strings.Repeat("[", 16000),
 		strings.Repeat(strings.Repeat("a.", 12)+"a={", 1000),
 		"x = \"\"\"\n\\\"\"\"\"\ny = " + strings.Repeat("'", 3) + "\n" + strings.Repeat("'", 3) + "\n# \"\n" + strings.Repeat("a.", 5000) + "a = 1",
