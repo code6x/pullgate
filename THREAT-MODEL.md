@@ -2485,8 +2485,11 @@ their own ID as approver, `mode = "auto"`, a recipe or a plugin of their own,
 a `host_check` that runs their command as root.
 
 *Defense.* The command runs only when root starts it on the host. Before
-anything that the folder names runs, it prints the commit, the commands of
-root, the recipes with their SHA-256, the plugins, and the approvers. The
+anything that the folder names runs, it prints the commit, every setting of
+the folder, and again the ones that matter most: the commands of root, the
+check that runs before a tap and its user, the recipes with their SHA-256,
+the plugins with their environment, and the approvers. A command never runs as
+the account of a person: a user that exists must be a system user. The
 owner confirms with the one-time code, which shows only on the terminal, or
 with `yes` or `--commit SHA` when the host is paired already. The account
 that sends the code must be an approver with `update = true` in the folder,

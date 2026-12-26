@@ -9,12 +9,16 @@ import (
 	"io/fs"
 	"maps"
 	"os"
+	"os/user"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"github.com/BurntSushi/toml"
+
+	"github.com/code6x/pullgate/internal/channel"
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/hostfolder"
@@ -22,6 +26,7 @@ import (
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/safedir"
+	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/source"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram"
@@ -140,6 +145,9 @@ func (o *Options) fromRepo(ctx context.Context) error {
 		in := &f.Instances[i]
 		o.Instances = append(o.Instances, o.folderInstance(in))
 	}
+	if err := o.checkOldUsers(); err != nil {
+		return err
+	}
 	if err := o.withUpdateLock(ctx, func() error {
 		if err := o.users(ctx); err != nil {
 			return err
@@ -154,8 +162,13 @@ func (o *Options) fromRepo(ctx context.Context) error {
 	}
 	// Nothing that the folder names runs before the owner confirmed it: a
 	// release source and the setup of a recipe run as root.
-	o.plan()
+	if err := o.plan(); err != nil {
+		return err
+	}
 	if paired {
+		// The chat that hears about the deploy keys. With an error, sendKey
+		// says that it sent nothing, and the terminal has the key.
+		o.chat, _ = o.pairedChat()
 		err = o.confirm(ctx)
 	} else {
 		err = o.pairFolder(ctx)
@@ -242,7 +255,13 @@ func (o *Options) readFolder(ctx context.Context) (string, error) {
 			}
 		}
 		kh = filepath.Join(o.EtcDir, hostRepoName+".known_hosts")
-		if in.KnownHosts != "" || config.CheckConfigFile(kh, o.Setup.UID) != nil {
+		same := config.CheckConfigFile(kh, o.Setup.UID) == nil
+		if same && in.KnownHosts != "" {
+			given, err1 := os.ReadFile(in.KnownHosts)
+			there, err2 := os.ReadFile(kh) //nolint:gosec // checked just above
+			same = err1 == nil && err2 == nil && bytes.Equal(given, there)
+		}
+		if !same {
 			if err := o.knownHosts(ctx, in, kh); err != nil {
 				return "", err
 			}
@@ -441,40 +460,53 @@ func (o *Options) missingFiles() error {
 	f := o.folder
 	l := f.Listener
 	var missing []string
-	need := func(what, p string) {
+	need := func(what, p, user string) {
 		if p == "" {
 			return
 		}
 		if _, err := os.Lstat(p); err != nil {
-			missing = append(missing, p+" ("+what+")")
+			missing = append(missing, fmt.Sprintf("%q (%s; the owner is %s)", p, what, user))
 		}
 	}
 	for i, ch := range l.Channels {
 		if i > 0 {
-			need("the secret of the channel "+ch.Name, cmp.Or(ch.SecretFile, filepath.Join(o.EtcDir, "channel-"+ch.Name+".secret")))
+			if ch.SecretFile != "" {
+				need("the secret of the channel "+ch.Name+", mode 0600", ch.SecretFile, l.ChannelUser(i))
+			} else { // systemd reads it as root, as a credential of the unit
+				need("the secret of the channel "+ch.Name+", mode 0600", filepath.Join(o.EtcDir, "channel-"+ch.Name+".secret"), "root")
+			}
 		}
 	}
 	if h := l.HostCheck; h != nil {
-		need("the heartbeat URL", h.HeartbeatURLFile)
-		need("the heartbeat URL for a failure", h.HeartbeatFailURLFile)
+		need("the heartbeat URL, mode 0600", h.HeartbeatURLFile, "root")
+		need("the heartbeat URL for a failure, mode 0600", h.HeartbeatFailURLFile, "root")
 	}
 	// A file of a recipe comes with the recipe.
 	program := func(what string, argv []string) {
 		if len(argv) > 0 && !strings.HasPrefix(argv[0], filepath.Clean(o.Fetcher.Dir)+"/") {
-			need(what, argv[0])
+			need(what, argv[0], "root")
 		}
 	}
 	if h := l.HostCheck; h != nil {
 		program("the program of the host check", h.Command)
 	}
 	program("the program of the reboot", l.Reboot.Command)
+	for i := range f.Catalog.Plugins {
+		if p := &f.Catalog.Plugins[i]; !p.Builtin {
+			need("the program of the plugin "+p.ID, p.Path, "root")
+		}
+	}
 	for i := range f.Instances {
 		in := &f.Instances[i]
 		for _, s := range in.Config.Sinks {
-			need("the secret of the sink "+s.Name+" of "+in.Name, s.SecretFile)
+			user := "the user of the sink"
+			if e := f.Catalog.Find(s.Plugin); e != nil {
+				user = e.UserOf(sink.OpPublish)
+			}
+			need("the secret of the sink "+s.Name+" of "+in.Name+", mode 0600", s.SecretFile, user)
 		}
 		if k := in.Config.Repo.DeployKey; k != "" && filepath.Dir(k) != filepath.Clean(o.EtcDir) {
-			need("the deploy key of "+in.Name, k)
+			need("the deploy key of "+in.Name+", mode 0600", k, "root")
 		}
 		if in.Recipe != nil {
 			continue
@@ -489,17 +521,33 @@ func (o *Options) missingFiles() error {
 		for _, m := range slices.Compact(missing) {
 			o.say("MISSING  %s", m)
 		}
-		return fmt.Errorf("%d file(s) that the folder names are not on this host (above). Nothing of the folder was written. Fix: put them there as root (a secret with mode 0600, owned by the user that reads it), then run this again", len(slices.Compact(missing)))
+		return fmt.Errorf("%d file(s) that the folder names are not on this host (above). Nothing of the folder was written. Fix: put them there as root (each with the owner that the list names), then run this again", len(slices.Compact(missing)))
 	}
 	return nil
 }
 
-// plan prints what the folder makes this host do as root, for the owner
-// to read before the confirmation.
-func (o *Options) plan() {
+// plan prints every setting of the folder, and then what matters most of
+// it, for the owner to read before the confirmation. Every setting, so
+// that a key that weakens the gate is never left out of the list.
+func (o *Options) plan() error {
 	f := o.folder
 	l := f.Listener
-	o.say("\nThe folder %s of commit %s sets up this host. What it says about root:", o.hostRepo.Dir, o.folderSHA)
+	o.say("\nThe folder %s of commit %s sets up this host. All its settings, without the comments:", visible(o.hostRepo.Dir), o.folderSHA)
+	for _, n := range slices.Sorted(maps.Keys(f.Files)) {
+		if !strings.HasSuffix(n, ".toml") {
+			continue
+		}
+		var t map[string]any
+		var b strings.Builder
+		if _, err := toml.Decode(string(f.Files[n]), &t); err != nil {
+			return fmt.Errorf("%s: not valid TOML", n)
+		}
+		if err := toml.NewEncoder(&b).Encode(t); err != nil {
+			return fmt.Errorf("%s cannot be shown: %w. Nothing of the folder was written", n, err)
+		}
+		o.say("\n--- %s\n%s", n, strings.TrimRight(visible(b.String()), "\n"))
+	}
+	o.say("\nWhat to look at first:")
 	argv := func(what string, a []string) {
 		if len(a) > 0 {
 			o.say("    %s: %s", what, visible(fmt.Sprintf("%q", a)))
@@ -511,25 +559,50 @@ func (o *Options) plan() {
 		o.say("  instance %s: mode %s, repo %s, branch %s", in.Name, c.Mode, visible(repoName(c.Repo.URL)), visible(c.Repo.Branch))
 		if r := in.Recipe; r != nil {
 			o.say("    recipe (root runs its setup): %s v%s, SHA-256 %s, release source %s", r.Src.Slug(), r.Src.Version, r.SHA256, r.Src.SourceID())
-		}
-		argv("apply", c.Commands.Apply)
-		argv("health", c.Commands.Health)
-		argv("drift", c.Commands.Drift)
-		argv("reboot", c.Commands.Reboot)
-	}
-	if l.HostCheck != nil {
-		argv("host check, on a timer with no tap", l.HostCheck.Command)
-	}
-	argv("reboot of the host", l.Reboot.Command)
-	for i := range f.Catalog.Plugins {
-		if p := &f.Catalog.Plugins[i]; !p.Builtin {
-			o.say("  plugin %s (%s), user %s: %s", p.ID, p.Type, cmp.Or(p.User, "the default of its type"), visible(fmt.Sprintf("%q", append([]string{p.Path}, p.Args...))))
-			for _, op := range slices.Sorted(maps.Keys(p.Users)) {
-				o.say("    %s runs as %s", op, p.Users[op])
+			if r.SignerWorkflow != "" && r.SignerWorkflow != config.DefaultSignerWorkflow {
+				o.say("    ⚠ the recipe may be signed by another workflow: %s", visible(r.SignerWorkflow))
 			}
 		}
+		who := c.Commands.CheckUser
+		if o.oldUsers[who] {
+			who += " (⚠ this user was on the host before)"
+		}
+		argv("check, on each new commit BEFORE your tap, as "+who, c.Commands.Check)
+		argv("summary, on each new commit BEFORE your tap, as "+who, c.Commands.Summary)
+		argv("apply, as root", c.Commands.Apply)
+		argv("health, as root", c.Commands.Health)
+		argv("drift, as root on a timer", c.Commands.Drift)
+		argv("reboot, as root", c.Commands.Reboot)
+		if c.Limits.AllowOlder {
+			o.say("    ⚠ allow_older: an older commit can be applied")
+		}
+		if len(c.Watch.Paths) == 0 {
+			o.say("    ⚠ [watch] is empty: no path gets a warning")
+		}
+		if c.Instances != nil {
+			o.say("    ⚠ a manager: it adds instances from its repo. On a new host every entry of its instances.toml is new to it: it refuses more than one new entry in one commit, and an instance that this folder sets up")
+		}
 	}
-	o.say("  people who may approve commits that run as root:")
+	if l.HostCheck != nil {
+		argv("host check, as root on a timer with no tap", l.HostCheck.Command)
+	}
+	argv("reboot of the host, as root", l.Reboot.Command)
+	for i := range f.Catalog.Plugins {
+		p := &f.Catalog.Plugins[i]
+		if p.Builtin {
+			continue
+		}
+		users := append(slices.Collect(maps.Values(p.Users)), p.User)
+		root := ""
+		if slices.Contains(users, "root") {
+			root = " ⚠ AS ROOT"
+		}
+		o.say("  plugin %s (%s)%s: %s", p.ID, p.Type, root, visible(fmt.Sprintf("%q", append([]string{p.Path}, p.Args...))))
+		if len(p.Env) > 0 {
+			argv("⚠ its environment", p.Env)
+		}
+	}
+	o.say("  approval level: %s. People who may approve commits that run as root:", cmp.Or(l.ApprovalLevel, config.LevelChat))
 	for _, a := range l.Approvers {
 		can := ""
 		if a.Update {
@@ -547,6 +620,39 @@ func (o *Options) plan() {
 		o.say("  the questions go to the group %d: everybody in it can read them.", l.ChatID)
 	}
 	o.say("")
+	return nil
+}
+
+// firstLoginUID is the first user ID of people: useradd --system gives a
+// smaller one (UID_MIN of /etc/login.defs).
+const firstLoginUID = 1000
+
+// checkOldUsers looks at the users of the folder that are on the host
+// already. The commands of the folder run as them, some before any tap, so
+// the account of a person is refused.
+func (o *Options) checkOldUsers() error {
+	o.oldUsers = map[string]bool{}
+	if o.Setup.UID != 0 {
+		return nil // a test: every user is the test user
+	}
+	for _, n := range o.folderUsers() {
+		u, err := user.Lookup(n)
+		if err != nil {
+			continue // it is made
+		}
+		if err := oldUser(n, u.Uid); err != nil {
+			return err
+		}
+		o.oldUsers[n] = !strings.HasPrefix(n, "pullgate-")
+	}
+	return nil
+}
+
+func oldUser(name, uid string) error {
+	if id, err := strconv.Atoi(uid); err != nil || id < 1 || id >= firstLoginUID {
+		return fmt.Errorf("the folder runs commands as %s, an account with the user ID %s: only a system user (1 to %d) may run them, never the account of a person. Nothing of the folder was written. Fix: name a user of its own in the folder, like pullgate-check-NAME; this command makes it", name, uid, firstLoginUID-1)
+	}
+	return nil
 }
 
 // confirm asks the person at the terminal, when this run pairs nobody.
@@ -571,7 +677,11 @@ func (o *Options) stillFree(name string) error {
 	if errors.Is(err, fs.ErrNotExist) || err == nil && bytes.Equal(b, o.folder.Files[name]) {
 		return nil
 	}
-	return fmt.Errorf("%s was written by another program while this ran, so it was not changed. Fix: look at who wrote it, then run this again", p)
+	return writtenByOther(p)
+}
+
+func writtenByOther(p string) error {
+	return fmt.Errorf("%s was written by another program while this ran, so it was not changed. Fix: look at who wrote it (for a key, also at its .pub file), then run this again", p)
 }
 
 // folderInstance is the instance as the other steps of bootstrap take it.
@@ -581,8 +691,9 @@ func (o *Options) folderInstance(in *hostfolder.Instance) Instance {
 }
 
 // folderUsers are the users of the folder but the listener user: the check
-// users, the users of the channels after the first, and the users of the
-// plugins that the folder uses.
+// users, the users of the channels after the first, the users of every
+// [[plugin]] of the folder (doctor checks each one), and those of the
+// plugins of pullgate that the folder uses.
 func (o *Options) folderUsers() []string {
 	f := o.folder
 	var names []string
@@ -597,6 +708,11 @@ func (o *Options) folderUsers() []string {
 			for _, u := range p.Users {
 				names = append(names, u)
 			}
+		}
+	}
+	for i := range f.Catalog.Plugins {
+		if p := &f.Catalog.Plugins[i]; !p.Builtin && p.Type != channel.Type {
+			plug(p.ID)
 		}
 	}
 	for i := range f.Instances {
@@ -753,6 +869,9 @@ func (o *Options) folderKeys(ctx context.Context, repoKey string) error {
 			continue
 		}
 		if err := o.trackWrite(ctx, func(entries map[string]string) error {
+			if b, err := os.ReadFile(kh); !errors.Is(err, fs.ErrNotExist) && !bytes.Equal(b, hosts) { //nolint:gosec // as above
+				return writtenByOther(kh)
+			}
 			entries[filepath.Base(kh)] = owned.Hash(hosts)
 			return state.WriteFileAtomic(kh, hosts, 0o600)
 		}); err != nil {
@@ -782,6 +901,9 @@ func sameRepo(a, b string) bool {
 // copyKey copies a deploy key and its public line.
 func (o *Options) copyKey(ctx context.Context, from, to string) error {
 	return o.trackWrite(ctx, func(entries map[string]string) error {
+		if exists(to) || exists(to+".pub") {
+			return writtenByOther(to)
+		}
 		if err := checkSharedKey(from); err != nil {
 			return err
 		}
@@ -819,14 +941,25 @@ func (o *Options) writeFolderConfig(ctx context.Context, in *hostfolder.Instance
 	})
 }
 
-// folderChannels are the units of the channels after the first.
-func (o *Options) folderChannels() []string {
-	if o.folder == nil || len(o.folder.Listener.Channels) < 2 {
-		return nil
+// folderUnits are the units that only some hosts need: those to enable and
+// start, and those to enable only (the health check after a boot).
+func (o *Options) folderUnits() (now, later []string) {
+	if o.folder == nil {
+		return nil, nil
 	}
-	var units []string // each one pulls in pullgate-channel-wake.timer
-	for _, ch := range o.folder.Listener.Channels[1:] {
-		units = append(units, "pullgate-channel@"+ch.Name+".service")
+	for i, ch := range o.folder.Listener.Channels {
+		if i > 0 { // it pulls in pullgate-channel-wake.timer
+			now = append(now, "pullgate-channel@"+ch.Name+".service")
+		}
 	}
-	return units
+	for i := range o.folder.Instances {
+		in := &o.folder.Instances[i]
+		if len(in.Config.Commands.Drift) > 0 {
+			now = append(now, "pullgate-drift@"+in.Name+".timer")
+		}
+		if len(in.Config.Commands.Reboot) > 0 {
+			later = append(later, "pullgate-boot@"+in.Name+".service")
+		}
+	}
+	return now, later
 }

@@ -6426,14 +6426,21 @@ no message starts it, so rule 1 holds for every run of the gate.
    that is not channel-telegram with `/etc/pullgate/bot-token`; a listener
    user other than `pullgate`.
 4. **Users and units**, as section 17. The users are the ones that the
-   folder names: the check users, the users of the later channels, of the
-   sinks and of the release sources. They are system users with no shell,
+   folder names: the check users, the users of the later channels, and of
+   the plugins. A user that is there already must have an ID from 1 to 999:
+   commands of the folder run as it, so the account of a person is refused.
+   The new ones are system users with no shell,
    and exist before the next step because a secret file belongs to one.
 5. **Missing files.** Each secret file, each key outside `/etc/pullgate`,
-   and each program of an instance with no recipe is looked for, not read. All
+   and each program of a plugin or of a command that is not in the folder of
+   the recipes is looked for, not read. All
    that are missing are named at once, and the run ends.
-6. **Confirm.** It prints the commit, every command that root runs, each
-   recipe and plugin, and each approver and passkey. Nothing that the folder
+6. **Confirm.** It prints the commit and every setting of every file, with
+   no comment and no control character, so that a new key is never left out.
+   Then it repeats what matters most: the commands of root, the check and
+   the summary (they run before the tap) with their user, each recipe, each
+   plugin with its environment, and each approver and passkey, with ⚠ at what
+   weakens the gate. Nothing that the folder
    names has run before this. Then:
    - on a host that is not paired: the pairing of section 17. The sender of
      the code must be an `[[approver]]` of the first channel with `update =
@@ -6454,7 +6461,13 @@ no message starts it, so rule 1 holds for every run of the gate.
    that no other program wrote the file. The files are recorded for doctor
    as those of any bootstrap; for `NAME.toml` that is its `mode`.
 10. **Doctor, then enable**, as section 17, also the units of the later
-    channels.
+    channels, `pullgate-drift@NAME.timer` of an instance with `drift`, and
+    `pullgate-boot@NAME.service` of one with `reboot`.
+
+**Limit.** A manager (section 23) of the folder starts with no applied commit,
+so every entry of its `instances.toml` is new to it, and its rules (one new
+instance per commit, none that is there already) refuse most old files. The
+list of step 6 says so.
 
 A run that stopped leaves only files that are the same as in the folder, so
 the next run goes on where it stopped.

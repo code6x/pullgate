@@ -111,13 +111,29 @@ heartbeat_url_file = "/etc/pullgate/heartbeat"
 		"a.toml": []byte(`[repo]
 url = "/srv/a.git"
 [commands]
-apply = ["/usr/local/sbin/apply-a"]
+apply = ["/usr/local/sbin/apply-\u001b[2Ja"]
+check = ["/bin/sh", "-c", "id"]
+drift = ["/bin/true"]
+reboot = ["/bin/true"]
+health = ["/bin/true"]
+check_user = "example-old"
+[limits]
+allow_older = true
 [[sink]]
 name = "web"
 plugin = "code6x.pullgate/sink-http"
 secret_file = "/etc/pullgate/a.hooks-secret"
 [sink.settings]
 url = "https://hooks.example.com/x"
+`),
+		"plugins.toml": []byte(`[[plugin]]
+id = "example.tools/verify"
+type = "verifier"
+path = "/usr/local/lib/example/verify"
+version = "1"
+sha256 = "` + strings.Repeat("0a", 32) + `"
+user = "root"
+env = ["BASH_ENV=/x"]
 `),
 	}, hostfolder.Options{})
 	if len(errs) > 0 {
@@ -135,22 +151,51 @@ func TestFolderUsersUnitsAndMissingFiles(t *testing.T) {
 	if err != nil || !slices.Contains(names, "pullgate") || !slices.Contains(names, "pullgate-second") || !slices.Contains(names, "pullgate-sink") || slices.Contains(names, "root") {
 		t.Fatalf("the users: %v %v", names, err)
 	}
-	if got := o.folderChannels(); !slices.Equal(got, []string{"pullgate-channel@second.service"}) {
-		t.Fatalf("the channel units: %v", got)
+	now, later := o.folderUnits()
+	if !slices.Equal(now, []string{"pullgate-channel@second.service", "pullgate-drift@a.timer"}) || !slices.Equal(later, []string{"pullgate-boot@a.service"}) {
+		t.Fatalf("the units: %v %v", now, later)
 	}
 	err = o.missingFiles()
 	if err == nil {
 		t.Fatal("the missing files must stop the run")
 	}
-	for _, p := range []string{"/etc/pullgate/second.token", "/etc/pullgate/heartbeat", "/etc/pullgate/a.hooks-secret", "/usr/local/sbin/apply-a", "/usr/local/sbin/host-check"} {
-		if !strings.Contains(f.out.String(), "MISSING  "+p+" (") {
+	for _, p := range []string{
+		`"/etc/pullgate/second.token" (the secret of the channel second, mode 0600; the owner is pullgate-second)`,
+		`"/etc/pullgate/heartbeat" (the heartbeat URL, mode 0600; the owner is root)`,
+		`"/etc/pullgate/a.hooks-secret" (the secret of the sink web of a, mode 0600; the owner is pullgate-sink)`,
+		`"/usr/local/sbin/apply-\x1b[2Ja" (`, `"/usr/local/sbin/host-check" (`, `"/usr/local/lib/example/verify" (`,
+	} {
+		if !strings.Contains(f.out.String(), "MISSING  "+p) {
 			t.Errorf("%s is not named:\n%s", p, f.out.String())
 		}
 	}
-	o.plan()
-	for _, w := range []string{`host check, on a timer with no tap: ["/usr/local/sbin/host-check"]`, "owner: ID 42 on the channel telegram, may update pullgate"} {
+	o.oldUsers = map[string]bool{"example-old": true}
+	if err := o.plan(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(f.out.String(), "\x1b") {
+		t.Error("a control character reached the terminal")
+	}
+	for _, w := range []string{
+		`host check, as root on a timer with no tap: ["/usr/local/sbin/host-check"]`,
+		`check, on each new commit BEFORE your tap, as example-old (⚠ this user was on the host before): ["/bin/sh" "-c" "id"]`,
+		`⚠ its environment: ["BASH_ENV=/x"]`, "plugin example.tools/verify (verifier) ⚠ AS ROOT", "approval level: chat.",
+		"⚠ allow_older", "⚠ [watch] is empty",
+		`secret_file = "/etc/pullgate/a.hooks-secret"`, `env = ["BASH_ENV=/x"]`, "allow_older = true", // every setting of the files
+		"owner: ID 42 on the channel telegram, may update pullgate"} {
 		if !strings.Contains(f.out.String(), w) {
 			t.Errorf("the plan has no %q:\n%s", w, f.out.String())
+		}
+	}
+}
+
+func TestOldUser(t *testing.T) {
+	if err := oldUser("example", "999"); err != nil {
+		t.Error(err)
+	}
+	for _, uid := range []string{"0", "1000", "65534", "x"} {
+		if err := oldUser("example", uid); err == nil || !strings.Contains(err.Error(), "the account of a person") {
+			t.Errorf("%s: %v", uid, err)
 		}
 	}
 }
@@ -170,5 +215,13 @@ func TestFolderWriteKeepsAnotherFile(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(p); string(b) != "other\n" {
 		t.Fatalf("the file changed: %s", b)
+	}
+	for _, n := range []string{"b.key", "c.key.pub"} {
+		if err := os.WriteFile(filepath.Join(o.EtcDir, n), []byte("other\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := o.copyKey(context.Background(), "/no/key", filepath.Join(o.EtcDir, strings.TrimSuffix(n, ".pub"))); err == nil || !strings.Contains(err.Error(), "another program") {
+			t.Errorf("%s: %v", n, err)
+		}
 	}
 }

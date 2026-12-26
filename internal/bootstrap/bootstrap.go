@@ -132,6 +132,7 @@ type Options struct {
 	hostRepo  Instance // the repo, the branch, the folder and the key of --from-repo
 	folder    *hostfolder.Folder
 	folderSHA string
+	oldUsers  map[string]bool // users of the folder that others made before
 
 	chat         *ownerChat // the chat of the pairing of this run
 	local        map[string]*local

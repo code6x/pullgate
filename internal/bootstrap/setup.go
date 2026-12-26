@@ -426,7 +426,8 @@ func (o *Options) enable(ctx context.Context) error {
 			units = append(units, strings.ReplaceAll(e, "NAME", in.Name))
 		}
 	}
-	units = append(units, o.folderChannels()...)
+	more, boot := o.folderUnits()
+	units = append(units, more...)
 	// The listener is enabled, not started here: the restart below starts
 	// it once. A start and then a restart would kill the first listener in
 	// its first request, and it would log an error.
@@ -438,6 +439,7 @@ func (o *Options) enable(ctx context.Context) error {
 			now = append(now, u)
 		}
 	}
+	later, units = append(later, boot...), append(units, boot...)
 	if len(later) > 0 {
 		if _, err := s.Systemctl(ctx, append([]string{"enable"}, later...)...); err != nil {
 			return fmt.Errorf("systemctl enable %s: %w. Fix: see journalctl -xe, fix the unit, then run pullgate bootstrap again", strings.Join(later, " "), err)

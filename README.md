@@ -880,9 +880,10 @@ It does the steps of `pullgate bootstrap` for every instance of the folder:
 2. It reads the folder of the branch `main` (`--branch`), and checks it as
    `pullgate config check` does.
 3. It makes the users and the units. When a secret file or a program is
-   missing, it names all of them and stops. Place them, then run it again.
-4. It shows what root will run and who may approve, and asks for the bot
-   token. You confirm with the code, as with any bootstrap: **read the list
+   missing, it names all of them, with their owners, and stops. Place them,
+   then run it again.
+4. It shows every setting of the folder, then what runs as root, what runs
+   before your tap, and who may approve. Then it asks for the bot token. You confirm with the code, as with any bootstrap: **read the list
    first.** The Telegram account that sends the code must be an
    `[[approver]]` with `update = true` in the folder.
 5. It fetches and checks each recipe, makes the deploy keys, runs the setup
@@ -895,7 +896,11 @@ is the same and doctor passes, a run changes nothing.
 
 It never changes a config that is on the host already: when a file differs
 from the folder, it names the file and stops. An instance with
-`mode = "auto"` needs `--allow-auto NAME`. After the setup, the host does not
+`mode = "auto"` needs `--allow-auto NAME`. A user of the folder that exists
+already must be a system user, never the account of a person. A manager in the
+folder (below) is set up too, but all entries of its `instances.toml` are new
+to it on a new host: it refuses a commit with more than one new entry, or with
+an instance that the folder has too. After the setup, the host does not
 read the folder by itself.
 
 ## Add instances from git
