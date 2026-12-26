@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -34,6 +36,7 @@ const (
 // ParseSummary checks its form. pullgate cannot know whether a name holds
 // a secret: that is the duty of the recipe.
 type Summary struct {
+	Version      int      `json:"version"` // 1
 	OK           int      `json:"ok"`
 	Changed      int      `json:"changed"`
 	Failed       int      `json:"failed"`
@@ -42,12 +45,36 @@ type Summary struct {
 	FailedSteps  []string `json:"failed_steps,omitempty"`
 }
 
+var summaryKeys = []string{"version", "ok", "changed", "failed", "skipped", "changed_steps", "failed_steps"}
+
+var errSummaryForm = errors.New("it is not a JSON object with only the keys " + strings.Join(summaryKeys, ", "))
+
+// Counts are the counts as text: "ok 5, changed 2, failed 0, skipped 1".
+func (s *Summary) Counts() string {
+	return fmt.Sprintf("ok %d, changed %d, failed %d, skipped %d", s.OK, s.Changed, s.Failed, s.Skipped)
+}
+
 // ParseSummary checks the bytes of PULLGATE_SUMMARY_FILE: one JSON object
 // of version 1 with the four counts, no unknown key, and names that are
 // short plain text of one line. Its errors never hold text of the file.
 func ParseSummary(b []byte) (*Summary, error) {
 	if len(b) > MaxSummaryFile {
 		return nil, fmt.Errorf("it is larger than %d bytes", MaxSummaryFile)
+	}
+	return parseSummary(b)
+}
+
+// parseSummary is ParseSummary without the size limit, also for the
+// record: there the JSON of the same summary can be longer.
+func parseSummary(b []byte) (*Summary, error) {
+	// The keys must be exact: encoding/json also takes "OK" for "ok".
+	var keys map[string]json.RawMessage
+	if json.Unmarshal(b, &keys) == nil {
+		for k := range keys {
+			if !slices.Contains(summaryKeys, k) {
+				return nil, errSummaryForm
+			}
+		}
 	}
 	var f struct {
 		Version      int      `json:"version"`
@@ -62,7 +89,7 @@ func ParseSummary(b []byte) (*Summary, error) {
 	dec.DisallowUnknownFields()
 	if dec.Decode(&f) != nil {
 		// Not the error of the decoder: it can quote the file.
-		return nil, errors.New("it is not a JSON object with the keys version, ok, changed, failed, skipped, changed_steps and failed_steps")
+		return nil, errSummaryForm
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, errors.New("there is more after the JSON object")
@@ -78,8 +105,11 @@ func ParseSummary(b []byte) (*Summary, error) {
 			return nil, fmt.Errorf("the count %s is missing or not from 0 to %d", c.key, maxSummaryCount)
 		}
 	}
-	s := &Summary{OK: *f.OK, Changed: *f.Changed, Failed: *f.Failed, Skipped: *f.Skipped, ChangedSteps: f.ChangedSteps, FailedSteps: f.FailedSteps}
-	return s, s.checkSteps()
+	s := &Summary{Version: 1, OK: *f.OK, Changed: *f.Changed, Failed: *f.Failed, Skipped: *f.Skipped, ChangedSteps: f.ChangedSteps, FailedSteps: f.FailedSteps}
+	if err := s.checkSteps(); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 func (s *Summary) checkSteps() error {
@@ -122,7 +152,7 @@ func (d Dir) ApplySummaryFile() string { return d.file("apply-summary.json") }
 
 // SaveApplySummary writes the record atomically (root, 0600).
 func (d Dir) SaveApplySummary(x ApplySummary) error {
-	x.Version = 1
+	x.Version, x.Summary.Version = 1, 1
 	b, err := json.Marshal(x)
 	if err != nil {
 		return err
@@ -143,17 +173,32 @@ func (d Dir) LastApplySummary() (*ApplySummary, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the summary of the last apply: %w", err)
 	}
-	x := &ApplySummary{}
+	// The errors never hold text of the record: /status sends them.
+	broken := func(why string) (*ApplySummary, error) {
+		return nil, fmt.Errorf("the record %s is broken: %s. Fix: remove it; the next apply writes it again", d.ApplySummaryFile(), why)
+	}
+	var x struct {
+		ApplySummary
+		Summary json.RawMessage `json:"summary"`
+	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(x); err != nil {
-		return nil, fmt.Errorf("the record %s is broken: %w. Fix: remove it; the next apply writes it again", d.ApplySummaryFile(), err)
+	if dec.Decode(&x) != nil {
+		return broken("it is not a JSON record of this version of pullgate")
 	}
-	if x.Version != 1 {
-		return nil, fmt.Errorf("the record %s has version %d, not 1. Fix: remove it; the next apply writes it again", d.ApplySummaryFile(), x.Version)
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return broken("there is more after the record")
 	}
-	if err := x.Summary.checkSteps(); err != nil {
-		return nil, fmt.Errorf("the record %s is broken: %w. Fix: remove it; the next apply writes it again", d.ApplySummaryFile(), err)
+	if x.Version != 1 || !shaRE.MatchString(x.SHA) {
+		return broken("its version or its commit is wrong")
 	}
-	return x, nil
+	s, err := parseSummary(x.Summary)
+	if err != nil {
+		return broken(err.Error())
+	}
+	x.ApplySummary.Summary = *s
+	return &x.ApplySummary, nil
 }
+
+// shaRE is the form of a full commit ID (SHA-1 or SHA-256).
+var shaRE = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)

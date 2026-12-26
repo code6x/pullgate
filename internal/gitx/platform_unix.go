@@ -16,7 +16,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/code6x/pullgate/internal/gitx/gitpath"
 	"github.com/code6x/pullgate/internal/safedir"
 )
 
@@ -58,23 +57,10 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// findGit returns the first git in gitpath.Path, or "" when there is
-// none. On macOS it is never /usr/bin/git: without the command line tools,
-// that is a stub that opens a dialog, and nobody may be there to close it.
-func findGit() string {
-	for d := range strings.SplitSeq(gitpath.Path, ":") {
-		// With a slash in the name, LookPath looks at this file only.
-		if p, err := exec.LookPath(filepath.Join(d, "git")); err == nil {
-			return p
-		}
-	}
-	return ""
-}
-
 // program is git with exactly args. With no git, its path is empty and it
 // does not start (never a name that Go looks up in the PATH of this process).
 func (g *Git) program(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, findGit(), args...) //nolint:gosec // a git of gitpath.Path, args built here
+	cmd := exec.CommandContext(ctx, g.find(), args...) //nolint:gosec // a git of gitpath.Path, args built here
 	cmd.Env = g.env()
 	cmd.Dir = g.Home
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

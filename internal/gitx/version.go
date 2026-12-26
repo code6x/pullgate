@@ -94,12 +94,14 @@ func (g *Git) checkVersion(ctx context.Context) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, versionTimeout)
 	defer cancel()
+	g.checked = ""
 	cmd := g.program(ctx, "version")
 	path := cmd.Path
 	fi, statErr := os.Stat(path)
 	if statErr == nil {
 		if v, ok := goodGit.Load(path); ok {
 			if v := v.(goodVersion); os.SameFile(v.fi, fi) && v.fi.Size() == fi.Size() && v.fi.ModTime().Equal(fi.ModTime()) {
+				g.checked = path
 				return v.text, nil
 			}
 		}
@@ -129,5 +131,6 @@ func (g *Git) checkVersion(ctx context.Context) (string, error) {
 	if statErr == nil {
 		goodGit.Store(path, goodVersion{fi: fi, text: text})
 	}
+	g.checked = path
 	return text, nil
 }

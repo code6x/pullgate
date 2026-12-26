@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -34,6 +35,11 @@ func (d Dir) Ensure() error {
 		}
 		if err := os.Chmod(p, 0o711); err != nil {
 			return err
+		}
+		if runtime.GOOS == "darwin" { // also its owner and its ACL
+			if err := safedir.CheckParents(p, uint32(os.Geteuid())); err != nil { //nolint:gosec // a uid fits in uint32
+				return fmt.Errorf("the state directory is not safe: %w", err)
+			}
 		}
 	}
 	// The drift folder: only root reads it (DESIGN.md section 25).
@@ -210,7 +216,7 @@ func (d Dir) LockReadOnly() (*os.File, error) {
 
 func linuxChannelPauseFile(f *os.File, fi os.FileInfo, uid uint32) bool {
 	st, ok := fi.Sys().(*syscall.Stat_t)
-	return ok && st.Uid == uid && st.Nlink == 1 && channelPauseFile(f, fi)
+	return ok && st.Uid == uid && st.Nlink == 1 && safedir.CheckMore(f.Name()) == nil && channelPauseFile(f, fi)
 }
 
 // readPrivateFile reads a small private file of root (the drift record):
@@ -235,6 +241,11 @@ func readPrivateFile(path string, max int64) ([]byte, error) {
 }
 
 func readStateFile(path string) ([]byte, error) {
+	if runtime.GOOS == "darwin" {
+		if err := safedir.CheckFile(path, uint32(os.Geteuid()), false); err != nil { //nolint:gosec // a uid fits in uint32
+			return nil, err // also fs.ErrNotExist
+		}
+	}
 	return os.ReadFile(path) //nolint:gosec // state under root's directory
 }
 

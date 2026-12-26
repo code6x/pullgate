@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -139,8 +140,15 @@ func (e *Env) runSandboxed(parent context.Context, argv []string, c cmdEnv) (str
 	out := &capBuf{}
 	cmd.Stdout = out
 	cmd.Stderr = out
+	if runtime.GOOS == "darwin" { // a run that was cut off can leave some
+		if err := e.endSandbox(); err != nil {
+			return "", false, err
+		}
+	}
 	err := cmd.Run()
-	e.killSandbox()
+	if kerr := e.endSandbox(); kerr != nil { // counts more than the exit code
+		err = kerr
+	}
 	if err != nil && parent.Err() != nil {
 		return "", false, fmt.Errorf("stopped: %w", parent.Err())
 	}

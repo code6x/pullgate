@@ -953,7 +953,7 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 		text = append(text, fullText(full))
 	}
 	if len(failed) > 0 {
-		text = append(text, "Error: the request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check the journal of the listener, and that the host ran pullgate once for it.")
+		text = append(text, "Error: the request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check "+l.logName()+", and that the host ran pullgate once for it.")
 	}
 	l.sendReply(ctx, m, strings.Join(text, "\n"))
 }
@@ -1028,6 +1028,14 @@ func (l *Listener) wake(inst string, from int64) bool {
 // HintGap is the least time between two "Not a command" replies, so that a
 // stuck client or a long paste cannot make the bot fill the chat.
 const HintGap = time.Minute
+
+// logName names the log of the listener.
+func (l *Listener) logName() string {
+	if l.MacOS {
+		return "/Library/pullgate/log/agent.log"
+	}
+	return "the journal of the listener"
+}
 
 // system names the system for an answer about a command that it lacks.
 func (l *Listener) system() string {
@@ -1116,12 +1124,12 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	}
 	if why == doReboot {
 		switch {
+		case l.lacks(doReboot):
+			l.sendReply(ctx, m, "/reboot is not supported on "+l.system()+".")
 		case !l.rebooter(m.From.ID):
 			// Root checks it again: a reboot needs reboot = true.
 			l.Log.Info("message ignored", "reason", "/reboot needs an approver with reboot = true", "from", fromID(m))
 			l.sendReply(ctx, m, "Only an approver with <code>reboot = true</code> in listener.toml may send /reboot.")
-		case l.lacks(doReboot):
-			l.sendReply(ctx, m, "/reboot is not supported on "+l.system()+".")
 		default:
 			l.reboot(ctx, m)
 		}
@@ -1129,12 +1137,12 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	}
 	if why == doAdd {
 		switch {
+		case l.lacks(doAdd):
+			l.sendReply(ctx, m, "/add is not supported on "+l.system()+".")
 		case !l.commander(m.From.ID):
 			// Root checks it again: an add needs update = true.
 			l.Log.Info("message ignored", "reason", "/add needs an approver with update = true", "from", fromID(m))
 			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> in listener.toml may send /add.")
-		case l.lacks(doAdd):
-			l.sendReply(ctx, m, "/add is not supported on "+l.system()+".")
 		case m.Text != "/add" && !l.Cfg.Add.Telegram:
 			// With the opt-in off, the fields of an add never come
 			// from a message: root writes the request on the host
@@ -1212,7 +1220,7 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 		text = append(text, fullText(full))
 	}
 	if len(failed) > 0 {
-		text = append(text, "Error: the check request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check the journal of the listener, and that the host ran pullgate once for it.")
+		text = append(text, "Error: the check request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check "+l.logName()+", and that the host ran pullgate once for it.")
 	}
 	l.sendReply(ctx, m, strings.Join(text, "\n"))
 }

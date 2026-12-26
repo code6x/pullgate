@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"path/filepath"
+
+	"github.com/BurntSushi/toml"
 )
 
 // DefaultListenerUser is the [listener] user when the config sets none,
@@ -12,8 +14,8 @@ const (
 	DefaultCheckUser    = "pullgate-check"
 )
 
-func validateKeys(*Instance) error         { return nil }
-func validateListenerKeys(*Listener) error { return nil }
+func validateKeys(*Instance, toml.MetaData) error         { return nil }
+func validateListenerKeys(*Listener, toml.MetaData) error { return nil }
 
 func listenerDefaults(c *Listener) {
 	if c.SpoolDir == "" {

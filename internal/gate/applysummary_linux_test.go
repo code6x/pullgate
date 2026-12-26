@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -134,5 +135,88 @@ func TestApplySummaryNotInARollback(t *testing.T) {
 	}
 	if !strings.Contains(f.read("env"), "summary=\n") {
 		t.Fatalf("a rollback gets no summary file:\n%s", f.read("env"))
+	}
+}
+
+const failedSummary = `{"version":1,"ok":9,"changed":7,"failed":1,"skipped":3,` +
+	`"changed_steps":["c1","c2 <b>","c3","c4","c5","c6"],"failed_steps":["db : start @someone"]}`
+
+// TestApplySummaryIsShown: the report of the apply has the counts and the
+// first names as code, before the report lines; pullgate status has every
+// name, and /status only the counts.
+func TestApplySummaryIsShown(t *testing.T) {
+	f := newFixture(t, ``, "")
+	r, text := f.askAndApply("first", "one", map[string]string{"fail-apply": "1", "report": "a report line", "apply-summary": failedSummary})
+	if r != Held {
+		t.Fatalf("apply: %s", r)
+	}
+	want := "Summary of apply: ok 9, changed 7, failed 1, skipped 3\n" +
+		"Failed: <code>db : start @someone</code>\n" +
+		"Changed (5 of 7): <code>c1</code>, <code>c2 &lt;b&gt;</code>, <code>c3</code>, <code>c4</code>, <code>c5</code>\n" +
+		"Report of apply:\n<code>a report line</code>"
+	if !strings.Contains(text, want) {
+		t.Fatalf("want\n%s\nin\n%s", want, text)
+	}
+	var out strings.Builder
+	if err := f.env.Status(&out, StatusFlags{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"summary:     ok 9, changed 7, failed 1, skipped 3 (the apply of " + f.state().Held, "failed step: db : start @someone\n", "changed step: c6\n"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("no %q in the status:\n%s", want, &out)
+		}
+	}
+	f.env.statusRequest(f.state())
+	ms := f.outbox()
+	if !contains(ms, "ok 9, changed 7, failed 1, skipped 3") || contains(ms, "changed step") || contains(ms, "db : start") {
+		t.Fatalf("/status has only the counts: %+v", ms)
+	}
+	// A broken record is shown as such, and status goes on.
+	if err := os.WriteFile(f.env.Dir.ApplySummaryFile(), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := f.env.Status(&out, StatusFlags{}); err != nil || !strings.Contains(out.String(), "summary:     the record cannot be read") || !strings.Contains(out.String(), "paused:") {
+		t.Fatalf("%v\n%s", err, &out)
+	}
+}
+
+// TestApplySummaryFitsTheMessage: the longest names never fill a message.
+func TestApplySummaryFitsTheMessage(t *testing.T) {
+	names := make([]string, state.MaxSummarySteps)
+	for i := range names {
+		names[i] = strings.Repeat("&", state.MaxSummaryName)
+	}
+	s := &state.Summary{Changed: 1000000, Failed: 1000000, OK: 1000000, Skipped: 1000000, ChangedSteps: names, FailedSteps: names}
+	if n := message.Len(summaryText(s)); n > 1300 {
+		t.Fatalf("%d characters", n)
+	}
+	// With a long text and a long report, only the counts stay.
+	rep := summaryText(s) + "\nReport of apply:\n<code>x</code>"
+	if got := withReport(strings.Repeat("e", 2600), rep); !strings.HasSuffix(got, "e\n"+summaryHead+s.Counts()+"\nReport of apply:\n<code>x</code>") {
+		t.Fatalf("want only the counts and the report: %s", got[2590:])
+	}
+	if got := withReport("short", rep); got != "short\n"+rep {
+		t.Fatalf("a short message keeps the names: %s", got)
+	}
+	if got := withReport(strings.Repeat("e", 3700), "Report of apply:\n<code>Failed</code>"); !strings.HasSuffix(got, "<code>Failed</code>") {
+		t.Fatal("a report with no summary stays as it is")
+	}
+	if summaryText(nil) != "" {
+		t.Fatal("no summary, no text")
+	}
+}
+
+// TestApplySummaryBeforeAReboot: the staged message has the summary.
+func TestApplySummaryBeforeAReboot(t *testing.T) {
+	f := newFixture(t, ``, "")
+	withReboot(f, "")
+	f.prepend("apply.sh", `if [ -n "$PULLGATE_SUMMARY_FILE" ]; then echo '`+goodSummary+`' > "$PULLGATE_SUMMARY_FILE"; fi`)
+	f.stageNew("one")
+	if ms := f.outbox(); !contains(ms, "Summary of apply: ok 5, changed 2") {
+		t.Fatalf("%+v", ms)
+	}
+	if s := f.lastSummary(); s == nil || s.Deployment != f.state().InProgress.Deployment {
+		t.Fatalf("the record names the deployment of the staged apply: %+v", s)
 	}
 }

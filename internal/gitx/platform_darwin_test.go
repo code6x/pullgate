@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/code6x/pullgate/internal/gitx/gitpath"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -23,6 +24,9 @@ func TestGitOfOthersIsRefused(t *testing.T) {
 		},
 	} {
 		fake := testgit.NewFakeGit(t, "echo 'git version 2.50.0'")
+		old := gitpath.Path
+		gitpath.Path = filepath.Dir(fake.Path)
+		t.Cleanup(func() { gitpath.Path = old })
 		g := &Git{Home: "/", UID: uint32(os.Geteuid())}
 		if _, err := g.CheckVersion(context.Background()); err != nil {
 			t.Fatalf("%s: before the change: %v", name, err)
@@ -33,5 +37,29 @@ func TestGitOfOthersIsRefused(t *testing.T) {
 		if _, err := g.CheckVersion(context.Background()); err == nil || !strings.Contains(err.Error(), "not safe for root") {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// TestUnsafeGitIsSkipped: a git that another user can change never runs,
+// also not when a safe one comes after it. And when the git that was
+// checked is gone, the next one in the list does not take its place.
+func TestUnsafeGitIsSkipped(t *testing.T) {
+	good := testgit.NewFakeGit(t, "echo 'git version 2.50.0'")
+	bad := testgit.NewFakeGit(t, "echo 'git version 2.51.0'")
+	if err := os.Chmod(bad.Path, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	g := &Git{Home: "/", UID: uint32(os.Geteuid())}
+	if _, err := g.CheckVersion(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if p := g.program(context.Background(), "version").Path; p != good.Path {
+		t.Errorf("runs %s, not %s", p, good.Path)
+	}
+	if err := os.Chmod(bad.Path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if p := g.program(context.Background(), "version").Path; p != "" {
+		t.Errorf("runs %s, whose version was not checked", p)
 	}
 }

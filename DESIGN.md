@@ -1286,6 +1286,14 @@ summary never changes the result of the apply**, and nothing that pullgate
 decides reads it. A rollback gives no summary: the record stays that of
 the failed apply.
 
+Who sees it: the `applied`, `failed` or "staged" message has the counts
+and, of each list, the first names (at most 5, and at most about 500
+characters), each as code (section 12), before the report lines. After a
+reboot (section 10), only the "staged" message had them. A message that would be too long (section
+12) keeps the counts without the names. `pullgate
+status NAME` shows the counts and every name; `/status` only the counts
+(section 13).
+
 Their working directory is `PULLGATE_TREE`. Their umask is 022. Each has a timeout
 (`check_timeout`, `apply_timeout`); on timeout the whole process group is
 killed and the command counts as failed. pullgate keeps at most 64 KiB of
@@ -1562,6 +1570,10 @@ with the approver's name from `listener.toml`, never an ID of a
 channel. It is only a record: root writes it after the state, logs an
 error to write it and goes on; a record that cannot be read is shown on
 the line, and names nobody in a reply or an event.
+After an apply that wrote a good summary (section 11), the line `summary:`
+has its counts, its commit and its time. On the host, `pullgate status`
+then also prints each name (`failed step:`, `changed step:`); `/status`
+does not, because its message keeps only the last lines.
 In the phase `boot` or `boot-rollback` (section 10), the line `in
 progress:` says "waiting for the reboot since TIME (staged SHA)", or,
 after the boot, "booted; health after the boot runs, or has not run
@@ -6598,8 +6610,9 @@ on. When the agent itself is killed with SIGKILL, a running apply lives on
 too; the next agent finds the apply cut off, as after a crash (section 10).
 
 `check` and `summary` run as the user `_pullgatecheck`, never as root, with
-no other group. After each one, every process of that user is killed, also
-one that left the group. This is the "default" sandbox of section 11
+no other group. Before and after each one, every process of that user is
+killed, also one that left the group, until none is left; when one does not
+end in 10 seconds, the command counts as failed. This is the "default" sandbox of section 11
 without the unit around it: there is no limit on memory, tasks or the
 network, and the commands can read what every user of the Mac can read.
 Only one runs at a time, as the kill would end the one of another
@@ -6611,7 +6624,8 @@ user or a group with the listener, as on Linux.
 A Mac that sleeps runs nothing. After it wakes, the next fetch is due at
 most one minute later (the agent compares the time of the clock, not the
 time that it was awake). A question that got too old in the sleep expires at
-that run and is asked again, by the rules of section 9. A timeout of a
+that run, and the agent asks it again once, also without
+`[limits] reask_after`. A timeout of a
 command counts only the time that the Mac was awake.
 
 ### What macOS does not have

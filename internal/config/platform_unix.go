@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -20,7 +21,14 @@ func validatePlatform(*Instance) error { return nil }
 // checkProgram checks a program file like a gate file. A symlink on the
 // way (such as /bin -> usr/bin) is allowed only when the directory that
 // holds it passes the check too, and the target passes it.
+// On macOS no symlink is allowed: its /bin and /usr/bin are real folders.
 func checkProgram(p string, uid uint32) error {
+	if runtime.GOOS == "darwin" {
+		if err := checkFile(p, uid, false); err != nil {
+			return fmt.Errorf("the program %s: %w", p, err)
+		}
+		return nil
+	}
 	real, err := filepath.EvalSymlinks(p)
 	if err != nil {
 		return fmt.Errorf("the program %s: %w. Fix: install it, or fix the path", p, err)
@@ -114,7 +122,12 @@ func (c *Listener) ReadToken(uid uint32) (string, error) {
 	owner := int(uid)
 	if err := safedir.CheckFile(c.TokenFile, uid, true); err != nil {
 		owner = -1 // a systemd credential: its directory is safe, its owner may differ
-		if !strings.HasPrefix(c.TokenFile, os.Getenv("CREDENTIALS_DIRECTORY")+"/") || os.Getenv("CREDENTIALS_DIRECTORY") == "" {
+		if runtime.GOOS != "linux" || !strings.HasPrefix(c.TokenFile, os.Getenv("CREDENTIALS_DIRECTORY")+"/") || os.Getenv("CREDENTIALS_DIRECTORY") == "" {
+			return "", fmt.Errorf("token_file: %w", err)
+		}
+	}
+	if runtime.GOOS == "darwin" {
+		if err := safedir.CheckParents(filepath.Dir(c.TokenFile), uid); err != nil {
 			return "", fmt.Errorf("token_file: %w", err)
 		}
 	}

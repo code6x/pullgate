@@ -747,8 +747,8 @@ func stopped(ctx context.Context, err error) bool {
 
 // tryApply exports fresh trees and runs apply, then health. Outside a
 // rollback, apply gets a report file and a summary file; report is the
-// text of the first for the message (DESIGN.md section 11), "" when it is
-// empty, and the summary goes to its record for the deployment dep.
+// text of both for the message (DESIGN.md section 11), "" when they are
+// empty. The summary also goes to its record for the deployment dep.
 // With reapply, sha and old are the same applied SHA (DESIGN.md section 25).
 func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed, dep string, rollback, reapply bool) (report string, err error) {
 	p, err := e.prepare(ctx, t, tag, sha, old)
@@ -759,13 +759,14 @@ func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed, dep
 	p.env.Rollback = rollback
 	p.env.Reapply = reapply
 	var madeSummary os.FileInfo
+	summary := ""
 	if !rollback {
 		p.env.Report = filepath.Join(t.dir, tag+"-report")
 		made, err := makeFile(p.env.Report)
 		if err != nil {
 			return "", fmt.Errorf("prepare: make the report file: %w", err)
 		}
-		defer func() { report = e.readReport(p.env.Report, made) }()
+		defer func() { report = strings.Trim(summary+"\n"+e.readReport(p.env.Report, made), "\n") }()
 		p.env.Summary = filepath.Join(t.dir, tag+"-summary")
 		if madeSummary, err = makeFile(p.env.Summary); err != nil {
 			// The summary never changes the apply.
@@ -775,7 +776,7 @@ func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed, dep
 	}
 	err = e.runRoot(ctx, "apply", e.Cfg.Commands.Apply, p.env)
 	if madeSummary != nil && !stopped(ctx, err) {
-		e.takeSummary(p.env.Summary, madeSummary, sha, dep)
+		summary = summaryText(e.takeSummary(p.env.Summary, madeSummary, sha, dep))
 	}
 	if err != nil {
 		return "", stagedOr(err, len(e.Cfg.Commands.Reboot) > 0, reapply)
@@ -790,23 +791,27 @@ func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed, dep
 	return "", nil
 }
 
-// takeSummary reads the summary file of apply, checks it, and writes it to
-// its record. A missing, too large or broken one is dropped with one log
-// line that never holds text of the file. It never changes the apply.
-func (e *Env) takeSummary(path string, made os.FileInfo, sha, dep string) {
+// takeSummary reads the summary file of apply, checks it, writes it to its
+// record and returns it. A missing, too large or broken one is nil: it is
+// dropped with one log line that never holds text of the file. It never
+// changes the apply.
+func (e *Env) takeSummary(path string, made os.FileInfo, sha, dep string) *state.Summary {
 	b, _, err := readMade(path, made, state.MaxSummaryFile)
 	if len(b) == 0 && (err == nil || errors.Is(err, fs.ErrNotExist)) {
-		return // apply wrote none
+		return nil // apply wrote none
+	}
+	var s *state.Summary
+	if err == nil {
+		s, err = state.ParseSummary(b)
 	}
 	if err == nil {
-		var s *state.Summary
-		if s, err = state.ParseSummary(b); err == nil {
-			err = e.Dir.SaveApplySummary(state.ApplySummary{SHA: sha, Deployment: dep, At: e.now(), Summary: *s})
-		}
+		err = e.Dir.SaveApplySummary(state.ApplySummary{SHA: sha, Deployment: dep, At: e.now(), Summary: *s})
 	}
 	if err != nil {
 		e.Log.Warn("the summary of apply is dropped; the apply goes on", "sha", sha, "err", err)
+		return nil
 	}
+	return s
 }
 
 // dropSummary removes the summary of the apply before, when a new apply
@@ -863,7 +868,7 @@ func (e *Env) readReport(path string, made os.FileInfo) string {
 		return "(The report file of apply is not the file that pullgate made, so it is not shown.)"
 	case err != nil:
 		e.Log.Warn("read the report file of apply", "err", err)
-		return "(The report file of apply could not be read. See the journal.)"
+		return "(The report file of apply could not be read. " + seeLog + ")"
 	}
 	if truncated {
 		b = b[:maxReport]
@@ -926,10 +931,14 @@ func (e *Env) withHost(ctx context.Context, text string) (full string, shown fun
 	return text + "\n" + l, shown
 }
 
-// withReport adds the report of apply to a message.
+// withReport adds the summary and the report of apply to a message. When
+// the message would be too long, the names of the summary stay out.
 func withReport(text, report string) string {
 	if report == "" {
 		return text
+	}
+	if message.Len(text)+message.Len(report)+reportHead > message.Limit {
+		report = countsOnly(report)
 	}
 	return text + "\n" + report
 }

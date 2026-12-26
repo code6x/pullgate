@@ -15,7 +15,7 @@ func TestParseSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &Summary{OK: 5, Changed: 2, Failed: 1, ChangedSteps: []string{"web : install", "задача"}, FailedSteps: []string{"db : start"}}
+	want := &Summary{Version: 1, OK: 5, Changed: 2, Failed: 1, ChangedSteps: []string{"web : install", "задача"}, FailedSteps: []string{"db : start"}}
 	if !reflect.DeepEqual(s, want) {
 		t.Fatalf("got %+v", s)
 	}
@@ -42,6 +42,7 @@ func TestParseSummaryRefuses(t *testing.T) {
 		"more after it":      "{" + goodCounts + "}\n" + secret,
 		"an unknown key":     "{" + goodCounts + `,"` + secret + `":"x"}`,
 		"an error text":      "{" + goodCounts + `,"reason":"` + secret + `"}`,
+		"a key in capitals":  `{"version":1,"OK":1,"changed":0,"failed":0,"skipped":0}`,
 		"no version":         `{"ok":1,"changed":0,"failed":0,"skipped":0}`,
 		"version 2":          `{"version":2,"ok":1,"changed":0,"failed":0,"skipped":0}`,
 		"a missing count":    `{"version":1,"ok":1,"changed":0,"failed":0}`,
