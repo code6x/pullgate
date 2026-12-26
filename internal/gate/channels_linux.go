@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/plugin"
@@ -24,6 +25,7 @@ var resolveOwners = ResolveOwners
 // config of the host that cannot be read stops run and apply.
 func (e *Env) UseChannels(l *config.Listener) error {
 	e.privateFirst = nil
+	e.unserved = l != nil && !slices.Contains(l.Instances, e.Cfg.Name)
 	if l != nil && l.PrivateChats && len(l.Channels) > 0 {
 		for _, a := range l.Approvers {
 			if a.Channel == l.Channels[0].Name {

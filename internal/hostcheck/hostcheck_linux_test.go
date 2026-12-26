@@ -754,14 +754,50 @@ func TestAfterApplyNotShownIsSent(t *testing.T) {
 	if _, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil {
 		t.Fatal(err)
 	}
-	f.r.MarkShown(context.Background(), old) // a stale result: no change
-	if rec := f.rec(); rec.SentKey != "" {
+	f.r.MarkShown(context.Background(), old) // the owner saw only the old one
+	if rec := f.rec(); rec.SentKey != old.Key || rec.SentKey == rec.Key {
 		t.Fatalf("a stale result marked the record: %+v", rec)
 	}
 	f.later()
 	f.run()
 	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "other problem") {
 		t.Fatalf("notices %q", n)
+	}
+}
+
+// TestOldProblemsAgainAfterAnOK: the owner saw the problems, then "OK" in
+// the message of an apply. Before that message counts, a run after another
+// apply, which no message on the first channel shows, finds the same
+// problems again. The timer sends them: the owner saw "OK" last.
+func TestOldProblemsAgainAfterAnOK(t *testing.T) {
+	f := newFx(t, "")
+	f.set(1, "firewall rule missing\n")
+	f.run()
+	if n := f.notices(); len(n) != 1 {
+		t.Fatalf("notices %q", n)
+	}
+	f.later()
+	f.set(0, "")
+	_, shown := Message(context.Background(), f.r, "config-repo", 3000, func(ctx context.Context, _ string) error {
+		_, err := f.r.AfterApply(ctx, "config-repo")
+		return err
+	})
+	f.now = f.now.Add(time.Second)
+	f.set(1, "firewall rule missing\n")
+	if _, err := f.r.AfterApply(context.Background(), "other"); err != nil {
+		t.Fatal(err)
+	}
+	shown(context.Background())
+	f.later()
+	f.run()
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "firewall rule missing") {
+		t.Fatalf("notices %q", n)
+	}
+	// A message from before the last notice changes nothing.
+	old := &state.HostCheck{RunAt: f.rec().SentAt.Add(-time.Minute), Key: "failed"}
+	f.r.MarkShown(context.Background(), old)
+	if rec := f.rec(); rec.SentKey != rec.Key {
+		t.Fatalf("record %+v: an older message counts as the last one", rec)
 	}
 }
 

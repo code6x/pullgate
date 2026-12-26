@@ -215,7 +215,7 @@ func TestHostCheckSeenOnlyOnTheFirstChannel(t *testing.T) {
 func TestHostCheckSeenWithPrivateChats(t *testing.T) {
 	f := newFixture(t, ``, "")
 	h := withHostHook(f, "⚠ host check: PROBLEMS (1)")
-	l := &config.Listener{PrivateChats: true, Channels: []config.Channel{{Name: "telegram", Plugin: config.ChannelTelegram}},
+	l := &config.Listener{PrivateChats: true, Instances: []string{f.env.Cfg.Name}, Channels: []config.Channel{{Name: "telegram", Plugin: config.ChannelTelegram}},
 		Approvers: []config.Approver{{Name: "owner", Channel: "telegram", ID: fixtureApprover}, {Name: "helper", Channel: "telegram", ID: helperID}}}
 	if err := f.env.UseChannels(l); err != nil {
 		t.Fatal(err)
@@ -233,6 +233,16 @@ func TestHostCheckSeenWithPrivateChats(t *testing.T) {
 			t.Fatalf("approvers %v: %d calls, marked %d times, want %d", c.ids, h.calls, h.shown, c.want)
 		}
 	}
+	// No listener reads the outbox of an instance that is not in the list.
+	l.Instances = []string{"other"}
+	if err := f.env.UseChannels(l); err != nil {
+		t.Fatal(err)
+	}
+	f.env.replyHost(context.Background(), 1, "✅ Applied")
+	if h.shown != 1 {
+		t.Fatal("an instance that listener.toml does not list: its message counts as seen")
+	}
+	f.env.unserved = false
 	// The approvers could not be loaded: then UseChannels never ran.
 	f.env.Approval, f.env.privateFirst = nil, nil
 	f.env.replyHost(context.Background(), 1, "✅ Applied")

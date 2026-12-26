@@ -5246,14 +5246,23 @@ empty for OK, `problems:` and the SHA-256 of the cleaned lines, or
   problems or a failure that the owner saw.
 - A run after an apply sends no notice: the message of the apply shows
   its result. When that message is in the outbox of the first channel,
-  the apply process marks the record (`sent_key`, under the lock of the
-  host check, only when the record still holds that run). With
+  the apply process writes its key as the one that the owner saw last
+  (`sent_key`, under the lock of the host check), unless a message of a
+  newer run went out before. When a newer run replaced the record
+  meanwhile, its result stays unseen, also with the same problems as
+  before. With
   `private_chats = true` on the first channel, it does so only when every
   approver of that channel is an approver of the instance, because each
   of them gets the notices. So problems that an "Applied" message showed
-  are not sent again by the timer. A result that no message showed (the
-  apply stopped waiting, the outbox could not be written, or the instance
-  has no approver on the first channel) is sent by the next timer run.
+  are not sent again by the timer. When no message showed the result (the
+  apply stopped waiting, the outbox could not be written, the instance
+  has no approver on the first channel, or `listener.toml` does not list
+  it), the next timer run runs the check again and sends what it finds
+  then. Problems that are gone by that time are not sent.
+- One limit with `private_chats = true`: root cannot see the chats. When
+  the question did not reach the chat of one approver, the reply does not
+  go there either, but its result counts as seen. That approver can read
+  it with `pullgate status --host`.
 - At most `notices_per_day` notices in 24 hours (default 3). A notice held
   back by the limit is sent by a later run, when the limit allows. A try
   that cannot write the outbox counts against the limit too.

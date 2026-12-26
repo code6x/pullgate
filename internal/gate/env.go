@@ -68,6 +68,9 @@ type Env struct {
 	// it has private_chats = true: each gets the notices of the host check
 	// in their own chat. nil: one chat (UseChannels).
 	privateFirst []string
+	// unserved is true when listener.toml does not list this instance: no
+	// listener reads its outbox (UseChannels).
+	unserved bool
 	// batch holds the decisions that root read from every inbox in this
 	// apply, in the order it read them; loaded tells it read them.
 	batch  []decision

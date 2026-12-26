@@ -820,9 +820,11 @@ func (e *Env) replyHost(ctx context.Context, q int64, text string) {
 // reaches everyone who gets the notices of the host check there: always
 // with one chat; with private_chats = true, only when every approver of
 // that channel is an approver of this instance. With no approvers loaded it
-// is not known, so false: the timer may send the result once more.
+// is not known, so false: the timer may send the result once more. False
+// also when listener.toml does not list the instance: no listener reads its
+// outbox.
 func (e *Env) hostReaders() bool {
-	if e.Approval == nil {
+	if e.Approval == nil || e.unserved {
 		return false
 	}
 	ids := e.Approval.IDs(e.channels()[0].Name)

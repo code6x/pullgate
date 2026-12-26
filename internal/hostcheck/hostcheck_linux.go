@@ -354,6 +354,14 @@ func (r *Runner) AfterApply(ctx context.Context, name string) (Result, error) {
 	if err := d.SaveHostApply(name, id, rec); err != nil {
 		r.Log.Warn("host check: write the result for the apply; the timer sends it", "instance", name, "err", err)
 	}
+	if now, err := d.HostApplyID(name); err != nil || now != id {
+		// It stopped waiting while the file was written. DropHostApply
+		// removes the ID first, so one of the two removes the file. No
+		// other run writes it now: this one holds the lock.
+		if err := d.DropHostApplyResult(name); err != nil {
+			r.Log.Warn("host check: remove the result that no apply waits for", "instance", name, "err", err)
+		}
+	}
 	return res, nil
 }
 
@@ -729,11 +737,13 @@ func Message(ctx context.Context, r *Runner, name string, room int, start func(c
 	return "⚠ host check: no result after this apply. Fix: see journalctl -u " + unit, nil
 }
 
-// MarkShown records that the message of an apply shows the result of
-// seen, so the timer does not send it again (DESIGN.md section 32). It
-// takes the lock of the host check for at most 10 seconds and changes
-// the record only when it still holds that run; else it does nothing,
-// and the timer may send the same result once more (safe).
+// MarkShown records that the owner saw the result of seen last, in the
+// message of an apply, so the timer does not send it again (DESIGN.md
+// section 32). It takes the lock of the host check for at most 10 seconds;
+// without it the timer may send the same result once more. A newer run may
+// have replaced the record meanwhile: its result then stays unseen, also
+// when the owner saw the same problems before this result. A message that
+// went out after the run of seen counts more, so then nothing changes.
 func (r *Runner) MarkShown(ctx context.Context, seen *state.HostCheck) {
 	d := r.Dir()
 	until := time.Now().Add(10 * time.Second)
@@ -754,10 +764,10 @@ func (r *Runner) MarkShown(ctx context.Context, seen *state.HostCheck) {
 		}
 	}
 	rec, err := d.LoadHostCheck()
-	if err != nil || !rec.RunAt.Equal(seen.RunAt) || rec.Trigger != seen.Trigger || rec.Key != seen.Key {
+	if err != nil || rec.SentAt.After(seen.RunAt) {
 		return
 	}
-	rec.SentKey, rec.SentAt = rec.Key, r.now()
+	rec.SentKey, rec.SentAt = seen.Key, r.now()
 	if err := d.SaveHostCheck(rec); err != nil {
 		r.Log.Warn("host check: could not mark the result as shown; the timer may send it once more", "err", err)
 	}

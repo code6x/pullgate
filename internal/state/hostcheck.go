@@ -169,13 +169,21 @@ func (d Dir) LoadHostApply(name, id string) (*HostCheck, error) {
 	return r.Check, nil
 }
 
-// DropHostApply removes both files of name: no apply of it waits.
+// DropHostApply removes both files of name: no apply of it waits. The ID
+// goes first: a run that writes its result meanwhile then sees that the ID
+// is gone, and removes the result itself.
 func (d Dir) DropHostApply(name string) error {
-	var errs []error
-	for _, p := range []string{d.hostApplyID(name), d.hostApplyFile(name)} {
-		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			errs = append(errs, err)
-		}
+	return errors.Join(removeFile(d.hostApplyID(name)), d.DropHostApplyResult(name))
+}
+
+// DropHostApplyResult removes the result of name, not its ID.
+func (d Dir) DropHostApplyResult(name string) error {
+	return removeFile(d.hostApplyFile(name))
+}
+
+func removeFile(p string) error {
+	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
 	}
-	return errors.Join(errs...)
+	return nil
 }
