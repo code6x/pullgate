@@ -897,7 +897,7 @@ pullgate config diff old/pullgate new/pullgate
 
 Each key has its own line, with the whole old and new value. `⚠ GATE` marks a
 key that guards the gate: who approves, what is asked, what runs. Only a few
-keys have no mark: the timeouts of the commands, and a higher version of the
+keys have no mark: `apply_timeout` and `boot_timeout`, and a higher version of the
 same recipe.
 
 ### Make a host from its folder

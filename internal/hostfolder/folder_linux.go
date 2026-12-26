@@ -347,8 +347,8 @@ func (f *Folder) checkHost(insts map[string]*Instance, o Options) []error {
 	}
 	const why = "a file of a recipe that no NAME" + RecipeSuffix + " names, so nothing would install it. Fix: write the project and version of a recipe of this folder"
 	for _, argv := range host {
-		for _, a := range argv {
-			for _, p := range recipePaths(a, o) {
+		for i, a := range argv {
+			for _, p := range recipePaths(a, isScript(argv, i), o) {
 				if !inRecipe(p) {
 					errs = append(errs, fmt.Errorf("%s: the command of [host_check] or [reboot] has %q, %s", ListenerFile, p, why))
 				}
@@ -356,7 +356,7 @@ func (f *Folder) checkHost(insts map[string]*Instance, o Options) []error {
 		}
 	}
 	for _, e := range f.Catalog.Plugins {
-		for _, p := range recipePaths(e.Path, o) {
+		for _, p := range recipePaths(e.Path, false, o) {
 			if !e.Builtin && !inRecipe(p) {
 				errs = append(errs, fmt.Errorf("%s: %s: path is %q, %s", plugin.File, e.ID, p, why))
 			}
@@ -366,15 +366,15 @@ func (f *Folder) checkHost(insts map[string]*Instance, o Options) []error {
 }
 
 // recipePaths are the paths in the folder of the recipes that an argument
-// holds, also as --lib=PATH.
-func recipePaths(arg string, o Options) []string {
+// holds, also as --lib=PATH. In a script, a space ends a path.
+func recipePaths(arg string, script bool, o Options) []string {
 	// As the system reads a path: /a//b and /a/./b are /a/b.
 	forms := []string{sameRE.ReplaceAllString(arg, "/"), filepath.Clean(arg)}
 	if _, v, ok := strings.Cut(arg, "="); ok {
 		forms = append(forms, filepath.Clean(v))
 	}
 	ends := ":,"
-	if !pathArgRE.MatchString(arg) || strings.ContainsAny(arg, ";&|<>$\n") || strings.Contains(arg, " "+o.RecipeDir) { // a script: there, a space ends a path
+	if script || !pathArgRE.MatchString(arg) || strings.ContainsAny(arg, ";&|<>$\n") || strings.Contains(arg, " "+o.RecipeDir) { // a script too
 		ends += "}" + scriptEnds
 	}
 	var out []string
@@ -487,8 +487,8 @@ func (f *Folder) checkRecipeDir(in *Instance, o Options) []error {
 		key  string
 		argv []string
 	}{{"check", c.Check}, {"summary", c.Summary}, {"apply", c.Apply}, {"health", c.Health}, {"drift", c.Drift}, {"reboot", c.Reboot}} {
-		for _, a := range cmd.argv {
-			for _, p := range recipePaths(a, o) {
+		for i, a := range cmd.argv {
+			for _, p := range recipePaths(a, isScript(cmd.argv, i), o) {
 				if in.Recipe == nil {
 					errs = append(errs, fmt.Errorf("%s.toml: [commands] %s: %q is a file of a recipe, but there is no %s%s, so nothing would install it. Fix: add that file", in.Name, cmd.key, p, in.Name, RecipeSuffix))
 				} else if want := in.Recipe.Dir(o.RecipeDir); !within(want, p) {
