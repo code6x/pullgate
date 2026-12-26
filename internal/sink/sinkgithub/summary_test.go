@@ -30,7 +30,7 @@ func TestSummaryInTheDescription(t *testing.T) {
 		many[i] = fmt.Sprintf("%02d %s", i, strings.Repeat("\u00e9", 90))
 	}
 	srv := fakegh.New(t)
-	in := sink.PublishIn{Settings: settingsOf(t, map[string]any{"repository": "owner/config-repo", "environment": "example-host", "api_url": srv.URL}), SecretFile: tokenFile(t)}
+	in := sink.PublishIn{Settings: settingsOf(t, map[string]any{"repository": "owner/config-repo", "environment": "example-host", "api_url": srv.URL})}
 	cases := []struct {
 		name, event, outcome string
 		s                    *state.Summary
@@ -52,7 +52,7 @@ func TestSummaryInTheDescription(t *testing.T) {
 		srv.Reset()
 		in.Event, in.RemoteID = ev(c.event, c.outcome, a), ""
 		in.Event.Data.Summary = c.s
-		if out := (&Impl{}).Publish(context.Background(), in); out.Result != sink.Accepted {
+		if out := publish(context.Background(), in, testClient); out.Result != sink.Accepted {
 			t.Fatalf("%s: %+v", c.name, out)
 		}
 		calls := srv.Calls()
@@ -61,6 +61,11 @@ func TestSummaryInTheDescription(t *testing.T) {
 		}
 		if strings.Contains(fmt.Sprint(calls), "CHANGED-NAME") {
 			t.Errorf("%s: a changed name goes to GitHub", c.name)
+		}
+		for _, k := range calls {
+			if k.Auth != "Bearer "+testToken { // fmt.Sprint leaves Auth out
+				t.Errorf("%s: another Authorization header than the token", c.name)
+			}
 		}
 	}
 	// The longest one is cut to what GitHub takes, for each fixed text.
@@ -79,7 +84,7 @@ func TestSummaryInTheDescription(t *testing.T) {
 func TestSummaryThatGitHubRefuses(t *testing.T) {
 	a := strings.Repeat("a", 40)
 	srv := fakegh.New(t)
-	in := sink.PublishIn{Settings: settingsOf(t, map[string]any{"repository": "owner/config-repo", "environment": "example-host", "api_url": srv.URL}), SecretFile: tokenFile(t)}
+	in := sink.PublishIn{Settings: settingsOf(t, map[string]any{"repository": "owner/config-repo", "environment": "example-host", "api_url": srv.URL})}
 	srv.Answer = func(c fakegh.Call) (int, string) {
 		if d, _ := c.Body["description"].(string); strings.Contains(d, "; ") {
 			return 422, ""
@@ -88,7 +93,7 @@ func TestSummaryThatGitHubRefuses(t *testing.T) {
 	}
 	in.Event = ev(sink.Applied, "", a)
 	in.Event.Data.Summary = &state.Summary{Version: 1, OK: 1}
-	out := (&Impl{}).Publish(context.Background(), in)
+	out := publish(context.Background(), in, testClient)
 	if got := srv.Steps(); out.Result != sink.Accepted || fmt.Sprint(got) != fmt.Sprint([]string{"create " + a, "success " + a + " " + DescApplied}) {
 		t.Fatalf("%+v %q", out, got)
 	}
@@ -102,7 +107,7 @@ func TestSummaryThatGitHubRefuses(t *testing.T) {
 		return 0, ""
 	}
 	in.Event = ev(sink.Applied, "", a)
-	if out := (&Impl{}).Publish(context.Background(), in); out.Result != sink.Rejected || tries != 1 {
+	if out := publish(context.Background(), in, testClient); out.Result != sink.Rejected || tries != 1 {
 		t.Fatalf("%+v after %d tries", out, tries)
 	}
 }

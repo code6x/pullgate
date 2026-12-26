@@ -25,6 +25,12 @@ type Call struct {
 	SHA string
 }
 
+// Format prints the call without Auth, for every verb, so a failed test
+// that prints a call shows no token.
+func (c Call) Format(f fmt.State, _ rune) {
+	_, _ = fmt.Fprintf(f, "{%s %s SHA:%s Body:%v}", c.Method, c.Path, c.SHA, c.Body)
+}
+
 // Step is the call in short: "create SHA" or "STATE SHA DESCRIPTION".
 func (c Call) Step() string {
 	if c.Method != http.MethodPost {
