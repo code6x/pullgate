@@ -12,6 +12,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -278,9 +279,16 @@ func (f *Folder) checkHost(insts map[string]*Instance, o Options) []error {
 			errs = append(errs, fmt.Errorf("%s.toml: %s does not list it in instances. Fix: add %q there, or remove the file", n, ListenerFile, n))
 		}
 	}
-	for _, ch := range l.Channels {
+	for i, ch := range l.Channels {
 		if err := plugin.ChannelEntry(f.Catalog, ch); err != nil {
 			errs = append(errs, fmt.Errorf("%s: channel %s: %w", ListenerFile, ch.Name, err))
+			continue
+		}
+		p := f.Catalog.Find(ch.Plugin)
+		for _, op := range []string{plugin.Describe, channel.OpServe} {
+			if u := p.UserOf(op); !p.Builtin && u != l.ChannelUser(i) {
+				errs = append(errs, fmt.Errorf("%s: %s runs %s as %s, but the channel %s runs as %s. Fix: set user = %q, without users", plugin.File, p.ID, op, u, ch.Name, l.ChannelUser(i), l.ChannelUser(i)))
+			}
 		}
 	}
 	// A plugin gets the secrets of its own user: so it runs neither as the
@@ -317,7 +325,7 @@ func (f *Folder) checkHost(insts map[string]*Instance, o Options) []error {
 			test("[add] test_server")
 		}
 		for _, ch := range l.Channels {
-			if u, _ := ch.Settings["api_url"].(string); strings.HasPrefix(u, "http://") {
+			if u, _ := ch.Settings["api_url"].(string); strings.HasPrefix(strings.ToLower(u), "http://") {
 				test("channel " + ch.Name + ", api_url")
 			}
 		}
@@ -343,22 +351,33 @@ func (f *Folder) checkHost(insts map[string]*Instance, o Options) []error {
 // recipePaths are the paths in the folder of the recipes that an argument
 // holds, also as --lib=PATH.
 func recipePaths(arg string, o Options) []string {
+	// As the system reads a path: /a//b and /a/./b are /a/b.
+	forms := []string{sameRE.ReplaceAllString(arg, "/"), filepath.Clean(arg)}
+	if _, v, ok := strings.Cut(arg, "="); ok {
+		forms = append(forms, filepath.Clean(v))
+	}
 	var out []string
-	for {
-		i := strings.Index(arg, o.RecipeDir+"/")
-		if i < 0 {
-			break
+	for _, a := range forms {
+		for {
+			i := strings.Index(a, o.RecipeDir+"/")
+			if i < 0 {
+				break
+			}
+			a = a[i:]
+			end := strings.IndexAny(a, ":, \t")
+			if end < 0 {
+				end = len(a)
+			}
+			if p := a[:end]; !slices.Contains(out, p) {
+				out = append(out, p)
+			}
+			a = a[end:]
 		}
-		arg = arg[i:]
-		end := strings.IndexAny(arg, ":, \t")
-		if end < 0 {
-			end = len(arg)
-		}
-		out = append(out, arg[:end])
-		arg = arg[end:]
 	}
 	return out
 }
+
+var sameRE = regexp.MustCompile(`/(?:\.?/)+`)
 
 // checkInstance checks one instance with the rest of the folder.
 func (f *Folder) checkInstance(in *Instance, o Options) []error {
@@ -405,11 +424,14 @@ func (f *Folder) checkInstance(in *Instance, o Options) []error {
 			bad("[repo] url", "%w", err)
 		} else if host != "github.com" && in.KnownHosts == nil {
 			bad("[repo] url", "pullgate knows the host keys of github.com only. Fix: add %s%s with the lines of ssh-keyscan for %s, after you compared the fingerprints with the ones that the git host publishes", in.Name, KnownHostsSuffix, host)
-		} else if in.KnownHosts != nil && !gitx.KnowsHost(string(in.KnownHosts), host) {
+		} else if in.KnownHosts != nil && !gitx.KnowsHost(string(in.KnownHosts), c.Repo.URL) {
 			errs = append(errs, fmt.Errorf("%s%s: it has no line for %s, the host of [repo] url. Fix: add the lines of ssh-keyscan for it, after you compared the fingerprints with the ones that the git host publishes", in.Name, KnownHostsSuffix, host))
 		}
 	}
 	for i, s := range c.Sinks {
+		if u, _ := s.Settings["api_url"].(string); strings.HasPrefix(strings.ToLower(u), "http://") && !o.Test {
+			bad(fmt.Sprintf("sink %d (%s), api_url", i+1, s.Name), "it names a test server. Fix: remove the key")
+		}
 		e := f.Catalog.Find(s.Plugin)
 		switch {
 		case e == nil:

@@ -154,13 +154,19 @@ func TestParseRefuses(t *testing.T) {
 		"source that is not in the catalog": {rec, url, named + "source = \"example.tools/none\"\nbase = \"https://files.example.com\"", "is not a release source"},
 		"source that is a sink":             {rec, url, named + "source = \"code6x.pullgate/sink-http\"\nbase = \"https://files.example.com\"", "is not a release source"},
 		"an old version in --lib=":          {app, "1.2.3/apply.sh\"", "1.2.3/apply.sh\", \"--lib=/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.2/lib\"", "is not in"},
+		"an old version, doubled slash":     {app, "/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.3/apply.sh", "/usr/local/lib//pullgate/./recipes/example-org/example-recipe/1.2.2/apply.sh", "is not in"},
+		"an old version, by a parent":       {app, "/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.3/apply.sh", "/usr/local/lib/x/../pullgate/recipes/example-org/example-recipe/1.2.2/apply.sh", "is not in"},
 		"host check of no recipe":           {li, "", "\n[host_check]\ncommand = [\"/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.2/check\"]\n", "nothing would install it"},
 
 		// Test servers.
-		"updates test server": {li, "", "\n[updates]\ntest_server = \"http://127.0.0.1:8080\"\n", "[updates] test_server"},
-		"add test server":     {li, "", "\n[add]\ntest_server = true\n", "[add] test_server"},
-		"bot api test server": {li, "chat_id =", "api_url = \"http://127.0.0.1:8080\"\nchat_id =", "api_url"},
-		"manager test server": {app, "[commands]", "dir = \"manager\"\n[instances]\ntest_server = true\nallow = []\n[commands]", "[instances] test_server"},
+		"updates test server":    {li, "", "\n[updates]\ntest_server = \"http://127.0.0.1:8080\"\n", "[updates] test_server"},
+		"add test server":        {li, "", "\n[add]\ntest_server = true\n", "[add] test_server"},
+		"bot api test server":    {li, "chat_id =", "api_url = \"http://127.0.0.1:8080\"\nchat_id =", "api_url"},
+		"bot api, upper case":    {li, "chat_id =", "api_url = \"HTTP://127.0.0.1:8080\"\nchat_id =", "api_url"},
+		"github test server":     {app, "", "\n[github]\nrepository = \"example-org/example-app-config\"\nenvironment = \"example-host\"\ntoken_file = \"/etc/pullgate/x\"\napi_url = \"http://127.0.0.1:80\"\n", "api_url"},
+		"channel plugin as root": {"plugins.toml", "", "[[plugin]]\nid = \"code6x.pullgate/channel-telegram\"\ntype = \"channel\"\npath = \"/usr/local/lib/x\"\nversion = \"1\"\nsha256 = \"" + sum + "\"\nuser = \"pullgate\"\nusers = { serve = \"root\" }\n", "runs serve as root"},
+		"names in an error":      {li, `["config-repo"`, `["example-production-web-01", "config-repo"`, "there is no example-production-web-01.toml"},
+		"manager test server":    {app, "[commands]", "dir = \"manager\"\n[instances]\ntest_server = true\nallow = []\n[commands]", "[instances] test_server"},
 
 		// The channel users and the host keys.
 		"plugin as a channel user":        {li, "[[approver]]", "[[channel]]\nname = \"sink\"\nplugin = \"code6x.pullgate/channel-telegram\"\n[channel.settings]\nchat_id = 1\n\n[[approver]]", "is the user of the channel sink"},
@@ -229,6 +235,10 @@ func TestParseRefusesSecrets(t *testing.T) {
 		"a bot token in a path":       {li, "[channel.settings]", fmt.Sprintf("secret_file = %q\n[channel.settings]", "/etc/pullgate/bot"+x), x},
 		"a password with a slash":     {app, "git@github.com:", "https://me:hun/ter2@git.example.com/", "hun/ter2"},
 		"a password in the scp form":  {app, "git@github.com:", "me:hunter2@github.com:", "hunter2"},
+		"a pass argument":             {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--pass\", \"hunter2\"", "hunter2"},
+		"a pass in env":               {pl, "", plug("env = [\"SMTP_PASS=hunter2\"]\n"), "hunter2"},
+		"a pass in a sink":            {app, "", sink + "smtp_pass = \"hunter2\"\n", "hunter2"},
+		"a query after =":             {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--url=https://hooks.example.com/x?access_token=hunter2\"", "hunter2"},
 		"a token in a query":          {app, "", sink + "url = \"https://hooks.example.com/x?access_token=hunter2\"\n", "hunter2"},
 		"an authorization header":     {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"Authorization: Bearer hunter2\"", "hunter2"},
 		"a private key as deploy_key": {app, "\"/etc/pullgate/example-app.key\"", "\"\"\"-----BEGIN OPENSSH " + "PRIVATE KEY-----\nhunter2\n\"\"\"", "hunter2"},
@@ -250,6 +260,7 @@ func TestParseRefusesSecrets(t *testing.T) {
 		{app, "", sink + "url = \"https://hooks.example.com/pullgate\"\ntoken = \"/etc/pullgate/x.token\"\n"},
 		{app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--token-file\", \"/etc/pullgate/x\", \"--token\", \"/etc/pullgate/x\""},
 		{app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--no-password\", \"compose.yaml\", \"--ask-password\", \"site.yml\", \"--sort-key\", \"name\", \"/srv/apps/Example-Company-Production-Config-2026/compose.yaml\""},
+		{app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"nginx:1.27@sha256:" + strings.Repeat("0a", 32) + "\", \"registry.example.com:5000/app@sha256:" + strings.Repeat("0a", 32) + "\", \"mailto:ops@example.com\", \"--ask-pass\", \"site.yml\""},
 		{app, "example-org/example-app-config.git", "example-org/ExampleApplicationDeploymentConfig2026.git"},
 		{app, "", sink + "url = \"https://hooks.example.com/x\"\nauth = \"bearer\"\nproject_key = \"OPS\"\nmax_token = 5\nauth_token = \"none\"\ntemplate_file = \"message.tmpl\"\n"},
 		{pl, "", plug("env = [\"EXAMPLE_LEVEL=2\", \"API_TOKEN=/etc/pullgate/x\"]\n")},
@@ -328,6 +339,10 @@ func TestErrorsHideLongValues(t *testing.T) {
 			}
 		}
 	}
+	const hex = "0123456789abcdef0123456789abcdef"
+	if _, errs := Parse(with(t, "example-app.recipe.toml", "github.com/example-org", "github.com/"+hex), Options{}); len(errs) == 0 || strings.Contains(text(errs), hex) {
+		t.Errorf("the owner of a recipe: %s", text(errs))
+	}
 	rec := "https://github.com/example-org/example-recipe/releases/download/v1.2.3/example_1.2.3_recipe.tar.gz"
 	_, errs := Parse(with(t, "example-app.recipe.toml", rec, rec+"?x=0123456789abcdef0123456789abcdef"), Options{})
 	if got := text(errs); len(errs) == 0 || strings.Contains(got, "0123456789abcdef") {
@@ -342,10 +357,18 @@ func TestHostileKeys(t *testing.T) {
 	if got := text(errs); len(errs) != 1 || strings.Contains(got, "notice") || strings.Contains(got, "\x1b") {
 		t.Errorf("%q", got)
 	}
-	for _, part := range []string{"a.", "\"b c\" . "} {
-		_, errs = Parse(with(t, "plugins.toml", "", strings.Repeat(part, 5000)+"a = 1\n"), Options{})
+	for _, body := range []string{
+		strings.Repeat("a.", 30000) + "a = 1",
+		strings.Repeat(`"b c" . `, 5000) + "a = 1",
+		strings.Repeat(`"\"".`, 12000) + "a = 1",
+		strings.Repeat("a={", 16000),
+		"a = " + strings.Repeat("[", 16000),
+		strings.Repeat(strings.Repeat("a.", 12)+"a={", 1000),
+		"x = \"\"\"\n\\\"\"\"\"\ny = " + strings.Repeat("'", 3) + "\n" + strings.Repeat("'", 3) + "\n# \"\n" + strings.Repeat("a.", 5000) + "a = 1",
+	} {
+		_, errs = Parse(with(t, "plugins.toml", "", body), Options{})
 		if got := text(errs); len(errs) != 1 || !strings.Contains(got, "too many parts") {
-			t.Errorf("%q", got)
+			t.Errorf("%.40s: %q", body, got)
 		}
 	}
 }

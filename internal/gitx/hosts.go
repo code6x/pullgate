@@ -44,35 +44,53 @@ func Fingerprints(text string) ([]string, error) {
 }
 
 // SSHHost is the host of an ssh URL (ssh://[user@]host[:port]/path or
-// user@host:path). Its error never shows the URL: it may hold a password.
+// user@host:path), with :port when it is not 22. Its error never shows the
+// URL: it may hold a password.
 func SSHHost(raw string) (string, error) {
+	h, port, err := sshHostPort(raw)
+	if err == nil && port != "" {
+		h += ":" + port
+	}
+	return h, err
+}
+
+// sshHostPort is the host and the port of an ssh URL; the port is "" for
+// 22.
+func sshHostPort(raw string) (host, port string, err error) {
 	if strings.HasPrefix(raw, "ssh://") {
 		u, err := url.Parse(raw)
 		if err != nil || u.Hostname() == "" {
-			return "", errors.New("the repo URL has no good host. Fix: use ssh://user@host/path or user@host:path")
+			return "", "", errors.New("the repo URL has no good host. Fix: use ssh://user@host/path or user@host:path")
 		}
-		if p := u.Port(); p != "" && p != "22" {
-			return u.Hostname() + ":" + p, nil
+		if port = u.Port(); port == "22" {
+			port = ""
 		}
-		return u.Hostname(), nil
+		return u.Hostname(), port, nil
 	}
 	h := strings.SplitN(raw, ":", 2)[0]
 	if i := strings.LastIndex(h, "@"); i >= 0 {
 		h = h[i+1:]
 	}
 	if h == "" {
-		return "", errors.New("the repo URL has no good host. Fix: use ssh://user@host/path or user@host:path")
+		return "", "", errors.New("the repo URL has no good host. Fix: use ssh://user@host/path or user@host:path")
 	}
-	return h, nil
+	return h, "", nil
 }
 
-// KnowsHost reports whether a known_hosts text has a line for host, which
-// is HOST or HOST:PORT as SSHHost gives it.
-func KnowsHost(text, host string) bool {
-	if h, port, ok := strings.Cut(host, ":"); ok {
-		host = "[" + h + "]:" + port
+// KnowsHost reports whether a known_hosts text has a line for the host and
+// port of the ssh url raw. As for ssh, a line where a pattern with ! matches
+// the host does not count.
+func KnowsHost(text, raw string) bool {
+	host, port, err := sshHostPort(raw)
+	if err != nil {
+		return false
 	}
 	host = strings.ToLower(host)
+	if port != "" {
+		host = "[" + host + "]:" + port
+	}
+	// path.Match reads [ ] as a class, ssh does not.
+	plain := strings.NewReplacer("[", "(", "]", ")", "\\", "/")
 	for _, l := range strings.Split(text, "\n") {
 		f := strings.Fields(l)
 		if len(f) < 3 || strings.HasPrefix(f[0], "#") {
@@ -88,13 +106,21 @@ func KnowsHost(text, host string) bool {
 			}
 			continue
 		}
+		found := false
 		for _, p := range strings.Split(strings.ToLower(f[0]), ",") {
-			if p == host {
-				return true
+			p, not := strings.CutPrefix(p, "!")
+			ok, err := path.Match(plain.Replace(p), plain.Replace(host))
+			if err != nil || !ok {
+				continue
 			}
-			if ok, err := path.Match(p, host); err == nil && ok && !strings.HasPrefix(p, "[") {
-				return true
+			if not {
+				found = false
+				break
 			}
+			found = true
+		}
+		if found {
+			return true
 		}
 	}
 	return false

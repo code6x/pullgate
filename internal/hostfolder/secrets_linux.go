@@ -36,22 +36,80 @@ var secretForms = []struct {
 
 var (
 	// secretNameRE is a key that holds a secret, by its name.
-	secretNameRE = regexp.MustCompile(`(?:^|_)(?:token|secret|password|passwd|passphrase|pwd|credentials?|authorization|bearer|(?:api|private|secret|access|signing|encryption|auth)_?key)$`)
+	secretNameRE = regexp.MustCompile(`(?:^|_)(?:token|secret|password|passwd|passphrase|pass|pwd|auth|credentials?|authorization|bearer|(?:api|private|secret|access|signing|encryption|auth)_?key)$`)
 	// passwordRE is one whose value may be a number.
-	passwordRE = regexp.MustCompile(`(?:^|_)(?:password|passwd|passphrase|pwd|secret)$`)
+	passwordRE = regexp.MustCompile(`(?:^|_)(?:password|passwd|passphrase|pass|pwd|secret)$`)
 	// notSecretRE are values of such a key that are no secret.
-	notSecretRE = regexp.MustCompile(`^(?:none|off|on|true|false|auto|env|file|stdin|default|[0-9]{0,3})$`)
-	// scpPasswordRE is user:password@host.
-	scpPasswordRE = regexp.MustCompile(`^[^/\s@:]+:[^\s@]+@[^\s@]+$`)
-	runRE         = regexp.MustCompile(`[A-Za-z0-9]{20,}`)
+	notSecretRE = regexp.MustCompile(`^(?:none|off|on|true|false|auto|env|file|stdin|default|basic|bearer|digest|oauth2|[0-9]{0,3})$`)
+	// scpPasswordRE is user:password@host:path, the scp form of a git url.
+	scpPasswordRE = regexp.MustCompile(`^[^/\s@:]+:[^\s@]+@[^\s@:/]+:[^\s]*$`)
+	// digestRE is the end of a pinned container image.
+	digestRE = regexp.MustCompile(`@sha256:[0-9a-f]{64}$`)
+	runRE    = regexp.MustCompile(`[A-Za-z0-9]{20,}`)
 	// looseRE is what may be a part of a secret, with a digit. Such a value is not
 	// refused, but no error shows it.
 	looseRE    = regexp.MustCompile(`[A-Za-z0-9+/=_-]{20,}`)
+	nameRE     = regexp.MustCompile(`^[a-z0-9]{1,16}(?:[-_.][a-z0-9]{1,16})+$`)
 	plainKeyRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
-	// deepKeyRE is a key of more than 32 parts: the TOML decoder needs
-	// memory with the square of the parts.
-	deepKeyRE = regexp.MustCompile(`(?:(?:"[^"\n]*"|'[^'\n]*'|[A-Za-z0-9_-]+)[ \t]*\.[ \t]*){32}`)
 )
+
+// The limits of nesting in a TOML file. The TOML decoder needs memory with
+// the square of the parts of a key, so a small file could use it all up.
+const (
+	maxKeyParts = 16
+	maxNesting  = 8
+)
+
+// tooDeep is the line where a key has too many parts, or where tables and
+// lists are nested too deep; 0 when there is none. It skips texts and
+// comments as the decoder does.
+func tooDeep(b []byte) int {
+	line, dots, depth := 1, 0, 0
+	for i := 0; i < len(b); i++ {
+		switch c := b[i]; c {
+		case '\n':
+			line++
+			dots = 0
+		case '#':
+			for i+1 < len(b) && b[i+1] != '\n' {
+				i++
+			}
+		case '"', '\'':
+			end := string(c)
+			if long := strings.Repeat(end, 3); strings.HasPrefix(string(b[i:min(i+3, len(b))]), long) {
+				end = long
+			}
+			for i += len(end); i < len(b) && !strings.HasPrefix(string(b[i:min(i+3, len(b))]), end); i++ {
+				if b[i] == '\n' {
+					if len(end) == 1 {
+						i-- // not good TOML: the decoder stops here
+						break
+					}
+					line++
+				}
+				if b[i] == '\\' && c == '"' {
+					i++
+				}
+			}
+			i += len(end) - 1
+		case '.':
+			if dots++; dots >= maxKeyParts {
+				return line
+			}
+		case '[', '{':
+			dots = 0
+			if depth++; depth > maxNesting {
+				return line
+			}
+		case ']', '}':
+			dots = 0
+			depth = max(0, depth-1)
+		case '=', ',':
+			dots = 0
+		}
+	}
+	return 0
+}
 
 // random reports whether s holds a long text that looks random: 20 letters
 // and digits in a row with upper case, lower case and digits, where the
@@ -99,8 +157,8 @@ func secrets(file string, b []byte, o Options) (errs []error, hide []string) {
 	if !strings.HasSuffix(file, ".toml") {
 		return nil, nil
 	}
-	if loc := deepKeyRE.FindIndex(b); loc != nil {
-		return []error{fmt.Errorf("%s: line %d has a key of too many parts. Fix: correct it", file, 1+strings.Count(string(b[:loc[0]]), "\n"))}, nil
+	if line := tooDeep(b); line > 0 {
+		return []error{fmt.Errorf("%s: line %d has a key of too many parts, or tables and lists nested too deep. Fix: correct it", file, line)}, nil
 	}
 	var t map[string]any
 	if _, err := toml.Decode(string(b), &t); err != nil {
@@ -186,7 +244,7 @@ func (w *walker) value(at, name string, v any) {
 // item checks one text of a list: an argument of a command, or NAME=value
 // of env.
 func (w *walker) item(at, name, prev, s string) {
-	if k, v, ok := strings.Cut(s, "="); ok && isSecret(optionName(k), v) {
+	if k, v, ok := strings.Cut(s, "="); ok && (isSecret(optionName(k), v) || urlSecret(v)) {
 		w.secret(at)
 		return
 	}
@@ -218,9 +276,23 @@ func (w *walker) text(at, name, s string) {
 		w.secret(at)
 		return
 	}
-	if strings.Contains(s, "://") || (!cleanPath(s) && looseRE.MatchString(s) && strings.ContainsAny(s, "0123456789")) {
+	if strings.Contains(s, "://") || (!cleanPath(s) && loose(s)) {
 		w.hide = append(w.hide, s)
 	}
+	if !cleanPath(s) {
+		// An error may show only a part, like the OWNER of a URL.
+		for _, p := range strings.FieldsFunc(s, func(r rune) bool { return strings.ContainsRune("/?&:@ ", r) }) {
+			if loose(p) {
+				w.hide = append(w.hide, p)
+			}
+		}
+	}
+}
+
+// loose reports whether s may hold a part of a secret. A name of words with
+// a - between them, like example-production-web-01, is no such text.
+func loose(s string) bool {
+	return looseRE.MatchString(s) && strings.ContainsAny(s, "0123456789") && !nameRE.MatchString(s)
 }
 
 // urlSecret reports whether s is a URL, or USER:PASSWORD@HOST, with a
@@ -228,7 +300,7 @@ func (w *walker) text(at, name, s string) {
 func urlSecret(s string) bool {
 	_, rest, ok := strings.Cut(s, "://")
 	if !ok {
-		return scpPasswordRE.MatchString(s)
+		return scpPasswordRE.MatchString(s) && !digestRE.MatchString(s)
 	}
 	u, err := url.Parse(s)
 	if err != nil {

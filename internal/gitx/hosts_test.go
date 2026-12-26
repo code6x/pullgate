@@ -17,17 +17,22 @@ func TestKnowsHost(t *testing.T) {
 		line, host string
 		want       bool
 	}{
-		{"git.example.com", "git.example.com", true},
-		{"other.example.com,Git.example.com", "git.example.com", true},
-		{"*.example.com", "git.example.com", true},
-		{"[git.example.com]:2222", "git.example.com:2222", true},
-		{hashed, "git.example.com:2222", true},
-		{hashed, "git.example.com", false},
-		{"git.example.com", "git.example.com:2222", false},
-		{"[git.example.com]:2222", "git.example.com", false},
-		{"github.com", "git.example.com", false},
-		{"# git.example.com", "git.example.com", false},
-		{"|1|x|y", "git.example.com", false},
+		{"git.example.com", "ssh://git@git.example.com/x.git", true},
+		{"other.example.com,Git.example.com", "ssh://git@git.example.com/x.git", true},
+		{"*.example.com", "ssh://git@git.example.com/x.git", true},
+		{"[git.example.com]:2222", "ssh://git@git.example.com:2222/x.git", true},
+		{hashed, "ssh://git@git.example.com:2222/x.git", true},
+		{hashed, "ssh://git@git.example.com/x.git", false},
+		{"git.example.com", "ssh://git@git.example.com:2222/x.git", false},
+		{"[git.example.com]:2222", "ssh://git@git.example.com/x.git", false},
+		{"github.com", "ssh://git@git.example.com/x.git", false},
+		{"# git.example.com", "ssh://git@git.example.com/x.git", false},
+		{"!git.example.com,*.example.com", "git@git.example.com:x.git", false},
+		{"*.example.com,!git.example.com", "git@git.example.com:x.git", false},
+		{"2001:db8::1", "ssh://git@[2001:db8::1]/x.git", true},
+		{"[2001:db8::1]:2222", "ssh://git@[2001:db8::1]:2222/x.git", true},
+		{"2001:db8::2", "ssh://git@[2001:db8::1]/x.git", false},
+		{"|1|x|y", "ssh://git@git.example.com/x.git", false},
 	} {
 		if got := KnowsHost("# keys\n"+c.line+key, c.host); got != c.want {
 			t.Errorf("%s for %s: %v", c.line, c.host, got)

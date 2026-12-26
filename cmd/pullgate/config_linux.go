@@ -3,6 +3,8 @@ package main
 import (
 	"fmt"
 	"io"
+	"strings"
+	"unicode"
 
 	"github.com/code6x/pullgate/internal/hostfolder"
 )
@@ -14,7 +16,16 @@ func configCmd(args []string, stdout, stderr io.Writer) int {
 	if len(args) != 2 || args[0] != "check" || args[1] == "" || args[1][0] == '-' {
 		return usageErr(stderr, "give pullgate config check DIR, the folder with listener.toml")
 	}
-	say := func(format string, a ...any) { _, _ = fmt.Fprintf(stdout, format+"\n", a...) }
+	// A name or a value of the folder must not write its own lines or
+	// terminal codes.
+	say := func(format string, a ...any) {
+		_, _ = fmt.Fprintln(stdout, strings.Map(func(r rune) rune {
+			if unicode.IsPrint(r) {
+				return r
+			}
+			return '?'
+		}, fmt.Sprintf(format, a...)))
+	}
 	files, err := hostfolder.ReadDir(args[1])
 	if err != nil {
 		say("PROBLEM  %v", err)

@@ -27,6 +27,12 @@ func TestConfigCheck(t *testing.T) {
 	if code, out, _ = run1("check", d); code != 1 || !strings.Contains(out, "PROBLEM  config-repo.toml: mode") {
 		t.Fatalf("exit %d:\n%s", code, out)
 	}
+	if err := os.WriteFile(filepath.Join(d, "plugins.toml"), []byte("[[plugin]]\nid = \"example.tools/x\"\ntype = \"sink\"\npath = \"/usr/x\\n::notice::hi\\u001b[2J\"\nversion = \"1\"\nsha256 = \"x\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ = run1("check", d); code != 1 || !strings.Contains(out, "plugins.toml") || strings.Contains(out, "\n::notice") || strings.Contains(out, "\x1b") {
+		t.Fatalf("a value writes its own line: exit %d: %q", code, out)
+	}
 	if code, out, _ = run1("check", d+"/none"); code != 1 || !strings.Contains(out, "PROBLEM") {
 		t.Fatalf("no folder: exit %d:\n%s", code, out)
 	}

@@ -6364,7 +6364,7 @@ root and no host, and it prints every problem it finds. In this order:
    may show a value in its error. The text of every file, with its comments,
    is searched for the forms of well-known tokens, private keys, and URLs
    with a password. Then each value: a key that is a secret by its name
-   (`token`, `password`, `api_key` ...; also an argument `--token X`,
+   (`token`, `password`, `pass`, `api_key` ..., but not a plain `key`; also an argument `--token X`,
    `NAME=value` of `env`, and the query of a URL) may hold only a clean
    absolute path or a word like `none`; a text with 20 letters and digits in
    a row that look random (upper case, lower case and digits, mixed) is
@@ -6373,7 +6373,8 @@ root and no host, and it prints every problem it finds. In this order:
    path, and not below a folder where other users write (`/tmp`, `/home`,
    `/dev` ...); a `..._file` in the `settings` of a plugin is left to the
    plugin. An error names the file and the key or the line, never the value.
-   A long value that passes (a hex or base64 text, a URL) is left out of the
+   A key of more than 16 parts and a nesting of more than 8 are refused: the
+   TOML decoder would need too much memory. A long value that passes (a hex or base64 text, a URL) is left out of the
    errors of the parsers too: "(not shown)". This is a help against a
    mistake, not a proof that there is no secret: a hex text of 40 characters
    may be a token or the hash of a commit, so it passes.
