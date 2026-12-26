@@ -2033,9 +2033,9 @@ in `/usr/local/bin`, `/usr/bin` and `/bin`, in this order, whatever the
 `PATH` of your shell is. So give a git that you build from source the prefix
 `/usr/local` (without it, git goes to the home folder of the user who builds
 it): `make prefix=/usr/local`, then as root
-`make prefix=/usr/local install`. pullgate 0.16.0 and older did not check
-the version, and ran with git 2.29 to 2.31. On such a host, update git
-before you update pullgate.
+`make prefix=/usr/local install`. An older pullgate did not check the
+version, and ran with git 2.29 to 2.31. On such a host, update git before
+you update pullgate.
 
 **systemd 239 or newer.** Five units name the group `@system-service` in
 `SystemCallFilter=`. It came in systemd 239. An older systemd ignores the
