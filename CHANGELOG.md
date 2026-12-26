@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.19.1](https://github.com/code6x/pullgate/compare/v0.19.0...v0.19.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **windows:** check and summary work where INTERACTIVE is in a local group ([#267](https://github.com/code6x/pullgate/issues/267)) ([14a8eb4](https://github.com/code6x/pullgate/commit/14a8eb405ee00108756d465ce8205ecfe009ca0f))
+
 ## [0.19.0](https://github.com/code6x/pullgate/compare/v0.18.0...v0.19.0) (2026-12-26)
 
 
