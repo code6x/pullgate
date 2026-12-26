@@ -308,6 +308,13 @@ or during the review.
   `O_NOFOLLOW`), at most 64 KiB. So `apply` cannot make root show another
   file by a symlink or a hard link. Its lines are cleaned and shown as code, at most
   10 lines and 1500 characters. A rollback and `health` get no report file.
+- **The summary file of `apply`** (DESIGN.md section 11). Root makes and
+  reads it like the report file. It takes only a small JSON object of a
+  fixed form: counts and short names of one line, with no control or
+  invisible character, at most 4 KiB. Anything else is dropped as a whole,
+  with a log line that never quotes the file, and the apply is not
+  changed. *Left:* root cannot tell that a name holds a secret. The recipe
+  must write only names that every reader may see.
 - **Hostile text shown as a link in a trusted message.** A commit picks its
   own file names, subjects and command output. Telegram turns text that
   looks like a domain or a URL (`README.md`, `login.example.com`), an

@@ -116,7 +116,7 @@ func (e *Env) unitArgs(unit string, argv []string, c cmdEnv) []string {
 	bind(&inner.OldTree, "old")
 	bind(&inner.Changed, "changed")
 	bind(&inner.Instances, "instances.json")
-	inner.Report = ""
+	inner.Report, inner.Summary = "", ""
 
 	a := []string{SystemdRun, "--wait", "--pipe", "--quiet", "--collect", "--unit=" + unit, "--service-type=exec"}
 	p := func(s string) { a = append(a, "--property="+s) }
