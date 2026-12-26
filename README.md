@@ -464,7 +464,21 @@ so the host must reach `api.github.com`, `github.com` and GitHub's
 release storage, where `github.com` redirects the downloads (directly,
 or through the proxy of `https_proxy`, which `gh` gets too). `gh` must
 reach `tuf-repo-cdn.sigstore.dev` for the trusted keys of Sigstore, in
-the same way. pullgate 0.15.0 and older give `gh` no proxy, so on such a
+the same way. Set the proxy in a drop-in of `pullgate-update.service`
+(`systemctl edit pullgate-update.service`):
+
+```ini
+[Service]
+Environment=https_proxy=http://proxy.example:3128
+```
+
+A login (`http://USER:PASSWORD@HOST:PORT`) must have each special
+character as `%XX` (`@` is `%40`, `/` is `%2F`), and systemd needs that
+`%` twice: `%%40`. Every user of the host can read `Environment=`: with a
+login, put the line in a file of root (`0600`, `https_proxy=…` with one
+`%`) and name it with `EnvironmentFile=`. When the value is not a proxy
+URL, `/update` and the daily look send a notice that names the variable.
+pullgate 0.15.0 and older give `gh` no proxy, so on such a
 host `/update` fails: run `install.sh` once by hand. Without `gh`, `install.sh` uses
 the host's `/usr/bin/gh` by the rule of the install above, else the
 pinned gh that it keeps; it downloads the pinned gh only when it has no

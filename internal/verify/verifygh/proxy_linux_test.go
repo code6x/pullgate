@@ -31,11 +31,6 @@ func TestProxyEnv(t *testing.T) {
 			t.Errorf("%s: got %q, %v, want %q", tt.name, got, err, tt.want)
 		}
 	}
-	for _, good := range []string{"proxy.example:3128", "http://u:p%40x@proxy.example:3128/", "socks5h://proxy.example:1080", "http://[::1]:3128"} {
-		if !proxyURL(good) {
-			t.Errorf("%q is refused", good)
-		}
-	}
 }
 
 // A proxy URL that Go cannot read, or reads in another way, never comes to

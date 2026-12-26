@@ -55,14 +55,18 @@ type InProgress struct {
 
 // State is /var/lib/pullgate/_update/state.json.
 type State struct {
-	Version    int                  `json:"version"`
-	NextID     int64                `json:"next_id"`
-	Question   *Question            `json:"question,omitempty"`
-	Notified   map[string]time.Time `json:"notified,omitempty"` // release → its last notice
-	Warned     map[string]time.Time `json:"warned,omitempty"`   // release → its "failed a check" notice
-	CheckAt    time.Time            `json:"check_at,omitzero"`  // the last /update that was taken
-	CheckNote  time.Time            `json:"check_note,omitzero"`
-	InProgress *InProgress          `json:"in_progress,omitempty"`
+	Version   int                  `json:"version"`
+	NextID    int64                `json:"next_id"`
+	Question  *Question            `json:"question,omitempty"`
+	Notified  map[string]time.Time `json:"notified,omitempty"` // release → its last notice
+	Warned    map[string]time.Time `json:"warned,omitempty"`   // release → its "failed a check" notice
+	CheckAt   time.Time            `json:"check_at,omitzero"`  // the last /update that was taken
+	CheckNote time.Time            `json:"check_note,omitzero"`
+	// The last notice of a wrong proxy setting. Gone when the setting is
+	// right again, so an older pullgate, which does not know the field, can
+	// read the state after an update.
+	ProxyNote  time.Time   `json:"proxy_note,omitzero"`
+	InProgress *InProgress `json:"in_progress,omitempty"`
 }
 
 func (u *Updater) stateFile() string { return filepath.Join(u.StateDir, "state.json") }

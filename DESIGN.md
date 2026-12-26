@@ -1798,8 +1798,11 @@ so a host that reaches GitHub only through a proxy can still update
 `no_proxy`, with the values that curl would pick; `all_proxy` becomes
 `https_proxy` and `http_proxy`, because gh does not know it) and no other
 variable of its environment: gh gets the trusted root of Sigstore online.
-A value that is not a plain proxy URL is refused, and the login of the
-proxy is removed from the errors of gh. Recipe fetches give gh no proxy
+source-github and `verify-release` refuse a value that is not a plain
+proxy URL (a part of the login could end up in the host), with an error
+that names the variable and does not show the value. The login of the
+proxy is removed from the errors of gh, and source-github shows only the
+status of a proxy that refuses, never its text. Recipe fetches give gh no proxy
 (section 19).
 These steps have 8 minutes and `install.sh` then 12: together the 20
 minutes that `install.sh` had for its downloads before. Without
@@ -1877,7 +1880,10 @@ Then:
   error of this host or a release that is not genuine: gh needs the
   network for it, and its errors have no stable form. For `/update`, the warning comes each time.
 - **No answer from GitHub** (before the download): a log line; for
-  `/update`, a notice. A build from the source (`pullgate dev`) does
+  `/update`, a notice. **A proxy setting that is not a proxy URL**: a
+  notice that names the variable, for each `/update`, and also from the
+  timer, at most once in 23 hours: until it is fixed, no notice of a
+  security release can come. A build from the source (`pullgate dev`) does
   nothing and says so: it cannot know which release is newer.
 
 At most one `/update` per minute is acted on (`check_at` in root's state).
@@ -1913,6 +1919,9 @@ by hand), it closes the question.
 **Root's state**, `/var/lib/pullgate/_update/state.json` (root, 0600):
 `question` (id, code, version, sha256, asked, expires), `notified` and
 `warned` (release → time of its last notice), `check_at`, `check_note`,
+`proxy_note` (the time of the last notice of a wrong proxy setting; gone
+when the setting is right again, because an older pullgate refuses a state
+with a field that it does not know),
 and `in_progress` (version, from, started) while an update runs.
 
 **Apply.** `pullgate update` takes the lock (`_update/lock`; every
