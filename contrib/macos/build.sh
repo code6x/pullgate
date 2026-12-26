@@ -43,6 +43,7 @@ for arch in arm64 amd64; do
 	[ "$arch" != amd64 ] || go run ./cmd/macos-build symbols "$stage/pullgate"
 	cp LICENSE README.md CHANGELOG.md install-macos.sh "$stage/"
 	tar --owner=0 --group=0 --numeric-owner --mode=go-w --mtime="$mtime" \
-		-C "$stage" -cf - pullgate LICENSE README.md CHANGELOG.md install-macos.sh | gzip -9n >"$dist/$name.tar.gz"
+		-C "$stage" -cf - pullgate LICENSE README.md CHANGELOG.md install-macos.sh >"$work/$name.tar"
+	gzip -9n <"$work/$name.tar" >"$dist/$name.tar.gz"
 	echo "$dist/$name.tar.gz"
 done

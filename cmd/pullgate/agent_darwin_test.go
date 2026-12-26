@@ -222,7 +222,13 @@ func newMac(t *testing.T) *mac {
 		}
 		clean()
 	})
-	m.gh = filepath.Join(testgit.PrivateDir(t), "gh")
+	// In a folder that only root can change, up to /: the installer checks.
+	ghDir, err := os.MkdirTemp("/private/var/root", "pullgate-e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(ghDir) })
+	m.gh = filepath.Join(ghDir, "gh")
 	writeFile(t, m.gh, `#!/bin/sh
 if [ "$1" = --version ]; then echo "gh version 2.102.0 (2026-09-30)"; exit 0; fi
 while [ $# -gt 0 ]; do
@@ -310,6 +316,13 @@ func (m *mac) firstInstall() {
 	writeFile(m.t, filepath.Join(dir, "SHA256SUMS"), sums, 0o644)
 	refuse("another --sha256", "not the one of --sha256", "--version", "0.0.1", "--from-dir", dir, "--sha256", strings.Repeat("0", 64))
 	refuse("an old build with a new name", `says "pullgate 0.0.1"`, "--version", "0.0.9", "--from-dir", m.release("0.0.9", []byte(read(archiveName("0.0.1")))), "--gh", m.gh)
+	other := filepath.Join(testgit.PrivateDir(m.t), "gh")
+	writeFile(m.t, other, "#!/bin/sh\ntouch "+other+".ran\n", 0o777)
+	refuse("a gh that others can change", "other users can write", "--version", "0.0.1", "--from-dir", dir, "--gh", other)
+	if _, err := os.Lstat(other + ".ran"); err == nil {
+		m.t.Fatal("a gh that others can change ran as root")
+	}
+	refuse("an empty --sha256", "needs a value", "--version", "0.0.1", "--from-dir", dir, "--sha256", "")
 	if err := exec.Command("/bin/chmod", "+a", "everyone allow add_file", macRoot).Run(); err != nil {
 		m.t.Fatal(err)
 	}
@@ -539,7 +552,11 @@ sleep 87654 >/dev/null 2>&1 &
 	})
 
 	m.updates()
-	m.message("of /help", "Not on macOS")
+	n := len(m.tg.Messages())
+	m.wait("an answer of the new version", func() bool {
+		m.tg.Say(macOwner, macOwner, "/status", false)
+		return len(m.tg.Messages()) > n
+	})
 
 	if out, err := m.install("--remove"); err != nil || !strings.Contains(out, "The files are still in") {
 		t.Fatalf("remove: %v\n%s", err, out)

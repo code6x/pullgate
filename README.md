@@ -2284,7 +2284,8 @@ It installs the newest release (`--version X.Y.Z` for another one). It checks
 the SHA-256 and the build attestation before it installs. For the
 attestation it downloads GitHub CLI, checks it against a SHA-256 in the
 script, and deletes it at the end. Everything of pullgate is in
-`/Library/pullgate`, and only root can change it.
+`/Library/pullgate`, and only root can change it. Behind a proxy, give it on
+the command line: `sudo https_proxy=http://HOST:PORT sh install-macos.sh`.
 
 **An old macOS.** GitHub CLI does not run on macOS 10.15 and 11. Check the
 release on another computer
@@ -2331,8 +2332,9 @@ For `check`, `summary` and `health`, put the scripts as root into
 
 - **Paths:** `/etc`, `/var` and `/tmp` are links on macOS. pullgate refuses a
   path with a link; the error names the real one (`/private/etc/…`).
-- **Sleep:** after a sleep, the Mac fetches at once. A question that got too
-  old while the Mac slept is asked again.
+- **Sleep:** after a sleep, a fetch that was missed runs at once. A question
+  that got too old while the Mac slept (for more than a minute) is asked
+  again, when its commit is still the newest one.
 - **Log:** `sudo tail -n 50 /Library/pullgate/log/agent.log`
 
 **What works on macOS:** `check`, `summary`, `apply` and `health`, the modes

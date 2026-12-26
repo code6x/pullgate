@@ -217,7 +217,9 @@ For the Intel build, `internal/macosbuild` replaces this one call, through
   made for (SHA-256). Then compare the new files with the old ones, read what
   Go changed, and only then change the patch and the SHA-256s. CI finds this
   with each pull request (`macOS builds`), before a release.
-- CI runs Go's own tests of `crypto/x509` with the patch, on an Intel Mac.
+- CI runs Go's own tests of the check by macOS (`TestPlatformVerifier`,
+  `TestHybridPool`) with the patch and the newest Go, on an Intel Mac. It
+  fails when Go skips one of them.
 - The build stops when the program imports a symbol that is not in
   `internal/macosbuild/symbols-10.15.txt`. Add one only when Apple's
   documentation says that macOS 10.15 has it.

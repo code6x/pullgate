@@ -24,6 +24,9 @@ func TestOverlay(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the release is built on Linux")
 	}
+	if b, err := exec.Command("go", "env", "GOMODCACHE").Output(); err != nil || strings.HasPrefix(goroot(t), strings.TrimSpace(string(b))+string(filepath.Separator)) {
+		t.Skipf("go build -overlay cannot replace files of a toolchain that go itself downloaded (%v)", err)
+	}
 	dir := t.TempDir()
 	overlay, err := Overlay(goroot(t), filepath.Join(dir, "overlay"))
 	if err != nil {

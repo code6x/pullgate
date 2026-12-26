@@ -182,5 +182,10 @@ jobs:
           sudo sh install-macos.sh --version "$VERSION"
           test "$(/Library/pullgate/bin/pullgate version)" = "pullgate $VERSION"
           # Again: now the installed pullgate checks the release.
-          sudo sh install-macos.sh --version "$VERSION" | tee /dev/stderr | grep -q "The installed pullgate checks the release"
+          out="$(sudo sh install-macos.sh --version "$VERSION" 2>&1)" || { printf '%s\n' "$out"; exit 1; }
+          printf '%s\n' "$out"
+          case "$out" in
+          *"The installed pullgate checks the release"*"Installed pullgate $VERSION"*) ;;
+          *) echo "::error::the installed pullgate did not check the release"; exit 1 ;;
+          esac
           sudo sh install-macos.sh --remove
