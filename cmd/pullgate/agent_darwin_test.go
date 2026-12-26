@@ -64,7 +64,9 @@ expect {
   eof
 }
 exit [lindex [wait] 3]`
-	cmd := exec.Command("/usr/bin/expect", append([]string{"-c", script, "--", m.bin, "setup"}, args...)...)
+	file := filepath.Join(m.t.TempDir(), "setup.exp")
+	writeFile(m.t, file, script, 0o644)
+	cmd := exec.Command("/usr/bin/expect", append([]string{"-f", file, m.bin, "setup"}, args...)...)
 	cmd.Env = append(os.Environ(), "TYPED="+typed)
 	out, err := cmd.CombinedOutput()
 	if typed != "" && bytes.Contains(out, []byte(typed)) {
@@ -240,6 +242,7 @@ set -eu
 if ls '`+who+`' 2>/dev/null || cat '`+at("bot-token")+`' 2>/dev/null; then echo "the check can read files of root"; exit 1; fi
 test -r "$PULLGATE_TREE/policy.txt"
 sleep 87654 >/dev/null 2>&1 &
+/usr/bin/perl -e 'use POSIX; exit if fork; POSIX::setsid(); exec "sleep", "76543"' >/dev/null 2>&1
 `, 0o755)
 	writeFile(t, at("summary.sh"), "#!/bin/sh\necho \"summary by $(id -un), groups $(id -G)\"\n", 0o755)
 	writeFile(t, at("health.sh"), "#!/bin/sh\ngrep -q good '"+applied+"'\n", 0o755)
@@ -274,7 +277,7 @@ sleep 87654 >/dev/null 2>&1 &
 	if want := "summary by _pullgatecheck, groups " + u.Gid; !regexp.MustCompile(regexp.QuoteMeta(want)+`(\D|$)`).MatchString(q.Text) || strings.Contains(q.Text, want+" ") {
 		t.Fatalf("no %q (and no other group) in the question:\n%s", want, q.Text)
 	}
-	if left := processes(t, `^sleep 87654$`); len(left) != 0 {
+	if left := processes(t, `^sleep (87654|76543)$`); len(left) != 0 {
 		t.Fatalf("the check left processes: %v", left)
 	}
 	m.tg.Tap(macOwner+1, macOwner, q.ID, q.Buttons[0].CallbackData)

@@ -34,6 +34,16 @@ func TestDue(t *testing.T) {
 	}
 }
 
+func TestAsleep(t *testing.T) {
+	now := time.Now()
+	if slept(now, now.Add(time.Hour)) {
+		t.Error("an hour awake, with a long apply, is not a sleep")
+	}
+	if !asleep(9*time.Hour, time.Second) || asleep(time.Minute, time.Second) {
+		t.Error("asleep")
+	}
+}
+
 // TestNeedsRoot: no command that changes or reads root's files runs as
 // another user, and the listener does not run as root.
 func TestNeedsRoot(t *testing.T) {

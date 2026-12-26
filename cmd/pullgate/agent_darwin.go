@@ -128,6 +128,14 @@ func due(now, next time.Time, interval time.Duration) bool {
 
 func clock() time.Time { return time.Now().Round(0) }
 
+// slept reports whether the Mac slept between two readings of time.Now():
+// the time of the clock went on, and the one that Go measures stood still.
+func slept(before, now time.Time) bool {
+	return asleep(now.Round(0).Sub(before.Round(0)), now.Sub(before))
+}
+
+func asleep(clock, measured time.Duration) bool { return clock-measured > time.Minute }
+
 // runInstance takes the decisions and the requests of one instance, and
 // fetches once a minute. It reads the config again each time, as the
 // timer and the path unit do on Linux.
@@ -135,18 +143,29 @@ func runInstance(ctx context.Context, root, name string, lc *config.Listener, lo
 	log = log.With("instance", name)
 	files := spool.Dirs{Base: filepath.Join(root, "spool"), Name: name}
 	auto := state.Dir{Path: filepath.Join(root, "state", name)}.AutoFile()
-	var next time.Time
+	var next, sleepSince time.Time // sleepSince: a sleep that no run handled yet
+	before := time.Now()
 	for ctx.Err() == nil {
 		wait := pollInterval
+		now := time.Now()
+		if slept(before, now) && sleepSince.IsZero() {
+			sleepSince = before.Round(0)
+			log.Info("the Mac slept", "since", sleepSince)
+		}
+		before = now
 		_, autoErr := os.Lstat(auto)
 		decided := files.HasInbox() || autoErr == nil
 		if fetch := due(clock(), next, fetchInterval) || files.HasCheck(); decided || fetch {
 			if fetch {
 				next = clock().Add(fetchInterval)
 			}
-			if err := step(ctx, root, name, lc, log, out, decided, fetch); err != nil && ctx.Err() == nil {
-				log.Error("the instance", "err", err)
+			if err := step(ctx, root, name, lc, log, out, sleepSince, decided, fetch); err != nil {
+				if ctx.Err() == nil {
+					log.Error("the instance", "err", err)
+				}
 				wait = 10 * time.Second // not again and again for the same file
+			} else if fetch {
+				sleepSince = time.Time{}
 			}
 		}
 		select {
@@ -156,11 +175,12 @@ func runInstance(ctx context.Context, root, name string, lc *config.Listener, lo
 	}
 }
 
-func step(ctx context.Context, root, name string, lc *config.Listener, log *slog.Logger, out io.Writer, decided, fetch bool) error {
+func step(ctx context.Context, root, name string, lc *config.Listener, log *slog.Logger, out io.Writer, sleepSince time.Time, decided, fetch bool) error {
 	e, err := loadGate(root, name, lc, log, out)
 	if err != nil {
 		return err
 	}
+	e.AsleepSince = sleepSince
 	if decided {
 		if _, err := e.Apply(ctx); err != nil {
 			return fmt.Errorf("apply: %w", err)

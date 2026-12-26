@@ -48,6 +48,9 @@ type Env struct {
 	// ReceiptWait is how long a run waits for the receipt of a new
 	// question: 0 is DefaultReceiptWait, below 0 is no wait (tests).
 	ReceiptWait time.Duration
+	// AsleepSince is when the host began to sleep, or zero. A question
+	// that expired since then is asked again (DESIGN.md, "macOS").
+	AsleepSince time.Time
 	// Doctor runs the checks of pullgate doctor that need no secret, for
 	// this instance, and returns the redacted text (doctor.RunPublic,
 	// code6x/pullgate#50). nil: /doctor answers that it is not available.

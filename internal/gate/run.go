@@ -93,10 +93,19 @@ func (e *Env) expire(st *state.State) {
 			keep = append(keep, q)
 			continue
 		}
+		// Nobody could answer while the host slept: no mark, so this run
+		// asks again.
+		again := !e.AsleepSince.IsZero() && q.Expires.After(e.AsleepSince) && !now.Before(q.Expires) && !q.Reapply
 		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-			st.SetMark(q.SHA, state.MarkExpired, now)
+			if again {
+				delete(st.Marks, q.SHA)
+			} else {
+				st.SetMark(q.SHA, state.MarkExpired, now)
+			}
 		}
 		switch {
+		case q.Open && again && !q.Auto:
+			e.edit(q.ID, "This question for "+code(q.SHA)+" expired while the host slept. If the commit is still the newest one, it is asked again with a new code.")
 		case q.Open && q.Reapply:
 			e.edit(q.ID, "This question to apply "+code(q.SHA)+" again expired. If the drift stays, the next drift run sends its notice with the button again.")
 			e.resendDrift()
