@@ -107,7 +107,10 @@ func (r *Runner) ping(ctx context.Context, file, done string) string {
 
 // listenerAlive says whether the listener can send notices: its unit is
 // active, and its alive file (written after each good poll of Telegram)
-// is less than AliveMax old. why says what is wrong.
+// is less than AliveMax old and was written in this boot. why says what is
+// wrong. The time of the boot is now minus the uptime, not a boot ID in the
+// file: the units of the listener hide /proc/sys (ProcSubset=pid), so it
+// cannot read the boot ID.
 func (r *Runner) listenerAlive(ctx context.Context) (bool, string) {
 	active := r.ListenerActive
 	if active == nil {
@@ -126,6 +129,13 @@ func (r *Runner) listenerAlive(ctx context.Context) (bool, string) {
 	age := r.now().Sub(fi.ModTime())
 	if age > AliveMax || age < -time.Minute {
 		return false, "the listener's last good poll of Telegram is " + age.Round(time.Second).String() + " old (more than " + AliveMax.String() + ")"
+	}
+	up, ok := r.uptime()
+	if !ok {
+		return false, "the uptime of the host cannot be read, so the alive file may be from before the last boot"
+	}
+	if up < age {
+		return false, "the listener did not poll Telegram with success since the last boot"
 	}
 	return true, ""
 }

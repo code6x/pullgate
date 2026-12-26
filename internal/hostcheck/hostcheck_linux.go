@@ -81,6 +81,14 @@ const MaxOutput = 64 << 10
 // DefaultBootIDFile is the kernel's boot ID: new on each boot.
 const DefaultBootIDFile = "/proc/sys/kernel/random/boot_id"
 
+// DefaultUptimeFile is the kernel's uptime: the seconds since the boot.
+const DefaultUptimeFile = "/proc/uptime"
+
+// MaxCuts is how many cut runs in a row there may be before the timer stops
+// trying at once: then the check counts as failed, and the next run comes
+// when the interval has passed, or after a boot or an apply.
+const MaxCuts = 3
+
 // cmdPath is the PATH of the check command.
 const cmdPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -102,6 +110,8 @@ type Runner struct {
 	Now       func() time.Time
 	// BootIDFile: "" is DefaultBootIDFile. Only tests set it.
 	BootIDFile string
+	// UptimeFile: "" is DefaultUptimeFile. Only tests set it.
+	UptimeFile string
 	// HTTP is the client of the heartbeat; nil is NewHTTPClient().
 	HTTP *http.Client
 	// ListenerActive says whether the listener unit is active; nil asks
@@ -148,7 +158,8 @@ func (r *Runner) Prepare() error {
 }
 
 // Run is one timer run: it runs the check when the interval has passed
-// or a boot happened since the last run, and when no apply or run of any
+// or a boot happened since the last run, or the last run was cut before it
+// had a result, and when no apply or run of any
 // instance holds its lock (it never sees a half-applied host). It sends
 // a notice when the result differs from what the owner saw last.
 func (r *Runner) Run(ctx context.Context) (Result, error) {
@@ -178,20 +189,39 @@ func (r *Runner) Run(ctx context.Context) (Result, error) {
 		trigger = TriggerFirst
 	case boot != "" && rec.BootID != boot:
 		trigger = TriggerBoot
+	case rec.Result == state.HostStarted:
+		// This run holds the lock, so the last run was cut before it had
+		// a result (its unit was stopped, or the host went down). Run it
+		// again, for the same reason; the run after an apply for the
+		// timer, because its apply no longer waits for it.
+		trigger = rec.Trigger
+		if trigger != TriggerBoot && trigger != TriggerFirst {
+			trigger = TriggerTimer
+		}
 	case r.Cfg.Every > 0 && due(now, rec.RunAt, r.Cfg.Every):
 		trigger = TriggerTimer
-	case (strings.HasPrefix(rec.Trigger, TriggerApply+" ") || r.Cfg.Every == 0) && rec.Result != state.HostStarted && rec.Key != rec.SentKey && r.noticeRoom(rec, now):
+	case (strings.HasPrefix(rec.Trigger, TriggerApply+" ") || r.Cfg.Every == 0) && rec.Key != rec.SentKey && r.noticeRoom(rec, now):
 		// The owner has not seen this result: the apply did not show it
 		// in full (it stopped waiting, or cut the lines), or, with
 		// interval = "off", notices_per_day held its notice back. The
 		// next timer run with room for a notice sends it.
 		trigger = TriggerTimer
-	case rec.Result != state.HostStarted && rec.Key != rec.SentKey && !r.noticeRoom(rec, now):
+	case rec.Key != rec.SentKey && !r.noticeRoom(rec, now):
 		r.Log.Info("not due: a result is not sent yet, and notices_per_day is reached; a later run sends it", "last", rec.RunAt, "limit", r.Cfg.NoticesPerDay)
 		return NotDue, nil
 	default:
 		r.Log.Info("not due: the interval has not passed, and there was no boot since the last run", "last", rec.RunAt, "interval", r.Cfg.Interval)
 		return NotDue, nil
+	}
+	if rec.Result == state.HostStarted && rec.Cuts+1 >= MaxCuts {
+		// For example, the check takes all the memory, and systemd stops the
+		// unit, or the host goes down. Without this it would run on every
+		// tick of the timer, or after each boot, and the owner would hear
+		// nothing.
+		if boot != "" {
+			rec.BootID = boot
+		}
+		return r.finish(ctx, d, rec, trigger, "", -1, "the last "+strconv.Itoa(MaxCuts)+" runs were cut before they had a result; see journalctl -u 'pullgate-host-check*'")
 	}
 	locks, why := r.instanceLocks()
 	defer func() {
@@ -308,8 +338,12 @@ func (r *Runner) AfterApply(ctx context.Context, name string) (Result, error) {
 // result needs and pings the heartbeat. The record says "started" while
 // the command runs, so a run that is killed never reads as OK.
 func (r *Runner) check(ctx context.Context, d state.Dir, rec *state.HostCheck, trigger, boot string) (Result, error) {
-	now := r.now()
-	rec.RunAt, rec.Trigger, rec.Result, rec.Exit = now, trigger, state.HostStarted, -1
+	if rec.Result == state.HostStarted {
+		rec.Cuts++ // the last run was cut
+	} else {
+		rec.Cuts = 0
+	}
+	rec.RunAt, rec.Trigger, rec.Result, rec.Exit = r.now(), trigger, state.HostStarted, -1
 	if boot != "" {
 		rec.BootID = boot
 	}
@@ -320,6 +354,14 @@ func (r *Runner) check(ctx context.Context, d state.Dir, rec *state.HostCheck, t
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("the host check was stopped: %w", ctx.Err())
 	}
+	return r.finish(ctx, d, rec, trigger, out, exit, why)
+}
+
+// finish writes the result of a run into the record, sends the notice that
+// it needs and pings the heartbeat.
+func (r *Runner) finish(ctx context.Context, d state.Dir, rec *state.HostCheck, trigger, out string, exit int, why string) (Result, error) {
+	now := r.now()
+	rec.Cuts = 0
 	res := r.result(rec, out, exit, why)
 	r.Log.Info("host check", "trigger", trigger, "result", string(res), "exit", exit, "problems", rec.Problems)
 	if strings.HasPrefix(trigger, TriggerApply+" ") {
@@ -515,6 +557,24 @@ func (r *Runner) bootID() string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+// uptime is the time since the boot; ok is false when it cannot be read.
+func (r *Runner) uptime() (up time.Duration, ok bool) {
+	p := r.UptimeFile
+	if p == "" {
+		p = DefaultUptimeFile
+	}
+	b, err := os.ReadFile(p) //nolint:gosec // the kernel's file, or a test file
+	if err != nil {
+		return 0, false
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(string(b)), " ")
+	s, err := strconv.ParseFloat(first, 64)
+	if err != nil || !(s >= 0 && s < 1e9) { // also refuses NaN
+		return 0, false
+	}
+	return time.Duration(s * float64(time.Second)), true
 }
 
 // tailBuf keeps the last MaxOutput bytes of the output.

@@ -95,10 +95,12 @@ func newFx(t *testing.T, hc string) *fx {
 		Log:            slog.New(slog.NewTextHandler(f.logs, nil)),
 		Now:            func() time.Time { return f.now },
 		BootIDFile:     filepath.Join(f.ctrl, "boot_id"),
+		UptimeFile:     filepath.Join(f.ctrl, "uptime"),
 		ListenerActive: func(context.Context) bool { return true },
 		LockWait:       2 * time.Second,
 	}
 	f.write("boot_id", "boot-1")
+	f.write("uptime", "200000.12 100.00\n")
 	if err := f.r.Prepare(); err != nil {
 		t.Fatal(err)
 	}
@@ -335,6 +337,139 @@ func TestIntervalOffHeldNoticeIsSentLater(t *testing.T) {
 	}
 	if r := f.run(); r != NotDue {
 		t.Fatalf("run: %s, want not due once sent", r)
+	}
+}
+
+// TestACutRunRunsAgain: a run that was cut (the unit was stopped, or the
+// host went down) has no result. The next timer run runs the check again,
+// with the same trigger, also with interval = "off" and after a boot run.
+func TestACutRunRunsAgain(t *testing.T) {
+	f := newFx(t, "interval = \"off\"\n")
+	f.run() // the first run
+	f.write("boot_id", "boot-2")
+	f.set(1, "a problem\n")
+	f.write("sleep", "30")
+	before := f.runs()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, err := f.r.Run(ctx); done <- err }()
+	for until := time.Now().Add(10 * time.Second); f.runs() == before; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("the check did not start")
+		}
+	}
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("a cut run must be an error")
+	}
+	if rec := f.rec(); rec.Result != state.HostStarted || rec.BootID != "boot-2" {
+		t.Fatalf("record %+v", rec)
+	}
+	_ = os.Remove(filepath.Join(f.ctrl, "sleep"))
+	if r := f.run(); r != Problems || f.rec().Trigger != TriggerBoot {
+		t.Fatalf("run after a cut run: %s, %+v; want the boot run again", r, f.rec())
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "(the first run after a boot)") {
+		t.Fatalf("notices %q", n)
+	}
+	if r := f.run(); r != NotDue {
+		t.Fatalf("run: %s, want not due once it has a result", r)
+	}
+}
+
+// TestACheckThatIsAlwaysCut: after MaxCuts cut runs the check counts as
+// failed, with one notice and no heartbeat ping, and the timer goes back to
+// the interval: it does not run the check on every tick for ever.
+func TestACheckThatIsAlwaysCut(t *testing.T) {
+	f := newFx(t, "")
+	b := withBeat(t, f, false)
+	f.write("sleep", "30")
+	cut := func() {
+		t.Helper()
+		before := f.runs()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := f.r.Run(ctx); done <- err }()
+		for until := time.Now().Add(10 * time.Second); f.runs() == before; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(until) {
+				t.Fatal("the check did not start")
+			}
+		}
+		cancel()
+		if err := <-done; err == nil {
+			t.Fatal("a cut run must be an error")
+		}
+		f.now = f.now.Add(5 * time.Minute)
+	}
+	for range MaxCuts {
+		cut()
+	}
+	if r := f.run(); r != Failed || f.runs() != MaxCuts {
+		t.Fatalf("run: %s, %d runs; want failed with no new run", r, f.runs())
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "were cut before they had a result") {
+		t.Fatalf("notices %q", n)
+	}
+	if got := b.paths(); len(got) != 0 {
+		t.Fatalf("requests %q, want none", got)
+	}
+	if r := f.run(); r != NotDue || f.runs() != MaxCuts {
+		t.Fatalf("run: %s, %d runs; want not due", r, f.runs())
+	}
+	_ = os.Remove(filepath.Join(f.ctrl, "sleep"))
+	f.later()
+	if r := f.run(); r != OK || f.rec().Cuts != 0 {
+		t.Fatalf("run: %s, %+v", r, f.rec())
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "OK again") {
+		t.Fatalf("notices %q", n)
+	}
+}
+
+// TestACheckThatTakesTheHostDown: each run after a boot is cut by the next
+// boot. After MaxCuts of them the check counts as failed, with a notice,
+// and does not run after this boot; it runs after the next one.
+func TestACheckThatTakesTheHostDown(t *testing.T) {
+	f := newFx(t, "interval = \"off\"\n")
+	f.run() // the first run
+	rec := f.rec()
+	rec.Trigger, rec.Result, rec.Cuts = TriggerBoot, state.HostStarted, MaxCuts-1
+	if err := f.r.Dir().SaveHostCheck(rec); err != nil {
+		t.Fatal(err)
+	}
+	f.write("boot_id", "boot-2")
+	if r := f.run(); r != Failed || f.runs() != 1 || f.rec().BootID != "boot-2" {
+		t.Fatalf("run: %s, %d runs, %+v", r, f.runs(), f.rec())
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "were cut") {
+		t.Fatalf("notices %q", n)
+	}
+	if r := f.run(); r != NotDue {
+		t.Fatalf("run: %s", r)
+	}
+	f.write("boot_id", "boot-3")
+	if r := f.run(); r != OK || f.runs() != 2 {
+		t.Fatalf("run after the next boot: %s, %d runs", r, f.runs())
+	}
+}
+
+// TestACutRunAfterAnApplyRunsAgain: the apply got no result of the cut
+// run, so the timer runs the check and sends the result.
+func TestACutRunAfterAnApplyRunsAgain(t *testing.T) {
+	f := newFx(t, "")
+	f.run() // the first run
+	rec := f.rec()
+	rec.RunAt, rec.Trigger, rec.Result, rec.Exit = f.now, TriggerApply+" config-repo", state.HostStarted, -1
+	if err := f.r.Dir().SaveHostCheck(rec); err != nil {
+		t.Fatal(err)
+	}
+	f.set(1, "a problem\n")
+	if r := f.run(); r != Problems || f.rec().Trigger != TriggerTimer {
+		t.Fatalf("run: %s, %+v", r, f.rec())
+	}
+	if n := f.notices(); len(n) != 1 {
+		t.Fatalf("notices %q", n)
 	}
 }
 

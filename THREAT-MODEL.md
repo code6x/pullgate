@@ -2114,7 +2114,10 @@ optional heartbeat URL. The risks:
   no proxy from the environment is used. Nothing of the host and nothing
   of the check output is sent.
 - **A false "alive".** The heartbeat is pinged only after exit 0 while
-  the listener unit is active and its alive file is fresh. A listener
+  the listener unit is active and its alive file is fresh and from this
+  boot. The boot is seen by the clock: when a host without a hardware
+  clock starts with a clock that is behind, an alive file from before the
+  boot can count until it is 10 minutes old. A listener
   that was taken over (T2) can keep its alive file fresh and drop the
   notices; it could hide problems from the owner in other ways already.
   The check itself runs as root and does not trust the listener for its

@@ -33,10 +33,13 @@ type HostCheck struct {
 	// boot since then, so the next timer run is the run after the boot.
 	BootID string `json:"boot_id,omitempty"`
 	// Trigger is "timer", "boot" or "apply NAME".
-	Trigger  string `json:"trigger,omitempty"`
-	Result   string `json:"result,omitempty"`
-	Exit     int    `json:"exit"`
-	Problems int    `json:"problems,omitempty"`
+	Trigger string `json:"trigger,omitempty"`
+	Result  string `json:"result,omitempty"`
+	Exit    int    `json:"exit"`
+	// Cuts is how many runs in a row were cut before this one: each had no
+	// result.
+	Cuts     int `json:"cuts,omitempty"`
+	Problems int `json:"problems,omitempty"`
 	// Text is the cleaned output of the last run.
 	Text string `json:"text,omitempty"`
 	// Key is "" for OK, "problems:SHA-256" of the text, or "failed".
