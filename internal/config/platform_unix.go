@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 
@@ -114,7 +115,7 @@ func (c *Listener) ReadToken(uid uint32) (string, error) {
 	owner := int(uid)
 	if err := safedir.CheckFile(c.TokenFile, uid, true); err != nil {
 		owner = -1 // a systemd credential: its directory is safe, its owner may differ
-		if !strings.HasPrefix(c.TokenFile, os.Getenv("CREDENTIALS_DIRECTORY")+"/") || os.Getenv("CREDENTIALS_DIRECTORY") == "" {
+		if runtime.GOOS != "linux" || !strings.HasPrefix(c.TokenFile, os.Getenv("CREDENTIALS_DIRECTORY")+"/") || os.Getenv("CREDENTIALS_DIRECTORY") == "" {
 			return "", fmt.Errorf("token_file: %w", err)
 		}
 	}

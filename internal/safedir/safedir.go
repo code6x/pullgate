@@ -75,7 +75,7 @@ func CheckParents(dir string, uid uint32) error {
 				return fmt.Errorf("%s can be written by group or others (mode %04o); another user could change git's files. Fix: chmod go-w %s", p, fi.Mode().Perm(), p)
 			}
 		}
-		if err := checkMore(p); err != nil {
+		if err := CheckMore(p); err != nil {
 			return err
 		}
 		parent := filepath.Dir(p)
@@ -114,7 +114,7 @@ func CheckTree(dir string, uid uint32) error {
 		if fi.Mode().Perm()&0o022 != 0 {
 			return fmt.Errorf("%s can be written by group or others (mode %04o). Fix: chmod -R go-w %s", p, fi.Mode().Perm(), dir)
 		}
-		return checkMore(p)
+		return CheckMore(p)
 	})
 }
 
@@ -145,5 +145,5 @@ func CheckFile(path string, uid uint32, private bool) error {
 	if fi.Mode().Perm()&mask != 0 {
 		return fmt.Errorf("%s has mode %04o, which other users can change or read. Fix: %s %s", path, fi.Mode().Perm(), fix, path)
 	}
-	return checkMore(path)
+	return CheckMore(path)
 }

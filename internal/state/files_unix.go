@@ -35,6 +35,9 @@ func (d Dir) Ensure() error {
 		if err := os.Chmod(p, 0o711); err != nil {
 			return err
 		}
+		if err := safedir.CheckMore(p); err != nil {
+			return fmt.Errorf("the state directory is not safe: %w", err)
+		}
 	}
 	// The drift folder: only root reads it (DESIGN.md section 25).
 	// pullgate-drift@.service can write only there, so the run makes it.
@@ -235,6 +238,9 @@ func readPrivateFile(path string, max int64) ([]byte, error) {
 }
 
 func readStateFile(path string) ([]byte, error) {
+	if err := safedir.CheckMore(path); err != nil {
+		return nil, err // also fs.ErrNotExist
+	}
 	return os.ReadFile(path) //nolint:gosec // state under root's directory
 }
 

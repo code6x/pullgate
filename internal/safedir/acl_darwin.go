@@ -29,11 +29,11 @@ type attrlist struct {
 	common, vol, dir, file, forks uint32
 }
 
-// checkMore checks what the owner and the mode of p do not show on macOS:
+// CheckMore checks what the owner and the mode of p do not show on macOS:
 // an extended ACL that gives anyone more rights, and a volume that ignores
 // owners (there root sees every file as its own, and every user can change
 // it). An entry that only denies is fine. It does not follow a link.
-func checkMore(p string) error {
+func CheckMore(p string) error {
 	var fs syscall.Statfs_t
 	if err := syscall.Statfs(p, &fs); err != nil {
 		return fmt.Errorf("read the volume of %s: %w", p, err)

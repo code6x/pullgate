@@ -953,7 +953,7 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 		text = append(text, fullText(full))
 	}
 	if len(failed) > 0 {
-		text = append(text, "Error: the request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check the journal of the listener, and that the host ran pullgate once for it.")
+		text = append(text, "Error: the request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check "+l.logName()+", and that the host ran pullgate once for it.")
 	}
 	l.sendReply(ctx, m, strings.Join(text, "\n"))
 }
@@ -1028,6 +1028,14 @@ func (l *Listener) wake(inst string, from int64) bool {
 // HintGap is the least time between two "Not a command" replies, so that a
 // stuck client or a long paste cannot make the bot fill the chat.
 const HintGap = time.Minute
+
+// logName names the log of the listener.
+func (l *Listener) logName() string {
+	if l.MacOS {
+		return "/Library/pullgate/log/agent.log"
+	}
+	return "the journal of the listener"
+}
 
 // system names the system for an answer about a command that it lacks.
 func (l *Listener) system() string {
@@ -1212,7 +1220,7 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 		text = append(text, fullText(full))
 	}
 	if len(failed) > 0 {
-		text = append(text, "Error: the check request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check the journal of the listener, and that the host ran pullgate once for it.")
+		text = append(text, "Error: the check request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check "+l.logName()+", and that the host ran pullgate once for it.")
 	}
 	l.sendReply(ctx, m, strings.Join(text, "\n"))
 }

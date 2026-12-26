@@ -6598,8 +6598,9 @@ on. When the agent itself is killed with SIGKILL, a running apply lives on
 too; the next agent finds the apply cut off, as after a crash (section 10).
 
 `check` and `summary` run as the user `_pullgatecheck`, never as root, with
-no other group. After each one, every process of that user is killed, also
-one that left the group. This is the "default" sandbox of section 11
+no other group. Before and after each one, every process of that user is
+killed, also one that left the group, until none is left; when one does not
+end in 10 seconds, the command counts as failed. This is the "default" sandbox of section 11
 without the unit around it: there is no limit on memory, tasks or the
 network, and the commands can read what every user of the Mac can read.
 Only one runs at a time, as the kill would end the one of another
@@ -6611,7 +6612,8 @@ user or a group with the listener, as on Linux.
 A Mac that sleeps runs nothing. After it wakes, the next fetch is due at
 most one minute later (the agent compares the time of the clock, not the
 time that it was awake). A question that got too old in the sleep expires at
-that run and is asked again, by the rules of section 9. A timeout of a
+that run, and the agent asks it again once, also without
+`[limits] reask_after`. A timeout of a
 command counts only the time that the Mac was awake.
 
 ### What macOS does not have

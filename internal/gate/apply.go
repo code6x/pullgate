@@ -863,7 +863,7 @@ func (e *Env) readReport(path string, made os.FileInfo) string {
 		return "(The report file of apply is not the file that pullgate made, so it is not shown.)"
 	case err != nil:
 		e.Log.Warn("read the report file of apply", "err", err)
-		return "(The report file of apply could not be read. See the journal.)"
+		return "(The report file of apply could not be read. " + seeLog + ")"
 	}
 	if truncated {
 		b = b[:maxReport]

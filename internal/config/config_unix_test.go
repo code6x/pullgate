@@ -48,7 +48,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Mode != "ask" || c.OnFailure != "pause" || c.Limits.QuestionsPerDay != 10 || c.Limits.MaxFailedTries != 1 ||
-		c.Limits.ApprovalTTL.Hours() != 12 || c.Limits.AllowOlder || c.Limits.Settle.Duration != 0 || c.Limits.ReaskAfter.Duration != 0 || c.Commands.CheckUser != "pullgate-check" {
+		c.Limits.ApprovalTTL.Hours() != 12 || c.Limits.AllowOlder || c.Limits.Settle.Duration != 0 || c.Limits.ReaskAfter.Duration != 0 || c.Commands.CheckUser != DefaultCheckUser {
 		t.Fatalf("defaults: %+v", c)
 	}
 }
@@ -254,14 +254,14 @@ func TestListenerUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("CREDENTIALS_DIRECTORY", "")
-	if _, err := LoadListener(p, uid()); err == nil {
+	if _, err := LoadListener(p, uid()); err == nil && runtime.GOOS == "linux" { // macOS has a default file
 		t.Fatal("the listener needs a token")
 	}
 	c, err := LoadListenerForUpdate(p, uid())
 	if err != nil {
 		t.Fatalf("root needs no token: %v", err)
 	}
-	if !c.Updates.Notices() || c.Updates.ListenerUser != "pullgate" || c.Updates.GH != "" {
+	if !c.Updates.Notices() || c.Updates.ListenerUser != DefaultListenerUser || c.Updates.GH != "" {
 		t.Fatalf("the defaults: %+v", c.Updates)
 	}
 	if err := os.WriteFile(p, []byte(body+"[updates]\ncheck = false\nlistener_user = \"pg-listen\"\ngh = \"/usr/bin/gh\"\n"), 0o600); err != nil {
@@ -351,6 +351,9 @@ func TestReadSmallRefusesLinksAndFIFOs(t *testing.T) {
 
 // The [instances] block of a manager (code6x/pullgate#79).
 func TestInstancesBlock(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux has this")
+	}
 	mgr := strings.Replace(good, "[commands]", "dir = \"manager\"\n[commands]", 1)
 	c, err := Load(write(t, mgr+"[instances]\nallow = [{ repo = \"example-org/example-recipe\", min_version = \"1.2.0\" }]\n", 0o600), "x", uid())
 	if err != nil {
@@ -532,6 +535,9 @@ func TestDrift(t *testing.T) {
 // TestReboot: reboot and boot_timeout, an apply that ends with a reboot
 // (DESIGN.md section 10).
 func TestReboot(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("only Linux has this")
+	}
 	c, err := Load(write(t, good, 0o600), "x", uid())
 	if err != nil {
 		t.Fatal(err)

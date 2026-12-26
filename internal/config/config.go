@@ -855,13 +855,14 @@ func Load(dir, name string, uid uint32) (*Instance, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	if err := decodeBytes(path, b, c); err != nil {
+	md, err := decodeBytes(path, b, c)
+	if err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256(b)
 	c.SHA256 = hex.EncodeToString(sum[:])
 	// Before the defaults, which would hide what the file sets.
-	if err := validateKeys(c); err != nil {
+	if err := validateKeys(c, md); err != nil {
 		return nil, err
 	}
 	c.defaults()
@@ -880,11 +881,12 @@ func Parse(path, name string, b []byte) (*Instance, error) {
 		return nil, fmt.Errorf("%q is not an instance name. Fix: use [a-z0-9][a-z0-9-]{0,31}", name)
 	}
 	c := &Instance{Name: name, Path: path}
-	if err := decodeBytes(path, b, c); err != nil {
+	md, err := decodeBytes(path, b, c)
+	if err != nil {
 		return nil, err
 	}
 	// Before the defaults, which would hide what the file sets.
-	if err := validateKeys(c); err != nil {
+	if err := validateKeys(c, md); err != nil {
 		return nil, err
 	}
 	c.defaults()
@@ -928,21 +930,22 @@ func decodeFile(path string, v any) error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
-	return decodeBytes(path, b, v)
+	_, err = decodeBytes(path, b, v)
+	return err
 }
 
-func decodeBytes(path string, b []byte, v any) error {
+func decodeBytes(path string, b []byte, v any) (toml.MetaData, error) {
 	md, err := toml.Decode(string(b), v)
 	if err != nil {
-		return fmt.Errorf("%s: %w. Fix: correct the TOML", path, err)
+		return md, fmt.Errorf("%s: %w. Fix: correct the TOML", path, err)
 	}
 	if err := ExactKeys(md); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return md, fmt.Errorf("%s: %w", path, err)
 	}
 	if und := md.Undecoded(); len(und) > 0 {
-		return fmt.Errorf("%s: unknown key %q. Fix: remove it, or check its spelling in DESIGN.md section 5", path, und[0].String())
+		return md, fmt.Errorf("%s: unknown key %q. Fix: remove it, or check its spelling in DESIGN.md section 5", path, und[0].String())
 	}
-	return nil
+	return md, nil
 }
 
 var keyRE = regexp.MustCompile(`^[a-z0-9_]+$`)
@@ -1241,10 +1244,15 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 		return nil, err
 	}
 	c := &Listener{Path: path}
-	if err := decodeFile(path, c); err != nil {
+	b, err := os.ReadFile(path) //nolint:gosec // checked just above
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	md, err := decodeBytes(path, b, c)
+	if err != nil {
 		return nil, err
 	}
-	if err := validateListenerKeys(c); err != nil {
+	if err := validateListenerKeys(c, md); err != nil {
 		return nil, err
 	}
 	// The old keys are told apart from the new tables before the

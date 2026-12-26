@@ -16,6 +16,12 @@ import (
 // cmdPath is the PATH of every command.
 const cmdPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
+// seeLog says where the log is.
+const seeLog = "See the journal of the host."
+
+// listenerLog is the log of the listener, for a fix.
+const listenerLog = "the journal of pullgate-listen.service"
+
 // runLog says where the log of a run of the instance name is.
 func runLog(name string) string {
 	return "See the journal of the host: <code>journalctl -u pullgate-run@" + name + ".service</code>"
@@ -23,6 +29,13 @@ func runLog(name string) string {
 
 // makeUser is the command that makes the system user name.
 func makeUser(name string) string { return "useradd --system " + name }
+
+// endSandbox stops every process of check_user after a check. The unit of
+// the run ends what is still there.
+func (e *Env) endSandbox() error {
+	e.killSandbox()
+	return nil
+}
 
 // endApply does nothing on Linux: systemd ends the processes that an
 // apply left when its unit ends.
