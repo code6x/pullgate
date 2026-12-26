@@ -160,6 +160,24 @@ jobs:
         # second commit (DESIGN.md section 14).
         run: go test -race -tags e2e ./test/e2e/...
 
+  oldest-git:
+    name: git commands with the oldest git
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: The tests of internal/gitx with git 2.32
+        # The README names git 2.32 as the oldest one. The runner has a
+        # newer git, so the test program runs in an Alpine container with
+        # exactly git 2.32.7. The image is pinned by its digest in the
+        # script. Dependabot does not update it, and it must stay old.
+        run: sh test/git/oldest.sh
+
   units:
     name: example units
     runs-on: ubuntu-latest
@@ -362,7 +380,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: shellcheck install.sh and test/units/*.sh
+      - name: shellcheck install.sh, test/units/*.sh and test/git/*.sh
         # A fixed release of ShellCheck, checked by its SHA-256. Dependabot
         # does not update it. Update it by hand: the version and the SHA-256
         # of shellcheck-VERSION.linux.x86_64.tar.xz together.
@@ -378,7 +396,7 @@ jobs:
           echo "${SHELLCHECK_SHA256}  $dir/shellcheck.tar.xz" | sha256sum --strict -c -
           tar -xJf "$dir/shellcheck.tar.xz" -C "$dir"
           "$dir/shellcheck-${SHELLCHECK_VERSION}/shellcheck" --version
-          "$dir/shellcheck-${SHELLCHECK_VERSION}/shellcheck" --shell=sh install.sh test/units/*.sh \
+          "$dir/shellcheck-${SHELLCHECK_VERSION}/shellcheck" --shell=sh install.sh test/units/*.sh test/git/*.sh \
             contrib/recipes/build.sh contrib/recipes/lib/*.sh contrib/recipes/*/*.sh \
             contrib/recipes/*/check contrib/recipes/*/summary contrib/recipes/*/apply \
             contrib/recipes/*/health contrib/recipes/*/setup
