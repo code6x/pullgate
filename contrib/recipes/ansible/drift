@@ -87,5 +87,5 @@ case $rc in
 	cat "$AN_TMP/changed"
 	exit 1
 	;;
-*) fail "the output of ansible-playbook could not be read (no PLAY RECAP, or changed tasks that could not be named). Fix: run it by hand on the applied tree, as root, to see why." ;;
+*) fail "the output of ansible-playbook could not be read (no PLAY RECAP, changed tasks that could not be named, or more than 16 MiB). Fix: run it by hand on the applied tree, as root, to see why." ;;
 esac

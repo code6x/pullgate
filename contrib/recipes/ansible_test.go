@@ -583,6 +583,17 @@ func TestAnsibleDriftNames(t *testing.T) {
 	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": h.logFile(free)}); code != 1 || out != "web,db / plain\n" {
 		t.Errorf("one task of two hosts: code %d:\n%s", code, out)
 	}
+	// A task that is delegated is a task of the host before the arrow.
+	deleg := "PLAY [web,db] ****\nTASK [plain] ****\nchanged: [a]\nTASK [plain] ****\nchanged: [a -> b(192.0.2.1)]\nPLAY RECAP ****\na : ok=2 changed=2\n"
+	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": h.logFile(deleg)}); code != 1 || out != "web,db / plain (2 tasks)\n" {
+		t.Errorf("a delegated task: code %d:\n%s", code, out)
+	}
+	// One task for two other hosts is one result: it does not hide a task
+	// that the parser missed.
+	hidden := "PLAY [web,db] ****\nTASK [plain] ****\nchanged: [a -> b] => (item=1)\nchanged: [a -> c] => (item=2)\n < TASK [x] >\nchanged: [a]\nPLAY RECAP ****\na : ok=2 changed=2\n"
+	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": h.logFile(hidden)}); code != 2 {
+		t.Errorf("a task that is missed next to a delegated loop: code %d:\n%s", code, out)
+	}
 	// A log that is too long is an error, also when its start has a recap.
 	big := "PLAY [web,db] ****\nTASK [plain] ****\nok: [a]\nPLAY RECAP ****\na : ok=1 changed=0\n" + strings.Repeat("\n", 16<<20) + plays
 	if out, code := h.run("drift", map[string]string{"PULLGATE_TREE": tr, "FAKE_DRIFT_OUT": h.logFile(big)}); code != 2 {

@@ -639,7 +639,8 @@ def changed_tasks(names, log):
                 total += int(m.group(1))
             continue
         if line.startswith("changed: [") and task:
-            host = line[len("changed: ["):].split("]", 1)[0]
+            # "[a -> b]" is a task of a, delegated to b.
+            host = line[len("changed: ["):].split("]", 1)[0].split(" -> ", 1)[0]
             tasks = out.setdefault("%s / %s" % (plain_name(play), plain_name(task)), {})
             tasks.setdefault((play_header, header), {}).setdefault(host, set()).add(n)
             results.add((n, host))
@@ -650,7 +651,9 @@ def changed_tasks(names, log):
     for line, tasks in sorted(out.items()):
         # A host runs a task once, but Ansible can print its header again for
         # another host (strategy: free). So the same header counts as often
-        # as one host changed at it: a stable number.
+        # as one host changed at it. This is the same on each run, but not
+        # for a loop with strategy: free and more than one host: the header
+        # can come again between two items.
         count = sum(max(map(len, hosts.values())) for hosts in tasks.values())
         print(line + (" (%d tasks)" % count if count > 1 else ""))
     return 10 if out else 0
