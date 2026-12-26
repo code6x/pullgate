@@ -3,11 +3,13 @@ package gitx
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/gitx/gitpath"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -75,14 +77,65 @@ func TestBadGitIsRefused(t *testing.T) {
 	}
 }
 
-// No git at all: the same kind of error.
+// No git in the fixed folders: the same kind of error, also when the PATH
+// of the process has a good one.
 func TestNoGitIsRefused(t *testing.T) {
+	testgit.NeedGit(t)
 	d := testgit.PrivateDir(t)
-	t.Setenv("PATH", d)
+	old := gitpath.Path
+	gitpath.Path = d
+	t.Cleanup(func() { gitpath.Path = old })
 	g := &Git{Dir: filepath.Join(d, "repo.git"), Home: d, UID: uint32(os.Geteuid())}
-	_, err := g.CheckVersion(context.Background())
-	if err == nil || !strings.Contains(err.Error(), "does not run") || !strings.Contains(err.Error(), "Fix: install git 2.32 or newer") {
-		t.Fatalf("no git: %v", err)
+	for what, err := range map[string]error{
+		"version": func() error { _, err := g.CheckVersion(context.Background()); return err }(),
+		"init":    g.Init(context.Background()),
+	} {
+		if err == nil || !strings.Contains(err.Error(), "does not run: there is no git in "+d) || !strings.Contains(err.Error(), "Fix: install git 2.32 or newer") {
+			t.Errorf("%s: no git: %v", what, err)
+		}
+	}
+	// A git command that did not check first does not start either.
+	if out, err := g.program(context.Background(), "version").CombinedOutput(); err == nil {
+		t.Errorf("a git outside the fixed folders ran: %s", out)
+	}
+}
+
+// Only the fixed folders count, not the PATH of the process: pullgate
+// doctor in the shell of root must check the git that the units run.
+func TestThePathOfTheProcessDoesNotCount(t *testing.T) {
+	ctx := context.Background()
+	if gitpath.Path != "/usr/local/bin:/usr/bin:/bin" {
+		t.Fatalf("the folders of git: %s; also change the README and DESIGN.md section 6", gitpath.Path)
+	}
+	fixed := gitpath.Path
+	other := testgit.NewFakeGit(t, "echo 'git version 99.0.0'")
+	gitpath.Path = fixed // so other is only in the PATH below
+	t.Setenv("PATH", filepath.Dir(other.Path)+":"+os.Getenv("PATH"))
+	if p, err := exec.LookPath("git"); err != nil || p != other.Path {
+		t.Fatalf("the test needs the other git first in PATH: %s %v", p, err)
+	}
+	d := testgit.PrivateDir(t)
+	g := &Git{Dir: filepath.Join(d, "repo.git"), Home: d, UID: uint32(os.Geteuid())}
+	v, err := g.CheckVersion(ctx)
+	if err != nil || strings.Contains(v, "99.0.0") {
+		t.Fatalf("%q %v", v, err)
+	}
+	if err := g.Init(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c := other.Calls(); len(c) != 0 {
+		t.Fatalf("the git of the PATH of the process ran: %q", c)
+	}
+
+	// The other way round: the units would run an old git, and PATH has a
+	// good one. It is refused.
+	old := testgit.NewFakeGit(t, "echo 'git version 2.25.1'")
+	if _, err := g.CheckVersion(ctx); err == nil || !strings.Contains(err.Error(), "git 2.25.1 is too old ("+old.Path+")") {
+		t.Fatalf("the old git of the units: %v", err)
+	}
+	// Every git command has the same folders as its PATH.
+	if env := g.env(); env[0] != "PATH="+gitpath.Path {
+		t.Fatalf("env %q", env)
 	}
 }
 

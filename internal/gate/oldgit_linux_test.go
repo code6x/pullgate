@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -78,5 +80,155 @@ func TestApplyRefusesAnOldGit(t *testing.T) {
 	}
 	if st := f.state(); st.Applied != first || st.InProgress != nil {
 		t.Fatalf("applied %s, in progress %v", st.Applied, st.InProgress)
+	}
+}
+
+// oldGitAtTheTap taps Apply on the question q while git is too old. No
+// command runs, and it is not a failed apply. It returns the messages,
+// and a good git again.
+func oldGitAtTheTap(t *testing.T, f *fixture, q spool.Message) []spool.Message {
+	t.Helper()
+	before, log := f.state(), f.read("log")
+	git := testgit.NewFakeGit(t, "echo 'git version 2.31.9'")
+	f.tap(q.Code, "apply")
+	r, err := f.env.Apply(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "git 2.31.9 is too old") || strings.HasPrefix(err.Error(), "prepare") {
+		t.Fatalf("an apply with an old git: %s %v", r, err)
+	}
+	if l := f.read("log"); l != log {
+		t.Fatalf("a command ran:\n%s", l)
+	}
+	if slices.ContainsFunc(git.Calls(), func(c string) bool { return c != "version" }) {
+		t.Fatalf("the old git ran: %q", git.Calls())
+	}
+	st := f.state()
+	if st.InProgress != nil || st.Held != "" || st.Broken != nil || st.Applied != before.Applied || st.Open() != nil || len(st.Marks) != 0 {
+		t.Fatalf("it counts as a failed apply: %+v", st)
+	}
+	if f.env.Dir.Paused() {
+		t.Fatal("the instance is paused")
+	}
+	git.Set("echo 'git version 2.32.0'")
+	return f.outbox()
+}
+
+// On a first apply, and with allow_older, no git command runs before the
+// apply is saved as started. An old git must not make it a failed apply
+// there, nor a failed rollback. With a good git the same commit is asked
+// again, and applied after a new tap.
+func TestOldGitAtTheTapIsNoFailedApply(t *testing.T) {
+	for _, c := range []struct {
+		name, top, sections string
+		applied             bool
+	}{
+		{"first apply", ``, "", false},
+		{"first apply, rollback", `on_failure = "rollback"`, "", false},
+		{"allow_older, rollback", `on_failure = "rollback"`, "[limits]\nallow_older = true\n", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t, c.top, c.sections)
+			if c.applied {
+				f.applyNew("one")
+			}
+			sha := f.commit("x", "two", nil)
+			if r := f.run(); r != Sent {
+				t.Fatal(r)
+			}
+			q := f.ask()
+			askedAgain(t, f, q, oldGitAtTheTap(t, f, q), sha)
+		})
+	}
+}
+
+// The same for a re-apply after a drift: the applied commit is not held,
+// and the next drift run sends the button again.
+func TestOldGitAtTheTapOfAReapply(t *testing.T) {
+	f, sha := reapplyFixture(t, `on_failure = "rollback"`, "")
+	f.requestReapply()
+	f.run()
+	out := oldGitAtTheTap(t, f, f.ask())
+	if len(out) != 1 || !strings.Contains(out[0].Text, "git 2.31.9 is too old") || !strings.Contains(out[0].Text, "Nothing was applied. If the drift stays, the next drift run sends its notice with the button again.") {
+		t.Fatalf("one reply with the reason: %+v", out)
+	}
+	f.later()
+	f.drift()
+	if ms := f.outbox(); driftNotices(ms, "⚠ Drift") != 1 {
+		t.Fatalf("the next drift run sends the button: %+v", ms)
+	}
+	f.requestReapply()
+	f.run()
+	f.tap(f.ask().Code, "apply")
+	if r := f.apply(); r != Applied || f.state().Applied != sha {
+		t.Fatalf("with a good git: %s", r)
+	}
+}
+
+// After the boot, an old git (the new image may have one) is no failed
+// health: no rollback starts, the phase stays, and a notice says what to
+// do. With a good git, health runs and ends the apply.
+func TestOldGitAfterTheBoot(t *testing.T) {
+	f := newFixture(t, `on_failure = "rollback"`, "")
+	f.applyNew("zero")
+	withReboot(f, "")
+	sha := f.stageNew("one")
+	f.outbox()
+	log := f.read("log")
+	f.boot(2)
+	git := testgit.NewFakeGit(t, "echo 'git version 2.25.1'")
+	for range 2 {
+		if r, err := f.env.AfterBoot(context.Background()); err == nil || !strings.Contains(err.Error(), "git 2.25.1 is too old") {
+			t.Fatalf("after the boot with an old git: %s %v", r, err)
+		}
+		st := f.state()
+		m := st.Marks[sha]
+		if !st.InProgress.Booting() || st.InProgress.SHA != sha || st.Broken != nil || st.Held != "" || (m != nil && (m.Tries != 0 || m.Mark == state.MarkFailed)) {
+			t.Fatalf("the phase must stay: %+v", st)
+		}
+		if f.read("log") != log || f.read("health") != "" {
+			t.Fatalf("a command ran: %s\n%s", f.read("log"), f.read("health"))
+		}
+		out := f.outbox()
+		if len(out) != 1 || !strings.Contains(out[0].Text, "could not run: <code>git 2.25.1 is too old") || !strings.Contains(out[0].Text, "systemctl start pullgate-boot@"+f.name+".service") {
+			t.Fatalf("one notice with the fix: %+v", out)
+		}
+	}
+	git.Set("echo 'git version 2.32.0'")
+	if r := f.afterBoot(); r != Applied || f.state().Applied != sha {
+		t.Fatalf("with a good git: %s", r)
+	}
+}
+
+// Without a health command, the boot is the check, and it needs no git.
+func TestOldGitAfterTheBootWithNoHealth(t *testing.T) {
+	f := newFixture(t, ``, "")
+	withReboot(f, "")
+	sha := f.stageNew("one")
+	f.boot(2)
+	f.env.Cfg.Commands.Health = nil
+	testgit.NewFakeGit(t, "echo 'git version 2.25.1'")
+	if r := f.afterBoot(); r != Applied || f.state().Applied != sha {
+		t.Fatalf("after the boot: %s", r)
+	}
+}
+
+// An apply command that puts an old git in place and then fails: the
+// rollback needs git, so it fails, and the reason names git. The half
+// state is not hidden.
+func TestApplyThatBreaksGitAndFails(t *testing.T) {
+	f := newFixture(t, `on_failure = "rollback"`, "")
+	f.applyNew("one")
+	git := testgit.NewFakeGit(t, "echo 'git version 2.32.0'")
+	f.prepend("apply.sh", `if [ -e "$PULLGATE_TREE/fail-apply" ]; then printf '#!/bin/sh\necho git version 2.25.1\n' > '`+git.Path+`'; fi`)
+	b := f.commit("bad", "two", map[string]string{"fail-apply": "1"})
+	f.run()
+	f.tap(f.ask().Code, "apply")
+	if r := f.apply(); r != RollbackError {
+		t.Fatalf("apply: %s", r)
+	}
+	if st := f.state(); st.Broken == nil || st.Broken.SHA != b || st.InProgress != nil || !strings.Contains(st.Broken.Reason, "git 2.25.1 is too old") {
+		t.Fatalf("state: %+v", st)
+	}
+	if strings.Contains(f.read("log"), "rb=1") {
+		t.Fatalf("the rollback ran a command with no fresh tree:\n%s", f.read("log"))
 	}
 }

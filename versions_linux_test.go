@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -41,8 +42,9 @@ func TestReadmeNamesTheVersions(t *testing.T) {
 }
 
 // TestOldSystemdDropins runs the commands of the README for a systemd
-// before 239, and compares each drop-in with its unit: it resets the
-// filter and keeps every "~" line of the unit. Then no unit needs one more.
+// before 239, and compares each drop-in with the units: it resets the
+// filter and blocks every group that the run unit blocks, but the ones that
+// the unit itself allows. Then no unit needs one more.
 func TestOldSystemdDropins(t *testing.T) {
 	_, block, ok := strings.Cut(readme(t), "<!-- old-systemd -->\n```sh\n")
 	if !ok {
@@ -73,6 +75,16 @@ func TestOldSystemdDropins(t *testing.T) {
 	if err != nil || len(made) != len(need) {
 		t.Errorf("made %q (%v), want one for each of %q", made, err, need)
 	}
+	run := unitKeys(units["pullgate-run@.service"])["SystemCallFilter"]
+	if len(run) != 2 || !strings.HasPrefix(run[1], "~") {
+		t.Fatalf("the filter of the run unit changed; fix this test: %q", run)
+	}
+	groups := strings.Fields(run[1][1:])
+	for _, g := range []string{"@resources", "@mount", "@swap", "@reboot", "@module", "@raw-io", "@clock", "@debug", "@cpu-emulation", "@obsolete"} {
+		if !slices.Contains(groups, g) {
+			t.Errorf("the run unit does not block %s", g)
+		}
+	}
 	for _, n := range need {
 		b, err := os.ReadFile(filepath.Join(d, n+".d", "50-old-systemd.conf"))
 		if err != nil {
@@ -85,26 +97,30 @@ func TestOldSystemdDropins(t *testing.T) {
 			t.Errorf("%s: the drop-in must reset the list and then only block groups:\n%s", n, text)
 			continue
 		}
-		var deny []string
+		// What the unit allows by name (@mount, for channel-exec) must
+		// not be blocked; nor @resources, a part of @system-service, when
+		// the unit does not block it itself.
+		var allow, deny []string
 		for _, l := range unitKeys(units[n])["SystemCallFilter"] {
-			if strings.HasPrefix(l, "~") {
-				deny = append(deny, l)
+			if g, ok := strings.CutPrefix(l, "~"); ok {
+				deny = append(deny, strings.Fields(g)...)
+			} else {
+				allow = append(allow, strings.Fields(l)...)
 			}
 		}
-		switch len(deny) {
-		case 1:
-			if lines[1] != deny[0] {
-				t.Errorf("%s: the drop-in blocks %q, the unit %q", n, lines[1], deny[0])
+		var want []string
+		for _, g := range groups {
+			if !slices.Contains(allow, g) && (g != "@resources" || slices.Contains(deny, g)) {
+				want = append(want, g)
 			}
-		case 0:
-			// The wake unit only: the groups of the run unit, without
-			// @resources, which @system-service allows.
-			run := unitKeys(units["pullgate-run@.service"])["SystemCallFilter"][1]
-			if want := strings.Replace(run, "~@resources ", "~", 1); n != "pullgate-channel-wake.service" || lines[1] != want {
-				t.Errorf("%s: the drop-in blocks %q, want %q", n, lines[1], want)
+		}
+		if got := strings.Fields(lines[1][1:]); !slices.Equal(got, want) {
+			t.Errorf("%s: the drop-in blocks %q, want %q", n, got, want)
+		}
+		for _, g := range deny {
+			if !slices.Contains(want, g) {
+				t.Errorf("%s: the unit blocks %s, the run unit does not; fix this test", n, g)
 			}
-		default:
-			t.Errorf("%s has %d \"~\" lines; the drop-in of the README keeps one", n, len(deny))
 		}
 	}
 }

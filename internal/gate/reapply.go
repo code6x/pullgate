@@ -111,6 +111,10 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 		e.reply(q.ID, "Refused: "+code(sha)+" is not the applied commit any more, or the instance is broken or holds a failed commit.")
 		return Refused, nil
 	}
+	// As in applySHA: a git that is refused is not a failed apply.
+	if _, err := e.Git.CheckVersion(ctx); err != nil {
+		return "", e.notStarted(st, q, err)
+	}
 	dep := sink.NewID()
 	st.InProgress = &state.InProgress{Phase: "apply", SHA: sha, OldSHA: sha, Started: e.now(), Deployment: dep}
 	if err := e.Dir.Save(st); err != nil {

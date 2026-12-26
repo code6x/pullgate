@@ -230,8 +230,9 @@ allowed system calls with a short list of blocked ones. So a channel, or a
 `check` (T3), that is taken over reaches more of the kernel there, and a
 bug in the kernel could give it root. An old systemd also ignores the
 sandbox settings that it does not know. pullgate never writes the drop-in
-by itself, and `pullgate doctor` keeps a note while the host needs it. The
-fix is a newer systemd.
+by itself, and `pullgate doctor` keeps a note while the drop-in is there,
+also after the host has a newer systemd. The fix is a newer systemd, and
+then to remove the drop-in.
 
 ### T3. A hostile commit
 
@@ -362,6 +363,9 @@ environment. git 2.32 is the first one that can leave out the global config
 word. So pullgate checks the version before every git command and refuses
 an older git, one whose version cannot be read, and one that does not run
 (DESIGN.md section 6).
+
+On Linux, root takes git only from `/usr/local/bin`, `/usr/bin` and `/bin`,
+never from another folder in the `PATH` of its own process.
 
 *Left.* The check believes what `git version` says. Whoever can replace the
 git program is root already.

@@ -14,12 +14,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/code6x/pullgate/internal/gitx/gitpath"
 	"github.com/code6x/pullgate/internal/safedir"
 )
 
 const gitNull = "/dev/null"
 
-func (g *Git) checkCommand() error         { return nil }
 func (g *Git) checkDir(path string) error  { return safedir.CheckParents(path, g.UID) }
 func (g *Git) checkTree(path string) error { return safedir.CheckTree(path, g.UID) }
 func (g *Git) makeRepoDir() error          { return os.Mkdir(g.Dir, 0o700) }
@@ -27,7 +27,7 @@ func (g *Git) sshAllowed() bool            { return g.Key != "" && SafePath(g.Ke
 
 func (g *Git) env() []string {
 	env := []string{
-		"PATH=/usr/local/bin:/usr/bin:/bin",
+		"PATH=" + gitpath.Path,
 		"HOME=" + g.Home,
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_CONFIG_GLOBAL=/dev/null",
@@ -56,9 +56,28 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-// program is git with exactly args.
+// findGit returns the first git in gitpath.Path, or "" when there is none.
+func findGit() string {
+	for d := range strings.SplitSeq(gitpath.Path, ":") {
+		// With a slash in the name, LookPath looks at this file only.
+		if p, err := exec.LookPath(filepath.Join(d, "git")); err == nil {
+			return p
+		}
+	}
+	return ""
+}
+
+func (g *Git) checkCommand() error {
+	if findGit() == "" {
+		return fmt.Errorf("git does not run: there is no git in %s, and pullgate looks only there. pullgate needs git %s or newer. %s", gitpath.Path, MinVersion, fixVersion)
+	}
+	return nil
+}
+
+// program is git with exactly args. With no git, its path is empty and it
+// does not start (never a name that Go looks up in the PATH of this process).
 func (g *Git) program(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", args...) //nolint:gosec // fixed program, args built here
+	cmd := exec.CommandContext(ctx, findGit(), args...) //nolint:gosec // a git of gitpath.Path, args built here
 	cmd.Env = g.env()
 	cmd.Dir = g.Home
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

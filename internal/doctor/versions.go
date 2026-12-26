@@ -2,6 +2,7 @@ package doctor
 
 import (
 	"context"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -26,8 +27,33 @@ const OldSystemdFix = "Fix: update the host to systemd 239 or newer, or make a d
 // SystemCallFilter=, and no drop-in in unitDir/UNIT.d resets the list.
 func NeedDropin(unitDir string, units map[string]string) []string {
 	var need []string
-	for n, text := range units {
-		if !allowsSystemService(text) {
+	for _, u := range filteredUnits(unitDir, units) {
+		if u.filter.service {
+			need = append(need, u.name)
+		}
+	}
+	return need
+}
+
+// filteredUnit is a unit of this version that names @system-service, with
+// the filter that its drop-ins leave.
+type filteredUnit struct {
+	name   string
+	filter syscallFilter
+	resets []string // the names of the drop-ins that reset the list
+}
+
+// text names the unit and its drop-ins that reset the list, with more
+// after them. No path: a reply to /doctor would hide it.
+func (u filteredUnit) text(more string) string {
+	return u.name + " (" + strings.Join(u.resets, ", ") + more + ")"
+}
+
+func filteredUnits(unitDir string, units map[string]string) []filteredUnit {
+	var found []filteredUnit
+	for _, n := range slices.Sorted(maps.Keys(units)) {
+		u := filteredUnit{name: n}
+		if u.filter.read(units[n]); !u.filter.service {
 			continue
 		}
 		// systemd reads the drop-ins in the order of their names, as Glob
@@ -35,34 +61,74 @@ func NeedDropin(unitDir string, units map[string]string) []string {
 		files, _ := filepath.Glob(filepath.Join(unitDir, n+".d", "*.conf"))
 		for _, p := range files {
 			b, _ := os.ReadFile(p) //nolint:gosec // a drop-in of root, only compared
-			text += "\n" + string(b)
+			if u.filter.read(string(b)) {
+				u.resets = append(u.resets, filepath.Base(p))
+			}
 		}
-		if allowsSystemService(text) {
-			need = append(need, n)
-		}
+		found = append(found, u)
 	}
-	slices.Sort(need)
-	return need
+	return found
 }
 
-// allowsSystemService reports whether the allow list of the unit text
-// names @system-service. An empty SystemCallFilter= resets the list.
-func allowsSystemService(text string) bool {
-	allows := false
-	for l := range strings.SplitSeq(text, "\n") {
-		k, v, ok := strings.Cut(strings.TrimSpace(l), "=")
-		if !ok || strings.TrimSpace(k) != "SystemCallFilter" {
+// syscallFilter is what the SystemCallFilter= lines of a unit and its
+// drop-ins leave. The first line, or the first one after a reset, sets the
+// type of the list: calls that are allowed, or, with "~", calls that are
+// blocked. A later line of the other type only takes calls off the list.
+type syscallFilter struct {
+	set     bool // a line set the type
+	allow   bool // the type is "allowed"
+	service bool // a list of allowed calls, and it names @system-service
+	blocks  bool // a list of blocked calls, and it is not empty
+}
+
+// open reports that no system call is blocked.
+func (f syscallFilter) open() bool { return !f.allow && !f.blocks }
+
+// read adds one file, as systemd reads it: only the lines of [Service], a
+// line that ends in a backslash goes on in the next one, and quotes do
+// not count. An empty SystemCallFilter= is a reset; read reports whether
+// the file has one.
+func (f *syscallFilter) read(text string) (resets bool) {
+	section, line := "", ""
+	for l := range strings.SplitSeq(text+"\n", "\n") {
+		if t := strings.TrimSpace(l); strings.HasPrefix(t, "#") || strings.HasPrefix(t, ";") {
+			continue // a comment, also between two parts of one line
+		}
+		line += l
+		if n := len(line) - len(strings.TrimRight(line, `\`)); n%2 == 1 {
+			line = line[:len(line)-1] + " "
+			continue
+		}
+		t := strings.TrimSpace(line)
+		line = ""
+		if strings.HasPrefix(t, "[") {
+			section = t
+			continue
+		}
+		k, v, ok := strings.Cut(t, "=")
+		if !ok || section != "[Service]" || strings.TrimSpace(k) != "SystemCallFilter" {
 			continue
 		}
 		v = strings.TrimSpace(v)
-		switch {
-		case v == "":
-			allows = false
-		case !strings.HasPrefix(v, "~") && slices.Contains(strings.Fields(v), "@system-service"):
-			allows = true
+		if v == "" { // "" in quotes is not empty: it resets nothing
+			*f, resets = syscallFilter{}, true
+			continue
+		}
+		v, block := strings.CutPrefix(v, "~")
+		if !f.set {
+			f.set, f.allow = true, !block
+		}
+		for w := range strings.FieldsSeq(strings.NewReplacer(`"`, "", "'", "").Replace(v)) {
+			name, _, _ := strings.Cut(w, ":") // "GROUP:ERRNO"
+			switch {
+			case f.allow && !block && name == "@system-service":
+				f.service = true
+			case !f.allow && block:
+				f.blocks = true
+			}
 		}
 	}
-	return allows
+	return resets
 }
 
 // git checks the version of git, as every git command of pullgate does,
@@ -84,15 +150,35 @@ func (d *doc) systemd(ctx context.Context) {
 		d.problem("systemd", "its version cannot be read ("+err.Error()+"), so it is not known whether the units start: they need systemd "+strconv.Itoa(MinSystemd)+" or newer. Fix: run systemctl show --property=Version as root and fix what it says")
 		return
 	}
+	// One note for all units: a reply to /doctor keeps only its last lines.
+	var weak, open []string
+	for _, u := range filteredUnits(d.o.UnitDir, d.o.Units) {
+		switch {
+		case u.filter.open():
+			open = append(open, u.text(""))
+			weak = append(weak, u.text(": blocks nothing at all"))
+		case !u.filter.allow:
+			weak = append(weak, u.text(""))
+		}
+	}
 	if v >= MinSystemd {
 		d.ok("systemd", strconv.Itoa(v)+": the units need "+strconv.Itoa(MinSystemd)+" or newer")
+		if len(weak) > 0 {
+			d.note("systemd", "drop-ins for a systemd older than "+strconv.Itoa(MinSystemd)+" are still there and make the sandbox of these units weaker for nothing: "+strings.Join(weak, ", ")+". Fix: remove each file from the folder UNIT.d in "+d.o.UnitDir+", then run systemctl daemon-reload")
+		}
 		return
 	}
-	if need := NeedDropin(d.o.UnitDir, d.o.Units); len(need) > 0 {
+	// The more serious line comes later, for the same reason.
+	need := NeedDropin(d.o.UnitDir, d.o.Units)
+	if len(need) == 0 {
+		d.note("systemd", "systemd "+strconv.Itoa(v)+" is older than "+strconv.Itoa(MinSystemd)+" and does not know SystemCallFilter=@system-service. The drop-ins in "+d.o.UnitDir+" replace it, so the units start, with a weaker sandbox. Fix, when you can: update the host, then remove these drop-ins and run systemctl daemon-reload")
+	}
+	if len(open) > 0 {
+		d.note("systemd", "with no line SystemCallFilter=~ after the empty one, the drop-ins of these units block no system call at all: "+strings.Join(open, ", ")+". Fix: write them again as the README says in its section on the versions of git and systemd, then run systemctl daemon-reload")
+	}
+	if len(need) > 0 {
 		d.problem("systemd", OldSystemd(v, need))
-		return
 	}
-	d.note("systemd", "systemd "+strconv.Itoa(v)+" is older than "+strconv.Itoa(MinSystemd)+" and does not know SystemCallFilter=@system-service. The drop-ins in "+d.o.UnitDir+" replace it, so the units start, with a weaker sandbox. Fix, when you can: update the host, then remove these drop-ins")
 }
 
 // OldSystemd says that the units need cannot start on systemd v.

@@ -2015,10 +2015,10 @@ problem with them too.
 from outside out of it, with `GIT_CONFIG_GLOBAL`. That variable came in
 git 2.32. An older git ignores it without a word, so pullgate refuses an
 older git: `pullgate run` stops before it fetches, `pullgate apply` applies
-nothing, and `pullgate bootstrap` stops before it writes anything. The same
-holds for a git whose version cannot be read, and for a test version
-of 2.32.0 (`2.32.0.rc1`). The error names the git, its version and the fix.
-This holds on Windows too.
+nothing and does not count it as a failed apply, and `pullgate bootstrap`
+stops before it writes anything. The same holds for a git whose version
+cannot be read, and for a test version of 2.32.0 (`2.32.0.rc1`). The error
+names the git, its version and the fix. This holds on Windows too.
 
 | system | its git | |
 |---|---|---|
@@ -2028,10 +2028,14 @@ This holds on Windows too.
 | Ubuntu 18.04 | 2.17 | too old |
 
 On a system with an older git, install a newer one from a package
-repository that you trust, or build it. `/usr/local/bin/git` comes before
-`/usr/bin/git`. pullgate 0.16.0 and older did not check the version, and
-ran with git 2.29 to 2.31. On such a host, update git before you update
-pullgate.
+repository that you trust, or build it. On Linux, pullgate looks for git only
+in `/usr/local/bin`, `/usr/bin` and `/bin`, in this order, whatever the
+`PATH` of your shell is. So give a git that you build from source the prefix
+`/usr/local` (without it, git goes to the home folder of the user who builds
+it): `make prefix=/usr/local`, then as root
+`make prefix=/usr/local install`. pullgate 0.16.0 and older did not check
+the version, and ran with git 2.29 to 2.31. On such a host, update git
+before you update pullgate.
 
 **systemd 239 or newer.** Five units name the group `@system-service` in
 `SystemCallFilter=`. It came in systemd 239. An older systemd ignores the
@@ -2047,19 +2051,20 @@ dropin() {
   printf '[Service]\nSystemCallFilter=\nSystemCallFilter=%s\n' "$2" \
     >"/etc/systemd/system/$1.d/50-old-systemd.conf"
 }
-groups='@mount @swap @reboot @module @raw-io @clock @debug @cpu-emulation @obsolete'
-dropin pullgate-run@.service "~@resources $groups"
-dropin pullgate-deliver@.service "~@resources $groups"
-dropin pullgate-listen.service '~@resources'
-dropin pullgate-channel@.service '~@resources'
-dropin pullgate-channel-wake.service "~$groups"
+groups='@swap @reboot @module @raw-io @clock @debug @cpu-emulation @obsolete'
+dropin pullgate-run@.service "~@resources @mount $groups"
+dropin pullgate-deliver@.service "~@resources @mount $groups"
+dropin pullgate-listen.service "~@resources $groups"
+dropin pullgate-channel@.service "~@resources $groups"
+dropin pullgate-channel-wake.service "~@mount $groups"
 systemctl daemon-reload
 ```
 
 The empty `SystemCallFilter=` removes the list of the unit. The next line
-is the `~` line of the same unit: it blocks these groups.
-`pullgate-channel-wake.service` has no `~` line, so it gets the groups that
-the run unit blocks (without `@resources`, which the wake unit allows).
+blocks groups of system calls: every group that the run unit blocks, but not
+those that a unit needs. The listener and channel units need `@mount`
+(`pullgate channel-exec` makes its own mount namespace), and the wake unit
+may use `@resources`.
 
 **This is a weaker sandbox.** The shipped units allow a list of system
 calls and block all others. With the drop-in, a unit blocks a few groups
@@ -2068,13 +2073,17 @@ reaches more of the kernel. All other settings of the units stay, but an
 old systemd also ignores the settings that it does not know (it logs each
 one). pullgate never writes this drop-in by itself: without it,
 `pullgate bootstrap` stops and `pullgate doctor` shows a problem; with it,
-doctor shows a note. When the host has systemd 239 or newer, remove the
-five files and run `systemctl daemon-reload`: they are not needed then, and
-keep the sandbox weak.
+doctor shows a note, and one more for the units whose drop-in has no `~`
+line, as they then block nothing. When the host has systemd 239 or newer,
+remove the five files and run `systemctl daemon-reload`: they are not needed
+then, and keep the sandbox weak. A note of doctor names those that are
+still there. A listener that runs gets the full list at its next start
+(`systemctl restart pullgate-listen.service`).
 
 The run and listener units were seen to start with such drop-ins on
-systemd 237 (Ubuntu 18.04, pullgate 0.7.0). CI does not test an old
-systemd, and nothing older than 237 was tried.
+systemd 237 (Ubuntu 18.04, pullgate 0.7.0). The one of the listener blocked
+only `@resources` then. CI does not test an old systemd, and nothing older
+than 237 was tried.
 
 Two more things need a newer systemd:
 

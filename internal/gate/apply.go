@@ -501,6 +501,11 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 			return Refused, nil
 		}
 	}
+	// A first apply and allow_older ran no git until here. A git that is
+	// refused must not count as a failed apply (DESIGN.md section 10).
+	if _, err := e.Git.CheckVersion(ctx); err != nil {
+		return "", e.notStarted(st, q, err)
+	}
 	old := st.Applied
 	dep := sink.NewID()
 	st.InProgress = &state.InProgress{Phase: "apply", SHA: sha, OldSHA: old, Started: now, Deployment: dep}

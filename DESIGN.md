@@ -351,14 +351,24 @@ the version that is needed, and the fix, in one line. A good answer is kept
 for the process, for the same file (its path, inode, size and time), so
 one process runs `git version` once, and a long-running one (the Windows
 agent) asks again when git was replaced. A bad answer is not kept.
+On Windows this watches only the launcher `git.exe` of the config, not the
+other files of Git for Windows that it starts.
 The check comes before the clone is made and before the fetch, so a run
 with an old git leaves nothing half made, and the next run works when git
-was updated. pullgate also uses `--no-write-fetch-head` (git 2.29) and
-`--no-mailmap`; git 2.32 has both.
+was updated. An apply checks it before it saves `in_progress` (section 10),
+so an apply with an old git leaves nothing half made either: no command
+runs, and it is not a failed try. pullgate also uses `--no-write-fetch-head`
+(git 2.29) and `--no-mailmap`; git 2.32 has both.
+
+**Which git.** On Linux, pullgate looks for git only in `/usr/local/bin`,
+`/usr/bin` and `/bin`, in this order. This is also the `PATH` of every git
+command. The `PATH` of the pullgate process does not count, so `pullgate
+doctor` and `pullgate bootstrap` in the shell of root check the git that the
+units run. On Windows it is the `git.exe` of the config.
 
 Each git command runs:
 
-- with an empty environment, plus `PATH`, `HOME` set to the state
+- with an empty environment, plus `PATH` (above), `HOME` set to the state
   directory, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null`,
   `GIT_TERMINAL_PROMPT=0`, `GIT_ASKPASS=`, `LC_ALL=C` and
   `GIT_SSH_COMMAND` (below);
@@ -998,6 +1008,13 @@ its SHA mark is cleared, so the next run asks again with a correct summary.
 
 ## 10. The apply
 
+Before the first step, root checks the version of git (section 6). A git
+that is refused ends the apply there, as every other error before step 1
+does: no command runs, no failed try is counted, no commit is held, and
+nothing is rolled back. The question is used, so the owner is told, and the
+next run asks again (after a re-apply of section 25: the next drift run
+sends its button again).
+
 The steps, with the state synced to disk at each arrow:
 
 1. Write `in_progress = {phase: "apply", sha, old_sha}` →
@@ -1119,7 +1136,9 @@ it". A recipe template may set `reboot` (it names a program, like
    While the instance is paused or off it runs no health, keeps the phase,
    and sends a notice: "the host rebooted, but NAME is paused, so health
    after the boot did not run", with the fix (resume, then `systemctl
-   start pullgate-boot@NAME.service`). Else it exports a fresh
+   start pullgate-boot@NAME.service`). It does the same when git is
+   refused (section 6) and there is a `health`: that is no failed health,
+   and a rollback needs git too. Else it exports a fresh
    tree of the staged SHA and runs `health` with `PULLGATE_AFTER_BOOT=1`,
    for at most `boot_timeout` (no `health`: the boot is the check). Then:
    - success: step 3 above ("applied"), or "rolled back" after
@@ -2343,14 +2362,29 @@ The checks:
   239, because an older one does not know `@system-service` in
   `SystemCallFilter=`: it ignores the name, the list of allowed calls is
   nearly empty, and the unit dies with SIGSEGV before its first log line.
+  The version comes from `systemctl show --property=Version`. Like every
+  systemctl call of pullgate, it uses `/usr/bin/systemctl`, or
+  `/bin/systemctl` when the first is not there (Ubuntu 18.04).
   So on an older systemd (or when its version cannot be read) doctor shows
   a problem that names each unit that has the group and no drop-in
   `/etc/systemd/system/UNIT.d/*.conf` that resets the list (an empty
-  `SystemCallFilter=`, and no `@system-service` after it). Only the folder
-  of the template counts, not the one of a single instance. When every
-  unit has the drop-in, it is a note: the units start, with a weaker
-  sandbox (THREAT-MODEL.md T2). The README has the drop-ins, and a test
-  runs its commands and compares them with the `~` lines of the units.
+  `SystemCallFilter=`, and no new list with `@system-service` after it).
+  doctor reads the drop-ins as systemd does: only the lines of `[Service]`;
+  a line that ends in a backslash goes on in the next one; quotes do not
+  count; and the first line after the empty one says what the list holds,
+  the allowed calls or, with `~`, the blocked ones. Only the folder of the
+  template counts, not the one of a single instance. When every unit has
+  the drop-in, it is a note: the units start, with a weaker sandbox
+  (THREAT-MODEL.md T2). One more note names the units whose drop-in leaves
+  no list at all (no `~` line after the empty one): they block no system
+  call. On systemd 239 or newer, a note names each unit whose drop-in still
+  removes its list of allowed calls, and the file to remove: the update of
+  the host does not remove it, and it keeps the sandbox weak. It is one note
+  for all units, before the line of git, because a reply to `/doctor` keeps
+  only its last lines. The README has the drop-ins. They block the groups
+  that the run unit blocks, without the ones that a unit needs (`@mount` for
+  the listener and channel units, `@resources` for the wake unit). A test
+  runs the commands of the README and compares the drop-ins with the units.
   pullgate never writes them by itself, and the shipped units stay as they
   are.
 - **Version and units.** The version of the binary. Each unit that this

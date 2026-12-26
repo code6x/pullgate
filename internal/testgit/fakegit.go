@@ -6,11 +6,13 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/code6x/pullgate/internal/gitx/gitpath"
 )
 
-// FakeGit is a git, first in PATH, that tells another version (Linux
-// only: it is a shell script). Every command but "git version" goes to
-// the real git.
+// FakeGit is a git, first in the folders where pullgate looks for git,
+// that tells another version (Linux only: it is a shell script). Every
+// command but "git version" goes to the real git.
 type FakeGit struct {
 	t    testing.TB
 	Path string
@@ -18,7 +20,7 @@ type FakeGit struct {
 }
 
 // NewFakeGit makes a git whose "git version" runs the shell code version,
-// and puts it in PATH until the test ends.
+// and puts its folder first in gitpath.Path until the test ends.
 func NewFakeGit(t testing.TB, version string) *FakeGit {
 	t.Helper()
 	NeedGit(t)
@@ -29,7 +31,9 @@ func NewFakeGit(t testing.TB, version string) *FakeGit {
 	d := t.TempDir()
 	f := &FakeGit{t: t, Path: filepath.Join(d, "git"), real: path}
 	f.Set(version)
-	t.Setenv("PATH", d+":"+os.Getenv("PATH"))
+	old := gitpath.Path
+	gitpath.Path = d + ":" + old
+	t.Cleanup(func() { gitpath.Path = old })
 	return f
 }
 

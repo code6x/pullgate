@@ -26,6 +26,7 @@ import (
 	"github.com/code6x/pullgate/internal/doctor"
 	"github.com/code6x/pullgate/internal/enroll"
 	"github.com/code6x/pullgate/internal/gate"
+	"github.com/code6x/pullgate/internal/hostcheck"
 	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/manager"
 	"github.com/code6x/pullgate/internal/passkey"
@@ -926,11 +927,7 @@ func approverPairRemove(args []string, configDir, stateDir string, euid uint32, 
 func unitRunning(parent context.Context, unit string) bool {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
-	prog := "/usr/bin/systemctl"
-	if _, err := os.Stat(prog); err != nil {
-		prog = "/bin/systemctl"
-	}
-	cmd := exec.CommandContext(ctx, prog, "show", "--property=ActiveState", "--value", unit) //nolint:gosec // systemctl of the system, with a unit name from pullgate
+	cmd := exec.CommandContext(ctx, hostcheck.Systemctl(), "show", "--property=ActiveState", unit) //nolint:gosec // systemctl of the system, with a unit name from pullgate
 	cmd.Env = []string{"PATH=" + selfupdate.RootPath, "LC_ALL=C"}
 	out, err := cmd.Output()
 	if err != nil {
@@ -939,9 +936,10 @@ func unitRunning(parent context.Context, unit string) bool {
 	return runningState(string(out))
 }
 
-// runningState is false only for the ActiveState inactive or failed.
+// runningState reads "ActiveState=…". It is false only for inactive or
+// failed.
 func runningState(out string) bool {
-	switch strings.TrimSpace(out) {
+	switch strings.TrimPrefix(strings.TrimSpace(out), "ActiveState=") {
 	case "inactive", "failed":
 		return false
 	}
@@ -953,11 +951,7 @@ func systemctl(log *slog.Logger) selfupdate.Systemctl {
 	return func(parent context.Context, args ...string) error {
 		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
-		prog := "/usr/bin/systemctl"
-		if _, err := os.Stat(prog); err != nil {
-			prog = "/bin/systemctl"
-		}
-		cmd := exec.CommandContext(ctx, prog, args...) //nolint:gosec // systemctl of the system, with fixed arguments from pullgate
+		cmd := exec.CommandContext(ctx, hostcheck.Systemctl(), args...) //nolint:gosec // systemctl of the system, with fixed arguments from pullgate
 		cmd.Env = []string{"PATH=" + selfupdate.RootPath, "LC_ALL=C"}
 		out, err := cmd.CombinedOutput()
 		if err != nil && len(args) > 0 && args[0] != "is-enabled" && args[0] != "is-active" {
