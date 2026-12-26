@@ -346,6 +346,11 @@ func (r *Runner) AfterApply(ctx context.Context, name string) (Result, error) {
 	if err != nil || id == "" {
 		return res, err
 	}
+	if now, err := d.HostApplyID(name); err != nil || now != id {
+		// The apply stopped waiting, and removed its files.
+		r.Log.Info("host check: no apply waits for this result; the timer sends it", "instance", name)
+		return res, nil
+	}
 	if err := d.SaveHostApply(name, id, rec); err != nil {
 		r.Log.Warn("host check: write the result for the apply; the timer sends it", "instance", name, "err", err)
 	}

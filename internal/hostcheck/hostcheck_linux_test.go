@@ -881,6 +881,24 @@ func TestMessageTakesNoOldResult(t *testing.T) {
 	if !strings.Contains(got, "no result after this apply") || shown != nil {
 		t.Fatalf("message %q", got)
 	}
+	// The apply stops waiting while the check runs: no result file.
+	if _, err := f.r.Dir().AskHostApply("config-repo"); err != nil {
+		t.Fatal(err)
+	}
+	f.write("sleep", "1")
+	before, done := f.runs(), make(chan error, 1)
+	go func() { _, err := f.r.AfterApply(context.Background(), "config-repo"); done <- err }()
+	for until := time.Now().Add(10 * time.Second); f.runs() == before; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("the check did not start")
+		}
+	}
+	if err := f.r.Dir().DropHostApply("config-repo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
 	// A run that no apply waits for writes no result file, and nothing of
 	// the applies above is left.
 	if _, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil {
