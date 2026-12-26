@@ -2672,7 +2672,10 @@ The threats and answers are those of Linux, with these differences
 - *A git that another user can change* would run as root. pullgate takes git
   only from folders where only root can write, never from Homebrew. It
   checks the program and the folders above it, and trusts the rest of that
-  install (its libraries and helper programs).
+  install (its libraries and helper programs). For a git that was
+  built from source, this is also each library that it was linked with, in
+  any folder. The README has the build options that use no library of
+  Homebrew.
 - *An apply that leaves something running* (T3): the process group is
   killed, but macOS has no cgroup. A process that left the group lives on, as
   root. The owner writes `apply`, so this is a fault and no attack; but a
