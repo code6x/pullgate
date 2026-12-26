@@ -11,12 +11,20 @@ func TestSinkBlocks(t *testing.T) {
 	if err != nil || len(c.Sinks) != 1 || c.Sinks[0].Settings["url"] != "https://hooks.example.com/x" {
 		t.Fatalf("%+v %v", c.Sinks, err)
 	}
+	if c.Sinks[0].Summary {
+		t.Fatal("the summary of an apply is off by default")
+	}
+	c, err = Load(write(t, good+strings.Replace(ok, "[sink.settings]", "summary = true\n[sink.settings]", 1), 0o600), "x", uid())
+	if err != nil || !c.Sinks[0].Summary {
+		t.Fatalf("summary = true: %+v %v", c, err)
+	}
 	cases := []struct{ name, block, want string }{
 		{"name", strings.Replace(ok, `"hooks"`, `"Hooks!"`, 1), "not a sink name"},
 		{"twice", ok + strings.Replace(ok, "secret_file", "# ", 1), "used twice"},
 		{"short id", strings.Replace(ok, "code6x.pullgate/sink-http", "sink-http", 1), "not a full plugin ID"},
 		{"relative secret", strings.Replace(ok, "/etc/pullgate/x.hooks-secret", "x.hooks-secret", 1), "clean absolute path"},
 		{"big settings", ok + "big = \"" + strings.Repeat("x", MaxSinkSettings) + "\"\n", "at most 4096"},
+		{"summary is not a bool", strings.Replace(ok, "[sink.settings]", "summary = \"yes\"\n[sink.settings]", 1), "summary"},
 		{"unknown key", strings.Replace(ok, "secret_file", "token_file", 1), "unknown key"},
 	}
 	for _, tc := range cases {

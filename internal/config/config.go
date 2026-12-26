@@ -303,6 +303,10 @@ type Sink struct {
 	SecretFile string `toml:"secret_file,omitempty"`
 	// Settings go to the plugin as they are, as JSON.
 	Settings map[string]any `toml:"settings,omitempty"`
+	// Summary adds the summary of an apply (its counts and the names of its
+	// steps) to the events of this sink. Off by default: everyone who reads
+	// what the sink posts reads it (DESIGN.md section 28).
+	Summary bool `toml:"summary,omitempty"`
 	// Legacy marks the sink that an old [github] block maps to.
 	Legacy bool `toml:"-"`
 }

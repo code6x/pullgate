@@ -46,6 +46,7 @@ user = "pullgate"
 # plugin = "code6x.pullgate/sink-github"
 # secret_file = "/etc/pullgate/config-repo.github-token"
 # settings = { repository = "owner/config-repo", environment = "example-host" }
+# summary = true   # also the summary of each apply: everyone who can read the repo reads it
 
 # Optional (README "Promotion"): ask only for a commit that has had
 # success in the GitHub deployments environment of another host first,

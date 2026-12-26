@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"errors"
 	"time"
+
+	"github.com/code6x/pullgate/internal/state"
 )
 
 // The lifecycle events (DESIGN.md section 28). The CloudEvents type is
@@ -57,7 +59,8 @@ type Event struct {
 }
 
 // Data is the data of an event. It never holds output of a command, a
-// secret or a path of the host.
+// secret or a path of the host. The names in Summary are text that the
+// recipe wrote for every reader.
 type Data struct {
 	Event    string `json:"event"` // the name, such as "applied"
 	Instance string `json:"instance"`
@@ -75,6 +78,9 @@ type Data struct {
 	// skipped and apply_started: a label that the owner chose in
 	// listener.toml, never an ID of a channel. Empty for mode = "auto".
 	Approver string `json:"approver,omitempty"`
+	// Summary is the summary that the recipe wrote and root checked, in
+	// applied, failed and broken, only for a sink with summary = true.
+	Summary *state.Summary `json:"summary,omitempty"`
 	// CDEvent is the CDEvents type that fits, or "".
 	CDEvent string `json:"cdevent,omitempty"`
 }
