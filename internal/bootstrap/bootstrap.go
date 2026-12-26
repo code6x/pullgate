@@ -380,6 +380,9 @@ func (o *Options) run(ctx context.Context) error {
 	if err := o.check(); err != nil {
 		return err
 	}
+	if err := o.checkHost(ctx); err != nil {
+		return err
+	}
 	if err := o.checkBaseline(ctx); err != nil {
 		return err
 	}

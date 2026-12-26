@@ -65,6 +65,9 @@ func TestWindowsFetchAndExport(t *testing.T) {
 	if err := local.Init(ctx); err != nil {
 		t.Fatal(err)
 	}
+	if v, err := local.CheckVersion(ctx); err != nil || !strings.Contains(v, git) {
+		t.Fatalf("the version of Git for Windows: %q %v", v, err)
+	}
 	if tip, err := local.Fetch(ctx, remote.Dir, "main"); err != nil || tip != sha {
 		t.Fatalf("wrong fetched commit %q: %v", tip, err)
 	}

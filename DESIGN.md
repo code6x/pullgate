@@ -337,6 +337,25 @@ Before each git command, root checks the **git directory**:
 If a check fails, pullgate stops with an error that names the path, and runs
 no git.
 
+**The version of git** (code6x/pullgate#233). pullgate needs git 2.32 or
+newer, on every platform. The reason is `GIT_CONFIG_GLOBAL` (below): it came
+in git 2.32, and an older git ignores it without a word. Such a git still
+reads the global config of `HOME`. Here that is a folder of root, so not much
+could come in, but the rule "no global config" (rule 6) would not hold, and
+nobody would see it. The check is in `internal/gitx`, in front of every
+git command: it runs `git version` (which reads no repo), and
+refuses a git that is older, whose version cannot be read, or that does not
+run or gives no answer in 30 seconds (fail closed). `2.32.0.rc1` is older
+than 2.32.0, so it is refused. The error names the program, its version,
+the version that is needed, and the fix, in one line. A good answer is kept
+for the process, for the same file (its path, inode, size and time), so
+one process runs `git version` once, and a long-running one (the Windows
+agent) asks again when git was replaced. A bad answer is not kept.
+The check comes before the clone is made and before the fetch, so a run
+with an old git leaves nothing half made, and the next run works when git
+was updated. pullgate also uses `--no-write-fetch-head` (git 2.29) and
+`--no-mailmap`; git 2.32 has both.
+
 Each git command runs:
 
 - with an empty environment, plus `PATH`, `HOME` set to the state
@@ -1329,7 +1348,8 @@ The four keys are a config error on Windows, and `check_network`,
 1024; the default is `1G`), so it is a whole number of pages;
 `check_tasks` is from 8 to 65536 (the default is 256). `PrivateIPC=`
 came in systemd 248, the newest of the settings, so `pullgate doctor`
-shows a problem for an older systemd. `doctor` and `/doctor` show one line
+shows a problem for an older systemd. (The shipped units need systemd 239:
+section 18.) `doctor` and `/doctor` show one line
 for the sandbox: `ok check sandbox: systemd (no network, 1G, 256 tasks)`,
 or `note check sandbox: default (…)`. With `"systemd"`, doctor also shows a
 problem when `check_user` is in another group than its own, or when the
@@ -2097,6 +2117,10 @@ A trap removes the temporary directory and a new file that was not renamed
 yet, at every exit. A failure exits with 1, and its last line says that
 nothing was installed. What the script trusts: THREAT-MODEL.md, T17.
 
+The script does not look at the versions of git and systemd: it installs
+only the binary. `pullgate bootstrap` and `pullgate doctor` check them
+(sections 17 and 18).
+
 On Windows, `install.ps1` does the same checks on files that the owner
 downloaded: the SHA-256 of `SHA256SUMS`, then the attestation, through
 the installed `pullgate.exe verify-release` when there is one, else with
@@ -2141,7 +2165,12 @@ of `--apply` (section 20).
    new instance (no `NAME.toml`) needs `--apply`. Nothing is asked or
    written before these pass.
    The check users (below) and the binary of the units (below) are
-   checked here too.
+   checked here too. So are the versions of the host
+   (code6x/pullgate#233): a git that pullgate refuses (section 6), and a
+   systemd older than 239 with a unit that has no drop-in for it (section
+   18, "git and systemd"). A systemd version that cannot be read does
+   not stop it here: doctor calls it a problem in step 5, and then no unit
+   is enabled. `pullgate add` makes these checks before its question.
    **Then the setup:** the base directories (below), then the listener
    user `pullgate` and the check user of
    each instance (`check_user` of an existing `NAME.toml`, else
@@ -2307,6 +2336,23 @@ a secret, and redacted (section 9).
 
 The checks:
 
+- **git and systemd** (code6x/pullgate#233), also from `/doctor`. One line
+  for each. *git:* the check of section 6; a git that is refused is a
+  problem, and then doctor does not try to read the repo, so the deploy
+  key does not get the blame. *systemd:* the shipped units need systemd
+  239, because an older one does not know `@system-service` in
+  `SystemCallFilter=`: it ignores the name, the list of allowed calls is
+  nearly empty, and the unit dies with SIGSEGV before its first log line.
+  So on an older systemd (or when its version cannot be read) doctor shows
+  a problem that names each unit that has the group and no drop-in
+  `/etc/systemd/system/UNIT.d/*.conf` that resets the list (an empty
+  `SystemCallFilter=`, and no `@system-service` after it). Only the folder
+  of the template counts, not the one of a single instance. When every
+  unit has the drop-in, it is a note: the units start, with a weaker
+  sandbox (THREAT-MODEL.md T2). The README has the drop-ins, and a test
+  runs its commands and compares them with the `~` lines of the units.
+  pullgate never writes them by itself, and the shipped units stay as they
+  are.
 - **Version and units.** The version of the binary. Each unit that this
   version carries (`pullgate units`) is installed in `/etc/systemd/system`
   (else a problem); one that differs from it is a note. The units the
@@ -6015,7 +6061,8 @@ at creation. The Linux state paths continue to use Unix modes and
 `flock`.
 
 The Windows Git runner takes an absolute Git for Windows executable
-from a trusted installation. It checks the protected clone and local
+from a trusted installation. It must be git 2.32 or newer (section 6), and
+`pullgate doctor` shows its version. It checks the protected clone and local
 remote before invoking Git. The Windows export rejects symlinks and
 paths that could name a device, an alternate stream, or a short alias.
 

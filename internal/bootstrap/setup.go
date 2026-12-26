@@ -22,6 +22,7 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/doctor"
 	"github.com/code6x/pullgate/internal/gate"
+	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -231,6 +232,31 @@ func (o *Options) checkSetup() error {
 	}
 	o.wasInstalled = sameFile(o.Setup.Binary, o.Setup.Self)
 	return o.Setup.checkBinary(o.Setup.unitsDiffer())
+}
+
+// systemdVersion is of gate; tests give a fake.
+var systemdVersion = gate.SystemdVersion
+
+// checkHost checks the versions of git and systemd, before bootstrap
+// writes anything (code6x/pullgate#233): a git that pullgate refuses, and
+// a systemd that cannot start the units, because they have no drop-in for
+// it yet. A systemd version that cannot be read stops nothing here: doctor
+// says it before the enable, and then no unit is enabled.
+func (o *Options) checkHost(ctx context.Context) error {
+	if _, err := (&gitx.Git{Home: "/"}).CheckVersion(ctx); err != nil {
+		return fmt.Errorf("%w. Nothing was written", err)
+	}
+	if o.Setup == nil {
+		return nil
+	}
+	v, err := systemdVersion(ctx)
+	if err != nil || v >= doctor.MinSystemd {
+		return nil
+	}
+	if need := doctor.NeedDropin(o.Setup.UnitDir, o.Setup.Units); len(need) > 0 {
+		return fmt.Errorf("%s. Nothing was written. Run pullgate bootstrap again after that", doctor.OldSystemd(v, need))
+	}
+	return nil
 }
 
 // checkNoUpdate stops bootstrap when it ran as the installed pullgate,

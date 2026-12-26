@@ -56,8 +56,9 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func (g *Git) command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append(g.baseArgs(), args...)...) //nolint:gosec // fixed program, args built here
+// program is git with exactly args.
+func (g *Git) program(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "git", args...) //nolint:gosec // fixed program, args built here
 	cmd.Env = g.env()
 	cmd.Dir = g.Home
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

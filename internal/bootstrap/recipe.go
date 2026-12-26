@@ -563,11 +563,12 @@ type Preview struct {
 
 // Preflight runs the checks of Run for one instance from a recipe that
 // write nothing on the host but the recipe folder (and the lock file of
-// the updates): the options, the baseline of listener.toml, and the
-// recipe fetch (the URL, the gh, SHA256SUMS, the pinned SHA-256 and the
-// verifier), with the config made from the template and checked (DESIGN.md
-// section 20, steps 1 to 3). Nothing of the recipe runs. pullgate add
-// runs it before its question (DESIGN.md section 34).
+// the updates): the options, the versions of git and systemd, the
+// baseline of listener.toml, and the recipe fetch (the URL, the gh,
+// SHA256SUMS, the pinned SHA-256 and the verifier), with the config made
+// from the template and checked (DESIGN.md section 20, steps 1 to 3).
+// Nothing of the recipe runs. pullgate add runs it before its question
+// (DESIGN.md section 34).
 func Preflight(ctx context.Context, o *Options) (*Preview, error) {
 	if o.Recipe == "" || len(o.Instances) != 1 {
 		return nil, errors.New("preflight needs one instance and a recipe. This is a bug in pullgate")
@@ -577,6 +578,9 @@ func Preflight(ctx context.Context, o *Options) (*Preview, error) {
 		return nil, err
 	}
 	if err := o.check(); err != nil {
+		return nil, err
+	}
+	if err := o.checkHost(ctx); err != nil {
 		return nil, err
 	}
 	if err := o.checkBaseline(ctx); err != nil {

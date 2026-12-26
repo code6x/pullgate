@@ -224,6 +224,14 @@ With check requests it can make root fetch and ask once a minute, and make
 an `auto` instance apply a new commit sooner than the timer would; never a
 commit that the timer would not apply.
 Run the listener as its own user, with the hardened unit.
+On systemd before 239 the shipped units do not start without a drop-in
+(README, "The versions of git and systemd"). It replaces the list of
+allowed system calls with a short list of blocked ones. So a channel, or a
+`check` (T3), that is taken over reaches more of the kernel there, and a
+bug in the kernel could give it root. An old systemd also ignores the
+sandbox settings that it does not know. pullgate never writes the drop-in
+by itself, and `pullgate doctor` keeps a note while the host needs it. The
+fix is a newer systemd.
 
 ### T3. A hostile commit
 
@@ -349,7 +357,14 @@ it as root.
 git directory, all its contents and all parents before every git command,
 and refuses on any problem. git runs with `core.hooksPath=/dev/null`,
 `core.fsmonitor=false`, no system or global config, and an empty
-environment.
+environment. git 2.32 is the first one that can leave out the global config
+(`GIT_CONFIG_GLOBAL`), and an older one ignores the variable without a
+word. So pullgate checks the version before every git command and refuses
+an older git, one whose version cannot be read, and one that does not run
+(DESIGN.md section 6).
+
+*Left.* The check believes what `git version` says. Whoever can replace the
+git program is root already.
 
 ### T5. An approved apply that changes the gate itself
 

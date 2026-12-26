@@ -119,6 +119,7 @@ type doc struct {
 	keys     map[string][]string // deploy key path -> the instances that use it
 	managers []string            // the manager instances ([instances]) checked
 	lc       *config.Listener    // the listener config, when it is valid
+	noGit    bool                // git is missing or too old: no other check runs it
 }
 
 func (d *doc) ok(what, text string) { _, _ = fmt.Fprintf(d.o.Out, "ok       %s: %s\n", what, text) }
@@ -141,6 +142,8 @@ func Run(ctx context.Context, o *Options) int {
 	} else {
 		d.ok("version", "pullgate "+o.Version)
 	}
+	d.noGit = !d.git(ctx)
+	d.systemd(ctx)
 	// token_file may be empty: the example unit gives the token as a
 	// systemd credential, which a root shell does not have. token checks it.
 	lc, err := config.LoadListenerForUpdate(o.Listener, o.UID)
@@ -641,6 +644,10 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 	d.boot(ctx, what, cfg)
 	if o.Public {
 		d.note(what, "git and the deploy key not checked from Telegram. Run pullgate doctor as root to check them")
+		return
+	}
+	if d.noGit {
+		d.note(what, "git and the deploy key not checked: see the problem of git above")
 		return
 	}
 	remote := o.Remote

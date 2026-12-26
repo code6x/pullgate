@@ -74,6 +74,10 @@ func newFix(t *testing.T) *fix {
 	oldRule := verifierRule
 	verifierRule = ghkeeptest.Rule(t, testgit.PrivateDir(t))
 	t.Cleanup(func() { verifierRule = oldRule })
+	// Nor its systemd: it may be old, or not there.
+	oldSystemd := systemdVersion
+	systemdVersion = func(context.Context) (int, error) { return 255, nil }
+	t.Cleanup(func() { systemdVersion = oldSystemd })
 	r := testgit.New(t)
 	f.remote = r
 	r.Commit("first", map[string]string{"value": "1\n"})
