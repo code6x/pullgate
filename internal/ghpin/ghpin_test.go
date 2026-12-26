@@ -307,8 +307,8 @@ func TestOpensIssueThenNothing(t *testing.T) {
 	if strings.Contains(body, "did not pass") {
 		t.Error("the body has the warning, but every check passed")
 	}
-	if strings.Contains(body, "macOS") {
-		t.Error("the body has the macOS line")
+	if strings.Contains(body, "macOS_arm64") {
+		t.Error("the body has the macOS line of the checksums file")
 	}
 	if strings.Contains(body, "GHSA-2222-3333-4444") {
 		t.Error("the body has an advisory from before the pinned release")

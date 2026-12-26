@@ -1,4 +1,4 @@
-//go:build linux
+//go:build unix
 
 package selfupdate
 
@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -77,7 +78,7 @@ func (tc releaseCase) run(t *testing.T, gh string) (verify.Claims, error) {
 	dir := testgit.PrivateDir(t)
 	name := tc.file
 	if name == "" {
-		name = "pullgate_0.9.0_linux_amd64.tar.gz"
+		name = "pullgate_0.9.0_" + runtime.GOOS + "_amd64.tar.gz"
 	}
 	file := filepath.Join(dir, name)
 	body := []byte("a tarball of pullgate")
@@ -129,7 +130,7 @@ func TestVerifyRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.SubjectName != "pullgate_0.9.0_linux_amd64.tar.gz" || c.RepositoryID != RepoID || c.Runner != verify.GitHubHosted {
+	if c.SubjectName != "pullgate_0.9.0_"+runtime.GOOS+"_amd64.tar.gz" || c.RepositoryID != RepoID || c.Runner != verify.GitHubHosted {
 		t.Fatalf("claims: %+v", c)
 	}
 }
@@ -140,12 +141,12 @@ func TestVerifyReleaseDenies(t *testing.T) {
 	for _, tc := range []releaseCase{
 		{name: "the file changed after its check", sum: strings.Repeat("0", 64), wantError: "the file changed after its check"},
 		{name: "a SHA-256 that is not hex", sum: "XYZ", wantError: "64 hex digits"},
-		{name: "not a release name", file: "recipe.tar.gz", wantError: "not the name of a Linux tarball"},
-		{name: "a Windows tarball", file: "pullgate_0.9.0_windows_amd64.tar.gz", wantError: "not the name of a Linux tarball"},
+		{name: "not a release name", file: "recipe.tar.gz", wantError: "not the name of " + releaseKind},
+		{name: "a Windows tarball", file: "pullgate_0.9.0_windows_amd64.tar.gz", wantError: "not the name of " + releaseKind},
 		{name: "a relative path", relative: true, wantError: "not a clean absolute path"},
 		{name: "a file that others can change", mode: 0o666, wantError: "which other users can change"},
 		{name: "a symlink", link: true, wantError: "not a regular file"},
-		{name: "the statement names another file", signed: "pullgate_0.9.0_linux_arm64.tar.gz", wantError: "no verified statement names the file"},
+		{name: "the statement names another file", signed: "pullgate_0.9.0_" + runtime.GOOS + "_arm64.tar.gz", wantError: "no verified statement names the file"},
 		{name: "a bad signature", bundle: "BROKEN", wantError: "refused"},
 		{name: "another repository ID", edit: func(c map[string]string) { c["sourceRepositoryIdentifier"] = "1" }, wantError: "refused"},
 		{name: "another workflow", edit: func(c map[string]string) {

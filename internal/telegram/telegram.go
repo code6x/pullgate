@@ -8,6 +8,7 @@ package telegram
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -114,6 +115,10 @@ const maxAnswer = 4 << 20
 // updates.
 const updatesLimit = 20
 
+// ErrCertificate says that this host does not trust the certificate of the
+// server.
+var ErrCertificate = errors.New("the certificate of the server is not trusted")
+
 // errTooLong is an answer longer than maxAnswer.
 var errTooLong = errors.New("the answer is longer than 4 MiB, so it was not read")
 
@@ -132,6 +137,11 @@ func (c *Client) call(ctx context.Context, method string, req, resp any) error {
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err // the url.Error holds the URL, and the URL holds the token
+		}
+		var ce *tls.CertificateVerificationError
+		if errors.As(err, &ce) {
+			// Quoted: the server chooses the names in its certificate.
+			return fmt.Errorf("telegram %s: %w: %q", method, ErrCertificate, Clip(c.hide(err.Error())))
 		}
 		return fmt.Errorf("telegram %s: %s", method, c.hide(err.Error()))
 	}

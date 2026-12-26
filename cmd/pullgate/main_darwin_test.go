@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -130,5 +131,50 @@ func TestSetupRefuses(t *testing.T) {
 	}
 	if _, err := readScript(p); err == nil {
 		t.Error("a script that others can change is read")
+	}
+}
+
+// TestListenerPID: only the listener of the agent that launchd started.
+func TestListenerPID(t *testing.T) {
+	const bin = "/Library/pullgate/bin/pullgate"
+	const agent, child = "  10     1     0 03:00 " + bin + " agent\n", "  11    10   400 02:00 " + bin + " listen\n"
+	for _, c := range []struct{ name, ps, want string }{
+		{"both run", "   1     0     0 01-00:00:00 /sbin/launchd\n" + agent + child, "11"},
+		{"in another order", child + agent, "11"},
+		{"no listener", agent, ""},
+		{"no agent", child, ""},
+		{"nothing", "", ""},
+		{"a listener of another process", agent + "  12     1   501 02:00 " + bin + " listen\n", ""},
+		{"an agent of another user", "  10     1   501 02:00 " + bin + " agent\n" + child, ""},
+		{"another program", agent + "  11    10   400 02:00 /tmp/pullgate listen\n", ""},
+	} {
+		got, age := listenerPID(c.ps, bin)
+		if got != c.want || (got != "") != (age == "02:00") {
+			t.Errorf("%s: %q %q, want %q", c.name, got, age, c.want)
+		}
+	}
+}
+
+func TestCheckAlive(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "alive")
+	now := time.Now()
+	if err := checkAlive(p, now); err == nil {
+		t.Error("a listener that never got an answer passed")
+	}
+	writeAt := func(at time.Time) {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(p, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeAt(now.Add(-6 * time.Minute))
+	if err := checkAlive(p, now); err == nil {
+		t.Error("an old answer passed")
+	}
+	writeAt(now.Add(-2 * time.Minute))
+	if err := checkAlive(p, now); err != nil {
+		t.Error(err)
 	}
 }
