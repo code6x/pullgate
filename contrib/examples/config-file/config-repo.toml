@@ -49,13 +49,9 @@ user = "pullgate"
 
 # Optional (README "Promotion"): ask only for a commit that has had
 # success in the GitHub deployments environment of another host first,
-# for example a test host. For now it reads GitHub with the token of the
-# old [github] block, so it needs that block in place of the [[sink]]
-# above (the token file is root's, mode 0600):
-# [github]
-# repository = "owner/config-repo"
-# environment = "example-host"
-# token_file = "/etc/pullgate/config-repo.github-token"
+# for example a test host. It asks the [[sink]] of sink-github above, so
+# set that one too. With another sink that answers promotion, set its name
+# in sink when pullgate cannot pick it (README "Promotion").
 # [promotion]
 # from = "test-host"
 # min_age = "0s"

@@ -1,19 +1,24 @@
 package gate
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/sink/sinkgithub"
 	"github.com/code6x/pullgate/internal/sink/sinkgithub/fakegh"
 	"github.com/code6x/pullgate/internal/sink/sinkgithub/promo"
+	"github.com/code6x/pullgate/internal/sink/sinkhttp"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -142,10 +147,10 @@ func TestPromotionWaitsForGitHub(t *testing.T) {
 		name, body, line string
 		code             int
 	}{
-		{"down", "", "GitHub not reachable (HTTP 503: an error of GitHub)", 503},
-		{"rate limit", "", "GitHub not reachable (HTTP 429: the rate limit of GitHub)", 429},
-		{"redirect", "", "GitHub not reachable (HTTP 301: a redirect", 301},
-		{"a bad answer", `{"message": "<b>x</b>"}`, "GitHub not reachable (HTTP 200: an answer that pullgate cannot read)", 200},
+		{"down", "", "no answer from the sink github (HTTP 503: an error of GitHub)", 503},
+		{"rate limit", "", "no answer from the sink github (HTTP 429: the rate limit of GitHub)", 429},
+		{"redirect", "", "no answer from the sink github (HTTP 301: a redirect", 301},
+		{"a bad answer", `{"message": "<b>x</b>"}`, "no answer from the sink github (HTTP 200: an answer that pullgate cannot read)", 200},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newPromo(t, "", "")
@@ -167,7 +172,7 @@ func TestPromotionWaitsForGitHub(t *testing.T) {
 		f.commit("one", "one", nil)
 		f.srv.Hang(t)
 		f.waits()
-		if s := f.status(); !strings.Contains(s, "GitHub not reachable (no answer from GitHub") {
+		if s := f.status(); !strings.Contains(s, "no answer from the sink github (no answer from GitHub") {
 			t.Fatalf("status:\n%s", s)
 		}
 	})
@@ -495,7 +500,7 @@ func TestPromotionBadTokenFileWaits(t *testing.T) {
 	if strings.Contains(f.log.String(), f.token) {
 		t.Fatal(f.log.String())
 	}
-	if s := f.status(); !strings.Contains(s, "GitHub not reachable (the secret_file ") {
+	if s := f.status(); !strings.Contains(s, "no answer from the sink github (the secret_file ") {
 		t.Fatalf("status:\n%s", s)
 	}
 	if err := os.Chmod(f.env.Cfg.GitHub.TokenFile, 0o600); err != nil {
@@ -535,7 +540,7 @@ func TestPromotionSinkAnswersThatWait(t *testing.T) {
 		err  error
 		line string
 	}{
-		"call failed":      {err: errors.New("plugin x: timed out"), line: "GitHub not reachable (sink github failed; see the journal)"},
+		"call failed":      {err: errors.New("plugin x: timed out"), line: "no answer from the sink github (sink github failed; see the journal)"},
 		"unknown verdict":  {out: sink.PromotionOut{Verdict: "yes"}, line: "gave an unknown verdict"},
 		"empty verdict":    {out: sink.PromotionOut{}, line: "gave an unknown verdict"},
 		"ok, no time":      {out: sink.PromotionOut{Verdict: sink.PromoOK}, line: "a success with no time"},
@@ -544,7 +549,7 @@ func TestPromotionSinkAnswersThatWait(t *testing.T) {
 		"failure, no S":    {out: sink.PromotionOut{Verdict: sink.PromoFailure, Failure: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, line: "one before the success"},
 		"failure before S": {out: sink.PromotionOut{Verdict: sink.PromoFailure, Since: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), Failure: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, line: "one before the success"},
 		"no success":       {out: sink.PromotionOut{Verdict: sink.PromoNoSuccess, Since: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)}, line: "waiting: no success of"},
-		"unreachable":      {out: sink.PromotionOut{Verdict: sink.PromoWait, Reason: "down\nsecond line `x`"}, line: "GitHub not reachable (down)"},
+		"unreachable":      {out: sink.PromotionOut{Verdict: sink.PromoWait, Reason: "down\nsecond line `x`"}, line: "no answer from the sink github (down)"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -671,6 +676,72 @@ func TestPromotionThroughASinkBlock(t *testing.T) {
 	}
 	if r := f.run(); r != Sent {
 		t.Fatalf("run: %s\n%s", r, f.log.String())
+	}
+}
+
+// served runs a shipped sink as pullgate runs a plugin, with no process:
+// one request into sink.Serve, one answer out.
+type served struct {
+	impl  sink.Impl
+	calls *int
+}
+
+func (p served) Call(ctx context.Context, id, op string, in, out any) error {
+	*p.calls++
+	data, err := json.Marshal(in)
+	if err != nil {
+		return err
+	}
+	req, err := json.Marshal(plugin.Request{Contract: sink.Type, ContractVersion: sink.ContractVersion, Op: op, PluginID: id, Data: data})
+	if err != nil {
+		return err
+	}
+	var stdout, stderr bytes.Buffer
+	if code := sink.Serve(ctx, p.impl, op, bytes.NewReader(req), &stdout, &stderr); code != 0 {
+		return fmt.Errorf("plugin %s: exit %d: %s", id, code, stderr.String())
+	}
+	return json.Unmarshal(stdout.Bytes(), out)
+}
+
+// Without [promotion] sink, the one sink that is not sink-http is taken.
+// When it cannot answer promotion, the call fails and the tip waits: the
+// status names that sink (code6x/pullgate#239).
+func TestPromotionDefaultSinkThatCannotAnswerWaits(t *testing.T) {
+	f := &ghFix{fixture: newFixture(t, "", "\n[[sink]]\nname = \"hooks\"\nplugin = \"code6x.pullgate/sink-http\"\n"+
+		"\n[[sink]]\nname = \"mine\"\nplugin = \"example.org/sink-mine\"\n\n[promotion]\nfrom = \"test-host\"\n"), log: &syncBuf{}}
+	n := 0
+	f.setup = func(e *Env) {
+		e.Log = slog.New(slog.NewTextHandler(f.log, nil))
+		// A plugin that answers no promotion: sink-http stands for it.
+		e.Plugins = served{impl: &sinkhttp.Impl{}, calls: &n}
+	}
+	f.load()
+	if s := f.env.Cfg.PromotionSink(); s == nil || s.Name != "mine" {
+		t.Fatalf("sink: %+v", s)
+	}
+	f.commit("one", "one", nil)
+	f.waits()
+	if n != 1 {
+		t.Fatalf("%d calls", n)
+	}
+	if s := f.status(); !strings.Contains(s, "promotion:   waiting: no answer from the sink mine (sink mine failed; see the journal)") {
+		t.Fatalf("status:\n%s", s)
+	}
+	if !strings.Contains(f.log.String(), "unknown operation") {
+		t.Fatalf("log:\n%s", f.log.String())
+	}
+}
+
+// A state file of an older version holds the status "waiting-github". It
+// still reads, and the line names the sink of the config.
+func TestPromotionStoredWaitStatus(t *testing.T) {
+	if state.PromoWaitSink != "waiting-github" {
+		t.Fatal("the stored status must not change:", state.PromoWaitSink)
+	}
+	f := newPromo(t, "", "")
+	got := f.env.promoText(&state.Promotion{Status: "waiting-github", Reason: "down"})
+	if got != "waiting: no answer from the sink github (down)" {
+		t.Fatal(got)
 	}
 }
 

@@ -26,10 +26,10 @@ const PromotionTimeout = 2 * time.Minute
 
 // promoVerdict runs the promotion rule for sha once per process: a run
 // that checks the open question and the tip asks the sink only once.
-// The sink reads GitHub, as its own user with its own token (DESIGN.md
-// section 26); root sends it the SHA and reads only its verdict. Every
-// failure of the call, and every answer that is not one of the four
-// verdicts, is a wait (fail closed).
+// The sink asks its service, as its own user with its own secret
+// (DESIGN.md section 26); root sends it the SHA and reads only its
+// verdict. Every failure of the call, and every answer that is not one of
+// the four verdicts, is a wait (fail closed).
 func (e *Env) promoVerdict(ctx context.Context, sha string) sink.PromotionOut {
 	if v, ok := e.promoSeen[sha]; ok {
 		return v
@@ -96,7 +96,7 @@ func (e *Env) askPromotion(ctx context.Context, sha string) sink.PromotionOut {
 
 // promoted runs the promotion rule for the tip, keeps what it found in
 // the state for pullgate status, and says whether the tip may be asked.
-// Without [promotion] every tip may be asked. GitHub not reachable, or
+// Without [promotion] every tip may be asked. No answer from the sink, or
 // an answer that pullgate cannot read, is a wait (fail closed).
 func (e *Env) promoted(ctx context.Context, st *state.State, tip string) bool {
 	p := e.Cfg.Promotion
@@ -121,7 +121,7 @@ func (e *Env) promoted(ctx context.Context, st *state.State, tip string) bool {
 	case sink.PromoNoSuccess:
 		rec.Status, rec.Since = state.PromoWaitSuccess, time.Time{}
 	default:
-		rec.Status, rec.Reason, rec.Since = state.PromoWaitGitHub, v.Reason, time.Time{}
+		rec.Status, rec.Reason, rec.Since = state.PromoWaitSink, v.Reason, time.Time{}
 	}
 	st.Promotion = rec
 	if rec.Status != state.PromoPromoted {
@@ -138,7 +138,7 @@ func (e *Env) promoted(ctx context.Context, st *state.State, tip string) bool {
 // an error in from after the success removes the question, not only
 // closes it: a tap on it, also one written before, and an auto approval
 // find no question and apply nothing. Its commit is marked, so it is not
-// asked again. GitHub not reachable changes nothing.
+// asked again. No answer from the sink changes nothing.
 func (e *Env) promoRecheck(ctx context.Context, st *state.State) error {
 	if e.Cfg.Promotion == nil {
 		return nil
@@ -162,7 +162,7 @@ func (e *Env) promoRecheck(ctx context.Context, st *state.State) error {
 		}
 		st.Remove(i)
 		// Marked, so the same commit is not asked again when the failure
-		// is gone from GitHub later: only a newer commit. --ask-again
+		// is gone from the sink later: only a newer commit. --ask-again
 		// removes the mark, and then the rule decides again.
 		st.SetMark(q.SHA, state.MarkPromoFailed, e.now())
 		removed = append(removed, q)
@@ -188,7 +188,7 @@ func (e *Env) promoRecheck(ctx context.Context, st *state.State) error {
 func promoTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 MST") }
 
 // promoText is the promotion line of pullgate status and /status: fixed
-// text only, never GitHub's answer.
+// text and the cleaned reason of the sink, never an answer of its service.
 func (e *Env) promoText(p *state.Promotion) string {
 	from := e.Cfg.Promotion.From
 	switch p.Status {
@@ -198,8 +198,13 @@ func (e *Env) promoText(p *state.Promotion) string {
 		return "waiting: success of " + p.SHA + " in " + from + " since " + promoTime(p.Since) + "; asks after " + promoTime(p.Since.Add(e.Cfg.Promotion.MinAge))
 	case state.PromoWaitFailure:
 		return "waiting: " + from + " had a failure at " + promoTime(p.At) + " after the success of " + p.SHA
-	case state.PromoWaitGitHub:
-		return "waiting: GitHub not reachable (" + p.Reason + ")"
+	case state.PromoWaitSink:
+		// Only the status is stored, so the name is the one of the config now.
+		name := ""
+		if s := e.Cfg.PromotionSink(); s != nil {
+			name = " " + s.Name
+		}
+		return "waiting: no answer from the sink" + name + " (" + p.Reason + ")"
 	case state.PromoPromoted:
 		return "promoted at " + promoTime(p.At) + ": " + p.SHA + ", success in " + from + " since " + promoTime(p.Since)
 	}
@@ -229,9 +234,9 @@ func (e *Env) promoHead(st *state.State, tip string) string {
 // the promotion rule, so the owner gets at most one a day.
 const promoRefusedFile = "promotion-refused"
 
-// promoRefused logs the alert of the promotion sink (GitHub refused its
-// token), and sends it as a notice, both at most once a day. The time is written before
-// the notice, so a crash never repeats it the same day.
+// promoRefused logs the alert of the promotion sink (like a refused
+// token), and sends it as a notice, both at most once a day. The time is
+// written before the notice, so a crash never repeats it the same day.
 func (e *Env) promoRefused(text string) {
 	now := e.now()
 	if last, err := e.Dir.ReadTime(promoRefusedFile); err == nil && !last.After(now) && now.Sub(last) < 24*time.Hour {

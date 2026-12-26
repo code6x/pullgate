@@ -2594,7 +2594,8 @@ tip that is not promoted is not checked, not summarized and not asked. In
 `ask` mode nothing is applied without a tap, as before. In `auto` mode a
 commit is applied only when it is promoted; a faked `success` can make it
 apply sooner than a real test would allow, but never a commit that the
-instance would not apply without the block. GitHub not reachable, a
+instance would not apply without the block. No answer from the sink
+(for sink-github: GitHub not reachable), a
 timeout, a rate limit, a redirect, an answer larger than 64 KiB, an
 answer that pullgate cannot read, or more pages than it reads: the tip
 waits (fail closed). The rule uses the exact full SHA, `task = deploy`
@@ -2621,6 +2622,11 @@ the block.
 
 *Left.*
 
+- **The sink of the rule is trusted with the time of a question.** It can
+  be a plugin that pullgate does not ship, also without `sink` (the only
+  sink that is not sink-http, section 26). It can never make pullgate ask
+  more than without the block; in `auto` mode it decides when a commit is
+  applied.
 - **Any token of the repo can post a false `success` in `from`.** A
   fine-grained token is for a repo, not for an environment, so the token
   of any host that posts to the repo can do it. In `ask` mode this only

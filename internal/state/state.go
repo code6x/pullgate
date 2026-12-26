@@ -215,7 +215,7 @@ type Promotion struct {
 	Status string    `json:"status"`
 	Since  time.Time `json:"since,omitzero"`   // the first success of SHA in from
 	At     time.Time `json:"at,omitzero"`      // the failure after Since, or when SHA was found promoted
-	Reason string    `json:"reason,omitempty"` // why GitHub could not be read: a fixed text with the HTTP code
+	Reason string    `json:"reason,omitempty"` // why the sink gave no verdict, cleaned
 }
 
 // The statuses of a Promotion.
@@ -223,7 +223,7 @@ const (
 	PromoWaitSuccess = "waiting-success" // no success of SHA in from yet
 	PromoWaitAge     = "waiting-age"     // a success, younger than min_age
 	PromoWaitFailure = "waiting-failure" // a failure or an error in from after the success
-	PromoWaitGitHub  = "waiting-github"  // GitHub could not be read
+	PromoWaitSink    = "waiting-github"  // no answer from the sink; the value of older versions
 	PromoPromoted    = "promoted"
 )
 

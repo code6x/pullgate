@@ -144,6 +144,31 @@ func ghSink(name, env string) string {
 	return "\n[[sink]]\nname = \"" + name + "\"\nplugin = \"code6x.pullgate/sink-github\"\nsecret_file = \"/etc/pullgate/x." + name + "-token\"\n[sink.settings]\nrepository = \"owner/config-repo\"\nenvironment = \"" + env + "\"\n"
 }
 
+func mineSink(name string) string {
+	return "\n[[sink]]\nname = \"" + name + "\"\nplugin = \"example.org/sink-mine\"\n"
+}
+
+func httpSink(name string) string {
+	return "\n[[sink]]\nname = \"" + name + "\"\nplugin = \"code6x.pullgate/sink-http\"\n"
+}
+
+// Without [promotion] sink (code6x/pullgate#239): the one sink of
+// sink-github also next to other sinks; with none of it, the one sink that
+// is not sink-http.
+func TestPromotionDefaultSink(t *testing.T) {
+	for n, c := range map[string]struct{ sinks, want string }{
+		"github among others":     {mineSink("mine") + mineSink("yours") + httpSink("hooks") + ghSink("deploys", "example-host"), "deploys"},
+		"[github] among others":   {mineSink("mine") + httpSink("hooks") + ghBlock, LegacyGitHubSink},
+		"one other sink":          {mineSink("mine"), "mine"},
+		"one other and sink-http": {httpSink("hooks") + mineSink("mine") + httpSink("more"), "mine"},
+	} {
+		l, err := Load(write(t, good+c.sinks+promoBlock, 0o600), "x", uid())
+		if err != nil || l.PromotionSink() == nil || l.PromotionSink().Name != c.want {
+			t.Errorf("%s: want sink %s: %v", n, c.want, err)
+		}
+	}
+}
+
 // The promotion rule asks a sink: the one of sink-github by default, or
 // the one that [promotion] sink names (code6x/pullgate#131).
 func TestPromotionSink(t *testing.T) {
@@ -194,8 +219,11 @@ func TestPromotionBlock(t *testing.T) {
 
 func TestPromotionBlockRefused(t *testing.T) {
 	cases := map[string]struct{ body, key string }{
-		"no [github]":       {good + promoBlock, "[promotion]: it needs a sink that reads the GitHub deployments"},
-		"only another sink": {good + "\n[[sink]]\nname = \"mine\"\nplugin = \"example.org/sink-mine\"\n" + promoBlock, "it needs a sink that reads"},
+		"no [github]":       {good + promoBlock, "[promotion]: it needs a [[sink]] whose plugin answers promotion, for example code6x.pullgate/sink-github"},
+		"only sink-http":    {good + httpSink("hooks") + promoBlock, "it needs a [[sink]] whose plugin answers promotion"},
+		"two sink-http":     {good + httpSink("hooks") + httpSink("more") + promoBlock, "it needs a [[sink]] whose plugin answers promotion"},
+		"two other sinks":   {good + httpSink("hooks") + mineSink("mine") + mineSink("yours") + promoBlock, "[promotion] sink: it is not set, and more than one [[sink]] may answer promotion (mine, yours). Fix: set sink"},
+		"two github, other": {good + mineSink("mine") + ghSink("a", "example-host") + ghSink("b", "example-host") + promoBlock, "two sinks of code6x.pullgate/sink-github (a and b)"},
 		"unknown sink":      {good + ghBlock + promoBlock + "sink = \"nope\"\n", "[promotion] sink: \"nope\" is not the name of a [[sink]]"},
 		"two github sinks":  {good + ghSink("a", "example-host") + ghSink("b", "example-host") + promoBlock, "two sinks of code6x.pullgate/sink-github (a and b)"},
 		"own env of a sink": {good + ghSink("deploys", "test-host") + promoBlock, "is the environment of this instance (the settings of sink deploys)"},

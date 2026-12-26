@@ -274,8 +274,9 @@ type Instance struct {
 	// (DESIGN.md section 22). nil: no GitHub code runs.
 	GitHub *GitHub `toml:"github"`
 	// Promotion is the optional [promotion] block: ask only for a commit
-	// that has had success in another GitHub deployments environment
-	// (DESIGN.md section 26). nil: no promotion rule. It needs [github].
+	// that has had success in another environment
+	// (DESIGN.md section 26). nil: no promotion rule. It needs a sink that
+	// answers promotion.
 	Promotion *Promotion `toml:"promotion"`
 	// Instances is the optional [instances] block: this instance is a
 	// manager, which adds instances from its folder of the host repo
@@ -470,12 +471,14 @@ type GitHub struct {
 // Promotion is the [promotion] block of an instance (DESIGN.md section
 // 26).
 type Promotion struct {
-	// From is the GitHub deployments environment, of the repo of the
-	// sink, where a commit must have had success first.
+	// From is the environment where a commit must have had success first.
+	// For sink-github it is a GitHub deployments environment of the repo of
+	// the sink.
 	From string `toml:"from"`
 	// Sink is the name of the [[sink]] that answers the promotion rule
 	// (its plugin has the promotion operation). "" is the one sink of
-	// sink-github: a [[sink]], or the old [github] block.
+	// sink-github (a [[sink]], or the old [github] block), else the one
+	// sink that is not sink-http.
 	Sink string `toml:"sink,omitempty"`
 	// MinAgeText is min_age as the owner wrote it ("" when not set), so a
 	// recipe rewrite keeps the block as it is. MinAge is its value.
@@ -494,7 +497,7 @@ func (c *Instance) validatePromotion() error {
 	}
 	switch {
 	case p.From == "":
-		return c.errf("[promotion] from", "it is missing. Fix: set the GitHub deployments environment of the host that applies a commit first, like \"test-host\"")
+		return c.errf("[promotion] from", "it is missing. Fix: set the environment of the host that applies a commit first (for sink-github its GitHub deployments environment), like \"test-host\"")
 	case !ValidName(p.From):
 		return c.errf("[promotion] from", "%q is not a valid name. Fix: use [a-z0-9][a-z0-9-]{0,31}, the environment of another host", p.From)
 	}
@@ -541,20 +544,34 @@ func (c *Instance) promotionSink() (*Sink, error) {
 		}
 		return nil, c.errf("[promotion] sink", "%q is not the name of a [[sink]]. Fix: name the [[sink]] whose plugin answers promotion, like the sink of %s", p.Sink, LegacyGitHubPlugin)
 	}
-	var found *Sink
+	// Without sink: the one sink of sink-github, also next to other sinks.
+	// With none of it, the one sink that may answer: sink-http is known not
+	// to, another plugin is only asked at the call (no answer is a wait).
+	var github, others []*Sink
 	for i := range c.Sinks {
-		if c.Sinks[i].Plugin != LegacyGitHubPlugin {
-			continue
+		switch c.Sinks[i].Plugin {
+		case LegacyGitHubPlugin:
+			github = append(github, &c.Sinks[i])
+		case HTTPSinkPlugin:
+		default:
+			others = append(others, &c.Sinks[i])
 		}
-		if found != nil {
-			return nil, c.errf("[promotion] sink", "it is not set, and there are two sinks of %s (%s and %s). Fix: set sink to the name of the one whose repository and token the rule reads", LegacyGitHubPlugin, found.Name, c.Sinks[i].Name)
+	}
+	switch {
+	case len(github) > 1:
+		return nil, c.errf("[promotion] sink", "it is not set, and there are two sinks of %s (%s and %s). Fix: set sink to the name of the one whose repository and token the rule reads", LegacyGitHubPlugin, github[0].Name, github[1].Name)
+	case len(github) == 1:
+		return github[0], nil
+	case len(others) > 1:
+		names := make([]string, len(others))
+		for i, s := range others {
+			names[i] = s.Name
 		}
-		found = &c.Sinks[i]
+		return nil, c.errf("[promotion] sink", "it is not set, and more than one [[sink]] may answer promotion (%s). Fix: set sink to the name of the one whose plugin answers promotion", strings.Join(names, ", "))
+	case len(others) == 1:
+		return others[0], nil
 	}
-	if found == nil {
-		return nil, c.errf("[promotion]", "it needs a sink that reads the GitHub deployments of the repo: a [[sink]] of %s, or the old [github] block. Fix: add that [[sink]], or remove [promotion]", LegacyGitHubPlugin)
-	}
-	return found, nil
+	return nil, c.errf("[promotion]", "it needs a [[sink]] whose plugin answers promotion, for example %s (or the old [github] block). Fix: add that [[sink]], or remove [promotion]", LegacyGitHubPlugin)
 }
 
 // DefaultGitHubAPI is the GitHub API that [github] api_url defaults to.
@@ -1377,6 +1394,10 @@ func (c *Instance) validateSinks() error {
 	}
 	return nil
 }
+
+// HTTPSinkPlugin is the shipped sink that only takes events: it does not
+// answer promotion. It is sink.HTTP.
+const HTTPSinkPlugin = "code6x.pullgate/sink-http"
 
 // LegacyGitHubPlugin is the plugin that an old [github] block maps to.
 const LegacyGitHubPlugin = "code6x.pullgate/sink-github"

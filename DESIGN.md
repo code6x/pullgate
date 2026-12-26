@@ -3609,21 +3609,29 @@ apply more.
 
 ```toml
 [promotion]
-from = "test-host"  # required: a GitHub deployments environment of the same repo
+from = "test-host"  # required: for sink-github, a GitHub deployments environment of the same repo
 min_age = "0s"      # optional, default 0s: no wait after the success there
-sink = "github"     # optional: the [[sink]] that answers; default the one of sink-github
+sink = "github"     # optional: the [[sink]] that answers; the default is below
 ```
 
 **The config.** The block needs a sink that answers the optional
 `promotion` operation of the sink contract (section 28). sink-github
-does. `sink` names that `[[sink]]`. Without `sink`, it is the one
-`[[sink]]` of `code6x.pullgate/sink-github`, or the old `[github]` block
-(it maps to that sink, section 22); none, or two of them, is a config
-error. The sink uses its own `repository`, `api_url` and `secret_file`:
+does. `sink` names that `[[sink]]`. Without `sink`:
+
+- the one `[[sink]]` of `code6x.pullgate/sink-github`, or the old
+  `[github]` block (it maps to that sink, section 22), also when other
+  sinks are there. Two sinks of sink-github are a config error.
+- With no sink of sink-github: the one sink that is not
+  `code6x.pullgate/sink-http`, which has no `promotion`. More than one
+  such sink, or none, is a config error. pullgate does not call
+  `describe` to load a config, so a sink taken this way may not answer
+  `promotion`: then every tip waits, and `pullgate doctor` reports it.
+
+sink-github uses its own `repository`, `api_url` and `secret_file`:
 the rule reads the same repo with the same token as the posts.
 Deployments: read, which the token of section 22 has already, is enough.
-`from` has the rules of `[github] environment`, and must not be the
-`environment` of the sink's settings (this instance's own).
+`from` has the rules of `[github] environment`. For sink-github it must
+not be the `environment` of the sink's settings (this instance's own).
 
 **The call.** In each check, root calls the plugin of the sink with the
 operation `promotion`, as the sink's user (section 27; the old `[github]`
@@ -3702,8 +3710,9 @@ promotion" and stops. No `check`, no `summary`, no question, no notice:
 nothing new runs for a commit that may never be asked. A `/check` gets a
 reply that says why. The next run looks again.
 
-GitHub not reachable, a timeout, a `5xx`, a `429`, a redirect, or any
-answer that pullgate cannot read: the tip **waits** (fail closed). A
+No answer from the sink (for sink-github: GitHub not reachable, a timeout,
+a `5xx`, a `429`, a redirect), or any answer that pullgate cannot read:
+the tip **waits** (fail closed). A
 refused token (`401`, a `403` that is not a rate limit, `404`) gives the
 once-a-day log line and notice (the time of the last one is in
 `/var/lib/pullgate/NAME/promotion-refused`); sink-github's own alert for
@@ -3720,7 +3729,9 @@ block):
 - `waiting: no success of SHA in FROM yet`;
 - `waiting: success of SHA in FROM since TIME; asks after TIME`;
 - `waiting: FROM had a failure at TIME after the success of SHA`;
-- `waiting: GitHub not reachable (REASON)`: the reason of the sink, cleaned;
+- `waiting: no answer from the sink NAME (REASON)`: the sink of the config,
+  and its reason, cleaned (`state.json` keeps the status `waiting-github`,
+  the name of older versions);
 - `promoted at TIME: SHA, success in FROM since TIME`.
 
 The question has one more head line: "Promoted from FROM: success since
@@ -3742,8 +3753,8 @@ failure is gone from GitHub later: only a newer commit with a success in
 again: T still waits while the failure is in `from`. A tap that comes between the failure
 on GitHub and the next run still applies: the window is one run interval
 (and longer while the instance is paused or off, when `run` stops early;
-`apply` does nothing then either). GitHub not
-reachable while a question is open changes nothing: the question stays.
+`apply` does nothing then either). No answer
+from the sink while a question is open changes nothing: the question stays.
 
 `pullgate apply` makes no promotion call. It still sends its deployment
 posts (section 22). A GitHub outage never blocks a tap.

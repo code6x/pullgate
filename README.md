@@ -1515,20 +1515,24 @@ On the real host, in `/etc/pullgate/NAME.toml`:
 [promotion]
 from = "test-host"  # the environment of the test host
 min_age = "0s"      # optional, default 0s: ask at once after the success there
-# sink = "github"   # optional: the [[sink]] that answers; default the one of sink-github
+# sink = "github"   # optional: the [[sink]] that answers
 ```
 
-Without `sink`, the instance must have exactly one sink of
-`code6x.pullgate/sink-github`. With two, name one. Another sink can answer
-too, when its plugin has the operation `promotion`; trust it as you trust
-the test host, because it decides when a commit is asked.
+Without `sink`, pullgate takes the one sink of
+`code6x.pullgate/sink-github`, also when other sinks are there. With two of
+them, name one. With none of them, it takes the one sink that is not
+`code6x.pullgate/sink-http` (sink-http cannot answer). With more than one
+such sink, name one. Another sink can answer too, when its plugin has the
+operation `promotion`; trust it as you trust the test host, because it
+decides when a commit is asked. A sink without that operation makes every
+commit wait, and `pullgate doctor` says so.
 
 - A run asks about the tip only when the environment `from` has a
   deployment of **this exact commit** with `success`, and **no `failure`
   and no `error`** of any deployment there since that success. Until then
   the run logs "waiting for promotion" and does nothing else: no check, no
   summary, no question. The next run looks again.
-- **GitHub not reachable**, a rate limit, an answer that pullgate
+- **No answer from the sink** (GitHub not reachable, a rate limit), an answer that pullgate
   cannot read, or a sink plugin that fails: the commit waits. A refused token gives a notice once a
   day.
 - A failure in `from` while the question is open **closes the
