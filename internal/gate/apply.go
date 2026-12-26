@@ -390,9 +390,7 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 	now := e.now()
 	q := st.Remove(i) // the code works once
 	if now.Before(q.Asked) || !now.Before(q.Expires) {
-		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-			st.SetMark(q.SHA, state.MarkExpired, now)
-		}
+		e.markExpired(st, q, now)
 		if q.Reapply {
 			e.resendDrift() // the next drift run sends the button again
 		}
@@ -542,6 +540,12 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 	return e.finishApply(ctx, st, t, q.ID, sha, old, report, err, wasBroken, false)
 }
 
+// retries says whether decide asks again about a SHA with m.Tries failed
+// tries, when its mark is "failed".
+func (e *Env) retries(st *state.State, m *state.Mark) bool {
+	return m.Tries > 0 && st.Broken == nil && e.Cfg.OnFailure == config.OnFailureRollback && m.Tries < e.Cfg.Limits.MaxFailedTries
+}
+
 // notStarted ends an Apply that failed with err before in_progress was
 // saved: no command ran. The question is gone and its code is used, so
 // the mark "asked" is removed (else no later run asks this commit again),
@@ -549,7 +553,7 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 // a new tap (in mode = "auto", a new run). It returns err.
 func (e *Env) notStarted(st *state.State, q state.Question, err error) error {
 	if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-		if m.Tries > 0 && st.Broken == nil && e.Cfg.OnFailure == config.OnFailureRollback && m.Tries < e.Cfg.Limits.MaxFailedTries {
+		if e.retries(st, m) {
 			// It failed before: decide asks it again by this mark, and
 			// its tries still count for max_failed_tries.
 			m.Mark = state.MarkFailed

@@ -75,7 +75,7 @@ jobs:
       # The folders of tests. The default is below /var, a symlink on
       # macOS, and pullgate refuses a symlink on the way.
       TMPDIR: /private/tmp
-      PACKAGES: ./internal/config ./internal/gate ./internal/gitx/... ./internal/listener ./internal/message ./internal/passkey ./internal/plugin ./internal/safedir ./internal/source ./internal/spool ./internal/state ./internal/telegram ./internal/verify
+      PACKAGES: ./cmd/pullgate ./internal/config ./internal/gate ./internal/gitx/... ./internal/listener ./internal/macos ./internal/message ./internal/passkey ./internal/plugin ./internal/safedir ./internal/source ./internal/spool ./internal/state ./internal/telegram ./internal/tty ./internal/verify
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -85,6 +85,33 @@ jobs:
           go-version-file: go.mod
       - run: go vet $PACKAGES
       - run: go test $PACKAGES
+
+  macos-e2e:
+    name: macOS end-to-end test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    env:
+      TMPDIR: /private/tmp
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: go vet -tags e2e ./cmd/pullgate
+      - name: The real launchd job, with a fake Telegram and a local git repo
+        # As root: it makes the system users, /Library/pullgate and the job
+        # in /Library/LaunchDaemons (DESIGN.md, "macOS").
+        run: |
+          go test -tags e2e -c -o "$RUNNER_TEMP/e2e.test" ./cmd/pullgate
+          cd cmd/pullgate
+          sudo env CI=true TMPDIR=/private/tmp PATH="$PATH" HOME="$HOME" GOFLAGS=-buildvcs=false \
+            "$RUNNER_TEMP/e2e.test" -test.v -test.timeout 15m -test.run '^TestMacOS'
 
   windows:
     name: Windows tests and end-to-end test

@@ -9,12 +9,19 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/instances"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 )
 
 // cmdPath is the PATH of every command.
 const cmdPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+// badChannels are the channels whose plugin does not pass its checks.
+func badChannels(dir string, uid uint32, l *config.Listener) map[string]error {
+	return plugin.BadChannels(dir, uid, l)
+}
 
 // seeLog says where the log is.
 const seeLog = "See the journal of the host."

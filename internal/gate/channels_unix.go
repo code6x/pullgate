@@ -44,7 +44,7 @@ func (e *Env) UseChannels(l *config.Listener) error {
 		return nil
 	}
 	e.checkPlugins = func() map[string]error {
-		return plugin.BadChannels(filepath.Dir(e.Cfg.Path), e.UID, l)
+		return badChannels(filepath.Dir(e.Cfg.Path), e.UID, l)
 	}
 	e.badChannels = e.checkPlugins()
 	for name, err := range e.badChannels {

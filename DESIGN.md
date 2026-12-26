@@ -6575,6 +6575,17 @@ keychain. A program of root can read the System keychain too, so it would
 protect the token no better. `pullgate setup` reads the token from the
 terminal without echo, and never prints it.
 
+**The setup** (`pullgate setup`) makes the two system users and one
+instance. The approver comes from the pairing of section 17
+(`internal/pairing`): setup prints a one-time code, and the person who sends
+it in a private chat with the bot is the owner. No option sets an ID.
+`--api-url` takes only the real Bot API or a test server on `127.0.0.1`. The
+apply script is copied to `NAME-apply`, root 0700; its source may belong to
+the user who runs `sudo`, but no other user may be able to change it.
+`pullgate start` makes the launchd job. It takes the lock of each instance
+first, so a new start does not cut off an apply. `pullgate stop` waits for
+nothing.
+
 **The checks** are the owner, mode and link checks of sections 4 and 6,
 with three more for macOS:
 
@@ -6613,10 +6624,11 @@ on. When the agent itself is killed with SIGKILL, a running apply lives on
 too; the next agent finds the apply cut off, as after a crash (section 10).
 
 `check` and `summary` run as the user `_pullgatecheck`, never as root, with
-no other group. Before and after each one, every process of that user is
+no other group than those that macOS gives every local user (`everyone`,
+`localaccounts`). Before and after each one, every process of that user is
 killed, also one that left the group, until none is left; when one does not
-end in 10 seconds, the command counts as failed. This is the "default" sandbox of section 11
-without the unit around it: there is no limit on memory, tasks or the
+end in 10 seconds, the command counts as failed. This is the "default"
+sandbox of section 11 without the unit around it: there is no limit on memory, tasks or the
 network, and the commands can read what every user of the Mac can read.
 Only one runs at a time, as the kill would end the one of another
 instance. `check_user` must exist, must not be root, and must not share a
@@ -6627,13 +6639,17 @@ user or a group with the listener, as on Linux.
 A Mac that sleeps runs nothing. After it wakes, the next fetch is due at
 most one minute later (the agent compares the time of the clock, not the
 time that it was awake). A question that got too old in the sleep expires at
-that run, and the agent asks it again once, also without
-`[limits] reask_after`. A timeout of a
-command counts only the time that the Mac was awake.
+that run. Nobody could answer it then, so the same run asks again, with a
+new code, when its commit is still the newest one. This needs no
+`[limits] reask_after`, and counts for `questions_per_day`. The agent sees a
+sleep when the clock went on by a minute more than the time that Go
+measures, which stands still in a sleep. A timeout of a command counts only
+the time that the Mac was awake.
 
 ### What macOS does not have
 
-`/reboot`, `/add`, `/host`, recipes, plugins, sinks, `[promotion]`,
+`/update` (`install-macos.sh` updates pullgate), `/reboot`, `/add`,
+`/host`, recipes, plugins, sinks, `[promotion]`,
 `[github]`, drift reports, a manager instance, the level `signed`, more
 than one channel, and `check_sandbox` with its keys. Each such key in a
 config is an error that names the key. `/help` and `pullgate doctor` say
