@@ -66,6 +66,8 @@ func TestDiffKeys(t *testing.T) {
 		{"an invisible character", conf, `["policy/**"]`, "[\"policy\ufe0f/**\"]", GateMark + ` config-repo.toml: watch.paths: ["policy/**"] → ["policy\ufe0f/**"]`},
 		{"a letter that looks the same", conf, `["policy/**"]`, "[\"p\u043elicy/**\"]", GateMark + ` config-repo.toml: watch.paths: ["policy/**"] → ["p\u043elicy/**"]`},
 		{"the host name", conf, `host = "example-host"`, `host = "example-host-2"`, GateMark + ` config-repo.toml: host: "example-host" → "example-host-2"`},
+		{"a check that has no time", conf, "[commands]", "[commands]\ncheck_timeout = \"1ms\"", GateMark + ` config-repo.toml: commands.check_timeout: not set → "1ms"`},
+		{"a drift report that has no time", conf, "[commands]", "[commands]\ndrift_timeout = \"1ms\"", GateMark + ` config-repo.toml: commands.drift_timeout: not set → "1ms"`},
 		{"a timeout", conf, "[commands]", "[commands]\napply_timeout = \"20m\"", none + `config-repo.toml: commands.apply_timeout: not set → "20m"`},
 		{"a comment", conf, "", "\n# more\n", none + `config-repo.toml: the same settings → only comments or the layout changed`},
 		{"the hash of the same version", rec, `0000"`, `0001"`, GateMark + ` example-app.recipe.toml: sha256: "` + strings.Repeat("0", 64) + `" → "` + strings.Repeat("0", 63) + `1"`},

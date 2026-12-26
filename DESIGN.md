@@ -6532,7 +6532,10 @@ reads, and needs no root.
   also when only a comment changed.
 - **`⚠ GATE`** marks each key that guards the gate. The list in the code is of
   the keys that do **not**, so a key that nobody thought of is marked:
-  - the `..._timeout` keys of `[commands]` in `NAME.toml`;
+  - `apply_timeout` and `boot_timeout` of `[commands]` in `NAME.toml`. The
+    other two are marked: with a `check_timeout` that is too short, the
+    questions lose the warnings of `summary`, and with such a `drift_timeout`
+    no drift is found;
   - a higher version of the same recipe: the version in `NAME.recipe.toml` with
     its `sha256` and its file name. Each command is looked at alone: it has
     no mark when every argument is the same, or is the same path below the
