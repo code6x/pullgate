@@ -115,6 +115,8 @@ type Listener struct {
 	lastHint  map[int64]time.Time    // in memory: the last "Not a command" reply, per chat
 	lastHelp  map[int64]time.Time    // in memory: the last /help reply, per chat
 	aliveAt   time.Time              // in memory: the last write of the alive file
+	botName   string                 // in memory: the bot's own username from getMe, "" while it is not known
+	nameAt    time.Time              // in memory: the last getMe
 	// decidedBy: in memory, the name of the approver whose tap the
 	// listener took, by message ID; a later tap on the message is told
 	// it. Not in the state file: an older pullgate refuses unknown
@@ -261,6 +263,7 @@ func (l *Listener) Run(ctx context.Context) error {
 		long = 50
 	}
 	for ctx.Err() == nil {
+		l.askName(ctx)
 		l.mu.Lock()
 		off := l.st.Offset
 		l.mu.Unlock()
@@ -1096,6 +1099,14 @@ func (l *Listener) helpText() string {
 // without a name goes to every instance: root leaves out each instance
 // whose approvers do not hold the sender (DESIGN.md section 30). The text of a message is never logged.
 func (l *Listener) command(ctx context.Context, m *telegram.Message) {
+	// First, before every check: all code below sees the text without the
+	// bot's own name.
+	bare, ours := l.withoutName(m.Text)
+	if !ours {
+		l.Log.Info("message ignored", "reason", "a command for another bot", "from", fromID(m))
+		return
+	}
+	m.Text = bare
 	if strings.HasPrefix(m.Text, SignedPrefix) {
 		l.signed(ctx, m)
 		return
@@ -1245,7 +1256,8 @@ func (l *Listener) checkNames(m *telegram.Message) ([]string, string, bool, *bot
 	}
 	c := lookup(m.Text)
 	if c == nil && strings.HasPrefix(m.Text, "/check") {
-		// "/check@otherbot", "/checkx": the owner gets the usage text.
+		// "/checkx", and "/check@NAME" while the bot's own name is not
+		// known: the owner gets the usage text.
 		c = lookup("/check")
 	}
 	switch {
