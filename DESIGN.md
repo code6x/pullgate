@@ -6610,7 +6610,8 @@ on. When the agent itself is killed with SIGKILL, a running apply lives on
 too; the next agent finds the apply cut off, as after a crash (section 10).
 
 `check` and `summary` run as the user `_pullgatecheck`, never as root, with
-no other group. Before and after each one, every process of that user is
+no other group than those that macOS gives every local user (`everyone`,
+`localaccounts`). Before and after each one, every process of that user is
 killed, also one that left the group, until none is left; when one does not
 end in 10 seconds, the command counts as failed. This is the "default"
 sandbox of section 11 without the unit around it: there is no limit on memory, tasks or the
@@ -6633,7 +6634,8 @@ the time that the Mac was awake.
 
 ### What macOS does not have
 
-`/reboot`, `/add`, `/host`, recipes, plugins, sinks, `[promotion]`,
+`/update` (`install-macos.sh` updates pullgate), `/reboot`, `/add`,
+`/host`, recipes, plugins, sinks, `[promotion]`,
 `[github]`, drift reports, a manager instance, the level `signed`, more
 than one channel, and `check_sandbox` with its keys. Each such key in a
 config is an error that names the key. `/help` and `pullgate doctor` say

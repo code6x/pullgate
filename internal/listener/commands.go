@@ -113,7 +113,7 @@ const WindowsMissing = `mode = "auto", /reboot, /add, /host, recipes, plugins, s
 
 // MacOSMissing is what pullgate does not have on macOS, for /help and
 // pullgate doctor there.
-const MacOSMissing = `/reboot, /add, /host, recipes, plugins, sinks, drift reports, promotion, a manager instance, the level "signed", check_sandbox`
+const MacOSMissing = `/update, /reboot, /add, /host, recipes, plugins, sinks, drift reports, promotion, a manager instance, the level "signed", check_sandbox`
 
 // MacOSCommands are the commands of the bot that work on macOS.
 func MacOSCommands() []string { return (&Listener{MacOS: true, NoUpdate: true}).commandNames() }

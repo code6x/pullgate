@@ -73,9 +73,6 @@ func checkSetup(ctx context.Context, root string, names []string) []finding {
 	if err == nil {
 		add("the state folder of the listener", checkListenerDir(filepath.Dir(lc.StateFile), owners.ListenerUID))
 	}
-	if t := lc.Updates.TestServer; t != "" {
-		fs = append(fs, finding{what: "updates", err: errors.New("pullgate asks the test server " + t + " and not GitHub. Fix: remove [updates] test_server from listener.toml"), warn: true})
-	}
 	if len(names) == 0 {
 		names = lc.Instances
 	}

@@ -95,7 +95,7 @@ func setup(ctx context.Context, root string, args []string, in *os.File, out io.
 	lc := map[string]any{
 		"instances": []string{*name},
 		"channel":   []map[string]any{{"name": config.LegacyChannel, "plugin": config.ChannelTelegram, "settings": map[string]any{"chat_id": *chat}}},
-		"approver":  []map[string]any{{"name": config.LegacyApprover, "channel": config.LegacyChannel, "id": strconv.FormatInt(*owner, 10), "update": true}},
+		"approver":  []map[string]any{{"name": config.LegacyApprover, "channel": config.LegacyChannel, "id": strconv.FormatInt(*owner, 10)}},
 	}
 	if *api != telegramAPI {
 		lc["channel"].([]map[string]any)[0]["settings"].(map[string]any)["api_url"] = *api

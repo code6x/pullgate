@@ -274,8 +274,20 @@ sleep 87654 >/dev/null 2>&1 &
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := "summary by _pullgatecheck, groups " + u.Gid; !regexp.MustCompile(regexp.QuoteMeta(want)+`(\D|$)`).MatchString(q.Text) || strings.Contains(q.Text, want+" ") {
-		t.Fatalf("no %q (and no other group) in the question:\n%s", want, q.Text)
+	l, err := user.Lookup("_pullgate")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// macOS counts every local user in some groups of its own (everyone,
+	// localaccounts); none of root, of the admins or of the listener.
+	got := regexp.MustCompile(`summary by _pullgatecheck, groups ([0-9 ]+)`).FindStringSubmatch(q.Text)
+	if got == nil || strings.Fields(got[1])[0] != u.Gid {
+		t.Fatalf("the summary did not run as _pullgatecheck with its group %s:\n%s", u.Gid, q.Text)
+	}
+	for _, g := range strings.Fields(got[1]) {
+		if g == "0" || g == "20" || g == "80" || g == l.Gid {
+			t.Fatalf("the summary ran with the group %s", g)
+		}
 	}
 	if left := processes(t, `^sleep (87654|76543)$`); len(left) != 0 {
 		t.Fatalf("the check left processes: %v", left)
