@@ -205,7 +205,8 @@ pullgate bootstrap --instance config-repo --repo git@github.com:example/config-r
    events for the sinks; they end at once without `[[sink]]`)
    and `pullgate-update.timer` and `pullgate-update.path` (release notices
    and `/update`), `pullgate-host-check.timer` (the host check; it ends
-   at once without `[host_check]`), and `pullgate-reboot.timer` and
+   at once without `[host_check]`), `pullgate-host-status.path` (`/host`),
+   and `pullgate-reboot.timer` and
    `pullgate-reboot.path` (`/reboot` and "Up again" after a boot), and
    `pullgate-add.timer` and `pullgate-add.path` (`/add` and the add
    requests of root). A problem enables nothing: fix it, and run bootstrap
@@ -1724,6 +1725,13 @@ showed already on the first channel are not sent again. With
 there, when some approver of that channel is not an approver of the
 instance: that person did not get the message.
 
+**`/host`** on Telegram shows the last result, when it ran and what
+started it, the first 10 lines, and what the last run did with the
+heartbeat, as `pullgate status --host` on the host. It does not run the
+check, and it never shows a heartbeat URL. Any approver of the first
+`[[channel]]` may send it; root answers at most once a minute. It needs
+`pullgate-host-status.path` (bootstrap and `/update` enable it).
+
 Rules for the check, as for a drift command:
 
 - **Only read.** It runs in `pullgate-host-check.service`, where the file
@@ -1975,6 +1983,7 @@ better):
 | `pullgate-add.service` | not measured | `/add` (see "Add an instance with a tap"): root, with the light sandbox of the update unit, as it makes users and units |
 | `pullgate-drift@.service` | not measured | root, so that the drift command can read root's files, but the file system is read-only, with no `CAP_SYS_ADMIN`, no mount calls and no `open_by_handle_at`; only the drift and trees folders and the outbox of the instance can be written |
 | `pullgate-host-check.service`, `pullgate-host-check@.service` | not measured | the host check (see "Host check"): the same sandbox as the drift unit; only the folder `/var/lib/pullgate/_host` and its outbox can be written. A fixed first step (`ExecStartPre=+`, `pullgate host-check --prepare`) makes these two folders, and the missing lock files of the instances, outside the sandbox |
+| `pullgate-host-status.service` | not measured | `/host` (see "Host check"): root, as it reads the record of the host check, but the file system is read-only except the folder and the spool of the host check, with no network and no command of the owner |
 | `pullgate-boot@.service` | not measured | health after the boot, only with `[commands] reboot` (see "Applies that need a reboot"); it runs your `health` command as root, with the same light sandbox as the apply unit. Give it the same drop-in |
 | `pullgate-apply@.service` | 7.9 EXPOSED | it runs your `apply` command as root, which must change the system. Add a drop-in for what your `apply` needs (`systemctl edit pullgate-apply@NAME.service`) |
 
@@ -2168,7 +2177,7 @@ What works on Windows: check and summary scripts before the question,
 apply and health scripts after a tap, the modes
 `ask` and `off`, and the commands `/check`, `/status`, `/pause`,
 `/resume`, `/ask_again`, `/doctor` and `/update`. Not on Windows yet:
-`mode = "auto"`, `/reboot`, `/add`, recipes, plugins, sinks, drift reports, a manager instance, the level
+`mode = "auto"`, `/reboot`, `/add`, `/host`, recipes, plugins, sinks, drift reports, a manager instance, the level
 `signed`, and `check` and `summary` on a PC in a domain. `/help` and `pullgate doctor` say the same.
 
 ### Update or remove

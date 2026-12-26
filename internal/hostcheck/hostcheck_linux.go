@@ -40,6 +40,11 @@ const (
 	OK       Result = "ok"
 	Problems Result = "problems"
 	Failed   Result = "failed"
+	// The results of "pullgate host-check --answer" (/host).
+	Answered  Result = "answered"
+	NoRequest Result = "no-request"
+	// Limited: the last answer was less than AnswerGap ago.
+	Limited Result = "limited"
 )
 
 // The triggers of a run, as the record keeps them.
@@ -99,6 +104,9 @@ type Runner struct {
 	// Instances are the instances of listener.toml: a timer run takes
 	// the lock of each, so it never runs during an apply.
 	Instances []string
+	// Approver is the name of the approver id of the first channel, which
+	// gets the notices of the host check. nil refuses every /host.
+	Approver func(id string) (name string, ok bool)
 	// AliveFile is the listener's alive file (listener.AliveFile).
 	AliveFile string
 	StateBase string     // /var/lib/pullgate
@@ -624,31 +632,41 @@ func (t *tailBuf) Write(p []byte) (int, error) {
 // the last result, its time and what started it, and the heartbeat. It
 // never shows a heartbeat URL.
 func Status(cfg *config.HostCheck, rec *state.HostCheck) string {
+	head, lines, tail := status(cfg, rec)
+	var b strings.Builder
+	b.WriteString(head)
+	for _, l := range lines {
+		b.WriteString("  " + l + "\n")
+	}
+	b.WriteString(tail)
+	return b.String()
+}
+
+// status is the text of Status in three parts: the result, the lines of the
+// check, and the timer and the heartbeat.
+func status(cfg *config.HostCheck, rec *state.HostCheck) (head string, lines []string, tail string) {
 	if cfg == nil {
-		return "host check: none ([host_check] is not set in listener.toml)\n"
+		return "host check: none ([host_check] is not set in listener.toml)\n", nil, ""
 	}
 	t := func(x time.Time) string { return x.UTC().Format("2006-01-02 15:04 MST") }
-	var b strings.Builder
 	by := ""
 	if rec.Trigger != "" {
 		by = ", " + rec.Trigger
 	}
 	switch rec.Result {
 	case state.HostOK:
-		fmt.Fprintf(&b, "host check: OK (last run %s%s)\n", t(rec.RunAt), by)
+		head = fmt.Sprintf("host check: OK (last run %s%s)\n", t(rec.RunAt), by)
 	case state.HostProblems:
-		fmt.Fprintf(&b, "host check: PROBLEMS (%d) since %s (last run %s%s)\n", rec.Problems, t(rec.Since), t(rec.RunAt), by)
+		head = fmt.Sprintf("host check: PROBLEMS (%d) since %s (last run %s%s)\n", rec.Problems, t(rec.Since), t(rec.RunAt), by)
 	case state.HostFailed:
-		fmt.Fprintf(&b, "host check: failed since %s (%s; last run %s%s)\n", t(rec.Since), exitText(rec.Exit), t(rec.RunAt), by)
+		head = fmt.Sprintf("host check: failed since %s (%s; last run %s%s)\n", t(rec.Since), exitText(rec.Exit), t(rec.RunAt), by)
 	case state.HostStarted:
-		fmt.Fprintf(&b, "host check: a run started %s%s and has no result yet (it still runs, or it was stopped or killed; see journalctl -u 'pullgate-host-check*')\n", t(rec.RunAt), by)
+		head = fmt.Sprintf("host check: a run started %s%s and has no result yet (it still runs, or it was stopped or killed; see journalctl -u 'pullgate-host-check*')\n", t(rec.RunAt), by)
 	default:
-		b.WriteString("host check: not run yet\n")
+		head = "host check: not run yet\n"
 	}
 	if rec.Text != "" {
-		for l := range strings.SplitSeq(rec.Text, "\n") {
-			b.WriteString("  " + l + "\n")
-		}
+		lines = strings.Split(rec.Text, "\n")
 	}
 	interval := cfg.Interval
 	if cfg.Every > 0 {
@@ -656,16 +674,16 @@ func Status(cfg *config.HostCheck, rec *state.HostCheck) string {
 	} else {
 		interval = "off: only after applies and boots"
 	}
-	fmt.Fprintf(&b, "timer: %s\n", interval)
+	tail = "timer: " + interval + "\n"
 	switch {
 	case cfg.HeartbeatURLFile == "":
-		b.WriteString("heartbeat: not set\n")
+		tail += "heartbeat: not set\n"
 	case rec.Ping == "":
-		b.WriteString("heartbeat: no ping yet\n")
+		tail += "heartbeat: no ping yet\n"
 	default:
-		fmt.Fprintf(&b, "heartbeat: %s (%s)\n", pingText(rec.Ping), t(rec.PingAt))
+		tail += fmt.Sprintf("heartbeat: %s (%s)\n", pingText(rec.Ping), t(rec.PingAt))
 	}
-	return b.String()
+	return head, lines, tail
 }
 
 func pingText(p string) string {

@@ -150,7 +150,8 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/spool/pullgate/_channels/N/NAME/` and `.../_update/` | as `NAME/` above, with the user of that channel | the spool of the channel at place N (2 to 4) of `listener.toml` (section 30, "More than one channel") |
 | `/var/lib/pullgate-channel-CHANNEL/state.json` | the user of that channel, 0600 | the open questions of each channel after the first |
 | `/var/lib/pullgate/_host/` | root, 0700 | the lock and the record (`host-check.json`, root, 0600) of the host check, and for a short time the result for one apply (`apply-NAME.id`, `apply-NAME.json`, root, 0600) (section 32) |
-| `/var/spool/pullgate/_host/outbox` | as `NAME/outbox` above | the notices of the host check |
+| `/var/spool/pullgate/_host/outbox` | as `NAME/outbox` above | the notices of the host check, and the answers to `/host` |
+| `/var/spool/pullgate/_host/check` | as `NAME/check` above | the request of `/host` (section 32) |
 | `/var/lib/pullgate/_reboot/` | root, 0700 | the lock and the state (`state.json`, root, 0600) of `/reboot`: the open question, the marker with the boot ID, the last reboot (section 33) |
 | `/var/spool/pullgate/_reboot/` (and `_channels/N/_reboot/`) | as `NAME/` above | the outbox, inbox and check request of `/reboot` |
 | `/var/lib/pullgate-listener/alive` | the listener user, 0600 | written after a good poll of Telegram, at most once a minute; root reads only its time, for the heartbeat (section 32) |
@@ -4506,7 +4507,8 @@ channel reads, and an inbox that the channel writes and root reads.
   only: `name`, `id`, `update`), `instances`, `spool_dir`, `state_file`
   (the channel's own state), `no_update`, and `host_check` (true when
   `listener.toml` has a `[host_check]` table: the channel also sends the
-  notices of the spool folder `_host`, section 32). A request of another
+  notices of the spool folder `_host` and may write the request of
+  `/host`, section 32). A request of another
   contract, version or operation, or with an unknown field, ends serve at
   once with a non-zero exit. A channel refuses to run as root.
 - `describe` (one call, as in section 27) says what the channel can do,
@@ -4542,7 +4544,9 @@ channel reads, and an inbox that the channel writes and root reads.
   instance it names (section 8), so the instance name is the folder, as
   for a decision, and `update` is `_update/check/request`. The file holds
   strict JSON, `{"command":"…","approvers":["…"]}`, and `reapply` (the tap on
-  a drift notice, section 25) is one more command of the list. A command
+  a drift notice, section 25) is one more command of the list. `/host` is
+  `_host/check/request` with the command `host`, only from the first
+  channel (section 32). A command
   without a name is a file in every instance's folder; root checks the
   approvers in each run and drops the file where none of them is in the
   subset. A later request of the same command adds its approver to the
@@ -5366,8 +5370,37 @@ key that the owner saw and when, the times of the notices of the last
 `silent`, `failed`, `bad-file`, `none`; never the URL).
 
 `pullgate status --host` prints the last result, its time and trigger,
-the kept lines, the interval, and the heartbeat. A Telegram command
-(`/host`) is not built yet (code6x/pullgate#168).
+the kept lines, the interval, and the heartbeat.
+
+### `/host`
+
+`/host` on Telegram shows the same as `pullgate status --host`
+(code6x/pullgate#168). It only reads: it never runs the check.
+
+- **The listener** takes only exactly `/host`, from an approver of the
+  first channel, in the chat of the channel, not edited. It writes the
+  check request `_host/check/request` with the fixed command `host` and
+  the approver's ID, nothing else. Its limits are those of `/status`: one
+  a minute for each sender, 3 writes a minute of one sender and 6 of all.
+  Without `[host_check]` in its data (also on every channel after the
+  first) it writes nothing and says so. There is no `/host` on Windows.
+- **Root**: `pullgate-host-status.path` starts
+  `pullgate-host-status.service`, `pullgate host-check --answer`. It takes
+  the request files of `_host` as every request (section 8): only the
+  command `host`, from an `[[approver]]` of the first channel in
+  `listener.toml`; any other file is removed and logged. It answers at
+  most once a minute (`_host/answered-at`); a request before that is
+  dropped with a log line. When that time cannot be written, it does not
+  answer.
+- **The answer** goes to the outbox of `_host`: the result, its time and
+  trigger, the first 10 kept lines (only as code, HTML-escaped), the
+  interval and the heartbeat. It holds no heartbeat URL: the record has
+  none, and root does not read the URL files for it. It is no notice: it
+  does not count in `notices_per_day` and does not mark a result as seen.
+- The service is read-only except for `/var/lib/pullgate/_host` and
+  `/var/spool/pullgate/_host`, with no network. It does not take the lock
+  of the host check, so it answers also while a check runs ("a run
+  started …").
 
 `pullgate doctor` (section 18): the program is a gate file; each URL file
 passes its check (with `/doctor`, only its owner and mode: the file is
@@ -6182,7 +6215,7 @@ check fails with that reason, and `/doctor` says so.
 
 ### What Windows does not have
 
-`mode = "auto"`, `/reboot`, `/add`,
+`mode = "auto"`, `/reboot`, `/add`, `/host`,
 recipes, sinks, plugins, drift reports, a manager instance, `check` and
 `summary` on a PC in a domain, and the level `signed` (its decisions are refused: the sign counts are not built for
 Windows). `/help` and `pullgate doctor` say what works.

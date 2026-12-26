@@ -130,7 +130,8 @@ var ErrNotKept = errors.New("the kernel did not keep the owner or the mode that 
 const SelfName = "_update"
 
 // HostName is the spool name of the host check (DESIGN.md section 32):
-// Base/_host/outbox, for its notices. Like SelfName, no instance can have
+// Base/_host/outbox, for its notices and the answers to /host, and
+// Base/_host/check/request, the request of /host. Like SelfName, no instance can have
 // this name.
 const HostName = "_host"
 
@@ -414,8 +415,9 @@ func (d Dirs) Requeue(a Approval, o Owners) error {
 }
 
 // WriteCheck writes a check request (the listener) of the approver: the
-// command "check", "update" in the spool of the updates, or "reboot" in
-// the spool of /reboot. It always has the same name, so many requests
+// command "check", "update" in the spool of the updates, "reboot" in the
+// spool of /reboot, "add" in that of /add, or "host" in that of the host
+// check. It always has the same name, so many requests
 // before root reads them are one file.
 func (d Dirs) WriteCheck(approver string) error {
 	return d.writeCommand(CheckFile, checkCommand(d.Name), approver)
@@ -431,6 +433,8 @@ func checkCommand(name string) string {
 		return CommandReboot
 	case AddName:
 		return CommandAdd
+	case HostName:
+		return CommandHost
 	}
 	return CommandCheck
 }
@@ -560,6 +564,7 @@ const (
 	CommandReapply  = "reapply"
 	CommandReboot   = "reboot" // only in the spool of /reboot (RebootName)
 	CommandAdd      = "add"    // only in the spool of /add (AddName)
+	CommandHost     = "host"   // only in the spool of the host check (HostName)
 )
 
 // Command is the content of one request file: the command, which must
@@ -839,7 +844,7 @@ func ParseCommand(b []byte) (Command, error) {
 	if rest := b[dec.InputOffset():]; len(rest) > 0 && string(rest) != "\n" {
 		return Command{}, errors.New("not the content of a request: data after the object")
 	}
-	known := c.Command == CommandUpdate || c.Command == CommandReboot || c.Command == CommandAdd
+	known := c.Command == CommandUpdate || c.Command == CommandReboot || c.Command == CommandAdd || c.Command == CommandHost
 	for _, v := range commandOf {
 		known = known || c.Command == v
 	}

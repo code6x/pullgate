@@ -1,0 +1,49 @@
+# pullgate host-check --answer: the answer to /host (DESIGN.md section 32).
+# pullgate-host-status.path starts it. It reads the record of the last host
+# check and writes one message to the outbox. It never runs the check, runs
+# no command of the owner, and needs no network. Do not enable it.
+[Unit]
+Description=pullgate answer to /host
+StartLimitIntervalSec=60
+StartLimitBurst=10
+
+[Service]
+Type=oneshot
+# Makes the folder of the host check and its spool, as root, before the
+# sandbox: the read-only file system below cannot make them.
+ExecStartPre=+/usr/local/bin/pullgate host-check --prepare
+ExecStart=/usr/local/bin/pullgate host-check --answer
+SyslogIdentifier=pullgate
+UMask=0077
+TimeoutStartSec=2min
+KillMode=control-group
+
+# Read-only, but for the folder of the host check (the time of the last
+# answer) and its spool (the request and the outbox).
+ProtectSystem=strict
+ReadWritePaths=-/var/lib/pullgate/_host -/var/spool/pullgate/_host
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+NoNewPrivileges=yes
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=~@mount @swap @reboot @module @raw-io @clock @cpu-emulation @obsolete open_by_handle_at
+SystemCallErrorNumber=EPERM
+# CAP_CHOWN and CAP_FOWNER: the listener's group on the outbox file
+# (DESIGN.md section 4). CAP_DAC_OVERRIDE: the check folder belongs to the
+# listener.
+CapabilityBoundingSet=CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE
+AmbientCapabilities=

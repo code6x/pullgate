@@ -768,7 +768,7 @@ until the owner resets it (DESIGN.md section 8). The run unit has no start
 limit, so the timer goes on. This denies; it never approves. A clock jump back of more than
 a minute allows one more run.
 
-### T18b. `/status`, `/pause`, `/resume`, `/ask_again`, `/doctor` from a stolen token or the listener
+### T18b. `/status`, `/pause`, `/resume`, `/ask_again`, `/doctor`, `/host` from a stolen token or the listener
 
 *Attack.* Someone with the bot token, or a compromised listener, sends
 `/status` or `/pause`, or writes the request files directly.
@@ -837,6 +837,18 @@ questions, and a wrong setup is something the owner wants to see. The
 checks only read, but for the test file in the outbox that doctor writes
 and removes; the once-a-minute limit keeps a stream of `/doctor` from
 loading the host, and a `/doctor` never skips the normal run.
+
+*`/host`* (code6x/pullgate#168). A token holder or a compromised listener
+can make root send the last result of the host check, at most once a
+minute, and read it: the result and its time, what started it (also the
+name of the instance of an apply), the first lines of the check, the
+interval, and whether the last heartbeat ping was sent. The notices show
+most of it already. It holds no heartbeat URL (a test checks it): root
+does not read the URL files for it. The request file holds only the fixed
+command and who sent it, so nobody can choose what root reads, run the
+check, or change its record. Any approver of the first channel may send
+it, not only one of every instance: the notices of the host check go to
+all of them too.
 
 *`/resume` and `/ask_again`* (code6x/pullgate#33) can undo a stop, so
 they are limited. `/resume` lifts only a pause whose file is exactly what
@@ -2129,9 +2141,10 @@ optional heartbeat URL. The risks:
   first channel see the spool folder `_host`, and only when `listener.toml`
   has a `[host_check]` table (the `host_check` field of the serve data).
   A channel after the first never gets it. Root
-  only writes notices there and reads nothing back from it: no inbox, no
-  check request and no receipt of `_host` is ever read. `_host` is not an
-  instance name, so nothing can be approved through it.
+  writes notices and the answers to `/host` there, and reads only the
+  request of `/host` (T18b): no inbox and no receipt of `_host` is ever
+  read. `_host` is not an instance name, so nothing can be approved
+  through it.
 
 **What is left.** An approved apply can change or remove `[host_check]`,
 its program, its URL files or its units (T5). The host check makes

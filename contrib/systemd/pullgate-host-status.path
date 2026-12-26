@@ -1,0 +1,15 @@
+# Starts pullgate-host-status.service when the listener writes a request for
+# /host (DESIGN.md section 32). Without [host_check] in listener.toml no
+# such file is ever written.
+# "_host" is not a valid instance name, so no instance can use this folder.
+[Unit]
+Description=pullgate /host: the last result of the host check
+
+[Path]
+PathExists=/var/spool/pullgate/_host/check/request
+Unit=pullgate-host-status.service
+TriggerLimitIntervalSec=60s
+TriggerLimitBurst=10
+
+[Install]
+WantedBy=paths.target

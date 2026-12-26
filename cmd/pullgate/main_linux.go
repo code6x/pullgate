@@ -77,6 +77,8 @@ commands:
   host-check [--after-apply NAME]   run the host check of [host_check]
                  in listener.toml, and report a change once; it changes
                  nothing (its timer and the apply start it, as root)
+  host-check --answer   as root: answer /host with the last result
+                 (pullgate-host-status.path starts it)
   channel-wake             as root, from its timer: start the units that
                            take the files of the channels after the first
   channel-exec [NAME]      as root, from its unit: check the approval

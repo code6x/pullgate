@@ -1135,6 +1135,10 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 		}
 		return
 	}
+	if why == doHost {
+		l.host(ctx, m)
+		return
+	}
 	if c != nil && why == c.Do && why != doCheck {
 		l.request(ctx, m, c)
 		return
@@ -1333,6 +1337,45 @@ func (l *Listener) reboot(ctx context.Context, m *telegram.Message) {
 	l.lastCheck[spool.RebootName] = now
 	l.Log.Info("reboot request taken", "from", fromID(m))
 	l.sendReply(ctx, m, "Asking the host about a reboot…")
+}
+
+// host writes the request of /host (DESIGN.md section 32). Like the others,
+// it holds nothing from the message. Root answers with the last result of
+// the host check, which the listener cannot read. The limits are those of
+// /status.
+func (l *Listener) host(ctx context.Context, m *telegram.Message) {
+	if l.lacks(doHost) {
+		l.sendReply(ctx, m, "/host is not supported on Windows.")
+		return
+	}
+	if l.Cfg.HostCheck == nil {
+		// Root makes and reads the spool folder _host only then.
+		l.sendReply(ctx, m, "This channel has no host check: listener.toml has no <code>[host_check]</code> table, or this is not the first <code>[[channel]]</code> of that file. After an edit of listener.toml, restart the listener. On the host, as root: <code>pullgate status --host</code>")
+		return
+	}
+	if l.lastCheck == nil {
+		l.lastCheck = map[string]time.Time{}
+	}
+	from := strconv.FormatInt(m.From.ID, 10)
+	now, key := l.now(), spool.HostName+":"+from
+	d := l.dirs(spool.HostName)
+	switch g := now.Sub(l.lastCheck[key]); {
+	case g < RequestGap && g > -RequestGap:
+		l.Log.Info("message ignored", "reason", "a second /host within a minute", "from", fromID(m))
+		l.sendReply(ctx, m, "The host check was asked less than a minute ago. Wait for its answer.")
+		return
+	case !d.Pending(spool.CheckFile) && !l.wake(spool.HostName, m.From.ID):
+		l.sendReply(ctx, m, "Not sent. There were too many requests in the last minute. Send it again in a minute.")
+		return
+	}
+	if err := d.WriteCheck(from); err != nil {
+		l.Log.Error("write the request of /host", "err", err)
+		l.sendReply(ctx, m, "Error: the /host request was not saved. Fix: on the host, as root, run <code>systemctl enable --now pullgate-host-status.path</code> and <code>systemctl restart pullgate-listen.service</code>, then send /host again.")
+		return
+	}
+	l.lastCheck[key] = now
+	l.Log.Info("host request taken", "from", fromID(m))
+	l.sendReply(ctx, m, "Asking for the last result of the host check…")
 }
 
 // addNoFields is the reply to /add with words after it, when the opt-in

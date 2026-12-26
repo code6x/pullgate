@@ -17,6 +17,7 @@ const (
 	doUpdate = "update"
 	doReboot = "reboot"
 	doAdd    = "add"
+	doHost   = "host"
 )
 
 // botCommand is one command of the bot. The command handling, /help and
@@ -29,7 +30,7 @@ type botCommand struct {
 	// Aliases are older names that still work, without the "/". They are
 	// never shown.
 	Aliases []string
-	// Do is doCheck, doHelp, doUpdate, doReboot, doAdd or the kind of a request file
+	// Do is doCheck, doHelp, doUpdate, doReboot, doAdd, doHost or the kind of a request file
 	// (spool.Request*).
 	Do string
 	// Bare is true for a command that takes no words after it.
@@ -62,6 +63,9 @@ var commands = []botCommand{
 	{Name: "doctor", Do: spool.RequestDoctor,
 		Help: []string{"<code>/doctor</code> or <code>/doctor NAME</code>: the checks of <code>pullgate doctor</code> that need no secret; the problems and how to fix them"},
 		Menu: "Check the setup of the host: /doctor or /doctor NAME"},
+	{Name: "host", Do: doHost, Bare: true,
+		Help: []string{"<code>/host</code>: the last result of the host check, its time and what started it, and the heartbeat"},
+		Menu: "The last result of the host check"},
 	{Name: "update", Do: doUpdate, Bare: true,
 		Help: []string{"<code>/update</code>: look for a new release of pullgate; a question asks before it is installed"},
 		Menu: "Look for a new release of pullgate"},
@@ -97,13 +101,15 @@ func (l *Listener) lacks(do string) bool {
 		return l.NoUpdate
 	case doReboot, doAdd:
 		return l.NoUpdate || l.Windows
+	case doHost:
+		return l.Windows
 	}
 	return false
 }
 
 // WindowsMissing is what pullgate does not have on Windows, for /help and
 // pullgate doctor there.
-const WindowsMissing = `mode = "auto", /reboot, /add, recipes, plugins, sinks, drift reports, a manager instance, the level "signed", check and summary on a PC in a domain`
+const WindowsMissing = `mode = "auto", /reboot, /add, /host, recipes, plugins, sinks, drift reports, a manager instance, the level "signed", check and summary on a PC in a domain`
 
 // WindowsCommands are the commands of the bot that work on Windows.
 func WindowsCommands() []string {
