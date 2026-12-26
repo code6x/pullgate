@@ -125,10 +125,10 @@ func (e *Env) promoted(ctx context.Context, st *state.State, tip string) bool {
 	}
 	st.Promotion = rec
 	if rec.Status != state.PromoPromoted {
-		e.Log.Info("waiting for promotion: nothing is asked", "sha", tip, "from", p.From, "promotion", e.promoText(rec))
+		e.Log.Info("waiting for promotion: nothing is asked", "sha", tip, "from", p.From, "sink", e.promoSink(), "promotion", e.promoText(rec))
 		return false
 	}
-	e.Log.Info("promoted", "sha", tip, "from", p.From, "success_since", v.Since)
+	e.Log.Info("promoted", "sha", tip, "from", p.From, "sink", e.promoSink(), "success_since", v.Since)
 	return true
 }
 
@@ -187,6 +187,16 @@ func (e *Env) promoRecheck(ctx context.Context, st *state.State) error {
 
 func promoTime(t time.Time) string { return t.UTC().Format("2006-01-02 15:04 MST") }
 
+// promoSink is the name of the sink that answers the rule, for the log
+// and the status: without [promotion] sink, a change of the [[sink]]
+// blocks can change it.
+func (e *Env) promoSink() string {
+	if s := e.Cfg.PromotionSink(); s != nil {
+		return s.Name
+	}
+	return "(none)"
+}
+
 // promoText is the promotion line of pullgate status and /status: fixed
 // text and the cleaned reason of the sink, never an answer of its service.
 func (e *Env) promoText(p *state.Promotion) string {
@@ -200,11 +210,7 @@ func (e *Env) promoText(p *state.Promotion) string {
 		return "waiting: " + from + " had a failure at " + promoTime(p.At) + " after the success of " + p.SHA
 	case state.PromoWaitSink:
 		// Only the status is stored, so the name is the one of the config now.
-		name := ""
-		if s := e.Cfg.PromotionSink(); s != nil {
-			name = " " + s.Name
-		}
-		return "waiting: no answer from the sink" + name + " (" + p.Reason + ")"
+		return "waiting: no verdict from the sink " + e.promoSink() + " (" + p.Reason + ")"
 	case state.PromoPromoted:
 		return "promoted at " + promoTime(p.At) + ": " + p.SHA + ", success in " + from + " since " + promoTime(p.Since)
 	}

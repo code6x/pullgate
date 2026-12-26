@@ -223,7 +223,7 @@ const (
 	PromoWaitSuccess = "waiting-success" // no success of SHA in from yet
 	PromoWaitAge     = "waiting-age"     // a success, younger than min_age
 	PromoWaitFailure = "waiting-failure" // a failure or an error in from after the success
-	PromoWaitSink    = "waiting-github"  // no answer from the sink; the value of older versions
+	PromoWaitSink    = "waiting-github"  // no verdict from the sink; the value of older versions
 	PromoPromoted    = "promoted"
 )
 

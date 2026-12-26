@@ -63,8 +63,8 @@ type Approval struct {
 	// code).
 	QuestionID string `json:"question_id"`
 	Action     string `json:"action"` // "apply" or "skip"
-	// Approver is the person's ID inside the channel, such as the
-	// user ID, in the channel, of who tapped.
+	// Approver is the ID, inside the channel, of the person who chose
+	// (for Telegram, the user ID).
 	Approver string `json:"approver"`
 	// Evidence is the optional proof of the level "signed": a passkey
 	// signature (passkey.Evidence). Root checks it against its own record

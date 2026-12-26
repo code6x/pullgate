@@ -1522,6 +1522,7 @@ func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, 
 			d.problem(what, "[promotion] asks this sink, but the catalog sets another user for promotion than for publish, so it cannot read the secret_file and every commit waits. Fix: set the same user for both in "+plugin.File)
 			return
 		}
+		d.ok(what, "[promotion] asks this sink: the plugin "+s.Plugin+" decides when a commit is asked")
 	}
 	if !d.o.Public && s.Plugin != sink.GitHub {
 		// The plugin checks its settings and its secret, as its own user;

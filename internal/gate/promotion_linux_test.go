@@ -147,10 +147,10 @@ func TestPromotionWaitsForGitHub(t *testing.T) {
 		name, body, line string
 		code             int
 	}{
-		{"down", "", "no answer from the sink github (HTTP 503: an error of GitHub)", 503},
-		{"rate limit", "", "no answer from the sink github (HTTP 429: the rate limit of GitHub)", 429},
-		{"redirect", "", "no answer from the sink github (HTTP 301: a redirect", 301},
-		{"a bad answer", `{"message": "<b>x</b>"}`, "no answer from the sink github (HTTP 200: an answer that pullgate cannot read)", 200},
+		{"down", "", "no verdict from the sink github (HTTP 503: an error of GitHub)", 503},
+		{"rate limit", "", "no verdict from the sink github (HTTP 429: the rate limit of GitHub)", 429},
+		{"redirect", "", "no verdict from the sink github (HTTP 301: a redirect", 301},
+		{"a bad answer", `{"message": "<b>x</b>"}`, "no verdict from the sink github (HTTP 200: an answer that pullgate cannot read)", 200},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newPromo(t, "", "")
@@ -172,7 +172,7 @@ func TestPromotionWaitsForGitHub(t *testing.T) {
 		f.commit("one", "one", nil)
 		f.srv.Hang(t)
 		f.waits()
-		if s := f.status(); !strings.Contains(s, "no answer from the sink github (no answer from GitHub") {
+		if s := f.status(); !strings.Contains(s, "no verdict from the sink github (no answer from GitHub") {
 			t.Fatalf("status:\n%s", s)
 		}
 	})
@@ -500,7 +500,7 @@ func TestPromotionBadTokenFileWaits(t *testing.T) {
 	if strings.Contains(f.log.String(), f.token) {
 		t.Fatal(f.log.String())
 	}
-	if s := f.status(); !strings.Contains(s, "no answer from the sink github (the secret_file ") {
+	if s := f.status(); !strings.Contains(s, "no verdict from the sink github (the secret_file ") {
 		t.Fatalf("status:\n%s", s)
 	}
 	if err := os.Chmod(f.env.Cfg.GitHub.TokenFile, 0o600); err != nil {
@@ -540,7 +540,7 @@ func TestPromotionSinkAnswersThatWait(t *testing.T) {
 		err  error
 		line string
 	}{
-		"call failed":      {err: errors.New("plugin x: timed out"), line: "no answer from the sink github (sink github failed; see the journal)"},
+		"call failed":      {err: errors.New("plugin x: timed out"), line: "no verdict from the sink github (sink github failed; see the journal)"},
 		"unknown verdict":  {out: sink.PromotionOut{Verdict: "yes"}, line: "gave an unknown verdict"},
 		"empty verdict":    {out: sink.PromotionOut{}, line: "gave an unknown verdict"},
 		"ok, no time":      {out: sink.PromotionOut{Verdict: sink.PromoOK}, line: "a success with no time"},
@@ -549,7 +549,7 @@ func TestPromotionSinkAnswersThatWait(t *testing.T) {
 		"failure, no S":    {out: sink.PromotionOut{Verdict: sink.PromoFailure, Failure: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, line: "one before the success"},
 		"failure before S": {out: sink.PromotionOut{Verdict: sink.PromoFailure, Since: time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC), Failure: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}, line: "one before the success"},
 		"no success":       {out: sink.PromotionOut{Verdict: sink.PromoNoSuccess, Since: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)}, line: "waiting: no success of"},
-		"unreachable":      {out: sink.PromotionOut{Verdict: sink.PromoWait, Reason: "down\nsecond line `x`"}, line: "no answer from the sink github (down)"},
+		"unreachable":      {out: sink.PromotionOut{Verdict: sink.PromoWait, Reason: "down\nsecond line `x`"}, line: "no verdict from the sink github (down)"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -724,8 +724,11 @@ func TestPromotionDefaultSinkThatCannotAnswerWaits(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("%d calls", n)
 	}
-	if s := f.status(); !strings.Contains(s, "promotion:   waiting: no answer from the sink mine (sink mine failed; see the journal)") {
+	if s := f.status(); !strings.Contains(s, "promotion:   waiting: no verdict from the sink mine (sink mine failed; see the journal)") {
 		t.Fatalf("status:\n%s", s)
+	}
+	if !strings.Contains(f.log.String(), "from=test-host sink=mine") {
+		t.Fatalf("the log does not name the sink:\n%s", f.log.String())
 	}
 	if !strings.Contains(f.log.String(), "unknown operation") {
 		t.Fatalf("log:\n%s", f.log.String())
@@ -740,7 +743,7 @@ func TestPromotionStoredWaitStatus(t *testing.T) {
 	}
 	f := newPromo(t, "", "")
 	got := f.env.promoText(&state.Promotion{Status: "waiting-github", Reason: "down"})
-	if got != "waiting: no answer from the sink github (down)" {
+	if got != "waiting: no verdict from the sink github (down)" {
 		t.Fatal(got)
 	}
 }

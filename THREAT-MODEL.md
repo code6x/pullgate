@@ -2622,11 +2622,6 @@ the block.
 
 *Left.*
 
-- **The sink of the rule is trusted with the time of a question.** It can
-  be a plugin that pullgate does not ship, also without `sink` (the only
-  sink that is not sink-http, section 26). It can never make pullgate ask
-  more than without the block; in `auto` mode it decides when a commit is
-  applied.
 - **Any token of the repo can post a false `success` in `from`.** A
   fine-grained token is for a repo, not for an environment, so the token
   of any host that posts to the repo can do it. In `ask` mode this only
@@ -2646,12 +2641,19 @@ the block.
   cannot see the failure, and the real host may promote the commit; in
   `auto` mode it may apply it. The `from` host's `pullgate status` shows
   lost and dropped events.
-- **The plugin of the sink decides when a commit is asked.** A plugin
-  that lies can answer `ok` for any SHA, as a stolen token can on
-  GitHub. Root installs the plugins and the catalog pins each one
-  (DESIGN.md section 27), so a plugin is as trusted as the owner made
-  it. Name in `[promotion] sink` only a sink whose plugin you trust with
-  that, and use `auto` mode with `[promotion]` only then.
+- **The plugin of the sink decides when a commit is asked**, and in
+  `auto` mode when it is applied. It can never make pullgate ask more
+  than without the block. A plugin that lies can answer `ok` for any SHA,
+  as a stolen token can on GitHub. Root installs the plugins and the
+  catalog pins each one (DESIGN.md section 27), so a plugin is as trusted
+  as the owner made it. It may be a plugin that pullgate does not ship,
+  named in `[promotion] sink`, or, without `sink`, taken as the only one
+  that is not sink-http (DESIGN.md section 26): then a change of the
+  `[[sink]]` blocks can change which plugin decides. Use `[promotion]`
+  only with a sink whose plugin you trust with that, and set `sink` when
+  the instance has a sink that pullgate does not ship. The log lines
+  "promoted" and "waiting for promotion", and `pullgate doctor`, name the
+  sink.
 - **GitHub, or anyone with a token, can hold promotion back** by posting
   a `failure` in `from`, or by being down. That is a denial: the owner
   sees it in `pullgate status` (`promotion: waiting: …`). In an emergency,

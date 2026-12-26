@@ -596,7 +596,7 @@ prints is the folder of the recipe.
   `/usr/local/lib/pullgate/gh/VERSION/gh`, checked against its recorded
   SHA-256 before it runs. A `/usr/bin/gh` that another user can change
   stops the fetch. The output says which gh it uses. On a host with no
-  gh and no kept copy, send `/update` in Telegram (its check of the next
+  gh and no kept copy, send `/update` in the channel (its check of the next
   release keeps the pinned gh, no root shell), or now, as root, run
   `install.sh --check-only --reinstall` (it keeps the pinned gh and
   installs nothing).
@@ -1524,7 +1524,9 @@ them, name one. With none of them, it takes the one sink that is not
 `code6x.pullgate/sink-http` (sink-http cannot answer). With more than one
 such sink, name one. Another sink can answer too, when its plugin has the
 operation `promotion`; trust it as you trust the test host, because it
-decides when a commit is asked. A sink without that operation makes every
+decides when a commit is asked. Set `sink` when the instance has a sink
+that pullgate does not ship: else a change of the `[[sink]]` blocks can
+change which one decides. `pullgate doctor` and the log name it. A sink without that operation makes every
 commit wait, and `pullgate doctor` says so.
 
 - A run asks about the tip only when the environment `from` has a

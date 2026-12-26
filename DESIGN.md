@@ -3628,6 +3628,8 @@ does. `sink` names that `[[sink]]`. Without `sink`:
   such sink, or none, is a config error. pullgate does not call
   `describe` to load a config, so a sink taken this way may not answer
   `promotion`: then every tip waits, and `pullgate doctor` reports it.
+  The log lines "promoted" and "waiting for promotion", and `pullgate
+  doctor`, name the sink that the rule asks.
 
 sink-github uses its own `repository`, `api_url` and `secret_file`:
 the rule reads the same repo with the same token as the posts.
@@ -3731,7 +3733,7 @@ block):
 - `waiting: no success of SHA in FROM yet`;
 - `waiting: success of SHA in FROM since TIME; asks after TIME`;
 - `waiting: FROM had a failure at TIME after the success of SHA`;
-- `waiting: no answer from the sink NAME (REASON)`: the sink of the config,
+- `waiting: no verdict from the sink NAME (REASON)`: the sink of the config,
   and its reason, cleaned (`state.json` keeps the status `waiting-github`,
   the name of older versions);
 - `promoted at TIME: SHA, success in FROM since TIME`.
