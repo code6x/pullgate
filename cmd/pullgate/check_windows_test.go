@@ -53,6 +53,8 @@ $mine = [IO.Directory]::CreateDirectory([IO.Path]::Combine($Env:TEMP, 'mine')).F
 $me = [Security.Principal.WindowsIdentity]::GetCurrent()
 [Console]::Out.WriteLine('virtual=' + $me.User.Value.StartsWith('S-1-5-111-'))
 [Console]::Out.WriteLine('admin=' + [Security.Principal.WindowsPrincipal]::new($me).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+[Console]::Out.WriteLine('interactive=' + [Security.Principal.WindowsPrincipal]::new($me).IsInRole([Security.Principal.SecurityIdentifier]'S-1-5-4'))
+[Console]::Out.WriteLine('perflog=' + [Security.Principal.WindowsPrincipal]::new($me).IsInRole([Security.Principal.SecurityIdentifier]'S-1-5-32-559') + ' ' + [bool]((whoami /groups) -match 'S-1-5-32-559.*deny only'))
 [Console]::Out.WriteLine('low=' + [bool]((whoami /groups) -match 'S-1-16-4096'))
 [Console]::Out.WriteLine('privileges=' + ((((whoami /priv) -match '^Se') -replace ' .*', '') -join ','))
 Test-Denied 'token' { [void][IO.File]::ReadAllBytes("$root\bot-token.dpapi") }
@@ -123,6 +125,19 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 	if out, err := exec.Command("icacls.exe", filepath.Join(stale, "work"), "/deny", "*S-1-5-18:(OI)(CI)(F)", "/inheritance:r", "/grant", "*S-1-5-32-544:(OI)(CI)(F)").CombinedOutput(); err != nil {
 		t.Fatalf("icacls: %v: %s", err, out)
 	}
+	// As on some PCs: each logon at the PC is in a group of the PC.
+	added, err := exec.Command("powershell.exe", "-NoProfile", "-Command", `$ErrorActionPreference = 'Stop'
+if (-not (Get-LocalGroupMember -SID S-1-5-32-559 | Where-Object { $_.SID.Value -eq 'S-1-5-4' })) { Add-LocalGroupMember -SID S-1-5-32-559 -Member S-1-5-4; 'added' }`).CombinedOutput()
+	if err != nil {
+		t.Fatalf("put INTERACTIVE into Performance Log Users: %v: %s", err, added)
+	}
+	if strings.Contains(string(added), "added") {
+		t.Cleanup(func() {
+			if out, err := exec.Command("powershell.exe", "-NoProfile", "-Command", "Remove-LocalGroupMember -SID S-1-5-32-559 -Member S-1-5-4").CombinedOutput(); err != nil {
+				t.Errorf("take INTERACTIVE out of Performance Log Users: %v: %s", err, out)
+			}
+		})
+	}
 	r := newUpdateRig(t, exe, map[string]string{
 		"check": checkScript + example("check.ps1"), "summary": strings.ReplaceAll(probe, "ROOT", root) + example("summary.ps1"),
 		"apply": "[IO.File]::WriteAllText('" + root + "\\applied.txt', $Env:PULLGATE_SHA)\r\nexit 0\r\n",
@@ -145,7 +160,7 @@ func TestWindowsCheckAndSummary(t *testing.T) {
 		t.Errorf("the summary has access that it must not have: %s", ask.Text)
 	}
 	for _, want := range []string{
-		"root=True", "policy=first", "end=ok", "temp=ok", "icacls=0", "virtual=True", "admin=False", "low=True", "privileges=SeChangeNotifyPrivilege",
+		"root=True", "policy=first", "end=ok", "temp=ok", "icacls=0", "virtual=True", "admin=False", "interactive=False", "perflog=False True", "low=True", "privileges=SeChangeNotifyPrivilege",
 		"token=denied", "listener=denied", "state=denied", "spool=denied", "write-root=denied", "write-state=denied",
 		"write-inbox=denied", "change-clone=denied", "change-token=denied", "write-tree=denied", "change-tree=denied", "delete-tree=denied", "write-script=denied",
 		"write-windows=denied", "write-public=denied", "wmi=no", // WMI refuses a caller with low integrity

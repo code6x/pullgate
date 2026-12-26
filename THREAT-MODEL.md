@@ -2517,8 +2517,10 @@ so a script that runs or parses a file of it may be taken over. Then:
 - *It has no rights to take.* It runs under a virtual account that exists
   only for this run, not under SYSTEM. The token has no administrator
   group, no privilege that helps to become another user (such as
-  `SeImpersonatePrivilege`), and low integrity. The agent checks the token
-  before it uses it. No account, or a token with more rights: the command
+  `SeImpersonatePrivilege`), and low integrity. Only the groups that
+  every user has (such as Users) and those of the logon itself stay on.
+  Every other group, such as Performance Log Users, only denies. The agent
+  checks the token before it uses it. No account, or a token with more rights: the command
   does not run, and nothing is asked.
 - *It cannot read the bot token, the deploy key, the configs, the state or
   the spool.* Their ACL has no entry for it, and pullgate adds none: the

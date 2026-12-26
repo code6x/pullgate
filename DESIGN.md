@@ -6522,11 +6522,16 @@ each run the agent makes a sandbox and removes it after:
   profile and no entry in the list of users, and nothing on the PC names
   its SID. No later run has the same one.
 - **A restricted token** of it: every privilege but
-  `SeChangeNotifyPrivilege` is removed, the groups of a logon at the PC
-  (INTERACTIVE and others) and Administrators only deny, and the integrity
-  is low. The agent reads the token back, and refuses one with another
-  user, another group, another privilege or a higher integrity. A group
-  counts also when it is disabled, unless it only denies.
+  `SeChangeNotifyPrivilege` is removed, and the integrity is low. Only
+  these groups stay on: Everyone, LOCAL, Authenticated Users, This
+  Organization, Users, and those of the logon itself (its logon SID, the
+  type of authentication, the domain of virtual accounts). Every other
+  group only denies: INTERACTIVE and the like, Administrators, and each
+  group of the PC that the account is in through another group (on some
+  PCs, INTERACTIVE is in Performance Log Users). The agent reads the token
+  back, and refuses one with another user, another group, another privilege
+  or a higher integrity. A group counts also when it is disabled, unless it
+  only denies.
 - **Its own folder**, `%SystemRoot%\Temp\pullgate-check-RANDOM`: SYSTEM and
   Administrators have full access, the account can only read, nobody else
   has access. It holds copies of the new and the old tree, the list of the
