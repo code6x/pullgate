@@ -5247,8 +5247,8 @@ empty for OK, `problems:` and the SHA-256 of the cleaned lines, or
 - A run after an apply sends no notice: the message of the apply shows
   its result. When that message is in the outbox of the first channel,
   the apply process writes its key as the one that the owner saw last
-  (`sent_key`, under the lock of the host check), unless a message of a
-  newer run went out before. When a newer run replaced the record
+  (`sent_key`, under the lock of the host check), unless the owner saw the
+  result of a newer run already (`sent_at` is the time of the run). When a newer run replaced the record
   meanwhile, its result stays unseen, also with the same problems as
   before. With
   `private_chats = true` on the first channel, it does so only when every
@@ -5259,6 +5259,11 @@ empty for OK, `problems:` and the SHA-256 of the cleaned lines, or
   has no approver on the first channel, or `listener.toml` does not list
   it), the next timer run runs the check again and sends what it finds
   then. Problems that are gone by that time are not sent.
+- One limit: the apply process waits at most 10 seconds for that lock.
+  When another check holds it longer, the record keeps what the owner saw
+  before: a result may come once more, or, when the owner saw the same
+  problems before an "OK" that could not be marked, they are not sent
+  again. `/doctor` and `pullgate status --host` still show them.
 - One limit with `private_chats = true`: root cannot see the chats. When
   the question did not reach the chat of one approver, the reply does not
   go there either, but its result counts as seen. That approver can read

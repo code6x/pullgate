@@ -740,10 +740,11 @@ func Message(ctx context.Context, r *Runner, name string, room int, start func(c
 // MarkShown records that the owner saw the result of seen last, in the
 // message of an apply, so the timer does not send it again (DESIGN.md
 // section 32). It takes the lock of the host check for at most 10 seconds;
-// without it the timer may send the same result once more. A newer run may
+// without it the record keeps what the owner saw before. A newer run may
 // have replaced the record meanwhile: its result then stays unseen, also
-// when the owner saw the same problems before this result. A message that
-// went out after the run of seen counts more, so then nothing changes.
+// when the owner saw the same problems before this result. The order is
+// that of the runs, not of the marks: SentAt gets the time of the run, and
+// when the owner saw a newer run already, nothing changes.
 func (r *Runner) MarkShown(ctx context.Context, seen *state.HostCheck) {
 	d := r.Dir()
 	until := time.Now().Add(10 * time.Second)
@@ -767,7 +768,7 @@ func (r *Runner) MarkShown(ctx context.Context, seen *state.HostCheck) {
 	if err != nil || rec.SentAt.After(seen.RunAt) {
 		return
 	}
-	rec.SentKey, rec.SentAt = seen.Key, r.now()
+	rec.SentKey, rec.SentAt = seen.Key, seen.RunAt
 	if err := d.SaveHostCheck(rec); err != nil {
 		r.Log.Warn("host check: could not mark the result as shown; the timer may send it once more", "err", err)
 	}

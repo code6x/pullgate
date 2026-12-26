@@ -49,6 +49,8 @@ type HostCheck struct {
 	Since time.Time `json:"since,omitempty"`
 	// SentKey is the key that the owner saw last: in a notice, or in the
 	// message of an apply.
+	// SentAt is when the notice was sent, or the time of the run that the
+	// message of the apply showed.
 	SentKey string      `json:"sent_key,omitempty"`
 	SentAt  time.Time   `json:"sent_at,omitempty"`
 	Notices []time.Time `json:"notices,omitempty"`

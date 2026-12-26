@@ -801,6 +801,41 @@ func TestOldProblemsAgainAfterAnOK(t *testing.T) {
 	}
 }
 
+// TestMarksInTheOrderOfTheRuns: two applies close together. The older one
+// marks its problems late, after the run of the newer one started. The OK of
+// the newer one still counts as seen last, in both orders of the marks, so
+// the same problems are sent when they come back.
+func TestMarksInTheOrderOfTheRuns(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		f := newFx(t, "")
+		one := func(name string, exit int, out string) *state.HostCheck {
+			f.now = f.now.Add(time.Second)
+			f.set(exit, out)
+			if _, err := f.r.AfterApply(context.Background(), name); err != nil {
+				t.Fatal(err)
+			}
+			return f.rec()
+		}
+		marks := []*state.HostCheck{one("config-repo", 1, "firewall rule missing\n"), one("other", 0, "")}
+		if late {
+			marks[0], marks[1] = marks[1], marks[0]
+		}
+		for _, m := range marks {
+			f.now = f.now.Add(time.Second)
+			f.r.MarkShown(context.Background(), m)
+		}
+		if rec := f.rec(); rec.SentKey != "" {
+			t.Fatalf("late %v: record %+v: the OK was seen last", late, rec)
+		}
+		f.later()
+		f.set(1, "firewall rule missing\n")
+		f.run()
+		if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "firewall rule missing") {
+			t.Fatalf("late %v: notices %q", late, n)
+		}
+	}
+}
+
 // TestLinesShowFirstFive: the message of an apply shows the first five
 // lines of the problems, and the count of all.
 func TestLinesShowFirstFive(t *testing.T) {
