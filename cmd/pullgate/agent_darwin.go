@@ -1,0 +1,259 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/gate"
+	"github.com/code6x/pullgate/internal/listener"
+	"github.com/code6x/pullgate/internal/macos"
+	"github.com/code6x/pullgate/internal/safedir"
+	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/state"
+	"github.com/code6x/pullgate/internal/telegram"
+)
+
+const (
+	fetchInterval = time.Minute     // between two fetches of an instance
+	pollInterval  = 2 * time.Second // between two looks at the spool
+	// The wait before the listener starts again: it doubles from the
+	// first to the second.
+	minRestart, maxRestart = 5 * time.Second, time.Minute
+)
+
+// agent runs every instance and the listener until ctx ends (DESIGN.md,
+// "macOS", "The service"). launchd starts it as root.
+func agent(ctx context.Context, root string, log *slog.Logger, out io.Writer) error {
+	if err := safedir.CheckParents(root, 0); err != nil {
+		return err
+	}
+	lock, err := (state.Dir{Path: root}).Lock(false)
+	if err != nil {
+		return fmt.Errorf("start the agent: %w. Fix: let only launchd start it (pullgate start)", err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err := initialize(root); err != nil {
+		return err
+	}
+	lc, err := loadListener(root)
+	if err != nil {
+		return err
+	}
+	token, err := lc.ReadToken(0)
+	if err != nil {
+		return err
+	}
+	owners, err := gate.ResolveOwners(lc.Updates.ListenerUser)
+	if err != nil {
+		return err
+	}
+	if err := listenerDir(filepath.Dir(lc.StateFile), owners); err != nil {
+		return err
+	}
+	// Every instance must load at the start: then its spool is there
+	// before the listener looks for it.
+	for i, name := range lc.Instances {
+		for _, other := range lc.Instances[:i] {
+			if other == name {
+				return fmt.Errorf("%s: instances: %q is listed twice. Fix: list each instance once", lc.Path, name)
+			}
+		}
+		e, err := loadGate(root, name, lc, log, out)
+		if err != nil {
+			return err
+		}
+		if err := e.Spool.Ensure(e.UID, e.Owners); err != nil {
+			return err
+		}
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	defer func() {
+		cancel()
+		wg.Wait()
+	}()
+	for _, name := range lc.Instances {
+		wg.Go(func() { runInstance(ctx, root, name, lc, log, out) })
+	}
+	wg.Go(func() { runListener(ctx, root, token, owners, log, out) })
+	log.Info("the agent runs", "version", version, "instances", lc.Instances)
+	for {
+		if f, ok := out.(*os.File); ok {
+			if err := macos.CapLog(f, logFile(root), macos.MaxLog); err != nil {
+				log.Warn("cut the log", "err", err)
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-time.After(time.Minute):
+		}
+	}
+}
+
+// listenerDir makes the state folder of the listener, which only its user
+// can use.
+func listenerDir(p string, o spool.Owners) error {
+	if err := os.Mkdir(p, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	f, err := os.OpenFile(p, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0) //nolint:gosec // a folder in the checked root
+	if err != nil {
+		return fmt.Errorf("the state folder of the listener: %w. Fix: remove %s", err, p)
+	}
+	defer func() { _ = f.Close() }()
+	return spool.FixMode(f, o.ListenerUID, o.ListenerGID, 0o700)
+}
+
+// due reports whether the time next has come. Both are times of the
+// clock: the time that Go measures stands still while a Mac sleeps. A
+// clock that was set back does not delay the next one.
+func due(now, next time.Time, interval time.Duration) bool {
+	return !now.Before(next) || next.Sub(now) > interval
+}
+
+func clock() time.Time { return time.Now().Round(0) }
+
+// runInstance takes the decisions and the requests of one instance, and
+// fetches once a minute. It reads the config again each time, as the
+// timer and the path unit do on Linux.
+func runInstance(ctx context.Context, root, name string, lc *config.Listener, log *slog.Logger, out io.Writer) {
+	log = log.With("instance", name)
+	files := spool.Dirs{Base: filepath.Join(root, "spool"), Name: name}
+	auto := state.Dir{Path: filepath.Join(root, "state", name)}.AutoFile()
+	var next time.Time
+	for ctx.Err() == nil {
+		wait := pollInterval
+		_, autoErr := os.Lstat(auto)
+		decided := files.HasInbox() || autoErr == nil
+		if fetch := due(clock(), next, fetchInterval) || files.HasCheck(); decided || fetch {
+			if fetch {
+				next = clock().Add(fetchInterval)
+			}
+			if err := step(ctx, root, name, lc, log, out, decided, fetch); err != nil && ctx.Err() == nil {
+				log.Error("the instance", "err", err)
+				wait = 10 * time.Second // not again and again for the same file
+			}
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(wait):
+		}
+	}
+}
+
+func step(ctx context.Context, root, name string, lc *config.Listener, log *slog.Logger, out io.Writer, decided, fetch bool) error {
+	e, err := loadGate(root, name, lc, log, out)
+	if err != nil {
+		return err
+	}
+	if decided {
+		if _, err := e.Apply(ctx); err != nil {
+			return fmt.Errorf("apply: %w", err)
+		}
+	}
+	if fetch {
+		e.Doctor = func(ctx context.Context) string { return publicDoctor(ctx, root, name) }
+		if _, err := e.Run(ctx); err != nil {
+			return fmt.Errorf("run: %w", err)
+		}
+	}
+	return nil
+}
+
+// runListener keeps "pullgate listen" running as the listener's user.
+func runListener(ctx context.Context, root, token string, o spool.Owners, log *slog.Logger, out io.Writer) {
+	wait := minRestart
+	for {
+		started := time.Now()
+		err := startListener(ctx, root, token, o, out)
+		if ctx.Err() != nil {
+			return
+		}
+		if time.Since(started) > maxRestart {
+			wait = minRestart
+		}
+		log.Error("the listener ended; it starts again", "err", err, "in", wait)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		wait = min(2*wait, maxRestart)
+	}
+}
+
+// startListener runs the listener once. It has no right of root: its own
+// user and group only, a clean environment, and no open file but its
+// pipes. The token goes through the pipe, which stays open: the listener
+// ends when it closes. It stays in the process group of the agent, which
+// launchd ends with the job.
+func startListener(ctx context.Context, root, token string, o spool.Owners, out io.Writer) error {
+	cmd := exec.CommandContext(ctx, binFile(root), "listen") //nolint:gosec // the installed pullgate
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	cmd.Dir = "/"
+	cmd.SysProcAttr = &syscall.SysProcAttr{Credential: &syscall.Credential{Uid: uint32(o.ListenerUID), Gid: uint32(o.ListenerGID), Groups: []uint32{}}} //nolint:gosec // checked ids
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 10 * time.Second
+	// Not the log itself: the listener could empty it.
+	w := struct{ io.Writer }{out}
+	cmd.Stdout, cmd.Stderr = w, w
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("start the listener: %w", err)
+	}
+	_, werr := io.WriteString(in, token+"\n")
+	err = cmd.Wait() // closes the pipe
+	return errors.Join(err, werr)
+}
+
+// listen is "pullgate listen": the Telegram listener, as its own user. It
+// reads the token from in, and ends when in closes: then the agent is
+// gone.
+func listen(ctx context.Context, root string, in io.Reader, log *slog.Logger) error {
+	if os.Geteuid() == 0 {
+		return errors.New("the listener must not run as root (rule 4). Fix: let the agent start it")
+	}
+	c, err := loadListener(root)
+	if err != nil {
+		return err
+	}
+	r := bufio.NewReaderSize(in, 4096)
+	line, err := r.ReadSlice('\n')
+	if err != nil {
+		return errors.New("no bot token came through the pipe. Fix: let the agent start pullgate listen")
+	}
+	token := string(bytes.TrimSpace(line))
+	if token == "" || strings.ContainsAny(token, " /\t") {
+		return errors.New("the bot token is not valid. Fix: put the token of BotFather in " + filepath.Join(root, "bot-token"))
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		_, _ = io.Copy(io.Discard, r)
+		cancel()
+	}()
+	l := &listener.Listener{Cfg: c, TG: telegram.New(c.APIURL, token), Log: log.With("step", "listen"), MacOS: true, NoUpdate: true}
+	if err := l.Load(); err != nil {
+		return err
+	}
+	l.Log.Info("listening", "instances", c.Instances)
+	return l.Run(ctx)
+}
