@@ -154,7 +154,7 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/spool/pullgate/_host/check` | as `NAME/check` above | the request of `/host` (section 32) |
 | `/var/lib/pullgate/_reboot/` | root, 0700 | the lock and the state (`state.json`, root, 0600) of `/reboot`: the open question, the marker with the boot ID, the last reboot (section 33) |
 | `/var/spool/pullgate/_reboot/` (and `_channels/N/_reboot/`) | as `NAME/` above | the outbox, inbox and check request of `/reboot` |
-| `/var/lib/pullgate-listener/alive` | the listener user, 0600 | written after a good poll of Telegram, at most once a minute; root reads only its time, for the heartbeat (section 32) |
+| `/var/lib/pullgate-listener/alive` | the listener user, 0600 | written after a good contact of the channel with its service (for channel-telegram, a good poll), at most once a minute; root reads only its time, for the heartbeat (section 32) |
 | the files of `heartbeat_url_file` and `heartbeat_fail_url_file` | root, 0600 | one https URL each: a secret (section 32) |
 | `/usr/local/bin/.pullgate.prev` | root | the old binary during an update (a hard link) |
 
@@ -575,7 +575,7 @@ back the messages of the others.
 
 **Receipts** (the listener writes, root reads and removes). For each
 outbox file it handled, the listener writes `receipts/NAME`, where NAME
-is the name of the outbox file: `sent\n` when Telegram took the message,
+is the name of the outbox file: `sent\n` when the service of the channel took the message,
 `failed\n` when it removed the file without a send (it could not read or
 parse it, Telegram refused it for good, or it was a day old and no chat
 got it). It writes
@@ -809,7 +809,7 @@ a regular file, the exact form, an approver of the instance; any other
 file is removed and does nothing):
 
 - `pause`: if there is no pause file, root writes one with the reason
-  `paused from Telegram at TIME` (the prefix `state.TelegramPause`; no
+  `paused from the channel at TIME` (the prefix `state.ChannelPause`; no
   other reason starts with it). A pause file that is there is never
   changed, so that a pause that pullgate or root set keeps its reason. The
   pause is never rate-limited; its reply goes out at most once a minute.
@@ -852,7 +852,9 @@ that they cannot undo a safety stop:
 
 - `resume`: root lifts the pause only if the pause file is one that
   `/pause` wrote: a regular file of root, with one link, of exactly one
-  line `paused from Telegram at YYYY-MM-DD HH:MM UTC`. A pause by pullgate
+  line `paused from the channel at YYYY-MM-DD HH:MM UTC`, or the line
+  `paused from Telegram at YYYY-MM-DD HH:MM UTC` that older versions
+  wrote (an older pullgate does not lift the new line). A pause by pullgate
   itself (a cut-off apply), by root (`pullgate status --pause`) or with
   any other text stays, and the reply says to run `pullgate status NAME
   --resume` as root. `/resume` never ends the broken state (section 10).
@@ -1034,7 +1036,7 @@ them are fixed by a new commit. So the instance becomes broken instead:
   asked with the warning.
 - The broken state never ends by itself. It does not stop a pause: a
   pause file still stops everything. Root ends it with `pullgate status
-  NAME --resume`. No command from Telegram can end it.
+  NAME --resume`. No command from the channel can end it.
 - During a fix forward, `PULLGATE_FAILED_SHA` is the failed SHA.
 - When it starts, every question asked before is dropped (the open one
   is closed in the chat), so no tap on a question without the warning
@@ -1802,7 +1804,7 @@ bootstrap takes it too, section 17), reads the
 approvals as in section 9 (code with a constant-time compare, time, once),
 and takes the version and the SHA-256 **from its own state**. Skip: a reply,
 nothing else. Apply, forward only (the version must be newer than its
-own; never an older one from Telegram):
+own; never an older one from the channel):
 
 1. Write `in_progress` (synced). Get the three files of the release
    X.Y.Z again through the release source, as above. An error installs
@@ -3609,21 +3611,31 @@ apply more.
 
 ```toml
 [promotion]
-from = "test-host"  # required: a GitHub deployments environment of the same repo
+from = "test-host"  # required: for sink-github, a GitHub deployments environment of the same repo
 min_age = "0s"      # optional, default 0s: no wait after the success there
-sink = "github"     # optional: the [[sink]] that answers; default the one of sink-github
+sink = "github"     # optional: the [[sink]] that answers; the default is below
 ```
 
 **The config.** The block needs a sink that answers the optional
 `promotion` operation of the sink contract (section 28). sink-github
-does. `sink` names that `[[sink]]`. Without `sink`, it is the one
-`[[sink]]` of `code6x.pullgate/sink-github`, or the old `[github]` block
-(it maps to that sink, section 22); none, or two of them, is a config
-error. The sink uses its own `repository`, `api_url` and `secret_file`:
+does. `sink` names that `[[sink]]`. Without `sink`:
+
+- the one `[[sink]]` of `code6x.pullgate/sink-github`, or the old
+  `[github]` block (it maps to that sink, section 22), also when other
+  sinks are there. Two sinks of sink-github are a config error.
+- With no sink of sink-github: the one sink that is not
+  `code6x.pullgate/sink-http`, which has no `promotion`. More than one
+  such sink, or none, is a config error. pullgate does not call
+  `describe` to load a config, so a sink taken this way may not answer
+  `promotion`: then every tip waits, and `pullgate doctor` reports it.
+  The log lines "promoted" and "waiting for promotion", and `pullgate
+  doctor`, name the sink that the rule asks.
+
+sink-github uses its own `repository`, `api_url` and `secret_file`:
 the rule reads the same repo with the same token as the posts.
 Deployments: read, which the token of section 22 has already, is enough.
-`from` has the rules of `[github] environment`, and must not be the
-`environment` of the sink's settings (this instance's own).
+`from` has the rules of `[github] environment`. For sink-github it must
+not be the `environment` of the sink's settings (this instance's own).
 
 **The call.** In each check, root calls the plugin of the sink with the
 operation `promotion`, as the sink's user (section 27; the old `[github]`
@@ -3702,8 +3714,9 @@ promotion" and stops. No `check`, no `summary`, no question, no notice:
 nothing new runs for a commit that may never be asked. A `/check` gets a
 reply that says why. The next run looks again.
 
-GitHub not reachable, a timeout, a `5xx`, a `429`, a redirect, or any
-answer that pullgate cannot read: the tip **waits** (fail closed). A
+No answer from the sink (for sink-github: GitHub not reachable, a timeout,
+a `5xx`, a `429`, a redirect), or any answer that pullgate cannot read:
+the tip **waits** (fail closed). A
 refused token (`401`, a `403` that is not a rate limit, `404`) gives the
 once-a-day log line and notice (the time of the last one is in
 `/var/lib/pullgate/NAME/promotion-refused`); sink-github's own alert for
@@ -3720,7 +3733,9 @@ block):
 - `waiting: no success of SHA in FROM yet`;
 - `waiting: success of SHA in FROM since TIME; asks after TIME`;
 - `waiting: FROM had a failure at TIME after the success of SHA`;
-- `waiting: GitHub not reachable (REASON)`: the reason of the sink, cleaned;
+- `waiting: no verdict from the sink NAME (REASON)`: the sink of the config,
+  and its reason, cleaned (`state.json` keeps the status `waiting-github`,
+  the name of older versions);
 - `promoted at TIME: SHA, success in FROM since TIME`.
 
 The question has one more head line: "Promoted from FROM: success since
@@ -3742,8 +3757,8 @@ failure is gone from GitHub later: only a newer commit with a success in
 again: T still waits while the failure is in `from`. A tap that comes between the failure
 on GitHub and the next run still applies: the window is one run interval
 (and longer while the instance is paused or off, when `run` stops early;
-`apply` does nothing then either). GitHub not
-reachable while a question is open changes nothing: the question stays.
+`apply` does nothing then either). No answer
+from the sink while a question is open changes nothing: the question stays.
 
 `pullgate apply` makes no promotion call. It still sends its deployment
 posts (section 22). A GitHub outage never blocks a tap.
@@ -5310,8 +5325,9 @@ and alerts on silence.
   the file of the old listener is still fresh). The listener writes this file
   (`alive`, next to its state file, or the state file's name with
   `.alive` added when the state file is itself named `alive`; mode 0600)
-  after a good poll of
-  Telegram, at most once a minute; root reads only its time, and its owner
+  after a good contact of
+  the channel with its service (for channel-telegram, a good poll of
+  Telegram), at most once a minute; root reads only its time, and its owner
   must be the listener user.
 - **No ping** after problems, a failed check, or a dead listener: the
   silence is the alert. With `heartbeat_fail_url_file`, pullgate pings
@@ -5969,7 +5985,7 @@ repo = "git@github.com:example-org/config-repo.git"
 - **The question** starts with a fixed line before the add:
 
   ```
-  ⚠ asked from Telegram: the fields came from a message of owner, not from a file of root
+  ⚠ asked from the chat: the fields came from a message of owner, not from a file of root
   ⚠ add example-app: example-org/example-recipe v1.2.3 (its setup and apply run as root)
   ```
 

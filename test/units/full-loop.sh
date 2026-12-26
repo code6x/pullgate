@@ -1495,8 +1495,8 @@ EOF
 	printf '%s\n' "$q" | grep -q -F "verify-gh passed" || err "the add question does not show the verifier result"
 	[ "$(grep -c -F 'attestation verify' "$out/gh-calls" || true)" -gt "$gh_before" ] || err "the kept gh did not check the recipe of the add"
 	printf '%s\n' "$q" | grep -q -F "A local repo: no deploy key." || err "the add question does not say what key it uses"
-	if printf '%s\n' "$q" | grep -q -F "asked from Telegram"; then
-		err "a request of root is shown as from Telegram"
+	if printf '%s\n' "$q" | grep -q -F "asked from the chat"; then
+		err "a request of root is shown as from the chat"
 	fi
 	added example-file
 	[ -f /etc/pullgate/add/example-file.toml.done ] || err "the done request was not marked done"
@@ -1525,7 +1525,7 @@ EOF
 		journalctl --no-pager -o cat -u pullgate-add.service -u pullgate-listen.service | tail -n 40 || true
 		die "no add question for /add with fields reached the fake Telegram"
 	fi
-	grep -F "add <b>example-chat</b>" "$texts" | grep -q -F "⚠ asked from Telegram" || err "the question of /add with fields has no Telegram line"
+	grep -F "add <b>example-chat</b>" "$texts" | grep -q -F "⚠ asked from the chat" || err "the question of /add with fields has no chat line"
 	added example-chat
 	# 13c. replace = true: an instance with its own apply script moves to
 	# the recipe. First the instance, set up by hand, with one applied

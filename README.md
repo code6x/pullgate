@@ -596,7 +596,7 @@ prints is the folder of the recipe.
   `/usr/local/lib/pullgate/gh/VERSION/gh`, checked against its recorded
   SHA-256 before it runs. A `/usr/bin/gh` that another user can change
   stops the fetch. The output says which gh it uses. On a host with no
-  gh and no kept copy, send `/update` in Telegram (its check of the next
+  gh and no kept copy, send `/update` in the channel (its check of the next
   release keeps the pinned gh, no root shell), or now, as root, run
   `install.sh --check-only --reinstall` (it keeps the pinned gh and
   installs nothing).
@@ -1037,8 +1037,8 @@ chat may not set `replace`, and may not name `deploy_key`, `known_hosts`
 or a local repo (paths of root's files): for those, root writes a request
 file. If
 anything is wrong, a "❌ Not taken" message says why and nothing is kept.
-Else the question comes as above, with a first line `⚠ asked from
-Telegram`. Skip or expiry removes the request; send it again to ask
+Else the question comes as above, with a first line `⚠ asked from the
+chat`. Skip or expiry removes the request; send it again to ask
 again.
 
 **The risk:** whoever controls the Telegram account of an approver with
@@ -1515,20 +1515,26 @@ On the real host, in `/etc/pullgate/NAME.toml`:
 [promotion]
 from = "test-host"  # the environment of the test host
 min_age = "0s"      # optional, default 0s: ask at once after the success there
-# sink = "github"   # optional: the [[sink]] that answers; default the one of sink-github
+# sink = "github"   # optional: the [[sink]] that answers
 ```
 
-Without `sink`, the instance must have exactly one sink of
-`code6x.pullgate/sink-github`. With two, name one. Another sink can answer
-too, when its plugin has the operation `promotion`; trust it as you trust
-the test host, because it decides when a commit is asked.
+Without `sink`, pullgate takes the one sink of
+`code6x.pullgate/sink-github`, also when other sinks are there. With two of
+them, name one. With none of them, it takes the one sink that is not
+`code6x.pullgate/sink-http` (sink-http cannot answer). With more than one
+such sink, name one. Another sink can answer too, when its plugin has the
+operation `promotion`; trust it as you trust the test host, because it
+decides when a commit is asked. Set `sink` when the instance has a sink
+that pullgate does not ship: else a change of the `[[sink]]` blocks can
+change which one decides. `pullgate doctor` and the log name it. A sink without that operation makes every
+commit wait, and `pullgate doctor` says so.
 
 - A run asks about the tip only when the environment `from` has a
   deployment of **this exact commit** with `success`, and **no `failure`
   and no `error`** of any deployment there since that success. Until then
   the run logs "waiting for promotion" and does nothing else: no check, no
   summary, no question. The next run looks again.
-- **GitHub not reachable**, a rate limit, an answer that pullgate
+- **No answer from the sink** (GitHub not reachable, a rate limit), an answer that pullgate
   cannot read, or a sink plugin that fails: the commit waits. A refused token gives a notice once a
   day.
 - A failure in `from` while the question is open **closes the
@@ -1783,8 +1789,9 @@ heartbeat_fail_url_file = "/etc/pullgate/heartbeat-fail-url"  # optional
   journal, `status`, `doctor` or Telegram; it logs only its host name.
 - pullgate pings the URL (HTTPS GET, 10 seconds, no body, no redirects)
   after a run that ended with exit 0, **and** only while the listener is
-  alive: `pullgate-listen.service` is active, and its last good poll of
-  Telegram is less than 10 minutes old.
+  alive: `pullgate-listen.service` is active, and the last good contact of
+  the channel with its service (for Telegram, a good poll) is less than 10
+  minutes old.
 - On problems, a failed check or a dead listener it does not ping, so the
   watcher alerts. With `heartbeat_fail_url_file` it pings that URL then,
   for services that take an explicit fail ping.

@@ -54,7 +54,7 @@ const DefaultUser = "pullgate-sink"
 const Owner = "code6x.pullgate/"
 
 // HTTP is the ID of sink-http.
-const HTTP = Owner + "sink-http"
+const HTTP = config.HTTPSinkPlugin
 
 // GitHub is the ID of sink-github. It must be config.LegacyGitHubPlugin.
 const GitHub = Owner + "sink-github"

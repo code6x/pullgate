@@ -971,7 +971,7 @@ func (a *Adder) ask(st *State, f *File, pv *bootstrap.Preview, key, hash string,
 	}
 	now := a.now()
 	if a.FromTelegram(f.Path) {
-		// The Telegram line names who sent the fields, from root's
+		// The chat line names who sent the fields, from root's
 		// record of the take, not who sent a later /add.
 		by = []string{"an unknown approver"}
 		if m, ok := st.FromChat[f.Request.Name]; ok && m.SHA256 == f.SHA256 {
