@@ -1,3 +1,5 @@
+//go:build unix
+
 package verifygh
 
 import (
@@ -97,7 +99,7 @@ func TestRunKillsTheProcessGroup(t *testing.T) {
 func TestRunGroup(t *testing.T) {
 	dir := testgit.PrivateDir(t)
 	pg := filepath.Join(dir, "pg")
-	if err := os.WriteFile(pg, []byte("#!/bin/sh\ncut -d' ' -f5 /proc/$$/stat\n"), 0o700); err != nil {
+	if err := os.WriteFile(pg, []byte("#!/bin/sh\nps -o pgid= -p $$\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	mine := strconv.Itoa(syscall.Getpgrp())

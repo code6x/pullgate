@@ -206,7 +206,7 @@ func (r Report) Body() string {
 		}
 	}
 	b.WriteString("\n## Move the pin\n\n")
-	b.WriteString("Follow docs/releasing.md, \"Move the pinned gh\": change `gh_version`, `gh_sha256_amd64` and `gh_sha256_arm64` in `install.sh` together, check each tarball with `gh attestation verify --repo cli/cli` yourself, and run the tests. Do not copy the SHA-256s above without your own check.\n")
+	b.WriteString("Follow docs/releasing.md, \"Move the pinned gh\": change `gh_version`, `gh_sha256_amd64` and `gh_sha256_arm64` in `install.sh` together, check each tarball with `gh attestation verify --repo cli/cli` yourself, and run the tests. Do not copy the SHA-256s above without your own check. Move the pin in `install-macos.sh` too: the version, and the SHA-256s of its two macOS zip files.\n")
 	return b.String()
 }
 

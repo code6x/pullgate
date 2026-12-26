@@ -12,6 +12,9 @@ goes into core and what goes into a recipe.
 - `cmd/pullgate/` - the one binary. Subcommands: `run`, `listen`, `apply`,
   `status`, `doctor`, `bootstrap`, `update`, `reboot`, `add`, `units`, `recipe`,
   `instances`, `approver`, `channel-wake`, `version`.
+- `cmd/macos-build/` - a tool of CI and the release, not shipped: the patch
+  of Go for the Intel build of macOS, and the check of its symbols. Its code
+  is in `internal/macosbuild/` (docs/releasing.md, "The macOS builds").
 - `cmd/gh-pin-check/` - a CI tool, not shipped: the monthly check of the
   gh that `install.sh` pins (`.github/workflows/gh-pin.yml`). Its code is
   in `internal/ghpin/`.
@@ -113,6 +116,11 @@ goes into core and what goes into a recipe.
 - `install.sh` - installs or updates a release on a host, after its checks
   (DESIGN.md section 16). Its tests are `install_linux_test.go`, at the
   root. CI runs a pinned ShellCheck on it.
+- `install-macos.sh` - installs, updates and removes a release on a Mac
+  (DESIGN.md, "macOS"). Its tests are in
+  `cmd/pullgate/agent_darwin_test.go` (build tag `e2e`, in CI on two Macs).
+- `contrib/macos/build.sh` - builds and packs both macOS programs, for the
+  release and CI.
 - `test/e2e/` - the end-to-end test. Build tag `e2e`.
 - `docs/database-migrations.md` - how to change a database through
   pullgate (the `migrate` recipe).

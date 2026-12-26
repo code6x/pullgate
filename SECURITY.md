@@ -35,7 +35,7 @@ gets around a defense of a threat that the file lists: in
   check user), gets root through pullgate (SYSTEM on Windows);
 - the bot token, a deploy key or another secret shows in a message, a log
   or an error;
-- `install.sh`, `install.ps1` or `/update` installs a file that is not
+- `install.sh`, `install-macos.sh`, `install.ps1` or `/update` installs a file that is not
   from a real release.
 
 The threat model also says what is left open: under "Left" or "What is
@@ -51,7 +51,8 @@ older version.
 
 To get it, update. On Linux, use
 [`/update`](README.md#update-pullgate-update), or run `install.sh` by hand
-([README](README.md#install-on-linux)). On Windows, use
+([README](README.md#install-on-linux)). On macOS, run `install-macos.sh`
+([README](README.md#update-pullgate-on-a-mac)). On Windows, use
 [`install.ps1`](README.md#update-or-remove).
 
 A release that fixes a security problem has a `Security` section in its

@@ -42,6 +42,8 @@ const usage = `usage: pullgate COMMAND (as root, with sudo)
                  /Library/pullgate stay
   doctor [NAME]  check the setup: one line per check, exit 1 on a problem
   status NAME [--ask-again] [--pause] [--resume]
+  verify-release --file FILE --bundle FILE --sha256 HEX --gh PATH
+                 check a release archive of pullgate (install-macos.sh)
   agent          run the instances and the listener (launchd starts it)
   listen         the Telegram listener, as its own user (the agent starts it)`
 
@@ -49,7 +51,12 @@ func main() {
 	// pullgate sets the mode of its own files itself. 022 is what the
 	// owner's apply command expects (DESIGN.md section 11).
 	syscall.Umask(0o022)
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	sigs := []os.Signal{syscall.SIGTERM}
+	// install-macos.sh ignores Ctrl-C while it swaps the program.
+	if !signal.Ignored(syscall.SIGINT) {
+		sigs = append(sigs, syscall.SIGINT)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), sigs...)
 	defer stop()
 	if err := runMacOS(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		_, _ = fmt.Fprintln(os.Stderr, "pullgate:", err)
@@ -73,7 +80,7 @@ func runMacOS(ctx context.Context, args []string, out, errOut io.Writer) error {
 			return errors.New("unexpected arguments. Fix: let the agent start pullgate listen")
 		}
 		return listen(ctx, macRoot, os.Stdin, log)
-	case "install-binary", "setup", "start", "stop", "doctor", "status", "agent":
+	case "install-binary", "setup", "start", "stop", "doctor", "status", "agent", "verify-release":
 	default:
 		return fmt.Errorf("%q is not a command. Fix: run pullgate --help", cmd)
 	}
@@ -92,6 +99,8 @@ func runMacOS(ctx context.Context, args []string, out, errOut io.Writer) error {
 			return errors.New("unexpected arguments. Fix: run pullgate doctor [NAME]")
 		}
 		return doctorMacOS(ctx, macRoot, rest, out)
+	case "verify-release":
+		return verifyRelease(ctx, rest, out)
 	case "status":
 		return status(macRoot, rest, log, out)
 	}
@@ -117,8 +126,11 @@ func runMacOS(ctx context.Context, args []string, out, errOut io.Writer) error {
 		if err := agentJob(macRoot).Start(ctx); err != nil {
 			return err
 		}
-		_, err = fmt.Fprintln(out, "Started. pullgate also starts at each boot. Its log: "+logFile(macRoot))
-		return err
+		// The agent runs. A lost terminal must not look like a failed start:
+		// install-macos.sh would put the old version back.
+		signal.Ignore(syscall.SIGPIPE)
+		_, _ = fmt.Fprintln(out, "Started. pullgate also starts at each boot. Its log: "+logFile(macRoot))
+		return nil
 	case "stop":
 		if err := agentJob(macRoot).Stop(ctx); err != nil {
 			return err
@@ -141,7 +153,7 @@ func agentJob(root string) macos.Job {
 var folders = []struct {
 	name string
 	mode os.FileMode
-}{{".", 0o755}, {"bin", 0o755}, {"gh", 0o755}, {"state", 0o711}, {"spool", 0o755}, {"log", 0o700}, {"tmp", 0o700}}
+}{{".", 0o755}, {"bin", 0o755}, {"state", 0o711}, {"spool", 0o755}, {"log", 0o700}, {"tmp", 0o700}}
 
 // initialize makes the folders. One that is there already must be safe;
 // only its mode is set again.
