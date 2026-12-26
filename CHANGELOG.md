@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.19.0](https://github.com/code6x/pullgate/compare/v0.18.0...v0.19.0) (2026-12-26)
+
+
+### Features
+
+* pullgate runs on macOS, with launchd ([#255](https://github.com/code6x/pullgate/issues/255)) ([a892ede](https://github.com/code6x/pullgate/commit/a892ede5fb7450f303a9e61d987978d367c0af81))
+
+
+### Bug Fixes
+
+* names in another letter case, as the volumes of macOS and Windows take them ([#260](https://github.com/code6x/pullgate/issues/260)) ([e936837](https://github.com/code6x/pullgate/commit/e93683725a578a461548a366b77fb670dd378c21))
+* **recipes:** the ansible drift report has names as the repo writes them, and works with two playbooks ([#258](https://github.com/code6x/pullgate/issues/258)) ([ba81f1b](https://github.com/code6x/pullgate/commit/ba81f1b98c8f7ede1932c18d7c3a3a76812286c4))
+* **update:** a wrong proxy setting is refused at the start, and the owner learns which one ([#259](https://github.com/code6x/pullgate/issues/259)) ([2dc9f8d](https://github.com/code6x/pullgate/commit/2dc9f8db5074871800bceef3ca0f2c9f41ffc7d2))
+
 ## [0.18.0](https://github.com/code6x/pullgate/compare/v0.17.0...v0.18.0) (2026-12-26)
 
 

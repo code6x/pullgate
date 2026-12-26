@@ -6369,6 +6369,8 @@ root and no host, and it prints every problem it finds. In this order:
    absolute path or a word like `none`; a text with 20 letters and digits in
    a row that look random (upper case, lower case and digits, mixed) is
    refused under any key but those of a `[[passkey]]`, which are public.
+   The names of the keys are looked at in the same way, and the escapes of
+   TOML are resolved first.
    `deploy_key`, `known_hosts` and each `..._file` must be a clean absolute
    path, and not below a folder where other users write (`/tmp`, `/home`,
    `/dev` ...); a `..._file` in the `settings` of a plugin is left to the
@@ -6390,10 +6392,14 @@ root and no host, and it prints every problem it finds. In this order:
    repo has a `deploy_key` and a `known_hosts`. `known_hosts` is always
    `/etc/pullgate/NAME.known_hosts`: the file `NAME.known_hosts` of the
    folder is what goes there, and it must have a line for the host and port
-   of the url. A `deploy_key` in `/etc/pullgate` ends with `.key`; instances
+   of the url (for a port that is not 22, `[host]:port`; ssh would also take
+   a line without the port). A line is read as ssh reads it, and one with
+   another character than plain ASCII is refused: it could show one key
+   here and give ssh another one. A `deploy_key` in `/etc/pullgate` ends with `.key`; instances
    of one repo may share one. Each path of a command in the folder of the
    recipes is in the folder of the project and version that
-   `NAME.recipe.toml` names. A test server (`test_server`, an `api_url` with
+   `NAME.recipe.toml` names; the path of a plugin, and a command of
+   `listener.toml`, is in the folder of any recipe that the folder names. A test server (`test_server`, an `api_url` with
    `http://`) is refused.
 
 `mode = "auto"`, an empty `watch`, and a recipe that no command uses are
