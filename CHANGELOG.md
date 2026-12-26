@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.17.0](https://github.com/code6x/pullgate/compare/v0.16.0...v0.17.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* need git 2.32 or newer (update git before pullgate), and name a systemd older than 239 ([#245](https://github.com/code6x/pullgate/issues/245))
+
+### Features
+
+* **channel:** a [[channel]] can name any plugin of the type channel ([#246](https://github.com/code6x/pullgate/issues/246)) ([0c5c973](https://github.com/code6x/pullgate/commit/0c5c9736262a8ae360aca5fa9436d71fc2665978))
+* **host-check:** /host on Telegram shows the last result ([#241](https://github.com/code6x/pullgate/issues/241)) ([496559a](https://github.com/code6x/pullgate/commit/496559aef3ec4e15a54e5eaaab588a9a12b0cc4a))
+
+
+### Bug Fixes
+
+* **host-check:** each apply takes only its own result, and seen means sent ([#240](https://github.com/code6x/pullgate/issues/240)) ([ee209a3](https://github.com/code6x/pullgate/commit/ee209a3efd04caf99708776252ca1e63181788c2))
+* **host-check:** run a cut check again, and ping only with an alive file of this boot ([#238](https://github.com/code6x/pullgate/issues/238)) ([0fbdb9d](https://github.com/code6x/pullgate/commit/0fbdb9db3b785535873619c745a38ec9d8d21eef))
+* **host-check:** the first run of a new instance waits for a host check and a reboot ([#236](https://github.com/code6x/pullgate/issues/236)) ([2fb6f0b](https://github.com/code6x/pullgate/commit/2fb6f0ba4fea541140b94f961e9d2dcc1de35b61))
+* **message:** a long error keeps its end, with the reason and the fix ([#247](https://github.com/code6x/pullgate/issues/247)) ([a40cfae](https://github.com/code6x/pullgate/commit/a40cfae57e16a228dd274ff1c2171822db8944f8))
+* need git 2.32 or newer (update git before pullgate), and name a systemd older than 239 ([#245](https://github.com/code6x/pullgate/issues/245)) ([13a1be8](https://github.com/code6x/pullgate/commit/13a1be85b9f623a085b5c89eee32af8d2160f155))
+* **promotion:** any sink can answer promotion, and core texts say "the channel" ([#243](https://github.com/code6x/pullgate/issues/243)) ([6a6f607](https://github.com/code6x/pullgate/commit/6a6f607af70659dee1c6c2a3c837b9c9b3f087be))
+
 ## [0.16.0](https://github.com/code6x/pullgate/compare/v0.15.0...v0.16.0) (2026-12-25)
 
 
