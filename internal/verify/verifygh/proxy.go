@@ -1,11 +1,12 @@
 package verifygh
 
 import (
-	"fmt"
 	"net/url"
 	"os"
 	"slices"
 	"strings"
+
+	"github.com/code6x/pullgate/internal/source/sourcegithub"
 )
 
 // proxyEnv is the proxy of the environment of this process, for gh. It
@@ -25,8 +26,8 @@ func proxyEnv(getenv func(string) string) ([]string, error) {
 	} {
 		for _, n := range names {
 			if v := getenv(n); v != "" {
-				if names[0] != "no_proxy" && !proxyURL(v) {
-					return nil, fmt.Errorf("%s is not a proxy URL. Fix: set it to http://HOST:PORT (or socks5h://HOST:PORT) in the environment, with each special character of a login as %%XX, or remove it", n)
+				if names[0] != "no_proxy" && sourcegithub.ProxyURL(v) == nil {
+					return nil, sourcegithub.BadProxy{Name: n}
 				}
 				out = append(out, names[0]+"="+v)
 				break
@@ -36,18 +37,11 @@ func proxyEnv(getenv func(string) string) ([]string, error) {
 	return out, nil
 }
 
-// proxyURL says if v is a proxy URL with nothing after the host, as Go
-// reads it: a login that is not escaped would end up in the host or the
-// path.
-func proxyURL(v string) bool {
-	if !strings.Contains(v, "://") {
-		v = "http://" + v
-	}
-	u, err := url.Parse(v)
-	if err != nil || u.Hostname() == "" || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || strings.Contains(v, "#") {
-		return false
-	}
-	return u.Scheme == "http" || u.Scheme == "https" || u.Scheme == "socks5" || u.Scheme == "socks5h"
+// CheckProxy says if the proxy of the environment can be used: the error
+// is a sourcegithub.BadProxy.
+func CheckProxy() error {
+	_, err := proxyEnv(os.Getenv)
+	return err
 }
 
 // hideProxy removes the user and the password of a proxy URL of env from

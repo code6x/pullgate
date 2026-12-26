@@ -2,6 +2,8 @@ package sourcegithub
 
 import (
 	"context"
+	"encoding/base64"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -185,15 +187,62 @@ func TestEnvProxy(t *testing.T) {
 			t.Errorf("%s: %v %v, want %q", tt.name, got, err, tt.want)
 		}
 	}
-	// A proxy URL that does not parse is an error, never a direct
-	// connection, and the error does not show it.
-	_, err := envProxy(func(k string) string {
-		if k == "https_proxy" {
-			return "ftp://user:secret@p.example"
+	for _, good := range []string{"proxy.example:3128", "http://u:p%40x@proxy.example:3128/", "socks5h://proxy.example:1080", "http://[::1]:3128",
+		"http://proxy_1.example", "http://192.0.2.1:65535", "https://u@proxy.example:443", "http://прокси.example:3128",
+		"http://ftp.example:3128", "ftpproxy.example:3128", "http://[fe80::1%25example0]:3128", "http://u:p%7F@proxy.example:3128", "http://प्रॉक्सी.example:3128"} {
+		if ProxyURL(good) == nil {
+			t.Errorf("%q is refused", good)
 		}
-		return ""
-	})(req("https://github.com/x"))
-	if err == nil || strings.Contains(err.Error(), "secret") {
-		t.Fatalf("a bad proxy: %v", err)
+	}
+	// A value that is no plain proxy URL is an error, never a direct
+	// connection, and never a proxy with a part of the login as its host.
+	// The error names the variable and does not show the value.
+	for _, name := range []string{"https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"} {
+		for _, bad := range []string{"ftp://made-up-user:12@proxy.example", "http://made-up-user:12/34@proxy.example:3128", "made-up-user:12/34@proxy.example:3128",
+			"http://made-up-user:12?4@proxy.example:1", "http://made-up-user:12?@proxy.example:1", "http://made-up-user:12#4@proxy.example:1", "http://made-up-user:p%zz@proxy.example:1",
+			"http://made-up-user:12\\34@proxy.example:1", "http://made-up-user:12:3128", "http://proxy.example:3128/made-up-user", "http://:3128", "http://",
+			// Go takes these, and curl does not: it prints them, or goes out
+			// with no proxy.
+			"http://made-up-user:p@12@proxy.example:1", "socks5h://made-up-user:p12:1080", "http://made-up-user:p%0012@proxy.example:1", "http://made-up-user%0a:p@proxy.example:1",
+			"made-up-user:p12@ftp.example:3128", "made-up-user:p12@SMTP.example:3128", "made-up-user:p12@proxy.example:", "http://proxy.example:",
+			"http://made-up-user;p,proxy.example:1", "http://made-up-user：p＠proxy.example:1", "http://[made-up-user]:1", "http://made-up-user:p12@[fe80::1%25abcdefghijklmnop]:1",
+			"http://proxy.example:70000", "http://proxy.example:0"} {
+			got, err := envProxy(func(k string) string {
+				if k == name {
+					return bad
+				}
+				return ""
+			})(req("https://github.com/x"))
+			if got != nil || !errors.Is(err, BadProxy{Name: name}) || strings.Contains(err.Error(), "made-up-user") || strings.Contains(err.Error(), "12") {
+				t.Errorf("%s=%q: %v, %v", name, bad, got, err)
+			}
+		}
+	}
+}
+
+// The error of a refused CONNECT has the status of the proxy and not its
+// text: that text could hold the login that the request has.
+func TestProxyAnswerIsNotShown(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer func() { _ = c.Close() }()
+		_, _ = c.Write([]byte("HTTP/1.1 407 bad " + r.Header.Get("Proxy-Authorization") + "\r\n\r\n"))
+	}))
+	defer srv.Close()
+	for _, k := range []string{"HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("https_proxy", "http://made-up-user:made-up-pass@"+strings.TrimPrefix(srv.URL, "http://"))
+	resp, err := (&Impl{Proxy: true}).get(context.Background(), false, "https://github.com/x", 10, "")
+	if err == nil {
+		_ = resp.Body.Close()
+	}
+	login := base64.StdEncoding.EncodeToString([]byte("made-up-user:made-up-pass"))
+	if err == nil || !strings.Contains(err.Error(), "the proxy answered HTTP 407") || strings.Contains(err.Error(), login) || strings.Contains(err.Error(), "made-up") {
+		t.Fatalf("got %v", err)
 	}
 }
