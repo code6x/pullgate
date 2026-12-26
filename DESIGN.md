@@ -6403,6 +6403,62 @@ What it cannot check without the host: the owner and mode of the files,
 that a program or a secret is there, the `settings` of a sink or channel
 (the plugin checks them), and that the recipe passes its checks.
 
+## 36. A host from its folder (`pullgate bootstrap --from-repo`)
+
+`pullgate bootstrap --from-repo URL [--repo-dir DIR]` sets up a host from
+the folder of section 35 (`internal/bootstrap/fromrepo.go`). Root starts it
+by hand. It is the only command that takes config from a repo; no unit and
+no message starts it, so rule 1 holds for every run of the gate.
+
+1. **Read.** Root makes `/etc/pullgate/_host-repo.key` and
+   `_host-repo.known_hosts` for an ssh URL (`_` starts no instance name),
+   fetches the tip of the branch into a temporary folder with the git of
+   section 6, exports only DIR, and checks it with `hostfolder.Parse`. A
+   problem ends the run. With `--commit SHA` the tip must be that commit.
+2. **Compare.** Each file of `/etc/pullgate` is missing, or has the same
+   bytes as in the folder. A file that differs, an instance of the host that
+   the folder does not have, or a recipe record that names another recipe is
+   an error, and nothing of the folder is written. So this command never
+   changes a gate that is there: that needs a tap. When nothing is missing,
+   it runs doctor; with no problem it ends there. Such a run writes no file
+   and calls no `systemctl` that changes something.
+3. **Refuse.** `mode = "auto"` without `--allow-auto NAME`; a first channel
+   that is not channel-telegram with `/etc/pullgate/bot-token`; a listener
+   user other than `pullgate`.
+4. **Users and units**, as section 17. The users are the ones that the
+   folder names: the check users, the users of the later channels, of the
+   sinks and of the release sources. They are system users with no shell,
+   and exist before the next step because a secret file belongs to one.
+5. **Missing files.** Each secret file, each key outside `/etc/pullgate`,
+   and each program of an instance with no recipe is looked for, not read. All
+   that are missing are named at once, and the run ends.
+6. **Confirm.** It prints the commit, every command that root runs, each
+   recipe and plugin, and each approver and passkey. Nothing that the folder
+   names has run before this. Then:
+   - on a host that is not paired: the pairing of section 17. The sender of
+     the code must be an `[[approver]]` of the first channel with `update =
+     true`, and a `chat_id` of a private chat must be theirs. Root then
+     writes `listener.toml` as it is in the folder, and `bot-token`.
+   - on a host that is paired (a run that goes on): `yes` on the terminal, or
+     `--commit SHA`.
+7. **Recipes.** Each one that has no record is fetched with the checks of
+   section 19, the `sha256` and the signer workflow of the folder. Another
+   release source runs from the catalog of the folder, with the rules of
+   section 27: its file must have the pinned SHA-256.
+8. **Keys.** One deploy key per `deploy_key` path. An instance whose repo is
+   the host repo gets a copy of the key of step 1. All keys are shown (and
+   sent to the chat) first; then root waits until git can read each repo.
+9. **Setup and config.** Per instance: the setup of the recipe, the state
+   and the spool, `NAME.toml` with the bytes of the folder, and the recipe
+   record. Before each write root looks again, under the lock of the updates,
+   that no other program wrote the file. The files are recorded for doctor
+   as those of any bootstrap; for `NAME.toml` that is its `mode`.
+10. **Doctor, then enable**, as section 17, also the units of the later
+    channels.
+
+A run that stopped leaves only files that are the same as in the folder, so
+the next run goes on where it stopped.
+
 ## Windows
 
 The Windows file checks use a handle opened without following the final reparse point. Managed files

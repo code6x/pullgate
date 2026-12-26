@@ -9,6 +9,7 @@ package bootstrap
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/hostfolder"
 	"github.com/code6x/pullgate/internal/owned"
 	"github.com/code6x/pullgate/internal/pairing"
 	"github.com/code6x/pullgate/internal/recipe"
@@ -119,6 +121,18 @@ type Options struct {
 	// is written to their records (managed_by).
 	ManagedBy string
 
+	// FromRepo is --from-repo URL: every instance comes from the folder
+	// of a git repo (DESIGN.md section 36). Commit is --commit: the commit
+	// that the owner read. AllowAuto is --allow-auto NAME: the instances
+	// that may have mode = "auto".
+	FromRepo  string
+	Version   string // of this pullgate, for the plugins of the folder
+	Commit    string
+	AllowAuto []string
+	hostRepo  Instance // the repo, the branch, the folder and the key of --from-repo
+	folder    *hostfolder.Folder
+	folderSHA string
+
 	chat         *ownerChat // the chat of the pairing of this run
 	local        map[string]*local
 	keepMode     bool // recipe update: the mode of the config stays
@@ -136,7 +150,10 @@ const DefaultAPI = "https://api.telegram.org"
 const Usage = `pullgate bootstrap [--token-stdin] [--api-url URL] [--add]
         [--recipe URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH] [--replace-config]]
         --instance NAME --repo URL [--branch B] [--apply PROGRAM] [--known-hosts FILE]
-        [--repo-dir DIR] [--deploy-key FILE] [--recipe-instance NAME] [--instance NAME2 ...]`
+        [--repo-dir DIR] [--deploy-key FILE] [--recipe-instance NAME] [--instance NAME2 ...]
+pullgate bootstrap --from-repo URL [--repo-dir DIR] [--branch B] [--commit SHA]
+        [--deploy-key FILE] [--known-hosts FILE] [--allow-auto NAME ...]
+        [--token-stdin] [--gh PATH]`
 
 // Parse reads the arguments after "bootstrap". There is no flag for the
 // owner or the chat ID, on purpose.
@@ -151,7 +168,9 @@ func Parse(args []string) (*Options, error) {
 		Stdin:       os.Stdin, Out: io.Discard, Err: io.Discard, Now: time.Now,
 		Fetcher: &recipe.Fetcher{Dir: recipe.DefaultDir},
 	}
+	o.hostRepo = Instance{Name: hostRepoName, Branch: "main", Dir: DefaultRepoDir}
 	var cur *Instance
+	used := "" // an option of the host repo, given before any --instance
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		switch a {
@@ -189,31 +208,49 @@ func Parse(args []string) (*Options, error) {
 			o.Fetcher.Workflow = v
 		case "--allow":
 			o.Allow = append(o.Allow, v)
+		case "--from-repo":
+			o.FromRepo, o.hostRepo.URL = v, v
+		case "--commit":
+			o.Commit = v
+		case "--allow-auto":
+			o.AllowAuto = append(o.AllowAuto, v)
 		case "--instance":
 			o.Instances = append(o.Instances, Instance{Name: v, Branch: "main"})
 			cur = &o.Instances[len(o.Instances)-1]
 		case "--repo", "--branch", "--apply", "--known-hosts", "--recipe-instance", "--repo-dir", "--deploy-key":
-			if cur == nil {
-				return nil, fmt.Errorf("%s comes before any --instance. Fix: give --instance NAME first", a)
+			in := cur
+			if in == nil {
+				in, used = &o.hostRepo, cmp.Or(used, a)
+				if a == "--repo" || a == "--apply" || a == "--recipe-instance" {
+					return nil, fmt.Errorf("%s comes before any --instance. Fix: give --instance NAME first", a)
+				}
 			}
 			switch a {
 			case "--repo":
-				cur.URL = v
+				in.URL = v
 			case "--branch":
-				cur.Branch, cur.branchSet = v, true
+				in.Branch, in.branchSet = v, true
 			case "--recipe-instance":
-				cur.From = v
+				in.From = v
 			case "--apply":
-				cur.Apply = v
+				in.Apply = v
 			case "--repo-dir":
-				cur.Dir = v
+				in.Dir = v
 			case "--deploy-key":
-				cur.DeployKey = v
+				in.DeployKey = v
 			default:
-				cur.KnownHosts = v
+				in.KnownHosts = v
 			}
 		default:
 			return nil, fmt.Errorf("%s: unknown option. The owner and chat IDs cannot be given: the pairing takes them from Telegram. Fix: see pullgate --help", a)
+		}
+	}
+	if o.FromRepo == "" {
+		if used != "" {
+			return nil, fmt.Errorf("%s comes before any --instance. Fix: give --instance NAME first (or --from-repo URL)", used)
+		}
+		if o.Commit != "" || len(o.AllowAuto) > 0 {
+			return nil, errors.New("--commit and --allow-auto go with --from-repo URL. Fix: give --from-repo, or leave them out")
 		}
 	}
 	return o, nil
@@ -368,6 +405,9 @@ func Run(ctx context.Context, o *Options) error {
 }
 
 func (o *Options) run(ctx context.Context) error {
+	if o.FromRepo != "" {
+		return o.fromRepo(ctx)
+	}
 	if o.ReplaceSHA256 != "" && (len(o.Instances) != 1 || o.New || !o.ReplaceConfig || !o.Add || o.Recipe == "") {
 		return errors.New("a replace needs one instance, --add, --recipe and --replace-config. This is a bug in pullgate")
 	}
@@ -492,20 +532,11 @@ func (o *Options) run(ctx context.Context) error {
 // pairAndWrite reads the token, pairs the chat, and writes bot-token and
 // listener.toml.
 func (o *Options) pairAndWrite(ctx context.Context, gid int) error {
-	token, err := o.readToken(ctx)
+	token, tg, bot, err := o.openBot(ctx)
 	if err != nil {
 		return err
 	}
-	tg := telegram.New(o.APIURL, token)
-	me, err := tg.GetMe(ctx)
-	if err != nil {
-		return fmt.Errorf("check the token with getMe: %w. Fix: copy the token from BotFather again", err)
-	}
-	if o.APIURL != DefaultAPI {
-		o.say("WARNING: the Bot API is %s, not %s. That server sees the token and every tap. Use it only for tests.", o.APIURL, DefaultAPI)
-	}
-	o.say("The token works: the bot is @%s.", me.Username)
-	owner, chat, err := o.pair(ctx, tg, me.Username)
+	owner, chat, err := o.pair(ctx, tg, bot)
 	if err != nil {
 		if _, serr := os.Lstat(filepath.Join(o.EtcDir, "listener.toml")); serr == nil {
 			o.say("Note: an old %s exists. This run did not write it. Remove it if you did not make it.", filepath.Join(o.EtcDir, "listener.toml"))

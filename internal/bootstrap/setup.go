@@ -172,7 +172,13 @@ func (o *Options) userNames() ([]string, error) {
 		}
 	}
 	names := []string{s.ListenerUser}
-	for _, in := range o.Instances {
+	insts := o.Instances
+	if o.folder != nil {
+		// The folder says the users, and its checks refused a check user
+		// that is the user of a channel or a plugin.
+		names, insts = append(names, o.folderUsers()...), nil
+	}
+	for _, in := range insts {
 		u, err := o.checkUser(in.Name)
 		if err != nil {
 			return nil, err
@@ -420,6 +426,7 @@ func (o *Options) enable(ctx context.Context) error {
 			units = append(units, strings.ReplaceAll(e, "NAME", in.Name))
 		}
 	}
+	units = append(units, o.folderChannels()...)
 	// The listener is enabled, not started here: the restart below starts
 	// it once. A start and then a restart would kill the first listener in
 	// its first request, and it would log an error.
@@ -443,7 +450,7 @@ func (o *Options) enable(ctx context.Context) error {
 	if _, err := s.Systemctl(ctx, "restart", "pullgate-listen.service"); err != nil {
 		return fmt.Errorf("systemctl restart pullgate-listen.service: %w. Fix: see journalctl -u pullgate-listen.service", err)
 	}
-	if o.Add {
+	if o.Add || o.folder != nil {
 		// So did every other channel that runs: it sees the folders of
 		// the instances that it read when it started.
 		l, err := config.LoadListenerForUpdate(o.listenerPath(), s.UID)

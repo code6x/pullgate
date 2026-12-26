@@ -135,6 +135,11 @@ commands:
                  deploy key and the host key of each instance. --recipe
                  sets the instances up from a checked recipe; --add adds
                  them to a paired host, with no token and no pairing
+  bootstrap --from-repo URL [--repo-dir DIR] [--branch B] [--commit SHA]
+            [--deploy-key FILE] [--known-hosts FILE] [--allow-auto NAME ...]
+            [--token-stdin] [--gh PATH]
+                 set up a new host, with every instance, from the folder DIR
+                 (pullgate) of a git repo; a second run changes nothing
   bootstrap --manager [--add] [--token-stdin] --instance NAME --repo URL
                  [--repo-dir DIR] [--gh PATH] [--allow OWNER/REPO ...]
                  set up a manager instance: it adds instances from
@@ -242,7 +247,7 @@ func main() {
 // hostBootstrap fills the options of a bootstrap on this host: the
 // folders, and the users, units, systemd and doctor of step 1 and 5.
 func hostBootstrap(o *bootstrap.Options, configDir, stateDir, spoolDir string, stdout, stderr io.Writer) {
-	o.EtcDir, o.Out, o.Err = configDir, stdout, stderr
+	o.EtcDir, o.Out, o.Err, o.Version = configDir, stdout, stderr, version
 	o.Fetcher.UID = 0
 	o.Setup = &bootstrap.Setup{
 		StateDir: stateDir, SpoolDir: spoolDir, UnitDir: "/etc/systemd/system", UID: 0,
