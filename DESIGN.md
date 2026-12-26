@@ -6493,8 +6493,8 @@ reads, and needs no root.
   the keys that do **not**, so a key that nobody thought of is marked:
   - the `..._timeout` keys of `[commands]` in `NAME.toml`;
   - a higher version of the same recipe: the version in `NAME.recipe.toml` with
-    its `sha256`, and the commands that differ only in the folder of the
-    version. A lower version is marked, because it may have a known hole.
+    its `sha256`, and the commands whose paths below the folder of the
+    version stay the same (an argument that is the folder itself is marked). A lower version is marked, because it may have a known hole.
     Another project, source, file name, signer workflow or instance
     of the recipe is marked, and so is a new `sha256` of the same version;
   - `README.md`, and a TOML file with a new comment or layout only.
