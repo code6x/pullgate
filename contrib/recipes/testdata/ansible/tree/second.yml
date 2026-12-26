@@ -1,0 +1,10 @@
+- hosts: all
+  gather_facts: false
+  tasks:
+    - name: ignored in the second playbook
+      fail: {msg: "{{ secret }}"}
+      ignore_errors: true
+    - name: the second change
+      command: echo {{ secret }}
+    - name: the failure of {{ secret }}
+      command: sh -c "echo {{ secret }}; exit 3"

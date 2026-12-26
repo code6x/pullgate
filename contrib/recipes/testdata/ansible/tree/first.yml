@@ -1,0 +1,11 @@
+- hosts: all
+  gather_facts: false
+  tasks:
+    - name: the first change
+      command: echo {{ secret }}
+    - block:
+        - name: rescued in the first playbook
+          fail: {msg: "{{ secret }}"}
+      rescue:
+        - name: the rescue of the first playbook
+          debug: {msg: "{{ secret }}"}
