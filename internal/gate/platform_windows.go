@@ -75,6 +75,19 @@ func powerShell(system string, argv []string) (string, []string) {
 
 func (e *Env) showRecipe(_ func(string, string)) {}
 
+func (e *Env) noConfigInstance() error {
+	return errors.New("a config instance ([config]) is not supported on Windows. Fix: remove [config] from " + e.Cfg.Path)
+}
+
+// writeConfigView: a config instance is not supported on Windows.
+func (e *Env) writeConfigView(*trees, string) (string, string, error) {
+	return "", "", e.noConfigInstance()
+}
+
+func (e *Env) configToken(string, string) string { return "" }
+
+func (e *Env) sameConfig(string) error { return e.noConfigInstance() }
+
 // writeView: a manager instance is not supported on Windows.
 func (e *Env) writeView(*trees, string) (string, error) {
 	return "", errors.New("a manager instance ([instances]) is not supported on Windows. Fix: remove [instances] from " + e.Cfg.Path)

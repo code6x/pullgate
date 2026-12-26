@@ -1,0 +1,280 @@
+package hostconfig
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+
+	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/owned"
+	"github.com/code6x/pullgate/internal/state"
+)
+
+// journal is written before the first change, and removed when the change
+// is done or undone.
+type journal struct {
+	Instance string            `json:"instance"` // the config instance
+	Files    []journalFile     `json:"files"`
+	Baseline map[string]string `json:"baseline"` // the old one of doctor
+	Units    []string          `json:"units"`    // to restart after the files
+}
+
+type journalFile struct {
+	Name string      `json:"name"`
+	Old  []byte      `json:"old"`
+	Had  bool        `json:"had"` // there was a file
+	Mode os.FileMode `json:"mode"`
+	GID  int         `json:"gid"`
+	New  string      `json:"new"` // the hash of the new bytes; "" is no file
+}
+
+// Systemctl runs systemctl with args.
+type Systemctl func(ctx context.Context, args ...string) (string, error)
+
+// DefaultLockWait is how long an apply or a restore waits for the lock of
+// the updates.
+const DefaultLockWait = 15 * time.Minute
+
+// lockUpdates takes _update/lock, also when a journal is there.
+func lockUpdates(ctx context.Context, h Host, wait time.Duration) (*os.File, error) {
+	d := filepath.Join(h.State, state.UpdateLock)
+	if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return nil, fmt.Errorf("make %s: %w", d, err)
+	}
+	return lock(ctx, state.Dir{Path: d, Restore: true}, wait, "pullgate update or bootstrap runs")
+}
+
+func lock(ctx context.Context, d state.Dir, wait time.Duration, who string) (*os.File, error) {
+	until := time.Now().Add(wait)
+	for {
+		f, err := d.Lock(false)
+		if err == nil || !errors.Is(err, state.ErrBusy) {
+			return f, err
+		}
+		if !time.Now().Before(until) {
+			return nil, fmt.Errorf("%s: it held the lock of %s for more than %s. Fix: wait until it ends", who, d.Path, wait)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+// Restore ends a change that was cut off: it puts the old files back. It
+// does nothing without a journal. It waits for an apply that is alive.
+func Restore(ctx context.Context, h Host, sc Systemctl, say func(format string, a ...any)) error {
+	if _, err := os.Lstat(state.ConfigJournalFile(h.State)); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	ctx = context.WithoutCancel(ctx) // a half state is worse than a late end
+	f, err := lockUpdates(ctx, h, DefaultLockWait)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	return restoreLocked(ctx, h, sc, say)
+}
+
+// restoreLocked is Restore under the lock of the updates.
+func restoreLocked(ctx context.Context, h Host, sc Systemctl, say func(format string, a ...any)) error {
+	p := state.ConfigJournalFile(h.State)
+	if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err := config.CheckConfigFile(p, h.UID); err != nil {
+		return err
+	}
+	b, err := os.ReadFile(p) //nolint:gosec // checked just above
+	if err != nil {
+		return err
+	}
+	var j journal
+	if err := json.Unmarshal(b, &j); err != nil {
+		return fmt.Errorf("%s: %w. Fix: compare %s with the last good commit by hand, then remove this file", p, err, h.Etc)
+	}
+	for _, x := range j.Files {
+		cur, there, err := h.current(x.Name)
+		if err != nil {
+			return err
+		}
+		old := ""
+		if x.Had {
+			old = owned.Hash(x.Old)
+		}
+		switch now := hashOf(cur, there); now {
+		case old:
+			continue
+		case x.New:
+		default:
+			say("%s was changed by somebody else, so it stays as it is. Look at it.", filepath.Join(h.Etc, x.Name))
+			continue
+		}
+		if err := h.put(x.Name, x.Old, x.Had, x.Mode, x.GID); err != nil {
+			return err
+		}
+	}
+	if err := owned.Save(h.State, j.Baseline); err != nil {
+		return err
+	}
+	// The restart comes first, so that a kill here ends with a new restore.
+	// But the files are whole now: a unit that does not start must not stop
+	// every instance of the host.
+	rerr := restart(ctx, sc, j.Units)
+	if err := h.dropJournal(); err != nil {
+		return err
+	}
+	say("The old config of the host is back.")
+	if rerr != nil {
+		return fmt.Errorf("%w: %w", errUnits, rerr)
+	}
+	return nil
+}
+
+// errUnits: the old files are back, but a unit does not run.
+var errUnits = errors.New("the old files are back, but a unit did not start again")
+
+// activeUnits are the units that run now. The others were stopped or broken
+// before the change, so it does not need them.
+func activeUnits(ctx context.Context, sc Systemctl, units []string, say func(format string, a ...any)) []string {
+	var out []string
+	for _, u := range units {
+		if _, err := sc(ctx, "is-active", u); err != nil {
+			say("%s does not run now, so it is not restarted.", u)
+			continue
+		}
+		out = append(out, u)
+	}
+	return out
+}
+
+// hashOf is "" for no file.
+func hashOf(b []byte, there bool) string {
+	if !there {
+		return ""
+	}
+	return owned.Hash(b)
+}
+
+// current reads a file of the config as it is now.
+func (h Host) current(name string) (b []byte, there bool, err error) {
+	p := filepath.Join(h.Etc, name)
+	if _, err := os.Lstat(p); errors.Is(err, fs.ErrNotExist) {
+		return nil, false, nil
+	}
+	if err := config.CheckConfigFile(p, h.UID); err != nil {
+		return nil, false, err
+	}
+	b, err = os.ReadFile(p) //nolint:gosec // checked just above
+	return b, err == nil, err
+}
+
+// put writes a file of the config, or removes it.
+func (h Host) put(name string, data []byte, there bool, mode os.FileMode, gid int) error {
+	p := filepath.Join(h.Etc, name)
+	if !there {
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return syncDir(h.Etc)
+	}
+	f, err := os.CreateTemp(h.Etc, ".tmp-")
+	if err != nil {
+		return fmt.Errorf("write %s: %w", p, err)
+	}
+	tmp := f.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	_, err = f.Write(data)
+	for _, step := range []func() error{
+		func() error { return f.Chown(-1, gid) }, func() error { return f.Chmod(mode) }, f.Sync,
+	} {
+		if err == nil {
+			err = step()
+		}
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp, p)
+	}
+	if err != nil {
+		return fmt.Errorf("write %s: %w", p, err)
+	}
+	return syncDir(h.Etc)
+}
+
+func syncDir(p string) error {
+	d, err := os.Open(p) //nolint:gosec // a folder of root
+	if err != nil {
+		return err
+	}
+	defer func() { _ = d.Close() }()
+	return d.Sync()
+}
+
+// dropJournal ends a change. When only the sync of the folder fails, the
+// journal is gone for every process, so the change is done: a crash could at
+// most bring the journal back, and then the old files.
+func (h Host) dropJournal() error {
+	if err := os.Remove(state.ConfigJournalFile(h.State)); err != nil {
+		return err
+	}
+	_ = syncDir(h.dir())
+	return nil
+}
+
+// writeJournal records the old files. want are the new ones; nil removes
+// a file.
+func (h Host) writeJournal(instance string, want map[string][]byte, baseline map[string]string, units []string) (*journal, error) {
+	j := &journal{Instance: instance, Baseline: baseline, Units: units}
+	for _, n := range sortedKeys(want) {
+		b, there, err := h.current(n)
+		if err != nil {
+			return nil, err
+		}
+		x := journalFile{Name: n, Old: b, Had: there, Mode: newMode(n), GID: -1, New: hashOf(want[n], want[n] != nil)}
+		if there {
+			fi, err := os.Lstat(filepath.Join(h.Etc, n))
+			if err != nil {
+				return nil, err
+			}
+			x.Mode = fi.Mode().Perm()
+			if st, ok := fi.Sys().(*syscall.Stat_t); ok {
+				x.GID = int(st.Gid)
+			}
+		}
+		j.Files = append(j.Files, x)
+	}
+	b, err := json.Marshal(j)
+	if err != nil {
+		return nil, err
+	}
+	if err := h.ensureDir(); err != nil {
+		return nil, err
+	}
+	if err := state.WriteFileAtomic(state.ConfigJournalFile(h.State), b, 0o600); err != nil {
+		return nil, err
+	}
+	return j, syncDir(h.dir())
+}
+
+// restart restarts units, and waits until each one is active.
+func restart(ctx context.Context, sc Systemctl, units []string) error {
+	for _, u := range units {
+		if out, err := sc(ctx, "restart", u); err != nil {
+			return fmt.Errorf("systemctl restart %s: %s %w. Fix: see journalctl -u %s", u, out, err, u)
+		}
+		if out, err := sc(ctx, "is-active", u); err != nil {
+			return fmt.Errorf("%s does not run after its restart: %s %w. Fix: see journalctl -u %s", u, out, err, u)
+		}
+	}
+	return nil
+}

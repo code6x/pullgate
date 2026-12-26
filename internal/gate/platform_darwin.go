@@ -96,6 +96,19 @@ func (e *Env) runUnit(context.Context, []string, cmdEnv) (string, bool, error) {
 
 func (e *Env) showRecipe(func(string, string)) {}
 
+func (e *Env) noConfigInstance() error {
+	return errors.New("a config instance ([config]) is not supported on macOS. Fix: remove [config] from " + e.Cfg.Path)
+}
+
+// writeConfigView: a config instance is not supported on macOS.
+func (e *Env) writeConfigView(*trees, string) (string, string, error) {
+	return "", "", e.noConfigInstance()
+}
+
+func (e *Env) configToken(string, string) string { return "" }
+
+func (e *Env) sameConfig(string) error { return e.noConfigInstance() }
+
 // writeView: a manager instance is not supported on macOS.
 func (e *Env) writeView(*trees, string) (string, error) {
 	return "", errors.New("a manager instance ([instances]) is not supported on macOS. Fix: remove [instances] from " + e.Cfg.Path)

@@ -928,6 +928,50 @@ to it on a new host: it refuses a commit with more than one new entry, or with
 an instance that the folder has too. After the setup, the host does not
 read the folder by itself.
 
+### Change a host from its folder, with a tap
+
+One instance of the host can apply the folder: the **config instance**. A
+change of `/etc/pullgate` is then a pull request, a merge and a tap on Apply.
+Linux only. Root sets it up once:
+
+1. Make its check user and a deploy key (read-only) for the host repo:
+
+   ```sh
+   useradd --system --no-create-home --shell /usr/sbin/nologin pullgate-check-host-config
+   ssh-keygen -t ed25519 -N '' -C host-config -f /etc/pullgate/host-config.key
+   ```
+
+2. Write `/etc/pullgate/host-config.toml` like
+   [contrib/examples/config-instance/host-config.toml](contrib/examples/config-instance/host-config.toml),
+   put the host keys of the git host in `/etc/pullgate/host-config.known_hosts`,
+   and add the name to `instances` in `listener.toml`. Restart the listener.
+3. Copy both files into the folder of the repo too, and check it with
+   `pullgate config check`. The folder has to say what the host has now.
+4. Enable its units as for any instance (`systemctl enable --now` for
+   `pullgate-apply@host-config.path`, `pullgate-run@host-config.timer`,
+   `pullgate-check@host-config.path`, `pullgate-deliver@host-config.path` and
+   `pullgate-deliver@host-config.timer`), and run `pullgate doctor`.
+
+A question then has one line per changed key, old → new, the ones of the gate
+first with `⚠ GATE`. When one question cannot show every change whole, nothing
+is asked: make smaller commits. After the tap, pullgate writes the files,
+restarts the listener when it must, and runs `pullgate doctor`. When doctor
+finds a new problem, or the host reboots in the middle, the old files come
+back.
+
+Every approver of the config instance needs `update = true`. Some changes are
+refused, also with a tap. When root changes a file on the host by hand, copy it
+into the folder too: a folder that differs is a change back.
+
+| Change | What to do |
+|---|---|
+| a new person or a new chat | as root on the host: `pullgate host-config pair --commit SHA`, with the new person; then `pullgate status host-config --ask-again`, and an approver of now taps Apply |
+| `mode = "auto"`, or a change of the gate of an instance in it | root adds the instance to `allow_auto` in `[config]` on the host |
+| a `[watch]` that keeps none of its patterns | root adds the instance to `allow_empty_watch` |
+| `[host_check]` weaker or off | root sets `allow_host_check_off = true` |
+| a channel, a passkey, `[updates]`, a lower `approval_level`, the config instance itself | change it on the host by hand |
+| a new or removed instance, another recipe | `/add`, a manager or `pullgate recipe update` on the host; then copy the result into the folder |
+
 ## Add instances from git
 
 After the first install, you can add an instance with no login to the
@@ -1239,7 +1283,8 @@ The commands get these environment variables: `PULLGATE_SHA`,
 byte), `PULLGATE_FAILED_SHA`, `PULLGATE_ROLLBACK` and `PULLGATE_INSTANCE`
 (and, for `apply`, `PULLGATE_REPORT_FILE` for a few lines to the owner and
 `PULLGATE_SUMMARY_FILE` for a short summary with counts and names of steps;
-`PULLGATE_INSTANCES_FILE` for a manager, above; `PULLGATE_DRIFT` and
+`PULLGATE_INSTANCES_FILE` for a manager, above; `PULLGATE_CONFIG_FILE` and
+`PULLGATE_CONFIG_SHA256` for the config instance; `PULLGATE_DRIFT` and
 `PULLGATE_REAPPLY` for the drift report, below; `PULLGATE_AFTER_BOOT` for
 health after a boot, in "Applies that need a reboot").
 The full list of keys and what they do is in [DESIGN.md](DESIGN.md),

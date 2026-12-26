@@ -508,6 +508,12 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 	if _, err := e.Git.CheckVersion(ctx); err != nil {
 		return "", e.notStarted(st, q, err)
 	}
+	if e.Cfg.Config != nil {
+		if err := e.sameConfig(q.ViewSHA256); err != nil {
+			return "", e.notStarted(st, q, err)
+		}
+		e.viewSHA = q.ViewSHA256
+	}
 	old := st.Applied
 	dep := sink.NewID()
 	st.InProgress = &state.InProgress{Phase: "apply", SHA: sha, OldSHA: old, Started: now, Deployment: dep}
@@ -762,6 +768,7 @@ func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed, dep
 	p.env.Failed = failed
 	p.env.Rollback = rollback
 	p.env.Reapply = reapply
+	p.env.Config, p.env.ConfigSHA = "", e.viewSHA // root's commands look at the host itself
 	var madeSummary os.FileInfo
 	summary := ""
 	if !rollback {
@@ -781,6 +788,13 @@ func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed, dep
 	err = e.runRoot(ctx, "apply", e.Cfg.Commands.Apply, p.env)
 	if madeSummary != nil && !stopped(ctx, err) {
 		summary = summaryText(e.takeSummary(p.env.Summary, madeSummary, sha, dep))
+	}
+	if err != nil && e.Cfg.Config != nil && e.RestoreConfig != nil && !stopped(ctx, err) {
+		// Also after a kill at the timeout, when the command could not put
+		// the files back itself. After a stop, the next start does it.
+		if rerr := e.RestoreConfig(ctx); rerr != nil {
+			err = fmt.Errorf("%w; the old config could not be put back: %w", err, rerr)
+		}
 	}
 	if err != nil {
 		return "", stagedOr(err, len(e.Cfg.Commands.Reboot) > 0, reapply)

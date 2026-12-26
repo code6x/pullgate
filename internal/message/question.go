@@ -3,6 +3,7 @@ package message
 import (
 	"fmt"
 	"html"
+	"slices"
 	"strings"
 )
 
@@ -179,6 +180,55 @@ func capCode(s string) string {
 		l = Code(string(r[:n]) + "…")
 	}
 	return l
+}
+
+// warnFits reports whether the summary warning s is shown whole: no
+// character is changed or cut.
+func warnFits(s string) bool { return capCode(s) == "<code>"+html.EscapeString(s)+"</code>" }
+
+// WarnParts writes "LABEL TEXT" as summary warnings that are each shown
+// whole: one, or parts with "LABEL (1/3) ". nil: it cannot be shown whole
+// (a character that the message replaces, or more parts than MaxWarnings).
+func WarnParts(label, text string) []string {
+	if s := label + " " + text; warnFits(s) {
+		return []string{s}
+	}
+	var parts []string
+	for rest := []rune(text); len(rest) > 0; {
+		if len(parts) == MaxWarnings {
+			return nil
+		}
+		n := min(len(rest), maxWarnLen)
+		// "(10/10)" is the longest number.
+		for n > 0 && !warnFits(label+" (10/10) "+string(rest[:n])) {
+			n--
+		}
+		if n == 0 {
+			return nil
+		}
+		parts = append(parts, string(rest[:n]))
+		rest = rest[n:]
+	}
+	for i := range parts {
+		parts[i] = fmt.Sprintf("%s (%d/%d) %s", label, i+1, len(parts), parts[i])
+	}
+	return parts
+}
+
+// WarningsWhole reports whether text, the text of q, shows every warning
+// of the summary, and each one whole.
+func (q *Question) WarningsWhole(text string) bool {
+	warns, _ := SplitWarnings(q.Summary)
+	if q.SummaryFailed != "" || q.SummaryCut || len(warns) == 0 || len(warns) > MaxWarnings {
+		return false
+	}
+	lines := strings.Split(text, "\n")
+	for _, w := range warns {
+		if !warnFits(w) || !slices.Contains(lines, "⚠ <code>"+html.EscapeString(w)+"</code>") {
+			return false
+		}
+	}
+	return true
 }
 
 // buildHead adds the warnings to the fixed lines of the head. The
