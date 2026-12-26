@@ -228,6 +228,33 @@ func TestRestoreFails(t *testing.T) {
 	}
 }
 
+// restart tries every unit, and only a unit that is known to be down is
+// left alone.
+func TestUnits(t *testing.T) {
+	t.Parallel()
+	var calls []string
+	state := map[string]string{"a": "failed", "b": "inactive", "c": "activating", "d": "", "e": "active"}
+	sc := func(_ context.Context, args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		if args[1] == "e" {
+			return "active", nil
+		}
+		return state[args[1]], errors.New("exit 3")
+	}
+	units := activeUnits(context.Background(), sc, []string{"a", "b", "c", "d", "e"}, func(string, ...any) {})
+	if !slices.Equal(units, []string{"c", "d", "e"}) {
+		t.Fatalf("%q", units)
+	}
+	calls = nil
+	err := restart(context.Background(), sc, units)
+	if err == nil || !strings.Contains(err.Error(), "restart c") || !strings.Contains(err.Error(), "restart d") {
+		t.Fatalf("got %v", err)
+	}
+	if !slices.Equal(calls, []string{"restart c", "restart d", "restart e", "is-active e"}) {
+		t.Fatalf("%q", calls)
+	}
+}
+
 // A unit that did not run before is no reason to refuse a change.
 func TestUnitWasDownBefore(t *testing.T) {
 	t.Parallel()

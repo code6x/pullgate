@@ -934,13 +934,10 @@ One instance of the host can apply the folder: the **config instance**. A
 change of `/etc/pullgate` is then a pull request, a merge and a tap on Apply.
 Linux only. Root sets it up once:
 
-1. Make its check user and a deploy key (read-only) for the host repo:
-
-   ```sh
-   useradd --system --no-create-home --shell /usr/sbin/nologin pullgate-check-host-config
-   ssh-keygen -t ed25519 -N '' -C host-config -f /etc/pullgate/host-config.key
-   ```
-
+1. As root, make its check user: `useradd --system --no-create-home --shell
+   /usr/sbin/nologin pullgate-check-host-config`. Make a key with
+   `ssh-keygen -t ed25519 -N '' -C host-config -f /etc/pullgate/host-config.key`,
+   and add the `.pub` part to the host repo as a deploy key that can only read.
 2. Write `/etc/pullgate/host-config.toml` like
    [contrib/examples/config-instance/host-config.toml](contrib/examples/config-instance/host-config.toml),
    put the host keys of the git host in `/etc/pullgate/host-config.known_hosts`,

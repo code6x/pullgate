@@ -141,12 +141,13 @@ func restoreLocked(ctx context.Context, h Host, sc Systemctl, say func(format st
 // errUnits: the old files are back, but a unit does not run.
 var errUnits = errors.New("the old files are back, but a unit did not start again")
 
-// activeUnits are the units that run now. The others were stopped or broken
-// before the change, so it does not need them.
+// activeUnits are the units that run or are about to. The others were
+// stopped or broken before the change, so it does not need them. Any answer
+// that is not clear counts as running.
 func activeUnits(ctx context.Context, sc Systemctl, units []string, say func(format string, a ...any)) []string {
 	var out []string
 	for _, u := range units {
-		if _, err := sc(ctx, "is-active", u); err != nil {
+		if s, err := sc(ctx, "is-active", u); err != nil && (s == "inactive" || s == "failed") {
 			say("%s does not run now, so it is not restarted.", u)
 			continue
 		}
@@ -266,15 +267,16 @@ func (h Host) writeJournal(instance string, want map[string][]byte, baseline map
 	return j, syncDir(h.dir())
 }
 
-// restart restarts units, and waits until each one is active.
+// restart restarts units, and waits until each one is active. It tries
+// every unit, also after an error.
 func restart(ctx context.Context, sc Systemctl, units []string) error {
+	var errs []error
 	for _, u := range units {
 		if out, err := sc(ctx, "restart", u); err != nil {
-			return fmt.Errorf("systemctl restart %s: %s %w. Fix: see journalctl -u %s", u, out, err, u)
-		}
-		if out, err := sc(ctx, "is-active", u); err != nil {
-			return fmt.Errorf("%s does not run after its restart: %s %w. Fix: see journalctl -u %s", u, out, err, u)
+			errs = append(errs, fmt.Errorf("systemctl restart %s: %s %w. Fix: see journalctl -u %s", u, out, err, u))
+		} else if out, err := sc(ctx, "is-active", u); err != nil {
+			errs = append(errs, fmt.Errorf("%s does not run after its restart: %s %w. Fix: see journalctl -u %s", u, out, err, u))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }

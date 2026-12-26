@@ -793,7 +793,7 @@ func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed, dep
 		// Also after a kill at the timeout, when the command could not put
 		// the files back itself. After a stop, the next start does it.
 		if rerr := e.RestoreConfig(ctx); rerr != nil {
-			err = fmt.Errorf("%w; the old config could not be put back: %w", err, rerr)
+			err = fmt.Errorf("%w; when the old config was put back: %w", err, rerr)
 		}
 	}
 	if err != nil {
