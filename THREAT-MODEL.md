@@ -1384,7 +1384,10 @@ the files. Then `compose config --no-interpolate` may check the model; it
 needs no daemon. `apply` runs the same rules again as root, because
 `check` is not trusted (T3), copies the tree to a new folder for every
 apply (never one that a container could have changed), and checks that
-copy too. A bind mount of a compose file or `.env` is refused. Every
+copy too. With `require_healthcheck`, these checks refuse a service that
+turns its health check off with `disable: true`, `test: NONE` or
+`test: ["NONE"]`, even in a second file or a service another extends.
+A bind mount of a compose file or `.env` is refused. Every
 `image:` of every file must carry a digest, also one that another file or
 service replaces, so the approved commit fixes what runs. The image in
 the question and in `cosign verify` is worked out as compose does it:

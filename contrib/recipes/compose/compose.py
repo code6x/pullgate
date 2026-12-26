@@ -540,7 +540,8 @@ def rules(tree, files, require_healthcheck=False):
                             raise Refuse("%s: the bind mount %r holds %s; a container could change the files that compose reads. Fix: mount a folder that holds no compose file" % (where, src, f))
             if require_healthcheck:
                 hc = svc.get("healthcheck")
-                if not isinstance(hc, dict) or truthy(hc.get("disable")) or not hc.get("test"):
+                test = hc.get("test") if isinstance(hc, dict) else None
+                if not test or truthy(hc.get("disable")) or test == "NONE" or test == ["NONE"]:
                     raise Refuse("%s has no healthcheck, and the settings say require_healthcheck = true" % where)
     check_volume_options(project)
     check_size(project)
