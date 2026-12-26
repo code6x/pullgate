@@ -45,12 +45,16 @@ func (g *Git) env() []string {
 
 // sshCommand is the ssh command line for git. The paths come from the host
 // config; they are quoted for the shell that git uses for GIT_SSH_COMMAND.
+//
+// CheckHostIP=no: before OpenSSH 8.5 the default is yes, and ssh then writes a
+// line into KnownHosts for each new IP address of the server. The file is the
+// owner's. The key is checked for the name in any case.
 func sshCommand(key, knownHosts string) string {
 	return "ssh -F /dev/null -i " + shellQuote(key) +
 		" -o IdentitiesOnly=yes -o IdentityAgent=none" +
 		" -o UserKnownHostsFile=" + shellQuote(knownHosts) +
 		" -o GlobalKnownHostsFile=/dev/null" +
-		" -o StrictHostKeyChecking=yes -o BatchMode=yes"
+		" -o StrictHostKeyChecking=yes -o CheckHostIP=no -o BatchMode=yes"
 }
 
 func shellQuote(s string) string {

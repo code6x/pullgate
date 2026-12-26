@@ -415,7 +415,9 @@ git fetch --no-tags --no-recurse-submodules --no-write-fetch-head \
 `GIT_SSH_COMMAND` is `ssh -F /dev/null -i KEY -o IdentitiesOnly=yes
 -o IdentityAgent=none -o UserKnownHostsFile=KNOWN_HOSTS
 -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes
--o BatchMode=yes`. The URL comes from the host config. It must not start
+-o CheckHostIP=no -o BatchMode=yes`. An ssh older than 8.5 would else write
+the IP addresses of the server into the known hosts file; the key is checked
+for the name in any case. The URL comes from the host config. It must not start
 with `-`, so git cannot read it as an option. The branch must be a plain
 name (`[A-Za-z0-9][A-Za-z0-9._/-]*`, no `..`).
 
