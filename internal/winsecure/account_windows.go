@@ -9,6 +9,7 @@ import (
 	"os"
 	"runtime"
 	"slices"
+	"strings"
 	"time"
 	"unsafe"
 
@@ -189,16 +190,22 @@ func (a *Account) logon() error {
 		return fmt.Errorf("log on the account: %w", err)
 	}
 	defer func() { _ = full.Close() }()
-	// The groups that a logon at the PC gives: the commands need none.
-	var drop []windows.SIDAndAttributes
-	for _, s := range []string{"S-1-5-4", "S-1-5-6", "S-1-5-3", "S-1-2-1", "S-1-5-32-544"} { // INTERACTIVE, SERVICE, BATCH, CONSOLE LOGON, Administrators
-		sid, err := windows.StringToSid(s)
-		if err != nil {
-			return err
-		}
-		drop = append(drop, windows.SIDAndAttributes{Sid: sid})
+	// The commands need none of the groups that a logon at the PC gives, such
+	// as INTERACTIVE, nor the groups of this PC that hold one of them: on
+	// some PCs INTERACTIVE is in Performance Log Users. check looks if one is
+	// left. The SIDs in drop point into groups.
+	groups, err := full.GetTokenGroups()
+	if err != nil {
+		return err
 	}
-	ok, _, err = procCreateRestricted.Call(uintptr(full), disableMaxPrivilege, uintptr(len(drop)), uintptr(unsafe.Pointer(&drop[0])), 0, 0, 0, 0, uintptr(unsafe.Pointer(&a.Token))) //nolint:gosec // documented Win32 call
+	var drop []windows.SIDAndAttributes
+	for _, g := range groups.AllGroups() {
+		if g.Attributes&windows.SE_GROUP_INTEGRITY == 0 && !plainGroup(g) {
+			drop = append(drop, windows.SIDAndAttributes{Sid: g.Sid})
+		}
+	}
+	ok, _, err = procCreateRestricted.Call(uintptr(full), disableMaxPrivilege, uintptr(len(drop)), uintptr(unsafe.Pointer(unsafe.SliceData(drop))), 0, 0, 0, 0, uintptr(unsafe.Pointer(&a.Token))) //nolint:gosec // documented Win32 call
+	runtime.KeepAlive(groups)
 	if ok == 0 {
 		return fmt.Errorf("restrict the token: %w", err)
 	}
@@ -209,6 +216,45 @@ func (a *Account) logon() error {
 	label := windows.Tokenmandatorylabel{Label: windows.SIDAndAttributes{Sid: low, Attributes: windows.SE_GROUP_INTEGRITY}}
 	if err := windows.SetTokenInformation(a.Token, windows.TokenIntegrityLevel, (*byte)(unsafe.Pointer(&label)), label.Size()); err != nil { //nolint:gosec // documented Win32 structure
 		return fmt.Errorf("lower the integrity of the token: %w", err)
+	}
+	return nil
+}
+
+// plainGroup says if a command may have the group g: the groups of every
+// user, the logon SID (S-1-5-5-X-Y), the authentication type (S-1-5-64-N),
+// the domain of virtual accounts, and a group that only denies.
+func plainGroup(g windows.SIDAndAttributes) bool {
+	if g.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY != 0 || g.Attributes&windows.SE_GROUP_LOGON_ID == windows.SE_GROUP_LOGON_ID {
+		return true
+	}
+	switch s := g.Sid.String(); s {
+	case "S-1-1-0", "S-1-2-0", "S-1-5-11", "S-1-5-15", "S-1-5-32-545": // Everyone, LOCAL, Authenticated Users, This Organization, Users
+		return true
+	case virtualDomainSID, virtualDomainSID + "-0":
+		return true
+	default:
+		return strings.HasPrefix(s, "S-1-5-64-")
+	}
+}
+
+// checkGroups refuses the groups of a token when one of them is not plain,
+// or when the integrity is not low.
+func checkGroups(groups []windows.SIDAndAttributes) error {
+	low := false
+	for _, g := range groups {
+		if g.Attributes&windows.SE_GROUP_INTEGRITY != 0 {
+			if s := g.Sid.String(); s != "S-1-16-4096" {
+				return fmt.Errorf("the token has the integrity %s, not low", s)
+			}
+			low = true
+			continue
+		}
+		if !plainGroup(g) {
+			return fmt.Errorf("the token is in the group %s, which it must not have", g.Sid)
+		}
+	}
+	if !low {
+		return errors.New("the token has no integrity level")
 	}
 	return nil
 }
@@ -231,30 +277,8 @@ func (a *Account) check() error {
 	if err != nil {
 		return err
 	}
-	// Everyone, LOCAL, Authenticated Users, This Organization, Users. The
-	// logon SID (S-1-5-5-X-Y) and the authentication type (S-1-5-64-N) are
-	// below.
-	plain := []string{"S-1-1-0", "S-1-2-0", "S-1-5-11", "S-1-5-15", "S-1-5-32-545"}
-	low := false
-	for _, g := range groups.AllGroups() {
-		s := g.Sid.String()
-		if g.Attributes&windows.SE_GROUP_INTEGRITY != 0 {
-			if s != "S-1-16-4096" {
-				return fmt.Errorf("the token has the integrity %s, not low", s)
-			}
-			low = true
-			continue
-		}
-		if g.Attributes&windows.SE_GROUP_USE_FOR_DENY_ONLY != 0 || g.Attributes&windows.SE_GROUP_LOGON_ID == windows.SE_GROUP_LOGON_ID || slices.Contains(plain, s) {
-			continue
-		}
-		if s == virtualDomainSID || s == virtualDomainSID+"-0" || (len(s) > 9 && s[:9] == "S-1-5-64-") {
-			continue
-		}
-		return fmt.Errorf("the token is in the group %s, which it must not have", s)
-	}
-	if !low {
-		return errors.New("the token has no integrity level")
+	if err := checkGroups(groups.AllGroups()); err != nil {
+		return err
 	}
 	names, err := privileges(a.Token)
 	if err != nil {
