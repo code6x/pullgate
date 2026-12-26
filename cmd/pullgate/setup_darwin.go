@@ -120,7 +120,8 @@ func setup(ctx context.Context, root string, args []string, in *os.File, out io.
 		return fmt.Errorf("the token does not work: %w. Fix: check the network, and copy the token from BotFather again", err)
 	}
 	owner, chat, err := pairing.Pair(ctx, tg, pairing.Options{
-		Bot: me.Username, TTL: 10 * time.Minute, Poll: 25, Now: time.Now, Again: "pullgate setup",
+		Stop: "make sure that no other program uses this bot",
+		Bot:  me.Username, TTL: 10 * time.Minute, Poll: 25, Now: time.Now, Again: "pullgate setup",
 		Say: func(format string, a ...any) { _, _ = fmt.Fprintf(out, format+"\n", a...) },
 	})
 	if err != nil {
@@ -189,6 +190,13 @@ func readScript(p string) ([]byte, error) {
 	}
 	if !fi.Mode().IsRegular() || fi.Mode().Perm()&0o022 != 0 || fi.Size() > 1<<20 {
 		return nil, fmt.Errorf("the apply script %s is not a regular file of at most 1 MiB that only its owner can change. Fix: chmod go-w %s", p, p)
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if owner := strconv.Itoa(int(st.Uid)); !ok || (st.Uid != 0 && int(st.Uid) != os.Geteuid() && owner != os.Getenv("SUDO_UID")) {
+		return nil, fmt.Errorf("the apply script %s belongs to another user (uid %s). Fix: check what is in it, then sudo chown root %s", p, owner, p)
+	}
+	if err := safedir.CheckMore(p); err != nil {
+		return nil, fmt.Errorf("the apply script: %w", err)
 	}
 	return io.ReadAll(f)
 }

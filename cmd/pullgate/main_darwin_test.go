@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -114,6 +115,15 @@ func TestSetupRefuses(t *testing.T) {
 	}
 	if _, err := readScript(p + "2"); err == nil {
 		t.Error("a link is read")
+	}
+	if out, err := exec.Command("/bin/chmod", "+a", "everyone allow write", p).CombinedOutput(); err != nil {
+		t.Fatalf("chmod: %v %s", err, out)
+	}
+	if _, err := readScript(p); err == nil {
+		t.Error("a script with an ACL is read")
+	}
+	if out, err := exec.Command("/bin/chmod", "-N", p).CombinedOutput(); err != nil {
+		t.Fatalf("chmod: %v %s", err, out)
 	}
 	if err := os.Chmod(p, 0o666); err != nil {
 		t.Fatal(err)

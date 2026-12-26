@@ -184,7 +184,19 @@ func holdInstances(ctx context.Context, root string, lc *config.Listener, max ti
 		}
 	}
 	end := time.Now().Add(max)
-	for _, name := range lc.Instances {
+	// Also an instance that listener.toml no longer names: the agent still
+	// runs it, with the list of its start.
+	names := slices.Clone(lc.Instances)
+	dirs, err := os.ReadDir(filepath.Join(root, "state"))
+	if err != nil {
+		return release, fmt.Errorf("read the state folder: %w. Fix: run pullgate doctor", err)
+	}
+	for _, e := range dirs {
+		if n := e.Name(); e.IsDir() && config.ValidName(n) && !slices.Contains(names, n) {
+			names = append(names, n)
+		}
+	}
+	for _, name := range names {
 		d := state.Dir{Path: filepath.Join(root, "state", name)}
 		if err := d.Ensure(); err != nil {
 			return release, err

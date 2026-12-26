@@ -3,6 +3,7 @@
 package pairing
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/subtle"
@@ -33,6 +34,7 @@ type Options struct {
 	Poll  int                           // the long poll, in seconds
 	Now   func() time.Time              // the clock
 	Say   func(format string, a ...any) // prints to the owner on the host
+	Stop  string                        // how to stop another user of the bot, in errors; "" is Linux
 	Again string                        // the command to run again, in errors
 }
 
@@ -51,11 +53,12 @@ func Pair(ctx context.Context, tg *telegram.Client, p Options) (int64, int64, er
 		return 0, 0, fmt.Errorf("delete the webhook: %w", err)
 	}
 	// Messages from before the code cannot carry it: skip them.
+	stop := cmp.Or(p.Stop, "stop the unit of the channel (pullgate-listen.service)")
 	offset := int64(0)
 	for range 5000 { // a batch has at most 20 updates (telegram.GetUpdates)
 		old, err := tg.GetUpdates(ctx, offset, 0)
 		if err != nil {
-			return 0, 0, fmt.Errorf("read the updates: %w. Fix: stop the unit of the channel (pullgate-listen.service) while %s runs", err, p.Again)
+			return 0, 0, fmt.Errorf("read the updates: %w. Fix: %s while %s runs", err, stop, p.Again)
 		}
 		if len(old) == 0 {
 			break

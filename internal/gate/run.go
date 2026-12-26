@@ -114,7 +114,7 @@ func (e *Env) expire(st *state.State) {
 func (e *Env) markExpired(st *state.State, q state.Question, now time.Time) bool {
 	again := e.Asleep != nil && !now.Before(q.Expires) && !q.Reapply && e.Asleep(q.Expires)
 	if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-		if again && m.Tries > 0 {
+		if again && e.retries(st, m) {
 			m.Mark = state.MarkFailed // keeps the count of the failed tries
 		} else if again {
 			delete(st.Marks, q.SHA)
