@@ -11,7 +11,7 @@ goes into core and what goes into a recipe.
 
 - `cmd/pullgate/` - the one binary. Subcommands: `run`, `listen`, `apply`,
   `status`, `doctor`, `bootstrap`, `update`, `reboot`, `add`, `units`, `recipe`,
-  `instances`, `approver`, `channel-wake`, `version`.
+  `instances`, `approver`, `config`, `channel-wake`, `version`.
 - `cmd/macos-build/` - a tool of CI and the release, not shipped: the patch
   of Go for the Intel build of macOS, and the check of its symbols. Its code
   is in `internal/macosbuild/` (docs/releasing.md, "The macOS builds").
@@ -37,11 +37,15 @@ goes into core and what goes into a recipe.
     list, the cut to one message (DESIGN.md section 12).
   - `internal/gate/` - `run`, `apply` and `status` (DESIGN.md sections 7,
     9, 10, 13).
+  - `internal/hostfolder/` - the folder of a git repo that holds the
+    config of a host: its checks (`pullgate config check`) and the
+    comparison of two folders (`pullgate config diff`; DESIGN.md sections
+    35 and 37). No side effects.
   - `internal/doctor/` - `pullgate doctor`: one line per check of the
     setup (DESIGN.md section 18).
   - `internal/bootstrap/` - `pullgate bootstrap`: the setup of a host and
-    its instances, also from a recipe with `--recipe` (DESIGN.md sections
-    17 and 20).
+    its instances, also from a recipe with `--recipe`, or all from a folder
+    of its repo with `--from-repo` (DESIGN.md sections 17, 20 and 36).
   - `internal/pairing/` - the one-time code that finds the owner of a bot
     (DESIGN.md section 17), for `bootstrap`, `approver pair` and `setup` on
     macOS.
