@@ -6663,7 +6663,9 @@ listener must stay up for ten seconds: an agent runs on when its listener ends
 again and again, but then nobody can approve. Else the old program comes back
 and starts again, and the script says when that one does not stay up either.
 This does not prove that Telegram answers: a listener with no network waits
-and tries again, so an update on a Mac that is offline is no bad version.
+and tries again, so an update on a Mac that is offline is no bad version. A
+listener that does not trust the certificate of Telegram ends, so a version
+that cannot check certificates on this macOS is a bad one.
 `pullgate doctor` on the Mac fails when the listener of a running agent does
 not stay up, and warns when Telegram gave it no answer for five minutes.
 `--remove` stops the agent at once, also in the middle of an apply, and

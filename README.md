@@ -2379,9 +2379,11 @@ sudo sh install-macos.sh
 The installed pullgate checks the new release, with the rules built into it.
 The script then replaces the binary and restarts the agent; it does not cut
 off a running apply. When the new version or its listener does not stay up,
-the old one comes back. When the installed version is the newest one already,
-the script does nothing. `--version` with an older version is a downgrade; the
-script says so, and does it. pullgate sends no notice of a new release on macOS.
+the old one comes back. Six minutes after the update,
+`sudo /Library/pullgate/bin/pullgate doctor` says if Telegram answers it. When
+the installed version is the newest one already, the script does nothing.
+`--version` with an older version is a downgrade; the script says so, and does
+it. pullgate sends no notice of a new release on macOS.
 
 ### Remove pullgate from a Mac
 

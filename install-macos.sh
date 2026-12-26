@@ -254,9 +254,9 @@ check_release() {
 	fi
 	if [ -n "$installed" ]; then
 		say "The installed pullgate checks the release."
-		limit 330 "$bin" verify-release --file "$tmp/$archive" --bundle "$tmp/$bundle" --sha256 "$got" --gh "$gh" ||
-			die "the installed pullgate refused the release. Nothing was installed. Fix: read the error above, and download the files again"
-		return
+		limit 330 "$bin" verify-release --file "$tmp/$archive" --bundle "$tmp/$bundle" --sha256 "$got" --gh "$gh" && return
+		[ -n "$current" ] || die "the installed pullgate does not run, or is no release, and it did not take the new one. Nothing was installed. Fix: read the error above. When $bin does not run, check the release on another computer and give its SHA-256 with --sha256 (README.md, \"An old macOS\")"
+		die "the installed pullgate refused the release. Nothing was installed. Fix: read the error above, and download the files again"
 	fi
 	run_gh attestation verify "$tmp/$archive" --bundle "$tmp/$bundle" --repo "$repo" \
 		--cert-identity "$cert_identity" --deny-self-hosted-runners ||
@@ -286,7 +286,7 @@ put_new() {
 		return
 	fi
 	if "$bin" start && agent_stays; then
-		say "Updated pullgate to $version, and it runs."
+		say "Updated pullgate to $version, and it runs. To see if Telegram answers it, in six minutes: sudo $bin doctor"
 		return
 	fi
 	[ -n "$installed" ] || die "the new pullgate did not start, and there was no old one. Fix: sudo $bin doctor"
@@ -351,8 +351,8 @@ main() {
 	fi
 	case $version in *[!0-9.]*) usage "the version is not X.Y.Z (without a v)" ;; esac
 	printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+' || usage "the version is not X.Y.Z (without a v)"
-	# A binary with no such version (it does not run, or a build by hand) is
-	# replaced.
+	# Empty for a binary with no such version: it does not run, or it is a
+	# build by hand. It is replaced when it takes the release, or with --sha256.
 	current=''
 	[ -z "$installed" ] || current=$(limit 60 "$bin" version 2>/dev/null | sed -n 's/^pullgate \([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)$/\1/p')
 	if [ -n "$current" ] && at_least "$current" "$version"; then

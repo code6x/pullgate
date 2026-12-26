@@ -220,6 +220,11 @@ func (l *Listener) Run(ctx context.Context) error {
 			// bot token is wrong, and waiting does not help.
 			return err
 		}
+		if l.MacOS && errors.Is(err, telegram.ErrCertificate) {
+			// A new version that cannot check a certificate on this macOS is
+			// a bad one: install-macos.sh must bring the old one back.
+			return err
+		}
 		// The Windows agent also runs the instances, and starts at boot,
 		// maybe before the network: it must not stop for this. On macOS,
 		// install-macos.sh takes a listener that ends as a bad version.

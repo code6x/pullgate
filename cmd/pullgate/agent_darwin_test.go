@@ -465,6 +465,18 @@ func (m *mac) updates() {
 	if out, err := m.install(good...); err != nil || strings.Contains(out, "downgrade") {
 		m.t.Fatalf("the update after the downgrade: %v\n%s", err, out)
 	}
+	// An installed program that does not run cannot check a release.
+	writeFile(m.t, m.bin+".broken", "#!/bin/sh\nexit 126\n", 0o755)
+	if err := errors.Join(os.Rename(m.bin, m.bin+".good"), os.Rename(m.bin+".broken", m.bin)); err != nil {
+		m.t.Fatal(err)
+	}
+	out, err := m.install(good...)
+	if rerr := os.Rename(m.bin+".good", m.bin); rerr != nil {
+		m.t.Fatal(rerr)
+	}
+	if err == nil || !strings.Contains(out, "the installed pullgate does not run") || !strings.Contains(out, "--sha256") {
+		m.t.Fatalf("an update of a program that does not run: %v\n%s", err, out)
+	}
 }
 
 func writeFile(t *testing.T, p, text string, mode os.FileMode) {
