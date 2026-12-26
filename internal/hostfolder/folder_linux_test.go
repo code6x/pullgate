@@ -8,6 +8,7 @@ import (
 	"strings"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const example = "../../contrib/examples/host-folder/pullgate"
@@ -223,6 +224,11 @@ func TestParseTakesRecipePaths(t *testing.T) {
 		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/bash", "-ec", '''API_TOKEN="$(cat "/etc/pullgate/x")" AUTH="Bearer $T" exec /bin/x'''`},
 		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''curl https://h.example.com/x | mail me@example.com'''`},
 		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", "LIB=` + dir + ` exec /usr/local/bin/x"`},
+		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''T=$(grep '^API_TOKEN=' /etc/pullgate/env | cut -d= -f2) x'''`},
+		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''grep -q "token=" /etc/x && echo "ok"'''`},
+		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''X=1; TOKEN="${TOKEN:-$(cat /etc/x)}" x; TOKEN=${TOKEN:-$(cat /etc/x)} x; TOKEN="${1#x}" x'''`},
+		{"example-app.toml", `"` + dir + `/apply.sh"`, `"/bin/sh", "-c", '''X=1; TOKEN="$(cat /etc/x |
+  head -1)" x'''`},
 		{"plugins.toml", "", "[[plugin]]\nid = \"example.tools/sink-example\"\ntype = \"sink\"\npath = \"" + dir + "/plugin\"\nversion = \"1\"\nsha256 = \"" + strings.Repeat("0", 64) + "\"\nuser = \"pullgate-sink\"\n"},
 	} {
 		if _, errs := Parse(with(t, c.file, c.old, c.new), Options{}); len(errs) > 0 {
@@ -242,54 +248,62 @@ func TestParseRefusesSecrets(t *testing.T) {
 		return "[[plugin]]\nid = \"example.tools/sink-example\"\ntype = \"sink\"\npath = \"/usr/local/lib/x\"\nversion = \"1\"\nsha256 = \"" + strings.Repeat("0", 64) + "\"\nuser = \"pullgate-sink\"\n" + rest
 	}
 	for name, c := range map[string]struct{ file, old, new, secret string }{
-		"a bot token as secret_file":  {li, "[channel.settings]", fmt.Sprintf("secret_file = %q\n[channel.settings]", bot), bot},
-		"a bot token in a comment":    {li, "", "\n# " + bot + "\n", bot},
-		"a bot token in the README":   {"README.md", "", "the bot is " + bot, bot},
-		"token_file with the value":   {li, "instances =", "token_file = \"hunter2\"\ninstances =", "hunter2"},
-		"a token in a channel":        {li, "chat_id =", "bot_token = \"hunter2\"\nchat_id =", "hunter2"},
-		"a number as a password":      {app, "", sink + "password = 86420\n", "86420"},
-		"a password in a sink":        {app, "", sink + "password = \"hunter2\"\n", "hunter2"},
-		"a key in a table below":      {app, "", sink + "[sink.settings.auth]\napi_key = \"hunter2\"\n", "hunter2"},
-		"secrets in a list":           {app, "", sink + "token = [\"hunter2\"]\n", "hunter2"},
-		"a URL with a password":       {app, "", sink + "url = \"https://me:hunter2@example.com/x\"\n", "hunter2"},
-		"a URL with a token":          {app, "git@github.com:", "https://hunter2@github.com/", "hunter2"},
-		"a GitHub token":              {app, "", sink + "x = \"ghp_" + x + "\"\n", x},
-		"a long random text":          {app, "", sink + "x = \"" + x + "\"\n", x},
-		"a token as an argument":      {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--api-token=hunter2\"", "hunter2"},
-		"a token as the next one":     {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--token\", \"hunter2\"", "hunter2"},
-		"a token in env of a plugin":  {pl, "", plug("env = [\"API_TOKEN=hunter2\"]\n"), "hunter2"},
-		"a heartbeat URL":             {li, "", "\n[host_check]\ncommand = [\"/usr/local/sbin/host-check\"]\nheartbeat_url_file = \"https://example.com/hunter2\"\n", "hunter2"},
-		"a bot token in a URL":        {"README.md", "", "https://api.telegram.org/bot" + bot + "/getMe", bot},
-		"a bot token in a path":       {li, "[channel.settings]", fmt.Sprintf("secret_file = %q\n[channel.settings]", "/etc/pullgate/bot"+x), x},
-		"a password with a slash":     {app, "git@github.com:", "https://me:hun/ter2@git.example.com/", "hun/ter2"},
-		"a password in the scp form":  {app, "git@github.com:", "me:hunter2@github.com:", "hunter2"},
-		"a pass argument":             {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--pass\", \"hunter2\"", "hunter2"},
-		"a pass in env":               {pl, "", plug("env = [\"SMTP_PASS=hunter2\"]\n"), "hunter2"},
-		"a pass in a sink":            {app, "", sink + "smtp_pass = \"hunter2\"\n", "hunter2"},
-		"a query after =":             {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--url=https://hooks.example.com/x?access_token=hunter2\"", "hunter2"},
-		"a token in a query":          {app, "", sink + "url = \"https://hooks.example.com/x?access_token=hunter2\"\n", "hunter2"},
-		"an authorization header":     {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"Authorization: Bearer hunter2\"", "hunter2"},
-		"a query with a URL after":    {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"https://hooks.example.com/x?access_token=hunter2&next=https://example.com\"", "hunter2"},
-		"a query with a URL before":   {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"https://hooks.example.com/x?next=https://example.com&access_token=hunter2\"", "hunter2"},
-		"a query after two =":         {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--env=URL=https://hooks.example.com/x?access_token=hunter2\"", "hunter2"},
-		"a query in a script":         {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"curl -fsS https://hooks.example.com/x?access_token=hunter2\"", "hunter2"},
-		"NAME=value in a script":      {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"echo https://a.example.com; API_TOKEN=hunter2 /bin/x\"", "hunter2"},
-		"a quoted value in a script":  {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"X=1; API_TOKEN='hunter2' /bin/x\"", "hunter2"},
-		"a value in double quotes":    {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", 'X=1; API_TOKEN="hunter2" /bin/x'`, "hunter2"},
-		"a header in a script":        {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", 'X=/x curl -H X-Token="hunter2"'`, "hunter2"},
-		"a quoted value with a space": {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", 'X=1; PASSWORD="$X hunter2" /bin/x'`, "hunter2"},
-		"a default in a script":       {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"TOKEN=${TOKEN:-hunter2} /bin/x\"", "hunter2"},
-		"the first = of a script":     {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"export API_TOKEN=hunter2; /bin/x\"", "hunter2"},
-		"a random text in a script":   {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"/bin/x " + x + "\"", x},
-		"a query after a variable":    {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"curl 'https://a.example.com/?token=$T&api_key=hunter2'\"", "hunter2"},
-		"NAME=value after a =":        {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--env=API_TOKEN=hunter2\"", "hunter2"},
-		"a random text as a key":      {app, "", sink + "aB3dE6fG9hJ2kL5mN8pQ1r = 1\n", "aB3dE6fG9hJ2kL5mN8pQ1r"},
-		"a bot token with an escape":  {app, "", sink + "x = \"123456789\\u003a" + x + "\"\n", x},
-		"an age key with an escape":   {app, "", sink + "x = \"AGE\\u002dSECRET-KEY-1HUNTER2\"\n", "HUNTER2"},
-		"an age key, split":           {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"\"\"AGE-SECRET-\\\n  KEY-1HUNTER2\"\"\"", "HUNTER2"},
-		"an age key after a _":        {app, "", "\n# KEY_AGE-SECRET-KEY-1HUNTER2\n", "HUNTER2"},
-		"a private key as deploy_key": {app, "\"/etc/pullgate/example-app.key\"", "\"\"\"-----BEGIN OPENSSH " + "PRIVATE KEY-----\nhunter2\n\"\"\"", "hunter2"},
-		"a private key as host keys":  {"config-repo.known_hosts", "", "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nhunter2\n", "hunter2"},
+		"a bot token as secret_file":        {li, "[channel.settings]", fmt.Sprintf("secret_file = %q\n[channel.settings]", bot), bot},
+		"a bot token in a comment":          {li, "", "\n# " + bot + "\n", bot},
+		"a bot token in the README":         {"README.md", "", "the bot is " + bot, bot},
+		"token_file with the value":         {li, "instances =", "token_file = \"hunter2\"\ninstances =", "hunter2"},
+		"a token in a channel":              {li, "chat_id =", "bot_token = \"hunter2\"\nchat_id =", "hunter2"},
+		"a number as a password":            {app, "", sink + "password = 86420\n", "86420"},
+		"a password in a sink":              {app, "", sink + "password = \"hunter2\"\n", "hunter2"},
+		"a key in a table below":            {app, "", sink + "[sink.settings.auth]\napi_key = \"hunter2\"\n", "hunter2"},
+		"secrets in a list":                 {app, "", sink + "token = [\"hunter2\"]\n", "hunter2"},
+		"a URL with a password":             {app, "", sink + "url = \"https://me:hunter2@example.com/x\"\n", "hunter2"},
+		"a URL with a token":                {app, "git@github.com:", "https://hunter2@github.com/", "hunter2"},
+		"a GitHub token":                    {app, "", sink + "x = \"ghp_" + x + "\"\n", x},
+		"a long random text":                {app, "", sink + "x = \"" + x + "\"\n", x},
+		"a token as an argument":            {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--api-token=hunter2\"", "hunter2"},
+		"a token as the next one":           {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--token\", \"hunter2\"", "hunter2"},
+		"a token in env of a plugin":        {pl, "", plug("env = [\"API_TOKEN=hunter2\"]\n"), "hunter2"},
+		"a heartbeat URL":                   {li, "", "\n[host_check]\ncommand = [\"/usr/local/sbin/host-check\"]\nheartbeat_url_file = \"https://example.com/hunter2\"\n", "hunter2"},
+		"a bot token in a URL":              {"README.md", "", "https://api.telegram.org/bot" + bot + "/getMe", bot},
+		"a bot token in a path":             {li, "[channel.settings]", fmt.Sprintf("secret_file = %q\n[channel.settings]", "/etc/pullgate/bot"+x), x},
+		"a password with a slash":           {app, "git@github.com:", "https://me:hun/ter2@git.example.com/", "hun/ter2"},
+		"a password in the scp form":        {app, "git@github.com:", "me:hunter2@github.com:", "hunter2"},
+		"a pass argument":                   {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--pass\", \"hunter2\"", "hunter2"},
+		"a pass in env":                     {pl, "", plug("env = [\"SMTP_PASS=hunter2\"]\n"), "hunter2"},
+		"a pass in a sink":                  {app, "", sink + "smtp_pass = \"hunter2\"\n", "hunter2"},
+		"a query after =":                   {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--url=https://hooks.example.com/x?access_token=hunter2\"", "hunter2"},
+		"a token in a query":                {app, "", sink + "url = \"https://hooks.example.com/x?access_token=hunter2\"\n", "hunter2"},
+		"an authorization header":           {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"Authorization: Bearer hunter2\"", "hunter2"},
+		"a query with a URL after":          {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"https://hooks.example.com/x?access_token=hunter2&next=https://example.com\"", "hunter2"},
+		"a query with a URL before":         {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"https://hooks.example.com/x?next=https://example.com&access_token=hunter2\"", "hunter2"},
+		"a query after two =":               {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--env=URL=https://hooks.example.com/x?access_token=hunter2\"", "hunter2"},
+		"a query in a script":               {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"curl -fsS https://hooks.example.com/x?access_token=hunter2\"", "hunter2"},
+		"NAME=value in a script":            {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"echo https://a.example.com; API_TOKEN=hunter2 /bin/x\"", "hunter2"},
+		"a quoted value in a script":        {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"X=1; API_TOKEN='hunter2' /bin/x\"", "hunter2"},
+		"a value in double quotes":          {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", 'X=1; API_TOKEN="hunter2" /bin/x'`, "hunter2"},
+		"a header in a script":              {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", 'X=/x curl -H X-Token="hunter2"'`, "hunter2"},
+		"a quoted value with a space":       {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", 'X=1; PASSWORD="$X hunter2" /bin/x'`, "hunter2"},
+		"a default in a script":             {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"TOKEN=${TOKEN:-hunter2} /bin/x\"", "hunter2"},
+		"the first = of a script":           {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"export API_TOKEN=hunter2; /bin/x\"", "hunter2"},
+		"a random text in a script":         {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"/bin/x " + x + "\"", x},
+		"a query after a variable":          {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"/bin/sh\", \"-c\", \"curl 'https://a.example.com/?token=$T&api_key=hunter2'\"", "hunter2"},
+		"a query without a scheme":          {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''curl -fsS h.example.com/x?token=hunter2'''`, "hunter2"},
+		"a query after a base":              {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''X=1; curl "$BASE/x?token=hunter2"'''`, "hunter2"},
+		"a query after a URL in a variable": {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''curl "$URL?a=1&api_key=hunter2"'''`, "hunter2"},
+		"quotes with a dollar":              {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''X=1; API_TOKEN=$'hunter2' /bin/x'''`, "hunter2"},
+		"quotes in quotes":                  {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''bash -c "X=1; API_TOKEN='hunter2' /bin/x"'''`, "hunter2"},
+		"quotes in a command in quotes":     {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''Y="$(X="1" API_TOKEN="hunter2" /bin/x)"'''`, "hunter2"},
+		"a default after a variable":        {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''X=1; TOKEN="${TOKEN:-hunter2}" /bin/x'''`, "hunter2"},
+		"quotes that do not end":            {app, "example-recipe/1.2.3/apply.sh\"", `example-recipe/1.2.3/apply.sh", "/bin/sh", "-c", '''X=1; API_TOKEN="hunter2 /bin/x'''`, "hunter2"},
+		"NAME=value after a =":              {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"--env=API_TOKEN=hunter2\"", "hunter2"},
+		"a random text as a key":            {app, "", sink + "aB3dE6fG9hJ2kL5mN8pQ1r = 1\n", "aB3dE6fG9hJ2kL5mN8pQ1r"},
+		"a bot token with an escape":        {app, "", sink + "x = \"123456789\\u003a" + x + "\"\n", x},
+		"an age key with an escape":         {app, "", sink + "x = \"AGE\\u002dSECRET-KEY-1HUNTER2\"\n", "HUNTER2"},
+		"an age key, split":                 {app, "example-recipe/1.2.3/apply.sh\"", "example-recipe/1.2.3/apply.sh\", \"\"\"AGE-SECRET-\\\n  KEY-1HUNTER2\"\"\"", "HUNTER2"},
+		"an age key after a _":              {app, "", "\n# KEY_AGE-SECRET-KEY-1HUNTER2\n", "HUNTER2"},
+		"a private key as deploy_key":       {app, "\"/etc/pullgate/example-app.key\"", "\"\"\"-----BEGIN OPENSSH " + "PRIVATE KEY-----\nhunter2\n\"\"\"", "hunter2"},
+		"a private key as host keys":        {"config-repo.known_hosts", "", "-----BEGIN OPENSSH " + "PRIVATE KEY-----\nhunter2\n", "hunter2"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, errs := Parse(with(t, c.file, c.old, c.new), Options{})
@@ -439,5 +453,17 @@ func TestPasskeyIsNoSecret(t *testing.T) {
 	id := strings.Repeat("aB3", 14)
 	if errs, _ := secrets("listener.toml", []byte("[[passkey]]\ncredential_id = \""+id+"\"\npublic_key = \""+id+"\"\n"), Options{}); len(errs) > 0 {
 		t.Fatal(text(errs))
+	}
+}
+
+// The scan of a script does not need a time that grows with the square of
+// its length: a check would never end.
+func TestScriptSecretIsFast(t *testing.T) {
+	for _, part := range []string{`a="$(`, `a='`, `a=`, `token="`, `$(`, `x?a=b&`} {
+		start := time.Now()
+		scriptSecret(strings.Repeat(part, 64<<10/len(part)))
+		if d := time.Since(start); d > 20*time.Second {
+			t.Errorf("%s: %s", part, d)
+		}
 	}
 }
