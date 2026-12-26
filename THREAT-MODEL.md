@@ -2525,6 +2525,15 @@ health script must be under the protected root, and also a check or
 summary script. The approval still names one full SHA from the gate's own
 state.
 
+**`apply` and `health` on Windows** run as SYSTEM and get a fixed list of
+variables (DESIGN.md, "Windows", "`apply` and `health`"). The values come
+from Windows, not from the environment of the agent. `PATH` has only folders
+that administrators can change. `TEMP` is a new folder for each run that only
+SYSTEM and Administrators can use: in the open `%SystemRoot%\Temp`, a user of
+the PC could make a folder with a known name first, and SYSTEM would run what
+is in it. Every user can also create folders in `%ProgramData%`, so a script
+must not trust a folder there that it did not make or check.
+
 **`check` and `summary` on Windows** read files that nobody approved yet
 (DESIGN.md, "Windows", "`check` and `summary`"). The commit may be hostile,
 so a script that runs or parses a file of it may be taken over. Then:

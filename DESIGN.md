@@ -6537,6 +6537,31 @@ level, approvers and texts. What is different on Windows:
   running one is offered, and it is compared again at the tap.
 - The first version with `/update` must be installed with `install.ps1`.
 
+### `apply` and `health`
+
+They run as SYSTEM after a tap, with Windows PowerShell and the script of
+the protected folder. The environment is the `PULLGATE_*` variables of
+section 11, plus the ones that Windows and most programs need:
+
+- `PATH`: `System32`, the Windows folder and the folder of Windows
+  PowerShell; `PATHEXT`: `.COM;.EXE;.BAT;.CMD`; `ComSpec`.
+- `SystemRoot`, `windir`, `SystemDrive`, `ProgramData`, `ProgramFiles`.
+- `TEMP` and `TMP`: a new folder for each run,
+  `%SystemRoot%\Temp\pullgate-apply-RANDOM`. Only SYSTEM and Administrators
+  can use it, because every user can create files in `%SystemRoot%\Temp`.
+  The agent removes it after the run, and at its start the ones that a
+  crash left.
+
+The values come from Windows, never from the environment of the agent.
+There is no `USERPROFILE` and no `APPDATA`. `check` and `summary` get the
+same list, with their own folder for `TEMP`, `TMP`, `USERPROFILE`, `HOME`,
+`APPDATA` and `LOCALAPPDATA`, and `PSModulePath` with only the modules of
+Windows.
+Without `PATHEXT` a script can run no program: PowerShell sets a missing one
+to `.CPL`, and then it takes `icacls.exe` for a document. pullgate 0.19.1
+and older gave `apply` and `health` only `PATH` (`System32`) and
+`SystemRoot`.
+
 ### `check` and `summary`
 
 They run before the question, as on Linux: a failed check means no

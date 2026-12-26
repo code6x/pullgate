@@ -2527,6 +2527,14 @@ The script runs only after a tap for the exact commit. It gets the same
 `PULLGATE_SHA`. It receives any arguments from the `[commands] apply`
 list after the absolute script path. Use `exit 0` for success and a
 nonzero code for failure. See the [example script](contrib/windows/apply.ps1).
+The script also gets these variables of Windows: `PATH`, `PATHEXT`,
+`ComSpec`, `SystemRoot`, `windir`, `SystemDrive`, `ProgramData`,
+`ProgramFiles`, `TEMP` and `TMP`. It gets no others, so there is no
+`USERPROFILE` and no `APPDATA`. `PATH` has only the folders of Windows: give
+the full path of any other program, such as Git. `TEMP` is a new folder that
+only administrators can use, and it is removed after the run. In pullgate
+0.19.1 and older the script got only `PATH` and `SystemRoot`, and then
+PowerShell cannot run a program such as `icacls.exe`: update pullgate.
 
 **Before the question: `check` and `summary`.** Both are optional. Copy the
 scripts into the protected folder as an administrator, and name them in

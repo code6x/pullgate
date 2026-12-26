@@ -140,7 +140,8 @@ if (-not (Get-LocalGroupMember -SID S-1-5-32-559 | Where-Object { $_.SID.Value -
 	}
 	r := newUpdateRig(t, exe, map[string]string{
 		"check": checkScript + example("check.ps1"), "summary": strings.ReplaceAll(probe, "ROOT", root) + example("summary.ps1"),
-		"apply": "[IO.File]::WriteAllText('" + root + "\\applied.txt', $Env:PULLGATE_SHA)\r\nexit 0\r\n",
+		// As SYSTEM: it can run a program.
+		"apply": "$out = whoami.exe\r\nif ($LASTEXITCODE -ne 0 -or -not $out) { exit 5 }\r\n[IO.File]::WriteAllText('" + root + "\\applied.txt', $Env:PULLGATE_SHA)\r\nexit 0\r\n",
 	})
 
 	// The start removed what an older agent left.
