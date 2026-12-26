@@ -10,7 +10,7 @@ says what each rule is for. Run it with python3 -I.
   ansible.py summary  --tree T --old T --playbook P... --inventory I --limit L [--show-values] [--use-tree-config] [--dry-run-first]
   ansible.py recap    --log FILE [--dry-run]
   ansible.py names    --tree T                       (the plain names of the tasks, as JSON)
-  ansible.py steps    --names FILE --log FILE --rc N [--dry-run]   (PULLGATE_SUMMARY_FILE)
+  ansible.py steps    --names FILE --log FILE --rc N --out FILE [--dry-run]   (PULLGATE_SUMMARY_FILE)
 """
 
 import argparse
@@ -566,22 +566,25 @@ def summary(old, tree, playbooks, inventory, limit, show_values, use_tree_config
 
 
 def recap(log, dry_run):
-    """The PLAY RECAP lines, and for a dry run the count of changed tasks."""
+    """The host lines of the last PLAY RECAP, built again from their counts,
+    and for a dry run the count of changed tasks. Ansible prints a recap
+    after each playbook, and the last one counts all before it. No other
+    line of the log is written: it could hold a value."""
     with open(log, "rb") as f:
-        text = f.read(16 << 20).decode("utf-8", "replace")
-    lines = text.splitlines()
+        text = COLOUR.sub("", f.read(16 << 20).decode("utf-8", "replace"))
     out, inside, changed, plays = [], False, 0, 0
-    for line in lines:
+    for line in text.splitlines():
         if line.startswith("PLAY ["):
             plays += 1
         if line.startswith("PLAY RECAP"):
-            inside = True
+            out, inside, changed = [], True, 0
             continue
-        if inside and line.strip():
-            out.append(re.sub(r"\s+", " ", line.strip()))
-            m = re.search(r"changed=(\d+)", line)
-            if m:
-                changed += int(m.group(1))
+        if line.startswith(("PLAY [", "TASK [", "RUNNING HANDLER [")):
+            inside = False
+        m = RECAP_HOST.match(line) if inside else None
+        if m:
+            out.append(m.group(1) + " : " + " ".join(re.findall(r"[a-z]+=\d+", m.group(2))))
+            changed += int(re.search(r"\bchanged=(\d+)", m.group(2)).group(1))
     if dry_run:
         print("dry run: %d changed tasks in %d plays" % (changed, plays))
     else:
@@ -646,9 +649,12 @@ MAX_STEPS = 20
 MAX_NAME = 100
 MAX_COUNT = 1000000
 MAX_SUMMARY = 4096
-SUMMARY_SECONDS = 30
+MAX_RAW = 300  # a longer name in the repo is not taken
+MAX_NAMES = 5000
+SUMMARY_SECONDS = 10
 PLAY_TASKS = ("pre_tasks", "tasks", "post_tasks", "handlers")
 BLOCK_TASKS = ("block", "rescue", "always")
+RECAP_HOST = re.compile(r"^(\S+)\s+:((?:\s+(?:ok|changed|unreachable|failed|skipped|rescued|ignored)=\d{1,9}){3,7})\s*$")
 COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 MODULE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
 # Characters that show as nothing; pullgate refuses a name with one.
@@ -656,34 +662,51 @@ BLANK = re.compile("[\u115f\u1160\u3164\uffa0\u2800\u180b-\u180f\ufe00-\ufe0f\U0
 
 
 def task_names(tree):
-    """The names of the tasks of every YAML file as written, the keys of
-    their tasks (Ansible names a task with no name by its module), and the
-    names of the roles."""
-    names, modules, roles = set(), set(), set()
+    """The names of the tasks as written, the keys of the tasks (Ansible
+    names a task with no name by its module), and the names of the roles.
+    Only from plays (a mapping with hosts), files in a tasks/ or handlers/
+    folder, and files that a task includes by a plain name: any other list
+    of the repo is data, and its names are not names of tasks."""
+    names, modules, roles, docs, included = set(), set(), set(), {}, set()
 
-    def walk(tasks):
+    def walk(rel, tasks):
         for t in tasks if isinstance(tasks, list) else []:
             if not isinstance(t, dict):
                 continue
-            if isinstance(t.get("name"), str) and not isinstance(t["name"], VaultValue):
-                names.add(t["name"])
+            n = t.get("name")
+            if isinstance(n, str) and not isinstance(n, VaultValue) and len(n) <= MAX_RAW and len(names) < MAX_NAMES:
+                names.add(n)
             modules.update(k for k in t if isinstance(k, str) and MODULE.match(k))
-            for k in PLAY_TASKS + BLOCK_TASKS:
-                walk(t.get(k))
+            for k in INCLUDE_KEYS:
+                v = t.get(k)
+                if isinstance(v, dict):
+                    v = v.get("file") or v.get("_raw_params")
+                if isinstance(v, str) and "{{" not in v and not k.endswith(("vars", "playbook")):
+                    # Relative to the file, or to a playbook in the top folder.
+                    included.update(os.path.normpath(os.path.join(d, v.split()[0])) for d in (os.path.dirname(rel), "") if v.split())
+            for k in BLOCK_TASKS:
+                walk(rel, t.get(k))
     for rel in yaml_files(tree):
         parts = rel.split("/")
         for i, p in enumerate(parts[:-2]):
             if p == "roles":
                 roles.update("/".join(parts[i + 1:j]) for j in range(i + 2, len(parts)))
-        if var_owner(rel)[0] or "vars" in parts[:-1] or "defaults" in parts[:-1]:
-            continue
         p = safe_path(tree, rel)
-        if not p:
-            continue
         try:
-            walk(load(p, rel))
+            docs[rel] = load(p, rel) if p else None
         except (Refuse, OSError):
             continue
+        if "tasks" in parts[:-1] or "handlers" in parts[:-1]:
+            included.add(rel)
+        for play in docs[rel] if isinstance(docs[rel], list) else []:
+            if isinstance(play, dict) and "hosts" in play:
+                for k in PLAY_TASKS:
+                    walk(rel, play.get(k))
+    done = set()
+    while included - done:
+        rel = min(included - done)
+        done.add(rel)
+        walk(rel, docs.get(rel))
     return {"names": sorted(names), "modules": sorted(modules), "roles": sorted(roles)}
 
 
@@ -728,18 +751,21 @@ def plain_name(name):
 
 
 def read_run(log, known):
-    """The counts of the last play recap (None: there is none), and the
-    names of the changed and the failed tasks."""
+    """The counts of the last play recap, the names of the changed and the
+    failed tasks, and True when that recap is the end of the run. Without
+    one, the counts are those of the results that Ansible printed."""
     head = re.compile(r"^(?:TASK|RUNNING HANDLER) \[(.*)\] \**\s*$")
-    result = re.compile(r"^(changed|fatal|failed): \[([^\]\s]+)")
+    result = re.compile(r"^(ok|changed|skipping|fatal|failed): \[([^\]\s]+)")
     line_re = re.compile(r"^(\S+)\s+: ok=(\d+)\s+changed=(\d+)\s+unreachable=(\d+)\s+failed=(\d+)(?:\s+skipped=(\d+))?")
     name, n, changed, failures, counts, bad = NO_NAME, 0, [], {}, None, {}
     in_recap, last_host, seen = False, None, {}
+    results = {"ok": set(), "changed": set(), "skipping": set()}
     with open(log, encoding="utf-8", errors="replace") as f:
         for line in f:
             line = COLOUR.sub("", line)
             if line.startswith("PLAY ["):
-                in_recap = False
+                # The next playbook: only its own recap ends the run.
+                in_recap, counts, bad = False, None, {}
             if line.startswith(("TASK [", "RUNNING HANDLER [")):
                 m = head.match(line)
                 n += 1
@@ -770,32 +796,36 @@ def read_run(log, known):
             m = result.match(line)
             if not m:
                 continue
-            if m.group(1) == "changed":
-                changed.append(name)
+            if m.group(1) in results:
+                results[m.group(1)].add((n, m.group(2)))
+                if m.group(1) == "changed":
+                    changed.append(name)
             else:
                 last_host = m.group(2)
                 tasks = failures.setdefault(last_host, [])
                 if not tasks or tasks[-1][0] != n:
                     tasks.append((n, name))
-    if not bad:
-        counts = None  # a recap with no host is not one that this code knows
+    ended = bool(bad)  # a recap with no host is not one that this code knows
+    if not ended:
+        # As in a recap, ok holds the changed tasks too.
+        counts = {"ok": len(results["ok"] | results["changed"]), "changed": len(results["changed"]),
+                  "failed": 0, "skipped": len(results["skipping"])}
+        counts = {k: min(v, MAX_COUNT) for k, v in counts.items()}
     # A rescued failure is not a failure of the run. The recap says how
     # many are: they are the last ones of the host.
     failed = []
     for host, tasks in failures.items():
         if bad.get(host, 0) > 0:
             failed += tasks[-bad[host]:]
-    return counts, changed, [t for _, t in sorted(failed)]
+    return counts, changed, [t for _, t in sorted(failed)], ended
 
 
-def steps(names, log, rc, dry_run):
+def steps(names, log, rc, dry_run, dest):
     with open(names, encoding="utf-8") as f:
         known = {k: set(v) for k, v in json.load(f).items()}
-    counts, changed, failed = read_run(log, known)
-    if counts is None:
-        if rc == 0:
-            return 1  # not the output that this code knows: no summary
-        counts, changed, failed = {"ok": 0, "changed": 0, "failed": 0, "skipped": 0}, [], []
+    counts, changed, failed, ended = read_run(log, known)
+    if not ended and rc == 0:
+        return 1  # not the output that this code knows: no summary
     if rc != 0 and counts["failed"] == 0:
         counts["failed"], failed = 1, [STOPPED]
     if dry_run:
@@ -809,11 +839,18 @@ def steps(names, log, rc, dry_run):
         out[key] = uniq[:MAX_STEPS] if count else []
 
     def text():
-        return json.dumps(out, ensure_ascii=False)
-    while len(text().encode()) > MAX_SUMMARY - 1:
+        return (json.dumps(out, ensure_ascii=False) + "\n").encode()
+    while len(text()) > MAX_SUMMARY:
         longest = max(("changed_steps", "failed_steps"), key=lambda k: len(out[k]))
         out[longest].pop()
-    print(text())
+    # Only into the regular file that pullgate made: never through a link,
+    # and never a wait for the reader of a pipe.
+    fd = os.open(dest, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with open(fd, "wb") as f:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return 1
+        f.truncate(0)
+        f.write(text())
     return 0
 
 
@@ -828,6 +865,7 @@ def main(argv):
     ap.add_argument("--changed")
     ap.add_argument("--log")
     ap.add_argument("--names")
+    ap.add_argument("--out")
     ap.add_argument("--rc", type=int, default=0)
     ap.add_argument("--show-values", action="store_true")
     ap.add_argument("--use-tree-config", action="store_true")
@@ -847,11 +885,10 @@ def main(argv):
         elif a.cmd in ("names", "steps"):
             # Never hold the apply: SIGALRM ends this process.
             signal.alarm(SUMMARY_SECONDS)
-            sys.stdout.reconfigure(encoding="utf-8")
             if a.cmd == "names":
                 print(json.dumps(task_names(a.tree)))
                 return 0
-            return steps(a.names, a.log, a.rc, a.dry_run)
+            return steps(a.names, a.log, a.rc, a.dry_run, a.out)
         elif a.cmd == "changed":
             return changed_tasks(a.log)
         else:

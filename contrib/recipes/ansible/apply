@@ -21,9 +21,6 @@ an_py rules --tree "$PULLGATE_TREE" || pg_die "apply: the tree fails the rules o
 # 2. A private temporary folder, and a config of apply (not the tree's,
 # unless use_tree_config = true).
 an_env
-# No cowsay: ansible.py reads the headers of the tasks.
-ANSIBLE_NOCOWS=1
-export ANSIBLE_NOCOWS
 cd -- "$PULLGATE_TREE"
 
 # The names of the tasks as the commit writes them, read before a playbook
@@ -41,8 +38,7 @@ write_summary() {
 	_rc=$2
 	shift 2
 	if [ -f "$AN_TMP/names" ] &&
-		an_py steps --names "$AN_TMP/names" --log "$_log" --rc "$_rc" "$@" >"$AN_TMP/summary" 2>/dev/null &&
-		cat "$AN_TMP/summary" >"$PULLGATE_SUMMARY_FILE"; then
+		an_py steps --names "$AN_TMP/names" --log "$_log" --rc "$_rc" --out "$PULLGATE_SUMMARY_FILE" "$@" >/dev/null 2>&1; then
 		return 0
 	fi
 	echo "apply: no summary: the output of ansible-playbook could not be read. The apply goes on." >&2

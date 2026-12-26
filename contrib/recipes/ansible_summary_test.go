@@ -3,13 +3,17 @@
 package recipes_test
 
 import (
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -112,7 +116,13 @@ func TestAnsibleSummaryHasNoSecret(t *testing.T) {
 		if c.file != "nolog" && !strings.Contains(string(must(os.ReadFile(log))), ansibleSecret) {
 			t.Fatalf("%s: the test data has no secret", c.file)
 		}
-		got, raw, _, code := h.applySummary(tree, map[string]string{"FAKE_RUN_OUT": log, "FAKE_RUN_RC": "2"})
+		report := filepath.Join(h.base, c.file+".report")
+		got, raw, _, code := h.applySummary(tree, map[string]string{"FAKE_RUN_OUT": log, "FAKE_RUN_RC": "2", "PULLGATE_REPORT_FILE": report})
+		// The report has the host lines of the last recap, and nothing else.
+		if r := string(must(os.ReadFile(report))); !regexp.MustCompile(`(?m)^example-host : ok=\d+ changed=\d+ [a-z0-9= ]*failed=1 [a-z0-9= ]*$`).MatchString(r) ||
+			strings.Count(r, "example-host :") != 1 || strings.Contains(r, ansibleSecret) || strings.Contains(r, "FAILED") || strings.Contains(r, "\x1b") {
+			t.Errorf("%s: the report:\n%s", c.file, r)
+		}
 		if code != 1 || !reflect.DeepEqual(got, c.run) {
 			t.Errorf("%s: code %d\ngot  %+v\nwant %+v", c.file, code, got, c.run)
 		}
@@ -160,8 +170,10 @@ func TestAnsibleSummaryNames(t *testing.T) {
 	tree := h.tree(repo(map[string]string{
 		"site.yml": "- hosts: all\n  tasks:\n" +
 			"    - {name: plain, debug: }\n    - {name: \"for {{ a }}\", debug: }\n    - {name: \"x {{ a }}\", debug: }\n    - {name: \"{{ a }} y\", debug: }\n" +
-			"    - {name: \"{% if a %}b{% endif %}\", debug: }\n    - {name: \"esc \\a \\u202e z\", debug: }\n    - {name: " + long + ", debug: }\n    - {name: for free, debug: }\n    - {name: \"bad \\ufffd\", debug: }\n    - {name: \"  \", debug: }\n    - ansible.builtin.copy: {}\n",
+			"    - {name: \"{% if a %}b{% endif %}\", debug: }\n    - {name: \"esc \\a \\u202e z\", debug: }\n    - {name: " + long + ", debug: }\n    - {name: for free, include_tasks: more/included.yml}\n    - {name: \"bad \\ufffd\", debug: }\n    - {name: \"  \", debug: }\n    - ansible.builtin.copy: {}\n",
 		"group_vars/prod.yml":       "users:\n  - name: S3CRET-user\n",
+		"accounts.yml":              "- name: S3CRET-account\n  S3CRETkey: 1\n  s3cretkey: 1\n",
+		"more/included.yml":         "- name: in an included file\n  debug:\n",
 		"roles/web/vars/main.yml":   "users:\n  - name: S3CRET-user\n",
 		"roles/web/tasks/main.yml":  "- name: in a role\n  debug:\n",
 		"roles/web/tasks/vault.yml": "$ANSIBLE_VAULT;1.1;AES256\n616263\n",
@@ -177,6 +189,9 @@ func TestAnsibleSummaryNames(t *testing.T) {
 		"S3CRET":                  noName,
 		"S3CRET-user":             noName, // vars are no tasks
 		"  ":                      noName,
+		"S3CRET-account":          noName, // a list of data
+		"s3cretkey":               noName,
+		"in an included file":     "in an included file",
 		"web : in a role":         "web : in a role",
 		"S3CRET : in a role":      noName, // no role of the repo
 		"plain S3CRET=1":          noName,
@@ -206,6 +221,35 @@ func TestAnsibleSummaryOfTwoHosts(t *testing.T) {
 			"PLAY RECAP ****\na : ok=2 changed=0 unreachable=0 failed=0 skipped=0 rescued=0 ignored=1\nb : ok=1 changed=0 unreachable=1 failed=0 skipped=0 rescued=1 ignored=0\n")})
 	if want := (&state.Summary{Version: 1, OK: 3, Failed: 1, ChangedSteps: []string{}, FailedSteps: []string{"both"}}); code != 1 || !reflect.DeepEqual(got, want) {
 		t.Fatalf("code %d, got %+v, want %+v", code, got, want)
+	}
+}
+
+// TestAnsibleSummaryOfAStoppedRun: the second playbook stops with no recap
+// of its own. The recap of the first one is not the end of the run.
+func TestAnsibleSummaryOfAStoppedRun(t *testing.T) {
+	h := newAnsibleHost(t, "")
+	tree := h.tree(repo(map[string]string{"site.yml": "- hosts: all\n  tasks:\n    - {name: one, debug: }\n    - {name: two, debug: }\n"}))
+	log := "PLAY [all] ****\nTASK [one] ****\nchanged: [a]\nPLAY RECAP ****\na : ok=1 changed=1 unreachable=0 failed=0 skipped=0\n" +
+		"PLAY [all] ****\nTASK [two] ****\nchanged: [a] => (item=S3CRET)\nchanged: [a] => (item=S3CRET2)\nERROR! S3CRET\n"
+	got, _, _, code := h.applySummary(tree, map[string]string{"FAKE_RUN_RC": "4", "FAKE_RUN_OUT": h.logFile(log)})
+	if want := (&state.Summary{Version: 1, OK: 2, Changed: 2, Failed: 1, ChangedSteps: []string{"one", "two"}, FailedSteps: []string{stopped}}); code != 1 || !reflect.DeepEqual(got, want) {
+		t.Fatalf("code %d, got %+v, want %+v", code, got, want)
+	}
+}
+
+// TestAnsibleSummaryHostileNames: names made to be slow to compare do not
+// hold the apply.
+func TestAnsibleSummaryHostileNames(t *testing.T) {
+	h := newAnsibleHost(t, "")
+	yml := "- hosts: all\n  tasks:\n    - {name: one, debug: }\n    - {name: \"" + strings.Repeat("{{ ", 100000) + "\", debug: }\n"
+	for i := range 200 {
+		yml += "    - {name: \"" + strings.Repeat("{{ a }}a", 30) + strings.Repeat("b", i%50) + "\", debug: }\n"
+	}
+	start := time.Now()
+	got, _, _, code := h.applySummary(h.tree(repo(map[string]string{"site.yml": yml})), map[string]string{"FAKE_RUN_OUT": h.logFile(
+		"PLAY [all] ****\nTASK [one] ****\nchanged: [a]\nPLAY RECAP ****\na : ok=1 changed=1 unreachable=0 failed=0 skipped=0\n")})
+	if code != 0 || got == nil || !reflect.DeepEqual(got.ChangedSteps, []string{"one"}) || time.Since(start) > 30*time.Second {
+		t.Fatalf("code %d after %s: %+v", code, time.Since(start), got)
 	}
 }
 
@@ -260,6 +304,19 @@ func TestAnsibleSummaryNeverChangesTheApply(t *testing.T) {
 			"FAKE_RUN_OUT": recorded(t, "site"), "FAKE_RUN_RC": rc})
 		if code != want || strings.Count(out, dropped) != 1 {
 			t.Fatalf("rc %s: code %d, want %d\n%s", rc, code, want, out)
+		}
+	}
+	// A FIFO or a link in its place: no wait, and nothing written through it.
+	other := filepath.Join(h.base, "other")
+	write(t, other, "keep", 0o600)
+	fifo, link := filepath.Join(h.base, "fifo"), filepath.Join(h.base, "link")
+	if err := errors.Join(syscall.Mkfifo(fifo, 0o600), os.Symlink(other, link)); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{fifo, link} {
+		out, code := h.run("apply", map[string]string{"PULLGATE_TREE": tree, "PULLGATE_SUMMARY_FILE": p})
+		if code != 0 || strings.Count(out, dropped) != 1 || string(must(os.ReadFile(other))) != "keep" {
+			t.Fatalf("%s: code %d\n%s", p, code, out)
 		}
 	}
 	// An older pullgate, or a rollback: no file, no word about it.
