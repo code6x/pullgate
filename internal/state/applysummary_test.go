@@ -15,7 +15,7 @@ func TestParseSummary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := &Summary{OK: 5, Changed: 2, Failed: 1, ChangedSteps: []string{"web : install", "задача"}, FailedSteps: []string{"db : start"}}
+	want := &Summary{Version: 1, OK: 5, Changed: 2, Failed: 1, ChangedSteps: []string{"web : install", "задача"}, FailedSteps: []string{"db : start"}}
 	if !reflect.DeepEqual(s, want) {
 		t.Fatalf("got %+v", s)
 	}

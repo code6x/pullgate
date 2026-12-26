@@ -191,6 +191,17 @@ func TestApplySummaryFitsTheMessage(t *testing.T) {
 	if n := message.Len(summaryText(s)); n > 1300 {
 		t.Fatalf("%d characters", n)
 	}
+	// With a long text and a long report, only the counts stay.
+	rep := summaryText(s) + "\nReport of apply:\n<code>x</code>"
+	if got := withReport(strings.Repeat("e", 2600), rep); !strings.HasSuffix(got, "e\n"+summaryHead+s.Counts()+"\nReport of apply:\n<code>x</code>") {
+		t.Fatalf("want only the counts and the report: %s", got[2590:])
+	}
+	if got := withReport("short", rep); got != "short\n"+rep {
+		t.Fatalf("a short message keeps the names: %s", got)
+	}
+	if got := withReport(strings.Repeat("e", 3700), "Report of apply:\n<code>Failed</code>"); !strings.HasSuffix(got, "<code>Failed</code>") {
+		t.Fatal("a report with no summary stays as it is")
+	}
 	if summaryText(nil) != "" {
 		t.Fatal("no summary, no text")
 	}

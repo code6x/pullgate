@@ -1289,7 +1289,8 @@ the failed apply.
 Who sees it: the `applied`, `failed` or "staged" message has the counts
 and, of each list, the first names (at most 5, and at most about 500
 characters), each as code (section 12), before the report lines. After a
-reboot (section 10), only the "staged" message had them. `pullgate
+reboot (section 10), only the "staged" message had them. A message that would be too long (section
+12) keeps the counts without the names. `pullgate
 status NAME` shows the counts and every name; `/status` only the counts
 (section 13).
 

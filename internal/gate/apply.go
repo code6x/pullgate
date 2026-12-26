@@ -931,10 +931,14 @@ func (e *Env) withHost(ctx context.Context, text string) (full string, shown fun
 	return text + "\n" + l, shown
 }
 
-// withReport adds the report of apply to a message.
+// withReport adds the summary and the report of apply to a message. When
+// the message would be too long, the names of the summary stay out.
 func withReport(text, report string) string {
 	if report == "" {
 		return text
+	}
+	if message.Len(text)+message.Len(report)+reportHead > message.Limit {
+		report = countsOnly(report)
 	}
 	return text + "\n" + report
 }
