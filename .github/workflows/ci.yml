@@ -76,7 +76,7 @@ jobs:
       # The folders of tests. The default is below /var, a symlink on
       # macOS, and pullgate refuses a symlink on the way.
       TMPDIR: /private/tmp
-      PACKAGES: ./cmd/pullgate ./internal/config ./internal/gate ./internal/gitx/... ./internal/listener ./internal/macos ./internal/message ./internal/passkey ./internal/plugin ./internal/safedir ./internal/source ./internal/spool ./internal/state ./internal/telegram ./internal/tty ./internal/verify/verifygh ./internal/verify ./internal/selfupdate
+      PACKAGES: ./cmd/pullgate ./internal/config ./internal/gate ./internal/gitx/... ./internal/listener ./internal/macos ./internal/message ./internal/passkey ./internal/plugin ./internal/safedir ./internal/sink/sinkgithub ./internal/sink/sinkgithub/fakegh ./internal/source ./internal/spool ./internal/state ./internal/telegram ./internal/tty ./internal/verify/verifygh ./internal/verify ./internal/selfupdate
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -176,8 +176,8 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go vet ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./internal/verify/verifygh ./internal/verify/verifytest ./internal/source ./internal/selfupdate ./cmd/pullgate
-      - run: go test ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./internal/verify/verifygh ./internal/verify/verifytest ./internal/source ./internal/selfupdate ./cmd/pullgate
+      - run: go vet ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./internal/verify/verifygh ./internal/verify/verifytest ./internal/sink/sinkgithub ./internal/sink/sinkgithub/fakegh ./internal/source ./internal/selfupdate ./cmd/pullgate
+      - run: go test ./internal/winsecure ./internal/state ./internal/gitx ./internal/config ./internal/spool ./internal/gate ./internal/verify/verifygh ./internal/verify/verifytest ./internal/sink/sinkgithub ./internal/sink/sinkgithub/fakegh ./internal/source ./internal/selfupdate ./cmd/pullgate
       - run: ./test/windows/task.ps1
       - run: go test -tags e2e -run '^TestWindowsEndToEnd$' ./cmd/pullgate
 
