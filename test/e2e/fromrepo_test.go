@@ -82,10 +82,20 @@ func newFromRepoHost(t *testing.T) *fromRepoHost {
 	if err != nil {
 		t.Fatal(err)
 	}
-	base := testgit.PrivateDir(t)
+	// Not t.TempDir: the name of the test with its random digits looks like
+	// a secret to the check of the folder.
+	base, err := os.MkdirTemp("", "pullgate-host-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(base) })
+	remote := filepath.Join(base, "git")
+	if err := os.Mkdir(remote, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	h := &fromRepoHost{t: t, base: base, etc: filepath.Join(base, "etc"), state: filepath.Join(base, "state"), spool: filepath.Join(base, "spool"),
 		units: filepath.Join(base, "units"), lib: filepath.Join(base, "lib", "recipes"), user: u.Username, group: g.Name,
-		rel: recipetest.New(t), tg: faketg.New(t, token), remote: testgit.New(t),
+		rel: recipetest.New(t), tg: faketg.New(t, token), remote: testgit.NewAt(t, remote),
 		users: map[string]bool{u.Username: true}, enabled: map[string]bool{}, probedKey: map[string]bool{}}
 	for _, d := range []string{h.units, filepath.Join(base, "lib"), filepath.Join(base, "bin")} {
 		if err := os.Mkdir(d, 0o755); err != nil {

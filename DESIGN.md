@@ -6439,7 +6439,8 @@ no message starts it, so rule 1 holds for every run of the gate.
    no comment and no control character, so that a new key is never left out.
    Then it repeats what matters most: the commands of root, the check and
    the summary (they run before the tap) with their user, each recipe, each
-   plugin with its environment, and each approver and passkey, with ⚠ at what
+   plugin with its environment, the fingerprints of each `NAME.known_hosts`,
+   and each approver and passkey, with ⚠ at what
    weakens the gate. Nothing that the folder
    names has run before this. Then:
    - on a host that is not paired: the pairing of section 17. The sender of

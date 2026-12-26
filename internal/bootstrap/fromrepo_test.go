@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -169,6 +170,18 @@ func TestFolderUsersUnitsAndMissingFiles(t *testing.T) {
 			t.Errorf("%s is not named:\n%s", p, f.out.String())
 		}
 	}
+	// A key of the folder that replaces the one of GitHub.
+	in := &o.folder.Instances[0]
+	in.Config.Repo.URL = "git@github.com:example/a.git"
+	other := filepath.Join(t.TempDir(), "k")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", other).CombinedOutput(); err != nil {
+		t.Skipf("ssh-keygen: %v %s", err, out)
+	}
+	pub, err := publicKey(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.KnownHosts = []byte("github.com " + pub + "\n")
 	o.oldUsers = map[string]bool{"example-old": true}
 	if err := o.plan(); err != nil {
 		t.Fatal(err)
@@ -180,7 +193,7 @@ func TestFolderUsersUnitsAndMissingFiles(t *testing.T) {
 		`host check, as root on a timer with no tap: ["/usr/local/sbin/host-check"]`,
 		`check, on each new commit BEFORE your tap, as example-old (⚠ this user was on the host before): ["/bin/sh" "-c" "id"]`,
 		`⚠ its environment: ["BASH_ENV=/x"]`, "plugin example.tools/verify (verifier) ⚠ AS ROOT", "approval level: chat.",
-		"⚠ allow_older", "⚠ [watch] is empty",
+		"⚠ allow_older", "⚠ NOT the GitHub key that pullgate knows: ssh-ed25519 SHA256:", "⚠ [watch] is empty",
 		`secret_file = "/etc/pullgate/a.hooks-secret"`, `env = ["BASH_ENV=/x"]`, "allow_older = true", // every setting of the files
 		"owner: ID 42 on the channel telegram, may update pullgate"} {
 		if !strings.Contains(f.out.String(), w) {
@@ -216,12 +229,27 @@ func TestFolderWriteKeepsAnotherFile(t *testing.T) {
 	if b, _ := os.ReadFile(p); string(b) != "other\n" {
 		t.Fatalf("the file changed: %s", b)
 	}
-	for _, n := range []string{"b.key", "c.key.pub"} {
-		if err := os.WriteFile(filepath.Join(o.EtcDir, n), []byte("other\n"), 0o600); err != nil {
+	// The key of the host repo is copied only to a free place. A .pub file
+	// that a stopped run left is no other program.
+	from := filepath.Join(o.EtcDir, "host.key")
+	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", from).CombinedOutput(); err != nil {
+		t.Skipf("ssh-keygen: %v %s", err, out)
+	}
+	pub, err := publicKey(from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		name, body string
+		ok         bool
+	}{{"b.key", "other\n", false}, {"c.key.pub", "other\n", false}, {"d.key.pub", pub + "\n", true}} {
+		if err := os.WriteFile(filepath.Join(o.EtcDir, c.name), []byte(c.body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := o.copyKey(context.Background(), "/no/key", filepath.Join(o.EtcDir, strings.TrimSuffix(n, ".pub"))); err == nil || !strings.Contains(err.Error(), "another program") {
-			t.Errorf("%s: %v", n, err)
+		err := o.copyKey(context.Background(), from, filepath.Join(o.EtcDir, strings.TrimSuffix(c.name, ".pub")))
+		if (err == nil) != c.ok || err != nil && !strings.Contains(err.Error(), "another program") {
+			t.Errorf("%s: %v", c.name, err)
 		}
 	}
+
 }

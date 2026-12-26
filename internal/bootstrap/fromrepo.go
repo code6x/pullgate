@@ -493,7 +493,7 @@ func (o *Options) missingFiles() error {
 	program("the program of the reboot", l.Reboot.Command)
 	for i := range f.Catalog.Plugins {
 		if p := &f.Catalog.Plugins[i]; !p.Builtin {
-			need("the program of the plugin "+p.ID, p.Path, "root")
+			program("the program of the plugin "+p.ID, []string{p.Path})
 		}
 	}
 	for i := range f.Instances {
@@ -557,6 +557,17 @@ func (o *Options) plan() error {
 		in := &f.Instances[i]
 		c := in.Config
 		o.say("  instance %s: mode %s, repo %s, branch %s", in.Name, c.Mode, visible(repoName(c.Repo.URL)), visible(c.Repo.Branch))
+		if in.KnownHosts != nil {
+			fps, err := gitx.Fingerprints(string(in.KnownHosts))
+			if err != nil {
+				return fmt.Errorf("%s%s: %w", in.Name, hostfolder.KnownHostsSuffix, err)
+			}
+			mark := ""
+			if host, _ := gitx.SSHHost(c.Repo.URL); host == "github.com" && !slices.Equal(fps, []string{"ssh-ed25519 " + GitHubFingerprint}) {
+				mark = "⚠ NOT the GitHub key that pullgate knows: "
+			}
+			o.say("    host keys of the git host: %s%s", mark, visible(strings.Join(fps, ", ")))
+		}
 		if r := in.Recipe; r != nil {
 			o.say("    recipe (root runs its setup): %s v%s, SHA-256 %s, release source %s", r.Src.Slug(), r.Src.Version, r.SHA256, r.Src.SourceID())
 			if r.SignerWorkflow != "" && r.SignerWorkflow != config.DefaultSignerWorkflow {
@@ -901,7 +912,7 @@ func sameRepo(a, b string) bool {
 // copyKey copies a deploy key and its public line.
 func (o *Options) copyKey(ctx context.Context, from, to string) error {
 	return o.trackWrite(ctx, func(entries map[string]string) error {
-		if exists(to) || exists(to+".pub") {
+		if exists(to) {
 			return writtenByOther(to)
 		}
 		if err := checkSharedKey(from); err != nil {
@@ -914,6 +925,10 @@ func (o *Options) copyKey(ctx context.Context, from, to string) error {
 		b, err := os.ReadFile(from) //nolint:gosec // checked just above
 		if err != nil {
 			return err
+		}
+		// The same .pub is there when a run stopped between the two files.
+		if old, err := os.ReadFile(to + ".pub"); !errors.Is(err, fs.ErrNotExist) && string(old) != pub+"\n" { //nolint:gosec // a public key
+			return writtenByOther(to)
 		}
 		if err := state.WriteFileAtomic(to+".pub", []byte(pub+"\n"), 0o644); err != nil {
 			return err
