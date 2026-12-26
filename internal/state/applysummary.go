@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -42,12 +43,30 @@ type Summary struct {
 	FailedSteps  []string `json:"failed_steps,omitempty"`
 }
 
+var summaryKeys = []string{"version", "ok", "changed", "failed", "skipped", "changed_steps", "failed_steps"}
+
+var errSummaryForm = errors.New("it is not a JSON object with only the keys " + strings.Join(summaryKeys, ", "))
+
+// Counts are the counts as text: "ok 5, changed 2, failed 0, skipped 1".
+func (s *Summary) Counts() string {
+	return fmt.Sprintf("ok %d, changed %d, failed %d, skipped %d", s.OK, s.Changed, s.Failed, s.Skipped)
+}
+
 // ParseSummary checks the bytes of PULLGATE_SUMMARY_FILE: one JSON object
 // of version 1 with the four counts, no unknown key, and names that are
 // short plain text of one line. Its errors never hold text of the file.
 func ParseSummary(b []byte) (*Summary, error) {
 	if len(b) > MaxSummaryFile {
 		return nil, fmt.Errorf("it is larger than %d bytes", MaxSummaryFile)
+	}
+	// The keys must be exact: encoding/json also takes "OK" for "ok".
+	var keys map[string]json.RawMessage
+	if json.Unmarshal(b, &keys) == nil {
+		for k := range keys {
+			if !slices.Contains(summaryKeys, k) {
+				return nil, errSummaryForm
+			}
+		}
 	}
 	var f struct {
 		Version      int      `json:"version"`
@@ -62,7 +81,7 @@ func ParseSummary(b []byte) (*Summary, error) {
 	dec.DisallowUnknownFields()
 	if dec.Decode(&f) != nil {
 		// Not the error of the decoder: it can quote the file.
-		return nil, errors.New("it is not a JSON object with the keys version, ok, changed, failed, skipped, changed_steps and failed_steps")
+		return nil, errSummaryForm
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, errors.New("there is more after the JSON object")

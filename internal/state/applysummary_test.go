@@ -42,6 +42,7 @@ func TestParseSummaryRefuses(t *testing.T) {
 		"more after it":      "{" + goodCounts + "}\n" + secret,
 		"an unknown key":     "{" + goodCounts + `,"` + secret + `":"x"}`,
 		"an error text":      "{" + goodCounts + `,"reason":"` + secret + `"}`,
+		"a key in capitals":  `{"version":1,"OK":1,"changed":0,"failed":0,"skipped":0}`,
 		"no version":         `{"ok":1,"changed":0,"failed":0,"skipped":0}`,
 		"version 2":          `{"version":2,"ok":1,"changed":0,"failed":0,"skipped":0}`,
 		"a missing count":    `{"version":1,"ok":1,"changed":0,"failed":0}`,

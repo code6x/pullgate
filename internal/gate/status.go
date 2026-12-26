@@ -82,6 +82,7 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 		_, _ = fmt.Fprintf(w, "The open question %d for %s is closed. The next run asks again.\n", closed.ID, closed.SHA)
 	}
 	e.statusText(w, st)
+	e.summarySteps(w)
 	return nil
 }
 
@@ -122,6 +123,11 @@ func (e *Env) statusText(w io.Writer, st *state.State) {
 			who = "by " + d.Approver + " on the channel " + d.Channel
 		}
 		show("decision", fmt.Sprintf("%s of %s, %s, at %s", d.Action, d.SHA, who, d.At.Format("2006-01-02 15:04 MST")))
+	}
+	if s, err := e.Dir.LastApplySummary(); err != nil {
+		show("summary", "the record cannot be read: "+err.Error())
+	} else if s != nil {
+		show("summary", fmt.Sprintf("%s (the apply of %s, at %s)", s.Summary.Counts(), s.SHA, s.At.Format("2006-01-02 15:04 MST")))
 	}
 	if st.Held != "" {
 		show("held", st.Held+" (the last apply failed)")

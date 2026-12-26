@@ -1286,6 +1286,13 @@ summary never changes the result of the apply**, and nothing that pullgate
 decides reads it. A rollback gives no summary: the record stays that of
 the failed apply.
 
+Who sees it: the `applied`, `failed` or "staged" message has the counts
+and, of each list, the first names (at most 5, and at most about 500
+characters), each as code (section 12), before the report lines. After a
+reboot (section 10), only the "staged" message had them. `pullgate
+status NAME` shows the counts and every name; `/status` only the counts
+(section 13).
+
 Their working directory is `PULLGATE_TREE`. Their umask is 022. Each has a timeout
 (`check_timeout`, `apply_timeout`); on timeout the whole process group is
 killed and the command counts as failed. pullgate keeps at most 64 KiB of
@@ -1562,6 +1569,10 @@ with the approver's name from `listener.toml`, never an ID of a
 channel. It is only a record: root writes it after the state, logs an
 error to write it and goes on; a record that cannot be read is shown on
 the line, and names nobody in a reply or an event.
+After an apply that wrote a good summary (section 11), the line `summary:`
+has its counts, its commit and its time. On the host, `pullgate status`
+then also prints each name (`failed step:`, `changed step:`); `/status`
+does not, because its message keeps only the last lines.
 In the phase `boot` or `boot-rollback` (section 10), the line `in
 progress:` says "waiting for the reboot since TIME (staged SHA)", or,
 after the boot, "booted; health after the boot runs, or has not run
