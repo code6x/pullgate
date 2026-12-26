@@ -40,7 +40,7 @@ var (
 	// passwordRE is one whose value may be a number.
 	passwordRE = regexp.MustCompile(`(?:^|_)(?:password|passwd|passphrase|pass|pwd|secret)$`)
 	// notSecretRE are values of such a key that are no secret.
-	notSecretRE = regexp.MustCompile(`^(?:none|off|on|true|false|auto|env|file|stdin|default|basic|bearer|digest|oauth2|[0-9]{0,3})$`)
+	notSecretRE = regexp.MustCompile(`^(?:none|off|on|ok|yes|no|true|false|auto|env|file|stdin|default|basic|bearer|digest|oauth2|[0-9]{0,3})$`)
 	// scpPasswordRE is user:password@host:path, the scp form of a git url.
 	scpPasswordRE = regexp.MustCompile(`^[^/\s@:]+:[^\s@]+@[^\s@:/]+:[^\s]*$`)
 	// digestRE is the end of a pinned container image.
@@ -335,7 +335,13 @@ func scriptSecret(s string) bool {
 		c := s[i]
 		if (c == '"' || c == '\'') && c != top() { // it starts a value
 			name, ok := strings.CutSuffix(strings.TrimSuffix(word, "$"), "=")
-			if ok && secretValue(lastKey(name), quoted(s[i:min(i+maxQuoted, len(s))])) {
+			v := quoted(s[i:min(i+maxQuoted, len(s))])
+			if c == '\'' && top() != '"' { // here a $ is only a character
+				ok = ok && isSecret(optionName(lastKey(name)), v)
+			} else {
+				ok = ok && secretValue(lastKey(name), v)
+			}
+			if ok {
 				return true
 			}
 		}
@@ -374,11 +380,70 @@ func quoted(s string) string {
 	return s[1:]
 }
 
-// shellVarRE is what a shell reads from another place: $NAME, $1, ${NAME},
-// ${NAME:-}, ${NAME:-$OTHER}, ${NAME#cut}, ${NAME:?message}, $(command),
-// `command`, or the $ at the end of a word before a (command).
-var shellVarRE = regexp.MustCompile("(?s)\\$(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*]|" +
-	"\\{[A-Za-z0-9_]+(?::?-(?:\\$\\(.*\\)|\\$[A-Za-z0-9_]*)?|:?\\?[^{}]*|[#%][^{}]*)?(?:\\}|$)|\\(.*\\)|$)|`[^`]*`")
+var (
+	varNameRE = regexp.MustCompile(`^(?:[A-Za-z_][A-Za-z0-9_]*|[0-9@*])`)
+	// inBracesRE is NAME in ${NAME:-default}, with what comes before the
+	// default. The other forms, like ${NAME#cut}, have none.
+	inBracesRE = regexp.MustCompile(`^[A-Za-z0-9_]+:?[-+=]`)
+	// plainRestRE is what may stand beside a variable: signs, the words of a
+	// header, or a path like $DIR/token.
+	plainRestRE = regexp.MustCompile(`(?i)^(?:[\s:/.,@_+-]*|\s*(?:authorization:)?\s*(?:(?:bearer|basic|token)\b)?[\s:]*|(?:/[a-z0-9_.-]{1,32})+)$`)
+)
+
+// written is the part of a value that is written in the script itself. The
+// parts that a shell reads from another place are left out: $NAME, $1,
+// ${NAME}, $(command), `command`, and the $ at the end of a word before a
+// (command). A default, as in ${NAME:-default}, is written in the script.
+func written(v string) string {
+	var out strings.Builder
+	for i := 0; i < len(v); {
+		rest := v[i+1:]
+		switch {
+		case v[i] == '`' && strings.Contains(rest, "`"):
+			i += strings.Index(rest, "`") + 2
+		case v[i] != '$':
+			out.WriteByte(v[i])
+			i++
+		case rest == "":
+			i++
+		case rest[0] == '(' || rest[0] == '{':
+			end, closing := len(rest), byte(')')
+			if rest[0] == '{' {
+				closing = '}'
+			}
+			for n, depth := 0, 0; n < len(rest); n++ {
+				if rest[n] == rest[0] {
+					depth++
+				} else if rest[n] == closing {
+					depth--
+				}
+				if depth == 0 {
+					end = n
+					break
+				}
+			}
+			if in := rest[1:end]; rest[0] == '{' {
+				out.WriteString(written(defaultOf(in)))
+			}
+			i += 1 + min(end+1, len(rest))
+		default:
+			n := varNameRE.FindString(rest)
+			if n == "" {
+				out.WriteByte('$')
+			}
+			i += 1 + len(n)
+		}
+	}
+	return out.String()
+}
+
+// defaultOf is the default in the braces of ${NAME:-default}.
+func defaultOf(in string) string {
+	if m := inBracesRE.FindString(in); m != "" {
+		return in[len(m):]
+	}
+	return ""
+}
 
 // secretValue reports whether NAME=v in a script holds a secret. It does
 // not when v is only read from another place, like $TOKEN or
@@ -387,8 +452,8 @@ func secretValue(name, v string) bool {
 	if !isSecret(optionName(name), v) {
 		return false
 	}
-	rest := shellVarRE.ReplaceAllString(v, "")
-	return rest == v || (rest != "" && !notSecretRE.MatchString(strings.ToLower(strings.TrimSpace(rest))))
+	w := written(v[:min(len(v), maxQuoted)])
+	return w == v || random(w) || (!plainRestRE.MatchString(w) && !notSecretRE.MatchString(strings.ToLower(strings.TrimSpace(w))))
 }
 
 // lastKey is the key at the end of a text before a =, like token of
