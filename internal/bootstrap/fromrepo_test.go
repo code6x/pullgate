@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/code6x/pullgate/internal/hostfolder"
+	"github.com/code6x/pullgate/internal/recipe"
 )
 
 func TestParseFromRepo(t *testing.T) {
@@ -67,6 +68,23 @@ func TestCheckFromRepo(t *testing.T) {
 		}
 		if err != nil && strings.Contains(err.Error(), "pw") {
 			t.Errorf("%v: the error shows the password", c.args)
+		}
+	}
+}
+
+// The known hosts of a run with another git host are not taken.
+func TestCheckFromRepoOldKnownHosts(t *testing.T) {
+	for known, ok := range map[string]bool{GitHubKnownHosts: false, "git.example.com ssh-ed25519 AAAA\n": true} {
+		o, err := Parse([]string{"--from-repo", "git@git.example.com:x.git"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		o.EtcDir, o.Setup = t.TempDir(), &Setup{}
+		if err := os.WriteFile(filepath.Join(o.EtcDir, hostRepoName+".known_hosts"), []byte(known), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := o.checkFromRepo(); (err == nil) != ok {
+			t.Errorf("%s: %v", known, err)
 		}
 	}
 }
@@ -147,7 +165,7 @@ func TestFolderUsersUnitsAndMissingFiles(t *testing.T) {
 	f := newFx(t)
 	o := f.o
 	o.folder = folderOf(t)
-	o.Setup = &Setup{ListenerUser: "pullgate"}
+	o.Setup = &Setup{ListenerUser: "pullgate", UnitDir: t.TempDir()}
 	names, err := o.userNames()
 	if err != nil || !slices.Contains(names, "pullgate") || !slices.Contains(names, "pullgate-second") || !slices.Contains(names, "pullgate-sink") || slices.Contains(names, "root") {
 		t.Fatalf("the users: %v %v", names, err)
@@ -170,9 +188,26 @@ func TestFolderUsersUnitsAndMissingFiles(t *testing.T) {
 			t.Errorf("%s is not named:\n%s", p, f.out.String())
 		}
 	}
-	// A key of the folder that replaces the one of GitHub.
+	// The unit of a channel with secret_file waits for another file, until a
+	// drop-in says that it does not.
+	drop := filepath.Join(o.Setup.UnitDir, "pullgate-channel@second.service.d", "secret-file.conf")
+	if !strings.Contains(f.out.String(), "MISSING  \""+drop) {
+		t.Errorf("the drop-in is not named:\n%s", f.out.String())
+	}
+	if err := os.MkdirAll(filepath.Dir(drop), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(drop, []byte("[Service]\nLoadCredential=\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := len(f.out.String())
+	if err := o.missingFiles(); err == nil || strings.Contains(f.out.String()[before:], drop) {
+		t.Errorf("the drop-in is there: %v\n%s", err, f.out.String())
+	}
+	// A key of the folder that replaces the one of GitHub. The case of the
+	// name is no way around the mark.
 	in := &o.folder.Instances[0]
-	in.Config.Repo.URL = "git@github.com:example/a.git"
+	in.Config.Repo.URL = "git@GitHub.com:example/a.git"
 	other := filepath.Join(t.TempDir(), "k")
 	if out, err := exec.Command("ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", other).CombinedOutput(); err != nil {
 		t.Skipf("ssh-keygen: %v %s", err, out)
@@ -181,8 +216,10 @@ func TestFolderUsersUnitsAndMissingFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	in.KnownHosts = []byte("github.com " + pub + "\n")
-	o.oldUsers = map[string]bool{"example-old": true}
+	in.KnownHosts = []byte("github.com " + pub + "\n" + GitHubKnownHosts)
+	in.Recipe = &hostfolder.Recipe{Src: recipe.Source{Owner: "example-org", Repo: "example-recipe", Version: "1.2.3"}}
+	o.oldUsers = map[string]bool{"example-old": true, "example-plugin": true}
+	o.folder.Catalog.Find("example.tools/verify").Users = map[string]string{"verify": "example-plugin"}
 	if err := o.plan(); err != nil {
 		t.Fatal(err)
 	}
@@ -193,7 +230,9 @@ func TestFolderUsersUnitsAndMissingFiles(t *testing.T) {
 		`host check, as root on a timer with no tap: ["/usr/local/sbin/host-check"]`,
 		`check, on each new commit BEFORE your tap, as example-old (⚠ this user was on the host before): ["/bin/sh" "-c" "id"]`,
 		`⚠ its environment: ["BASH_ENV=/x"]`, "plugin example.tools/verify (verifier) ⚠ AS ROOT", "approval level: chat.",
-		"⚠ allow_older", "⚠ NOT the GitHub key that pullgate knows: ssh-ed25519 SHA256:", "⚠ [watch] is empty",
+		"⚠ allow_older", "that GitHub publishes: ssh-ed25519 SHA256:", "host key of the git host: ssh-ed25519 " + GitHubFingerprint,
+		o.EtcDir + "-recipes/a is not on this host", `the program "/usr/local/sbin/apply-\x1b[2Ja" is not on this host`,
+		"⚠ AS ROOT as example-plugin (⚠ this user was on the host before)", "⚠ [watch] is empty",
 		`secret_file = "/etc/pullgate/a.hooks-secret"`, `env = ["BASH_ENV=/x"]`, "allow_older = true", // every setting of the files
 		"owner: ID 42 on the channel telegram, may update pullgate"} {
 		if !strings.Contains(f.out.String(), w) {

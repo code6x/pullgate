@@ -6439,13 +6439,19 @@ no message starts it, so rule 1 holds for every run of the gate.
    and exist before the next step because a secret file belongs to one.
 5. **Missing files.** Each secret file, each key outside `/etc/pullgate`,
    and each program of a plugin or of a command that is not in the folder of
-   the recipes is looked for, not read. All
-   that are missing are named at once, and the run ends.
+   the recipes is looked for, not read. For a later channel with
+   `secret_file`, also the drop-in that clears `LoadCredential=`: its unit
+   does not start without it. All that are missing are named at once, and the
+   run ends. The setup of a recipe may install programs, so a missing program
+   of an instance with a recipe is only a ⚠ in the list of step 6. Another ⚠
+   there says when `/etc/pullgate-recipes/NAME` is missing: the folder does
+   not hold the settings of a recipe, and its setup writes the defaults,
+   which may check less.
 6. **Confirm.** It prints the commit and every setting of every file, with
    no comment and no control character, so that a new key is never left out.
    Then it repeats what matters most: the commands of root, the check and
    the summary (they run before the tap) with their user, each recipe, each
-   plugin with its environment, the fingerprints of each `NAME.known_hosts`,
+   plugin with its users and its environment, the fingerprints of each `NAME.known_hosts`,
    and each approver and passkey, with ⚠ at what
    weakens the gate. Nothing that the folder
    names has run before this. Then:
