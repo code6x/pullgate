@@ -159,7 +159,7 @@ func TestHostStatusUnits(t *testing.T) {
 	}
 	svc := unitKeys(units["pullgate-host-status.service"])
 	for k, want := range map[string]string{
-		"ExecStart": "/usr/local/bin/pullgate host-check --answer", "ExecStartPre": "+/usr/local/bin/pullgate host-check --prepare", "Type": "oneshot",
+		"ExecStart": "/usr/local/bin/pullgate host-check --answer", "ExecStartPre": "-+/usr/local/bin/pullgate host-check --prepare", "Type": "oneshot",
 		"ProtectSystem": "strict", "ReadWritePaths": "-/var/lib/pullgate/_host -/var/spool/pullgate/_host",
 		"PrivateNetwork": "yes", "NoNewPrivileges": "yes", "RestrictAddressFamilies": "AF_UNIX",
 		"CapabilityBoundingSet": "CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE", "KillMode": "control-group",

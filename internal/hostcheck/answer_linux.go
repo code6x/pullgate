@@ -51,7 +51,11 @@ func (r *Runner) Answer() (Result, error) {
 		return "", fmt.Errorf("write the time of the answer to /host, so nothing is answered: %w. Fix: run pullgate doctor", err)
 	}
 	text := ""
-	if rec, err := d.LoadHostCheck(); err != nil {
+	if r.Cfg == nil {
+		// listener.toml has no [host_check] any more; an old record says
+		// nothing.
+		text = r.answerText(&state.HostCheck{})
+	} else if rec, err := d.LoadHostCheck(); err != nil {
 		r.Log.Error("read the record for /host", "err", err)
 		text = r.answerHead() + "Error: the record of the host check cannot be read. Fix: run as root <code>pullgate status --host</code>"
 	} else {

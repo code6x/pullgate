@@ -84,10 +84,13 @@ func TestAnswerWithoutAResult(t *testing.T) {
 	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "host check: not run yet") {
 		t.Fatalf("answers %q", n)
 	}
+	f.set(1, "a problem\n")
+	f.run()
+	f.notices()
 	f.r.Cfg = nil
 	f.now = f.now.Add(AnswerGap)
 	f.ask(askerID)
-	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "[host_check] is not set in listener.toml") {
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "[host_check] is not set in listener.toml") || strings.Contains(n[0], "more") {
 		t.Fatalf("answers %q", n)
 	}
 }

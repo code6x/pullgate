@@ -48,7 +48,7 @@ func hostRunner(log *slog.Logger, configDir, stateDir string, euid uint32) (*hos
 
 // hostCheckCmd is "pullgate host-check [--after-apply NAME | --prepare |
 // --answer]".
-func hostCheckCmd(ctx context.Context, log *slog.Logger, args []string, configDir, stateDir string, euid uint32, stderr io.Writer) int {
+func hostCheckCmd(ctx context.Context, log *slog.Logger, args []string, configDir, stateDir, spoolDir string, euid uint32, stderr io.Writer) int {
 	sf := flag.NewFlagSet("host-check", flag.ContinueOnError)
 	sf.SetOutput(io.Discard)
 	after := sf.String("after-apply", "", "")
@@ -61,6 +61,13 @@ func hostCheckCmd(ctx context.Context, log *slog.Logger, args []string, configDi
 	r, err := hostRunner(log, configDir, stateDir, euid)
 	if err != nil {
 		log.Error("config", "err", err)
+		if *answer {
+			// Nobody can be checked, so every request is refused. It must
+			// not stay: pullgate-host-status.path would start this again
+			// and again, until systemd stops the path unit for good.
+			_, bad, terr := spool.Dirs{Base: spoolDir, Name: spool.HostName}.TakeRequests(-1, nil)
+			log.Warn("the requests of /host are removed with no answer. Fix: repair listener.toml, then send /host again", "removed", len(bad), "err", terr)
+		}
 		return 78
 	}
 	if *prepare {

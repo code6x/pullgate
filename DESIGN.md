@@ -5391,7 +5391,9 @@ the kept lines, the interval, and the heartbeat.
   `listener.toml`; any other file is removed and logged. It answers at
   most once a minute (`_host/answered-at`); a request before that is
   dropped with a log line. When that time cannot be written, it does not
-  answer.
+  answer. When `listener.toml` cannot be read, nobody can be checked: it
+  removes the requests with no answer and an error in the journal, so
+  the path unit does not start it again and again.
 - **The answer** goes to the outbox of `_host`: the result, its time and
   trigger, the first 10 kept lines (only as code, HTML-escaped), the
   interval and the heartbeat. It holds no heartbeat URL: the record has

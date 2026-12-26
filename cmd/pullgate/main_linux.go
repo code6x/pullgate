@@ -362,7 +362,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return deliverCmd(ctx, log.With("instance", rest[1], "step", "deliver"), rest[1], *configDir, *stateDir, euid)
 	case "host-check":
-		return hostCheckCmd(ctx, log, rest[1:], *configDir, *stateDir, euid, stderr)
+		return hostCheckCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stderr)
 	case "reboot":
 		return rebootCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stderr)
 	case "add":

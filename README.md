@@ -1701,8 +1701,8 @@ only reports. It never rolls back or holds a commit: that is the job of
 3. As root: `systemctl restart pullgate-listen.service` (the listener
    then reads the notices of the host check; with more than one
    `[[channel]]`, only the first channel gets them) and
-   `systemctl enable --now pullgate-host-check.timer` (bootstrap and
-   `/update` enable it; without `[host_check]` each run does nothing).
+   `systemctl enable --now pullgate-host-check.timer pullgate-host-status.path`
+   (bootstrap and `/update` enable them; without `[host_check]` each run does nothing).
 
 When it runs:
 
@@ -1729,8 +1729,9 @@ instance: that person did not get the message.
 started it, the first 10 lines, and what the last run did with the
 heartbeat, as `pullgate status --host` on the host. It does not run the
 check, and it never shows a heartbeat URL. Any approver of the first
-`[[channel]]` may send it; root answers at most once a minute. It needs
-`pullgate-host-status.path` (bootstrap and `/update` enable it).
+`[[channel]]` may send it; root answers at most once a minute. When no answer comes, see
+`journalctl -u pullgate-host-status.service` and `systemctl status
+pullgate-host-status.path`.
 
 Rules for the check, as for a drift command:
 
