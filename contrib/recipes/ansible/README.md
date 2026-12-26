@@ -124,7 +124,46 @@ exit 3. When unsure, it does not exit 3.
    LIMIT [--vault-password-file FILE] -- PLAYBOOK…`, in the repo. Never
    `ansible-galaxy install`: collections must be on the host or in the
    repo (a download at apply time is not pinned).
-5. The end of the play recap goes to the report of the message.
+5. The host lines of the last play recap (at most 10) go to the report of
+   the message, and no other line of the output.
+6. **The summary** goes to `PULLGATE_SUMMARY_FILE` (pullgate shows it in
+   the report and in `pullgate status`): the counts of the play recap
+   (`ok` includes the changed tasks, as Ansible counts; `failed` includes
+   unreachable), and the names of the changed and the failed tasks, at
+   most 20 each.
+
+### What the summary never holds
+
+Everything that Ansible prints can hold a secret: a diff, a message, the
+arguments or the output of a command, the item of a loop. Also the
+**name** of a task, because Ansible fills in its variables (`set the
+password {{ pw }}`). So `apply` takes no text from the output:
+
+- It reads the names from the YAML files of the commit, before a playbook
+  runs, and writes a name only as it stands there: `set the password {{ pw
+  }}`, with the braces. It reads them only from plays, from files in a
+  `tasks/` or `handlers/` folder, and from task files that are included by
+  a plain name: another list in the repo is data.
+- The output of Ansible only says **which** of these names changed or
+  failed. When that is not clear (the name is only a variable, the task is
+  in a collection or a role of the host, two names fit), the summary says
+  "(a task with no plain name in the repo)".
+- One limit: when a name is only a variable, and its value is the same
+  text as another name or module in the repo, the summary shows that text.
+- A task with no name shows its module, such as `web : command`.
+- A `no_log` task is there by its name only.
+- A failure has its name and no reason. The reason is in the journal of
+  the host. A rescued or ignored failure is not a failed task.
+- After a failed dry run, `ok`, `changed` and `skipped` are 0, and the name
+  of the failed task starts with "dry run: ".
+- When Ansible stops with no recap (a syntax error, also in the second
+  playbook), the counts are those of the results before it, `failed` is
+  1, and the failed name is "(ansible-playbook stopped before its end)".
+- With cowsay on the host, a task has no header that `apply` can read, so
+  there may be no names, or no summary. `ANSIBLE_NOCOWS` stops it.
+
+When `apply` cannot make the summary, it prints one line and goes on: the
+summary never changes the result.
 
 ## Where a root dry run fits
 
