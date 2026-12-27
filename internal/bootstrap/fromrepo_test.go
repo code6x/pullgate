@@ -11,6 +11,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/hostfolder"
 	"github.com/code6x/pullgate/internal/recipe"
+	"github.com/code6x/pullgate/internal/source"
 )
 
 func TestParseFromRepo(t *testing.T) {
@@ -333,6 +334,41 @@ func TestFolderInstanceSame(t *testing.T) {
 				t.Fatalf("got %v", err)
 			}
 		})
+	}
+}
+
+// The record of the host names the recipe of the folder only when the release
+// source, its base and the file are the same. A manager records a GitHub
+// release without its URL.
+func TestSameRecipeFile(t *testing.T) {
+	const base, file = "https://github.com", "example_1.2.3_recipe.tar.gz"
+	src := func(s recipe.Source, err error) recipe.Source {
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	release := base + "/example-org/example-recipe/releases/download/v1.2.3/"
+	url := src(recipe.ParseURL(release + file))
+	named := src(recipe.NewSource("example.tools/source-folder", "https://files.example.com/a", "example-org/example-recipe", "1.2.3", file))
+	for name, c := range map[string]struct {
+		rec  recipe.InstanceRecord
+		want recipe.Source
+		ok   bool
+	}{
+		"the URL":              {recipe.InstanceRecord{URL: release + file, File: file}, url, true},
+		"a manager, no URL":    {recipe.InstanceRecord{Source: source.GitHub, Base: base, File: file}, url, true},
+		"another file":         {recipe.InstanceRecord{URL: release + "other_1.2.3_recipe.tar.gz", File: "other_1.2.3_recipe.tar.gz"}, url, false},
+		"another source":       {recipe.InstanceRecord{Source: "example.tools/source-folder", Base: base, File: file}, url, false},
+		"no URL, another file": {recipe.InstanceRecord{Source: source.GitHub, Base: base, File: "other_1.2.3_recipe.tar.gz"}, url, false},
+		"a bad URL":            {recipe.InstanceRecord{URL: "https://example.com/x", File: file}, url, false},
+		"the source":           {recipe.InstanceRecord{Source: named.Plugin, Base: named.Base, File: file}, named, true},
+		"another base":         {recipe.InstanceRecord{Source: named.Plugin, Base: "https://files.example.com/b", File: file}, named, false},
+		"a URL, not a source":  {recipe.InstanceRecord{URL: release + file, File: file}, named, false},
+	} {
+		if got := sameRecipeFile(&c.rec, c.want); got != c.ok {
+			t.Errorf("%s: %v", name, got)
+		}
 	}
 }
 

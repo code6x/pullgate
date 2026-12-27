@@ -385,7 +385,7 @@ func (o *Options) compareHost(ctx context.Context) (map[string]bool, error) {
 				}
 			case err != nil:
 				return err
-			case in.Recipe == nil, r.SHA256 != in.Recipe.SHA256, r.Repo != in.Recipe.Src.Slug(), r.Version != in.Recipe.Src.Version,
+			case in.Recipe == nil, r.SHA256 != in.Recipe.SHA256, r.Repo != in.Recipe.Src.Slug(), r.Version != in.Recipe.Src.Version, !sameRecipeFile(r, in.Recipe.Src),
 				in.Recipe.RecipeInstance != "" && r.Instance != in.Recipe.RecipeInstance,
 				cmp.Or(r.SignerWorkflow, config.DefaultSignerWorkflow) != cmp.Or(in.Recipe.SignerWorkflow, config.DefaultSignerWorkflow):
 				differ = append(differ, in.Name+recipeFile)
@@ -414,6 +414,21 @@ func (o *Options) compareHost(ctx context.Context) (map[string]bool, error) {
 		return nil, fmt.Errorf("this host has another config than the folder: %s in %s. bootstrap --from-repo sets up a new host, or goes on with one that it began; it never changes a config that is there. Nothing of the folder was written. Fix: make the folder the same as the host, or, to start new, move the files away", strings.Join(differ, ", "), o.EtcDir)
 	}
 	return pending, nil
+}
+
+// sameRecipeFile reports whether the record r names the release source, the
+// base and the file of want. With the project and the version, that is also the
+// URL. A manager records a GitHub release without a URL.
+func sameRecipeFile(r *recipe.InstanceRecord, want recipe.Source) bool {
+	id, base, file := r.Source, r.Base, r.File
+	if r.URL != "" {
+		s, err := recipe.ParseURL(r.URL)
+		if err != nil {
+			return false
+		}
+		id, base, file = s.SourceID(), s.Base, s.File
+	}
+	return id == want.SourceID() && base == want.Base && file == want.File
 }
 
 // checkFolderHere checks the folder against this host and this run, before

@@ -424,6 +424,25 @@ func TestBootstrapFromRepo(t *testing.T) {
 	}
 }
 
+// TestBootstrapFromRepoAnotherRecipeFile: a folder that names another file of
+// the release, with the same version and SHA-256, is another recipe than the
+// record of the host. It is not "the same", and nothing changes.
+func TestBootstrapFromRepoAnotherRecipeFile(t *testing.T) {
+	h := newFromRepoHost(t)
+	if out, err := h.run(owner); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	before := h.snapshot()
+	h.commit("another file", map[string]string{"example-app.recipe.toml": strings.Replace(h.files["example-app.recipe.toml"], "/example_1.2.3_", "/other_1.2.3_", 1)})
+	out, err := h.run(owner)
+	if err == nil || !strings.Contains(err.Error(), "another config than the folder: example-app.recipe in") {
+		t.Errorf("got %v\n%s", err, out)
+	}
+	if !maps.Equal(before, h.snapshot()) {
+		t.Error("the host changed")
+	}
+}
+
 // TestBootstrapFromRepoGoesOn: a run that stops in the middle is finished
 // by the next one, which needs a confirmation of the folder, but no new
 // token.
@@ -544,7 +563,8 @@ func (h *fromRepoHost) update(version string) *bootstrap.Update {
 
 // TestRecipeWhileUpdateLooks: pullgate recipe update and recipe use, as an
 // apply calls them, do not wait for the daily look of pullgate update, which
-// waits for the network: else the apply could run into its apply_timeout.
+// holds the lock of the updates while it waits for the network: else the apply
+// could run into its apply_timeout.
 func TestRecipeWhileUpdateLooks(t *testing.T) {
 	h := newFromRepoHost(t)
 	if out, err := h.run(owner); err != nil {

@@ -36,6 +36,13 @@ func (r *Recipe) Dir(base string) string {
 	return filepath.Join(base, r.Src.Owner, r.Src.Repo, r.Src.Version)
 }
 
+// sameUnpack reports whether recipe.Fetcher takes the folder Dir that it
+// unpacked for r also for o, a recipe with the same Dir: the same tarball, from
+// a URL or from the same file of the same release source.
+func (r *Recipe) sameUnpack(o *Recipe) bool {
+	return r.SHA256 == o.SHA256 && (r.Src == o.Src || r.Src.URL != "" && o.Src.URL != "")
+}
+
 var sumRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 func parseRecipe(file string, b []byte, o Options) (*Recipe, error) {
