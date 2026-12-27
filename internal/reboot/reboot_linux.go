@@ -99,7 +99,11 @@ type Rebooter struct {
 	// whose plugin is refused (plugin.BadChannels). It is asked under the
 	// lock, after Reload. nil: none is.
 	BadChannels func(*config.Listener) map[string]error
-	StateBase   string // /var/lib/pullgate
+	// Still is asked first under the lock of the updates. An error: another
+	// pullgate was installed while this one waited, and nothing is taken.
+	// nil: no check.
+	Still     func() error
+	StateBase string // /var/lib/pullgate
 	// ConfigDir is /etc/pullgate: its instance configs count as
 	// instances too, also those that listener.toml does not list.
 	ConfigDir string
@@ -341,6 +345,11 @@ func (r *Rebooter) rights(ctx context.Context) error {
 		return fmt.Errorf("waited %s for the lock of the updates, so who may approve is not read. This start did nothing, and nothing was rebooted; the requests and taps are kept for the next start of pullgate-reboot.service: %w", durText(wait), err)
 	}
 	defer func() { _ = lock.Close() }()
+	if r.Still != nil {
+		if err := r.Still(); err != nil {
+			return err
+		}
+	}
 	r.reload()
 	return r.refuseChannels()
 }

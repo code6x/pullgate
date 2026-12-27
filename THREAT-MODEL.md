@@ -2338,6 +2338,9 @@ of the host for a while. The risks:
   so a tap that comes after the boot is refused. The notice "A reboot is
   needed" is off by default, comes at most once a day, and its button
   only writes the same request as `/reboot`: root asks again.
+- **An update that goes back.** A start of `pullgate reboot` that waited while
+  its program was replaced takes and writes nothing: the installed version
+  could not read its state, and `/reboot` would not work any more.
 - **A false "Up again", or none.** "Up again" needs a marker that root
   wrote before the command, with a boot ID that differs from the
   current one. A failed command removes the marker and says so; a host

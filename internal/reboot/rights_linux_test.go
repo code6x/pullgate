@@ -1,9 +1,11 @@
 package reboot
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"html"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/bootstrap"
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/spool"
@@ -225,6 +228,67 @@ func TestRebootWaitsForTheUpdates(t *testing.T) {
 		t.Fatal("something was taken, or the host rebooted")
 	}
 	_ = l.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.runFn = func(context.Context, []string) error { cancel(); return nil }
+	if res := f.run(ctx); res != ResRebooting || len(f.commands()) != 1 {
+		t.Fatalf("the tap was lost: %s", res)
+	}
+}
+
+// onWarn is a log that calls the function at each warning.
+type onWarn func()
+
+func (onWarn) Enabled(_ context.Context, l slog.Level) bool { return l >= slog.LevelWarn }
+func (w onWarn) Handle(context.Context, slog.Record) error  { w(); return nil }
+func (w onWarn) WithAttrs([]slog.Attr) slog.Handler         { return w }
+func (w onWarn) WithGroup(string) slog.Handler              { return w }
+
+// TestRebootReplacedProgram: an update put a new pullgate in place and holds the
+// lock of the updates. A request starts the new one, which waits. The update
+// goes back to the old one. The new one, not installed any more, takes and
+// writes nothing: the old one finds the request, the tap, and a state that it
+// can read.
+func TestRebootReplacedProgram(t *testing.T) {
+	f := newFix(t)
+	f.r.LockWait = 10 * time.Second
+	q := f.ask(owner)
+	before, err := os.ReadFile(f.r.stateFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "pullgate")
+	program := func() *bootstrap.Setup { // starts the installed one
+		fi, err := os.Stat(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &bootstrap.Setup{Binary: bin, Self: fi, WasInstalled: true, Command: "systemctl start pullgate-reboot.service"}
+	}
+	for _, n := range []string{bin, bin + ".old"} {
+		if err := os.WriteFile(n, []byte(n), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.tap(q.Code, "apply", owner)
+	f.request(owner)
+	log, l := f.r.Log, f.hold()
+	f.r.Still = program().CheckNoUpdate
+	f.r.Log = slog.New(onWarn(func() { // it waits
+		if err := os.Rename(bin+".old", bin); err != nil {
+			t.Error(err)
+		}
+		_ = l.Close()
+	}))
+	res, err := f.r.Run(context.Background())
+	if res != "" || err == nil || !strings.Contains(err.Error(), "an update replaced") || !strings.Contains(err.Error(), "Fix: ") {
+		t.Errorf("want an error with the fix: %q, %v", res, err)
+	}
+	after, err := os.ReadFile(f.r.stateFile())
+	if err != nil || !bytes.Equal(before, after) || len(f.commands()) != 0 || len(f.out()) != 0 || !f.sp.HasInbox() || !f.sp.HasCheck() {
+		t.Fatalf("something was taken, written or rebooted: %v, %v\n%s", err, f.commands(), after)
+	}
+	f.r.Log, f.r.Still = log, program().CheckNoUpdate
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	f.runFn = func(context.Context, []string) error { cancel(); return nil }

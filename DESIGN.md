@@ -5908,8 +5908,11 @@ reboot, and the reboot command, never come from a config that the apply of
 the config instance puts back (section 38). It waits at most 5 minutes for
 this lock, also while a config change that was cut off is not put back. When
 it does not get it, it ends with an error and takes nothing: the requests
-and the taps stay for the next start. Nothing waits for `_reboot/lock`
-while it holds another lock.
+and the taps stay for the next start. It also takes nothing when pullgate
+was replaced while it waited, by an update or by the way back to the old
+version: the program that is installed then finds the request, and a state
+that it can read. Nothing waits for `_reboot/lock` while it holds another
+lock.
 
 It takes the request only from an approver of that channel with
 `reboot = true`. Then:
