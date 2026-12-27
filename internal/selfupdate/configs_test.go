@@ -3,6 +3,7 @@ package selfupdate
 import (
 	"bytes"
 	"errors"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -49,5 +50,16 @@ func TestCheckConfigsListener(t *testing.T) {
 	got := answer(t, r, dir, "listener.toml")
 	if !strings.HasPrefix(got, "refused: listener.toml: a b?[2Jя") || len(got) > maxRefused+50 || !strings.HasSuffix(got, "я …") {
 		t.Fatalf("%q", got)
+	}
+}
+
+// TestPluginsTomlOfThisSystem: only Linux has a plugin catalog, and a
+// catalog that is not there is an empty one. On the other systems
+// plugins.toml is an instance, and one that is gone is refused.
+func TestPluginsTomlOfThisSystem(t *testing.T) {
+	r := ConfigReader{Listener: func(string) (*config.Listener, error) { return nil, errors.New("not here") }}
+	got := answer(t, r, t.TempDir(), "plugins.toml")
+	if (got == "ok") != (runtime.GOOS == "linux") {
+		t.Fatalf("on %s: %q", runtime.GOOS, got)
 	}
 }

@@ -2038,8 +2038,10 @@ can match no path, which this version only warns about. So before it is installe
   were checked, and after the tap, like `pullgate version`. It runs as
   root, reads the files as each command does, and changes nothing.
 - The old pullgate gives it the names of the files that it reads itself
-  without an error: `listener.toml`, `plugins.toml` (Linux) and every
-  `NAME.toml` of the folder, also one that `listener.toml` does not list. For an instance the check includes its approvers in
+  without an error: `listener.toml`, `plugins.toml` and every
+  `NAME.toml` of the folder, also one that `listener.toml` does not list.
+  `plugins.toml` is the catalog (section 27) on Linux. Windows and macOS have
+  no catalog: there it is the instance `plugins`. For an instance the check includes its approvers in
   `listener.toml`. A config that the old version refuses already is left out and
   named in the log: it cannot get worse, and the update may be the fix.
 - The answer is one line: `ok`, or `refused: ` and the error of the first
@@ -4101,7 +4103,7 @@ core names no tool and no service; a plugin does. Each contract (for
 example the sinks of section 28) uses the mechanism of this section.
 
 **The catalog.** Root's host config lists each plugin in
-`/etc/pullgate/plugins.toml`, so no instance may be named `plugins`. The file is checked like the instance
+`/etc/pullgate/plugins.toml`, so on Linux no instance may be named `plugins`. The file is checked like the instance
 config (section 4): owned by root, not writable by group or others, not
 a symlink, in safe folders. A missing file is an empty catalog.
 

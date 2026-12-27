@@ -4,12 +4,14 @@ package selfupdate
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -90,6 +92,50 @@ func TestGoodConfigs(t *testing.T) {
 	files, refused, err := r.good()
 	if err != nil || !slices.Equal(files, []string{"listener.toml", "web0.toml", "web2.toml"}) || len(refused) != 1 {
 		t.Fatalf("%q, %v, %v", files, refused, err)
+	}
+}
+
+// TestPluginsToml: on Linux plugins.toml is the plugin catalog. Windows and
+// macOS have none: there it is an instance with the name plugins, and an
+// update asks the new pullgate about it as about any instance.
+func TestPluginsToml(t *testing.T) {
+	defer func(v bool) { hasCatalog = v }(hasCatalog)
+	const catalog = "[[plugin]]\nid = \"example.sinks/room\"\ntype = \"sink\"\npath = \"/usr/local/lib/room\"\nversion = \"1.0.0\"\nsha256 = \"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"\nuser = \"room\"\n"
+	for _, c := range []struct {
+		what    string
+		catalog bool
+		text    string
+		asked   bool   // the new pullgate is asked about it
+		bad     string // the new pullgate refuses it, and names this
+	}{
+		{"an instance on Windows and macOS", false, hostInstance, true, ""},
+		{"a key that only an older version takes", false, hostInstance + "[wach]\npaths = []\n", false, "wach"},
+		{"a catalog on Windows and macOS", false, catalog, false, "/plugins.toml"},
+		{"a catalog on Linux", true, catalog, true, ""},
+		{"an instance on Linux", true, hostInstance, false, "/plugins.toml"},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			hasCatalog = c.catalog
+			dir := testgit.PrivateDir(t)
+			write(t, filepath.Join(dir, "listener.toml"), hostListener, 0o644)
+			write(t, filepath.Join(dir, "plugins.toml"), c.text, 0o644)
+			u := &Updater{Cfg: &config.Listener{Path: filepath.Join(dir, "listener.toml")}, UID: uint32(os.Geteuid()), Log: slog.New(slog.DiscardHandler)}
+			args, err := u.configArgs()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := "listener.toml"
+			if c.asked {
+				want += ",plugins.toml"
+			}
+			if got := args[len(args)-1]; got != want {
+				t.Errorf("the new pullgate is asked about %q, want %q", got, want)
+			}
+			got := answer(t, ConfigReader{UID: uint32(os.Geteuid())}, dir, "plugins.toml")
+			if (c.bad == "") != (got == "ok") || !strings.Contains(got, c.bad) {
+				t.Errorf("the answer %q does not hold %q", got, c.bad)
+			}
+		})
 	}
 }
 
