@@ -157,6 +157,9 @@ type Updater struct {
 	// whose plugin is refused (plugin.BadChannels). It is asked under the
 	// lock, after Reload. nil: none is.
 	BadChannels func(*config.Listener) map[string]error
+	// ReadListener reads listener.toml of a folder where a system has more
+	// rules for it (ConfigReader.Listener); nil on Linux.
+	ReadListener func(dir string) (*config.Listener, error)
 	// noConfig: Reload could not read listener.toml; every decision and
 	// request is refused.
 	noConfig bool

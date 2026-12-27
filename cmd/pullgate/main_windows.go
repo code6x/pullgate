@@ -22,6 +22,7 @@ import (
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/listener"
+	"github.com/code6x/pullgate/internal/selfupdate"
 	"github.com/code6x/pullgate/internal/winsecure"
 )
 
@@ -37,6 +38,9 @@ const usage = `usage: pullgate COMMAND
   status NAME [--ask-again] [--pause] [--resume]
   verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]
                  check a release archive of pullgate (install.ps1)
+  check-configs --config-dir DIR --files A,B
+                 say if this version refuses one of these configs; an
+                 update asks the new version before it installs it
   update-install end an approved /update (the agent starts it in its own task)`
 
 func main() {
@@ -60,6 +64,9 @@ func runWindows(ctx context.Context, args []string, out, errOut io.Writer) error
 	log := slog.New(slog.NewTextHandler(errOut, nil))
 	if args[0] == "verify-release" {
 		return verifyRelease(ctx, args[1:], out)
+	}
+	if args[0] == selfupdate.CheckConfigsCommand {
+		return selfupdate.CheckConfigs(args[1:], selfupdate.ConfigReader{Listener: loadListener}, out)
 	}
 	root, err := winsecure.ProgramRoot()
 	if err != nil {

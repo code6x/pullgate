@@ -51,6 +51,7 @@ func newUpdater(root string, lc *config.Listener, log *slog.Logger, out io.Write
 			}
 			return c, level
 		},
+		ReadListener:    loadListener,
 		PlatformUpdater: platformUpdater(root),
 	}
 	u.LockWait, u.StopWait, u.HealthWait, u.StayUp = time.Hour, time.Minute, 90*time.Second, 10*time.Second

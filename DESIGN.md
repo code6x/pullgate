@@ -1999,7 +1999,9 @@ own; never an older one from the channel):
    /var/lib/pullgate/_update/tmp/release` (and `--gh` from `[updates]
    gh`). It does every check again on these files; the tarball must
    also have the SHA-256 of the question. It renames the new file over
-   `DIR/pullgate` as its last step. A failure here installs nothing: root
+   `DIR/pullgate` as its last step. Just before that, the new pullgate
+   reads the configs of the host ("The configs of the host" below, with
+   `--config-dir` and `--files`). A failure here installs nothing: root
    removes `.pullgate.prev`, clears `in_progress` and reports why.
 3. Run `DIR/pullgate version`: it must print `pullgate X.Y.Z`.
 4. Run `DIR/pullgate units` (the new binary). Check the list: only names
@@ -2026,6 +2028,37 @@ When step 3, 4, 5 or 6 fails: rename `.pullgate.prev` back over
 and report "the update failed: REASON. pullgate OLD is back". If the
 rollback has problems too, the report says which, and how to fix it by
 hand with `install.sh`.
+
+**The configs of the host.** A new version may refuse a config that the
+old one still reads: a later version will refuse a `[watch]` pattern that
+can match no path, which this version only warns about. So before it is installed, on Apply, the new pullgate reads them:
+`pullgate check-configs --config-dir DIR --files listener.toml,NAME.toml`.
+
+- It runs only after the SHA-256 and the attestation of the new release
+  were checked, and after the tap, like `pullgate version`. It runs as
+  root, reads the files as each command does, and changes nothing.
+- The old pullgate gives it the names of the files that it reads itself
+  without an error: `listener.toml`, `plugins.toml` (Linux) and every
+  `NAME.toml` of the folder, also one that `listener.toml` does not list. For an instance the check includes its approvers in
+  `listener.toml`. A config that the old version refuses already is left out and
+  named in the log: it cannot get worse, and the update may be the fix.
+- The answer is one line: `ok`, or `refused: ` and the error of the first
+  bad file, at most 1000 bytes, which names the file, the key and the
+  right form. Any other answer, an error or a timeout counts as a no.
+- After a no, nothing is installed, no unit is changed, and the report
+  says why. The owner fixes the config and sends `/update` again.
+
+The command and its answers are a contract between versions: each later
+version must keep them, or no host can update to it. The check starts with
+the version that has it as the **old** one: the update to the first version
+with the check, from a version without it, is not checked. An install by
+hand with `install.sh` or the installers of macOS and Windows does not ask.
+Not part of the check: files that a config names (a key, a program) and the
+users of the channels (`pullgate doctor` checks these), and a config that
+changes after the check, while the update waits for a running apply on
+macOS or Windows. A later version with a new rule for a config must add it
+to `ConfigReader` (`internal/selfupdate/configs.go`), else the check says
+`ok`.
 
 **A crash** leaves `in_progress`. The binary is the old file or the new
 one: each change of the name `pullgate` is a rename in one directory, after
@@ -2111,13 +2144,15 @@ sh install.sh [--version X.Y.Z] [--bin-dir DIR] [--gh PATH] [--reinstall]
 ```
 
 `pullgate update` runs the copy of this script that is built into the
-binary, with five more flags (section 15): `--check-only` (every check,
+binary, with seven more flags (section 15): `--check-only` (every check,
 install nothing), `--sha256 HEX` (with `--version`: install only a tarball
 with this SHA-256), `--forward-only` (never the same or an older
 version), `--verify-with-installed` (step 11: the installed pullgate
-checks the attestation, so the old version checks the new one), and
+checks the attestation, so the old version checks the new one),
 `--from-dir DIR` (steps 6 and 8: take the files from DIR, download no
-release file; only gh, pinned, when `--gh` is not given). It reads the lines that start with `@pullgate ` on the standard
+release file; only gh, pinned, when `--gh` is not given), and
+`--config-dir DIR` with `--files A,B` (before the install, the new
+pullgate must read these configs of the host). It reads the lines that start with `@pullgate ` on the standard
 output.
 
 All the work is in functions. Only the last line starts `main`, so a
@@ -6916,7 +6951,9 @@ level, approvers and texts. What is different on Windows:
   again, and compares the SHA-256 with the one of the question. It writes
   the new binary (`new.exe`) and a copy of the old one
   (`pullgate-update.exe`) into `state\_update`, runs `version` of both,
-  and saves their SHA-256 in its state.
+  and saves their SHA-256 in its state. Before it saves them, the new
+  binary reads the configs of the host (section 15, "The configs of the
+  host"); when it refuses one, nothing is installed.
 - **The update task.** Windows cannot replace the file of a running
   program, and the agent cannot judge its own successor. So the agent
   makes a second task, `pullgate-update`: SYSTEM, the old binary, the

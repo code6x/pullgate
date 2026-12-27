@@ -20,6 +20,7 @@ import (
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/macos"
 	"github.com/code6x/pullgate/internal/safedir"
+	"github.com/code6x/pullgate/internal/selfupdate"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -44,6 +45,9 @@ const usage = `usage: pullgate COMMAND (as root, with sudo)
   status NAME [--ask-again] [--pause] [--resume]
   verify-release --file FILE --bundle FILE --sha256 HEX --gh PATH
                  check a release archive of pullgate (install-macos.sh)
+  check-configs --config-dir DIR --files A,B
+                 say if this version refuses one of these configs; an
+                 update asks the new version before it installs it
   agent          run the instances and the listener (launchd starts it)
   listen         the Telegram listener, as its own user (the agent starts it)
   update-install end an approved /update (the agent starts it in its own job)`
@@ -81,7 +85,7 @@ func runMacOS(ctx context.Context, args []string, out, errOut io.Writer) error {
 			return errors.New("unexpected arguments. Fix: let the agent start pullgate listen")
 		}
 		return listen(ctx, macRoot, os.Stdin, log)
-	case "install-binary", "setup", "start", "stop", "doctor", "status", "agent", "verify-release", "update-install":
+	case "install-binary", "setup", "start", "stop", "doctor", "status", "agent", "verify-release", "update-install", selfupdate.CheckConfigsCommand:
 	default:
 		return fmt.Errorf("%q is not a command. Fix: run pullgate --help", cmd)
 	}
@@ -102,6 +106,8 @@ func runMacOS(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return doctorMacOS(ctx, macRoot, rest, out)
 	case "verify-release":
 		return verifyRelease(ctx, rest, out)
+	case selfupdate.CheckConfigsCommand:
+		return selfupdate.CheckConfigs(rest, selfupdate.ConfigReader{Listener: loadListener}, out)
 	case "status":
 		return status(macRoot, rest, log, out)
 	}
