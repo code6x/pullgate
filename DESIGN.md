@@ -1028,7 +1028,11 @@ the instance is paused" (or off) to each question it knows, and exits.
 Else it reads the approvals in name order. For each one:
 
 1. find the question with that code in its own state, with a constant-time
-   compare. No match: log and ignore.
+   compare. No match: log and ignore. The code of the `auto` mode counts only
+   when the mode is `auto` now, in the config that root read under the lock
+   (macOS and Windows have no config instance and do not look). Else root
+   drops the question and replies that the commit needs a tap; the next run
+   asks.
 2. check `asked <= now < expires` by its own clock. Else: drop the question,
    reply "expired", ignore.
 3. remove the question from its state (synced), so the code works once.
@@ -1599,7 +1603,8 @@ the summary" line, so that the message still fits.
   writes its code to `/var/lib/pullgate/NAME/auto-approval` (root-owned,
   0600). The path unit starts `pullgate apply`, which handles it like an
   approval from the inbox, then removes it, and reports. The apply needs
-  the same checks (code, time, forward only). For development hosts.
+  the same checks (code, time, forward only), and on Linux the mode must
+  still be `auto`. For development hosts.
   **`/check` on an `auto` instance** starts the run as the timer does, so a
   new commit is applied at once, without a tap. This is a choice: an auto
   instance applies every new commit within one timer period anyway, so
@@ -2473,10 +2478,15 @@ hold the lock while it waits for the pairing code, for `git ls-remote`
 or for a recipe's setup. Each time it takes the lock, it waits for it
 at most 15 minutes, then stops with what to do. It checks the binary of
 the units again under the lock: an update may have run while it waited.
-When it ran as the installed pullgate and an update replaced that file
-between two of its locks, it stops before the last one (the `--add` of
-`listener.toml` and the enable) and says to run it again. It never takes an instance lock, so the `apply`
-of an instance may run bootstrap while it holds its own lock. Two
+It writes each config, recipe record and baseline under this lock too. When
+it started as the installed pullgate and an update replaced that file, it
+stops at its next lock, before the first write there, and says to run it
+again: the old version may know other keys than the pullgate that reads the
+config from now on. Only what a replace wrote is still put back. `recipe
+update` and `recipe use` (section 21), `listener accept`, `approver add`,
+`pair` and `remove`, `host-config pair` and `update` ask the same under this
+lock. Bootstrap never takes an instance lock, so the `apply`
+of an instance may run it while it holds its own lock. Two
 fetches of the same recipe version at the same time use one folder: the
 second one checks the folder of the first one (section 19 step 7).
 
@@ -3010,13 +3020,22 @@ Both run as root, on an instance that has a record `NAME.recipe`
   kept as `NAME.toml.bak-YYYYMMDD-HHMMSS`. Then the record is written
   again, with the `managed_by` it had. The recipe's `setup` does not run: it runs only at the
   bootstrap.
+- **The lock.** Both write the config and the record in one hold of the lock
+  of the updates (section 17), also when the record cannot be written and the
+  old config goes back. Under it they compare `NAME.toml` and `NAME.recipe`
+  with what they read at the start. When one of them changed, for example by
+  the config instance (section 38), they write nothing and say so. `bootstrap
+  --recipe --replace-config` compares `NAME.toml` in the same way.
 - **Folders.** The folder of the version before is kept. A version
   folder of the same recipe that is older than that one is removed when
   no record in `/etc/pullgate` names it (by its repo and version, or its
   folder) and no `/etc/pullgate/*.toml` holds its path. When a record or
   a config cannot be read, no folder is removed.
 - **From an `apply`.** Both take no instance lock, so an instance's own
-  `apply` may call them while it holds the lock: for example `recipe fetch
+  `apply` may call them while it holds the lock. When the config instance
+  changes this instance at the same time, the two can wait for each other, but
+  not for ever: the config apply gives up after 6 minutes (section 38). An
+  example: `recipe fetch
   URL` (it prints the folder last), then a run of the new version's
   playbook from that folder, then `recipe use NAME X.Y.Z`. The new config
   counts from the next run; the `apply` that runs now is the old one.
@@ -6606,7 +6625,8 @@ no message starts it, so rule 1 holds for every run of the gate.
 9. **Setup and config.** Per instance: the setup of the recipe, the state
    and the spool, `NAME.toml` with the bytes of the folder, and the recipe
    record. Before each write root looks again, under the lock of the updates,
-   that no other program wrote the file. The files are recorded for doctor
+   that no other program wrote the file, and that no update replaced this
+   pullgate (section 17). The files are recorded for doctor
    as those of any bootstrap; for `NAME.toml` that is its `mode`.
 10. **Doctor, then enable**, as section 17, also the units of the later
     channels, `pullgate-drift@NAME.timer` of an instance with `drift`, and
@@ -6929,6 +6949,25 @@ normal message (section 10). While the journal is there, nobody else gets the
 lock of the updates: `update`, `bootstrap` and `approver` refuse, and
 so do `recipe update` and `recipe use`. `add` waits at most 15 minutes and
 `reboot` at most 5, then they refuse too (sections 34 and 33).
+
+**A program that started before the journal** may have read a config that is
+put back later. So what root read counts only in one of two cases:
+
+- It was read, or compared with the files, under the lock of the updates: all
+  commands of the line above, `listener accept` and `host-config`.
+- It was compared under the lock of the instance, after a look for the
+  journal: `run`, `apply` and `drift`. With a journal they stop, and ask,
+  approve, apply and report nothing. The order matters. A change of the files
+  that an instance uses takes the lock of that instance before it writes the
+  journal. So with no journal, files that are the same now stay the same until
+  the instance lets its lock go. The look takes no other lock, so on a host
+  with no config instance nothing waits longer. The plugin catalog of
+  `[promotion]` is read at the call, under the same lock.
+
+An automatic approval that was written before is not enough either (section 9,
+"Root", step 1). `status`, `doctor` and `units` may show a config that goes
+away again. `deliver`, the host check and a `recipe fetch` by hand may use its
+plugins once; they approve nothing and write no config.
 
 **Out of scope for now:** new and removed instances, new versions of
 recipes, groups as a new chat, new channels and passkeys, Windows and macOS.

@@ -182,6 +182,19 @@ func sinkCaller(cfg *config.Instance, configDir string, euid uint32) (*plugin.Ca
 		Rules: plugin.Rules{ListenerUser: cfg.Listener.User, Others: others, SameUserOK: euid != 0}}, nil
 }
 
+// lateCaller loads the catalog at the call. pullgate run calls under the
+// lock of its instance: a catalog from before the lock may have gone away
+// (DESIGN.md section 38).
+type lateCaller func() (*plugin.Caller, error)
+
+func (l lateCaller) Call(ctx context.Context, id, op string, in, out any) error {
+	c, err := l()
+	if err != nil {
+		return fmt.Errorf("the plugin catalog: %w", err)
+	}
+	return c.Call(ctx, id, op, in, out)
+}
+
 // deliverCmd is pullgate deliver NAME: it hands the queued events to the
 // sinks, outside the instance lock (DESIGN.md section 28).
 func deliverCmd(ctx context.Context, log *slog.Logger, name, configDir, stateDir string, euid uint32) int {
@@ -271,6 +284,15 @@ func hostBootstrap(o *bootstrap.Options, configDir, stateDir, spoolDir string, s
 			})
 		},
 	}
+	o.Setup.WasInstalled = o.Setup.Installed()
+}
+
+// lockSetup is what the command needs for the lock of the updates: also to
+// see there that an update replaced this program since now.
+func lockSetup(command, stateDir string, euid uint32) *bootstrap.Setup {
+	s := &bootstrap.Setup{StateDir: stateDir, UID: euid, Command: command, Binary: bootstrap.DefaultBin, Self: self()}
+	s.WasInstalled = s.Installed()
+	return s
 }
 
 // instancesCmd is "pullgate instances check|summary|apply|health", the
@@ -482,12 +504,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			// The promotion rule asks a sink (DESIGN.md section 26). A
 			// catalog that cannot be loaded is no stop: the rule waits.
 			if cfg.Promotion != nil {
-				c, err := sinkCaller(cfg, *configDir, euid)
-				if err != nil {
-					log.Error("promotion: the plugin catalog; the promotion rule waits", "err", err)
-				} else {
-					env.Plugins = c
-				}
+				env.Plugins = lateCaller(func() (*plugin.Caller, error) { return sinkCaller(cfg, *configDir, euid) })
 			}
 			res, err := env.Run(ctx)
 			return done(log, string(res), err)
@@ -626,7 +643,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 				_, _ = fmt.Fprintf(stderr, "pullgate recipe %s: %v\n", rest[1], err)
 				return 1
 			}
-			return recipeUpdate(ctx, log, rest[1:], *configDir, euid, stdout, stderr)
+			return recipeUpdate(ctx, log, rest[1:], *configDir, *stateDir, euid, stdout, stderr)
 		}
 		if len(rest) < 3 || rest[1] != "fetch" {
 			return usageErr(stderr, "give pullgate recipe fetch URL, recipe update NAME --version X.Y.Z, or recipe use NAME X.Y.Z")
@@ -758,7 +775,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, "pullgate listener accept: run it as root: it writes the baseline of bootstrap (exit 77)")
 			return 77
 		}
-		a := &bootstrap.Accept{EtcDir: *configDir, StateDir: *stateDir, UID: euid, Terminal: isTerminal(os.Stdin) && isTerminal(os.Stdout), In: os.Stdin, Out: stdout}
+		a := &bootstrap.Accept{EtcDir: *configDir, StateDir: *stateDir, UID: euid, Terminal: isTerminal(os.Stdin) && isTerminal(os.Stdout), In: os.Stdin, Out: stdout,
+			Binary: bootstrap.DefaultBin, Self: self()}
 		if err := a.Run(ctx); err != nil {
 			_, _ = fmt.Fprintln(stderr, "pullgate listener accept:", err)
 			return 1
@@ -783,9 +801,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 // recipeUpdate is "pullgate recipe update NAME ..." and "pullgate recipe
 // use NAME X.Y.Z" (DESIGN.md section 21).
-func recipeUpdate(ctx context.Context, log *slog.Logger, args []string, configDir string, euid uint32, stdout, stderr io.Writer) int {
+func recipeUpdate(ctx context.Context, log *slog.Logger, args []string, configDir, stateDir string, euid uint32, stdout, stderr io.Writer) int {
 	u := &bootstrap.Update{EtcDir: configDir, Name: args[1], Use: args[0] == "use", Out: stdout, Now: time.Now,
-		Fetcher: &recipe.Fetcher{Dir: recipe.DefaultDir, UID: 0, Out: stdout}}
+		Fetcher: &recipe.Fetcher{Dir: recipe.DefaultDir, UID: 0, Out: stdout},
+		Setup:   lockSetup("pullgate recipe "+args[0], stateDir, euid)}
 	// A recipe of another release source than a GitHub URL goes through
 	// that source of the catalog, after its checks (DESIGN.md sections
 	// 21 and 31). source-github of the binary runs in this process.
@@ -867,6 +886,9 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 		return 78
 	}
 	host, _ := os.Hostname()
+	still := lockSetup("pullgate update", stateDir, euid)
+	still.Binary = bin
+	still.WasInstalled = still.Installed()
 	reload := func() (*config.Listener, string) {
 		// listener.toml and every instance config, read again: the
 		// approvers, the passkeys, and the level of an update, the
@@ -887,6 +909,7 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 	u := &selfupdate.Updater{
 		Level:        level,
 		Reload:       reload,
+		Still:        still.CheckNoUpdate,
 		BadChannels:  badChannels(filepath.Dir(path), euid),
 		Counts:       passkey.Counts{Dir: stateDir},
 		Base:         cfg.Updates.TestServer,
@@ -961,15 +984,16 @@ func approverPairRemove(args []string, configDir, stateDir string, euid uint32, 
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	sc := enroll.Systemctl(systemctl(log))
+	still := lockSetup("pullgate approver "+op, stateDir, euid).CheckNoUpdate
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var err error
 	if op == "pair" {
 		p := &enroll.Pair{Path: *path, ConfigDir: configDir, StateDir: stateDir, Name: args[1], Channel: *ch, Update: *upd, UID: euid, Out: stdout, Systemctl: sc,
-			Active: unitRunning}
+			Active: unitRunning, Still: still}
 		err = p.Run(ctx)
 	} else {
-		r := &enroll.Remove{Path: *path, ConfigDir: configDir, StateDir: stateDir, Name: args[1], Channel: *ch, UID: euid, Out: stdout, Systemctl: sc}
+		r := &enroll.Remove{Path: *path, ConfigDir: configDir, StateDir: stateDir, Name: args[1], Channel: *ch, UID: euid, Out: stdout, Systemctl: sc, Still: still}
 		err = r.Run(ctx)
 	}
 	if err != nil {
@@ -1049,7 +1073,8 @@ func approverCmd(args []string, configDir, stateDir string, euid uint32, stdout,
 		return 77
 	}
 	host, _ := os.Hostname()
-	a := &enroll.Add{Path: *path, StateDir: stateDir, Host: host, Name: args[1], Channel: *ch, ID: *id, UID: euid, In: os.Stdin, Out: stdout}
+	a := &enroll.Add{Path: *path, StateDir: stateDir, Host: host, Name: args[1], Channel: *ch, ID: *id, UID: euid, In: os.Stdin, Out: stdout,
+		Still: lockSetup("pullgate approver add", stateDir, euid).CheckNoUpdate}
 	if err := a.Run(); err != nil {
 		_, _ = fmt.Fprintln(stderr, "pullgate approver add:", err)
 		return 1

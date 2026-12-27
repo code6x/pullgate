@@ -34,6 +34,9 @@ type Update struct {
 	// whose recipe came from another source than a GitHub URL. nil: such
 	// an instance is refused.
 	SourceFor func(id string) (source.Caller, error)
+	// Setup is for the lock of the updates only: StateDir, UID, Command, and
+	// the program (Binary, Self, WasInstalled). nil: no lock (tests).
+	Setup *Setup
 }
 
 // UpdateUsage is the help text of the two commands.
@@ -48,6 +51,7 @@ func (u *Update) Run(ctx context.Context) error {
 	if !config.ValidName(u.Name) {
 		return fmt.Errorf("%q is not an instance name", u.Name)
 	}
+	u.Setup.noteInstalled()
 	rp := recipe.RecordPath(u.EtcDir, u.Name)
 	rec, err := recipe.ReadInstanceRecord(rp)
 	if err != nil {
@@ -103,7 +107,7 @@ func (u *Update) Run(ctx context.Context) error {
 	}
 	o := &Options{
 		EtcDir: u.EtcDir, Out: u.Out, Now: u.Now, Fetcher: &f, Host: rec.Host, Recipe: newURL,
-		ReplaceConfig: true, keepMode: true, ManagedBy: rec.ManagedBy,
+		ReplaceConfig: true, keepMode: true, ManagedBy: rec.ManagedBy, Setup: u.Setup,
 		Instances: []Instance{{Name: u.Name, URL: c.Repo.URL, Branch: c.Repo.Branch, From: rec.Instance}},
 	}
 	if src.URL == "" {
@@ -121,19 +125,31 @@ func (u *Update) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	old, err := os.ReadFile(c.Path)
-	if err != nil {
-		return err
+	return o.withUpdateLock(ctx, func() error { return u.write(o, c.Path, rp, rec, src, rr) })
+}
+
+// write writes the new config and the new record, over those that Run read. A
+// config that somebody else changed in the meantime, for example the apply of
+// the config instance after a tap, is not touched. The caller holds the lock
+// of the updates.
+func (u *Update) write(o *Options, path, rp string, rec *recipe.InstanceRecord, src recipe.Source, rr *recipeRun) error {
+	if now, err := recipe.ReadInstanceRecord(rp); err != nil || *now != *rec {
+		return changedMeanwhile(rp)
 	}
-	if _, err := o.recipeConfig(ctx, u.Name, rr); err != nil {
+	old, err := os.ReadFile(path) //nolint:gosec // root's own config folder; recipeConfig compares it
+	if err != nil {
+		return changedMeanwhile(path)
+	}
+	// The baseline keeps the mode, including any earlier drift.
+	if _, err := o.recipeConfig(u.Name, rr, map[string]string{}); err != nil {
 		return err
 	}
 	if err := o.writeRecord(u.Name, rr); err != nil {
 		// The config and the record must name the same version.
-		if rerr := state.WriteFileAtomic(c.Path, old, 0o600); rerr != nil {
-			return fmt.Errorf("%w; and %s could not be put back: %w. Fix: copy the newest %s.bak-* back to %s, then run this again", err, c.Path, rerr, c.Path, c.Path)
+		if rerr := state.WriteFileAtomic(path, old, 0o600); rerr != nil {
+			return fmt.Errorf("%w; and %s could not be put back: %w. Fix: copy the newest %s.bak-* back to %s, then run this again", err, path, rerr, path, path)
 		}
-		return fmt.Errorf("%w. %s was put back. Fix: check the disk, then run this again", err, c.Path)
+		return fmt.Errorf("%w. %s was put back. Fix: check the disk, then run this again", err, path)
 	}
 	say(u.Out, "Instance %s: now on version %s of %s (it counts from the next run). The folder of %s is kept.", u.Name, src.Version, rec.Repo, rec.Version)
 	u.prune(src, rec.Version)

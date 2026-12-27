@@ -44,53 +44,52 @@ func (o *Options) checkOld(name string) error {
 
 // replaceConfig writes the config b over the NAME.toml of the question,
 // with copies of the old config and of an old record. It checks the old
-// file again under the lock of the updates, right before the write. It
-// prints no diff: pullgate add logs the output, and the old config may
-// hold a secret (an argument of a command, the URL of a sink).
-func (o *Options) replaceConfig(ctx context.Context, name string, b []byte) error {
+// file again right before the write. The caller holds the lock of the
+// updates; entries is the baseline. It prints no diff: pullgate add logs
+// the output, and the old config may hold a secret (an argument of a
+// command, the URL of a sink).
+func (o *Options) replaceConfig(name string, b []byte, entries map[string]string) error {
 	p, rec := o.instanceConfig(name), recipe.RecordPath(o.EtcDir, name)
-	return o.trackWrite(ctx, func(entries map[string]string) error {
-		if err := o.checkOld(name); err != nil {
-			return err
-		}
-		old, err := os.ReadFile(p) //nolint:gosec // root's own config folder
-		if err != nil {
-			return err
-		}
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return err
-		}
-		u := &undo{name: name, old: old, newSum: owned.Hash(b), perm: fi.Mode().Perm()}
-		if u.record, err = os.ReadFile(rec); err != nil && !errors.Is(err, fs.ErrNotExist) { //nolint:gosec // root's own config folder
-			return err
-		}
-		u.mode, u.hadMode = entries[filepath.Base(p)]
-		o.undo = u
-		if bytes.Equal(old, b) {
-			o.say("Instance %s: %s is the same as the recipe's config.", name, p)
-			return nil
-		}
-		// The copy of the record first: PutBackCutOff takes a copy of
-		// the config as the sign that a replace got this far.
-		at := bakMark + o.Now().Format("20060102-150405")
-		if u.record != nil {
-			if err := state.WriteFileAtomic(rec+at, u.record, 0o600); err != nil {
-				return err
-			}
-			o.BackupRecord = rec + at
-		}
-		if err := state.WriteFileAtomic(p+at, old, 0o600); err != nil {
-			return err
-		}
-		o.Backup = p + at
-		if err := state.WriteFileAtomic(p, b, 0o600); err != nil {
-			return err
-		}
-		entries[filepath.Base(p)] = config.ModeAsk
-		o.say("Instance %s: wrote %s from the recipe (mode = \"ask\"). The old config is kept as %s.", name, p, o.Backup)
+	if err := o.checkOld(name); err != nil {
+		return err
+	}
+	old, err := os.ReadFile(p) //nolint:gosec // root's own config folder
+	if err != nil {
+		return err
+	}
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return err
+	}
+	u := &undo{name: name, old: old, newSum: owned.Hash(b), perm: fi.Mode().Perm()}
+	if u.record, err = os.ReadFile(rec); err != nil && !errors.Is(err, fs.ErrNotExist) { //nolint:gosec // root's own config folder
+		return err
+	}
+	u.mode, u.hadMode = entries[filepath.Base(p)]
+	o.undo = u
+	if bytes.Equal(old, b) {
+		o.say("Instance %s: %s is the same as the recipe's config.", name, p)
 		return nil
-	})
+	}
+	// The copy of the record first: PutBackCutOff takes a copy of
+	// the config as the sign that a replace got this far.
+	at := bakMark + o.Now().Format("20060102-150405")
+	if u.record != nil {
+		if err := state.WriteFileAtomic(rec+at, u.record, 0o600); err != nil {
+			return err
+		}
+		o.BackupRecord = rec + at
+	}
+	if err := state.WriteFileAtomic(p+at, old, 0o600); err != nil {
+		return err
+	}
+	o.Backup = p + at
+	if err := state.WriteFileAtomic(p, b, 0o600); err != nil {
+		return err
+	}
+	entries[filepath.Base(p)] = config.ModeAsk
+	o.say("Instance %s: wrote %s from the recipe (mode = \"ask\"). The old config is kept as %s.", name, p, o.Backup)
+	return nil
 }
 
 // bakMark is between the name of a config or record and the time of its
@@ -206,13 +205,16 @@ func (o *Options) putBack(ctx context.Context, cause error) error {
 		return cause
 	}
 	// Last: it waits for the lock of the updates, and only doctor reads it.
-	if err := o.trackWrite(context.WithoutCancel(ctx), func(entries map[string]string) error {
-		if u.hadMode {
-			entries[filepath.Base(p)] = u.mode
-		} else {
-			delete(entries, filepath.Base(p))
-		}
-		return nil
+	// Also when an update replaced this program: it takes back its own entry.
+	if err := o.holdUpdateLock(context.WithoutCancel(ctx), func() error {
+		return o.trackLocked(func(entries map[string]string) error {
+			if u.hadMode {
+				entries[filepath.Base(p)] = u.mode
+			} else {
+				delete(entries, filepath.Base(p))
+			}
+			return nil
+		})
 	}); err != nil {
 		o.say("Instance %s: the mode that bootstrap recorded could not be put back (doctor may show a note): %v", u.name, err)
 	}

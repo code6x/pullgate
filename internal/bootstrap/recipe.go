@@ -20,6 +20,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/owned"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -101,8 +102,12 @@ func (o *Options) locals() error {
 			}
 			// A kept config keeps its folder and its key (recipe update
 			// and recipe use too).
-			if l.limits, err = limitsOf(c.Path); err != nil {
+			var sum string
+			if l.limits, sum, err = limitsOf(c.Path); err != nil {
 				return fmt.Errorf("--instance %s: the [limits] of %s cannot be read: %w. Fix: correct it, or move it away so bootstrap writes a new one", in.Name, c.Path, err)
+			}
+			if sum != c.SHA256 {
+				return fmt.Errorf("--instance %s: %w", in.Name, changedMeanwhile(c.Path))
 			}
 			l.url, l.branch, l.key, l.knownHosts, l.checkUser, l.dir, l.kept = c.Repo.URL, c.Repo.Branch, c.Repo.DeployKey, c.Repo.KnownHosts, c.Commands.CheckUser, c.Repo.Dir, c
 		}
@@ -357,20 +362,39 @@ func (o *Options) render(name string, l *local, tpl []byte, rr *recipeRun, ri *r
 	return b.Bytes(), nil
 }
 
-// limitsOf reads the [limits] keys that a config sets. The config was
-// loaded already, so its keys and types are checked.
-func limitsOf(path string) (map[string]any, error) {
+// limitsOf reads the [limits] keys that a config sets, and the hash of the
+// file. The config was loaded already, so its keys and types are checked.
+func limitsOf(path string) (map[string]any, string, error) {
 	b, err := os.ReadFile(path) //nolint:gosec // root's own config folder
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	var c struct {
 		Limits map[string]any `toml:"limits"`
 	}
 	if err := toml.Unmarshal(b, &c); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return c.Limits, nil
+	return c.Limits, owned.Hash(b), nil
+}
+
+// changedMeanwhile: path is not the file that this command read, so what it
+// made from that one would undo the change.
+func changedMeanwhile(path string) error {
+	return fmt.Errorf("%s changed while this ran, so it is kept as it is now. Fix: look at the change, then run this again", path)
+}
+
+// recipeFiles writes NAME.toml and NAME.recipe, so both are of one version.
+// The caller holds the lock of the updates.
+func (o *Options) recipeFiles(name string, rr *recipeRun) error {
+	ours := false
+	if err := o.trackLocked(func(entries map[string]string) (err error) {
+		ours, err = o.recipeConfig(name, rr, entries)
+		return err
+	}); err != nil || !ours {
+		return err
+	}
+	return o.writeRecord(name, rr)
 }
 
 // keepSafety keeps on_failure = "pause" and the [limits] of the config
@@ -425,9 +449,10 @@ func (l *local) keepSafety(t map[string]any, table func(string) (map[string]any,
 
 // recipeConfig writes NAME.toml from the template. A config that is there
 // already is kept, and the diff is shown; with --replace-config it is
-// replaced, and a backup kept. It says whether NAME.toml is now the
-// recipe's config.
-func (o *Options) recipeConfig(ctx context.Context, name string, rr *recipeRun) (bool, error) {
+// replaced, and a backup kept: but only when it is still the one that locals
+// read, which the new config has its values from. It says whether NAME.toml is
+// now the recipe's config. The caller holds the lock of the updates.
+func (o *Options) recipeConfig(name string, rr *recipeRun, entries map[string]string) (bool, error) {
 	// A new instance (pullgate add) never keeps a config that came up
 	// while its setup ran.
 	if err := o.checkNew(name); err != nil {
@@ -436,9 +461,13 @@ func (o *Options) recipeConfig(ctx context.Context, name string, rr *recipeRun) 
 	p := o.instanceConfig(name)
 	b := rr.configs[name]
 	if o.ReplaceSHA256 != "" {
-		return true, o.replaceConfig(ctx, name, b)
+		return true, o.replaceConfig(name, b, entries)
 	}
+	kept := o.local[name].kept
 	old, err := os.ReadFile(p) //nolint:gosec // root's own config folder
+	if errors.Is(err, os.ErrNotExist) && kept != nil {
+		return false, changedMeanwhile(p)
+	}
 	if err == nil {
 		if bytes.Equal(old, b) {
 			o.say("Instance %s: %s is the same as the recipe's config.", name, p)
@@ -455,6 +484,9 @@ func (o *Options) recipeConfig(ctx context.Context, name string, rr *recipeRun) 
 			}
 			return false, nil
 		}
+		if kept == nil || kept.SHA256 != owned.Hash(old) {
+			return false, changedMeanwhile(p)
+		}
 		bak := p + ".bak-" + o.Now().Format("20060102-150405")
 		if err := state.WriteFileAtomic(bak, old, 0o600); err != nil {
 			return false, err
@@ -463,9 +495,10 @@ func (o *Options) recipeConfig(ctx context.Context, name string, rr *recipeRun) 
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return false, err
 	}
-	if err := o.writeInstanceMode(ctx, p, b); err != nil {
+	if err := state.WriteFileAtomic(p, b, 0o600); err != nil {
 		return false, err
 	}
+	entries[filepath.Base(p)] = config.ModeAsk
 	o.say("Instance %s: wrote %s from the recipe (mode = \"ask\").", name, p)
 	for _, n := range rr.notes[name] {
 		o.say("Instance %s: %s", name, n)

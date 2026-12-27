@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -20,6 +21,7 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/passkey/passkeytest"
+	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram/faketg"
 	"github.com/code6x/pullgate/internal/testgit"
 )
@@ -643,6 +645,54 @@ func TestApproverRemoveWarnsOfTheFlags(t *testing.T) {
 			}
 			if _, ok := f.load().ApproverFor("telegram", "444"); ok {
 				t.Fatal("the approver must be gone")
+			}
+		})
+	}
+}
+
+// An update replaced the program while the person made the passkey or sent the
+// code: the old version writes nothing. It is asked under the lock of the
+// updates, so no update can come after the answer.
+func TestNothingAfterAnUpdate(t *testing.T) {
+	old := errors.New("an update replaced it")
+	for _, what := range []string{"add", "pair", "record", "remove"} {
+		t.Run(what, func(t *testing.T) {
+			f := newPairFx(t, "private_chats = true")
+			st, asked := testgit.PrivateDir(t), 0
+			still := func() error {
+				asked++
+				if l, err := (state.Dir{Path: filepath.Join(st, state.UpdateLock)}).Lock(false); !errors.Is(err, state.ErrBusy) {
+					_ = l.Close()
+					t.Errorf("asked without the lock: %v", err)
+				}
+				return old
+			}
+			before := f.withSecondAdmin()
+			var err error
+			switch what {
+			case "add":
+				pr, pw := io.Pipe()
+				p := &page{t: t, k: passkeytest.NewKey(t, passkey.AlgES256), origin: "https://approve.example.com", flags: passkeytest.UP | passkeytest.UV | passkeytest.AT, pr: pr, pw: pw}
+				err = (&Add{Path: f.path, StateDir: st, Host: "example-host", Name: "owner", Channel: "telegram", ID: "111", UID: uint32(os.Geteuid()), In: pr, Out: p, Still: still}).Run()
+				_ = pw.Close()
+			case "pair", "record":
+				p := f.pair("third-admin", false)
+				p.StateDir, p.Still = st, still
+				if what == "record" {
+					p.Command = "pullgate host-config pair --commit abc"
+					p.Record = func(string, string) error { t.Error("recorded"); return nil }
+				}
+				code, done := f.start(p)
+				f.tg.Say(555, 555, code, false)
+				err = f.wait(done)
+			case "remove":
+				err = (&Remove{Path: f.path, ConfigDir: f.dir, StateDir: st, Name: "second-admin", UID: uint32(os.Geteuid()), Out: f.out, Systemctl: f.u.systemctl, Still: still}).Run(context.Background())
+			}
+			if !errors.Is(err, old) || asked != 1 {
+				t.Errorf("%v, asked %d times", err, asked)
+			}
+			if f.read() != before {
+				t.Errorf("listener.toml changed:\n%s", f.read())
 			}
 		})
 	}

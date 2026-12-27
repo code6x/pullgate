@@ -2638,7 +2638,14 @@ The change is whole or not there: the old files are in a journal before the
 first write, and the journal stays until `pullgate doctor` found no new problem
 and `health` passed. A failure of `apply` or `health`, a
 timeout, a crash or a reboot puts them back before any instance asks, applies
-or looks for a drift again. The apply can wait some minutes for a lock. So it
+or looks for a drift again. This holds also for a program that read the new
+config before it went back: root looks for the journal under the lock of the
+instance, and then compares the files. An approval of the `auto` mode counts
+only when the mode is `auto` at the moment of the apply. A command that writes
+a config (`bootstrap`, `recipe update`, `approver` and others) compares it
+under the lock of the updates, so it never undoes a change that was approved
+while it ran. It also writes nothing when an update replaced its program. The
+apply can wait some minutes for a lock. So it
 compares the host with the question again after the wait, and each file once
 more just before it replaces it: a change that root made in the meantime is not
 lost (see *Left* for the last moment). It also stops when
@@ -2668,6 +2675,9 @@ runs.
 Between a crash and the first run after the boot, the listener may run with
 the new `listener.toml`, and the host check and the sinks with their new
 config: the owner approved them, but doctor did not check them.
+The sinks (`pullgate deliver`), the host check and a `recipe fetch` by hand
+take no such lock. They may use a plugin or a setting of a config once that
+goes back a moment later. They approve nothing and write no config.
 A compromised listener can approve such a commit as it can any other
 (T2); the level `signed` stops that, and the config instance must have it when
 any instance has it.

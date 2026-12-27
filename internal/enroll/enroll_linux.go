@@ -37,7 +37,13 @@ type Add struct {
 	UID      uint32 // root: must own listener.toml
 	In       io.Reader
 	Out      io.Writer
+	Still    Still
 }
+
+// Still is asked under the lock of the updates, before the first write. An
+// error is a no: an update replaced this program, and the old version may know
+// other keys and rules than the new one. nil is not asked (tests).
+type Still func() error
 
 // maxPaste is the longest text that the owner may paste.
 const maxPaste = 16 << 10
@@ -234,9 +240,9 @@ func writeChecked(path, stateDir string, uid uint32, loaded []byte, text string,
 
 // withLock runs fn while it holds _update/lock, the lock that pullgate
 // update and bootstrap take around their writes to listener.toml.
-func (a *Add) withLock(fn func() error) error { return withLock(a.StateDir, fn) }
+func (a *Add) withLock(fn func() error) error { return withLock(a.StateDir, a.Still, fn) }
 
-func withLock(stateDir string, fn func() error) error {
+func withLock(stateDir string, still Still, fn func() error) error {
 	if stateDir == "" {
 		return fn()
 	}
@@ -249,5 +255,10 @@ func withLock(stateDir string, fn func() error) error {
 		return fmt.Errorf("take the lock %s/lock: %w. Fix: wait for pullgate update or bootstrap to end, then run this again", d, err)
 	}
 	defer func() { _ = f.Close() }()
+	if still != nil {
+		if err := still(); err != nil {
+			return err
+		}
+	}
 	return fn()
 }

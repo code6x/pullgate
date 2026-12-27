@@ -65,6 +65,8 @@ type fromRepoHost struct {
 	mu                        sync.Mutex
 	users, enabled, probedKey map[string]bool
 	calls                     []string // of systemctl, that change something
+	bin                       string   // the installed program; "": none
+	onProbe                   func()   // runs while the key of an instance is tried
 }
 
 func newFromRepoHost(t *testing.T) *fromRepoHost {
@@ -242,6 +244,9 @@ func (h *fromRepoHost) run(pair int64, args ...string) (string, error) {
 				return err
 			}
 		}
+		if h.onProbe != nil {
+			h.onProbe()
+		}
 		h.mu.Lock()
 		defer h.mu.Unlock()
 		h.probedKey[key] = true
@@ -263,6 +268,12 @@ func (h *fromRepoHost) run(pair int64, args ...string) (string, error) {
 				Remote: func(context.Context, *config.Instance, uint32) error { return nil },
 			})
 		},
+	}
+	if h.bin != "" {
+		if o.Setup.Self, err = os.Stat(h.bin); err != nil {
+			h.t.Fatal(err)
+		}
+		o.Setup.Binary = h.bin
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -432,6 +443,40 @@ func TestBootstrapFromRepoGoesOn(t *testing.T) {
 	}
 	if !h.enabled["pullgate-run@example-app.timer"] || !h.enabled["pullgate-run@config-repo.timer"] {
 		t.Fatalf("not enabled: %v", h.enabled)
+	}
+}
+
+// TestBootstrapFromRepoAfterAnUpdate: an update replaces the program while
+// bootstrap waits for the deploy key. The old version writes no config of the
+// folder, and the new one goes on.
+func TestBootstrapFromRepoAfterAnUpdate(t *testing.T) {
+	h := newFromRepoHost(t)
+	h.bin = filepath.Join(h.base, "bin", "pullgate")
+	write(t, h.bin, "#!/bin/sh\n", 0o755)
+	h.onProbe = func() {
+		h.onProbe = nil
+		write(t, h.bin+".next", "#!/bin/sh\n", 0o755)
+		if err := os.Rename(h.bin+".next", h.bin); err != nil {
+			t.Error(err)
+		}
+	}
+	out, err := h.run(owner)
+	if err == nil || !strings.Contains(err.Error(), "an update replaced") || !strings.Contains(err.Error(), "Fix: ") {
+		t.Errorf("got %v\n%s", err, out)
+	}
+	for _, n := range []string{"plugins.toml", "config-repo.toml", "example-app.toml", "example-app.recipe"} {
+		if _, err := os.Lstat(filepath.Join(h.etc, n)); err == nil {
+			t.Errorf("the old version wrote %s", n)
+		}
+	}
+	if len(h.enabled) != 0 {
+		t.Errorf("enabled: %v", h.enabled)
+	}
+	if t.Failed() {
+		return
+	}
+	if out, err = h.run(owner, "--commit", strings.TrimSpace(h.remote.Git("rev-parse", "HEAD"))); err != nil || !h.enabled["pullgate-run@example-app.timer"] {
+		t.Fatalf("the new version: %v\n%s", err, out)
 	}
 }
 

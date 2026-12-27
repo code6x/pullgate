@@ -130,6 +130,7 @@ func hostConfigCmd(ctx context.Context, log *slog.Logger, args []string, configD
 			return err == nil
 		},
 		Command: "pullgate host-config pair --commit " + *commit,
+		Still:   lockSetup("pullgate host-config pair --commit "+*commit, stateDir, euid).CheckNoUpdate,
 		Record: func(channel, id string) error {
 			h := configHost(configDir, stateDir, euid)
 			return hostconfig.SavePairing(h, hostconfig.Pairing{Commit: *commit, Channel: channel, ID: id, At: h.Now})

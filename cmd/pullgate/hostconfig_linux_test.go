@@ -4,13 +4,19 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/owned"
+	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/testgit"
 )
@@ -115,5 +121,108 @@ func TestHostConfigCommand(t *testing.T) {
 		if n := hostConfigCmd(context.Background(), log, args, t.TempDir(), t.TempDir(), t.TempDir(), 0, &out, &out); n == 0 || !strings.Contains(out.String(), "the full commit ID") {
 			t.Fatalf("%v: exit %d\n%s", args, n, out.String())
 		}
+	}
+}
+
+// logBuf is a stderr that a test reads while the command runs.
+type logBuf struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logBuf) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logBuf) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.String()
+}
+
+// pullgate run waits for the lock of its instance, which the apply of the
+// config instance holds, and the catalog of the plugins changes back in the
+// meantime. The promotion rule asks the plugin of the catalog that is there
+// under the lock, never the one that went away.
+func TestPromotionReadsTheCatalogUnderTheLock(t *testing.T) {
+	u, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	syscall.Umask(0o022) // as run does; git makes the remote before it
+	r := testgit.New(t)
+	r.Commit("one", map[string]string{"value": "one"})
+	base := testgit.PrivateDir(t)
+	etc, st, sp := filepath.Join(base, "etc"), filepath.Join(base, "state"), filepath.Join(base, "spool")
+	put := func(p, body string, mode os.FileMode) {
+		t.Helper()
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(body), mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put(filepath.Join(base, "apply.sh"), "#!/bin/sh\nexit 0\n", 0o700)
+	put(filepath.Join(etc, "x.toml"), fmt.Sprintf(`[repo]
+url = %q
+[commands]
+apply = [%q]
+check_user = %q
+[listener]
+user = %q
+[[sink]]
+name = "deploys"
+plugin = "example.tools/deploys"
+[promotion]
+from = "staging"
+`, r.Bare, filepath.Join(base, "apply.sh"), u.Username, u.Username), 0o600)
+	put(filepath.Join(etc, "listener.toml"), "owner_id = 1\nchat_id = 1\ninstances = [\"x\"]\n[updates]\nlistener_user = \""+u.Username+"\"\n", 0o600)
+	catalog := func(which string) {
+		var b strings.Builder
+		for id, typ := range map[string]string{"code6x.pullgate/channel-telegram": "channel", "example.tools/deploys": "sink"} {
+			p := filepath.Join(base, which, filepath.Base(id))
+			body := "#!/bin/sh\necho " + which + " >> " + filepath.Join(base, "asked") + "\nexit 1\n"
+			put(p, body, 0o700)
+			fmt.Fprintf(&b, "[[plugin]]\nid = %q\ntype = %q\npath = %q\nversion = \"1.0.0\"\nsha256 = %q\nuser = %q\n", id, typ, p, owned.Hash([]byte(body)), u.Username)
+		}
+		put(filepath.Join(etc, "plugins.toml"), b.String(), 0o600)
+	}
+	catalog("new")
+	d := state.Dir{Path: filepath.Join(st, "x")}
+	if err := errors.Join(os.MkdirAll(d.Path, 0o700), os.MkdirAll(sp, 0o755)); err != nil {
+		t.Fatal(err)
+	}
+	inbox := spool.Dirs{Base: sp, Name: "x"}
+	if err := inbox.Ensure(uint32(os.Geteuid()), spool.Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := inbox.WriteCheck("1"); err != nil { // so the run waits for the lock
+		t.Fatal(err)
+	}
+	lock, err := d.Lock(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = lock.Close() }()
+	var out bytes.Buffer
+	log := &logBuf{}
+	done := make(chan int, 1)
+	go func() {
+		done <- run([]string{"--config-dir", etc, "--state-dir", st, "--spool-dir", sp, "run", "x"}, &out, log)
+	}()
+	for !strings.Contains(log.String(), "a check request waits for the lock") {
+		select {
+		case code := <-done:
+			t.Fatalf("the run ended: %d\n%s", code, log)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	catalog("old")
+	_ = lock.Close()
+	if code := <-done; code != 0 || !strings.Contains(log.String(), "waiting-for-promotion") {
+		t.Fatalf("run: %d\n%s", code, log)
+	}
+	if b, _ := os.ReadFile(filepath.Join(base, "asked")); strings.TrimSpace(string(b)) != "old" {
+		t.Fatalf("asked the plugin of the %q catalog\n%s", b, log)
 	}
 }

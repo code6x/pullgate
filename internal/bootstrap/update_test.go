@@ -15,6 +15,7 @@ import (
 	"github.com/code6x/pullgate/internal/recipe/recipetest"
 	"github.com/code6x/pullgate/internal/source"
 	"github.com/code6x/pullgate/internal/source/sourcetest"
+	"github.com/code6x/pullgate/internal/state"
 )
 
 // version is the recipe at version v: its template watches a file named
@@ -45,8 +46,12 @@ func newUpdateFx(t *testing.T) *updateFx {
 }
 
 func (f *updateFx) update(v string, use, reinstall bool) error {
-	u := &Update{EtcDir: f.etc, Name: "config-repo", Version: v, Use: use, Reinstall: reinstall, Fetcher: f.o.Fetcher, Out: f.out, Now: func() time.Time { return time.Now().Add(time.Second) }}
-	return u.Run(context.Background())
+	return f.updater(v, use, reinstall).Run(context.Background())
+}
+
+func (f *updateFx) updater(v string, use, reinstall bool) *Update {
+	s := &Setup{StateDir: f.o.Setup.StateDir, UID: f.o.Setup.UID, Command: "pullgate recipe update"}
+	return &Update{EtcDir: f.etc, Name: "config-repo", Version: v, Use: use, Reinstall: reinstall, Fetcher: f.o.Fetcher, Out: f.out, Now: func() time.Time { return time.Now().Add(time.Second) }, Setup: s}
 }
 
 func (f *updateFx) record() *recipe.InstanceRecord {
@@ -726,5 +731,131 @@ func TestUpdateLimitsWithASafeSide(t *testing.T) {
 		if !strings.Contains(f.out.String(), want) {
 			t.Fatalf("no %q in:\n%s", want, f.out.String())
 		}
+	}
+}
+
+// whileFetching calls fn once, when the recipe is there and before its config
+// is written: after the config and the record were read.
+func (f *recipeFx) whileFetching(fn func()) {
+	look, did := f.o.Fetcher.Look, false
+	f.o.Fetcher.Look = func(n string) (string, error) {
+		if !did {
+			did = true
+			fn()
+		}
+		return look(n)
+	}
+}
+
+// Somebody changes the config or the record while an update downloads: an
+// apply of the config instance after a tap, or another update. The update
+// writes nothing, so it never undoes that.
+func TestUpdateKeepsAChangeFromMeanwhile(t *testing.T) {
+	for _, use := range []bool{false, true} {
+		for what, change := range map[string]func(f *updateFx) error{
+			"config": func(f *updateFx) error {
+				return os.WriteFile(f.o.instanceConfig("config-repo"), []byte(f.text()+"[limits]\nmax_diff_lines = 7\n"), 0o600)
+			},
+			"no config": func(f *updateFx) error { return os.Remove(f.o.instanceConfig("config-repo")) },
+			"record": func(f *updateFx) error {
+				r := f.record()
+				r.Version = "1.2.6"
+				return os.WriteFile(recipe.RecordPath(f.etc, "config-repo"), r.Encode(), 0o644)
+			},
+		} {
+			f := newUpdateFx(t)
+			if use {
+				if _, err := f.o.Fetcher.Fetch(context.Background(), strings.Replace(f.url, "1.2.3", "1.2.4", 2)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			config, record := "", ""
+			rp := recipe.RecordPath(f.etc, "config-repo")
+			f.whileFetching(func() {
+				if err := change(f); err != nil {
+					t.Fatal(err)
+				}
+				b, _ := os.ReadFile(rp)
+				config, record = f.text(), string(b)
+			})
+			err := f.update("1.2.4", use, false)
+			if err == nil || !strings.Contains(err.Error(), "changed while this ran") || !strings.Contains(err.Error(), "Fix: ") {
+				t.Errorf("%s, use %v: %v", what, use, err)
+			}
+			if b, _ := os.ReadFile(rp); f.text() != config || string(b) != record {
+				t.Errorf("%s, use %v: the change is lost:\n%s\n%s", what, use, f.text(), b)
+			}
+			if baks, _ := filepath.Glob(f.o.instanceConfig("config-repo") + ".bak-*"); len(baks) != 0 {
+				t.Errorf("%s, use %v: copies %v", what, use, baks)
+			}
+		}
+	}
+}
+
+// An update of a recipe takes the lock of the updates for its writes: it
+// gives up while somebody else holds it, and writes nothing after an update
+// replaced the program.
+func TestUpdateWritesUnderTheLock(t *testing.T) {
+	f := newUpdateFx(t)
+	before := f.text()
+	free := holdUpdateLock(t, f.o.Setup)
+	u := f.updater("1.2.4", false, false)
+	u.Setup.LockWait = 300 * time.Millisecond
+	if err := u.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "then run pullgate recipe update again") {
+		t.Fatalf("with the lock taken: %v", err)
+	}
+	free()
+	dir := t.TempDir()
+	installed, next := filepath.Join(dir, "pullgate"), filepath.Join(dir, ".next")
+	for _, p := range []string{installed, next} {
+		if err := os.WriteFile(p, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	u = f.updater("1.2.4", false, false)
+	self, err := os.Stat(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	u.Setup.Binary, u.Setup.Self = installed, self
+	f.whileFetching(func() {
+		if err := os.Rename(next, installed); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err := u.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "an update replaced") {
+		t.Fatalf("after an update: %v", err)
+	}
+	if f.text() != before || f.record().Version != "1.2.3" {
+		t.Fatalf("written: %s", f.text())
+	}
+}
+
+// The record cannot be written: the old config comes back before the lock is
+// free, so nobody sees the new one.
+func TestUpdatePutsTheConfigBackUnderTheLock(t *testing.T) {
+	f := newUpdateFx(t)
+	before := f.text()
+	u, seen := f.updater("1.2.4", false, false), false
+	now := u.Now
+	u.Now = func() time.Time {
+		if l, err := (state.Dir{Path: f.o.Setup.UpdateLockDir()}).Lock(false); !errors.Is(err, state.ErrBusy) {
+			_ = l.Close()
+			t.Errorf("a write without the lock: %v", err)
+		}
+		if f.text() != before { // the record is next
+			seen = true
+			rp := recipe.RecordPath(f.etc, "config-repo")
+			if err := errors.Join(os.Remove(rp), os.Mkdir(rp, 0o700)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return now()
+	}
+	if err := u.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "was put back") {
+		t.Fatalf("got %v", err)
+	}
+	if !seen || f.text() != before {
+		t.Fatalf("not put back (written %v):\n%s", seen, f.text())
 	}
 }

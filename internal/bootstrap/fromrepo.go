@@ -117,7 +117,6 @@ func (o *Options) fromRepo(ctx context.Context) error {
 	if err := o.checkHost(ctx); err != nil {
 		return err
 	}
-	o.wasInstalled = o.Setup.Installed()
 	if err := o.Setup.checkBinary(o.Setup.unitsDiffer()); err != nil {
 		return err
 	}
@@ -223,17 +222,12 @@ func (o *Options) fromRepo(ctx context.Context) error {
 			o.say("Instance %s: wrote %s from the folder.", in.Name, o.instanceConfig(in.Name))
 		}
 		if rr := runs[in.Name]; rr != nil {
-			if err := o.writeRecord(in.Name, rr); err != nil {
+			if err := o.withUpdateLock(ctx, func() error { return o.writeRecord(in.Name, rr) }); err != nil {
 				return err
 			}
 		}
 	}
-	if err := o.withUpdateLock(ctx, func() error {
-		if err := o.checkNoUpdate(); err != nil {
-			return err
-		}
-		return o.enable(ctx)
-	}); err != nil {
+	if err := o.withUpdateLock(ctx, func() error { return o.enable(ctx) }); err != nil {
 		return err
 	}
 	o.say("Done. The host is set up from %s of the repo, commit %s.", o.hostRepo.Dir, o.folderSHA)

@@ -2,6 +2,7 @@ package selfupdate
 
 import (
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/passkey/passkeytest"
 	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/state"
 )
 
 var updRP = passkey.Relying{RPID: "example.com", Origin: "https://approve.example.com"}
@@ -146,5 +148,32 @@ func TestUpdateReloadRefusesWithoutConfig(t *testing.T) {
 	}
 	if r.binSays() != "pullgate "+installed {
 		t.Fatal("nothing may be installed")
+	}
+}
+
+// TestUpdateOldProgram: an update ended while this one waited for the lock.
+// The old program installs nothing, and it leaves the tap for the new one.
+func TestUpdateOldProgram(t *testing.T) {
+	r := newRig(t)
+	q := r.ask(release{version: "0.3.0"})
+	if err := r.spool.WriteApproval(spool.Approval{QuestionID: q.Code, Action: "apply", Approver: testOwner}); err != nil {
+		t.Fatal(err)
+	}
+	r.u.Still = func() error {
+		if l, err := (state.Dir{Path: r.u.StateDir}).Lock(false); !errors.Is(err, state.ErrBusy) {
+			_ = l.Close()
+			t.Errorf("asked without the lock: %v", err)
+		}
+		return errors.New("an update replaced it")
+	}
+	if res, err := r.u.Run(t.Context()); err == nil || !strings.Contains(err.Error(), "an update replaced it") {
+		t.Fatalf("got %q, %v", res, err)
+	}
+	if ms := r.outbox(); r.binSays() != "pullgate "+installed || len(ms) != 0 {
+		t.Fatalf("the old program did something: %+v", ms)
+	}
+	r.u.Still = func() error { return nil }
+	if res := r.run(); res != ResInstalled {
+		t.Fatalf("the new program: %q", res)
 	}
 }
