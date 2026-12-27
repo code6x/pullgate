@@ -7265,8 +7265,11 @@ checks, and a second process swaps the binary. Section "Windows",
   leaves these out: a message of the chat starts no gh.
 
 `pullgate setup` gives the owner `update = true`. A Mac that was set up
-before needs it by hand. pullgate 0.19 and older refuse the key and
-`[updates]` on macOS, so remove both before you install such a version.
+before needs it by hand, after the install of a version with `/update`.
+pullgate 0.19.2 and older refuse on macOS the key `update` of an
+`[[approver]]` and the keys `check`, `gh` and `test_server` of `[updates]`,
+also when they are `false`, and then do not start. So remove them before you
+install such a version. `[updates] listener_user` may stay.
 
 **The Intel build** has a patch of one function of Go, so that it starts on
 macOS 10.15 and 11 (`internal/macosbuild`; docs/releasing.md, "The macOS
