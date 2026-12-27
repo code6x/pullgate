@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -66,7 +67,7 @@ func TestNeedsRoot(t *testing.T) {
 		}
 		return
 	}
-	for _, c := range []string{"install-binary", "setup", "start", "stop", "doctor", "status", "agent"} {
+	for _, c := range []string{"install-binary", "setup", "start", "stop", "doctor", "status", "agent", "update-install"} {
 		if err := runMacOS(context.Background(), []string{c}, io.Discard, io.Discard); err == nil || !strings.Contains(err.Error(), "sudo") {
 			t.Errorf("%s: %v", c, err)
 		}
@@ -176,5 +177,38 @@ func TestCheckAlive(t *testing.T) {
 	writeAt(now.Add(-2 * time.Minute))
 	if err := checkAlive(p, now); err != nil {
 		t.Error(err)
+	}
+}
+
+// TestListenerSettles: a new version counts only when its listener starts
+// and is the same process a bit later.
+func TestListenerSettles(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		pids []string // of each look; the last one stays
+		err  error
+		ok   bool
+	}{
+		{name: "it runs", pids: []string{"11"}, ok: true},
+		{name: "it starts a bit later", pids: []string{"", "", "11"}, ok: true},
+		{name: "it never starts", pids: []string{""}},
+		{name: "it ends", pids: []string{"11", ""}},
+		{name: "it ends and starts again", pids: []string{"11", "12"}},
+		{name: "no list of the processes", pids: []string{"11"}, err: errors.New("ps failed")},
+	} {
+		n := 0
+		now := func(context.Context) (string, error) {
+			pid := tc.pids[min(n, len(tc.pids)-1)]
+			n++
+			return pid, tc.err
+		}
+		if err := listenerSettles(context.Background(), now, 100*time.Millisecond); (err == nil) != tc.ok {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := listenerSettles(ctx, func(context.Context) (string, error) { return "11", nil }, time.Minute); !errors.Is(err, context.Canceled) {
+		t.Errorf("a shutdown: %v", err)
 	}
 }

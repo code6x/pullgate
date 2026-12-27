@@ -19,6 +19,9 @@ import (
 // AgentLabel is the launchd job of the agent.
 const AgentLabel = "io.github.code6x.pullgate"
 
+// UpdateLabel is the launchd job that ends an approved /update.
+const UpdateLabel = AgentLabel + "-update"
+
 // JobsDir is where launchd finds the jobs of the system.
 const JobsDir = "/Library/LaunchDaemons"
 
@@ -140,7 +143,7 @@ func (j Job) Start(ctx context.Context) error {
 	if err := safedir.CheckParents(JobsDir, 0); err != nil {
 		return err
 	}
-	if err := j.unload(ctx); err != nil {
+	if err := j.Unload(ctx); err != nil {
 		return err
 	}
 	if err := state.WriteFileAtomic(j.Path(), j.Plist(), 0o644); err != nil {
@@ -170,11 +173,12 @@ func (j Job) Stop(ctx context.Context) error {
 	if err := os.Remove(j.Path()); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return j.unload(ctx)
+	return j.Unload(ctx)
 }
 
-// unload takes the job out of launchd, and waits until it is gone.
-func (j Job) unload(ctx context.Context) error {
+// Unload takes the job out of launchd, and waits until it is gone. Its file
+// stays, so launchd starts it at the next boot.
+func (j Job) Unload(ctx context.Context) error {
 	var err error
 	for i := range 180 {
 		if loaded, lerr := j.Loaded(ctx); lerr != nil || !loaded {

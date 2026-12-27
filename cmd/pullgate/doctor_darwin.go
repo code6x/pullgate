@@ -90,6 +90,16 @@ func checkSetup(ctx context.Context, root string, names []string, secrets bool) 
 		err = safedir.CheckFile(lc.TokenFile, 0, true)
 	}
 	add("the bot token", err)
+	if secrets { // not for /doctor: a message of the chat starts no gh
+		u := newUpdater(root, lc, slog.New(slog.DiscardHandler), io.Discard)
+		fs = append(fs, finding{what: "the GitHub CLI for the check of /update", err: u.CheckGH(ctx), warn: true})
+		if t := lc.Updates.TestServer; t != "" {
+			fs = append(fs, finding{what: "the release server of /update", err: fmt.Errorf("it is the test server %s, and not GitHub. Fix: remove test_server from [updates] of listener.toml", t), warn: true})
+		}
+		if !slices.ContainsFunc(lc.Approvers, func(a config.Approver) bool { return a.Update }) {
+			fs = append(fs, finding{what: "the approvers of /update", err: errors.New("no [[approver]] has update = true, so nobody can send /update. Fix: add it to your [[approver]] in listener.toml, then run pullgate start"), warn: true})
+		}
+	}
 	owners, err := gate.ResolveOwners(lc.Updates.ListenerUser)
 	add("the user of the listener", err)
 	if err == nil {
@@ -115,15 +125,10 @@ func checkSetup(ctx context.Context, root string, names []string, secrets bool) 
 func listenerStays(ctx context.Context, bin, log string) (young bool, err error) {
 	last := ""
 	for range 5 {
-		c, cancel := context.WithTimeout(ctx, 10*time.Second)
-		cmd := exec.CommandContext(c, "/bin/ps", "-axww", "-o", "pid=,ppid=,uid=,etime=,command=")
-		cmd.Env = []string{"PATH=/usr/bin:/bin"}
-		out, err := cmd.Output()
-		cancel()
+		pid, age, err := lookListener(ctx, bin)
 		if err != nil {
-			return false, fmt.Errorf("list the processes: %w. Fix: try again", err)
+			return false, err
 		}
-		pid, age := listenerPID(string(out), bin)
 		if pid != "" && pid == last {
 			// [[DD-]HH:]MM:SS
 			return len(age) == len("00:00") && age < "02:00", nil
@@ -136,6 +141,65 @@ func listenerStays(ctx context.Context, bin, log string) (young bool, err error)
 		}
 	}
 	return false, fmt.Errorf("it does not run, or ends again and again: no question is sent and no tap counts. Fix: read the last lines of %s", log)
+}
+
+// lookListener finds the listener of the agent that runs now.
+func lookListener(ctx context.Context, bin string) (pid, age string, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "/bin/ps", "-axww", "-o", "pid=,ppid=,uid=,etime=,command=")
+	cmd.Env = []string{"PATH=/usr/bin:/bin"}
+	out, err := cmd.Output()
+	if err != nil {
+		return "", "", fmt.Errorf("list the processes: %w. Fix: try again", err)
+	}
+	pid, age = listenerPID(string(out), bin)
+	return pid, age, nil
+}
+
+func listenerNow(root string) func(context.Context) (string, error) {
+	return func(ctx context.Context) (string, error) {
+		pid, _, err := lookListener(ctx, binFile(root))
+		return pid, err
+	}
+}
+
+// listenerSettles waits for the listener of a new agent (now is its
+// process, "" for none), and checks that the same one still runs after
+// stay, as install-macos.sh does.
+func listenerSettles(ctx context.Context, now func(context.Context) (string, error), stay time.Duration) error {
+	first := ""
+	for end := time.Now().Add(stay); first == ""; {
+		pid, err := now(ctx)
+		if err != nil {
+			return err
+		}
+		if first = pid; first != "" {
+			break
+		}
+		if time.Now().After(end) {
+			return errors.New("the listener of the new pullgate does not run")
+		}
+		if err := pause(ctx, stay/10); err != nil {
+			return err
+		}
+	}
+	if err := pause(ctx, stay); err != nil {
+		return err
+	}
+	if pid, err := now(ctx); err != nil || pid != first {
+		return errors.Join(errors.New("the listener of the new pullgate did not stay up"), err)
+	}
+	return nil
+}
+
+func pause(ctx context.Context, d time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(d):
+		return nil
+	}
 }
 
 // checkAlive looks at the time of the file that the listener writes after a

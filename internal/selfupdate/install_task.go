@@ -1,11 +1,11 @@
-//go:build windows
+//go:build windows || darwin
 
 package selfupdate
 
-// The update with a second process (DESIGN.md, "Windows", "`/update`"): the
-// agent checks and stages the files, and the update task swaps the binary
-// and judges the new agent. What it needs of the system is in
-// platform_windows.go, process_windows.go and tasks_windows.go.
+// The update with a second process (DESIGN.md, "Windows" and "macOS",
+// "`/update`"): the agent checks and stages the files, and the update task
+// swaps the binary and judges the new agent. What it needs of the system is
+// in the files platform_, process_ and tasks_ of Windows and of macOS.
 
 import (
 	"context"
@@ -237,7 +237,11 @@ func (u *Updater) swap(ctx context.Context, st *State, ip *InProgress) (Result, 
 		}
 		return u.rollback(ctx, st, binName+" cannot be used: "+err.Error())
 	}
-	if err := u.startAgent(ctx, ip.Version); err != nil {
+	err = u.startAgent(ctx, ip.Version)
+	if err == nil && u.Healthy != nil {
+		err = u.Healthy(ctx)
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}

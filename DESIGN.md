@@ -1802,8 +1802,8 @@ The Release workflow calls it after it publishes; it also runs on
 
 ## 15. Updates of pullgate itself (`/update`)
 
-This section is about Linux; section "Windows", "`/update`", says what is
-different there.
+This section is about Linux; the sections "Windows" and "macOS", each under
+"`/update`", say what is different there.
 
 The owner updates pullgate from Telegram. It is the same gate as for a
 commit: one question that names one exact release, and a tap. What it
@@ -2051,7 +2051,7 @@ section 29): the repository and its stable ID, the release workflow on
 `main`, a runner that GitHub hosts, and the names of the files. They
 are a list of rule sets (`releaseRuleSets` in
 `internal/selfupdate/verify.go`; the file names of each system are in
-`verify_linux.go` and `verify_windows.go`); a release passes when one set
+`verify_linux.go`, `verify_windows.go` and `verify_darwin.go`); a release passes when one set
 accepts it, and a set is never read from a release, a bundle or a
 commit. Normally the list has one set. When the rules must change
 (another release workflow or file names), every host that runs an
@@ -7097,6 +7097,7 @@ only read:
 | path | owner, mode | what |
 |---|---|---|
 | `bin/pullgate` | root 0755 | the binary |
+| `bin/gh` | root 0755 | the GitHub CLI that checks a release for `/update` |
 | `NAME.toml`, `listener.toml` | root 0644 | the configs |
 | `bot-token` | root 0600 | the bot token |
 | `state/`, `spool/` | as in section 4 | state and spool |
@@ -7176,6 +7177,55 @@ not stay up, and warns when Telegram gave it no answer for five minutes.
 `--remove` stops the agent at once, also in the middle of an apply, and
 removes its launchd job. The files stay.
 
+An install and a `--remove` first end the job of an `/update` that is not
+finished: the version that the administrator installs stays. After an
+install, the gh that checked the release is kept as `bin/gh`, for the next
+`/update`.
+
+### `/update`
+
+`/update` and the notice of a new release work as on Windows, with the same
+code (`internal/selfupdate/install_task.go`): the agent looks, asks and
+checks, and a second process swaps the binary. Section "Windows",
+"`/update`", has the steps. What is different on macOS:
+
+- **The names.** The archive is `pullgate_X.Y.Z_darwin_ARCH.tar.gz`. State and
+  spool are `state/_update` and `spool/_update`. The new binary is staged as
+  `state/_update/new`, and the copy of the old one as
+  `state/_update/pullgate-update`.
+- **The update job.** In place of the task, the agent makes a second launchd
+  job, `io.github.code6x.pullgate-update`: root, the copy of the old binary,
+  the command `update-install`. launchd starts it now, at each boot, and
+  again when it fails (`RunAtLoad`, `KeepAlive` with `SuccessfulExit` false).
+  So a power cut or a crash in the middle does not end the update. It tries
+  again every 5 minutes until the update is over. Then it removes its file
+  and itself.
+- **The agent** is stopped by taking its job out of launchd; the file of the
+  job stays, so the agent also starts at a boot in the middle. The update
+  job starts it again with the text of the old version for the job. When a
+  new version changes that text, `pullgate doctor` warns until
+  `pullgate start` ran once.
+- **The new agent is judged** by `state/_update/agent.json` (version, process
+  ID and start time), as on Windows, and by its listener, as
+  `install-macos.sh` does: the listener must run, and must be the same
+  process 10 seconds later. Else the old binary comes back.
+- **The gh.** It is `[updates] gh` of `listener.toml`, else `bin/gh`, which
+  `install-macos.sh` keeps. Never one of Homebrew, which a user can change.
+  Only root may be able to change it and the folders above it.
+- **A Mac that cannot check a release** has no such gh, or runs macOS 10.15 or
+  11, where gh does not run. There, pullgate asks the release source only
+  for the newest version, and downloads nothing. The owner gets one notice
+  for a new release, and the same answer to `/update`: that the release was
+  not checked, and the call of `install-macos.sh` that installs it (on 10.15
+  and 11 with `--sha256`). No question is asked, and nothing is installed.
+- `pullgate doctor` warns when no gh can check a release, when no approver
+  has `update = true`, and when `[updates] test_server` is set. `/doctor`
+  leaves these out: a message of the chat starts no gh.
+
+`pullgate setup` gives the owner `update = true`. A Mac that was set up
+before needs it by hand. pullgate 0.19 and older refuse the key and
+`[updates]` on macOS, so remove both before you install such a version.
+
 **The Intel build** has a patch of one function of Go, so that it starts on
 macOS 10.15 and 11 (`internal/macosbuild`; docs/releasing.md, "The macOS
 builds"). The patch asks macOS for the certificates of a checked chain one by
@@ -7231,8 +7281,7 @@ the time that the Mac was awake.
 
 ### What macOS does not have
 
-`/update` (`install-macos.sh` updates pullgate), `/reboot`, `/add`,
-`/host`, recipes, plugins, sinks, `[promotion]`,
+`/reboot`, `/add`, `/host`, recipes, plugins, sinks, `[promotion]`,
 `[github]`, drift reports, a manager instance, the level `signed`, more
 than one channel, and `check_sandbox` with its keys. Each such key in a
 config is an error that names the key. `/help` and `pullgate doctor` say

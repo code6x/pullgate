@@ -203,7 +203,35 @@ agent_stays() {
 	[ "$pid $listener" = "$first" ]
 }
 
+# end_update ends the launchd job of an /update that is not finished: what
+# the administrator does now counts. It sets updating when there was one: the
+# update may have stopped the agent.
+end_update() {
+	updating=''
+	[ -e "/Library/LaunchDaemons/$label-update.plist" ] || return 0
+	updating=1
+	rm -f "/Library/LaunchDaemons/$label-update.plist"
+	n=0
+	while launchctl print "system/$label-update" >/dev/null 2>&1; do
+		[ "$n" -lt 90 ] || die "the job of an unfinished /update did not stop. Fix: restart the Mac, then run this again"
+		[ $((n % 10)) -ne 0 ] || launchctl bootout "system/$label-update" 2>/dev/null || :
+		n=$((n + 1))
+		sleep 1
+	done
+}
+
+# keep_gh keeps the gh that checked the release, for the next /update. No
+# error here stops the install.
+keep_gh() {
+	[ -n "$gh" ] && [ "$gh" != "$root/bin/gh" ] || return 0
+	if ! { cat "$gh" >"$root/bin/gh.new" && chmod 755 "$root/bin/gh.new" && mv -f "$root/bin/gh.new" "$root/bin/gh"; }; then
+		rm -f "$root/bin/gh.new" || :
+		say "gh was not kept, so /update cannot check a release. To see why: sudo $bin doctor"
+	fi
+}
+
 remove() {
+	end_update
 	if [ -n "$installed" ]; then
 		"$bin" stop || die "pullgate did not stop. Fix: read the error above, then run this again"
 	else
@@ -266,8 +294,10 @@ check_release() {
 # put_new installs the checked program, and restarts an agent that launchd
 # has. When the new one does not stay up, the old one comes back.
 put_new() {
+	end_update
 	look_agent || die "launchd did not say if pullgate runs. Nothing was installed. Fix: run this again, or restart the Mac"
 	before=$pid
+	loaded=$loaded$updating
 	if [ -n "$installed" ]; then
 		cat "$bin" >"$tmp/old"
 		chmod 700 "$tmp/old"
@@ -275,7 +305,11 @@ put_new() {
 	# From here on, a Ctrl-C or a lost connection does not stop the script:
 	# the old program must come back when the new one does not start.
 	trap '' HUP INT TERM PIPE
-	"$tmp/pullgate" install-binary || die "the new pullgate was not installed. Fix: read the error above"
+	if ! "$tmp/pullgate" install-binary; then
+		[ -z "$updating" ] || "$bin" start || : # the update may have stopped it
+		die "the new pullgate was not installed. Fix: read the error above"
+	fi
+	keep_gh
 	if [ -z "$loaded" ]; then
 		say "Installed pullgate $version in $bin."
 		if [ -f "$root/listener.toml" ]; then

@@ -1,5 +1,3 @@
-//go:build linux || windows
-
 // Package selfupdate is "pullgate update" (DESIGN.md section 15). Root
 // looks for a new release of pullgate with the copy of install.sh that is
 // built into the binary, sends a notice or asks the owner, and installs
@@ -11,7 +9,8 @@
 // and the question in its own process, with no script; a one-time task of
 // Task Scheduler, which runs a copy of the old binary, swaps
 // pullgate.exe, starts the task of the agent, and puts the old one back
-// when the new one does not start (install_task.go).
+// when the new one does not start (install_task.go). On macOS (DESIGN.md,
+// "macOS") it is the same, with a launchd job in place of the task.
 package selfupdate
 
 import (
@@ -297,6 +296,23 @@ func (u *Updater) source() (source.Caller, string, source.Ref) {
 	return source.Local{ID: source.GitHub, Impl: &sourcegithub.Impl{Proxy: true}}, source.GitHub, ref
 }
 
+// resolve finds the version of a release (source.Latest: the newest one).
+func (u *Updater) resolve(ctx context.Context, version string) (source.ResolveOut, error) {
+	c, id, ref := u.source()
+	if id == source.GitHub {
+		// Before the first request, and with the variables that gh gets too:
+		// so the reason names the variable, not GitHub or the release.
+		if err := verifygh.CheckProxy(); err != nil {
+			return source.ResolveOut{}, err
+		}
+	}
+	rel, err := source.Resolve(ctx, c, id, source.ResolveIn{Ref: ref, Version: version})
+	if err != nil {
+		return rel, fmt.Errorf("%w. Fix: check that this host reaches GitHub, then send /update", err)
+	}
+	return rel, nil
+}
+
 // The limits of the files of a release, as install.sh has them.
 const (
 	maxTarball = 64 << 20
@@ -317,16 +333,9 @@ func (u *Updater) getRelease(ctx context.Context, version string) (string, strin
 	ctx, cancel := context.WithTimeout(ctx, sourceTimeout)
 	defer cancel()
 	c, id, ref := u.source()
-	if id == source.GitHub {
-		// Before the first request, and with the variables that gh gets too:
-		// so the reason names the variable, not GitHub or the release.
-		if err := verifygh.CheckProxy(); err != nil {
-			return "", "", err
-		}
-	}
-	rel, err := source.Resolve(ctx, c, id, source.ResolveIn{Ref: ref, Version: version})
+	rel, err := u.resolve(ctx, version)
 	if err != nil {
-		return "", "", fmt.Errorf("%w. Fix: check that this host reaches GitHub, then send /update", err)
+		return "", "", err
 	}
 	if version == source.Latest && !newer(rel.Version, u.Version) {
 		return rel.Version, "", nil
@@ -400,7 +409,7 @@ const (
 	ResInstalled Result = "installed"
 	ResFailed    Result = "update failed"
 	ResSkipped   Result = "skipped"
-	// Only on Windows: the update task has the checked files and goes on;
+	// Only on Windows and macOS: the update task has the checked files and goes on;
 	// or it works now, or did not start yet.
 	ResHandedOver Result = "handed over to the update task"
 	ResBusy       Result = "an update runs"
@@ -764,6 +773,9 @@ type found struct {
 	Notes    []string // the release notes from CHANGELOG.md of the checked tarball, HTML; nil: none
 	Reason   string
 	Err      error
+	// ByHand is the notice of a release that this machine cannot check
+	// (macOS): only its version is known, so /update does not offer it.
+	ByHand string
 }
 
 // notesLines are the lines of the notes in a message, or none.
@@ -791,6 +803,18 @@ func (u *Updater) look(ctx context.Context, st *State, requested bool) (Result, 
 		}
 	}
 	switch {
+	case f.ByHand != "":
+		// Once by itself, and for each /update.
+		u.Log.Warn("a new release cannot be checked here", "version", f.Version, "reason", f.Reason)
+		if _, done := st.Notified[f.Version]; done && !requested {
+			return ResChecked, nil
+		}
+		if st.Notified == nil {
+			st.Notified = map[string]time.Time{}
+		}
+		st.Notified[f.Version] = now
+		u.notice(f.ByHand)
+		return ResNoticed, u.save(st)
 	case badProxy:
 		// It stays until somebody fixes it, and until then no notice of a
 		// security release comes: the timer says it too.

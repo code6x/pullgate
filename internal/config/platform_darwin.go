@@ -53,8 +53,6 @@ func validateKeys(c *Instance, md toml.MetaData) error {
 	return nil
 }
 
-const noUpdate = "the bot does not update pullgate on macOS; run install-macos.sh for that"
-
 // validateListenerKeys is validateKeys for listener.toml.
 func validateListenerKeys(c *Listener, md toml.MetaData) error {
 	refuse := func(key, why string) error {
@@ -82,13 +80,8 @@ func validateListenerKeys(c *Listener, md toml.MetaData) error {
 		}
 	}
 	for _, k := range md.Keys() { // also a key that is false
-		switch s := k.String(); s {
-		case "approver.reboot":
+		if k.String() == "approver.reboot" {
 			return refuse("[[approver]] reboot", "/reboot works only on Linux")
-		case "approver.update":
-			return refuse("[[approver]] update", noUpdate)
-		case "updates.check", "updates.gh", "updates.test_server":
-			return refuse(s, noUpdate)
 		}
 	}
 	return nil

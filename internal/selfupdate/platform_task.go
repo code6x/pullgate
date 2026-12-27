@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows || darwin
 
 package selfupdate
 
@@ -20,6 +20,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/source"
 	"github.com/code6x/pullgate/internal/verify"
@@ -28,12 +29,15 @@ import (
 
 // PlatformUpdater is what an update with an update task needs.
 type PlatformUpdater struct {
-	Root  string // %ProgramData%\pullgate
+	Root  string // %ProgramData%\pullgate, /Library/pullgate
 	Tasks Tasks
 	// LockWait is how long the update task waits for a running apply,
 	// StopWait for the agent to end, HealthWait for the new agent to
 	// start; it must then run for StayUp.
 	LockWait, StopWait, HealthWait, StayUp time.Duration
+	// Healthy, when set, says what is wrong with a new agent that stayed
+	// up. The way back does not ask it.
+	Healthy func(ctx context.Context) error
 
 	// seen is when this process first saw the update in progress with
 	// the lock free (stillInstalling).
@@ -52,14 +56,14 @@ const handOverTime = 5 * time.Minute
 const maxExe = 128 << 20
 
 // Tasks is what an update needs from the service manager of the system
-// (Task Scheduler).
+// (Task Scheduler, launchd).
 type Tasks interface {
 	// Check fails when the task of the agent does not exist.
 	Check(ctx context.Context) error
 	StartAgent(ctx context.Context) error
 	StopAgent(ctx context.Context) error
 	// StartUpdate makes the update task, which runs "exe update-install"
-	// as SYSTEM now and at each boot until RemoveUpdate.
+	// as SYSTEM or root now and at each boot until RemoveUpdate.
 	StartUpdate(ctx context.Context, exe string) error
 	RemoveUpdate(ctx context.Context) error
 }
@@ -105,6 +109,14 @@ func (u *Updater) HasWork() bool {
 	return true
 }
 
+// newest asks the release source for the newest version, and gets no file.
+func (u *Updater) newest(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, sourceTimeout)
+	defer cancel()
+	rel, err := u.resolve(ctx, source.Latest)
+	return rel.Version, err
+}
+
 // CheckGH says why /update cannot check a release on this machine, or nil:
 // the GitHub CLI must be 2.93.0 or newer, and only administrators may
 // change it.
@@ -112,10 +124,14 @@ func (u *Updater) CheckGH(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, runTimeout)
 	defer cancel()
 	if err := verifygh.CheckGH(ctx, u.gh()); err != nil {
-		return fmt.Errorf("no GitHub CLI that can check a release: %w. Fix: "+ghFix, err)
+		return noGH(err)
 	}
 	return nil
 }
+
+// errByHand: this machine cannot check a release now, so the owner
+// installs it with the script.
+var errByHand = errors.New("this machine cannot check a release")
 
 var errAttestation = errors.New("the build attestation was not confirmed")
 
@@ -173,6 +189,23 @@ func (u *Updater) checkRelease(ctx context.Context) found {
 		return f
 	}
 	if err := u.CheckGH(ctx); err != nil {
+		if errors.Is(err, errByHand) {
+			// Only the version: nothing is downloaded or checked.
+			ver, nerr := u.newest(ctx)
+			if nerr != nil {
+				return fail(nerr)
+			}
+			if f.Version = ver; !newer(ver, u.Version) {
+				f.Upto = true
+				return f
+			}
+			// The error can have its own way to fix it.
+			why, _, _ := strings.Cut(plugin.CleanReason(err.Error()), ". Fix: ")
+			f.ByHand = "pullgate " + message.Code(ver) + " is out. Installed: " + message.Code(u.Version) + ".\n" +
+				"/update does not install it: " + message.Code(why) + ".\n" +
+				"To install it, " + byHand(ver) + ".\n" +
+				"Release notes: " + releaseURL(ver)
+		}
 		return fail(err)
 	}
 	ver, dir, err := u.getRelease(ctx, source.Latest)
