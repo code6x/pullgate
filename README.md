@@ -562,14 +562,17 @@ reboot = true                # may send /reboot and tap Reboot now
 2. Root sends a question with **Reboot now** and **Cancel**: who asked,
    whether a reboot is needed (and which packages, from
    `/run/reboot-required.pkgs`), the state of each instance, the uptime,
-   and the reboot command. It expires after 10 minutes.
+   and the reboot command. It expires after 10 minutes. The command is always
+   shown whole. When it is too long for one message, nothing is asked: put it
+   into a script of root, and name the script in `command`.
 3. On **Reboot now**, root waits for a running apply, update or host
    check, at most until 5 minutes after the question expires. When it holds
    every lock (so no new apply starts), it sends "Rebooting now" with who
    asked and who tapped, and runs the reboot command. It refuses with a
    reason when an apply is still busy, is in progress, or was cut off, when
    you may not reboot any more, and when the command is not the one that the
-   question showed.
+   question showed. After an update from 0.19.2 or older it also refuses a
+   question that the old version asked: send `/reboot` again.
 4. After the boot, one message: "Up again after N s", who asked, the
    state of each instance, and the result of the host check of this boot
    when `[host_check]` is set (it waits for it up to 15 minutes after the

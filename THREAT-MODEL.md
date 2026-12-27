@@ -2317,7 +2317,11 @@ of the host for a while. The risks:
   set it, change it, or turn `/reboot` on (rule 1). An approved apply
   can change `listener.toml` (T5); the command of a change that is put back
   never runs, and root runs only the command that the question showed: when
-  it changed since, root refuses the reboot.
+  it changed since, or the question is of a version that kept no command, root
+  refuses the reboot. The question shows the whole command, with quotes where
+  an argument could be read as two. When it does not fit, nothing is asked: a
+  command with a harmless start and its end cut off would get a tap that it
+  should not get.
 - **A reboot cuts an apply.** Root takes the lock of every instance of
   the host (of `listener.toml`, of each instance config, and of each
   state folder), of the adds, of the updates and of the host check; it waits at most

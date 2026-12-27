@@ -363,16 +363,12 @@ func (r *Rebooter) lastLook(q *Question, p pending) (argv []string, why string) 
 	now := *r // Cfg of r stays: the reply about a refusal goes out with it
 	now.reload()
 	argv = Argv(now.Cfg)
-	shown := q.Command
-	if len(shown) == 0 { // a question of 0.19.2
-		shown = Argv(r.Cfg)
-	}
 	why = now.refused(q, p)
 	switch {
 	case why != "":
 	case now.BadChannels != nil && now.BadChannels(now.Cfg)[p.ch] != nil:
 		why = "the plugin of the channel " + p.ch + " is refused"
-	case !slices.Equal(argv, shown):
+	case !slices.Equal(argv, q.Command):
 		return nil, "the reboot command is not the one that the question showed: reboot.command of listener.toml changed. Fix: check it; the next question shows the new one"
 	default:
 		return argv, ""
@@ -495,7 +491,8 @@ func (r *Rebooter) request(st *State, names []string) (Result, error) {
 	return r.ask(st, names)
 }
 
-// ask records the question in the state, then writes it to the outbox.
+// ask records the question in the state, then writes it to the outbox. It
+// asks nothing when the question cannot show the whole reboot command.
 func (r *Rebooter) ask(st *State, names []string) (Result, error) {
 	c, err := state.NewCode()
 	if err != nil {
@@ -509,6 +506,12 @@ func (r *Rebooter) ask(st *State, names []string) (Result, error) {
 	if len(q.Channels) == 0 {
 		return ResNothing, errors.New("no channel has an approver with reboot = true. Fix: set reboot = true for an [[approver]] in listener.toml")
 	}
+	text := r.questionText(q)
+	if n := message.Len(text); n > maxText {
+		r.Log.Warn("refused: the question does not fit in one message with the whole reboot command", "approvers", strings.Join(names, ", "), "length", n)
+		r.notice("/reboot is not asked: the reboot command does not fit in one message, and a question never shows a part of it. Nothing was rebooted. Fix: as root, put the command into a script that only root can change, and name the script in reboot.command of listener.toml. Then send /reboot again.")
+		return ResRefused, nil
+	}
 	before := st.AskedAt
 	st.NextID++
 	st.Question = q
@@ -516,7 +519,7 @@ func (r *Rebooter) ask(st *State, names []string) (Result, error) {
 	if err := r.save(st); err != nil {
 		return "", err
 	}
-	m := spool.Message{Kind: spool.KindAsk, Question: q.ID, Code: q.Code, Expires: q.Expires, Text: r.questionText(q)}
+	m := spool.Message{Kind: spool.KindAsk, Question: q.ID, Code: q.Code, Expires: q.Expires, Text: text}
 	if _, ok := r.send(m); !ok {
 		// Not asked: the next /reboot may ask at once.
 		st.Question, st.AskedAt = nil, before
@@ -536,7 +539,7 @@ func (r *Rebooter) questionText(q *Question) string {
 		"Uptime: " + r.uptimeText(),
 		"",
 		// A tap counts until the question expires, then root waits for the locks.
-		"Reboot now waits for a running apply or update, at most until " + clock(q.Expires.Add(durOr(r.LockWait, DefaultLockWait))) + ", then reboots with " + message.Code(strings.Join(q.Command, " ")) + ". A message says when the host is up again. The question expires at " + clock(q.Expires) + ".",
+		"Reboot now waits for a running apply or update, at most until " + clock(q.Expires.Add(durOr(r.LockWait, DefaultLockWait))) + ", then reboots with " + message.Command(q.Command) + ". A message says when the host is up again. The question expires at " + clock(q.Expires) + ".",
 	}
 	return strings.Join(lines, "\n")
 }
@@ -638,6 +641,11 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who strin
 	asked := html.EscapeString(strings.Join(q.By, ", "))
 	tapped := html.EscapeString(who)
 	now := r.now()
+	if len(q.Command) == 0 {
+		r.Log.Warn("refused: the question is of an older pullgate, and does not say which command it showed", "question", q.ID)
+		r.reply(q.ID, "Not rebooted: an older pullgate asked this question, before an update. pullgate cannot check that the reboot command is still the one that the question showed. Send /reboot again after "+clock(st.AskedAt.Add(AskGap))+": the new question shows the command.")
+		return ResRefused, nil
+	}
 	if d := now.Sub(st.RebootAt); d < RebootGap && d > -RebootGap {
 		r.Log.Warn("refused: a reboot started less than 10 minutes ago", "last", st.RebootAt)
 		r.reply(q.ID, "Not rebooted: a reboot started at "+clock(st.RebootAt)+", less than 10 minutes ago. Send /reboot again after "+clock(st.RebootAt.Add(RebootGap))+".")
@@ -691,7 +699,7 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who strin
 		r.reply(q.ID, "Not rebooted: pullgate-reboot.service was stopped before the reboot command. Send /reboot again.")
 		return ResRefused, nil
 	}
-	r.Log.Info("rebooting", "approver", who, "asked_by", st.Marker.By, "command", strings.Join(argv, " "), "boot_id", boot)
+	r.Log.Info("rebooting", "approver", who, "asked_by", st.Marker.By, "command", message.Argv(argv), "boot_id", boot)
 	err := r.run(ctx, argv)
 	if err != nil && ctx.Err() == nil && killedBySignal(err) {
 		// The shutdown may have stopped the command a moment before it
@@ -713,7 +721,7 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who strin
 		if serr := r.save(st); serr != nil {
 			return "", serr
 		}
-		r.reply(q.ID, "⚠ The reboot command failed: "+message.Reason(err.Error())+". Nothing was rebooted. Fix: check reboot.command in listener.toml, and run "+message.Code(strings.Join(argv, " "))+" as root to see why.")
+		r.reply(q.ID, "⚠ The reboot command failed: "+message.Reason(err.Error())+". Nothing was rebooted. Fix: check reboot.command in listener.toml, and run "+shownCommand(argv)+" as root to see why.")
 		return ResFailed, nil
 	}
 	// The host goes down: systemd stops this unit (ctx ends). Keep the
@@ -729,8 +737,17 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who strin
 	if err := r.save(st); err != nil {
 		return "", err
 	}
-	r.notice("⚠ The reboot command " + message.Code(strings.Join(argv, " ")) + " ran, but the host is still up after " + durText(durOr(r.DownWait, DefaultDownWait)) + ". Fix: see " + message.Code("journalctl -u pullgate-reboot.service") + ", and check reboot.command in listener.toml.")
+	r.notice("⚠ The reboot command " + shownCommand(argv) + " ran, but the host is still up after " + durText(durOr(r.DownWait, DefaultDownWait)) + ". Fix: see " + message.Code("journalctl -u pullgate-reboot.service") + ", and check reboot.command in listener.toml.")
 	return ResFailed, nil
+}
+
+// shownCommand is the reboot command in a message about a failure, whole. A
+// long one has no room beside the reason: the file has it.
+func shownCommand(argv []string) string {
+	if s := message.Command(argv); message.Len(s) <= 1000 {
+		return s
+	}
+	return "(it is long: see listener.toml)"
 }
 
 // killedBySignal is true when the command was ended by a signal.
@@ -1252,7 +1269,7 @@ type Question struct {
 	By       []string  `json:"by"`       // the approvers who asked, by name
 	Channels []string  `json:"channels"` // the channels that got it
 	// Command is the reboot command that the question shows. A question of
-	// 0.19.2 has none, and 0.19.2 refuses a state with it.
+	// 0.19.2 has none, so its tap is refused. 0.19.2 refuses a state with it.
 	Command []string `json:"command,omitempty"`
 }
 
@@ -1350,7 +1367,7 @@ func (r *Rebooter) Status(st *State) string {
 		}
 	}
 	fmt.Fprintf(&b, "reboot: /reboot allowed for: %s\n", orDefault(strings.Join(who, ", "), "nobody (no [[approver]] has reboot = true)"))
-	fmt.Fprintf(&b, "command: %s\n", strings.Join(Argv(r.Cfg), " "))
+	fmt.Fprintf(&b, "command: %s\n", message.Argv(Argv(r.Cfg)))
 	notice := "off"
 	if r.Cfg != nil && r.Cfg.Reboot.Notice {
 		notice = "on"

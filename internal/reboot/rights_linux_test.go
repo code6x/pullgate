@@ -3,6 +3,7 @@ package reboot
 import (
 	"context"
 	"errors"
+	"html"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -248,17 +250,28 @@ func TestRebootStoppedBeforeTheRights(t *testing.T) {
 }
 
 // TestRebootCommandOfTheQuestion: only the command that the question showed
-// runs. A question of 0.19.2 holds no command: the one of now runs.
+// runs. A question of 0.19.2 does not say which one that was, so its tap runs
+// nothing; its Cancel works.
 func TestRebootCommandOfTheQuestion(t *testing.T) {
-	now := []string{"/usr/sbin/shutdown", "-r", "now"}
-	for what, old := range map[string]bool{"a question with its command": false, "a question of 0.19.2": true} {
+	other := func(c *config.Listener) *config.Listener {
+		return other(c, func(c *config.Listener) { c.Reboot.Command = []string{"/usr/sbin/shutdown", "-r", "now"} })
+	}
+	same := func(c *config.Listener) *config.Listener { return c }
+	for what, c := range map[string]struct {
+		old    bool // a question of 0.19.2
+		cfg    func(*config.Listener) *config.Listener
+		action string
+		want   []string
+	}{
+		"another command":                    {false, other, "apply", []string{"Not rebooted", "is not the one that the question showed", "Send /reboot again"}},
+		"0.19.2, another command":            {true, other, "apply", []string{"Not rebooted", "an older pullgate", "Send /reboot again after 07:10 UTC"}},
+		"0.19.2, the same command":           {true, same, "apply", []string{"Not rebooted", "an older pullgate", "Send /reboot again after 07:10 UTC"}},
+		"0.19.2, another command and Cancel": {true, other, "skip", []string{"Cancelled by <b>owner</b>", "Nothing was rebooted"}},
+	} {
 		t.Run(what, func(t *testing.T) {
 			f := newFix(t)
 			q := f.ask(owner)
-			if !has(q, message.Code(strings.Join(Argv(f.r.Cfg), " "))) {
-				t.Fatalf("the question shows the command: %s", q.Text)
-			}
-			if old {
+			if c.old {
 				st := f.state()
 				st.Question.Command = nil
 				if err := f.r.save(st); err != nil {
@@ -270,23 +283,75 @@ func TestRebootCommandOfTheQuestion(t *testing.T) {
 				}
 			}
 			// A config change that is kept, between the question and the tap.
-			f.r.Cfg = other(f.r.Cfg, func(c *config.Listener) { c.Reboot.Command = now })
-			f.tap(q.Code, "apply", owner)
+			f.r.Cfg = c.cfg(f.r.Cfg)
+			f.tap(q.Code, c.action, owner)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			f.runFn = func(context.Context, []string) error { cancel(); return nil }
+			want := ResRefused
+			if c.action == "skip" {
+				want = ResCancelled
+			}
 			res, ran := f.run(ctx), f.commands()
-			if old {
-				if res != ResRebooting || len(ran) != 1 || !slices.Equal(ran[0], now) {
-					t.Fatalf("got %s, %v", res, ran)
+			if st := f.state(); res != want || len(ran) != 0 || st.Marker != nil || !st.RebootAt.IsZero() || st.Question != nil {
+				t.Fatalf("want %s: %s, %v, %+v", want, res, ran, st)
+			}
+			if ms := f.out(); len(ms) != 1 || !has(ms[0], c.want...) {
+				t.Fatalf("the reply: %+v", ms)
+			}
+		})
+	}
+}
+
+// TestRebootShowsTheWholeCommand: the question shows every argument, whole, and
+// where one ends. When the command does not fit in one message, nothing is
+// asked, and the owner hears why.
+func TestRebootShowsTheWholeCommand(t *testing.T) {
+	end := strings.Repeat("a", 400) + ";evil"
+	for what, c := range map[string]struct {
+		argv []string
+		want string // "": it is refused
+	}{
+		"a plain one":   {[]string{"/usr/sbin/shutdown", "-r", "+1"}, "/usr/sbin/shutdown -r +1"},
+		"a long one":    {[]string{"/usr/bin/env", "X=" + end, "reboot"}, "/usr/bin/env &#34;X=" + end + "&#34; reboot"},
+		"a space":       {[]string{"/usr/bin/sh", "-c", "reboot now", "", "a b"}, "/usr/bin/sh -c &#34;reboot now&#34; &#34;&#34; &#34;a b&#34;"},
+		"not seen":      {[]string{"/usr/bin/echo", "a\u202eb\nc", "<b>"}, `/usr/bin/echo &#34;a\u202eb\nc&#34; &#34;&lt;b&gt;&#34;`},
+		"far too long":  {[]string{"/usr/bin/env", strings.Repeat("a", 5000)}, ""},
+		"many of them":  {append([]string{"/usr/bin/env"}, slices.Repeat([]string{"x"}, 2000)...), ""},
+		"long escaped":  {[]string{"/usr/bin/env", strings.Repeat("&", 1000)}, ""},
+		"most of a fit": {[]string{"/usr/bin/env", strings.Repeat("a", 3000)}, "/usr/bin/env " + strings.Repeat("a", 3000)},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := newFix(t)
+			f.r.Cfg.Reboot.Command = c.argv
+			f.request(owner)
+			res, ms := f.run(context.Background()), f.out()
+			if len(ms) != 1 || message.Len(ms[0].Text) > 4000 {
+				t.Fatalf("%s, %+v", res, ms)
+			}
+			if c.want == "" {
+				st := f.state()
+				if res != ResRefused || ms[0].Kind != spool.KindNotice || st.Question != nil || !st.AskedAt.IsZero() ||
+					!has(ms[0], "/reboot is not asked", "does not fit in one message", "Nothing was rebooted", "Fix: ", "reboot.command") {
+					t.Fatalf("%s, %+v, %+v", res, ms[0], st)
 				}
 				return
 			}
-			if st := f.state(); res != ResRefused || len(ran) != 0 || st.Marker != nil || !st.RebootAt.IsZero() || st.Question != nil {
-				t.Fatalf("want a refusal: %s, %v, %+v", res, ran, st)
+			if res != ResAsked || !has(ms[0], "then reboots with <code>"+c.want+"</code>. ") {
+				t.Fatalf("%s: %s", res, ms[0].Text)
 			}
-			if ms := f.out(); len(ms) != 1 || !has(ms[0], "Not rebooted", "is not the one that the question showed", "Send /reboot again") {
-				t.Fatalf("the reply: %+v", ms)
+			if !strings.Contains(f.r.Status(f.state()), "command: "+html.UnescapeString(c.want)+"\n") {
+				t.Errorf("status:\n%s", f.r.Status(f.state()))
+			}
+			// A reply about the command fits too, and shows no half of it.
+			f.runFn = func(context.Context, []string) error { return errors.New(strings.Repeat("no ", 400)) }
+			f.tap(ms[0].Code, "apply", owner)
+			if res := f.run(context.Background()); res != ResFailed {
+				t.Fatal(res)
+			}
+			ms = f.out()
+			if r := ms[len(ms)-1]; message.Len(r.Text) > 4000 || !has(r, "The reboot command failed") || strings.Contains(strings.SplitAfter(r.Text, "Fix: ")[1], "…") {
+				t.Errorf("the reply: %s", r.Text)
 			}
 		})
 	}

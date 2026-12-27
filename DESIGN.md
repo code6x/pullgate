@@ -5918,7 +5918,11 @@ the host is up again. The question expires at 07:10 UTC.
 "Reboot needed" is yes when `/run/reboot-required` is a regular file; the
 packages come from `/run/reboot-required.pkgs` (read with no symlink, at
 most 64 KiB, each name cleaned, cut at 64 characters, at most 5 names,
-then "and N more", HTML-escaped). The state of an instance is `idle`,
+then "and N more", HTML-escaped). The command is shown whole: an argument
+with a space or another odd character, or an empty one, is in quotes, with
+escapes as in `listener.toml`, so it is clear where each one ends. When the
+question then does not fit in one message (3500 characters), root asks nothing,
+and a notice says to put the command into a script of root. The state of an instance is `idle`,
 `busy (a run or an apply)`, `paused`, `broken`, `a question is open`, or
 that an apply is in progress or waits for its health after the boot. The
 line shows only the instances that are not idle, at most 10, then "and
@@ -5967,9 +5971,9 @@ runs every 5 minutes): "Expired: … Nothing was rebooted."
    looks at the plugin of the channel again: the config may have changed
    while root waited. It refuses when the approver of the tap may not
    reboot any more, or when the reboot command is not the one that the
-   question showed (a question of 0.19.2 holds none: then not the one of the
-   start of this run). The owner hears why, and the refusal does not count as a
-   reboot;
+   question showed. The owner hears why, and the refusal does not count as a
+   reboot. A question of 0.19.2 does not say which command it showed: root
+   refuses its **Reboot now** before it takes a lock. Its **Cancel** works;
 4. writes the marker (synced): the boot ID, the time, who asked and who
    tapped;
 5. sends "Rebooting now. Asked by A, Reboot now tapped by B." and waits

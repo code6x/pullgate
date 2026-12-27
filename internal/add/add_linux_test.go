@@ -15,6 +15,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/bootstrap"
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/spool"
@@ -276,6 +277,36 @@ func TestAddWithATap(t *testing.T) {
 	f.slash(owner)
 	if res := f.run(); res != ResNothing {
 		t.Fatalf("a done request was asked again: %s", res)
+	}
+}
+
+// TestAddLongRequest: the question shows what runs as root and where it comes
+// from, whole, also for the longest names, and it fits in one message.
+func TestAddLongRequest(t *testing.T) {
+	f := newFix(t)
+	file := strings.Repeat("r", 201) + ".tar.gz"
+	fill := func(start string, n int) string { return start + strings.Repeat("a", n-len(start)) }
+	repo, dir, branch := fill("git@git.example.com:example-org/", MaxField), fill("hosts/", 255), fill("next", 200)
+	body := strings.NewReplacer(
+		"example-recipe_1.2.3_recipe.tar.gz", file,
+		"git@github.com:example-org/example-app-config.git", repo,
+		`"hosts/example-host"`, `"`+dir+"\"\nbranch = \""+branch+`"`,
+	).Replace(goodReq)
+	hosts := filepath.Join(f.etc, "h")
+	if err := os.WriteFile(hosts, []byte("git.example.com ssh-ed25519 AAAA\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	body += "known_hosts = \"" + hosts + "\"\n"
+	if _, err := Parse("the request", []byte(body)); err != nil {
+		t.Fatal(err)
+	}
+	f.req(name+".toml", body)
+	res, ms := f.run(), f.out()
+	if res != ResAsked || len(ms) != 1 {
+		t.Fatalf("%s %+v", res, ms)
+	}
+	if q := ms[0]; !has(q, "File: <code>"+file+"</code>", repo, dir, branch) || strings.Contains(q.Text, "…") || message.Len(q.Text) > 4096-400 {
+		t.Fatalf("%d: %s", message.Len(q.Text), q.Text)
 	}
 }
 
