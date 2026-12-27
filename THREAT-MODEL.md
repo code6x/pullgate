@@ -1075,12 +1075,7 @@ enabled.
 *Accident: a bootstrap and an update at the same time.* Both write the
 units, and bootstrap writes `listener.toml`. Every bootstrap takes
 `_update/lock`, the lock of the update, around those writes (DESIGN.md
-section 17), and waits at most 15 minutes for it each time. The update lets this
-lock go only while it waits for the network, and then reads again who may
-approve, the level and the channels; a tap that does not count any more installs
-nothing (`TestUpdateLetsTheLockGo`, `TestUpdateChangedDuringTheDownload`). A
-second lock (`_update/run/lock`) keeps another update and a reboot out all the
-time. So the update never
+section 17), and waits at most 15 minutes for it each time. So the update never
 finds a half-written unit, and two `--add` never lose an instance from
 `listener.toml` (`TestAddWaitsForTheUpdateLock`,
 `TestTwoAddsAtTheSameTimeKeepBothInstances`). Bootstrap writes no unit

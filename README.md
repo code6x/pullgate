@@ -469,13 +469,28 @@ from Telegram; to install one, run `install.sh --version X.Y.Z` by hand.
 with a key that it does not know: remove such keys first. A build from the
 source (`pullgate dev`) does not update itself.
 
-**Back to 0.19.2.** It refuses the state of an open `/reboot` question. So do
-these steps as root, in this order:
+**Back to 0.19.2.** It refuses the state of an open `/reboot` question, also of
+one that a `/reboot` from before makes while you work. So do these steps as root,
+in this order:
 
-1. Run `pullgate status --reboot`. It must say `question: none`. If a question is
-   open, tap **Cancel**, or wait 15 minutes, and look again. From now on nobody
-   sends `/reboot` until the last step is done.
-2. Install the old version and restart the bot:
+1. Stop the units that start `pullgate reboot`:
+
+   ```sh
+   systemctl stop pullgate-reboot.path pullgate-reboot.timer pullgate-channel-wake.timer
+   ```
+
+2. Wait until none runs:
+
+   ```sh
+   systemctl is-active pullgate-reboot.service pullgate-channel-wake.service
+   ```
+
+   Both lines must say `inactive` or `failed`. At `activating`, wait and look
+   again.
+3. Run `pullgate status --reboot`. It must say `question: none`. If a question is
+   open, run the command of step 1 with `start` in place of `stop`, tap **Cancel**
+   (or wait 20 minutes), and begin again with step 1.
+4. Install the old version and restart the bot:
 
    ```sh
    sh /root/install.sh --version 0.19.2
@@ -484,7 +499,14 @@ these steps as root, in this order:
 
    Also restart `pullgate-channel@NAME.service` of each other channel, if you
    have one.
-3. Run `pullgate doctor`. It must show no problem.
+5. Start the units again. A `/reboot` that somebody sent meanwhile is asked now:
+
+   ```sh
+   systemctl start pullgate-reboot.path pullgate-reboot.timer
+   ```
+
+   With another channel, also start `pullgate-channel-wake.timer`.
+6. Run `pullgate doctor`. It must show no problem.
 
 Keep your changes to a unit in a drop-in (`systemctl edit UNIT`): an
 update replaces the unit files. A unit that you disabled stays disabled,
@@ -903,7 +925,8 @@ pullgate config check pullgate/
 It reads the files with the parsers of the host and changes nothing. It
 refuses an unknown key or file, a bad value, a name in one file that the
 others do not have, a path that is no good place for a file of root, a
-command of another version of the recipe than `NAME.recipe.toml` has, and a
+command of another version of the recipe than `NAME.recipe.toml` has, two
+recipes of the same project and version (a host has one folder for both), and a
 value that looks like a secret (it names the key, never the value). It
 prints a note for `mode = "auto"` and for an empty `watch`. The exit code
 is 1 when it finds a problem.
