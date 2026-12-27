@@ -5906,9 +5906,9 @@ Reboot needed: yes (linux-image-generic, libc6)     (or: no)
 Instances: all idle                                  (or each one that is not)
 Uptime: 23 days
 
-Reboot now waits up to 5 minutes for a running apply, then reboots with
-<code>/usr/bin/systemctl reboot</code>. A message says when the host is up
-again. The question expires at 07:10 UTC.
+Reboot now waits for a running apply or update, at most until 07:15 UTC,
+then reboots with <code>/usr/bin/systemctl reboot</code>. A message says when
+the host is up again. The question expires at 07:10 UTC.
 ```
 
 "Reboot needed" is yes when `/run/reboot-required` is a regular file; the
@@ -5922,10 +5922,11 @@ N more". "Up again" cuts the lines of the host check to their first line
 when the message would pass 3500 characters.
 
 **The question** can be answered for 10 minutes. Root keeps it in its
-state (`question`: id, code, asked, expires, who asked, the channels),
-and checks each tap as for an update question: the code (constant-time),
-the time, a channel that got the question, and an approver of that
-channel with `reboot = true`. A tap of anyone else leaves the question
+state (`question`: id, code, asked, expires, who asked, the channels, the
+reboot command; 0.19.2 refuses a state with that command), and checks each
+tap as for an update question: the code (constant-time), the time, a channel
+that got the question, and an approver of that channel with
+`reboot = true`. A tap of anyone else leaves the question
 open. The code works once. A Cancel in the same batch as Reboot now wins.
 An expired question is closed by the next start of the unit (its timer
 runs every 5 minutes): "Expired: … Nothing was rebooted."
@@ -5961,8 +5962,9 @@ runs every 5 minutes): "Expired: … Nothing was rebooted."
 3. with all these locks, reads `listener.toml` and the level again, and
    looks at the plugin of the channel again: the config may have changed
    while root waited. It refuses when the approver of the tap may not
-   reboot any more, or when the reboot command is not the one of the start
-   of this run. The owner hears why, and the refusal does not count as a
+   reboot any more, or when the reboot command is not the one that the
+   question showed (a question of 0.19.2 holds none: then not the one of the
+   start of this run). The owner hears why, and the refusal does not count as a
    reboot;
 4. writes the marker (synced): the boot ID, the time, who asked and who
    tapped;

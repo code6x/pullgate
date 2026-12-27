@@ -467,8 +467,11 @@ old units back, and reports why. pullgate never installs an older version
 from Telegram; to install one, run `install.sh --version X.Y.Z` by hand.
 `install.sh` does not check the configs, and an older version refuses a file
 with a key that it does not know: remove such keys first. For 0.19.2 that is
-only `[config]`: remove the config instance. A
-build from the source (`pullgate dev`) does not update itself.
+only `[config]`: remove the config instance. No `/reboot` question may be
+open either: 0.19.2 refuses its state, and `/reboot` then stops working. When
+`pullgate status --reboot` shows an open question, tap **Cancel**, or wait
+until it is gone. A build from the source (`pullgate dev`) does not update
+itself.
 
 Keep your changes to a unit in a drop-in (`systemctl edit UNIT`): an
 update replaces the unit files. A unit that you disabled stays disabled,
@@ -560,13 +563,13 @@ reboot = true                # may send /reboot and tap Reboot now
    whether a reboot is needed (and which packages, from
    `/run/reboot-required.pkgs`), the state of each instance, the uptime,
    and the reboot command. It expires after 10 minutes.
-3. On **Reboot now**, root waits up to 5 minutes for a running apply,
-   update or host check. When it holds every lock (so no new apply
-   starts), it sends "Rebooting now" with who asked and who tapped, and
-   runs the reboot command. It refuses with a reason when an apply is still busy,
-   is in progress, or was cut off, and when `listener.toml` changed while
-   it waited and you may not reboot any more, or the command is another
-   one.
+3. On **Reboot now**, root waits for a running apply, update or host
+   check, at most until 5 minutes after the question expires. When it holds
+   every lock (so no new apply starts), it sends "Rebooting now" with who
+   asked and who tapped, and runs the reboot command. It refuses with a
+   reason when an apply is still busy, is in progress, or was cut off, when
+   you may not reboot any more, and when the command is not the one that the
+   question showed.
 4. After the boot, one message: "Up again after N s", who asked, the
    state of each instance, and the result of the host check of this boot
    when `[host_check]` is set (it waits for it up to 15 minutes after the

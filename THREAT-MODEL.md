@@ -2316,8 +2316,8 @@ of the host for a while. The risks:
   with a fixed `PATH`. A commit, a recipe or an instance config cannot
   set it, change it, or turn `/reboot` on (rule 1). An approved apply
   can change `listener.toml` (T5); the command of a change that is put back
-  never runs, and a command that changes between the two looks of one run
-  refuses the reboot.
+  never runs, and root runs only the command that the question showed: when
+  it changed since, root refuses the reboot.
 - **A reboot cuts an apply.** Root takes the lock of every instance of
   the host (of `listener.toml`, of each instance config, and of each
   state folder), of the adds, of the updates and of the host check; it waits at most
@@ -2366,8 +2366,8 @@ add is worth as much as an update of pullgate.
 - **Someone who may not add asks or taps.** Only an `[[approver]]` of
   root's `listener.toml` with `update = true` counts, on its own channel.
   The listener drops the others early; root checks the flag again for
-  each request and each tap, with `listener.toml` read again under its
-  lock. A tap of anyone else leaves the question open.
+  each request and each tap, with `listener.toml` read again under the
+  lock of the updates. A tap of anyone else leaves the question open.
 - **A tap with the rights of a config that goes away again.** The apply of
   the config instance (T44) writes a new `listener.toml`, looks at the host
   with doctor, and may put the old file back. It holds the lock of the

@@ -355,20 +355,25 @@ func (r *Rebooter) reload() {
 }
 
 // lastLook reads the config again when every lock is held, right before
-// the reboot: it may have changed since the start of this run. It returns
-// the reboot command, or why nothing may be rebooted: the approver of p may
-// not reboot any more, or the command is another one.
+// the reboot: it may have changed since the question, or since the start of
+// this run. It returns the reboot command, or why nothing may be rebooted:
+// the approver of p may not reboot any more, or the command is not the one
+// that the question showed.
 func (r *Rebooter) lastLook(q *Question, p pending) (argv []string, why string) {
 	now := *r // Cfg of r stays: the reply about a refusal goes out with it
 	now.reload()
 	argv = Argv(now.Cfg)
+	shown := q.Command
+	if len(shown) == 0 { // a question of 0.19.2
+		shown = Argv(r.Cfg)
+	}
 	why = now.refused(q, p)
 	switch {
 	case why != "":
 	case now.BadChannels != nil && now.BadChannels(now.Cfg)[p.ch] != nil:
 		why = "the plugin of the channel " + p.ch + " is refused"
-	case !slices.Equal(argv, Argv(r.Cfg)):
-		why = "reboot.command is another one"
+	case !slices.Equal(argv, shown):
+		return nil, "the reboot command is not the one that the question showed: reboot.command of listener.toml changed. Fix: check it; the next question shows the new one"
 	default:
 		return argv, ""
 	}
@@ -497,7 +502,7 @@ func (r *Rebooter) ask(st *State, names []string) (Result, error) {
 		return "", err
 	}
 	now := r.now()
-	q := &Question{ID: st.NextID, Code: c, Asked: now, Expires: now.Add(QuestionTTL), By: names}
+	q := &Question{ID: st.NextID, Code: c, Asked: now, Expires: now.Add(QuestionTTL), By: names, Command: Argv(r.Cfg)}
 	for _, ch := range r.outChans() {
 		q.Channels = append(q.Channels, ch.Name)
 	}
@@ -530,7 +535,8 @@ func (r *Rebooter) questionText(q *Question) string {
 		r.instancesText(),
 		"Uptime: " + r.uptimeText(),
 		"",
-		"Reboot now waits up to " + durText(durOr(r.LockWait, DefaultLockWait)) + " for a running apply, then reboots with " + message.Code(strings.Join(Argv(r.Cfg), " ")) + ". A message says when the host is up again. The question expires at " + clock(q.Expires) + ".",
+		// A tap counts until the question expires, then root waits for the locks.
+		"Reboot now waits for a running apply or update, at most until " + clock(q.Expires.Add(durOr(r.LockWait, DefaultLockWait))) + ", then reboots with " + message.Code(strings.Join(q.Command, " ")) + ". A message says when the host is up again. The question expires at " + clock(q.Expires) + ".",
 	}
 	return strings.Join(lines, "\n")
 }
@@ -1239,6 +1245,9 @@ type Question struct {
 	Expires  time.Time `json:"expires"`
 	By       []string  `json:"by"`       // the approvers who asked, by name
 	Channels []string  `json:"channels"` // the channels that got it
+	// Command is the reboot command that the question shows. A question of
+	// 0.19.2 has none, and 0.19.2 refuses a state with it.
+	Command []string `json:"command,omitempty"`
 }
 
 // Marker is a reboot that root started: the boot ID before it.

@@ -198,14 +198,14 @@ func TestRebootWithATap(t *testing.T) {
 	f := newFix(t)
 	f.write("reboot-required", "*** System restart required ***\n")
 	f.write("reboot-required.pkgs", "linux-image-generic\nlibc6\nlibc6\n")
+	f.r.Cfg.Reboot.Command = []string{"/usr/sbin/shutdown", "-r", "now"}
 	q := f.ask(second)
-	if !has(q, "example-host", "Reboot this host?", "Asked by <b>second-admin</b>", "Reboot needed: yes (linux-image-generic, libc6)", "Instances: all idle", "Uptime: 23 days", "systemctl reboot") {
+	if !has(q, "example-host", "Reboot this host?", "Asked by <b>second-admin</b>", "Reboot needed: yes (linux-image-generic, libc6)", "Instances: all idle", "Uptime: 23 days", "at most until 07:10 UTC, then reboots with <code>/usr/sbin/shutdown -r now</code>") {
 		t.Fatalf("the question: %s", q.Text)
 	}
 	if !q.Expires.Equal(f.now.Add(QuestionTTL)) {
 		t.Fatalf("the question expires in 10 minutes: %v", q.Expires)
 	}
-	f.r.Cfg.Reboot.Command = []string{"/usr/sbin/shutdown", "-r", "now"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var markerAtRun *Marker
@@ -917,7 +917,14 @@ func TestStoppedBeforeTheCommand(t *testing.T) {
 	q := f.ask(owner)
 	f.tap(q.Code, "apply", owner)
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	defer cancel()
+	looks, cfg := 0, f.r.Cfg
+	f.r.Reload = func() (*config.Listener, string) {
+		if looks++; looks == 2 { // the last look, with every lock
+			cancel()
+		}
+		return cfg, config.LevelChat
+	}
 	if res := f.run(ctx); res != ResRefused {
 		t.Fatalf("got %s", res)
 	}

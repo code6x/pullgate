@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -156,7 +157,7 @@ func TestRebootLastLook(t *testing.T) {
 		"the level is signed":             {signed: true, want: "passkey"},
 		"the channel is refused":          {bad: true, want: "the plugin of the channel telegram is refused"},
 		"a config change was cut off":     {journal: true, want: "pullgate-apply@host-config.service"},
-		"another command":                 {cfg: func(c *config.Listener) { c.Reboot.Command = []string{"/usr/sbin/shutdown", "-r", "now"} }, want: "reboot.command is another one"},
+		"another command":                 {cfg: func(c *config.Listener) { c.Reboot.Command = []string{"/usr/sbin/shutdown", "-r", "now"} }, want: "is not the one that the question showed"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			f := newFix(t)
@@ -225,5 +226,66 @@ func TestRebootWaitsForTheUpdates(t *testing.T) {
 	f.runFn = func(context.Context, []string) error { cancel(); return nil }
 	if res := f.run(ctx); res != ResRebooting || len(f.commands()) != 1 {
 		t.Fatalf("the tap was lost: %s", res)
+	}
+}
+
+// TestRebootStoppedBeforeTheRights: a start that is stopped before it has
+// the lock of the updates takes no tap: the tap counts at the next start.
+func TestRebootStoppedBeforeTheRights(t *testing.T) {
+	f := newFix(t)
+	q := f.ask(owner)
+	f.tap(q.Code, "apply", owner)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := f.r.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("want stopped: %v", err)
+	}
+	if len(f.commands()) != 0 || f.state().Question == nil || !f.sp.HasInbox() {
+		t.Fatal("the tap was used up, or the host rebooted")
+	}
+}
+
+// TestRebootCommandOfTheQuestion: only the command that the question showed
+// runs. A question of 0.19.2 holds no command: the one of now runs.
+func TestRebootCommandOfTheQuestion(t *testing.T) {
+	now := []string{"/usr/sbin/shutdown", "-r", "now"}
+	for what, old := range map[string]bool{"a question with its command": false, "a question of 0.19.2": true} {
+		t.Run(what, func(t *testing.T) {
+			f := newFix(t)
+			q := f.ask(owner)
+			if !has(q, message.Code(strings.Join(Argv(f.r.Cfg), " "))) {
+				t.Fatalf("the question shows the command: %s", q.Text)
+			}
+			if old {
+				st := f.state()
+				st.Question.Command = nil
+				if err := f.r.save(st); err != nil {
+					t.Fatal(err)
+				}
+				b, err := os.ReadFile(f.r.stateFile())
+				if err != nil || strings.Contains(string(b), `"command"`) {
+					t.Fatalf("0.19.2 refuses the key command: %v, %s", err, b)
+				}
+			}
+			// A config change that is kept, between the question and the tap.
+			f.r.Cfg = other(f.r.Cfg, func(c *config.Listener) { c.Reboot.Command = now })
+			f.tap(q.Code, "apply", owner)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			f.runFn = func(context.Context, []string) error { cancel(); return nil }
+			res, ran := f.run(ctx), f.commands()
+			if old {
+				if res != ResRebooting || len(ran) != 1 || !slices.Equal(ran[0], now) {
+					t.Fatalf("got %s, %v", res, ran)
+				}
+				return
+			}
+			if st := f.state(); res != ResRefused || len(ran) != 0 || st.Marker != nil || !st.RebootAt.IsZero() || st.Question != nil {
+				t.Fatalf("want a refusal: %s, %v, %+v", res, ran, st)
+			}
+			if ms := f.out(); len(ms) != 1 || !has(ms[0], "Not rebooted", "is not the one that the question showed", "Send /reboot again") {
+				t.Fatalf("the reply: %+v", ms)
+			}
+		})
 	}
 }

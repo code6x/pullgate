@@ -27,6 +27,10 @@ import (
 func LockUpdates(ctx context.Context, stateDir string, uid uint32, wait time.Duration, waiting func(why error)) (*os.File, error) {
 	until := time.Now().Add(wait)
 	for said := false; ; said = true {
+		// Stopped: no lock, else the caller takes a tap and does nothing.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		lock, err := tryLockUpdates(stateDir, uid)
 		if err == nil {
 			return lock, nil

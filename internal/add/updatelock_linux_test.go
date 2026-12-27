@@ -183,6 +183,23 @@ func TestAddWaitsForTheUpdates(t *testing.T) {
 	}
 }
 
+// TestAddStoppedBeforeTheRights: a start that is stopped before it has the
+// lock of the updates takes no tap: the tap counts at the next start.
+func TestAddStoppedBeforeTheRights(t *testing.T) {
+	f := newFix(t)
+	f.req(name+".toml", goodReq)
+	q := f.ask()
+	f.tap(q.Code, "apply", owner)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := f.a.Run(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("want stopped: %v", err)
+	}
+	if f.state().Question == nil || !f.sp.HasInbox() {
+		t.Fatal("the tap was used up")
+	}
+}
+
 // TestAddRightsChangeAfterTheTap: root looks again who may approve right
 // before the first write, for an add and for a replace.
 func TestAddRightsChangeAfterTheTap(t *testing.T) {
