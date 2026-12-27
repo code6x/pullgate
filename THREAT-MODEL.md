@@ -990,7 +990,7 @@ the release source source-github (T37), into a new folder of root;
 `install.sh --from-dir` copies them and checks them as it checks a
 download, so a source cannot skip a check. On Apply it gets the
 files again and does every check of T17 again, and also runs the new
-binary's `pullgate version`. On Apply, the tarball must also have the SHA-256 that the
+binary's `pullgate version` and `pullgate check-configs`. On Apply, the tarball must also have the SHA-256 that the
 question showed (`--sha256`), so Apply installs only that file (rule 2). The
 attestation check is required. There is no setting that skips it.
 `[updates] gh` names the gh that checks, as `install.sh --gh` does; it must
@@ -1043,6 +1043,17 @@ look urgent nor hide that it is. Without notes, a release is not a
 security release. A release is never installed without a tap: the daily
 notice only says "send /update". The owner can install a pinned version by
 hand with `install.sh --version X.Y.Z`.
+
+*Accident: the new version refuses a config of the host.* Its instance
+would stop, and with a bad `listener.toml` also the way to fix it from
+Telegram. So on Apply, after the checks of the SHA-256 and the
+attestation, the new binary reads the configs first (`pullgate
+check-configs`, DESIGN.md section 15). Only the answer `ok` goes on; a
+refusal, an error, a timeout or another answer installs nothing. The report
+shows the error, which can hold a key or a value of the config; a config
+holds no secret, only the paths of files with one. The command gives the
+new binary no new power: it runs as root after the tap anyway. An update
+from a version without the check is not checked.
 
 *Accident: the new binary does not start.* Root keeps the old binary as
 `.pullgate.prev` until the new one works: it runs `pullgate version`, gets
@@ -2780,6 +2791,23 @@ The threats and answers are those of Linux, with these differences
   `install.sh`: SHA-256, build attestation, version. With `--sha256`, for a
   Mac where gh does not run, the owner answers for the attestation. The
   script itself comes over HTTPS from the repo, as on Linux: read it first.
+- *`/update`* (T20; DESIGN.md, "macOS", "`/update`") has the answers of
+  Windows: the old version checks the new one before the question and again
+  after the tap, uses the bytes that it checked, and runs no code of the
+  release before the tap. The staged files, the state and the kept gh are in
+  folders where only root can write. The update job runs as root, as the
+  agent does, from the copy of the old binary, and acts only on an update that
+  the agent wrote to its state after a tap. Only root can change the job. A
+  new version whose agent or listener does not stay up goes back; one with
+  another fault stays.
+- *A new release on a Mac that cannot check it* (macOS 10.15 and 11, or no
+  gh): only its version number is shown, as GitHub gives it over HTTPS. It is
+  never offered or downloaded, and the message says that it was not checked.
+  Somebody who controls that answer could name a version that does not exist;
+  `install-macos.sh` still checks what it installs.
+- *The kept gh* is as old as the last run of `install-macos.sh`. An old one
+  can refuse a good release, but accepts no false one that the release
+  policy in pullgate refuses. pullgate refuses a gh older than 2.93.0.
 - *The patch of Go* in the Intel build touches the TLS check. macOS still
   decides if a chain is good; the patch only changes how Go gets its
   certificates for the check of the host name. A build stops when Go changes

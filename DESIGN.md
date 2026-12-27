@@ -1804,8 +1804,8 @@ The Release workflow calls it after it publishes; it also runs on
 
 ## 15. Updates of pullgate itself (`/update`)
 
-This section is about Linux; section "Windows", "`/update`", says what is
-different there.
+This section is about Linux; the sections "Windows" and "macOS", each under
+"`/update`", say what is different there.
 
 The owner updates pullgate from Telegram. It is the same gate as for a
 commit: one question that names one exact release, and a tap. What it
@@ -1999,7 +1999,9 @@ own; never an older one from the channel):
    /var/lib/pullgate/_update/tmp/release` (and `--gh` from `[updates]
    gh`). It does every check again on these files; the tarball must
    also have the SHA-256 of the question. It renames the new file over
-   `DIR/pullgate` as its last step. A failure here installs nothing: root
+   `DIR/pullgate` as its last step. Just before that, the new pullgate
+   reads the configs of the host ("The configs of the host" below, with
+   `--config-dir` and `--files`). A failure here installs nothing: root
    removes `.pullgate.prev`, clears `in_progress` and reports why.
 3. Run `DIR/pullgate version`: it must print `pullgate X.Y.Z`.
 4. Run `DIR/pullgate units` (the new binary). Check the list: only names
@@ -2027,6 +2029,37 @@ and report "the update failed: REASON. pullgate OLD is back". If the
 rollback has problems too, the report says which, and how to fix it by
 hand with `install.sh`.
 
+**The configs of the host.** A new version may refuse a config that the
+old one still reads: a later version will refuse a `[watch]` pattern that
+can match no path, which this version only warns about. So before it is installed, on Apply, the new pullgate reads them:
+`pullgate check-configs --config-dir DIR --files listener.toml,NAME.toml`.
+
+- It runs only after the SHA-256 and the attestation of the new release
+  were checked, and after the tap, like `pullgate version`. It runs as
+  root, reads the files as each command does, and changes nothing.
+- The old pullgate gives it the names of the files that it reads itself
+  without an error: `listener.toml`, `plugins.toml` (Linux) and every
+  `NAME.toml` of the folder, also one that `listener.toml` does not list. For an instance the check includes its approvers in
+  `listener.toml`. A config that the old version refuses already is left out and
+  named in the log: it cannot get worse, and the update may be the fix.
+- The answer is one line: `ok`, or `refused: ` and the error of the first
+  bad file, at most 1000 bytes, which names the file, the key and the
+  right form. Any other answer, an error or a timeout counts as a no.
+- After a no, nothing is installed, no unit is changed, and the report
+  says why. The owner fixes the config and sends `/update` again.
+
+The command and its answers are a contract between versions: each later
+version must keep them, or no host can update to it. The check starts with
+the version that has it as the **old** one: the update to the first version
+with the check, from a version without it, is not checked. An install by
+hand with `install.sh` or the installers of macOS and Windows does not ask.
+Not part of the check: files that a config names (a key, a program) and the
+users of the channels (`pullgate doctor` checks these), and a config that
+changes after the check, while the update waits for a running apply on
+macOS or Windows. A later version with a new rule for a config must add it
+to `ConfigReader` (`internal/selfupdate/configs.go`), else the check says
+`ok`.
+
 **A crash** leaves `in_progress`. The binary is the old file or the new
 one: each change of the name `pullgate` is a rename in one directory, after
 a sync (THREAT-MODEL.md, T10). The next start reports "the update was cut
@@ -2053,7 +2086,7 @@ section 29): the repository and its stable ID, the release workflow on
 `main`, a runner that GitHub hosts, and the names of the files. They
 are a list of rule sets (`releaseRuleSets` in
 `internal/selfupdate/verify.go`; the file names of each system are in
-`verify_linux.go` and `verify_windows.go`); a release passes when one set
+`verify_linux.go`, `verify_windows.go` and `verify_darwin.go`); a release passes when one set
 accepts it, and a set is never read from a release, a bundle or a
 commit. Normally the list has one set. When the rules must change
 (another release workflow or file names), every host that runs an
@@ -2111,13 +2144,15 @@ sh install.sh [--version X.Y.Z] [--bin-dir DIR] [--gh PATH] [--reinstall]
 ```
 
 `pullgate update` runs the copy of this script that is built into the
-binary, with five more flags (section 15): `--check-only` (every check,
+binary, with seven more flags (section 15): `--check-only` (every check,
 install nothing), `--sha256 HEX` (with `--version`: install only a tarball
 with this SHA-256), `--forward-only` (never the same or an older
 version), `--verify-with-installed` (step 11: the installed pullgate
-checks the attestation, so the old version checks the new one), and
+checks the attestation, so the old version checks the new one),
 `--from-dir DIR` (steps 6 and 8: take the files from DIR, download no
-release file; only gh, pinned, when `--gh` is not given). It reads the lines that start with `@pullgate ` on the standard
+release file; only gh, pinned, when `--gh` is not given), and
+`--config-dir DIR` with `--files A,B` (before the install, the new
+pullgate must read these configs of the host). It reads the lines that start with `@pullgate ` on the standard
 output.
 
 All the work is in functions. Only the last line starts `main`, so a
@@ -6916,7 +6951,9 @@ level, approvers and texts. What is different on Windows:
   again, and compares the SHA-256 with the one of the question. It writes
   the new binary (`new.exe`) and a copy of the old one
   (`pullgate-update.exe`) into `state\_update`, runs `version` of both,
-  and saves their SHA-256 in its state.
+  and saves their SHA-256 in its state. Before it saves them, the new
+  binary reads the configs of the host (section 15, "The configs of the
+  host"); when it refuses one, nothing is installed.
 - **The update task.** Windows cannot replace the file of a running
   program, and the agent cannot judge its own successor. So the agent
   makes a second task, `pullgate-update`: SYSTEM, the old binary, the
@@ -6951,7 +6988,8 @@ level, approvers and texts. What is different on Windows:
   again at step 1, but at most 12 hours after the tap; after that nothing
   is installed. Later, with the old binary in place, it reports that
   nothing was installed; with the new one it does step 5, and the way back
-  when that fails. An update before step 3 with no update task for
+  when that fails. When the old agent does not start here, the update stays
+  and is tried again, as above. An update before step 3 with no update task for
   5 minutes is reported as cut off, and also a later one when the copy of
   the old binary is lost.
 - **`install.ps1`** ends and removes the update task first, on an install
@@ -7099,6 +7137,7 @@ only read:
 | path | owner, mode | what |
 |---|---|---|
 | `bin/pullgate` | root 0755 | the binary |
+| `bin/gh` | root 0755 | the GitHub CLI that checks a release for `/update` |
 | `NAME.toml`, `listener.toml` | root 0644 | the configs |
 | `bot-token` | root 0600 | the bot token |
 | `state/`, `spool/` | as in section 4 | state and spool |
@@ -7150,7 +7189,7 @@ where only root can write. It installs nothing unless every check passes:
    install, gh checks it. Later the installed pullgate does
    (`pullgate verify-release`, section 29), so the old version checks the new
    one. The gh is a pinned version that the script downloads and checks
-   against its own SHA-256, and deletes at the end; `--gh` gives another one.
+   against its own SHA-256; `--gh` gives another one. It is kept for `/update`.
    There is no gh of the host, as Homebrew's can be changed by a user.
 3. The new program says that it is the version asked for.
 
@@ -7177,6 +7216,55 @@ that cannot check certificates on this macOS is a bad one.
 not stay up, and warns when Telegram gave it no answer for five minutes.
 `--remove` stops the agent at once, also in the middle of an apply, and
 removes its launchd job. The files stay.
+
+An install and a `--remove` first end the job of an `/update` that is not
+finished: the version that the administrator installs stays. After an
+install, the gh that checked the release is kept as `bin/gh`, for the next
+`/update`.
+
+### `/update`
+
+`/update` and the notice of a new release work as on Windows, with the same
+code (`internal/selfupdate/install_task.go`): the agent looks, asks and
+checks, and a second process swaps the binary. Section "Windows",
+"`/update`", has the steps. What is different on macOS:
+
+- **The names.** The archive is `pullgate_X.Y.Z_darwin_ARCH.tar.gz`. State and
+  spool are `state/_update` and `spool/_update`. The new binary is staged as
+  `state/_update/new`, and the copy of the old one as
+  `state/_update/pullgate-update`.
+- **The update job.** In place of the task, the agent makes a second launchd
+  job, `io.github.code6x.pullgate-update`: root, the copy of the old binary,
+  the command `update-install`. launchd starts it now, at each boot, and
+  again when it fails (`RunAtLoad`, `KeepAlive` with `SuccessfulExit` false).
+  So a power cut or a crash in the middle does not end the update. It tries
+  again every 5 minutes until the update is over. Then it removes its file
+  and itself.
+- **The agent** is stopped by taking its job out of launchd; the file of the
+  job stays, so the agent also starts at a boot in the middle. The update
+  job starts it again with the text of the old version for the job. When a
+  new version changes that text, `pullgate doctor` warns until
+  `pullgate start` ran once.
+- **The new agent is judged** by `state/_update/agent.json` (version, process
+  ID and start time), as on Windows, and by its listener, as
+  `install-macos.sh` does: the listener must run, and must be the same
+  process 10 seconds later. Else the old binary comes back.
+- **The gh.** It is `[updates] gh` of `listener.toml`, else `bin/gh`, which
+  `install-macos.sh` keeps. Never one of Homebrew, which a user can change.
+  Only root may be able to change it and the folders above it.
+- **A Mac that cannot check a release** has no such gh, or runs macOS 10.15 or
+  11, where gh does not run. There, pullgate asks the release source only
+  for the newest version, and downloads nothing. The owner gets one notice
+  for a new release, and the same answer to `/update`: that the release was
+  not checked, and the call of `install-macos.sh` that installs it (on 10.15
+  and 11 with `--sha256`). No question is asked, and nothing is installed.
+- `pullgate doctor` warns when no gh can check a release, when no approver
+  has `update = true`, and when `[updates] test_server` is set. `/doctor`
+  leaves these out: a message of the chat starts no gh.
+
+`pullgate setup` gives the owner `update = true`. A Mac that was set up
+before needs it by hand. pullgate 0.19 and older refuse the key and
+`[updates]` on macOS, so remove both before you install such a version.
 
 **The Intel build** has a patch of one function of Go, so that it starts on
 macOS 10.15 and 11 (`internal/macosbuild`; docs/releasing.md, "The macOS
@@ -7233,8 +7321,7 @@ the time that the Mac was awake.
 
 ### What macOS does not have
 
-`/update` (`install-macos.sh` updates pullgate), `/reboot`, `/add`,
-`/host`, recipes, plugins, sinks, `[promotion]`,
+`/reboot`, `/add`, `/host`, recipes, plugins, sinks, `[promotion]`,
 `[github]`, drift reports, a manager instance, the level `signed`, more
 than one channel, and `check_sandbox` with its keys. Each such key in a
 config is an error that names the key. `/help` and `pullgate doctor` say

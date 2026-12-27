@@ -80,6 +80,13 @@ func TestMacOSListenerKeys(t *testing.T) {
 	if _, err := load(inst + "owner_id = 11\nchat_id = 11\n"); err != nil {
 		t.Fatalf("the old keys: %v", err)
 	}
+	c, err = load(inst + ch + ap + "update = true\n[updates]\ncheck = false\ngh = \"/x/gh\"\ntest_server = \"http://127.0.0.1:1\"\n")
+	if err != nil {
+		t.Fatalf("the keys of the updates: %v", err)
+	}
+	if _, ok := c.UpdateApprover("telegram", "11"); !ok || c.Updates.Notices() || c.Updates.GH != "/x/gh" || c.Updates.TestServer == "" {
+		t.Fatalf("the keys of the updates do not count: %+v", c.Updates)
+	}
 	for _, tc := range []struct{ key, text string }{
 		{"[host_check]:", inst + ch + ap + "[host_check]\ncommand = [\"/bin/x\"]\n"},
 		{"[reboot]:", inst + ch + ap + "[reboot]\nnotice = true\n"},
@@ -89,10 +96,8 @@ func TestMacOSListenerKeys(t *testing.T) {
 		{"approval_level:", "approval_level = \"signed\"\n" + inst + ch + ap},
 		{"[signing]:", inst + ch + ap + "[signing]\n"},
 		{"[[passkey]]:", inst + ch + ap + "[[passkey]]\n"},
-		{"[[approver]] update:", inst + ch + ap + "update = true\n"},
-		{"updates.check:", inst + ch + ap + "[updates]\ncheck = true\n"},
-		{"updates.gh:", inst + ch + ap + "[updates]\ngh = \"/x/gh\"\n"},
-		{"updates.test_server:", inst + ch + ap + "[updates]\ntest_server = \"http://127.0.0.1:1\"\n"},
+		{"updates.gh:", inst + ch + ap + "[updates]\ngh = \"gh\"\n"},
+		{"updates.test_server", inst + ch + ap + "[updates]\ntest_server = \"http://git.example.com\"\n"},
 		{"[[approver]] reboot:", inst + ch + ap + "reboot = true\n"},
 		{"[[approver]] reboot:", inst + ch + ap + "reboot = false\n"},
 		{"the second [[channel]]:", inst + ch + ap + "[[channel]]\nname = \"b\"\nplugin = \"example.org/b\"\n"},

@@ -203,7 +203,46 @@ agent_stays() {
 	[ "$pid $listener" = "$first" ]
 }
 
+# end_update ends the launchd job of an /update that is not finished: what
+# the administrator does now counts. It sets updating when there was one: the
+# update may have stopped the agent.
+end_update() {
+	updating=''
+	[ ! -e "/Library/LaunchDaemons/$label-update.plist" ] || updating=1
+	rm -f "/Library/LaunchDaemons/$label-update.plist"
+	n=0
+	while
+		code=0
+		launchctl print "system/$label-update" >/dev/null 2>&1 || code=$?
+		[ "$code" -ne 113 ] # 113: no such job; any other error is no answer
+	do
+		updating=1
+		[ "$n" -lt 90 ] || die "the job of an unfinished /update did not stop, and pullgate may not run. Nothing was installed. Fix: restart the Mac, then run this again"
+		[ $((n % 10)) -ne 0 ] || launchctl bootout "system/$label-update" 2>/dev/null || :
+		n=$((n + 1))
+		sleep 1
+	done
+}
+
+# start_again starts the agent that an unfinished update may have stopped,
+# before the script ends with an error.
+start_again() {
+	[ -n "$updating" ] && [ -n "$installed" ] || return 0
+	"$bin" start || say "pullgate does not run now. Fix: sudo $bin start"
+}
+
+# keep_gh keeps the gh that checked the release, for the next /update. No
+# error here stops the install.
+keep_gh() {
+	[ -n "$gh" ] && [ "$gh" != "$root/bin/gh" ] || return 0
+	if ! { cat "$gh" >"$root/bin/gh.new" && chmod 755 "$root/bin/gh.new" && mv -f "$root/bin/gh.new" "$root/bin/gh"; }; then
+		rm -f "$root/bin/gh.new" || :
+		say "gh was not kept, so /update cannot check a release. To see why: sudo $bin doctor"
+	fi
+}
+
 remove() {
+	end_update
 	if [ -n "$installed" ]; then
 		"$bin" stop || die "pullgate did not stop. Fix: read the error above, then run this again"
 	else
@@ -266,16 +305,28 @@ check_release() {
 # put_new installs the checked program, and restarts an agent that launchd
 # has. When the new one does not stay up, the old one comes back.
 put_new() {
-	look_agent || die "launchd did not say if pullgate runs. Nothing was installed. Fix: run this again, or restart the Mac"
-	before=$pid
-	if [ -n "$installed" ]; then
-		cat "$bin" >"$tmp/old"
-		chmod 700 "$tmp/old"
-	fi
 	# From here on, a Ctrl-C or a lost connection does not stop the script:
-	# the old program must come back when the new one does not start.
+	# it may have to start the agent that an update stopped, and the old
+	# program must come back when the new one does not start.
 	trap '' HUP INT TERM PIPE
-	"$tmp/pullgate" install-binary || die "the new pullgate was not installed. Fix: read the error above"
+	end_update
+	if ! look_agent; then
+		start_again
+		die "launchd did not say if pullgate runs. Nothing was installed. Fix: run this again, or restart the Mac"
+	fi
+	before=$pid
+	loaded=$loaded$updating
+	if [ -n "$installed" ]; then
+		if ! { cat "$bin" >"$tmp/old" && chmod 700 "$tmp/old"; }; then
+			start_again
+			die "the installed pullgate cannot be copied to $tmp. Nothing was installed. Fix: check the free space of the disk, then run this again"
+		fi
+	fi
+	if ! "$tmp/pullgate" install-binary; then
+		start_again
+		die "the new pullgate was not installed. Fix: read the error above"
+	fi
+	keep_gh
 	if [ -z "$loaded" ]; then
 		say "Installed pullgate $version in $bin."
 		if [ -f "$root/listener.toml" ]; then

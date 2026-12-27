@@ -449,7 +449,11 @@ To install it, send the bot `/update`:
    version, what changed, the link to the release notes, the tarball for this CPU, and
    its SHA-256, with **Apply** and **Skip**.
 3. On **Apply**, root installs only that tarball, with every check of
-   `install.sh` done again. Then it installs the units of
+   `install.sh` done again. Before the install, the new pullgate reads
+   `listener.toml` and the config of each instance. When it refuses one,
+   nothing is installed, and the bot names the file, the key and the right
+   form: fix it, then send `/update` again. (An update from a version that
+   does not have this check yet is not checked.) Then root installs the units of
    `contrib/systemd/` of the new version where they differ from yours,
    runs `systemctl daemon-reload`, re-enables and restarts the units, and
    restarts the listener last.
@@ -2518,7 +2522,7 @@ has files for macOS when it lists `pullgate_X.Y.Z_darwin_arm64.tar.gz` and
 `pullgate_X.Y.Z_darwin_amd64.tar.gz`; 0.18.0 and older have none. It checks
 the SHA-256 and the build attestation before it installs. For the
 attestation it downloads GitHub CLI, checks it against a SHA-256 in the
-script, and deletes it at the end. Everything of pullgate is in
+script, and keeps it for `/update`. Everything of pullgate is in
 `/Library/pullgate`, and only root can change it. Behind a proxy, give it on
 the command line: `sudo https_proxy=http://HOST:PORT sh install-macos.sh`.
 Put no password into it: other users of the Mac can see it while the script
@@ -2576,15 +2580,37 @@ For `check`, `summary` and `health`, put the scripts as root into
 
 **What works on macOS:** `check`, `summary`, `apply` and `health`, the modes
 `ask`, `auto` and `off`, and the commands `/check`, `/status`, `/pause`,
-`/resume`, `/ask_again`, `/doctor` and `/help`. Not on macOS: `/update` (use the
-script, as below), `/reboot`, `/add`, `/host`, recipes, plugins, sinks,
-promotion, drift reports, a manager instance, the level `signed`, and
-`check_sandbox`. Each key of a config that does nothing on macOS is an error
-that names the key.
+`/resume`, `/ask_again`, `/doctor`, `/update` and `/help`. Not on macOS:
+`/reboot`, `/add`, `/host`, recipes, plugins, sinks, promotion, drift
+reports, a manager instance, the level `signed`, and `check_sandbox`. Each
+key of a config that does nothing on macOS is an error that names the key.
 
 ### Update pullgate on a Mac
 
-Run the install script of the new release:
+Send `/update` to the bot. pullgate looks for a newer release, checks its
+SHA-256 and its build attestation, and asks; **Apply** installs it. It waits
+for a running apply. When the new version refuses a config of the Mac,
+nothing is installed, and the bot says which file and key to fix. When the new version or its listener does not stay up,
+the old one comes back, also after a reboot in the middle. pullgate also looks
+once a day and sends a notice; `[updates] check = false` in `listener.toml`
+stops the daily look.
+
+- Only an approver with `update = true` can send `/update`. `pullgate setup`
+  writes it. On a Mac that you set up with 0.19 or older, add it to your
+  `[[approver]]` in `/Library/pullgate/listener.toml`, then run
+  `sudo /Library/pullgate/bin/pullgate start`.
+- The check needs GitHub CLI 2.93.0 or newer that only root can change. The
+  install script keeps one in `/Library/pullgate/bin/gh`. When
+  `sudo /Library/pullgate/bin/pullgate doctor` finds none, run the script once
+  with `--version` and the installed version.
+  `gh = "/path/to/gh"` in `[updates]` names another one. A gh of Homebrew is
+  refused: another user can change it.
+- **macOS 10.15 and 11:** GitHub CLI does not run there. You still get the
+  notice of a new release, but `/update` only tells you to use the script with
+  `--sha256` ([An old macOS](#install-on-a-mac)).
+
+The first version with `/update` on macOS needs the install script. It is
+always the way by hand too:
 
 ```sh
 curl -fsSLO https://raw.githubusercontent.com/code6x/pullgate/main/install-macos.sh
@@ -2598,7 +2624,7 @@ the old one comes back. Six minutes after the update,
 `sudo /Library/pullgate/bin/pullgate doctor` says if Telegram answers it. When
 the installed version is the newest one already, the script does nothing.
 `--version` with an older version is a downgrade; the script says so, and does
-it. pullgate sends no notice of a new release on macOS.
+it. It also ends an `/update` that is not finished.
 
 ### Remove pullgate from a Mac
 
@@ -2752,7 +2778,9 @@ apply and health scripts after a tap, the modes
 
 **From Telegram:** send `/update`. The PC looks for a new release, checks
 it (the SHA-256, and the build attestation with GitHub CLI), and asks.
-After a tap on Apply it checks the files again, waits for a running apply,
+After a tap on Apply it checks the files again, and the new version reads the
+configs of the PC: when it refuses one, nothing is installed, and the bot
+says which file and key to fix. Then it waits for a running apply,
 replaces `pullgate.exe` and restarts the task. When the new version does
 not start, the old one comes back. A message says how it ended. An older
 version is never installed. Once a day the PC also looks for a new release

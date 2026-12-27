@@ -30,6 +30,7 @@ import (
 	"github.com/code6x/pullgate"
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/testgit"
 )
 
 // The tests run the real install.sh (built into the binary) against a fake
@@ -94,12 +95,20 @@ case $1 in
 esac
 `
 
+// fakeCheckConfigs is "check-configs" of a fake pullgate: it writes its
+// arguments to configs-calls, next to the file units, and runs the script
+// configs-answer there; without that file it says "ok".
+func fakeCheckConfigs(units string) string {
+	dir := filepath.Dir(units)
+	return "check-configs) echo \"$*\" >>'" + dir + "/configs-calls'; if [ -f '" + dir + "/configs-answer' ]; then . '" + dir + "/configs-answer'; else echo ok; fi ;;\n"
+}
+
 // fakeBin is a fake pullgate: "version" prints the line; "units" prints
 // the file units; "verify-release" writes its arguments to
 // verify-calls, next to the file units, and runs the gh of its --gh as
 // the real one does.
 func fakeBin(versionLine, units string) []byte {
-	return fmt.Appendf(nil, "#!/bin/sh\ncase $1 in\nversion) echo '%s' ;;\nunits) cat '%s' ;;\n"+
+	return fmt.Appendf(nil, "#!/bin/sh\ncase $1 in\nversion) echo '%s' ;;\nunits) cat '%s' ;;\n"+fakeCheckConfigs(units)+
 		"verify-release) echo \"%s: $*\" >>'%s'; gh=; while [ $# -gt 0 ]; do [ \"$1\" = --gh ] && gh=$2; shift; done; exec \"$gh\" attestation verify ;;\n"+
 		"*) exit 1 ;;\nesac\n", versionLine, units, versionLine, filepath.Join(filepath.Dir(units), "verify-calls"))
 }
@@ -111,7 +120,7 @@ func fakeBinRules(versionLine, units, rules string) []byte {
 	if err != nil {
 		panic(err)
 	}
-	return fmt.Appendf(nil, "#!/bin/sh\ncase $1 in\nversion) echo '%s' ;;\nunits) cat '%s' ;;\n"+
+	return fmt.Appendf(nil, "#!/bin/sh\ncase $1 in\nversion) echo '%s' ;;\nunits) cat '%s' ;;\n"+fakeCheckConfigs(units)+
 		"verify-release) PULLGATE_FAKE_VERIFY=%s PULLGATE_FAKE_VERIFY_LOG='%s' exec '%s' \"$@\" ;;\n"+
 		"*) exit 1 ;;\nesac\n", versionLine, units, rules, filepath.Join(filepath.Dir(units), "verify-errors"), self)
 }
@@ -121,6 +130,7 @@ type rig struct {
 	web     string // the fake GitHub
 	fakes   string
 	bin     string // DIR/pullgate
+	etc     string // the configs of the host
 	units   string // the unit directory
 	unitsV  string // the units of the new versions (JSON)
 	spool   spool.Dirs
@@ -168,7 +178,11 @@ func newRig(t *testing.T) *rig {
 		r.enabled[u] = true
 	}
 	yes := true
-	cfg := &config.Listener{Instances: []string{"config-repo"}, SpoolDir: filepath.Join(base, "spool"), Updates: config.Updates{Check: &yes, ListenerUser: "pullgate", GH: gh},
+	r.etc = testgit.PrivateDir(t)
+	for n, c := range map[string]string{"listener.toml": hostListener, "config-repo.toml": hostInstance} {
+		write(t, filepath.Join(r.etc, n), c, 0o644)
+	}
+	cfg := &config.Listener{Path: filepath.Join(r.etc, "listener.toml"), Instances: []string{"config-repo"}, SpoolDir: filepath.Join(base, "spool"), Updates: config.Updates{Check: &yes, ListenerUser: "pullgate", GH: gh},
 		Channels:  []config.Channel{{Name: "telegram", Plugin: config.ChannelTelegram}},
 		Approvers: []config.Approver{{Name: "owner", Channel: "telegram", ID: testOwner, Update: true}, {Name: "helper", Channel: "telegram", ID: testHelper}}}
 	r.spool = spool.Dirs{Base: cfg.SpoolDir, Name: spool.SelfName}
@@ -198,16 +212,6 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	return r
-}
-
-func write(t *testing.T, p, s string, mode os.FileMode) {
-	t.Helper()
-	if err := os.WriteFile(p, []byte(s), mode); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(p, mode); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func (r *rig) setUnits(units map[string]string, enable []string) {
@@ -1224,4 +1228,71 @@ func TestUpdateSpoolTakesOnlyUpdate(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(r.web, "gh-calls")); err == nil {
 		t.Fatal("a status file in the spool of the updates must not look for a release")
 	}
+}
+
+// TestUpdateConfigsOfTheHost: the new pullgate reads the configs of the
+// host before it is installed. When it refuses one, or gives no clear
+// answer, nothing is installed, and the owner reads why.
+func TestUpdateConfigsOfTheHost(t *testing.T) {
+	refused := `refused: /etc/pullgate/config-repo.toml: [watch] paths: "gate/" can match no path. Fix: use "gate/**"`
+	for _, tc := range []struct{ name, script, want string }{
+		{"refused", "echo '" + refused + "'", `pullgate 0.3.0 refuses a config of this host: /etc/pullgate/config-repo.toml: [watch] paths: &#34;gate/&#34; can match no path. Fix: use &#34;gate/**&#34;`},
+		{"no such command", "exit 1", "could not check the configs of this host"},
+		{"no answer", ":", "no clear answer"},
+		{"ok and more", "echo ok; echo more", "no clear answer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t)
+			write(t, filepath.Join(filepath.Dir(r.unitsV), "configs-answer"), tc.script+"\n", 0o644)
+			q := r.ask(release{version: "0.3.0"})
+			calls := filepath.Join(filepath.Dir(r.unitsV), "configs-calls")
+			if _, err := os.Stat(calls); err == nil {
+				t.Fatal("the new pullgate ran before the tap")
+			}
+			res, ms := r.tap(q.Code, "apply")
+			if res != ResFailed {
+				t.Fatalf("got %q, want %q: %+v", res, ResFailed, ms)
+			}
+			one(t, ms, spool.KindReply, tc.want, "Nothing was installed")
+			if r.binSays() != "pullgate "+installed {
+				t.Fatal("a new version was installed")
+			}
+			if len(r.calls) != 0 {
+				t.Fatalf("the units were touched: %q", r.calls)
+			}
+			if b, _ := os.ReadFile(calls); string(b) != "check-configs --config-dir "+r.etc+" --files listener.toml,config-repo.toml\n" {
+				t.Fatalf("the check got %q", b)
+			}
+			// After the fix, the same release installs.
+			if err := os.Remove(filepath.Join(filepath.Dir(r.unitsV), "configs-answer")); err != nil {
+				t.Fatal(err)
+			}
+			r.now = r.now.Add(time.Hour)
+			if res, ms := r.tap(r.ask(release{version: "0.3.0"}).Code, "apply"); res != ResInstalled {
+				t.Fatalf("after the fix: %q %+v", res, ms)
+			}
+		})
+	}
+	t.Run("no config that the installed pullgate reads", func(t *testing.T) {
+		r := newRig(t)
+		q := r.ask(release{version: "0.3.0"})
+		for _, n := range []string{"listener.toml", "config-repo.toml"} {
+			write(t, filepath.Join(r.etc, n), "x = 1\n", 0o644)
+		}
+		res, ms := r.tap(q.Code, "apply")
+		if res != ResFailed || r.binSays() != "pullgate "+installed {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		one(t, ms, spool.KindReply, "reads no config", "Nothing was installed")
+	})
+	t.Run("a listener config with another name", func(t *testing.T) {
+		r := newRig(t)
+		q := r.ask(release{version: "0.3.0"})
+		r.u.Cfg.Path = filepath.Join(r.etc, "main.toml")
+		res, ms := r.tap(q.Code, "apply")
+		if res != ResFailed || r.binSays() != "pullgate "+installed {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		one(t, ms, spool.KindReply, "name it listener.toml", "Nothing was installed")
+	})
 }

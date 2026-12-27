@@ -1175,6 +1175,15 @@ func TestInstallUsage(t *testing.T) {
 		{[]string{"--check-only", "--version", "0.2.0", "--sha256", strings.Repeat("a", 64)}, "--check-only and --sha256 do not go together"},
 		{[]string{"--forward-only", "--reinstall"}, "--forward-only and --reinstall do not go together"},
 		{[]string{"--from-dir"}, "--from-dir needs a directory"},
+		{[]string{"--config-dir"}, "--config-dir needs a directory"},
+		{[]string{"--files"}, "--files needs the names of the configs"},
+		{[]string{"--config-dir", "/etc/pullgate"}, "--config-dir needs --files"},
+		{[]string{"--files", "listener.toml"}, "--config-dir must be an absolute path"},
+		{[]string{"--config-dir", "etc", "--files", "listener.toml"}, "--config-dir must be an absolute path"},
+		{[]string{"--config-dir", "/etc/pullgate", "--files", ""}, "--files must be names such as"},
+		{[]string{"--config-dir", "/etc/pullgate", "--files", "../x.toml"}, "--files must be names such as"},
+		{[]string{"--config-dir", "/etc/pullgate", "--files", "a.toml;id"}, "--files must be names such as"},
+		{[]string{"--config-dir", "/etc/pullgate", "--files", "a.toml", "--check-only"}, "does not go with --check-only"},
 		{[]string{"--from-dir", "", "--version", "0.2.0", "--verify-with-installed"}, "not an empty word"},
 		{[]string{"--from-dir", "rel", "--version", "0.2.0", "--verify-with-installed"}, "--from-dir must be an absolute path"},
 		{[]string{"--from-dir", "/rel", "--verify-with-installed"}, "--from-dir needs --version and --verify-with-installed"},
@@ -2516,5 +2525,52 @@ func TestInstallGhInTheKeptFolder(t *testing.T) {
 	in.checkFailed(r, 1, "--gh "+kept+" is in the folder of the kept pinned gh, but it is not a kept copy that passes its checks", before)
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("a changed kept copy named by --gh ran")
+	}
+}
+
+// TestInstallAsksAboutTheConfigs: with --config-dir and --files (pullgate
+// update), the new pullgate reads the configs of the host before it is in
+// the bin directory. Every answer but "ok" installs nothing.
+func TestInstallAsksAboutTheConfigs(t *testing.T) {
+	for _, tt := range []struct{ name, script, want string }{
+		{"ok", "echo ok", ""},
+		{"refused", "echo 'refused: a.toml: [watch] paths. Fix: use gate/**'", "pullgate 0.2.0 refuses a config of this host: a.toml: [watch] paths. Fix: use gate/**"},
+		{"an error", "echo ok; exit 1", "could not check the configs of this host"},
+		{"no answer", ":", "no clear answer about the configs"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := newInstaller(t)
+			in.release("0.2.0", func(string) []byte {
+				return []byte("#!/bin/sh\ncase $1 in\nversion) echo pullgate 0.2.0 ;;\ncheck-configs) echo \"$*\" >>\"$FAKE_LOGS/configs\"; " + tt.script + " ;;\nesac\n")
+			})
+			in.installed([]byte(verifierPullgate))
+			dir := in.fromDir("0.2.0")
+			before := files(t, in.bin)
+			args := []string{"--gh", in.gh, "--verify-with-installed", "--from-dir", dir, "--version", "0.2.0", "--config-dir", "/etc/pullgate", "--files", "listener.toml,a.toml"}
+			r := in.run(args...)
+			if got := in.log("configs"); !slices.Equal(got, []string{"check-configs --config-dir /etc/pullgate --files listener.toml,a.toml"}) {
+				t.Errorf("the new pullgate got %q", got)
+			}
+			if tt.want != "" {
+				in.checkFailed(r, 1, tt.want, before)
+				return
+			}
+			if r.code != 0 || !strings.Contains(r.stdout, "@pullgate installed 0.2.0 ") {
+				t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+			}
+
+			// An attestation that fails: no code of the release runs.
+			in = newInstaller(t)
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.installed([]byte(verifierPullgate))
+			args[1], args[4] = in.gh, in.fromDir("0.2.0")
+			cmd := in.command(args...)
+			cmd.Env = append(cmd.Env, "FAKE_VERIFY_EXIT=1")
+			before = files(t, in.bin)
+			in.checkFailed(runCmd(t, cmd), 1, "refused", before)
+			if got := in.log("pullgate-runs"); slices.Contains(got, "amd64") {
+				t.Errorf("the new pullgate ran: %q", got)
+			}
+		})
 	}
 }

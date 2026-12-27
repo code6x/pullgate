@@ -20,6 +20,7 @@ import (
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/macos"
 	"github.com/code6x/pullgate/internal/safedir"
+	"github.com/code6x/pullgate/internal/selfupdate"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -44,8 +45,12 @@ const usage = `usage: pullgate COMMAND (as root, with sudo)
   status NAME [--ask-again] [--pause] [--resume]
   verify-release --file FILE --bundle FILE --sha256 HEX --gh PATH
                  check a release archive of pullgate (install-macos.sh)
+  check-configs --config-dir DIR --files A,B
+                 say if this version refuses one of these configs; an
+                 update asks the new version before it installs it
   agent          run the instances and the listener (launchd starts it)
-  listen         the Telegram listener, as its own user (the agent starts it)`
+  listen         the Telegram listener, as its own user (the agent starts it)
+  update-install end an approved /update (the agent starts it in its own job)`
 
 func main() {
 	// pullgate sets the mode of its own files itself. 022 is what the
@@ -80,7 +85,7 @@ func runMacOS(ctx context.Context, args []string, out, errOut io.Writer) error {
 			return errors.New("unexpected arguments. Fix: let the agent start pullgate listen")
 		}
 		return listen(ctx, macRoot, os.Stdin, log)
-	case "install-binary", "setup", "start", "stop", "doctor", "status", "agent", "verify-release":
+	case "install-binary", "setup", "start", "stop", "doctor", "status", "agent", "verify-release", "update-install", selfupdate.CheckConfigsCommand:
 	default:
 		return fmt.Errorf("%q is not a command. Fix: run pullgate --help", cmd)
 	}
@@ -101,6 +106,8 @@ func runMacOS(ctx context.Context, args []string, out, errOut io.Writer) error {
 		return doctorMacOS(ctx, macRoot, rest, out)
 	case "verify-release":
 		return verifyRelease(ctx, rest, out)
+	case selfupdate.CheckConfigsCommand:
+		return selfupdate.CheckConfigs(rest, selfupdate.ConfigReader{Listener: loadListener}, out)
 	case "status":
 		return status(macRoot, rest, log, out)
 	}
@@ -109,7 +116,9 @@ func runMacOS(ctx context.Context, args []string, out, errOut io.Writer) error {
 	}
 	switch cmd {
 	case "install-binary":
-		return installBinary(macRoot)
+		return installBinary(macRoot, log)
+	case "update-install":
+		return updateInstall(ctx, macRoot, log, errOut)
 	case "start":
 		lc, err := loadListener(macRoot)
 		if err != nil {
@@ -132,7 +141,15 @@ func runMacOS(ctx context.Context, args []string, out, errOut io.Writer) error {
 		_, _ = fmt.Fprintln(out, "Started. pullgate also starts at each boot. Its log: "+logFile(macRoot))
 		return nil
 	case "stop":
+		// First: it could start the agent again.
+		if err := updateJob(macRoot).Stop(ctx); err != nil {
+			return err
+		}
 		if err := agentJob(macRoot).Stop(ctx); err != nil {
+			return err
+		}
+		// Again: the agent could make it until it ended.
+		if err := updateJob(macRoot).Stop(ctx); err != nil {
 			return err
 		}
 		_, err := fmt.Fprintln(out, "Stopped, and the launchd job is removed. The files are still in "+macRoot+".")
@@ -232,8 +249,10 @@ func holdInstances(ctx context.Context, root string, lc *config.Listener, max ti
 }
 
 // installBinary copies this program, which the installer verified, to its
-// place. The rename is atomic, and works while the old one runs.
-func installBinary(root string) error {
+// place. The rename is atomic, and works while the old one runs. An update
+// that is not finished ends first (install-macos.sh ended its job): the
+// version that the administrator installs stays.
+func installBinary(root string, log *slog.Logger) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -243,6 +262,9 @@ func installBinary(root string) error {
 		return err
 	}
 	if err := initialize(root); err != nil {
+		return err
+	}
+	if err := newUpdater(root, nil, log, io.Discard).Forget(); err != nil {
 		return err
 	}
 	return state.WriteFileAtomic(binFile(root), b, 0o755)

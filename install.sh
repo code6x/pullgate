@@ -119,6 +119,10 @@ the host itself.
                    can write, and download no release file; needs --version and
                    --verify-with-installed; for pullgate update, which
                    gets the files through its release source
+  --config-dir DIR --files A,B
+                   before the install, ask the new pullgate whether it
+                   reads the configs A and B of DIR, and stop when it
+                   refuses one; for pullgate update
   --notes-out FILE with --check-only: after every check passed, write
                    CHANGELOG.md of the checked tarball to FILE (an
                    absolute path); none when it is missing or too big;
@@ -406,6 +410,23 @@ parse_args() {
 			from_dir=$2
 			shift 2
 			;;
+		--config-dir)
+			if [ "$#" -lt 2 ]; then
+				usage_error "--config-dir needs a directory"
+			fi
+			config_dir=$2
+			shift 2
+			;;
+		--files)
+			if [ "$#" -lt 2 ]; then
+				usage_error "--files needs the names of the configs, with a comma between them"
+			fi
+			case $2 in
+			'' | *[!a-z0-9.,-]*) usage_error "--files must be names such as listener.toml,config-repo.toml" ;;
+			esac
+			config_files=$2
+			shift 2
+			;;
 		--notes-out)
 			if [ "$#" -lt 2 ]; then
 				usage_error "--notes-out needs a file"
@@ -456,6 +477,15 @@ parse_args() {
 		esac
 		if [ -z "$check_only" ]; then
 			usage_error "--notes-out needs --check-only"
+		fi
+	fi
+	if [ -n "$config_dir$config_files" ]; then
+		case $config_dir in
+		/*) ;;
+		*) usage_error "--config-dir must be an absolute path, and --files needs it" ;;
+		esac
+		if [ -z "$config_files" ] || [ -n "$check_only" ]; then
+			usage_error "--config-dir needs --files, and does not go with --check-only: that runs no code of the release"
 		fi
 	fi
 	if [ -n "$forward_only" ] && [ -n "$reinstall" ]; then
@@ -1239,6 +1269,20 @@ unpack() {
 	check_new_version "$tmp/new/pullgate" " (if programs cannot run in $tmp_parent, $tmp_fix)"
 }
 
+# check_configs asks the new pullgate whether it reads the configs of the
+# host that the installed one reads (pullgate check-configs, DESIGN.md
+# section 15). It must print "ok". "refused: WHY" and anything else stop
+# the update, so an update never stops an instance without a word.
+check_configs() {
+	configs_out=$(limited "$max_run" "$tmp/new/pullgate" check-configs --config-dir "$config_dir" --files "$config_files" </dev/null) ||
+		die "pullgate $version could not check the configs of this host; read its error in the output of this run (the journal of pullgate-update.service), and report it at https://github.com/$repo/issues"
+	case $configs_out in
+	ok) say "pullgate $version reads every config that the installed pullgate reads." ;;
+	"refused: "*) die "pullgate $version refuses a config of this host: ${configs_out#refused: }" ;;
+	*) die "pullgate $version gave no clear answer about the configs of this host; report it at https://github.com/$repo/issues" ;;
+	esac
+}
+
 # write_notes writes CHANGELOG.md of the checked tarball to $notes_out.
 # It runs only after every check passed, so the text is the one the
 # release workflow built. A missing, odd or too big file gives no notes,
@@ -1320,6 +1364,8 @@ main() {
 	forward_only=
 	notes_out=
 	from_dir=
+	config_dir=
+	config_files=
 	pin_sha256=
 	security=normal
 	tarball_sha256=
@@ -1372,6 +1418,9 @@ main() {
 		say "Every check of pullgate $version passed. --check-only installs nothing."
 		keep_gh
 		exit 0
+	fi
+	if [ -n "$config_dir" ]; then
+		check_configs
 	fi
 	install_new
 	keep_gh
