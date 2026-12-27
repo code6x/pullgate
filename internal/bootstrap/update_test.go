@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/config/configtest"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/recipe/recipetest"
 	"github.com/code6x/pullgate/internal/source"
@@ -796,6 +797,7 @@ func TestUpdateKeepsAChangeFromMeanwhile(t *testing.T) {
 // gives up while somebody else holds it, and writes nothing after an update
 // replaced the program.
 func TestUpdateWritesUnderTheLock(t *testing.T) {
+	t.Cleanup(configtest.ConfigInstance())
 	f := newUpdateFx(t)
 	before := f.text()
 	free := holdUpdateLock(t, f.o.Setup)
@@ -834,6 +836,7 @@ func TestUpdateWritesUnderTheLock(t *testing.T) {
 // The record cannot be written: the old config comes back before the lock is
 // free, so nobody sees the new one.
 func TestUpdatePutsTheConfigBackUnderTheLock(t *testing.T) {
+	t.Cleanup(configtest.ConfigInstance())
 	f := newUpdateFx(t)
 	before := f.text()
 	u, seen := f.updater("1.2.4", false, false), false

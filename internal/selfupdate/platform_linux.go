@@ -15,7 +15,6 @@ import (
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/source"
-	"github.com/code6x/pullgate/internal/state"
 )
 
 // PlatformUpdater is empty on Linux.
@@ -23,16 +22,6 @@ type PlatformUpdater struct{}
 
 // waitForLock: pullgate update runs alone in its unit, so it waits.
 const waitForLock = true
-
-// lockRun keeps another pullgate update out until this one ends, also while it
-// does not hold the lock of the updates (offLock).
-func (u *Updater) lockRun() (*os.File, error) {
-	d := state.Dir{Path: filepath.Join(filepath.Dir(u.StateDir), state.UpdateRun)}
-	if err := os.Mkdir(d.Path, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, fmt.Errorf("make %s: %w. Fix: check that root can write %s", d.Path, err, u.StateDir)
-	}
-	return d.Lock(true)
-}
 
 // The parts of the messages that differ between the systems.
 const (

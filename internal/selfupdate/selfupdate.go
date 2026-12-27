@@ -25,7 +25,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -173,9 +172,6 @@ type Updater struct {
 
 	// PlatformUpdater is what only one system needs (empty on Linux).
 	PlatformUpdater
-
-	// lock is the lock of the updates. Run holds it, but not in offLock.
-	lock *os.File
 
 	// Crash is for tests: when it returns true at a step, the update stops
 	// there at once, as if the host lost power.
@@ -432,20 +428,35 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 	if err := u.ensure(); err != nil {
 		return "", err
 	}
-	alone, err := u.lockRun()
-	if err != nil {
-		return "", err
-	}
-	defer func() { _ = alone.Close() }()
-	u.lock, err = state.Dir{Path: u.StateDir}.Lock(waitForLock)
+	lock, err := state.Dir{Path: u.StateDir}.Lock(waitForLock)
 	if !waitForLock && errors.Is(err, state.ErrBusy) {
 		return ResBusy, nil // the update task works; the requests stay
 	}
 	if err != nil {
 		return "", err
 	}
-	defer func() { _ = u.lock.Close() }()
-	dropped, rerr := u.fresh()
+	defer func() { _ = lock.Close() }()
+	if u.Still != nil {
+		if err := u.Still(); err != nil {
+			return "", err
+		}
+	}
+	if u.Reload != nil {
+		// Under the lock that bootstrap also takes: the approvers, the
+		// passkeys and the level as they are now, so an instance that
+		// bootstrap adds, or a key that the owner removes, while this
+		// waits is counted. A listener.toml that cannot be read leaves
+		// no approver: every decision is refused.
+		lc, level := u.Reload()
+		u.Level = level
+		if lc != nil {
+			u.Cfg = lc
+		}
+		// Read anew each time: on Windows one Updater lives as long as
+		// the agent, and a repaired file must count again.
+		u.noConfig = lc == nil
+	}
+	dropped, rerr := u.refuseChannels()
 	if rerr != nil {
 		return "", rerr
 	}
@@ -560,64 +571,6 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		return ResNothing, nil
 	}
 	return u.look(ctx, st, false)
-}
-
-// fresh looks at what others change under the lock of the updates. Run and
-// offLock call it each time they have the lock: no update replaced this
-// program, and who may approve, the level and the channels are as they are now.
-// It returns how many files of refused channels it removed.
-func (u *Updater) fresh() (dropped int, err error) {
-	if u.Still != nil {
-		if err := u.Still(); err != nil {
-			return 0, err
-		}
-	}
-	if u.Reload != nil {
-		// Under the lock that bootstrap also takes: the approvers, the
-		// passkeys and the level as they are now, so an instance that
-		// bootstrap adds, or a key that the owner removes, while this
-		// waits is counted. A listener.toml that cannot be read leaves
-		// no approver: every decision is refused.
-		lc, level := u.Reload()
-		u.Level = level
-		if lc != nil {
-			u.Cfg = lc
-		}
-		// Read anew each time: on Windows one Updater lives as long as
-		// the agent, and a repaired file must count again.
-		u.noConfig = lc == nil
-	}
-	return u.refuseChannels()
-}
-
-// offLock runs fn, which waits for the network, without the lock of the
-// updates. An apply that calls pullgate recipe use or recipe update waits for
-// that lock, and it has a time limit. Then it takes the lock again and reads
-// again what it protects: fresh, and the state, where fresh may close the
-// question. The state, the folder tmp and the spool are safe meanwhile: only
-// pullgate update writes them, and it runs alone (lockRun). On Windows and
-// macOS the lock stays: only the update task waits for it there.
-func (u *Updater) offLock(st *State, fn func()) error {
-	if !waitForLock {
-		fn()
-		return nil
-	}
-	_ = u.lock.Close()
-	fn()
-	lock, err := state.Dir{Path: u.StateDir}.Lock(true)
-	if err != nil {
-		return err
-	}
-	u.lock = lock
-	if _, err := u.fresh(); err != nil {
-		return err
-	}
-	now, err := u.load()
-	if err != nil {
-		return err
-	}
-	*st = *now
-	return nil
 }
 
 // refuseChannels looks at the plugin of every channel, under the lock
@@ -748,40 +701,34 @@ func (u *Updater) approval(ctx context.Context, st *State, p *pending) (Result, 
 // level of the host. A refused decision writes nothing: the question
 // stays open.
 func (u *Updater) refusedUpdate(q *Question, a spool.Approval, ch string) string {
-	if why := u.noRight(q, a, ch); why != "" || len(a.Evidence) == 0 {
-		return why
-	}
-	// The level comes from the evidence alone.
-	rec, err := record(q)
-	if err == nil {
-		err = passkey.Check(u.Cfg.Signing.Relying(), u.Cfg.Credentials(ch, a.Approver), u.Counts, rec, a.Action, a.Evidence)
-	}
-	if err != nil {
-		return "the passkey signature is refused: " + err.Error()
-	}
-	return ""
-}
-
-// noRight is refusedUpdate without the check of a signature, which works
-// once: why this decision does not count with the config of now.
-func (u *Updater) noRight(q *Question, a spool.Approval, ch string) string {
+	why := ""
 	switch {
 	case a.Action != "apply" && a.Action != "skip":
-		return "the action is not one of the question's"
+		why = "the action is not one of the question's"
 	case u.noConfig || u.Cfg == nil || len(u.Cfg.Channels) == 0:
-		return "no approvers are loaded (listener.toml)"
+		why = "no approvers are loaded (listener.toml)"
+	default:
+		_, ok := u.Cfg.UpdateApprover(ch, a.Approver)
+		asked := slices.Contains(q.Channels, ch) || (len(q.Channels) == 0 && ch == u.Cfg.Channels[0].Name)
+		switch {
+		case !asked:
+			why = "the question was not sent on the channel " + ch
+		case !ok:
+			why = "the approver is not an [[approver]] of the channel " + ch + " with update = true"
+		case len(a.Evidence) == 0 && (q.Level == config.LevelSigned || u.Level == config.LevelSigned):
+			why = "the update needs the level signed, and the decision is chat (it has no passkey signature)"
+		case len(a.Evidence) > 0:
+			// The level comes from the evidence alone.
+			rec, err := record(q)
+			if err == nil {
+				err = passkey.Check(u.Cfg.Signing.Relying(), u.Cfg.Credentials(ch, a.Approver), u.Counts, rec, a.Action, a.Evidence)
+			}
+			if err != nil {
+				why = "the passkey signature is refused: " + err.Error()
+			}
+		}
 	}
-	_, ok := u.Cfg.UpdateApprover(ch, a.Approver)
-	asked := slices.Contains(q.Channels, ch) || (len(q.Channels) == 0 && ch == u.Cfg.Channels[0].Name)
-	switch {
-	case !asked:
-		return "the question was not sent on the channel " + ch
-	case !ok:
-		return "the approver is not an [[approver]] of the channel " + ch + " with update = true"
-	case len(a.Evidence) == 0 && (q.Level == config.LevelSigned || u.Level == config.LevelSigned):
-		return "the update needs the level signed, and the decision is chat (it has no passkey signature)"
-	}
-	return ""
+	return why
 }
 
 // decided acts on a decision that passed refusedUpdate, or tells that its
@@ -823,14 +770,7 @@ func (u *Updater) decided(ctx context.Context, st *State, a spool.Approval, ch s
 		u.reply(q.ID, "Refused: "+message.Code(q.Version)+" is not newer than "+message.Code(u.Version)+". pullgate never installs an older version from the channel.")
 		return ResFailed, nil
 	}
-	keys := u.Cfg.Credentials(ch, a.Approver)
-	return u.install(ctx, st, q, func() string {
-		why := u.noRight(q, a, ch)
-		if why == "" && !reflect.DeepEqual(keys, u.Cfg.Credentials(ch, a.Approver)) {
-			why = "the passkeys of the approver changed"
-		}
-		return why
-	})
+	return u.install(ctx, st, q)
 }
 
 // found is what install.sh --check-only found.
@@ -865,13 +805,7 @@ func (u *Updater) look(ctx context.Context, st *State, requested bool) (Result, 
 		u.Log.Info("the daily look for a new release is off ([updates] check = false)")
 		return ResNothing, nil
 	}
-	var f found
-	if err := u.offLock(st, func() { f = u.checkRelease(ctx) }); err != nil {
-		if requested {
-			u.notice("Could not look for a new release: " + message.Code(err.Error()) + "." + logHint)
-		}
-		return "", err
-	}
+	f := u.checkRelease(ctx)
 	now := u.now()
 	badProxy := errors.As(f.Err, &sourcegithub.BadProxy{})
 	if !badProxy && !st.ProxyNote.IsZero() {

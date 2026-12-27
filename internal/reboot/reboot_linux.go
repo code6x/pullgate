@@ -834,14 +834,13 @@ func (c *capBuf) Write(p []byte) (int, error) {
 // the caller closes the locks and reboots nothing. It makes the lock file
 // of an instance that never ran, so the first run of it waits too.
 // The lock of the adds comes first. When it holds the lock of the
-// updates, it tries the locks of the adds and of a running update again when
-// they had no file, and lists the instances again: an add or an update that
-// started, or an instance that an add or a bootstrap finished while root
-// waited, is locked too. It never waits for an instance, an add or a running
-// update while it holds another lock: it lets every lock go, and starts again.
-// The apply of a config instance holds its own lock and waits for the other
-// instances, and an add and an update wait for the lock of the updates, so
-// each could wait for the other.
+// updates, it tries the lock of the adds again when it had no file, and
+// lists the instances again: an add that started, or an instance that an add or
+// a bootstrap finished while root waited, is locked too. It never waits
+// for an instance or an add while it holds another lock: it lets every lock
+// go, and starts again. The apply of a config instance holds its own lock
+// and waits for the other instances, and an add waits for the lock of the
+// updates, so each could wait for the other.
 func (r *Rebooter) lockAll(ctx context.Context) ([]*os.File, string) {
 	until := time.Now().Add(durOr(r.LockWait, DefaultLockWait))
 	for {
@@ -860,8 +859,8 @@ func (r *Rebooter) lockAll(ctx context.Context) ([]*os.File, string) {
 	}
 }
 
-// lockOnce is one try of lockAll. again is true when an instance, an add or
-// an update is busy while it holds another lock, and there is time left.
+// lockOnce is one try of lockAll. again is true when an instance or an add
+// is busy while it holds another lock, and there is time left.
 func (r *Rebooter) lockOnce(ctx context.Context, until time.Time) (locks []*os.File, why string, again bool) {
 	type part struct{ dir, what string }
 	held := map[string]bool{} // the folders whose lock it holds
@@ -937,15 +936,10 @@ func (r *Rebooter) lockOnce(ctx context.Context, until time.Time) (locks []*os.F
 		return ""
 	}
 	adds := func() string { return lock(part{spool.AddName, "an add of an instance"}, false) }
-	// An update holds this one also while it waits for the network without the
-	// lock of the updates.
-	update := func() string { return lock(part{state.UpdateRun, "an update of pullgate"}, false) }
 	for _, step := range []func() string{
 		adds,
 		instances,
-		update,
 		func() string { return lock(part{spool.SelfName, "an update of pullgate"}, false) },
-		update,
 		adds,
 		instances,
 		func() string { return lock(part{state.HostDirName, "the host check"}, false) },

@@ -34,8 +34,9 @@ type Update struct {
 	// whose recipe came from another source than a GitHub URL. nil: such
 	// an instance is refused.
 	SourceFor func(id string) (source.Caller, error)
-	// Setup is for the lock of the updates only: StateDir, UID, Command, and
-	// the program (Binary, Self, WasInstalled). nil: no lock (tests).
+	// Setup is for the lock of the updates only, so for a host with a config
+	// instance: StateDir, UID, Command, and the program (Binary, Self,
+	// WasInstalled). nil: no lock (tests).
 	Setup *Setup
 }
 
@@ -125,13 +126,20 @@ func (u *Update) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return o.withUpdateLock(ctx, func() error { return u.write(o, c.Path, rp, rec, src, rr) })
+	write := func() error { return u.write(o, c.Path, rp, rec, src, rr) }
+	if config.HostConfigOff() != nil {
+		// No config instance writes these files. So it does not wait: pullgate
+		// update holds that lock while it waits for the network, and the apply
+		// that calls this has a time limit.
+		return write()
+	}
+	return o.withUpdateLock(ctx, write)
 }
 
 // write writes the new config and the new record, over those that Run read. A
 // config that somebody else changed in the meantime, for example the apply of
-// the config instance after a tap, is not touched. The caller holds the lock
-// of the updates.
+// the config instance after a tap, is not touched. With a config instance the
+// caller holds the lock of the updates.
 func (u *Update) write(o *Options, path, rp string, rec *recipe.InstanceRecord, src recipe.Source, rr *recipeRun) error {
 	if now, err := recipe.ReadInstanceRecord(rp); err != nil || *now != *rec {
 		return changedMeanwhile(rp)

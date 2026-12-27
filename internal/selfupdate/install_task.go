@@ -41,9 +41,8 @@ func (u *Updater) agentFile() string { return filepath.Join(u.StateDir, "agent.j
 // install is the part of an approved update that the agent does: it gets
 // the files of q again, checks them again, stages the new binary and a
 // copy of the old one in the protected state folder, and starts the
-// update task. The agent cannot do the rest: it must stop for it. It keeps the
-// lock of the updates, so it does not ask again if the tap counts.
-func (u *Updater) install(ctx context.Context, st *State, q *Question, _ func() string) (Result, error) {
+// update task. The agent cannot do the rest: it must stop for it.
+func (u *Updater) install(ctx context.Context, st *State, q *Question) (Result, error) {
 	ip := &InProgress{Version: q.Version, From: u.Version, Started: u.now(), Question: q.ID}
 	st.InProgress = ip
 	if err := u.save(st); err != nil {

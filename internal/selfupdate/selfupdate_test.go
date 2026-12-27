@@ -142,7 +142,6 @@ type rig struct {
 	// listenerDown: the listener is not active after its restart, while
 	// the binary says it is this version.
 	listenerDown string
-	onGet        func() // called once, when the release server gets a request
 }
 
 const installed = "0.2.0"
@@ -197,10 +196,6 @@ func newRig(t *testing.T) *rig {
 	// The fake GitHub of source-github (DESIGN.md section 31): the files
 	// of WEB/github.com, and the API of WEB/api.github.com under /api/v3.
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
-		if do := r.onGet; do != nil {
-			r.onGet = nil
-			do()
-		}
 		p := filepath.Join(r.web, "github.com", filepath.FromSlash(q.URL.Path))
 		if rest, ok := strings.CutPrefix(q.URL.Path, "/api/v3/"); ok {
 			p = filepath.Join(r.web, "api.github.com", filepath.FromSlash(rest))
