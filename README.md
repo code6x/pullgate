@@ -999,11 +999,12 @@ into the folder too: a folder that differs is a change back.
 | a new person or a new chat, another name for a person, or `reboot = true` for a person | as root on the host: `pullgate host-config pair --commit SHA`, with this person; then `pullgate status host-config --ask-again`, and an approver of now taps Apply |
 | another account for a person with a passkey | `pullgate approver remove` and `pullgate approver add` on the host; then copy `listener.toml` into the folder |
 | `mode = "auto"` | root adds the instance to `allow_auto` in `[config]` on the host |
-| for an instance in `auto` mode: a change of its gate, or of a plugin that it can use (a sink, a source, a verifier) | change it on the host by hand, then copy the file into the folder; or root adds the instance to `allow_auto`, and then a tap is enough |
+| for an instance in `auto` mode: a change of its gate | change it on the host by hand, then copy the file into the folder; or root adds the instance to `allow_auto`, and then a tap is enough |
 | a `[watch]` that keeps none of its patterns | root adds the instance to `allow_empty_watch` |
 | `[host_check]` weaker or off | root sets `allow_host_check_off = true` |
 | a new sink, or another plugin or setting for one, when it has a `secret_file` (or `[github]`), or its plugin is not one of pullgate or gets a secret in another sink | root adds the same sink on the host first; then copy it into the folder |
-| in `plugins.toml`: a new version or another change of the plugin of such a sink, or another plugin with its user | root changes `plugins.toml` on the host first, then copy it into the folder; or give the other plugin a user of its own |
+| a new source or `base` in `allow` of a manager, for a release source that is not one of pullgate | root adds the same entry on the host first; then copy it into the folder |
+| anything in `plugins.toml`, or another `check_user` | no commit names a system user. Root makes the user, puts the program there and changes the file on the host; then copy it into the folder. After you remove a sink, remove its secret file by hand too |
 | a channel, a passkey, `[updates]`, `[add]`, `[reboot]`, a lower `approval_level`, the config instance itself | change it on the host by hand; after an edit of `listener.toml`, also run `pullgate listener accept` |
 | a new or removed instance, another recipe | `/add`, a manager or `pullgate recipe update` on the host; then copy the result into the folder |
 

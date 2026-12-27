@@ -351,8 +351,8 @@ func TestDecideRefuses(t *testing.T) {
 			delete(h.files, "config-repo.known_hosts")
 		}, "does not remove one yet"},
 		"another recipe":        {nil, func(h *host) { h.edit("example-app.recipe.toml", strings.Repeat("0", 64), strings.Repeat("1", 64)) }, "names another recipe"},
-		"a shared check user":   {nil, func(h *host) { h.edit("config-repo.toml", "pullgate-check-config-repo", "pullgate-check-host-config") }, "not a user of its own"},
-		"check as another user": {nil, func(h *host) { h.edit("config-repo.toml", "pullgate-check-config-repo", "example-user") }, "not a user of its own"},
+		"a shared check user":   {nil, func(h *host) { h.edit("config-repo.toml", "pullgate-check-config-repo", "pullgate-check-host-config") }, "Only root names a system user"},
+		"check as another user": {nil, func(h *host) { h.edit("config-repo.toml", "pullgate-check-config-repo", "example-user") }, "Only root names a system user"},
 		"a drift command": {nil, func(h *host) {
 			h.edit("config-repo.toml", "check_user", "drift = [\"/usr/local/lib/config-repo/drift.sh\"]\ncheck_user")
 		}, "drift is new or removed"},
@@ -365,7 +365,7 @@ func TestDecideRefuses(t *testing.T) {
 		"fewer notices": {hostCheck, func(h *host) {
 			h.edit("listener.toml", "heartbeat_url_file", "notices_per_day = 1\nheartbeat_url_file")
 		}, "fewer notices"},
-		"the check user of another": {nil, func(h *host) { h.edit("config-repo.toml", "pullgate-check-config-repo", "pullgate-check-example-app") }, "not a user of its own"},
+		"the check user of another": {nil, func(h *host) { h.edit("config-repo.toml", "pullgate-check-config-repo", "pullgate-check-example-app") }, "Only root names a system user"},
 		"signed for another only": {func(h *host) { signed(h, "") }, func(h *host) {
 			h.files["config-repo.toml"] = append([]byte("approval_level = \"signed\"\n"), h.files["config-repo.toml"]...)
 		}, "but the config instance host-config has not"},
@@ -378,33 +378,16 @@ func TestDecideRefuses(t *testing.T) {
 		"a token file": {nil, func(h *host) {
 			h.edit("config-repo.toml", "", "\n[github]\nrepository = \"example-org/config-repo\"\nenvironment = \"example\"\ntoken_file = \""+h.Etc+"/bot-token\"\n")
 		}, "is not a [[sink]] of this host yet"},
-		"another user for a secret":    {func(h *host) { ownSink(h, h.Etc+"/example-secret") }, func(h *host) { h.edit("plugins.toml", `user = "example-sink"`, `user = "other-sink"`) }, "a plugin that can read"},
-		"another program for a secret": {func(h *host) { ownSink(h, h.Etc+"/example-secret") }, func(h *host) { h.edit("plugins.toml", strings.Repeat("0", 64), strings.Repeat("1", 64)) }, "a plugin that can read"},
-		"a plugin with the user of a secret": {func(h *host) { ownSink(h, h.Etc+"/example-secret") }, func(h *host) {
-			h.edit("plugins.toml", "", strings.ReplaceAll(ownPlugin, "sink-example", "sink-other"))
-		}, "a user that can read"},
-		"one operation as the user of a secret": {func(h *host) {
-			ownSink(h, h.Etc+"/example-secret")
-			h.both("plugins.toml", "", strings.NewReplacer("sink-example", "sink-other", "example-sink", "other-sink").Replace(ownPlugin))
-		}, func(h *host) {
-			h.edit("plugins.toml", `user = "other-sink"`, "user = \"other-sink\"\nusers = { publish = \"example-sink\" }")
-		}, "a user that can read"},
-		"a plugin of a sink in auto": {func(h *host) {
-			ownSink(h, "")
-			h.both("config-repo.toml", `mode = "ask"`, `mode = "auto"`)
-		}, func(h *host) { h.edit("plugins.toml", "lib/sink-example", "lib/sink-other") }, "config-repo.toml names it"},
-		"the source of a recipe in auto": {func(h *host) {
+		"another user for a plugin":     {func(h *host) { ownSink(h, h.Etc+"/example-secret") }, func(h *host) { h.edit("plugins.toml", `user = "example-sink"`, `user = "other-sink"`) }, "Its user may own a secret file"},
+		"another program for a plugin":  {func(h *host) { ownSink(h, h.Etc+"/example-secret") }, func(h *host) { h.edit("plugins.toml", strings.Repeat("0", 64), strings.Repeat("1", 64)) }, "Its user may own a secret file"},
+		"another user for an operation": {fromSource, func(h *host) { h.edit("plugins.toml", "", "users = { describe = \"example-user\" }\n") }, "Its user may own a secret file"},
+		"a new plugin":                  {nil, func(h *host) { h.files["plugins.toml"] = []byte(verifierPlugin) }, "Its user may own a secret file"},
+		"a plugin less":                 {func(h *host) { withPlugins(h, verifierPlugin) }, func(h *host) { delete(h.files, "plugins.toml") }, "Its user may own a secret file"},
+		"another source beside allow_auto": {func(h *host) {
+			h.both(own+".toml", "[config]\n", "[config]\nallow_auto = [\"example-app\"]\n")
 			fromSource(h)
 			h.both("example-app.toml", `mode = "ask"`, `mode = "auto"`)
-		}, func(h *host) { h.edit("plugins.toml", "lib/source-folder", "lib/source-other") }, "example-app.recipe.toml names it"},
-		"a verifier beside an instance in auto": {func(h *host) {
-			withPlugins(h, verifierPlugin)
-			h.both("config-repo.toml", `mode = "ask"`, `mode = "auto"`)
-		}, func(h *host) { h.edit("plugins.toml", strings.Repeat("0", 64), strings.Repeat("1", 64)) }, "any command can use it"},
-		"a verifier less beside an instance in auto": {func(h *host) {
-			withPlugins(h, verifierPlugin)
-			h.both("config-repo.toml", `mode = "ask"`, `mode = "auto"`)
-		}, func(h *host) { h.edit("plugins.toml", verifierPlugin, "") }, "any command can use it"},
+		}, func(h *host) { h.edit("plugins.toml", "lib/source-folder", "lib/source-other") }, "Its user may own a secret file"},
 		"another address for a secret in settings": {func(h *host) {
 			withPlugins(h, ownPlugin)
 			h.both("config-repo.toml", "", ownSinkText+"[sink.settings]\nurl = \"https://hooks.example.com\"\ntoken_file = \"/etc/pullgate/example-token\"\n")
@@ -427,20 +410,15 @@ func TestDecideRefuses(t *testing.T) {
 		"one more sink of a plugin with a secret": {func(h *host) { ownSink(h, h.Etc+"/example-secret") }, func(h *host) {
 			h.edit("example-app.toml", "", ownSinkText+"[sink.settings]\nurl = \"https://other.example.com\"\n")
 		}, "is not a [[sink]] of this host yet"},
-		"another program for a secret in settings": {func(h *host) {
-			withPlugins(h, ownPlugin)
-			h.both("config-repo.toml", "", ownSinkText+"[sink.settings]\ntoken_file = \"/etc/pullgate/example-token\"\n")
-		}, func(h *host) { h.edit("plugins.toml", strings.Repeat("0", 64), strings.Repeat("1", 64)) }, "a plugin that can read"},
-		"a plugin with the user of a secret in settings": {func(h *host) {
-			withPlugins(h, ownPlugin)
-			h.both("config-repo.toml", "", ownSinkText+"[sink.settings]\ntoken_file = \"/etc/pullgate/example-token\"\n")
-		}, func(h *host) {
-			h.edit("plugins.toml", "", strings.ReplaceAll(ownPlugin, "sink-example", "sink-other"))
-		}, "a user that can read"},
 		"a shipped plugin": {nil, func(h *host) {
 			h.files["plugins.toml"] = []byte(strings.ReplaceAll(ownPlugin, "example.tools/sink-example", "code6x.pullgate/sink-github"))
-		}, "a plugin that pullgate ships"},
-		"add from the chat": {nil, func(h *host) { h.edit("listener.toml", "", addText) }, "[add]"},
+		}, "Its user may own a secret file"},
+		"another address for a source": {manager, func(h *host) { h.edit("config-repo.toml", "https://files.example.com", "https://other.example.com") }, "which could go to another address"},
+		"one more address for a source": {manager, func(h *host) {
+			h.edit("config-repo.toml", "[[instances.allow]]", "[[instances.allow]]\nrepo = \"example-org/other\"\nsource = \"example.tools/source-folder\"\nbase = \"https://other.example.com\"\n[[instances.allow]]")
+		}, "which could go to another address"},
+		"a first entry for a source": {noEntry, func(h *host) { h.edit("config-repo.toml", "[instances]\n", allowText) }, "which could go to another address"},
+		"add from the chat":          {nil, func(h *host) { h.edit("listener.toml", "", addText) }, "[add]"},
 		"one more recipe to add": {func(h *host) { h.both("listener.toml", "", addText) }, func(h *host) {
 			h.edit("listener.toml", "telegram_allow = [", `telegram_allow = [{ repo = "example-org/other" }, `)
 		}, "[add]"},
@@ -572,6 +550,24 @@ func fromSource(h *host) {
 	}
 	h.files["example-app.recipe.toml"] = b
 	h.commit()
+}
+
+const allowText = "[instances]\n[[instances.allow]]\nrepo = \"example-org/example-recipe\"\nsource = \"example.tools/source-folder\"\nbase = \"https://files.example.com\"\n"
+
+// noEntry: config-repo is a manager that allows no project, and the catalog has a
+// release source.
+func noEntry(h *host) {
+	h.t.Helper()
+	fromSource(h)
+	h.both("config-repo.toml", "[repo]\n", "[repo]\ndir = \"manager\"\n")
+	h.both("config-repo.toml", "", "\n[instances]\n")
+}
+
+// manager: config-repo is a manager with a release source of the catalog.
+func manager(h *host) {
+	h.t.Helper()
+	noEntry(h)
+	h.both("config-repo.toml", "[instances]\n", allowText)
 }
 
 const ownSinkText = "\n[[sink]]\nname = \"example\"\nplugin = \"example.tools/sink-example\"\n"
@@ -756,27 +752,20 @@ func TestDecideAllows(t *testing.T) {
 		}, func(h *host) {
 			h.edit("listener.toml", `id = "987654321"`, "id = \"987654321\"\nupdate = true")
 		}, `.update: not set → true`},
-		"an approver less":      {two, func(h *host) { h.edit("listener.toml", second, "") }, `approver["second-admin" on "telegram"].name: "second-admin" → not set`},
-		"a plugin with no sink": {nil, func(h *host) { h.files["plugins.toml"] = []byte(ownPlugin) }, "GATE plugins.toml: plugin"},
+		"an approver less": {two, func(h *host) { h.edit("listener.toml", second, "") }, `approver["second-admin" on "telegram"].name: "second-admin" → not set`},
 		"the same sink once more": {func(h *host) { ownSink(h, h.Etc+"/example-secret") }, func(h *host) {
 			h.edit("example-app.toml", "", ownSinkText+"secret_file = \""+h.Etc+"/example-secret\"\n")
 		}, "GATE example-app.toml: sink"},
 		"a secret sink with summary": {ghSink, func(h *host) {
 			h.edit("config-repo.toml", "name = \"deployments\"\n", "name = \"deployments\"\nsummary = true\n")
 		}, "summary: not set → true"},
-		"a host check":                  {nil, func(h *host) { h.edit("listener.toml", "", hostCheckText(h)) }, "GATE listener.toml: host_check"},
-		"the source of a recipe in ask": {fromSource, func(h *host) { h.edit("plugins.toml", "lib/source-folder", "lib/source-other") }, "GATE plugins.toml: plugin"},
-		"a new verifier beside an instance in auto": {func(h *host) { h.both("config-repo.toml", `mode = "ask"`, `mode = "auto"`) }, func(h *host) {
-			h.files["plugins.toml"] = []byte(verifierPlugin)
-		}, "GATE plugins.toml: plugin"},
-		"a plugin with a user of its own": {func(h *host) { ownSink(h, h.Etc+"/example-secret") }, func(h *host) {
-			h.edit("plugins.toml", "", strings.NewReplacer("sink-example", "sink-other", "example-sink", "other-sink").Replace(ownPlugin))
-		}, "GATE plugins.toml: plugin"},
-		"the source of a recipe in allow_auto": {func(h *host) {
-			rule(`allow_auto = ["example-app"]`)(h)
-			fromSource(h)
-			h.both("example-app.toml", `mode = "ask"`, `mode = "auto"`)
-		}, func(h *host) { h.edit("plugins.toml", "lib/source-folder", "lib/source-other") }, "GATE plugins.toml: plugin"},
+		"a host check": {nil, func(h *host) { h.edit("listener.toml", "", hostCheckText(h)) }, "GATE listener.toml: host_check"},
+		"one more project of a source": {manager, func(h *host) {
+			h.edit("config-repo.toml", "", strings.Replace(strings.TrimPrefix(allowText, "[instances]\n"), "example-recipe", "other-recipe", 1))
+		}, "GATE config-repo.toml: instances.allow"},
+		"one more project of the shipped source": {manager, func(h *host) {
+			h.edit("config-repo.toml", "", "[[instances.allow]]\nrepo = \"example-org/other-recipe\"\n")
+		}, "GATE config-repo.toml: instances.allow"},
 		"another branch": {nil, func(h *host) { h.edit("config-repo.toml", `branch = "main"`, `branch = "next"`) }, `GATE config-repo.toml: repo.branch: "main" → "next"`},
 		"a wider watch":  {nil, func(h *host) { h.edit("config-repo.toml", `"policy/**"`, `"policy/**", "more/**"`) }, "watch.paths"},
 	} {

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"os/user"
 	"reflect"
 	"slices"
 	"strconv"
@@ -17,7 +16,6 @@ import (
 	"github.com/code6x/pullgate/internal/hostfolder"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/plugin"
-	"github.com/code6x/pullgate/internal/sink"
 )
 
 // Plan is what a commit changes on this host.
@@ -55,13 +53,12 @@ func Decide(v *View, files map[string][]byte, sha string) (*Plan, []error) {
 	d.channels()
 	d.levels()
 	d.eachInstance()
-	d.autoPlugins()
 	if err := checkLevels(cur, v.Instance, v.Options.SameUserOK); err != nil {
 		d.errs = append(d.errs, ofCommit(err)...)
 	}
 	d.hostCheck()
 	d.sinks()
-	d.secretUsers()
+	d.sources()
 	p := &Plan{Write: map[string][]byte{}, Old: old, New: cur}
 	var err error
 	if p.Changes, err = d.changes(); err != nil {
@@ -92,61 +89,6 @@ func Decide(v *View, files map[string][]byte, sha string) (*Plan, []error) {
 		return nil, d.errs
 	}
 	return p, nil
-}
-
-// use is a place of the config that names a plugin.
-type use struct{ plugin, file, key string }
-
-// uses are all places of a folder that name a plugin of the catalog
-// (TestUses looks that no key is missing). [promotion] names a sink of its own
-// instance, and [github] is a sink. The verifiers have no place: a command
-// names one (pullgate recipe fetch --verifier), as it can name a source.
-func uses(f *hostfolder.Folder) []use {
-	var out []use
-	for _, c := range f.Listener.Channels {
-		out = append(out, use{c.Plugin, hostfolder.ListenerFile, "channel.plugin"})
-	}
-	for i := range f.Instances {
-		in := &f.Instances[i]
-		file := in.Name + ".toml"
-		for _, s := range in.Config.Sinks {
-			out = append(out, use{s.Plugin, file, "sink.plugin"})
-		}
-		if m := in.Config.Instances; m != nil {
-			for _, a := range m.Allow {
-				out = append(out, use{a.SourceID(), file, "instances.allow.source"})
-			}
-		}
-		if in.Recipe != nil {
-			out = append(out, use{in.Recipe.Src.SourceID(), in.Name + hostfolder.RecipeSuffix, "source"})
-		}
-	}
-	return out
-}
-
-// autoPlugins: what a plugin does or says may decide what an instance in auto
-// mode applies, with no later tap. So a plugin that such an instance names
-// stays as it is, and so does each one that root runs for a command: a release
-// source and a verifier.
-func (d *decider) autoPlugins() {
-	for _, n := range d.auto {
-		names := map[string]string{}
-		for _, u := range uses(d.old) {
-			if u.file == n+".toml" || u.file == n+hostfolder.RecipeSuffix {
-				names[u.plugin] = u.file + " names it"
-			}
-		}
-		for i := range d.old.Catalog.Plugins {
-			e := &d.old.Catalog.Plugins[i]
-			why := names[e.ID]
-			if why == "" && e.Type != sink.Type && e.Type != plugin.ChannelType {
-				why = "root runs it, and any command can use it"
-			}
-			if why != "" && !reflect.DeepEqual(e, d.cur.Catalog.Find(e.ID)) {
-				d.refuse("%s changes or removes %s (%s), and the instance %s is in mode = \"auto\": the plugin may decide what is applied there with no tap. "+byHand+".\nOr set mode = \"ask\" in %s.toml first, or let root add %q to allow_auto of [config] in %s.toml on the host", plugin.File, e.ID, why, n, n, n, d.v.Instance)
-			}
-		}
-	}
 }
 
 type decider struct {
@@ -264,17 +206,8 @@ func (d *decider) paired(channel, id string) bool {
 }
 
 // channels: the chat of a channel may change to the private chat of a paired
-// approver. Nothing else of a channel changes (keys), and not its plugin.
+// approver. Nothing else of a channel changes (keys).
 func (d *decider) channels() {
-	fixed := []string{}
-	for _, e := range plugin.Builtins {
-		fixed = append(fixed, e.ID)
-	}
-	for _, u := range uses(d.old) {
-		if u.file == hostfolder.ListenerFile && !slices.Contains(fixed, u.plugin) {
-			fixed = append(fixed, u.plugin)
-		}
-	}
 	b := d.cur.Listener
 	for _, x := range d.old.Listener.Channels {
 		i := slices.IndexFunc(b.Channels, func(y config.Channel) bool { return y.Name == x.Name })
@@ -285,11 +218,6 @@ func (d *decider) channels() {
 		chat := strconv.FormatInt(id, 10)
 		if _, ok := b.UpdateApprover(x.Name, chat); id <= 0 || !ok || !d.paired(x.Name, chat) {
 			d.refuse("the channel %s has another chat_id. One tap must not send the questions to a chat that is not paired. Fix: use the private chat of an [[approver]] with update = true, and as root on the host run pullgate host-config pair --commit %s --channel %s from that account, then pullgate status %s --ask-again.\nFor a group: "+strings.TrimPrefix(byHand, "Fix: "), x.Name, d.sha, x.Name, d.v.Instance)
-		}
-	}
-	for _, id := range fixed {
-		if !reflect.DeepEqual(d.old.Catalog.Find(id), d.cur.Catalog.Find(id)) {
-			d.refuse("%s changes %s, a plugin that pullgate ships or that a channel uses. "+byHand, plugin.File, id)
 		}
 	}
 }
@@ -328,13 +256,7 @@ func (d *decider) eachInstance() {
 			d.refuse("%s.toml: [watch] paths keeps no pattern that the host has, so what was watched gets no warning. Fix: keep one of them, or let root add %q to allow_empty_watch of [config] in %s.toml on the host", in.Name, in.Name, d.v.Instance)
 		}
 		if u := b.Commands.CheckUser; u != a.Commands.CheckUser {
-			// Its commands run before a tap.
-			// The rest is a plain name: the next error puts it in a command.
-			if rest, ok := strings.CutPrefix(u, "pullgate-check-"); !ok || !config.ValidName(rest) || d.otherHas(in.Name, u) {
-				d.refuse("%s.toml: check_user %q is not a user of its own. The check runs before a tap, and could change what the question of another instance shows. Fix: use pullgate-check-%s", in.Name, u, in.Name)
-			} else if _, err := user.Lookup(u); err != nil && !d.v.Options.SameUserOK {
-				d.refuse("%s.toml: there is no user %s on this host. Fix: as root run useradd --system --no-create-home --shell /usr/sbin/nologin %s", in.Name, u, u)
-			}
+			d.refuse("%s.toml: check_user is %q, and %q on the host. Only root names a system user: the host does not know if a user had a plugin, a channel or another check before, and a file of that time may still be there for it to read. "+byHand, in.Name, u, a.Commands.CheckUser)
 		}
 		for k, c := range map[string][2][]string{"drift": {a.Commands.Drift, b.Commands.Drift}, "reboot": {a.Commands.Reboot, b.Commands.Reboot}} {
 			if (len(c[0]) == 0) != (len(c[1]) == 0) {
@@ -342,19 +264,6 @@ func (d *decider) eachInstance() {
 			}
 		}
 	}
-}
-
-// otherHas: an instance other than name has this check user, on the host or
-// in the commit.
-func (d *decider) otherHas(name, checkUser string) bool {
-	for _, f := range []*hostfolder.Folder{d.old, d.cur} {
-		for i := range f.Instances {
-			if in := &f.Instances[i]; in.Name != name && in.Config.Commands.CheckUser == checkUser {
-				return true
-			}
-		}
-	}
-	return false
 }
 
 func (d *decider) hostCheck() {
@@ -386,36 +295,28 @@ func secretOf(f *hostfolder.Folder, s config.Sink) string {
 	return ""
 }
 
-// secrets are the plugins of the sinks of the host that can read a secret, and
-// the users of these plugins, each with what it can read.
-func (d *decider) secrets() (plugins, users map[string]string) {
-	plugins, users = map[string]string{}, map[string]string{}
+// secrets are the plugins of the sinks of the host that can read a secret, each
+// with what it can read.
+func (d *decider) secrets() map[string]string {
+	plugins := map[string]string{}
 	for i := range d.old.Instances {
 		for _, s := range d.old.Instances[i].Config.Sinks {
-			what := secretOf(d.old, s)
-			if what == "" {
-				continue
-			}
-			plugins[s.Plugin] = what
-			for _, u := range usersOf(d.old.Catalog.Find(s.Plugin)) {
-				users[u] = what
+			if what := secretOf(d.old, s); what != "" {
+				plugins[s.Plugin] = what
 			}
 		}
 	}
-	// root reads every file; a new program of root is what the tap decides about.
-	delete(users, "root")
-	return plugins, users
+	return plugins
 }
 
 // sinks: a secret of the host goes only where it went before. The settings
 // of the sink are in the commit, the secret is on the host, and only the
 // plugin knows which setting is an address. So a sink that can read a secret,
 // or whose plugin gets one in another sink, needs the same one on the host:
-// the file, the plugin and the settings (and secretUsers keeps the plugin as
-// it is). A file that no sink has is not free: it may be the secret of a
-// channel, or a key.
+// the file, the plugin and the settings. A file that no sink has is not free:
+// it may be the secret of a channel, or a key.
 func (d *decider) sinks() {
-	gets, _ := d.secrets()
+	gets := d.secrets()
 	for i := range d.cur.Instances {
 		in := &d.cur.Instances[i]
 		for _, s := range in.Config.Sinks {
@@ -440,39 +341,30 @@ func (d *decider) bound(s config.Sink) bool {
 	return false
 }
 
-// secretUsers: the user of a sink owns its secret file, so each program that
-// runs as this user can read it. A commit neither changes a plugin that can
-// read a secret, nor adds or changes another plugin with its user.
-func (d *decider) secretUsers() {
-	gets, reads := d.secrets()
-	for i := range d.cur.Catalog.Plugins {
-		e := &d.cur.Catalog.Plugins[i]
-		if reflect.DeepEqual(d.old.Catalog.Find(e.ID), e) {
-			continue
-		}
-		if what := gets[e.ID]; what != "" {
-			d.refuse("%s changes %s, a plugin that can read %s, so it could go to another address. "+byHand, plugin.File, e.ID, what)
-			continue
-		}
-		for _, u := range usersOf(e) {
-			if what := reads[u]; what != "" {
-				d.refuse("%s: the plugin %s is new or changes, and it runs as %s, a user that can read %s. Fix: give the plugin a user of its own, or change it on the host as root", plugin.File, e.ID, u, what)
+// sources: a release source that pullgate does not ship may have a token too,
+// and base is the address that it asks. So an [[instances.allow]] entry with
+// one needs an entry of the host with the same source and base.
+func (d *decider) sources() {
+	type address struct{ source, base string }
+	has := map[address]bool{}
+	for i := range d.old.Instances {
+		if m := d.old.Instances[i].Config.Instances; m != nil {
+			for _, a := range m.Allow {
+				has[address{a.SourceID(), a.SourceBase()}] = true
 			}
 		}
 	}
-}
-
-// usersOf are the users of the operations of a plugin.
-func usersOf(e *plugin.Entry) []string {
-	if e == nil {
-		return nil
+	for i := range d.cur.Instances {
+		in := &d.cur.Instances[i]
+		if in.Config.Instances == nil {
+			continue
+		}
+		for _, a := range in.Config.Instances.Allow {
+			if e := d.cur.Catalog.Find(a.SourceID()); (e == nil || !e.Builtin) && !has[address{a.SourceID(), a.SourceBase()}] {
+				d.refuse("%s.toml: [instances] allow names the source %s with the base %s, and no entry of this host has the same two. The plugin may have a token, which could go to another address. "+byHand, in.Name, a.SourceID(), a.SourceBase())
+			}
+		}
 	}
-	users := slices.Collect(maps.Values(e.Users))
-	if e.User != "" { // else each operation has its own
-		users = append(users, e.User)
-	}
-	slices.Sort(users)
-	return slices.Compact(users)
 }
 
 // changes is the difference between the host and what it has after the

@@ -35,6 +35,7 @@ var (
 	passkeys    = decision{onlyRoot, "A passkey signs what a chat cannot", "Fix: use pullgate approver add or remove on the host, then copy its " + hostfolder.ListenerFile}
 	reboots     = decision{onlyRoot, "It is the command and the notice of /reboot", ""}
 	adds        = decision{onlyRoot, "It says which recipes a message in the chat may add", ""}
+	plugins     = decision{onlyRoot, "Its user may own a secret file, also after the plugin is gone, and root puts its program on the host", ""}
 	configBlock = decision{onlyRoot, "A host has one config instance, and root makes it", "Fix: remove the block"}
 )
 
@@ -98,22 +99,18 @@ var fields = map[string]map[string]decision{
 		"spool_dir":  oldKey,
 		"state_file": oldKey,
 	},
-	// channels: not the plugin of a channel, and not one that pullgate ships.
-	// secretUsers: not one that gets a secret, or has the user of one.
-	// autoPlugins: not one that an instance in auto mode names, and no release
-	// source or verifier while there is such an instance.
 	plugin.File: {
-		"plugin.id":           {who: rule},
-		"plugin.type":         {who: rule},
-		"plugin.path":         {who: rule},
-		"plugin.args":         {who: rule},
-		"plugin.version":      {who: rule},
-		"plugin.sha256":       {who: rule},
-		"plugin.timeout":      {who: rule},
-		"plugin.output_limit": {who: rule},
-		"plugin.user":         {who: rule},
-		"plugin.users":        {who: rule},
-		"plugin.env":          {who: rule},
+		"plugin.id":           plugins,
+		"plugin.type":         plugins,
+		"plugin.path":         plugins,
+		"plugin.args":         plugins,
+		"plugin.version":      plugins,
+		"plugin.sha256":       plugins,
+		"plugin.timeout":      plugins,
+		"plugin.output_limit": plugins,
+		"plugin.user":         plugins,
+		"plugin.users":        plugins,
+		"plugin.env":          plugins,
 	},
 	// In auto mode a tap is not enough for any of these with a GATE mark.
 	instanceFile: {
@@ -134,7 +131,7 @@ var fields = map[string]map[string]decision{
 		"commands.apply":            {who: tap},
 		"commands.health":           {who: tap},
 		"commands.summary_required": {who: tap},
-		"commands.check_user":       {who: rule}, // eachInstance
+		"commands.check_user":       {who: rule}, // eachInstance: never another one
 		"commands.check_timeout":    {who: tap},
 		"commands.apply_timeout":    {who: tap},
 		"commands.check_sandbox":    {who: tap},
@@ -178,8 +175,8 @@ var fields = map[string]map[string]decision{
 		"instances.allow.repo":            {who: tap},
 		"instances.allow.signer_workflow": {who: tap},
 		"instances.allow.min_version":     {who: tap},
-		"instances.allow.source":          {who: tap},
-		"instances.allow.base":            {who: tap},
+		"instances.allow.source":          {who: rule}, // sources
+		"instances.allow.base":            {who: rule},
 		"instances.test_server":           {who: rule}, // the folder check: never
 
 		"config.allow_auto":           configBlock,

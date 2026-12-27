@@ -2603,17 +2603,22 @@ new command is still root on the host; see *Left*):
   passkey, or a lower approval level;
 - change what the chat may do on the host: `[add]` (T40) and `[reboot]` (T39);
 - turn an instance to `auto`, or change a key of the gate of an instance that
-  is in `auto` mode, or a plugin that it can use (of a sink, the source of a
-  recipe, a verifier);
+  is in `auto` mode;
 - empty a watch list or replace all of it in one commit, or weaken the host
   check or its heartbeat;
 - add or change a sink that may get a secret, when no sink of the host has the
   same plugin, secret file and settings. A plugin that pullgate does not ship
-  always counts, because only it knows which files it reads; change the plugin
-  of such a sink, or run another plugin as its user (but not root); or run a
-  check as a user that other code uses;
-- change the config instance itself, which has these rules, `[updates]`, a
-  plugin that pullgate ships, or add and remove instances and recipes;
+  always counts, because only it knows which files it reads. The same for an
+  `allow` entry of a manager with a release source that pullgate does not ship
+  and another base;
+- name a system user: change `plugins.toml` or a `check_user`. The secret file
+  of a sink stays on the host when the sink and its plugin go, and so does its
+  user. Else one commit could remove them, and a later one give the user to a
+  check, which runs code of a commit before a tap, or to another plugin. The
+  host cannot know who had a user before, so it does not try: only root names
+  users, by hand;
+- change the config instance itself, which has these rules, `[updates]`, or add
+  and remove instances and recipes;
 - change a key that has no decision in pullgate's own table of all keys
   (DESIGN.md section 38). A new key is refused until somebody decides.
 
@@ -2649,15 +2654,15 @@ When the host crashes just after `health` passed, the new config stays: it is
 whole and checked, and the instance pauses until a person looked.
 
 *Left.* The tap is still what decides about the rest: a commit can name another
-command or plugin that runs as root (which can read each secret of the host),
-another `url` of an instance in `ask` mode, a new
-plugin, or a wider `allow`. Each has its `⚠ GATE` line; the owner must read
+command that runs as root (which can read each secret of the host),
+another `url` of an instance in `ask` mode, or a wider `allow`. Each has its `⚠ GATE` line; the owner must read
 it. One approver can remove another one, or give them `update = true`, with one
 tap. A line for a key that does not guard the gate starts with `⚠` too; the
 word `GATE` tells them apart. After a new `chat_id`, the message with the result
 may not arrive in the old chat.
-After a commit removed a sink, its secret file is still on the host, and a later
-commit may add a plugin with its user. So remove the file by hand too.
+After a commit removed a sink, its secret file is still on the host. No commit
+gives its user another program, but root can by mistake. So remove the file by
+hand too, and the user when no plugin has it.
 Two commits, one after the other, can replace a watch list: the first adds a
 pattern, the second removes the old ones. Each has its tap and its `⚠ GATE`
 line with the old and the new list.
