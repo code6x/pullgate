@@ -47,9 +47,9 @@ These rules come from issue #1. Each one has tests (section 14).
    catalog `/etc/pullgate/plugins.toml` (section 27). pullgate
    never reads any setting from the repo. A commit cannot change the gate.
    One instance may write these files, when root set it up: the config
-   instance (section 38). Its commit is data like any other, and changes the
-   gate only after a tap on a question that shows each changed key, and within
-   rules that only root can change.
+   instance (section 38; switched off in this version). Its commit is data like
+   any other, and changes the gate only after a tap on a question that shows
+   each changed key, and within rules that only root can change.
 2. **One exact commit.** The question shows the full SHA once, on its last
    line. Apply applies only that SHA, even when a newer commit arrives in
    between. The tap is bound to the question (its code), not to the text.
@@ -261,7 +261,7 @@ user = "pullgate"         # the user of the listener; owns the inbox
 gh = "/usr/bin/gh"
 allow = [{ repo = "OWNER/REPO" }]
 
-[config]                  # optional: this instance changes the config of the host (section 38)
+[config]                  # refused in this version: the config instance (section 38) is switched off
 allow_auto = []
 allow_empty_watch = []
 allow_host_check_off = false
@@ -1288,9 +1288,9 @@ They run with an empty environment plus:
   read-only JSON file of root with its view of the host. Only `check`
   and `summary` use it; `apply` and `health` make it again themselves.
 - `PULLGATE_CONFIG_FILE`: only for `check` and `summary` of the config
-  instance (section 38): a read-only JSON file of root with the config of the
-  host. `PULLGATE_CONFIG_SHA256`: only for its `apply`: what the tap is bound
-  to.
+  instance (section 38, switched off in this version): a read-only JSON file of
+  root with the config of the host. `PULLGATE_CONFIG_SHA256`: only for its
+  `apply`: what the tap is bound to.
 - `PULLGATE_REPORT_FILE`: only for `apply`, and not in a rollback. The
   path of an empty file (root's, mode 0600, in the per-process trees
   directory) where `apply` may write short lines for the owner, for
@@ -1986,8 +1986,20 @@ when the setting is right again, because an older pullgate refuses a state
 with a field that it does not know),
 and `in_progress` (version, from, started) while an update runs.
 
-**Apply.** `pullgate update` takes the lock (`_update/lock`; every
-bootstrap takes it too, section 17), reads the
+**The locks.** On Linux, `pullgate update` takes `_update/run/lock` first and
+holds it to its end, so only one runs at a time. It protects `state.json` and
+`_update/tmp`, which only `pullgate update` writes, and it holds a reboot back
+(section 33). Then it takes the lock of the updates (`_update/lock`, section 17).
+It lets that one go while it waits for the release source: during a look, and
+while it gets the files of an approved release. So the `apply` of an instance that
+calls `pullgate recipe use` does not wait for the network of somebody else.
+When it has the lock again, it reads again what others may have changed: if an
+update replaced it, who may approve, the level, the plugins of the channels, and
+its own state. When it cannot take the lock again, it asks or installs nothing,
+and says so. Windows and macOS have only `_update/lock`, held all the time:
+only the update task waits for it there.
+
+**Apply.** `pullgate update` takes the locks, reads the
 approvals as in section 9 (code with a constant-time compare, time, once),
 and takes the version and the SHA-256 **from its own state**. Skip: a reply,
 nothing else. Apply, forward only (the version must be newer than its
@@ -1996,7 +2008,11 @@ own; never an older one from the channel):
 1. Write `in_progress` (synced). Get the three files of the release
    X.Y.Z again through the release source, as above. An error installs
    nothing: root clears `in_progress` and reports why (no
-   `.pullgate.prev` is made yet). Then give the old binary a second
+   `.pullgate.prev` is made yet). It does the same when the tap does not count
+   any more with the config that it reads after the download (Linux): the
+   approver is gone, has no `update = true` or has other passkeys, the channel is
+   refused, or the level is `signed` now and the tap was not. From here to the end
+   it holds the lock of the updates. Then give the old binary a second
    name, `DIR/.pullgate.prev` (a hard link), and sync the directory.
 2. Run the built-in
    `install.sh --version X.Y.Z --sha256 SHA256 --forward-only --bin-dir
@@ -2475,7 +2491,8 @@ in section 20), and the enable with doctor (step 5). So two bootstraps,
 or a bootstrap and `/update`, never write them at the same time, and an
 `--add` never loses the instance that another one added. It does not
 hold the lock while it waits for the pairing code, for `git ls-remote`
-or for a recipe's setup. Each time it takes the lock, it waits for it
+or for a recipe's setup. (Doctor in step 5 does ask Telegram and the git host
+under it, at most 30 seconds for each.) Each time it takes the lock, it waits for it
 at most 15 minutes, then stops with what to do. It checks the binary of
 the units again under the lock: an update may have run while it waited.
 It writes each config, recipe record and baseline under this lock too. When
@@ -2485,7 +2502,12 @@ again: the old version may know other keys than the pullgate that reads the
 config from now on. Only what a replace wrote is still put back. `recipe
 update` and `recipe use` (section 21), `listener accept`, `approver add`,
 `pair` and `remove`, `host-config pair` and `update` ask the same under this
-lock. Bootstrap never takes an instance lock, so the `apply`
+lock. Who else holds it, and for what: `pullgate update` for the program, the
+units and the configs that the new version must read (not while it waits for the
+network, section 15); `recipe update` and `recipe use` for a config and its
+record, as one; `listener accept` and `approver` for `listener.toml` and its
+baseline; `/add` and `/reboot` while they read who may approve, and a reboot also
+to its end. Bootstrap never takes an instance lock, so the `apply`
 of an instance may run it while it holds its own lock. Two
 fetches of the same recipe version at the same time use one folder: the
 second one checks the folder of the first one (section 19 step 7).
@@ -3032,7 +3054,9 @@ Both run as root, on an instance that has a record `NAME.recipe`
   folder) and no `/etc/pullgate/*.toml` holds its path. When a record or
   a config cannot be read, no folder is removed.
 - **From an `apply`.** Both take no instance lock, so an instance's own
-  `apply` may call them while it holds the lock. When the config instance
+  `apply` may call them while it holds the lock. They do not wait for the look
+  for a new pullgate, which lets the lock of the updates go while it waits for
+  the network (section 15). When the config instance
   changes this instance at the same time, the two can wait for each other, but
   not for ever: the config apply gives up after 6 minutes (section 38). An
   example: `recipe fetch
@@ -5968,15 +5992,17 @@ runs every 5 minutes): "Expired: … Nothing was rebooted."
 2. takes the lock of every instance of the host (those of
    `listener.toml`, every instance config in `/etc/pullgate`, and every
    folder of `/var/lib/pullgate` with an instance name), of the adds
-   (`_add/lock`, section 34: an add runs a setup as root), of the updates
+   (`_add/lock`, section 34: an add runs a setup as root), of a running
+   `pullgate update` (`_update/run/lock`, section 15), of the updates
    (`_update/lock`, which bootstrap takes too) and of the host check
    (`_host/lock`). The lock of the adds comes first. When root holds the
-   lock of the updates, it tries the lock of the adds again when it had no
-   file, and lists the instances again, so an instance that was added while root
-   waited is locked too. When an instance or an add is busy, root lets every
+   lock of the updates, it tries the locks of the adds and of a running update
+   again when they had no file, and lists the instances again, so an instance that
+   was added while root
+   waited is locked too. When an instance, an add or an update is busy, root lets every
    lock go and starts again: the apply of the config instance holds its own
-   lock and waits for the other instances (section 38), and an add waits for
-   the lock of the updates, so root must hold none of these meanwhile. It
+   lock and waits for the other instances (section 38), and an add and an update
+   wait for the lock of the updates, so root must hold none of these meanwhile. It
    waits for a busy lock, at most 5 minutes in all;
    then it refuses ("instance NAME is still busy after 5 minutes"). An
    instance that never ran has no lock file: root makes it (and the state
@@ -6494,9 +6520,9 @@ repo = "git@github.com:example-org/config-repo.git"
 A host should be made again from one repo: the data of its apps, and the
 config of pullgate itself (code6x/pullgate#162). This section says what the
 folder is and how it is checked. The gate still takes its config only from
-`/etc/pullgate` (rule 1). Two things bring the folder there: `bootstrap
---from-repo` on a new host (section 36), and the config instance, with a tap
-(section 38).
+`/etc/pullgate` (rule 1). One thing brings the folder there: `bootstrap
+--from-repo` on a new host (section 36). The config instance (section 38), which
+does it with a tap, is switched off in this version.
 
 The folder (package `internal/hostfolder`; an example is in
 `contrib/examples/host-folder`) holds only these files, all regular files
@@ -6629,9 +6655,12 @@ no message starts it, so rule 1 holds for every run of the gate.
    sent to the chat) first; then root waits until git can read each repo.
 9. **Setup and config.** Per instance: the setup of the recipe, the state
    and the spool, `NAME.toml` with the bytes of the folder, and the recipe
-   record. Before each write root looks again, under the lock of the updates,
-   that no other program wrote the file, and that no update replaced this
-   pullgate (section 17). The files are recorded for doctor
+   record. Before the setup, and before each write, root looks again, under the
+   lock of the updates, that no other program wrote the file, and that no update
+   replaced this pullgate (section 17). `NAME.toml` and `NAME.recipe` are one:
+   both must be as step 5 saw them, and root writes both in one hold of the lock.
+   So a `pullgate recipe update` that ends meanwhile keeps its newer record, and
+   the older setup of the folder does not run. The files are recorded for doctor
    as those of any bootstrap; for `NAME.toml` that is its `mode`.
 10. **Doctor, then enable**, as section 17, also the units of the later
     channels, `pullgate-drift@NAME.timer` of an instance with `drift`, and
@@ -6687,6 +6716,15 @@ The exit code is 0 when the folders were compared, also with changes, and 1
 when one has a problem or the output could not be written whole.
 
 ## 38. Changes of the config with a tap (the config instance)
+
+**Switched off in this version: this part is not finished.** An instance config
+with `[config]` is refused on every system, by the host and by `config check`,
+`config diff` and `bootstrap --from-repo`, and so is every `pullgate
+host-config` command. The one switch is `ConfigInstance` in
+`internal/config/internal/onoff`. No config, environment variable, flag or commit
+turns it on; the tests do (`internal/config/configtest`, and a build tag for
+the end-to-end test). The rest of this section says how the part works when it
+is on.
 
 After section 36, a change of the host's own config is a pull request in the
 host repo, a merge, and a tap on Apply (code6x/pullgate#162). One instance

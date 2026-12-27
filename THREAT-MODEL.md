@@ -441,8 +441,8 @@ every check of `install.sh` and a way back (T20).
 *Left.* An approved commit can change everything. This is the price of
 having the host manage itself.
 
-*The better way.* To keep the gate files in git, use the config instance
-(DESIGN.md section 38, T44) and not an `apply` of your own: pullgate then
+*The better way.* A later version has the config instance for this
+(DESIGN.md section 38, T44; switched off in this version): pullgate then
 knows what changes, shows it key by key, refuses what one tap must not do, and
 puts the old files back when doctor fails. An `apply` of another instance that
 writes to `/etc/pullgate` is still as this threat says.
@@ -1075,7 +1075,12 @@ enabled.
 *Accident: a bootstrap and an update at the same time.* Both write the
 units, and bootstrap writes `listener.toml`. Every bootstrap takes
 `_update/lock`, the lock of the update, around those writes (DESIGN.md
-section 17), and waits at most 15 minutes for it each time. So the update never
+section 17), and waits at most 15 minutes for it each time. The update lets this
+lock go only while it waits for the network, and then reads again who may
+approve, the level and the channels; a tap that does not count any more installs
+nothing (`TestUpdateLetsTheLockGo`, `TestUpdateChangedDuringTheDownload`). A
+second lock (`_update/run/lock`) keeps another update and a reboot out all the
+time. So the update never
 finds a half-written unit, and two `--add` never lose an instance from
 `listener.toml` (`TestAddWaitsForTheUpdateLock`,
 `TestTwoAddsAtTheSameTimeKeepBothInstances`). Bootstrap writes no unit
@@ -2520,8 +2525,8 @@ CI run does not show it either. The other checks are the
 code of the host's loaders, so a config means the same in both places, and
 an unknown file or key is an error. The command only reads the folder.
 An ordinary run of the gate does not read the folder: rule 1 stays as it is.
-Only root, by hand, sets up a host from it (T42), and only the config
-instance, with a tap, changes a host from it (T44).
+Only root, by hand, sets up a host from it (T42). The config instance, which
+changes a host from it with a tap, is switched off in this version (T44).
 
 *Left.* The scan cannot know every form of a secret: a short password under
 a harmless name passes, and so does a token of only hex digits, which looks
@@ -2584,6 +2589,10 @@ root: its release notes and its diff need their own review. A key that is not
 set shows no default.
 
 ### T44. A commit that changes the gate through the config instance
+
+**Switched off in this version: this part is not finished.** Every host refuses
+an instance config with `[config]`, so no commit has this way to the gate
+(DESIGN.md section 38). The rest says how it is guarded when it is on.
 
 *Attack.* The config instance (DESIGN.md section 38) writes the gate files
 from a folder of the host repo. Somebody who can push there tries to make
