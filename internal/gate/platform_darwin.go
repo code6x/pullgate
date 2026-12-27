@@ -109,6 +109,12 @@ func (e *Env) configToken(string, string) string { return "" }
 
 func (e *Env) sameConfig(string) error { return e.noConfigInstance() }
 
+// changeOpen: there is no config instance on macOS.
+func (e *Env) changeOpen() bool { return false }
+
+// autoEnded: the agent of macOS reads the config once.
+func (e *Env) autoEnded() bool { return false }
+
 func (e *Env) undoConfig(_ context.Context, err error) error { return err }
 
 // writeView: a manager instance is not supported on macOS.

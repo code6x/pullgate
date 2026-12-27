@@ -22,8 +22,9 @@ import (
 // started by a script as the four commands. PG_BASE has the fake host.
 // The file "doctor" there has the problems of doctor when it is run with a
 // new baseline; "hang" stops the apply before it runs. "health" makes the
-// health command fail, "health-hang" stops it, and "health-edit" is an edit
-// of root just before it.
+// health command fail, "health-hang" stops it, "health-wait" stops it until
+// "go-on" is there and then makes it fail, and "health-edit" is an edit of
+// root just before it.
 func hostConfigMain(args []string) int {
 	base := os.Getenv("PG_BASE")
 	self, _ := os.Stat(filepath.Join(base, "bin", "pullgate"))
@@ -58,6 +59,16 @@ func hostConfigMain(args []string) int {
 		there := func(n string) bool { _, err := os.Stat(filepath.Join(base, "ctrl", n)); return err == nil }
 		switch {
 		case there("health"):
+			return 1
+		case there("health-wait"):
+			// The health of another program: the new files are there, the
+			// locks of the other instances are free, and the journal waits.
+			if os.WriteFile(filepath.Join(base, "ctrl", "waits"), nil, 0o600) != nil {
+				return 70
+			}
+			for !there("go-on") {
+				time.Sleep(10 * time.Millisecond)
+			}
 			return 1
 		case there("health-hang"):
 			time.Sleep(time.Minute)
@@ -331,6 +342,209 @@ func TestConfigInstanceKeepsTheTries(t *testing.T) {
 	try(RolledBack)
 	if r := o.run(); r != Nothing {
 		t.Fatalf("two failed tries are the most: %s", r)
+	}
+}
+
+// otherRepo gives the instance other its own repo, and returns it. top is
+// what its config starts with. The config instance may turn it to auto.
+func (f *configFix) otherRepo(top string) *fixture {
+	f.t.Helper()
+	r := testgit.New(f.t)
+	f.files["other.toml"] = top + strings.Replace(f.files["other.toml"], f.r.Bare, r.Bare, 1)
+	f.files[name+".toml"] = strings.Replace(f.files[name+".toml"], "[config]\n", "[config]\nallow_auto = [\"other\"]\n", 1)
+	for _, n := range []string{"other.toml", name + ".toml"} {
+		if err := os.WriteFile(filepath.Join(f.cfg, n), []byte(f.files[n]), 0o600); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	f.load()
+	o := &fixture{t: f.t, r: r, base: f.base, ctrl: f.ctrl, cfg: f.cfg, now: f.now, name: "other"}
+	o.load()
+	return o
+}
+
+// duringHealth applies the open question, whose health fails, and calls fn
+// while the new files are there and can still go away.
+func (f *configFix) duringHealth(fn func()) {
+	f.t.Helper()
+	f.tap(f.ask().Code, "apply")
+	f.touch("health-wait")
+	done := make(chan error, 1)
+	go func() {
+		r, err := f.env.Apply(context.Background())
+		if err == nil && r != Held {
+			err = fmt.Errorf("apply: %s, want held", r)
+		}
+		done <- err
+	}()
+	for {
+		if _, err := os.Stat(filepath.Join(f.ctrl, "waits")); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			f.t.Fatalf("the apply ended before its health: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	func() {
+		defer f.touch("go-on") // also when fn ends the test
+		fn()
+	}()
+	if err := <-done; err != nil {
+		f.t.Fatal(err)
+	}
+	if n, err := state.ConfigJournal(filepath.Join(f.base, "state")); n != "" || err != nil {
+		f.t.Fatalf("journal %q %v", n, err)
+	}
+}
+
+// A start of another instance reads its config while a change of the config
+// waits for its health, and the change is put back: nothing of the new config
+// counts. No commit is applied with no tap because the mode was auto for a
+// moment.
+func TestConfigInstanceNotDoneYet(t *testing.T) {
+	f := newConfigFix(t)
+	o := f.otherRepo("mode = \"ask\"\n")
+	o.commit("one", "one", nil)
+	f.push("no tap for other", "other.toml", `mode = "ask"`, `mode = "auto"`)
+	if r := f.run(); r != Sent {
+		t.Fatalf("run: %s %v", r, f.outbox())
+	}
+	var during Result
+	f.duringHealth(func() {
+		o.load()
+		if o.env.Cfg.Mode != config.ModeAuto {
+			t.Fatalf("the new config is not there: %s", o.env.Cfg.Mode)
+		}
+		during = o.run()
+	})
+	o.load()
+	if o.env.Cfg.Mode != config.ModeAsk {
+		t.Fatalf("the old config is not back: %s", o.env.Cfg.Mode)
+	}
+	if r := o.apply(); r != Nothing || o.read("log") != "" {
+		t.Errorf("applied with no tap: %s %s", r, o.read("log"))
+	}
+	if during != Busy {
+		t.Errorf("the run during the change: %s, want busy", during)
+	}
+	if r := o.run(); r != Sent {
+		t.Fatalf("run after the change: %s", r)
+	}
+	o.ask()
+}
+
+// A start of another instance has the config of a change that is not done,
+// and gets the lock of its instance only after the change is put back. Or it
+// has the old config, and gets it while the change is not done.
+func TestConfigInstanceLateLock(t *testing.T) {
+	f := newConfigFix(t)
+	o := f.otherRepo("mode = \"ask\"\n")
+	o.commit("one", "one", nil)
+	if r := o.run(); r != Sent {
+		t.Fatalf("run: %s", r)
+	}
+	code := o.ask().Code
+	f.push("no tap for other", "other.toml", `mode = "ask"`, `mode = "auto"`)
+	if r := f.run(); r != Sent {
+		t.Fatalf("run: %s %v", r, f.outbox())
+	}
+	old, oldEnv := "", o.env
+	f.duringHealth(func() {
+		o.tap(code, "apply")
+		if r, err := oldEnv.Apply(context.Background()); r != Busy || err != nil {
+			old = fmt.Sprintf("%s %v", r, err)
+		}
+		o.load()
+	})
+	if old != "" {
+		t.Errorf("the start with the old config, during the change: %s, want busy", old)
+	}
+	if r := o.run(); r != Busy {
+		t.Errorf("run with the config that went away: %s", r)
+	}
+	if r := o.apply(); r != Busy || !o.env.Spool.HasInbox() || o.read("log") != "" {
+		t.Errorf("apply with the config that went away: %s %s", r, o.read("log"))
+	}
+}
+
+// Nobody can read who made the journal: no instance goes on.
+func TestConfigInstanceBadJournal(t *testing.T) {
+	f := newConfigFix(t)
+	f.script("drift.sh", "echo ran >> "+f.ctrl+"/drift\n")
+	f.files["other.toml"] = strings.Replace(f.files["other.toml"], "[commands]", fmt.Sprintf("[commands]\ndrift = [%q]", filepath.Join(f.base, "bin", "drift.sh")), 1)
+	o := f.otherRepo("mode = \"auto\"\n")
+	o.commit("one", "one", nil)
+	if r := o.run(); r != AutoQueued {
+		t.Fatalf("run: %s", r)
+	}
+	j := state.ConfigJournalFile(filepath.Join(f.base, "state"))
+	if err := errors.Join(os.MkdirAll(filepath.Dir(j), 0o700), os.WriteFile(j, []byte("{"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if r := o.apply(); r != Busy {
+		t.Fatalf("apply: %s", r)
+	}
+	if r, err := o.env.Drift(context.Background()); r != Busy || err != nil || o.read("drift") != "" {
+		t.Fatalf("drift: %s %v", r, err)
+	}
+	if err := os.Remove(j); err != nil {
+		t.Fatal(err)
+	}
+	if r := o.apply(); r != Applied {
+		t.Fatalf("apply: %s", r)
+	}
+}
+
+// A host with no config instance: a run and an apply never wait for the lock
+// of the updates. Somebody holds it here for the whole test.
+func TestNoWaitForTheUpdates(t *testing.T) {
+	f := newFixture(t, "", "")
+	d := state.Dir{Path: filepath.Join(f.base, "state", state.UpdateLock)}
+	if err := os.Mkdir(d.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l, err := d.Lock(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	f.applyNew("one")
+}
+
+// The auto approval waits when the mode goes back to ask: it does not count
+// any more, and the commit is asked.
+func TestAutoApprovalNeedsAutoMode(t *testing.T) {
+	f := newFixture(t, "mode = \"auto\"", "")
+	f.commit("one", "one", nil)
+	if r := f.run(); r != AutoQueued {
+		t.Fatalf("run: %s", r)
+	}
+	p := filepath.Join(f.cfg, f.name+".toml")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(strings.Replace(string(b), `mode = "auto"`, `mode = "ask"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.load()
+	if r := f.apply(); r != Ignored || f.read("log") != "" {
+		t.Fatalf("applied with no tap: %s %s", r, f.read("log"))
+	}
+	if st := f.state(); len(st.Questions) != 0 || st.InProgress != nil || st.Applied != "" {
+		t.Fatalf("state %+v", st)
+	}
+	if ms := f.outbox(); !contains(ms, "is not in mode = &#34;auto&#34; any more") {
+		t.Fatalf("no message: %v", ms)
+	}
+	if r := f.run(); r != Sent {
+		t.Fatalf("run: %s", r)
+	}
+	f.tap(f.ask().Code, "apply")
+	if r := f.apply(); r != Applied {
+		t.Fatalf("apply: %s", r)
 	}
 }
 

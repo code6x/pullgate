@@ -369,6 +369,13 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 		e.Log.Warn("approval with an unknown code ignored")
 		return Ignored, false, nil
 	}
+	if a.auto && e.autoEnded() {
+		// The mode counts at the apply, not only when the run queued it.
+		q := st.Remove(i)
+		q.Auto = false // the next run asks
+		_ = e.notStarted(st, q, errors.New(e.Cfg.Name+" is not in mode = \"auto\" any more, so this commit needs a tap"))
+		return Ignored, false, nil
+	}
 	who, why := e.check(st.Questions[i], &a)
 	if why != "" {
 		// A refused decision writes nothing: the question stays open.

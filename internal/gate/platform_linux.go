@@ -110,6 +110,22 @@ func (e *Env) sameConfig(token string) error {
 	return nil
 }
 
+// changeOpen reports whether a change of the config of the host is not done
+// yet, or its journal cannot be read. The next start waits for its end before
+// it reads any config, so this never starts again and again.
+func (e *Env) changeOpen() bool {
+	n, err := state.ConfigJournal(filepath.Dir(e.Dir.Path))
+	if n == "" && err == nil {
+		return false
+	}
+	e.Log.Info("busy: a change of the config of this host is not done, and the old config may come back; the next start waits for it", "config-instance", n, "err", err)
+	return true
+}
+
+// autoEnded reports whether the instance is not in auto mode now. The caller
+// holds the lock, so the mode is the one of the host.
+func (e *Env) autoEnded() bool { return e.Cfg.Mode != config.ModeAuto }
+
 // undoConfig puts the old config of the host back after err, the error of the
 // apply or the health of the config instance, when the change left its
 // journal: also after a kill at the timeout, when the command could not do it
