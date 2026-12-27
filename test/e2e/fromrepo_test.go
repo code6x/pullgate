@@ -9,8 +9,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"log/slog"
 	"maps"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -28,6 +32,8 @@ import (
 	"github.com/code6x/pullgate/internal/doctor"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/recipe/recipetest"
+	"github.com/code6x/pullgate/internal/selfupdate"
+	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/telegram/faketg"
 	"github.com/code6x/pullgate/internal/testgit"
 )
@@ -110,12 +116,7 @@ func newFromRepoHost(t *testing.T) *fromRepoHost {
 	describe := "#!/bin/sh\ncat >/dev/null\necho '" + `{"id":"code6x.pullgate/channel-telegram","version":"1.0.0","contract":"channel","contract_version":1,"operations":["describe","serve"],"can":["question","decision","command","notice"]}` + "'\n"
 	write(t, channelProgram, describe, 0o755)
 	write(t, filepath.Join(base, "bin", "apply.sh"), "#!/bin/sh\nexit 0\n", 0o755)
-	tarball := recipetest.Tarball(t, map[string]string{
-		recipe.ManifestName: addManifest,
-		"example.toml.in":   addTemplate,
-		"apply.sh":          "#!/bin/sh\necho applied\n",
-		"setup.sh":          "#!/bin/sh\necho \"$PULLGATE_INSTANCE\" >>'" + filepath.Join(base, "setup-ran") + "'\n",
-	}, "apply.sh", "setup.sh")
+	tarball := h.recipe("1.2.3")
 	h.files = map[string]string{
 		"README.md": "# The config of pullgate on example-host\n",
 		"plugins.toml": fmt.Sprintf("[[plugin]]\nid = \"code6x.pullgate/channel-telegram\"\ntype = \"channel\"\npath = %q\nversion = \"1.0.0\"\nsha256 = %q\nuser = %q\n",
@@ -177,6 +178,17 @@ user = %q
 	}
 	h.commit("the config of example-host", nil)
 	return h
+}
+
+// recipe is the recipe of example-app in a version. Its setup writes the name
+// of the instance to the file setup-ran.
+func (h *fromRepoHost) recipe(version string) []byte {
+	return recipetest.Tarball(h.t, map[string]string{
+		recipe.ManifestName: strings.Replace(addManifest, "1.2.3", version, 1),
+		"example.toml.in":   addTemplate,
+		"apply.sh":          "#!/bin/sh\necho applied\n",
+		"setup.sh":          "#!/bin/sh\necho \"$PULLGATE_INSTANCE\" >>'" + filepath.Join(h.base, "setup-ran") + "'\n",
+	}, "apply.sh", "setup.sh")
 }
 
 func sum256(s string) string {
@@ -480,6 +492,99 @@ func TestBootstrapFromRepoAfterAnUpdate(t *testing.T) {
 	}
 }
 
+// TestBootstrapFromRepoKeepsANewerRecipe: the folder of a recipe is gone, so
+// bootstrap fetches the version of the record again. Meanwhile pullgate recipe
+// update moves the instance to a newer version: its config and its record
+// stay, both, and the setup of the old version does not run.
+func TestBootstrapFromRepoKeepsANewerRecipe(t *testing.T) {
+	h := newFromRepoHost(t)
+	if out, err := h.run(owner); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if err := os.RemoveAll(filepath.Join(h.lib, recipetest.Owner, recipetest.Repo, "1.2.3")); err != nil {
+		t.Fatal(err)
+	}
+	h.rel.Publish("1.2.4", "example_1.2.4_recipe.tar.gz", h.recipe("1.2.4"))
+	toml, record := filepath.Join(h.etc, "example-app.toml"), recipe.RecordPath(h.etc, "example-app")
+	var newToml, newRecord []byte
+	h.onProbe = func() { // after the fetch of 1.2.3, before its setup
+		h.onProbe = nil
+		if err := h.update("1.2.4").Run(context.Background()); err != nil {
+			t.Errorf("recipe update: %v", err)
+		}
+		newToml, _ = os.ReadFile(toml)
+		newRecord, _ = os.ReadFile(record)
+	}
+	setups, _ := os.ReadFile(filepath.Join(h.base, "setup-ran"))
+	out, err := h.run(owner, "--commit", strings.TrimSpace(h.remote.Git("rev-parse", "HEAD")))
+	if err == nil || !strings.Contains(err.Error(), "another program") || !strings.Contains(err.Error(), "Fix: ") {
+		t.Errorf("got %v\n%s", err, out)
+	}
+	if !strings.Contains(string(newRecord), "1.2.4") || !strings.Contains(string(newToml), "/1.2.4/") {
+		t.Fatalf("the update did not come in between:\n%s\n%s", newToml, newRecord)
+	}
+	for p, want := range map[string][]byte{toml: newToml, record: newRecord} {
+		if b, _ := os.ReadFile(p); !bytes.Equal(b, want) {
+			t.Errorf("%s is not the one of the update:\n%s", p, b)
+		}
+	}
+	if b, _ := os.ReadFile(filepath.Join(h.base, "setup-ran")); !bytes.Equal(b, setups) {
+		t.Errorf("the setup of the old version ran: %s", b)
+	}
+}
+
+// update is pullgate recipe update of example-app. It fails at once when
+// another program holds the lock of the updates.
+func (h *fromRepoHost) update(version string) *bootstrap.Update {
+	uid := uint32(os.Geteuid())
+	return &bootstrap.Update{EtcDir: h.etc, Name: "example-app", Version: version, Out: io.Discard, Now: time.Now,
+		Fetcher: &recipe.Fetcher{Dir: h.lib, UID: uid, GH: h.rel.GH, Out: io.Discard, Look: func(string) (string, error) { return "/bin/sh", nil }},
+		Setup:   &bootstrap.Setup{StateDir: h.state, UID: uid, LockWait: time.Nanosecond}}
+}
+
+// TestRecipeWhileUpdateLooks: pullgate recipe update and recipe use, as an
+// apply calls them, do not wait for the daily look of pullgate update, which
+// waits for the network: else the apply could run into its apply_timeout.
+func TestRecipeWhileUpdateLooks(t *testing.T) {
+	h := newFromRepoHost(t)
+	if out, err := h.run(owner); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	h.rel.Publish("1.2.4", "example_1.2.4_recipe.tar.gz", h.recipe("1.2.4"))
+	f := h.update("").Fetcher
+	if _, err := f.Fetch(context.Background(), h.rel.Publish("1.2.5", "example_1.2.5_recipe.tar.gz", h.recipe("1.2.5"))); err != nil {
+		t.Fatal(err)
+	}
+	asked := 0
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if asked++; asked == 1 {
+			if err := h.update("1.2.4").Run(r.Context()); err != nil {
+				t.Errorf("recipe update: %v", err)
+			}
+			use := h.update("1.2.5")
+			use.Use = true
+			if err := use.Run(r.Context()); err != nil {
+				t.Errorf("recipe use: %v", err)
+			}
+		}
+		http.NotFound(w, r)
+	}))
+	defer github.Close()
+	lc, err := config.LoadListenerForUpdate(filepath.Join(h.etc, "listener.toml"), uint32(os.Geteuid()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &selfupdate.Updater{Cfg: lc, StateDir: filepath.Join(h.state, spool.SelfName), Spool: spool.Dirs{Base: h.spool, Name: spool.SelfName},
+		Owners: spool.Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}, UID: uint32(os.Geteuid()), Version: "0.2.0", Host: "example-host",
+		Base: github.URL, Log: slog.New(slog.DiscardHandler), Out: io.Discard}
+	if res, err := u.Run(context.Background()); err != nil || asked == 0 {
+		t.Fatalf("the daily look: %q, %v, %d requests", res, err, asked)
+	}
+	if b, err := os.ReadFile(recipe.RecordPath(h.etc, "example-app")); err != nil || !strings.Contains(string(b), `version = "1.2.5"`) {
+		t.Errorf("the record: %v\n%s", err, b)
+	}
+}
+
 // TestBootstrapFromRepoRefuses: what the folder may not do. Nothing of the
 // folder is written, no recipe runs, and no unit is enabled.
 func TestBootstrapFromRepoRefuses(t *testing.T) {
@@ -511,4 +616,8 @@ func TestBootstrapFromRepoRefuses(t *testing.T) {
 	refuse("a missing program", "MISSING", owner, map[string]string{"config-repo.toml": strings.Replace(h.files["config-repo.toml"], "apply.sh", "nothing.sh", 1)})
 	refuse("a missing folder", "--repo-dir", owner, nil, "--repo-dir", "no/such/folder")
 	refuse("an instance on the command line", "leave out --instance", owner, nil, "--instance", "example-x", "--repo", h.remote.Bare)
+	// The last one: its file stays in the repo.
+	refuse("a config instance", "is not in this version of pullgate", owner, map[string]string{
+		"listener.toml":    strings.Replace(lt, "instances = [", "instances = [\"host-config\", ", 1),
+		"host-config.toml": h.files["config-repo.toml"] + "\n[config]\n"})
 }

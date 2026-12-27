@@ -604,6 +604,7 @@ func TestAnInstanceAddedWhileRootWaits(t *testing.T) {
 		{spool.AddName, "web", "instance web"},
 		{spool.SelfName, "web", "instance web"},
 		{spool.SelfName, spool.AddName, "an add of an instance"},
+		{spool.SelfName, state.UpdateRun, "an update of pullgate"},
 	} {
 		dir := c.dir
 		f := newFix(t)
@@ -818,7 +819,8 @@ func TestApplyInProgressIsRefused(t *testing.T) {
 // instance or host check holds the reboot back too.
 func TestUpdateAddAndHostCheckLocks(t *testing.T) {
 	for dir, what := range map[string]string{
-		spool.SelfName: "an update of pullgate", spool.AddName: "an add of an instance", state.HostDirName: "the host check",
+		spool.SelfName: "an update of pullgate", state.UpdateRun: "an update of pullgate",
+		spool.AddName: "an add of an instance", state.HostDirName: "the host check",
 	} {
 		f := newFix(t)
 		f.r.LockWait = 2 * time.Second

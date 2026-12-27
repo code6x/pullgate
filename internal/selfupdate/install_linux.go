@@ -88,26 +88,38 @@ type unitReport struct {
 	enabled []string // the units that were re-enabled
 }
 
-// install installs the release of q (DESIGN.md section 15).
-func (u *Updater) install(ctx context.Context, st *State, q *Question) (Result, error) {
+// install installs the release of q (DESIGN.md section 15). noRight says why
+// the tap does not count any more.
+func (u *Updater) install(ctx context.Context, st *State, q *Question, noRight func() string) (Result, error) {
 	from := u.Version
 	st.InProgress = &InProgress{Version: q.Version, From: from, Started: u.now()}
 	if err := u.save(st); err != nil {
 		return "", err
 	}
 	u.Log.Info("update started", "version", q.Version, "sha256", q.SHA256, "from", from)
+	// The release source gets the files again (DESIGN.md section 31);
+	// install.sh checks them again, and the SHA-256 of the question.
+	var rdir string
+	var err error
+	lerr := u.offLock(st, func() { _, rdir, err = u.getRelease(ctx, q.Version) })
+	if rdir != "" {
+		defer func() { _ = os.RemoveAll(rdir) }()
+	}
+	if err != nil {
+		return u.failed(st, q, "cannot get the files of the release: "+plugin.CleanReason(err.Error()))
+	}
+	// From here to the end nobody else writes a config, a unit or the program.
+	if lerr != nil {
+		return u.failed(st, q, plugin.CleanReason(lerr.Error()))
+	}
+	if why := noRight(); why != "" {
+		return u.failed(st, q, "the config changed while root got the files: "+why)
+	}
 	// The new pullgate reads these before install.sh puts it in place.
 	configs, err := u.configArgs()
 	if err != nil {
 		return u.failed(st, q, plugin.CleanReason(err.Error()))
 	}
-	// The release source gets the files again (DESIGN.md section 31);
-	// install.sh checks them again, and the SHA-256 of the question.
-	_, rdir, err := u.getRelease(ctx, q.Version)
-	if err != nil {
-		return u.failed(st, q, "cannot get the files of the release: "+plugin.CleanReason(err.Error()))
-	}
-	defer func() { _ = os.RemoveAll(rdir) }()
 	dir := filepath.Dir(u.Bin)
 	prev := filepath.Join(dir, ".pullgate.prev")
 	// Keep the old binary: a second name for the same file. The rename of

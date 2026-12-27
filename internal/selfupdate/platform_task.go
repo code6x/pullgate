@@ -48,6 +48,9 @@ type PlatformUpdater struct {
 // lock until the update ends.
 const waitForLock = false
 
+// lockRun has nothing to do: the agent keeps the lock of the updates.
+func (u *Updater) lockRun() (*os.File, error) { return nil, nil }
+
 // handOverTime is how long the update task may take to start and take the
 // lock, also after a boot, before the update counts as cut off.
 const handOverTime = 5 * time.Minute

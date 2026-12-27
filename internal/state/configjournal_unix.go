@@ -15,6 +15,11 @@ import (
 // config or the units of the host.
 const UpdateLock = "_update"
 
+// UpdateRun is the folder of the lock that pullgate update holds as long as
+// it runs, also while it waits for the network without UpdateLock. Whoever
+// needs both takes UpdateRun first.
+const UpdateRun = "_update/run"
+
 // ConfigJournalFile is the journal of a change of the host's config
 // (DESIGN.md section 38): it is there while the change is not done.
 func ConfigJournalFile(stateDir string) string {
