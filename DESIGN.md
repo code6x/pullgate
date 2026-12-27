@@ -6258,7 +6258,9 @@ add, with these differences:
   be in `listener.toml`, and its `[repo]` `url`, `branch` and `dir` must
   be exactly the `repo`, `branch` and `repo_dir` of the request (no
   `repo_dir` means no `dir`). `deploy_key` and `known_hosts` may be left
-  out; when given, they must be the ones of the config. A manager
+  out; when given, they must be the ones of the config. The config
+  instance (section 38) is refused at once, also while it is busy: root
+  changes it by hand. A manager
   instance, and an instance that a manager added, are refused, and so is
   a host or an instance with another listener user than `pullgate`. The
   deploy key and the host keys that stay must be safe files of root, and

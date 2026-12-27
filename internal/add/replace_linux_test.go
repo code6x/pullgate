@@ -84,6 +84,29 @@ settings = { url = "https://hooks.example.com/PRIVATE" }
 
 func (f *fix) cfgPath() string { return filepath.Join(f.etc, name+".toml") }
 
+// configInstance is example-app as the config instance of the host.
+const configInstance = `mode = "ask"
+on_failure = "pause"
+host = "example-host"
+
+[repo]
+url = "git@github.com:example-org/example-app-config.git"
+branch = "main"
+dir = "hosts/example-host"
+deploy_key = "ETC/config-repo.key"
+known_hosts = "ETC/config-repo.known_hosts"
+
+[commands]
+check = ["/usr/local/bin/pullgate", "host-config", "check"]
+summary = ["/usr/local/bin/pullgate", "host-config", "summary"]
+summary_required = true
+apply = ["/usr/local/bin/pullgate", "host-config", "apply"]
+health = ["/usr/local/bin/pullgate", "host-config", "health"]
+check_user = "pullgate-check-example-app"
+
+[config]
+`
+
 func (f *fix) old() string { return strings.ReplaceAll(oldTemplate, "ETC", f.etc) }
 func (f *fix) new() string { return strings.ReplaceAll(newTemplate, "ETC", f.etc) }
 
@@ -330,6 +353,41 @@ func TestReplaceNotAsked(t *testing.T) {
 				t.Fatalf("want the reason %q: %+v", c.want, ms)
 			}
 			if after, _ := os.ReadFile(f.cfgPath()); string(before) != string(after) || f.preflight != 0 || len(f.runs) != 0 {
+				t.Fatal("something was done")
+			}
+		})
+	}
+}
+
+// TestReplaceNotTheConfigInstance: the config instance is refused at once, also
+// while an apply of it was cut off: a wait would promise a question. Root makes
+// no question, and takes no lock of it.
+func TestReplaceNotTheConfigInstance(t *testing.T) {
+	for what, cut := range map[string]bool{"idle": false, "an apply was cut off": true} {
+		t.Run(what, func(t *testing.T) {
+			f := newReplaceFix(t)
+			f.write(f.cfgPath(), strings.ReplaceAll(configInstance, "ETC", f.etc))
+			if cut {
+				f.instState(func(_ state.Dir, st *state.State) { st.InProgress = &state.InProgress{SHA: sum[:40]} })
+			}
+			d := state.Dir{Path: filepath.Join(f.a.StateBase, name)}
+			if err := d.EnsureLock(); err != nil {
+				t.Fatal(err)
+			}
+			l, err := d.Lock(false) // somebody else has it: root does not need it
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = l.Close() }()
+			before, _ := os.ReadFile(f.cfgPath())
+			if res := f.run(); res != ResFailed {
+				t.Errorf("want failed, got %s", res)
+			}
+			ms := f.out()
+			if len(ms) != 1 || ms[0].Kind != spool.KindNotice || !has(ms[0], "❌ Not asked: replace of", "is the config instance of this host", "Fix: as root on the host", "Nothing was changed") {
+				t.Fatalf("%+v", ms)
+			}
+			if after, _ := os.ReadFile(f.cfgPath()); string(before) != string(after) || f.preflight != 0 || len(f.runs) != 0 || f.state().Question != nil {
 				t.Fatal("something was done")
 			}
 		})

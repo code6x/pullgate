@@ -1211,7 +1211,8 @@ and `known_hosts` out: the instance keeps its own.
   `NAME.recipe`. Skip an open question of the instance first.
 
 It works only from a request file of root, never from the chat. A manager
-instance, and an instance that a manager added, cannot be replaced.
+instance, an instance that a manager added, and the config instance cannot be
+replaced. Change the config instance on the host by hand, as root.
 
 ### The opt-in: `/add` with fields from the chat
 
