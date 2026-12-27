@@ -179,6 +179,9 @@ func (d Dir) Lock(wait bool) (*os.File, error) {
 			if again, aerr := ConfigJournal(base); err == nil && aerr == nil && again == "" {
 				continue // it ended just now
 			}
+			if err != nil {
+				return nil, err // no apply can put the files back: it cannot read the journal either
+			}
 			return nil, ConfigCutOff(n)
 		}
 		if !wait {
