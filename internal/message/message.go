@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"html"
 	"path"
+	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -73,6 +75,27 @@ func esc(s string) string { return html.EscapeString(clean(s)) }
 // inside <code>. Telegram makes no link, mention, hashtag or command of
 // text inside <code> (code6x/pullgate#23).
 func Code(s string) string { return "<code>" + esc(s) + "</code>" }
+
+// plainArg is an argument that needs no quotes.
+var plainArg = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// Argv is a command as one line of plain ASCII. Any argument with another
+// character than those of plainArg is in quotes, with escapes as in TOML: so
+// it shows where an argument ends, also an empty one, and a character that
+// cannot be seen. Nothing is cut.
+func Argv(argv []string) string {
+	words := make([]string, len(argv))
+	for i, a := range argv {
+		if words[i] = a; !plainArg.MatchString(a) {
+			words[i] = strconv.QuoteToASCII(a)
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+// Command is Argv in a message: escaped and inside <code>, and never cut, as
+// Code would do. The caller looks that the message is not too long.
+func Command(argv []string) string { return "<code>" + html.EscapeString(Argv(argv)) + "</code>" }
 
 // SHA shows a commit as its short form, in <code> (code6x/pullgate#30).
 // The full SHA is shown once per question, on the "Full:" line.

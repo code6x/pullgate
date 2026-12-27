@@ -1147,7 +1147,7 @@ func (a *Adder) questionText(q *Question, r *Request, pv *bootstrap.Preview, key
 	lines = append(lines,
 		"⚠ add <b>"+esc(r.Name)+"</b>: "+esc(src.Slug())+" v"+esc(src.Version)+" (its setup and apply run as root)",
 		"Recipe: "+full(r.Recipe),
-		"File: "+message.Code(src.File)+", SHA-256 "+message.Code(pv.SHA256),
+		"File: "+full(src.File)+", SHA-256 "+message.Code(pv.SHA256),
 		"Verifier: code6x.pullgate/verify-gh passed: repo "+full(src.Slug())+", signer workflow "+full(pv.Workflow)+", ref "+full("refs/heads/main"),
 		"Recipe instance: "+message.Code(pv.Instance),
 		"Repo: "+full(r.Repo)+", branch "+full(r.Branch)+", folder "+esc(dir),

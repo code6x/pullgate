@@ -306,6 +306,28 @@ func TestOutputKeepsTheEnd(t *testing.T) {
 	}
 }
 
+// A command is shown whole, with the limits between its arguments.
+func TestCommandIsWhole(t *testing.T) {
+	long := strings.Repeat("a", 5*MaxLine)
+	for want, argv := range map[string][]string{
+		"/usr/bin/systemctl reboot": {"/usr/bin/systemctl", "reboot"},
+		"/bin/x " + long + " end":   {"/bin/x", long, "end"},
+		`/bin/x "a b" "" c=1,2`:     {"/bin/x", "a b", "", "c=1,2"},
+		`/bin/x "a\" \"b"`:          {"/bin/x", `a" "b`},
+		`/bin/x "a\nb" "\u200b"`:    {"/bin/x", "a\nb", "\u200b"},
+		`/bin/x "\u0430" "a\\b"`:    {"/bin/x", "\u0430", `a\b`}, // the first looks like an a
+		`/bin/x "$(y)" "<code>&"`:   {"/bin/x", "$(y)", "<code>&"},
+		"":                          nil,
+	} {
+		if got := Argv(argv); got != want {
+			t.Errorf("%q: %s, want %s", argv, got, want)
+		}
+		if got := Command(argv); got != "<code>"+html.EscapeString(want)+"</code>" {
+			t.Errorf("%q: %s", argv, got)
+		}
+	}
+}
+
 // The end of a long error has the reason or the fix, so it stays: a
 // reason is cut in its middle only (code6x/pullgate#25).
 func TestReasonKeepsItsEnd(t *testing.T) {

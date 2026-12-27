@@ -466,12 +466,67 @@ If the new listener does not stay active, root puts the old binary and the
 old units back, and reports why. pullgate never installs an older version
 from Telegram; to install one, run `install.sh --version X.Y.Z` by hand.
 `install.sh` does not check the configs, and an older version refuses a file
-with a key that it does not know: remove such keys first. For 0.19.2 that is
-only `[config]`: remove the config instance. No `/reboot` question may be
-open either: 0.19.2 refuses its state, and `/reboot` then stops working. When
-`pullgate status --reboot` shows an open question, tap **Cancel**, or wait
-until it is gone. A build from the source (`pullgate dev`) does not update
-itself.
+with a key that it does not know: remove such keys first. A build from the
+source (`pullgate dev`) does not update itself.
+
+**Back to 0.19.2.** It does not know the config instance (`[config]`): with
+that file in `/etc/pullgate` the bot does not start, and with the state of that
+instance `/reboot` is refused, also when its question is closed. It also does
+not finish a config change that was cut off, and it refuses the state of an open
+`/reboot` question. So do these steps as root, in this order. A host with no
+config instance starts at step 5. `host-config` is the name of your config
+instance.
+
+1. Stop the config instance, so that it asks nothing more:
+
+   ```sh
+   systemctl disable --now pullgate-run@host-config.timer \
+     pullgate-check@host-config.path pullgate-apply@host-config.path \
+     pullgate-deliver@host-config.path pullgate-deliver@host-config.timer
+   systemctl stop pullgate-run@host-config.service
+   ```
+
+2. Let a change that runs end. The first command waits for it, and puts back one
+   that was cut off. After it no tap changes the config any more:
+
+   ```sh
+   systemctl start pullgate-apply@host-config.service
+   ls /var/lib/pullgate/_config/journal.json
+   ```
+
+   `ls` must say `No such file or directory`. If the file is there, stop here:
+   `journalctl -u pullgate-apply@host-config.service` says why.
+3. Remove `"host-config"` from `instances` in `/etc/pullgate/listener.toml`.
+   At least one other instance must stay in the list: an empty list is refused.
+   Run `pullgate listener accept` in a terminal, and type `yes`. (It is fine when
+   it says that there is nothing to accept.) Then restart the bot:
+   `systemctl restart pullgate-listen.service`.
+4. Move the files of the instance away. Do not leave its state behind:
+
+   ```sh
+   mkdir -m 700 /root/host-config.old /root/host-config.old/state /root/host-config.old/spool
+   mv /etc/pullgate/host-config.* /root/host-config.old/
+   mv /var/lib/pullgate/host-config /root/host-config.old/state/
+   mv /var/spool/pullgate/host-config /root/host-config.old/spool/
+   ```
+
+5. Run `pullgate status --reboot`. It must say `question: none`. If a question is
+   open, tap **Cancel**, or wait 15 minutes, and look again. From now on nobody
+   sends `/reboot` until the last step is done.
+6. Install the old version and restart the bot:
+
+   ```sh
+   sh /root/install.sh --version 0.19.2
+   systemctl restart pullgate-listen.service
+   ```
+
+   Also restart `pullgate-channel@NAME.service` of each other channel, if you
+   have one.
+7. Run `pullgate doctor`. It must show no problem.
+
+The folder in the repo can stay: nothing reads it now. When you install the
+newer version again, move the files back, add the name to `instances`, run
+`pullgate listener accept`, and enable the units of step 1.
 
 Keep your changes to a unit in a drop-in (`systemctl edit UNIT`): an
 update replaces the unit files. A unit that you disabled stays disabled,
@@ -562,14 +617,17 @@ reboot = true                # may send /reboot and tap Reboot now
 2. Root sends a question with **Reboot now** and **Cancel**: who asked,
    whether a reboot is needed (and which packages, from
    `/run/reboot-required.pkgs`), the state of each instance, the uptime,
-   and the reboot command. It expires after 10 minutes.
+   and the reboot command. It expires after 10 minutes. The command is always
+   shown whole. When it is too long for one message, nothing is asked: put it
+   into a script of root, and name the script in `command`.
 3. On **Reboot now**, root waits for a running apply, update or host
    check, at most until 5 minutes after the question expires. When it holds
    every lock (so no new apply starts), it sends "Rebooting now" with who
    asked and who tapped, and runs the reboot command. It refuses with a
    reason when an apply is still busy, is in progress, or was cut off, when
    you may not reboot any more, and when the command is not the one that the
-   question showed.
+   question showed. After an update from 0.19.2 or older it also refuses a
+   question that the old version asked: send `/reboot` again.
 4. After the boot, one message: "Up again after N s", who asked, the
    state of each instance, and the result of the host check of this boot
    when `[host_check]` is set (it waits for it up to 15 minutes after the
@@ -999,11 +1057,12 @@ into the folder too: a folder that differs is a change back.
 | a new person or a new chat, another name for a person, or `reboot = true` for a person | as root on the host: `pullgate host-config pair --commit SHA`, with this person; then `pullgate status host-config --ask-again`, and an approver of now taps Apply |
 | another account for a person with a passkey | `pullgate approver remove` and `pullgate approver add` on the host; then copy `listener.toml` into the folder |
 | `mode = "auto"` | root adds the instance to `allow_auto` in `[config]` on the host |
-| for an instance in `auto` mode: a change of its gate, or of a plugin that it can use (a sink, a source, a verifier) | change it on the host by hand, then copy the file into the folder; or root adds the instance to `allow_auto`, and then a tap is enough |
+| for an instance in `auto` mode: a change of its gate | change it on the host by hand, then copy the file into the folder; or root adds the instance to `allow_auto`, and then a tap is enough |
 | a `[watch]` that keeps none of its patterns | root adds the instance to `allow_empty_watch` |
 | `[host_check]` weaker or off | root sets `allow_host_check_off = true` |
 | a new sink, or another plugin or setting for one, when it has a `secret_file` (or `[github]`), or its plugin is not one of pullgate or gets a secret in another sink | root adds the same sink on the host first; then copy it into the folder |
-| in `plugins.toml`: a new version or another change of the plugin of such a sink, or another plugin with its user | root changes `plugins.toml` on the host first, then copy it into the folder; or give the other plugin a user of its own |
+| a new source or `base` in `allow` of a manager, for a release source that is not one of pullgate | root adds the same entry on the host first; then copy it into the folder |
+| anything in `plugins.toml`, or another `check_user` | no commit names a system user. Root makes the user, puts the program there and changes the file on the host; then copy it into the folder. After you remove a sink, remove its secret file by hand too |
 | a channel, a passkey, `[updates]`, `[add]`, `[reboot]`, a lower `approval_level`, the config instance itself | change it on the host by hand; after an edit of `listener.toml`, also run `pullgate listener accept` |
 | a new or removed instance, another recipe | `/add`, a manager or `pullgate recipe update` on the host; then copy the result into the folder |
 

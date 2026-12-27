@@ -4142,8 +4142,9 @@ env = ["EXAMPLE_LEVEL=2"]            # optional: NAME=value; not PATH, LD_*, PUL
 ```
 
 An instance config names a plugin only by its `id`. A commit can never
-choose or change a plugin (rule 1): the repo is never read for this. Only a
-commit of the config instance can, with a tap and the limits of section 38.
+choose or change a plugin (rule 1): the repo is never read for this. A commit
+of the config instance cannot change this file either (section 38). With a tap,
+it can only name a plugin that root put here.
 
 **The plugins that pullgate ships** are the pullgate binary itself, with
 fixed arguments (`args = ["plugin", "NAME"]`), pinned with `sha256 =
@@ -5936,7 +5937,11 @@ the host is up again. The question expires at 07:10 UTC.
 "Reboot needed" is yes when `/run/reboot-required` is a regular file; the
 packages come from `/run/reboot-required.pkgs` (read with no symlink, at
 most 64 KiB, each name cleaned, cut at 64 characters, at most 5 names,
-then "and N more", HTML-escaped). The state of an instance is `idle`,
+then "and N more", HTML-escaped). The command is shown whole: an argument
+with a space or another odd character, or an empty one, is in quotes, with
+escapes as in `listener.toml`, so it is clear where each one ends. When the
+question then does not fit in one message (3500 characters), root asks nothing,
+and a notice says to put the command into a script of root. The state of an instance is `idle`,
 `busy (a run or an apply)`, `paused`, `broken`, `a question is open`, or
 that an apply is in progress or waits for its health after the boot. The
 line shows only the instances that are not idle, at most 10, then "and
@@ -5985,9 +5990,9 @@ runs every 5 minutes): "Expired: … Nothing was rebooted."
    looks at the plugin of the channel again: the config may have changed
    while root waited. It refuses when the approver of the tap may not
    reboot any more, or when the reboot command is not the one that the
-   question showed (a question of 0.19.2 holds none: then not the one of the
-   start of this run). The owner hears why, and the refusal does not count as a
-   reboot;
+   question showed. The owner hears why, and the refusal does not count as a
+   reboot. A question of 0.19.2 does not say which command it showed: root
+   refuses its **Reboot now** before it takes a lock. Its **Cancel** works;
 4. writes the marker (synced): the boot ID, the time, who asked and who
    tapped;
 5. sends "Rebooting now. Asked by A, Reboot now tapped by B." and waits
@@ -6760,9 +6765,7 @@ compared by what it names, not by its text.
 2. An instance that is new or removed, a recipe record that differs, or a
    `drift` or `reboot` command that is new or removed (it needs a unit). The
    ways for them today are `/add`, a manager, `recipe update` and the hand;
-   then the folder follows the host. Also another `check_user` that is not
-   named `pullgate-check-` and a valid instance name, belongs to another
-   instance, or is not on the host: the check runs before a tap.
+   then the folder follows the host.
 3. A change of the config instance itself (above).
 4. A new person or chat without a pairing: an `[[approver]]` that is not on
    the host now with the same name, channel and ID; `reboot = true` for an
@@ -6776,8 +6779,7 @@ compared by what it names, not by its text.
 5. Any other change of who can speak for an approver, or of what only root
    sets: a channel that is
    new, removed, in another place or has another `plugin`, `secret_file` or
-   setting than `chat_id`; an entry of `plugins.toml` that a channel uses, or
-   that has the ID of a plugin that pullgate ships; a `[[passkey]]`,
+   setting than `chat_id`; a `[[passkey]]`,
    `[signing]`, `[updates]`, `[reboot]` (section 33), `[add]` (section 34). By
    hand only.
    A lower `approval_level` is refused too, for the host and for an instance,
@@ -6785,10 +6787,7 @@ compared by what it names, not by its text.
 6. `mode = "auto"` for an instance that is not in it now, unless
    `allow_auto` names it. For an instance that is and stays in `auto` mode,
    also every change of its files with a `GATE` mark (another `url`, command
-   or watch list), and every change of a plugin that it names or that root runs
-   for a command: the plugin of a sink, the `source` of its recipe or of a
-   manager, and each release source and verifier of `plugins.toml`. No later tap
-   would follow. `allow_auto` allows it.
+   or watch list). No later tap would follow. `allow_auto` allows it.
 7. `[watch] paths` that keeps none of the patterns that the host has, unless
    `allow_empty_watch` names the instance. So an empty list, and also a
    list with only a useless pattern. The rule compares one commit with the host
@@ -6807,16 +6806,43 @@ compared by what it names, not by its text.
    read a file that its settings, its `env` or its program name, and nobody can
    tell from the config. A file that no sink has yet is refused
    too: it may be the token of the bot, or a key. So root adds such a sink on the
-   host first, and then to the folder. Also refused is a change in
-   `plugins.toml` of the plugin of such a sink of the host, and a new or changed
-   plugin that runs as its user (but not root): this user can read the secret.
-10. A key that nobody decided about (below).
-11. More text than one question can show whole (below).
+   host first, and then to the folder. For the same reason an `allow` entry of a
+   manager that names a release source which pullgate does not ship needs an
+   entry of the host with the same `source` and `base`.
+10. **A system user that the host does not have in this place now.** No commit
+    names a system user (below): not another `check_user`, and nothing in
+    `plugins.toml`, neither a new plugin, nor a change, nor a removal.
+11. A key that nobody decided about (below).
+12. More text than one question can show whole (below).
 
 A value of the commit never starts a line in these errors, so a line that
 starts with `Fix: ` is always text of pullgate. The errors of rule 1 and of the
 level of the config instance are one line each: there, a `Fix: ` in the middle
 can come from the commit.
+
+**No commit names a system user** (rule 10). A file of the host belongs to a
+user, not to a line of the config: it stays when the line goes. Who can read
+what:
+
+| The user of | can read | The key that names it |
+|---|---|---|
+| the listener (the first channel) | the bot token, `listener.toml`, the questions with their codes | `[updates] listener_user`, `[listener] user` (always the same user) |
+| another channel | its `secret_file`, its questions | `user` of its `[[channel]]` |
+| a sink plugin (also `pullgate-sink`, the user of the shipped ones) | the `secret_file` of each sink that runs as this user, and what its `settings`, `args`, `env` or program name | `user` and `users` of its `[[plugin]]` |
+| a release source or a verifier | the same for its `args`, `env` and program; a source runs as root | the same |
+| a check | the trees of the commit, and for the config instance the view: no secret. But root may have given it a file for its script | `check_user` |
+| any of them that is not used any more, or that root made for something else | what it could read before | none |
+
+The last row is why no rule looks only at the config: one commit removes a sink
+and its plugin, a later one gives the user to a check, which runs code of a
+commit before a tap, and the config of the host does not know the user any more.
+So the host does not have to remember the old users. Every key of the table is
+only for root: `check_user`, all of `plugins.toml`, `[[channel]]` and
+`[updates]`. The way is by hand anyway, because root makes the user and puts the
+program of a plugin on the host. Then root copies the file of the host into the
+folder. When root takes a plugin or a channel away, root also removes first its
+`secret_file` and then its user: a new user may get the number of an old one,
+and with it every file that is left.
 
 **Every key has a decision.** The table `fields` in
 `internal/hostconfig/fields_linux.go` says for each key of `listener.toml`,
@@ -6826,9 +6852,9 @@ commit that changes it is refused.
 
 | Who | Keys |
 |---|---|
-| only root, by hand | `[[channel]]` but `chat_id`, `[[passkey]]`, `[signing]`, `[updates]`, `[reboot]`, `[add]`, `[config]`, and old keys such as `token_file` and `spool_dir` |
+| only root, by hand | `[[channel]]` but `chat_id`, `[[passkey]]`, `[signing]`, `[updates]`, `[reboot]`, `[add]`, `[config]`, all of `plugins.toml`, `check_user`, and old keys such as `token_file` and `spool_dir` |
 | a tap and a pairing | `name`, `channel`, `id` and `reboot` of an `[[approver]]` (to remove one, or its `reboot`, a tap is enough); `chat_id` of a channel |
-| a tap, with a rule above | `instances`; `approval_level`; `[host_check]` but `timeout`; `[[plugin]]`; `mode`; `known_hosts`; `check_user`; `drift` and `reboot` of `[commands]`; `[watch] paths`; `[listener] user`; `plugin`, `secret_file` and `settings` of a `[[sink]]`, and `[github]` |
+| a tap, with a rule above | `instances`; `approval_level`; `[host_check]` but `timeout`; `mode`; `known_hosts`; `drift` and `reboot` of `[commands]`; `[watch] paths`; `[listener] user` (only the user of `[updates]`); `plugin`, `secret_file` and `settings` of a `[[sink]]`, and `[github]`; `source` and `base` of an `allow` entry |
 | a tap | `update` of an `[[approver]]`; all other keys of `NAME.toml`: `url`, `branch`, `dir`, `deploy_key`, the other commands and their limits, `approvers`, `host`, `on_failure`, `[limits]`, `[drift]`, `[promotion]`, `[instances]`, and `name` and `summary` of a sink |
 
 **`summary`** prints one `WARN: ` line per changed key, so all of them stand
@@ -6844,7 +6870,9 @@ values are plain ASCII, with escapes (section 37).
 
 **What the tap is bound to.** The question record keeps a token
 (`view_sha256`) of two hashes: one of the files and the rules of the view, and
-one of the warning lines that the question showed. On Apply, root makes the
+one of the warning lines that the question showed. (0.19.2 refuses a state with
+this key, also of a closed question. The README, "Update pullgate", has the
+steps back to that version.) On Apply, root makes the
 view again and compares the first: when the host changed since the question,
 the old values that the owner read are wrong. Then nothing is applied, the
 owner gets a message, and the next run asks again. `apply` gets the token in
