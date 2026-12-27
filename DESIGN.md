@@ -2053,8 +2053,12 @@ version must keep them, or no host can update to it. The check starts with
 the version that has it as the **old** one: the update to the first version
 with the check, from a version without it, is not checked. An install by
 hand with `install.sh` or the installers of macOS and Windows does not ask.
-Files that a config names (a key, a program) are not part of the check;
-`pullgate doctor` checks these.
+Not part of the check: files that a config names (a key, a program) and the
+users of the channels (`pullgate doctor` checks these), and a config that
+changes after the check, while the update waits for a running apply on
+macOS or Windows. A later version with a new rule for a config must add it
+to `ConfigReader` (`internal/selfupdate/configs.go`), else the check says
+`ok`.
 
 **A crash** leaves `in_progress`. The binary is the old file or the new
 one: each change of the name `pullgate` is a rename in one directory, after

@@ -1285,4 +1285,14 @@ func TestUpdateConfigsOfTheHost(t *testing.T) {
 		}
 		one(t, ms, spool.KindReply, "reads no config", "Nothing was installed")
 	})
+	t.Run("a listener config with another name", func(t *testing.T) {
+		r := newRig(t)
+		q := r.ask(release{version: "0.3.0"})
+		r.u.Cfg.Path = filepath.Join(r.etc, "main.toml")
+		res, ms := r.tap(q.Code, "apply")
+		if res != ResFailed || r.binSays() != "pullgate "+installed {
+			t.Fatalf("got %q: %+v", res, ms)
+		}
+		one(t, ms, spool.KindReply, "name it listener.toml", "Nothing was installed")
+	})
 }

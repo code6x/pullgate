@@ -156,10 +156,16 @@ func oneLine(s string, max int) string {
 // configArgs are the arguments of CheckConfigsCommand for this host: the
 // configs that this, the installed, pullgate reads.
 func (u *Updater) configArgs() ([]string, error) {
-	r := ConfigReader{Dir: filepath.Dir(u.Cfg.Path), UID: u.UID, Listener: u.ReadListener}
-	if !filepath.IsAbs(r.Dir) {
-		return nil, fmt.Errorf("the folder of the configs, %q, is not an absolute path. Fix: start pullgate update with the whole path of %s", r.Dir, listenerFile)
+	path, err := filepath.Abs(u.Cfg.Path)
+	if err != nil {
+		return nil, fmt.Errorf("the folder of %s: %w", listenerFile, err)
 	}
+	if filepath.Base(path) != listenerFile {
+		// pullgate run and apply read listener.toml, so this is no setup
+		// that works, and the wrong file would be checked.
+		return nil, fmt.Errorf("the config %s cannot be checked. Fix: name it %s", path, listenerFile)
+	}
+	r := ConfigReader{Dir: filepath.Dir(path), UID: u.UID, Listener: u.ReadListener}
 	files, refused, err := r.good()
 	for _, e := range refused {
 		u.Log.Warn("the installed pullgate does not read this config, so the new one is not asked about it", "err", e)
