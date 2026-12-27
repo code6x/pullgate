@@ -20,7 +20,7 @@ SyslogIdentifier=pullgate
 UMask=0077
 # Longer than the limits of its steps together, so systemd never stops a
 # setup halfway: the setup of a recipe may take 30 minutes, each of its
-# six waits for the lock of the updates 15, the download 10, gh
+# seven waits for the lock of the updates 15, the download 10, gh
 # attestation verify 5.
 TimeoutStartSec=3h
 KillMode=control-group

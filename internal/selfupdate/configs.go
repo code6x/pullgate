@@ -33,6 +33,11 @@ const (
 	maxRefused = 1000
 )
 
+// hasCatalog: plugins.toml is the plugin catalog of this system. Windows
+// and macOS have none, so there it is the config of an instance with the
+// name plugins. A variable only for the tests.
+var hasCatalog = runtime.GOOS == "linux"
+
 // ConfigReader reads the configs of a host as the commands of this
 // pullgate do.
 type ConfigReader struct {
@@ -53,11 +58,11 @@ func (r ConfigReader) listener() (*config.Listener, error) {
 // read reads one file of Dir. The error names the file, the key and the
 // right form.
 func (r ConfigReader) read(file string) error {
-	switch file {
-	case listenerFile:
+	switch {
+	case file == listenerFile:
 		_, err := r.listener()
 		return err
-	case plugin.File:
+	case file == plugin.File && hasCatalog:
 		_, err := plugin.Load(filepath.Join(r.Dir, file), r.UID, plugin.Builtins)
 		return err
 	}
@@ -86,8 +91,8 @@ func (r ConfigReader) good() (files []string, refused []error, err error) {
 		return nil, nil, fmt.Errorf("cannot list the configs of the host: %w", err)
 	}
 	all := []string{listenerFile}
-	if _, err := os.Lstat(filepath.Join(r.Dir, plugin.File)); runtime.GOOS == "linux" && !errors.Is(err, fs.ErrNotExist) {
-		all = append(all, plugin.File) // only Linux reads it
+	if _, err := os.Lstat(filepath.Join(r.Dir, plugin.File)); !errors.Is(err, fs.ErrNotExist) {
+		all = append(all, plugin.File) // InstanceNames leaves it out on every system
 	}
 	for _, n := range names {
 		all = append(all, n+".toml")

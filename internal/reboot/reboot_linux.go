@@ -91,8 +91,9 @@ type Rebooter struct {
 	// the floor of listener.toml (DESIGN.md section 30). At "signed",
 	// /reboot is refused: a reboot with a passkey is not built.
 	Level string
-	// Reload reads Cfg and Level again under the lock. A nil Cfg refuses
-	// every request and decision.
+	// Reload reads Cfg and Level again under the lock of the updates, at
+	// the start and right before the reboot. A nil Cfg refuses every
+	// request and decision.
 	Reload func() (*config.Listener, string)
 	// BadChannels returns the error of each channel of listener.toml
 	// whose plugin is refused (plugin.BadChannels). It is asked under the
@@ -268,13 +269,7 @@ func (r *Rebooter) Run(ctx context.Context) (Result, error) {
 		return "", fmt.Errorf("the lock of /reboot: %w. Fix: run pullgate doctor", err)
 	}
 	defer func() { _ = lock.Close() }()
-	if r.Reload != nil {
-		lc, level := r.Reload()
-		r.Level = level
-		r.Cfg = lc
-		r.noConfig = lc == nil
-	}
-	if err := r.refuseChannels(); err != nil {
+	if err := r.rights(ctx); err != nil {
 		return "", err
 	}
 	st, err := r.load()
@@ -326,6 +321,63 @@ func (r *Rebooter) Run(ctx context.Context) (Result, error) {
 		return nres, err
 	}
 	return res, nil
+}
+
+// rights reads who may ask and approve, and the reboot command, under the
+// lock of the updates. The apply of a config instance (DESIGN.md section
+// 38) holds that lock until it keeps the files that it wrote or puts the
+// old ones back, so rights or a command that go away again never count. The
+// lock is free again at the end: lockAll takes it after the locks of the
+// instances.
+func (r *Rebooter) rights(ctx context.Context) error {
+	wait := durOr(r.LockWait, DefaultLockWait)
+	lock, err := state.LockUpdates(ctx, r.StateBase, r.UID, wait, func(err error) {
+		r.Log.Warn("waiting for the lock of the updates", "why", err)
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		return fmt.Errorf("waited %s for the lock of the updates, so who may approve is not read. This start did nothing, and nothing was rebooted; the requests and taps are kept for the next start of pullgate-reboot.service: %w", durText(wait), err)
+	}
+	defer func() { _ = lock.Close() }()
+	r.reload()
+	return r.refuseChannels()
+}
+
+// reload reads Cfg and Level again. The caller holds the lock of the
+// updates.
+func (r *Rebooter) reload() {
+	if r.Reload != nil {
+		r.Cfg, r.Level = r.Reload()
+		r.noConfig = r.Cfg == nil
+	}
+}
+
+// lastLook reads the config again when every lock is held, right before
+// the reboot: it may have changed since the question, or since the start of
+// this run. It returns the reboot command, or why nothing may be rebooted:
+// the approver of p may not reboot any more, or the command is not the one
+// that the question showed.
+func (r *Rebooter) lastLook(q *Question, p pending) (argv []string, why string) {
+	now := *r // Cfg of r stays: the reply about a refusal goes out with it
+	now.reload()
+	argv = Argv(now.Cfg)
+	shown := q.Command
+	if len(shown) == 0 { // a question of 0.19.2
+		shown = Argv(r.Cfg)
+	}
+	why = now.refused(q, p)
+	switch {
+	case why != "":
+	case now.BadChannels != nil && now.BadChannels(now.Cfg)[p.ch] != nil:
+		why = "the plugin of the channel " + p.ch + " is refused"
+	case !slices.Equal(argv, shown):
+		return nil, "the reboot command is not the one that the question showed: reboot.command of listener.toml changed. Fix: check it; the next question shows the new one"
+	default:
+		return argv, ""
+	}
+	return nil, "the config of the host changed while root took the locks: " + why + ". Fix: look at listener.toml, and run pullgate doctor as root"
 }
 
 // refuseChannels looks at the plugin of every channel, under the lock
@@ -450,7 +502,7 @@ func (r *Rebooter) ask(st *State, names []string) (Result, error) {
 		return "", err
 	}
 	now := r.now()
-	q := &Question{ID: st.NextID, Code: c, Asked: now, Expires: now.Add(QuestionTTL), By: names}
+	q := &Question{ID: st.NextID, Code: c, Asked: now, Expires: now.Add(QuestionTTL), By: names, Command: Argv(r.Cfg)}
 	for _, ch := range r.outChans() {
 		q.Channels = append(q.Channels, ch.Name)
 	}
@@ -483,7 +535,8 @@ func (r *Rebooter) questionText(q *Question) string {
 		r.instancesText(),
 		"Uptime: " + r.uptimeText(),
 		"",
-		"Reboot now waits up to " + durText(durOr(r.LockWait, DefaultLockWait)) + " for a running apply, then reboots with " + message.Code(strings.Join(Argv(r.Cfg), " ")) + ". A message says when the host is up again. The question expires at " + clock(q.Expires) + ".",
+		// A tap counts until the question expires, then root waits for the locks.
+		"Reboot now waits for a running apply or update, at most until " + clock(q.Expires.Add(durOr(r.LockWait, DefaultLockWait))) + ", then reboots with " + message.Code(strings.Join(q.Command, " ")) + ". A message says when the host is up again. The question expires at " + clock(q.Expires) + ".",
 	}
 	return strings.Join(lines, "\n")
 }
@@ -575,12 +628,13 @@ func (r *Rebooter) decide(ctx context.Context, st *State, ps []pending) (Result,
 		r.reply(q.ID, "Cancelled by <b>"+html.EscapeString(who.Name)+"</b>. Nothing was rebooted.")
 		return ResCancelled, nil
 	}
-	return r.reboot(ctx, st, q, who.Name, p.ch)
+	return r.reboot(ctx, st, q, who.Name, *p)
 }
 
-// reboot takes the lock of every instance, writes the marker, sends
-// "Rebooting now", and runs the reboot command (DESIGN.md section 33).
-func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who, ch string) (Result, error) {
+// reboot takes the lock of every instance, looks at the config again,
+// writes the marker, sends "Rebooting now", and runs the reboot command
+// (DESIGN.md section 33).
+func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who string, p pending) (Result, error) {
 	asked := html.EscapeString(strings.Join(q.By, ", "))
 	tapped := html.EscapeString(who)
 	now := r.now()
@@ -606,6 +660,10 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who, ch s
 			_ = l.Close()
 		}
 	}()
+	var argv []string
+	if why == "" {
+		argv, why = r.lastLook(q, p)
+	}
 	if why != "" {
 		r.Log.Warn("refused: "+why, "question", q.ID)
 		r.reply(q.ID, "Not rebooted: "+html.EscapeString(why)+". Send /reboot again later.")
@@ -613,7 +671,7 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who, ch s
 	}
 	now = r.now()
 	prevAt, prevReboots, prevLast := st.RebootAt, st.Reboots, st.Last
-	st.Marker = &Marker{BootID: boot, At: now, By: strings.Join(q.By, ", "), Tapped: who, Channel: ch}
+	st.Marker = &Marker{BootID: boot, At: now, By: strings.Join(q.By, ", "), Tapped: who, Channel: p.ch}
 	st.RebootAt = now
 	st.Reboots = append(recentReboots(st, now), now)
 	st.Last = &Last{By: st.Marker.By, Tapped: who, At: now}
@@ -622,7 +680,6 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who, ch s
 	}
 	name, _ := r.send(spool.Message{Kind: spool.KindReply, Question: q.ID, Text: "Rebooting now. Asked by <b>" + asked + "</b>, Reboot now tapped by <b>" + tapped + "</b>. A message says when the host is up again."})
 	r.waitSent(ctx, name)
-	argv := Argv(r.Cfg)
 	if ctx.Err() != nil {
 		// Stopped before the command: fail closed, no reboot.
 		r.Log.Warn("stopped before the reboot command; nothing was rebooted")
@@ -763,8 +820,10 @@ func (c *capBuf) Write(p []byte) (int, error) {
 // updates, it tries the lock of the adds again when it had no file, and
 // lists the instances again: an add that started, or an instance that an add or
 // a bootstrap finished while root waited, is locked too. It never waits
-// for such a new lock while it holds the lock of the updates, because an
-// add waits for that one: it lets every lock go, and starts again.
+// for an instance or an add while it holds another lock: it lets every lock
+// go, and starts again. The apply of a config instance holds its own lock
+// and waits for the other instances, and an add waits for the lock of the
+// updates, so each could wait for the other.
 func (r *Rebooter) lockAll(ctx context.Context) ([]*os.File, string) {
 	until := time.Now().Add(durOr(r.LockWait, DefaultLockWait))
 	for {
@@ -777,14 +836,14 @@ func (r *Rebooter) lockAll(ctx context.Context) ([]*os.File, string) {
 		}
 		select {
 		case <-ctx.Done():
-			return nil, "stopped while waiting for a new add or instance"
+			return nil, "stopped while waiting for an add or an instance"
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
 }
 
-// lockOnce is one try of lockAll. again is true when a new lock is busy
-// while it holds the lock of the updates, and there is time left.
+// lockOnce is one try of lockAll. again is true when an instance or an add
+// is busy while it holds another lock, and there is time left.
 func (r *Rebooter) lockOnce(ctx context.Context, until time.Time) (locks []*os.File, why string, again bool) {
 	type part struct{ dir, what string }
 	held := map[string]bool{} // the folders whose lock it holds
@@ -793,14 +852,20 @@ func (r *Rebooter) lockOnce(ctx context.Context, until time.Time) (locks []*os.F
 			return ""
 		}
 		sd := state.Dir{Path: filepath.Join(r.StateBase, p.dir)}
+		take := sd.LockReadOnly
+		if p.dir == state.UpdateLock {
+			// It makes the file, and refuses while a config change that
+			// was cut off is not put back.
+			take = func() (*os.File, error) { return sd.Lock(false) }
+		}
 		for {
-			l, err := sd.LockReadOnly()
+			l, err := take()
 			if err == nil {
 				locks = append(locks, l)
 				held[p.dir] = true
 				break
 			}
-			if errors.Is(err, fs.ErrNotExist) {
+			if errors.Is(err, fs.ErrNotExist) && p.dir != state.UpdateLock {
 				if !instance {
 					break
 				}
@@ -817,9 +882,9 @@ func (r *Rebooter) lockOnce(ctx context.Context, until time.Time) (locks []*os.F
 			if time.Now().After(until) {
 				return p.what + " is still busy after " + durText(durOr(r.LockWait, DefaultLockWait)) + " (a run, an apply, an add, an update or a host check holds its lock)"
 			}
-			if held[spool.SelfName] && p.dir != state.HostDirName {
+			if len(locks) > 0 && p.dir != state.UpdateLock && p.dir != state.HostDirName {
 				again = true
-				return "a new lock is busy"
+				return p.what + " is busy"
 			}
 			select {
 			case <-ctx.Done():
@@ -1180,6 +1245,9 @@ type Question struct {
 	Expires  time.Time `json:"expires"`
 	By       []string  `json:"by"`       // the approvers who asked, by name
 	Channels []string  `json:"channels"` // the channels that got it
+	// Command is the reboot command that the question shows. A question of
+	// 0.19.2 has none, and 0.19.2 refuses a state with it.
+	Command []string `json:"command,omitempty"`
 }
 
 // Marker is a reboot that root started: the boot ID before it.

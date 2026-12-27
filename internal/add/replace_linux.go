@@ -223,7 +223,7 @@ func (a *Adder) lockInstance(ctx context.Context, name string) (*os.File, string
 // of bootstrap --add --recipe --replace-config, bound to the config of the
 // question, while root holds the lock of the instance. A failure leaves
 // the old config, or puts it back.
-func (a *Adder) replace(ctx context.Context, st *State, q *Question, f *File, old *config.Instance, who string) (Result, error) {
+func (a *Adder) replace(ctx context.Context, st *State, q *Question, f *File, old *config.Instance, who string, allowed func() error) (Result, error) {
 	name := "<b>" + html.EscapeString(q.Name) + "</b>"
 	by := " (Apply by <b>" + html.EscapeString(who) + "</b>)"
 	var lock *os.File
@@ -257,7 +257,7 @@ func (a *Adder) replace(ctx context.Context, st *State, q *Question, f *File, ol
 	}
 	a.Log.Info("replacing", "name", q.Name, "approver", who, "request", q.Path)
 	o := a.options(f.Request, old)
-	o.ReplaceNewSHA256 = q.NewSum
+	o.ReplaceNewSHA256, o.Allowed = q.NewSum, allowed
 	err = run(ctx, o)
 	st.Replacing = nil // saved at each end below
 	if err != nil {

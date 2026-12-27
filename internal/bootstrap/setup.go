@@ -236,7 +236,7 @@ func (o *Options) checkSetup() error {
 	if _, err := o.userNames(); err != nil {
 		return err
 	}
-	o.wasInstalled = sameFile(o.Setup.Binary, o.Setup.Self)
+	o.wasInstalled = o.Setup.Installed()
 	return o.Setup.checkBinary(o.Setup.unitsDiffer())
 }
 
@@ -269,7 +269,7 @@ func (o *Options) checkHost(ctx context.Context) error {
 // and an update replaced that file while it waited: its list of units
 // to enable is the list of the old version.
 func (o *Options) checkNoUpdate() error {
-	if o.Setup == nil || o.Setup.Binary == "" || !o.wasInstalled || sameFile(o.Setup.Binary, o.Setup.Self) {
+	if o.Setup == nil || o.Setup.Binary == "" || !o.wasInstalled || o.Setup.Installed() {
 		return nil
 	}
 	return fmt.Errorf("an update replaced %s while bootstrap ran, so this bootstrap is the old version. Its instances may be set up, but no unit was enabled (and with --add, listener.toml was not changed). Fix: run %s bootstrap again with the same options", o.Setup.Binary, o.Setup.Binary)
@@ -375,6 +375,10 @@ func (o *Options) units(ctx context.Context) error {
 	}
 	return nil
 }
+
+// Installed reports whether the file that runs now is Binary. When it was
+// and is not any more, an update replaced it.
+func (s *Setup) Installed() bool { return sameFile(s.Binary, s.Self) }
 
 // sameFile reports whether the file at path is self. An error is "no".
 func sameFile(path string, self os.FileInfo) bool {
