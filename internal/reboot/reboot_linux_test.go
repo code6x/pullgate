@@ -684,6 +684,47 @@ func TestANewAddThatWaitsForTheUpdates(t *testing.T) {
 	}
 }
 
+// TestAConfigApplyThatWaitsForAnInstance: the apply of a config instance
+// holds its own lock and waits for the other instances. Root holds none of
+// them while it waits for the config instance, so the apply ends, and then
+// root reboots.
+func TestAConfigApplyThatWaitsForAnInstance(t *testing.T) {
+	f := newFix(t)
+	f.r.LockWait = 10 * time.Second
+	app := state.Dir{Path: filepath.Join(f.r.StateBase, "app")} // before config-repo
+	if err := os.Mkdir(app.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	q := f.ask(owner)
+	f.tap(q.Code, "apply", owner)
+	own, err := state.Dir{Path: filepath.Join(f.r.StateBase, inst)}.Lock(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer func() { _ = own.Close() }()
+		time.Sleep(300 * time.Millisecond) // root waits for config-repo
+		for until := time.Now().Add(3 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+			if l, err := app.Lock(false); err == nil {
+				done <- l.Close()
+				return
+			}
+		}
+		done <- errors.New("the apply never got the lock of the instance app")
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.runFn = func(context.Context, []string) error { cancel(); return nil }
+	res := f.run(ctx)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if res != ResRebooting || len(f.commands()) != 1 {
+		t.Fatalf("got %s, commands %v", res, f.commands())
+	}
+}
+
 // TestManyInstancesFit: a long list of busy instances is cut.
 func TestManyInstancesFit(t *testing.T) {
 	f := newFix(t)

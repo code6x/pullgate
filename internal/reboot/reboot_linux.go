@@ -814,8 +814,10 @@ func (c *capBuf) Write(p []byte) (int, error) {
 // updates, it tries the lock of the adds again when it had no file, and
 // lists the instances again: an add that started, or an instance that an add or
 // a bootstrap finished while root waited, is locked too. It never waits
-// for such a new lock while it holds the lock of the updates, because an
-// add waits for that one: it lets every lock go, and starts again.
+// for an instance or an add while it holds another lock: it lets every lock
+// go, and starts again. The apply of a config instance holds its own lock
+// and waits for the other instances, and an add waits for the lock of the
+// updates, so each could wait for the other.
 func (r *Rebooter) lockAll(ctx context.Context) ([]*os.File, string) {
 	until := time.Now().Add(durOr(r.LockWait, DefaultLockWait))
 	for {
@@ -828,14 +830,14 @@ func (r *Rebooter) lockAll(ctx context.Context) ([]*os.File, string) {
 		}
 		select {
 		case <-ctx.Done():
-			return nil, "stopped while waiting for a new add or instance"
+			return nil, "stopped while waiting for an add or an instance"
 		case <-time.After(200 * time.Millisecond):
 		}
 	}
 }
 
-// lockOnce is one try of lockAll. again is true when a new lock is busy
-// while it holds the lock of the updates, and there is time left.
+// lockOnce is one try of lockAll. again is true when an instance or an add
+// is busy while it holds another lock, and there is time left.
 func (r *Rebooter) lockOnce(ctx context.Context, until time.Time) (locks []*os.File, why string, again bool) {
 	type part struct{ dir, what string }
 	held := map[string]bool{} // the folders whose lock it holds
@@ -874,9 +876,9 @@ func (r *Rebooter) lockOnce(ctx context.Context, until time.Time) (locks []*os.F
 			if time.Now().After(until) {
 				return p.what + " is still busy after " + durText(durOr(r.LockWait, DefaultLockWait)) + " (a run, an apply, an add, an update or a host check holds its lock)"
 			}
-			if held[spool.SelfName] && p.dir != state.HostDirName {
+			if len(locks) > 0 && p.dir != state.UpdateLock && p.dir != state.HostDirName {
 				again = true
-				return "a new lock is busy"
+				return p.what + " is busy"
 			}
 			select {
 			case <-ctx.Done():

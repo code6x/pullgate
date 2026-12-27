@@ -561,9 +561,9 @@ reboot = true                # may send /reboot and tap Reboot now
    `/run/reboot-required.pkgs`), the state of each instance, the uptime,
    and the reboot command. It expires after 10 minutes.
 3. On **Reboot now**, root waits up to 5 minutes for a running apply,
-   update or host check (it holds every lock, so no new apply starts),
-   then sends "Rebooting now" with who asked and who tapped, and runs the
-   reboot command. It refuses with a reason when an apply is still busy,
+   update or host check. When it holds every lock (so no new apply
+   starts), it sends "Rebooting now" with who asked and who tapped, and
+   runs the reboot command. It refuses with a reason when an apply is still busy,
    is in progress, or was cut off, and when `listener.toml` changed while
    it waited and you may not reboot any more, or the command is another
    one.

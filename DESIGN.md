@@ -5945,9 +5945,11 @@ runs every 5 minutes): "Expired: … Nothing was rebooted."
    (`_host/lock`). The lock of the adds comes first. When root holds the
    lock of the updates, it tries the lock of the adds again when it had no
    file, and lists the instances again, so an instance that was added while root
-   waited is locked too. When such a new lock is busy, it lets every
-   lock go and starts again: an add waits for the lock of the updates, so
-   root must not hold that one meanwhile. It waits for a busy lock, at most 5 minutes in all;
+   waited is locked too. When an instance or an add is busy, root lets every
+   lock go and starts again: the apply of the config instance holds its own
+   lock and waits for the other instances (section 38), and an add waits for
+   the lock of the updates, so root must hold none of these meanwhile. It
+   waits for a busy lock, at most 5 minutes in all;
    then it refuses ("instance NAME is still busy after 5 minutes"). An
    instance that never ran has no lock file: root makes it (and the state
    folders, as a run does) and takes it, so the first run waits too. When
