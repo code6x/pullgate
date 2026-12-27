@@ -138,6 +138,9 @@ type Options struct {
 	folder    *hostfolder.Folder
 	folderSHA string
 	oldUsers  map[string]bool // users of the folder that others made before
+	// folderRecords are the recipe records of the host as compareHost saw
+	// them, by the name of the instance.
+	folderRecords map[string]*recipe.InstanceRecord
 
 	chat     *ownerChat // the chat of the pairing of this run
 	local    map[string]*local

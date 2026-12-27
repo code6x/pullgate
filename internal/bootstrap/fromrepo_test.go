@@ -286,6 +286,56 @@ func TestOldUser(t *testing.T) {
 	}
 }
 
+// The config and the recipe record of an instance count as one: when another
+// program changed one of them since the look, neither is written.
+func TestFolderInstanceSame(t *testing.T) {
+	oldR := recipe.InstanceRecord{Repo: "example-org/example-recipe", Version: "1.2.3"}
+	newR := oldR
+	newR.Version = "1.2.4"
+	enc := func(r recipe.InstanceRecord) string { return string(r.Encode()) }
+	for name, c := range map[string]struct {
+		pending bool                   // there was no config at the look
+		was     *recipe.InstanceRecord // the record at the look
+		record  string                 // now; "" is none
+		config  string                 // now; "same" is the one of the folder
+		ok      bool
+	}{
+		"nothing there":              {true, nil, "", "", true},
+		"all the same":               {false, &oldR, enc(oldR), "same", true},
+		"only the config, as before": {false, nil, "", "same", true},
+		"a newer record":             {false, &oldR, enc(newR), "same", false},
+		"a new record":               {true, nil, enc(newR), "", false},
+		"the record is gone":         {false, &oldR, "", "same", false},
+		"the record is not readable": {false, &oldR, "version =", "same", false},
+		"another config":             {false, &oldR, enc(oldR), "other", false},
+		"the config is gone":         {false, &oldR, enc(oldR), "", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			o := newFx(t).o
+			o.folder = folderOf(t)
+			n := o.folder.Instances[0].Name
+			o.folderRecords = map[string]*recipe.InstanceRecord{}
+			if c.was != nil {
+				o.folderRecords[n] = c.was
+			}
+			if c.config == "same" {
+				c.config = string(o.folder.Files[n+".toml"])
+			}
+			for p, text := range map[string]string{o.instanceConfig(n): c.config, recipe.RecordPath(o.EtcDir, n): c.record} {
+				if text == "" {
+					continue
+				}
+				if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := o.instanceSame(n, map[string]bool{n + ".toml": c.pending}); (err == nil) != c.ok || err != nil && !strings.Contains(err.Error(), "another program") {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+}
+
 // A file that another program writes while bootstrap runs stays.
 func TestFolderWriteKeepsAnotherFile(t *testing.T) {
 	f := newFx(t)
@@ -295,7 +345,7 @@ func TestFolderWriteKeepsAnotherFile(t *testing.T) {
 	if err := os.WriteFile(p, []byte("other\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	err := o.writeFolderConfig(context.Background(), &o.folder.Instances[0])
+	err := o.writeFolderInstance(context.Background(), &o.folder.Instances[0], nil, map[string]bool{"a.toml": true})
 	if err == nil || !strings.Contains(err.Error(), "another program") {
 		t.Fatalf("%v", err)
 	}
