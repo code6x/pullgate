@@ -109,7 +109,7 @@ type configFix struct {
 func newConfigFix(t *testing.T) *configFix {
 	t.Helper()
 	t.Cleanup(configtest.ConfigInstance())
-	f := &configFix{fixture: newFixture(t, "", ""), files: map[string]string{}}
+	f := &configFix{fixture: newFixtureIn(t, testgit.PlainDir(t), testgit.NewAt(t, testgit.PlainDir(t)), name, "", "", ""), files: map[string]string{}}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -351,7 +351,7 @@ func TestConfigInstanceKeepsTheTries(t *testing.T) {
 // what its config starts with. The config instance may turn it to auto.
 func (f *configFix) otherRepo(top string) *fixture {
 	f.t.Helper()
-	r := testgit.New(f.t)
+	r := testgit.NewAt(f.t, testgit.PlainDir(f.t))
 	f.files["other.toml"] = top + strings.Replace(f.files["other.toml"], f.r.Bare, r.Bare, 1)
 	f.files[name+".toml"] = strings.Replace(f.files[name+".toml"], "[config]\n", "[config]\nallow_auto = [\"other\"]\n", 1)
 	for _, n := range []string{"other.toml", name + ".toml"} {

@@ -52,7 +52,7 @@ func TestReleaseHasNoConfigInstance(t *testing.T) {
 func TestConfigInstanceAsks(t *testing.T) {
 	syscall.Umask(0o077)
 	testgit.NeedGit(t)
-	base := testgit.PrivateDir(t)
+	base := testgit.PlainDir(t)
 	bin := filepath.Join(base, "pullgate")
 	build := exec.Command("go", "build", "-tags", "pullgate_config_instance", "-o", bin, "github.com/code6x/pullgate/cmd/pullgate")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
@@ -72,7 +72,7 @@ func TestConfigInstanceAsks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r := testgit.New(t)
+	r := testgit.NewAt(t, testgit.PlainDir(t))
 	files := map[string]string{
 		"listener.toml": fmt.Sprintf(`instances = ["host-config", "example-app"]
 [[channel]]
