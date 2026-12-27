@@ -6850,7 +6850,9 @@ values are plain ASCII, with escapes (section 37).
 
 **What the tap is bound to.** The question record keeps a token
 (`view_sha256`) of two hashes: one of the files and the rules of the view, and
-one of the warning lines that the question showed. On Apply, root makes the
+one of the warning lines that the question showed. (0.19.2 refuses a state with
+this key, also of a closed question. The README, "Update pullgate", has the
+steps back to that version.) On Apply, root makes the
 view again and compares the first: when the host changed since the question,
 the old values that the owner read are wrong. Then nothing is applied, the
 owner gets a message, and the next run asks again. `apply` gets the token in

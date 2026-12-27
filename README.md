@@ -466,12 +466,67 @@ If the new listener does not stay active, root puts the old binary and the
 old units back, and reports why. pullgate never installs an older version
 from Telegram; to install one, run `install.sh --version X.Y.Z` by hand.
 `install.sh` does not check the configs, and an older version refuses a file
-with a key that it does not know: remove such keys first. For 0.19.2 that is
-only `[config]`: remove the config instance. No `/reboot` question may be
-open either: 0.19.2 refuses its state, and `/reboot` then stops working. When
-`pullgate status --reboot` shows an open question, tap **Cancel**, or wait
-until it is gone. A build from the source (`pullgate dev`) does not update
-itself.
+with a key that it does not know: remove such keys first. A build from the
+source (`pullgate dev`) does not update itself.
+
+**Back to 0.19.2.** It does not know the config instance (`[config]`): with
+that file in `/etc/pullgate` the bot does not start, and with the state of that
+instance `/reboot` is refused, also when its question is closed. It also does
+not finish a config change that was cut off, and it refuses the state of an open
+`/reboot` question. So do these steps as root, in this order. A host with no
+config instance starts at step 5. `host-config` is the name of your config
+instance.
+
+1. Stop the config instance, so that it asks nothing more:
+
+   ```sh
+   systemctl disable --now pullgate-run@host-config.timer \
+     pullgate-check@host-config.path pullgate-apply@host-config.path \
+     pullgate-deliver@host-config.path pullgate-deliver@host-config.timer
+   systemctl stop pullgate-run@host-config.service
+   ```
+
+2. Let a change that runs end. The first command waits for it, and puts back one
+   that was cut off. After it no tap changes the config any more:
+
+   ```sh
+   systemctl start pullgate-apply@host-config.service
+   ls /var/lib/pullgate/_config/journal.json
+   ```
+
+   `ls` must say `No such file or directory`. If the file is there, stop here:
+   `journalctl -u pullgate-apply@host-config.service` says why.
+3. Remove `"host-config"` from `instances` in `/etc/pullgate/listener.toml`.
+   At least one other instance must stay in the list: an empty list is refused.
+   Run `pullgate listener accept` in a terminal, and type `yes`. (It is fine when
+   it says that there is nothing to accept.) Then restart the bot:
+   `systemctl restart pullgate-listen.service`.
+4. Move the files of the instance away. Do not leave its state behind:
+
+   ```sh
+   mkdir -m 700 /root/host-config.old /root/host-config.old/state /root/host-config.old/spool
+   mv /etc/pullgate/host-config.* /root/host-config.old/
+   mv /var/lib/pullgate/host-config /root/host-config.old/state/
+   mv /var/spool/pullgate/host-config /root/host-config.old/spool/
+   ```
+
+5. Run `pullgate status --reboot`. It must say `question: none`. If a question is
+   open, tap **Cancel**, or wait 15 minutes, and look again. From now on nobody
+   sends `/reboot` until the last step is done.
+6. Install the old version and restart the bot:
+
+   ```sh
+   sh /root/install.sh --version 0.19.2
+   systemctl restart pullgate-listen.service
+   ```
+
+   Also restart `pullgate-channel@NAME.service` of each other channel, if you
+   have one.
+7. Run `pullgate doctor`. It must show no problem.
+
+The folder in the repo can stay: nothing reads it now. When you install the
+newer version again, move the files back, add the name to `instances`, run
+`pullgate listener accept`, and enable the units of step 1.
 
 Keep your changes to a unit in a drop-in (`systemctl edit UNIT`): an
 update replaces the unit files. A unit that you disabled stays disabled,
