@@ -89,8 +89,8 @@ func TestGoodConfigs(t *testing.T) {
 	}
 	write(t, filepath.Join(dir, "listener.toml"), hostListener, 0o644)
 	write(t, filepath.Join(dir, "web1.toml"), "x = 1\n", 0o644)
-	files, refused, err := r.good()
-	if err != nil || !slices.Equal(files, []string{"listener.toml", "web0.toml", "web2.toml"}) || len(refused) != 1 {
+	files, refused, err := r.good() // config-repo.toml, which listener.toml lists, is not there
+	if err != nil || !slices.Equal(files, []string{"listener.toml", "web0.toml", "web2.toml"}) || len(refused) != 2 {
 		t.Fatalf("%q, %v, %v", files, refused, err)
 	}
 }

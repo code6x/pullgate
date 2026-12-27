@@ -3,6 +3,8 @@ package selfupdate
 import (
 	"bytes"
 	"errors"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
@@ -50,6 +52,25 @@ func TestCheckConfigsListener(t *testing.T) {
 	got := answer(t, r, dir, "listener.toml")
 	if !strings.HasPrefix(got, "refused: listener.toml: a b?[2Jя") || len(got) > maxRefused+50 || !strings.HasSuffix(got, "я …") {
 		t.Fatalf("%q", got)
+	}
+}
+
+// TestGoodConfigsAsksForTheListedInstances: the agent of Windows and macOS
+// loads App.toml for the instance app, as the file system there ignores the
+// case. So the instances of listener.toml are looked at too, not only the names
+// of the files. (Where the case counts, app.toml is a file that is not there.)
+func TestGoodConfigsAsksForTheListedInstances(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "App.toml"), []byte("[repo]\nurl = \"https://git.example.com/x.git\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := ConfigReader{Dir: dir, Listener: func(string) (*config.Listener, error) { return &config.Listener{Instances: []string{"app"}}, nil }}
+	files, refused, err := r.good()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files)+len(refused) != 2 { // listener.toml, and app.toml, good or not
+		t.Fatalf("app.toml is not looked at: %q, %v", files, refused)
 	}
 }
 

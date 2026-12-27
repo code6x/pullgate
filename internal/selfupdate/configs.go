@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -96,6 +97,15 @@ func (r ConfigReader) good() (files []string, refused []error, err error) {
 	}
 	for _, n := range names {
 		all = append(all, n+".toml")
+	}
+	// Where the file system ignores the case, App.toml is the config of the
+	// instance app, but InstanceNames takes only names in lower case.
+	if l, err := r.listener(); err == nil && l != nil {
+		for _, n := range l.Instances {
+			if f := n + ".toml"; !slices.Contains(all, f) {
+				all = append(all, f)
+			}
+		}
 	}
 	for _, f := range all {
 		if err := r.read(f); err != nil {
