@@ -134,7 +134,7 @@ func setup(ctx context.Context, root string, args []string, in *os.File, out io.
 	listenerCfg, err := encodeTOML(map[string]any{
 		"instances": []string{*name},
 		"channel":   []map[string]any{{"name": config.LegacyChannel, "plugin": config.ChannelTelegram, "settings": settings}},
-		"approver":  []map[string]any{{"name": config.LegacyApprover, "channel": config.LegacyChannel, "id": strconv.FormatInt(owner, 10)}},
+		"approver":  []map[string]any{{"name": config.LegacyApprover, "channel": config.LegacyChannel, "id": strconv.FormatInt(owner, 10), "update": true}},
 	})
 	if err != nil {
 		return err

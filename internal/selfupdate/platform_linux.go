@@ -6,17 +6,14 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"syscall"
-	"time"
 	"unicode/utf8"
 
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/plugin"
-	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/source"
 )
 
@@ -41,47 +38,6 @@ func cutOffFix(version string) string {
 
 // stillInstalling is false: the lock is free, so no update runs.
 func (u *Updater) stillInstalling(context.Context, *InProgress) bool { return false }
-
-func mkdirPrivate(p string) error { return os.Mkdir(p, 0o700) }
-
-func readPrivate(p string) ([]byte, error) { return os.ReadFile(p) } //nolint:gosec // a file of root in its own state folder
-
-func writePrivate(p string, b []byte) error { return os.WriteFile(p, b, 0o600) }
-
-// ensure makes the state directory (root, 0700), its tmp directory, and
-// the spool (DESIGN.md section 4).
-func (u *Updater) ensure() error {
-	if err := safedir.CheckParents(filepath.Dir(u.StateDir), u.UID); err != nil {
-		return fmt.Errorf("the state directory is not safe: %w", err)
-	}
-	for _, p := range []string{u.StateDir, u.tmpDir()} {
-		if err := os.Mkdir(p, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-			return fmt.Errorf("make %s: %w", p, err)
-		}
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return err
-		}
-		if !fi.IsDir() {
-			return fmt.Errorf("%s is not a directory. Fix: remove it", p)
-		}
-		if err := os.Chmod(p, 0o700); err != nil {
-			return err
-		}
-	}
-	if err := safedir.CheckParents(u.tmpDir(), u.UID); err != nil {
-		return fmt.Errorf("the state directory is not safe: %w", err)
-	}
-	for i, c := range u.chans() {
-		if err := c.Spool.Ensure(u.UID, c.Owners); err != nil {
-			if i == 0 {
-				return err
-			}
-			u.Log.Error("the spool of a channel", "channel", c.Name, "err", err)
-		}
-	}
-	return nil
-}
 
 func (u *Updater) checkRelease(ctx context.Context) found {
 	notesFile := filepath.Join(u.tmpDir(), "notes.md")
@@ -167,25 +123,6 @@ func readNotes(p string) (string, bool) {
 	return string(b), true
 }
 
-// command makes a command with an empty environment (PATH and LC_ALL
-// only, plus the proxy variables), in its own process group, which is
-// killed when ctx ends.
-func command(ctx context.Context, path string, extra []string, name string, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, name, args...) //nolint:gosec // /bin/sh with the built-in install.sh, or the binary that install.sh checked
-	cmd.Env = append([]string{"PATH=" + path, "LC_ALL=C"}, extra...)
-	for _, k := range []string{"https_proxy", "HTTPS_PROXY", "http_proxy", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY"} {
-		if v, ok := os.LookupEnv(k); ok {
-			cmd.Env = append(cmd.Env, k+"="+v)
-		}
-	}
-	cmd.Dir = "/"
-	cmd.Stdin = nil
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.WaitDelay = 10 * time.Second
-	return cmd
-}
-
 // script runs the built-in install.sh with args. It returns the
 // "@pullgate WORD VALUES" lines by WORD, and the reason of a failure: the
 // last line of install.sh, without "pullgate: " and "(exit 1)".
@@ -226,30 +163,6 @@ func (u *Updater) script(parent context.Context, args ...string) (map[string][]s
 		reason = last
 	}
 	return tell, reason, fmt.Errorf("install.sh %s: %w", strings.Join(args, " "), err)
-}
-
-// run runs a program with no arguments from the network, at most
-// runTimeout, and returns its standard output.
-func (u *Updater) run(parent context.Context, max int, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(parent, runTimeout)
-	defer cancel()
-	stdout := &capBuf{max: max}
-	cmd := command(ctx, RootPath, nil, name, args...)
-	cmd.Stdout = stdout
-	cmd.Stderr = u.Out
-	if err := cmd.Run(); err != nil {
-		return "", err
-	}
-	if stdout.cut {
-		return "", fmt.Errorf("%s %s printed more than %d bytes", name, strings.Join(args, " "), max)
-	}
-	return string(stdout.b), nil
-}
-
-// binVersion runs FILE version, and returns what it printed, on one line.
-func (u *Updater) binVersion(ctx context.Context, file string) (string, error) {
-	out, err := u.run(ctx, 256, file, "version")
-	return strings.TrimSpace(out), err
 }
 
 func (u *Updater) tarball(v string) string { return "pullgate_" + v + "_linux_" + u.Arch + ".tar.gz" }

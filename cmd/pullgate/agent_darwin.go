@@ -23,6 +23,7 @@ import (
 	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/macos"
 	"github.com/code6x/pullgate/internal/safedir"
+	"github.com/code6x/pullgate/internal/selfupdate"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram"
@@ -76,6 +77,14 @@ func agent(ctx context.Context, root string, log *slog.Logger, out io.Writer) er
 			return err
 		}
 	}
+	u := newUpdater(root, lc, log, out)
+	u.Owners = owners
+	// The setup is complete, and the spool of /update is there before the
+	// listener looks for it. The update job of an older pullgate waits for
+	// this file (DESIGN.md, "macOS", "`/update`").
+	if err := u.AgentStarted(); err != nil {
+		log.Error("/update does not work, and an update job cannot see that this agent runs", "err", err)
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	var wg sync.WaitGroup
 	defer func() {
@@ -88,6 +97,7 @@ func agent(ctx context.Context, root string, log *slog.Logger, out io.Writer) er
 		wg.Go(func() { runInstance(ctx, root, name, lc, sl.at, log, out) })
 	}
 	wg.Go(func() { runListener(ctx, root, token, owners, log, out) })
+	wg.Go(func() { runUpdates(ctx, u, log) })
 	log.Info("the agent runs", "version", version, "instances", lc.Instances)
 	for {
 		if f, ok := out.(*os.File); ok {
@@ -116,15 +126,6 @@ func listenerDir(p string, o spool.Owners) error {
 	defer func() { _ = f.Close() }()
 	return spool.FixMode(f, o.ListenerUID, o.ListenerGID, 0o700)
 }
-
-// due reports whether the time next has come. Both are times of the
-// clock: the time that Go measures stands still while a Mac sleeps. A
-// clock that was set back does not delay the next one.
-func due(now, next time.Time, interval time.Duration) bool {
-	return !now.Before(next) || next.Sub(now) > interval
-}
-
-func clock() time.Time { return time.Now().Round(0) }
 
 // sleeps keeps when the Mac slept.
 type sleeps struct {
@@ -243,6 +244,58 @@ func runListener(ctx context.Context, root, token string, o spool.Owners, log *s
 	}
 }
 
+// platformUpdater is what /update needs of macOS. The jobs are those of
+// this version.
+func platformUpdater(root string) selfupdate.PlatformUpdater {
+	return selfupdate.PlatformUpdater{
+		Root: root, Tasks: selfupdate.Launchd{Agent: agentJob(root), Update: updateJob(root)},
+		// The agent runs on when its listener ends again and again, but
+		// then nobody can approve.
+		Healthy: func(ctx context.Context) error { return listenerSettles(ctx, listenerNow(root), 10*time.Second) },
+	}
+}
+
+func updateJob(root string) macos.Job {
+	return macos.Job{Label: macos.UpdateLabel, Log: logFile(root), Tmp: filepath.Join(root, "tmp")}
+}
+
+// updateInstall is "pullgate update-install": the update job runs it from
+// the copy of the old binary. It tries again until the update is over, or
+// launchd ends the job; launchd starts it again when it fails.
+func updateInstall(ctx context.Context, root string, log *slog.Logger, out io.Writer) error {
+	for {
+		res, err := finishUpdate(ctx, root, log, out)
+		log.Info("update-install", "result", string(res), "err", err)
+		if err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(5 * time.Minute):
+		}
+	}
+}
+
+func finishUpdate(ctx context.Context, root string, log *slog.Logger, out io.Writer) (selfupdate.Result, error) {
+	// Not checkProgram: the way back also works with no program there.
+	if err := safedir.CheckParents(filepath.Dir(binFile(root)), 0); err != nil {
+		return "", err
+	}
+	listenerUser := config.DefaultListenerUser
+	lc, err := loadListener(root)
+	if err != nil {
+		log.Error("listener.toml", "err", err) // FinishUpdate then installs nothing
+	} else {
+		listenerUser = lc.Updates.ListenerUser
+	}
+	u := newUpdater(root, lc, log, out)
+	if u.Owners, err = gate.ResolveOwners(listenerUser); err != nil {
+		return "", err
+	}
+	return u.FinishUpdate(ctx)
+}
+
 // startListener runs the listener once. It has no right of root: its own
 // user and group only, a clean environment, and no open file but its
 // pipes. The token goes through the pipe, which stays open: the listener
@@ -296,7 +349,7 @@ func listen(ctx context.Context, root string, in io.Reader, log *slog.Logger) er
 		_, _ = io.Copy(io.Discard, r)
 		cancel()
 	}()
-	l := &listener.Listener{Cfg: c, TG: telegram.New(c.APIURL, token), Log: log.With("step", "listen"), MacOS: true, NoUpdate: true}
+	l := &listener.Listener{Cfg: c, TG: telegram.New(c.APIURL, token), Log: log.With("step", "listen"), MacOS: true}
 	if err := l.Load(); err != nil {
 		return err
 	}

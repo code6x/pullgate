@@ -35,12 +35,16 @@ const (
 	oldName   = "pullgate-update.exe"
 	installer = "install.ps1"
 	machine   = "PC"
-	ghFix     = "install GitHub CLI 2.93.0 or newer for all users in Program Files"
 )
 
 // byHand is how to install a version without /update.
 func byHand(version string) string {
 	return "run " + message.Code("install.ps1 -Version "+version) + " on the PC as an administrator"
+}
+
+// noGH is the error of a GitHub CLI that cannot be used.
+func noGH(err error, _ string) error {
+	return fmt.Errorf("no GitHub CLI that can check a release: %w. Fix: install GitHub CLI 2.93.0 or newer for all users in Program Files", err)
 }
 
 func cutOffFix(version string) string {

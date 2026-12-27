@@ -2780,6 +2780,23 @@ The threats and answers are those of Linux, with these differences
   `install.sh`: SHA-256, build attestation, version. With `--sha256`, for a
   Mac where gh does not run, the owner answers for the attestation. The
   script itself comes over HTTPS from the repo, as on Linux: read it first.
+- *`/update`* (T20; DESIGN.md, "macOS", "`/update`") has the answers of
+  Windows: the old version checks the new one before the question and again
+  after the tap, uses the bytes that it checked, and runs no code of the
+  release before the tap. The staged files, the state and the kept gh are in
+  folders where only root can write. The update job runs as root, as the
+  agent does, from the copy of the old binary, and acts only on an update that
+  the agent wrote to its state after a tap. Only root can change the job. A
+  new version whose agent or listener does not stay up goes back; one with
+  another fault stays.
+- *A new release on a Mac that cannot check it* (macOS 10.15 and 11, or no
+  gh): only its version number is shown, as GitHub gives it over HTTPS. It is
+  never offered or downloaded, and the message says that it was not checked.
+  Somebody who controls that answer could name a version that does not exist;
+  `install-macos.sh` still checks what it installs.
+- *The kept gh* is as old as the last run of `install-macos.sh`. An old one
+  can refuse a good release, but accepts no false one that the release
+  policy in pullgate refuses. pullgate refuses a gh older than 2.93.0.
 - *The patch of Go* in the Intel build touches the TLS check. macOS still
   decides if a chain is good; the patch only changes how Go gets its
   certificates for the check of the host name. A build stops when Go changes

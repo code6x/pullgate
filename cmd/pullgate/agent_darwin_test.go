@@ -200,12 +200,13 @@ func newMac(t *testing.T) *mac {
 	m := &mac{t: t, bin: binFile(macRoot), token: "123:" + hex.EncodeToString(b[:])}
 	m.tg = faketg.New(t, m.token)
 	clean := func() {
+		_ = updateJob(macRoot).Stop(context.Background())
 		_ = agentJob(macRoot).Stop(context.Background())
 		if err := os.RemoveAll(macRoot); err != nil {
 			t.Error(err)
 		}
 	}
-	for _, p := range []string{macRoot, agentJob(macRoot).Path()} {
+	for _, p := range []string{macRoot, agentJob(macRoot).Path(), updateJob(macRoot).Path()} {
 		if _, err := os.Lstat(p); err == nil {
 			t.Fatalf("%s is there: this test would remove a real install", p)
 		}

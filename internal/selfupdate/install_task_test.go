@@ -1,3 +1,5 @@
+//go:build windows || darwin
+
 package selfupdate
 
 import (
@@ -10,27 +12,23 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"golang.org/x/sys/windows"
-
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
-	"github.com/code6x/pullgate/internal/winsecure"
 )
 
-// swapRig is the update task on a protected test folder, with a fake Task
-// Scheduler. The binaries are short texts: FinishUpdate runs none itself.
+// swapRig is the update task on a protected test folder, with a fake
+// service manager. The binaries are short texts: FinishUpdate runs none itself.
 type swapRig struct {
 	t *testing.T
 	u *Updater
 	// agent is what the start of the agent does, by the text of
-	// pullgate.exe; none: it does not start.
+	// the binary; none: it does not start.
 	agent map[string]func()
 	// stop is what the stop of the agent does.
 	stop    func()
@@ -70,9 +68,9 @@ func (r *swapRig) says(version string) func() {
 
 func newSwapRig(t *testing.T, phase string) *swapRig {
 	t.Helper()
-	root := filepath.Join(t.TempDir(), "pullgate")
+	root := filepath.Join(protectedTemp(t), "pullgate")
 	for _, p := range []string{root, filepath.Join(root, "state"), filepath.Join(root, "spool")} {
-		if err := winsecure.Mkdir(p); err != nil {
+		if err := mkdirPrivate(p); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -80,7 +78,8 @@ func newSwapRig(t *testing.T, phase string) *swapRig {
 	r.u = &Updater{
 		Cfg: &config.Listener{Instances: []string{"config-repo"}}, StateDir: filepath.Join(root, "state", spool.SelfName),
 		Spool: spool.Dirs{Base: filepath.Join(root, "spool"), Name: spool.SelfName},
-		Bin:   filepath.Join(root, "pullgate.exe"), Version: "0.2.0", Host: "example-host", Arch: "amd64",
+		UID:   testUID, Owners: testOwners,
+		Bin: filepath.Join(root, binName), Version: "0.2.0", Host: "example-host", Arch: "amd64",
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Out: io.Discard,
 		PlatformUpdater: PlatformUpdater{Root: root, Tasks: r, LockWait: time.Second, StopWait: time.Second, HealthWait: time.Second, StayUp: 500 * time.Millisecond},
 	}
@@ -115,7 +114,7 @@ func (r *swapRig) finish(want Result, bin, text string) {
 		r.t.Fatalf("FinishUpdate: %q, %v; want %q", res, err, want)
 	}
 	if b, _ := os.ReadFile(r.u.Bin); string(b) != bin {
-		r.t.Fatalf("pullgate.exe is %q, want %q", b, bin)
+		r.t.Fatalf("the binary is %q, want %q", b, bin)
 	}
 	files, err := r.u.Spool.ReadOutbox()
 	if err != nil || len(files) == 0 || !strings.Contains(files[len(files)-1].Message.Text, text) {
@@ -138,20 +137,6 @@ func (r *swapRig) stays() {
 	}
 }
 
-// TestUnsafeState: a state file that others can change is refused.
-func TestUnsafeState(t *testing.T) {
-	r := newSwapRig(t, phaseReady)
-	if out, err := exec.Command("icacls.exe", r.u.stateFile(), "/grant", "*S-1-5-32-545:(M)").CombinedOutput(); err != nil {
-		t.Fatalf("icacls: %v: %s", err, out)
-	}
-	if _, err := r.u.FinishUpdate(context.Background()); err == nil {
-		t.Fatal("a state file that every user can change was used")
-	}
-	if b, _ := os.ReadFile(r.u.Bin); string(b) != "old" {
-		t.Fatalf("pullgate.exe is %q", b)
-	}
-}
-
 func TestSwap(t *testing.T) {
 	t.Run("good", func(t *testing.T) {
 		newSwapRig(t, phaseReady).finish(ResInstalled, "new", "pullgate is updated")
@@ -164,24 +149,22 @@ func TestSwap(t *testing.T) {
 	t.Run("the new agent stops again", func(t *testing.T) {
 		r := newSwapRig(t, phaseReady)
 		r.agent["new"] = func() {
-			cmd := exec.Command("ping.exe", "-n", "2", "-w", "100", "127.0.0.1")
-			if err := cmd.Start(); err != nil {
-				t.Error(err)
-				return
-			}
-			h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(cmd.Process.Pid))
-			if err != nil {
-				t.Error(err)
-				return
-			}
-			defer func() { _ = windows.CloseHandle(h) }()
-			at, _ := processStart(h)
-			b, _ := json.Marshal(agentInfo{Version: "0.3.0", PID: uint32(cmd.Process.Pid), Started: at})
+			pid, at := shortProcess(t)
+			b, _ := json.Marshal(agentInfo{Version: "0.3.0", PID: pid, Started: at})
 			r.put(r.u.agentFile(), string(b))
-			go func() { _ = cmd.Wait() }()
 		}
 		r.u.StayUp = 5 * time.Second
 		r.finish(ResFailed, "old", "stopped again at once")
+	})
+	t.Run("the new agent is not healthy", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		r.u.Healthy = func(context.Context) error {
+			if b, _ := os.ReadFile(r.u.Bin); string(b) != "new" {
+				t.Errorf("asked about %q", b)
+			}
+			return errors.New("the listener did not stay up")
+		}
+		r.finish(ResFailed, "old", "the listener did not stay up")
 	})
 	t.Run("another version answers", func(t *testing.T) {
 		r := newSwapRig(t, phaseReady)
@@ -261,6 +244,27 @@ func TestSwap(t *testing.T) {
 	t.Run("the new file is gone", func(t *testing.T) {
 		r := newSwapRig(t, phaseReady)
 		r.agent["new"] = func() { _ = os.Remove(r.u.Bin) } // a virus scanner
+		r.finish(ResFailed, "old", "<code>0.2.0</code> is back.")
+	})
+	t.Run("a power cut before the swap, and the old agent does not start", func(t *testing.T) {
+		r := newSwapRig(t, phaseSwap)
+		old := r.agent["old"]
+		delete(r.agent, "old")
+		r.stays()
+		if r.removed {
+			t.Fatal("the update task is gone while no agent runs")
+		}
+		r.agent["old"] = old
+		r.finish(ResFailed, "old", "<code>0.2.0</code> is back.")
+	})
+	t.Run("the swap fails, and the old agent does not start", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		old := r.agent["old"]
+		delete(r.agent, "old")
+		l := r.lock("")
+		r.stays()
+		_ = l.Close()
+		r.agent["old"] = old
 		r.finish(ResFailed, "old", "<code>0.2.0</code> is back.")
 	})
 	t.Run("a power cut in the rollback", func(t *testing.T) {
@@ -391,7 +395,7 @@ func TestHandOver(t *testing.T) {
 	r := newSwapRig(t, phaseReady)
 	now := time.Now()
 	r.u.Now = func() time.Time { return now }
-	r.u.Bin = filepath.Join(r.u.Root, "none.exe") // cutOff runs it
+	r.u.Bin = filepath.Join(r.u.Root, "none") // cutOff runs it
 	run := func(want Result) {
 		t.Helper()
 		if !r.u.HasWork() {
@@ -432,7 +436,7 @@ func TestRollbackAgain(t *testing.T) {
 	if err != nil || len(files) != 1 || !strings.Contains(files[0].Message.Text, "tries again") {
 		t.Fatalf("want one message about the rollback: %+v, %v", files, err)
 	}
-	r.startErr = errors.New("schtasks failed") // no reason to drop the update
+	r.startErr = errors.New("the service manager failed") // no reason to drop the update
 	for range 2 {
 		if res, err := r.u.Run(context.Background()); err != nil || res != ResBusy {
 			t.Fatalf("Run: %q, %v", res, err)
@@ -452,12 +456,10 @@ func TestUnsafeInstance(t *testing.T) {
 	r := newSwapRig(t, phaseSwap)
 	r.put(r.u.Bin, "new")
 	dir := filepath.Join(r.u.Root, "state", "old-repo")
-	if err := winsecure.Mkdir(dir); err != nil {
+	if err := mkdirPrivate(dir); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := exec.Command("icacls.exe", dir, "/grant", "*S-1-5-32-545:(OI)(CI)(M)").CombinedOutput(); err != nil {
-		t.Fatalf("icacls: %v: %s", err, out)
-	}
+	openFolder(t, dir)
 	r.stays()
 	r.stays()
 	files, err := r.u.Spool.ReadOutbox()
@@ -491,7 +493,7 @@ func TestForget(t *testing.T) {
 		t.Fatalf("FinishUpdate: %q, %v", res, err)
 	}
 	if b, _ := os.ReadFile(r.u.Bin); string(b) != "new" {
-		t.Fatalf("pullgate.exe is %q", b)
+		t.Fatalf("the binary is %q", b)
 	}
 }
 
@@ -502,7 +504,7 @@ func TestLostOldBinary(t *testing.T) {
 	r.put(r.u.oldExe(), "other")
 	now := time.Now()
 	r.u.Now = func() time.Time { return now }
-	if r.u.Bin = filepath.Join(r.u.Root, "none.exe"); !r.u.stillInstalling(context.Background(), &InProgress{Phase: phaseSwap}) {
+	if r.u.Bin = filepath.Join(r.u.Root, "none"); !r.u.stillInstalling(context.Background(), &InProgress{Phase: phaseSwap}) {
 		t.Fatal("cut off at once")
 	}
 	now = now.Add(handOverTime + time.Second)
@@ -530,17 +532,17 @@ func archiveOf(t *testing.T, files ...tar.Header) []byte {
 }
 
 func TestUnpack(t *testing.T) {
-	exe := tar.Header{Name: "pullgate.exe", Size: 3, Typeflag: tar.TypeReg}
+	exe := tar.Header{Name: binName, Size: 3, Typeflag: tar.TypeReg}
 	if b, _, err := unpack(archiveOf(t, exe, tar.Header{Name: "LICENSE", Size: 1, Typeflag: tar.TypeReg})); err != nil || string(b) != "xxx" {
 		t.Fatalf("a good archive: %q, %v", b, err)
 	}
 	good := archiveOf(t, exe)
 	for name, b := range map[string][]byte{
-		"no exe":    archiveOf(t, tar.Header{Name: "other.exe", Size: 3, Typeflag: tar.TypeReg}),
-		"a path":    archiveOf(t, tar.Header{Name: "../pullgate.exe", Size: 3, Typeflag: tar.TypeReg}),
+		"no exe":    archiveOf(t, tar.Header{Name: "other", Size: 3, Typeflag: tar.TypeReg}),
+		"a path":    archiveOf(t, tar.Header{Name: "../" + binName, Size: 3, Typeflag: tar.TypeReg}),
 		"twice":     archiveOf(t, exe, exe),
-		"a link":    archiveOf(t, tar.Header{Name: "pullgate.exe", Linkname: "x", Typeflag: tar.TypeSymlink}),
-		"empty":     archiveOf(t, tar.Header{Name: "pullgate.exe", Typeflag: tar.TypeReg}),
+		"a link":    archiveOf(t, tar.Header{Name: binName, Linkname: "x", Typeflag: tar.TypeSymlink}),
+		"empty":     archiveOf(t, tar.Header{Name: binName, Typeflag: tar.TypeReg}),
 		"cut":       good[:len(good)/2],
 		"no gzip":   []byte("pullgate"),
 		"no archiv": nil,

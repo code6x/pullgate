@@ -265,7 +265,7 @@ func TestListenerUpdates(t *testing.T) {
 		t.Fatalf("the defaults: %+v", c.Updates)
 	}
 	if runtime.GOOS != "linux" {
-		return // the other keys are refused (TestMacOSListenerKeys)
+		return // TestMacOSListenerKeys has the keys of macOS
 	}
 	if err := os.WriteFile(p, []byte(body+"[updates]\ncheck = false\nlistener_user = \"pg-listen\"\ngh = \"/usr/bin/gh\"\n"), 0o600); err != nil {
 		t.Fatal(err)

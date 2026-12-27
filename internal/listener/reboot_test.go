@@ -308,4 +308,7 @@ func TestCommandsNotOnMacOS(t *testing.T) {
 	if len(rebootFiles(t, rb)) != 0 {
 		t.Error("a request on macOS")
 	}
+	if !strings.Contains(f.l.helpText(), "<code>/update</code>") || !slices.Contains(MacOSCommands(), "/update") {
+		t.Error("/help or the menu does not list /update on macOS")
+	}
 }

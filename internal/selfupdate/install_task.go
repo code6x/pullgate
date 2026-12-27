@@ -1,11 +1,11 @@
-//go:build windows
+//go:build windows || darwin
 
 package selfupdate
 
-// The update with a second process (DESIGN.md, "Windows", "`/update`"): the
-// agent checks and stages the files, and the update task swaps the binary
-// and judges the new agent. What it needs of the system is in
-// platform_windows.go, process_windows.go and tasks_windows.go.
+// The update with a second process (DESIGN.md, "Windows" and "macOS",
+// "`/update`"): the agent checks and stages the files, and the update task
+// swaps the binary and judges the new agent. What it needs of the system is
+// in the files platform_, process_ and tasks_ of Windows and of macOS.
 
 import (
 	"context"
@@ -206,9 +206,15 @@ func (u *Updater) swap(ctx context.Context, st *State, ip *InProgress) (Result, 
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
-			u.startAnyAgent(ctx)
+			started := u.startAnyAgent(ctx)
 			if errors.Is(err, errOther) {
 				return u.other(st)
+			}
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			if !started {
+				return u.rollback(ctx, st, err.Error()) // it stays until the agent runs
 			}
 			return u.failed(st, plugin.CleanReason(err.Error()))
 		}
@@ -228,8 +234,15 @@ func (u *Updater) swap(ctx context.Context, st *State, ip *InProgress) (Result, 
 			break
 		}
 		if _, oerr := readSum(u.Bin, ip.OldSHA256); oerr == nil {
-			u.startAnyAgent(ctx)
-			return u.failed(st, "it was cut off by a crash or a reboot")
+			const cut = "it was cut off by a crash or a reboot"
+			started := u.startAnyAgent(ctx)
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			if !started {
+				return u.rollback(ctx, st, cut) // it stays until the agent runs
+			}
+			return u.failed(st, cut)
 		}
 		if errors.Is(err, errSum) {
 			u.startAnyAgent(ctx)
@@ -237,7 +250,11 @@ func (u *Updater) swap(ctx context.Context, st *State, ip *InProgress) (Result, 
 		}
 		return u.rollback(ctx, st, binName+" cannot be used: "+err.Error())
 	}
-	if err := u.startAgent(ctx, ip.Version); err != nil {
+	err = u.startAgent(ctx, ip.Version)
+	if err == nil && u.Healthy != nil {
+		err = u.Healthy(ctx)
+	}
+	if err != nil {
 		if ctx.Err() != nil {
 			return "", ctx.Err()
 		}
@@ -344,8 +361,9 @@ func (u *Updater) other(st *State) (Result, error) {
 
 // replace stops the agent and puts b in the place of the binary, which
 // must have the SHA-256 want ("": must not be there). The agent holds the
-// lock of Root while it runs, and install-binary while it writes, so with
-// this lock neither runs. The rename is atomic: the binary is the old file or the new one.
+// lock of Root while it runs, and on Windows install-binary while it writes,
+// so with this lock neither runs. On macOS install-binary ends the update
+// first (Forget). The rename is atomic: the binary is the old file or the new one.
 func (u *Updater) replace(ctx context.Context, b []byte, want string) error {
 	if err := u.Tasks.StopAgent(ctx); err != nil {
 		u.Log.Warn("stop the agent", "err", err) // the lock below decides
@@ -381,11 +399,14 @@ func (u *Updater) replace(ctx context.Context, b []byte, want string) error {
 }
 
 // startAnyAgent starts the task of the agent until an agent of any version
-// runs, when no new version is in place to be judged.
-func (u *Updater) startAnyAgent(ctx context.Context) {
-	if err := u.startAgent(ctx, ""); err != nil {
+// runs, when no new version is in place to be judged. It says whether one
+// runs.
+func (u *Updater) startAnyAgent(ctx context.Context) bool {
+	err := u.startAgent(ctx, "")
+	if err != nil {
 		u.Log.Error("start the agent", "err", err)
 	}
+	return err == nil
 }
 
 // startAgent starts the task of the agent, and returns nil when an agent

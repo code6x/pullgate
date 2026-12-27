@@ -51,8 +51,8 @@ older version.
 
 To get it, update. On Linux, use
 [`/update`](README.md#update-pullgate-update), or run `install.sh` by hand
-([README](README.md#install-on-linux)). On macOS, run `install-macos.sh`
-([README](README.md#update-pullgate-on-a-mac)). On Windows, use
+([README](README.md#install-on-linux)). On macOS, use
+`/update` or `install-macos.sh` ([README](README.md#update-pullgate-on-a-mac)). On Windows, use
 [`install.ps1`](README.md#update-or-remove).
 
 A release that fixes a security problem has a `Security` section in its

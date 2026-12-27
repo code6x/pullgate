@@ -232,12 +232,12 @@ For the Intel build, `internal/macosbuild` replaces this one call, through
 - When Go needs more than a small patch, the support of macOS 10.15 and 11
   ends: remove the overlay, and say so in the README.
 
-## The agent file on Windows
+## The agent file on Windows and macOS
 
-After `/update` on Windows, the update task of the old version waits for
-`state\_update\agent.json` of the new agent (DESIGN.md, "Windows",
-"`/update`"). Keep its name and its fields `version`, `pid` and `started`.
-Without it, every PC goes back to the old version.
+After `/update` on Windows and macOS, the update task (or job) of the old
+version waits for `agent.json` of the new agent in `state/_update`
+(DESIGN.md, "Windows" and "macOS", "`/update`"). Keep its name and its fields `version`, `pid` and `started`.
+Without it, every PC and every Mac goes back to the old version.
 
 ## New release rules
 
