@@ -43,7 +43,7 @@ func byHand(version string) string {
 }
 
 // noGH is the error of a GitHub CLI that cannot be used.
-func noGH(err error) error {
+func noGH(err error, _ string) error {
 	return fmt.Errorf("no GitHub CLI that can check a release: %w. Fix: install GitHub CLI 2.93.0 or newer for all users in Program Files", err)
 }
 

@@ -294,17 +294,21 @@ check_release() {
 # put_new installs the checked program, and restarts an agent that launchd
 # has. When the new one does not stay up, the old one comes back.
 put_new() {
+	# From here on, a Ctrl-C or a lost connection does not stop the script:
+	# it may have to start the agent that an update stopped, and the old
+	# program must come back when the new one does not start.
+	trap '' HUP INT TERM PIPE
 	end_update
-	look_agent || die "launchd did not say if pullgate runs. Nothing was installed. Fix: run this again, or restart the Mac"
+	if ! look_agent; then
+		[ -z "$updating" ] || "$bin" start || :
+		die "launchd did not say if pullgate runs. Nothing was installed. Fix: run this again, or restart the Mac"
+	fi
 	before=$pid
 	loaded=$loaded$updating
 	if [ -n "$installed" ]; then
 		cat "$bin" >"$tmp/old"
 		chmod 700 "$tmp/old"
 	fi
-	# From here on, a Ctrl-C or a lost connection does not stop the script:
-	# the old program must come back when the new one does not start.
-	trap '' HUP INT TERM PIPE
 	if ! "$tmp/pullgate" install-binary; then
 		[ -z "$updating" ] || "$bin" start || : # the update may have stopped it
 		die "the new pullgate was not installed. Fix: read the error above"

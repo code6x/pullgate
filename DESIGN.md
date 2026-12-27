@@ -415,7 +415,9 @@ git fetch --no-tags --no-recurse-submodules --no-write-fetch-head \
 `GIT_SSH_COMMAND` is `ssh -F /dev/null -i KEY -o IdentitiesOnly=yes
 -o IdentityAgent=none -o UserKnownHostsFile=KNOWN_HOSTS
 -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes
--o BatchMode=yes`. The URL comes from the host config. It must not start
+-o CheckHostIP=no -o BatchMode=yes`. An ssh older than 8.5 would else write
+the IP addresses of the server into the known hosts file; the key is checked
+for the name in any case. The URL comes from the host config. It must not start
 with `-`, so git cannot read it as an option. The branch must be a plain
 name (`[A-Za-z0-9][A-Za-z0-9._/-]*`, no `..`).
 
@@ -7149,7 +7151,7 @@ where only root can write. It installs nothing unless every check passes:
    install, gh checks it. Later the installed pullgate does
    (`pullgate verify-release`, section 29), so the old version checks the new
    one. The gh is a pinned version that the script downloads and checks
-   against its own SHA-256, and deletes at the end; `--gh` gives another one.
+   against its own SHA-256; `--gh` gives another one. It is kept for `/update`.
    There is no gh of the host, as Homebrew's can be changed by a user.
 3. The new program says that it is the version asked for.
 

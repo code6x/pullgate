@@ -348,8 +348,9 @@ func (u *Updater) other(st *State) (Result, error) {
 
 // replace stops the agent and puts b in the place of the binary, which
 // must have the SHA-256 want ("": must not be there). The agent holds the
-// lock of Root while it runs, and install-binary while it writes, so with
-// this lock neither runs. The rename is atomic: the binary is the old file or the new one.
+// lock of Root while it runs, and on Windows install-binary while it writes,
+// so with this lock neither runs. On macOS install-binary ends the update
+// first (Forget). The rename is atomic: the binary is the old file or the new one.
 func (u *Updater) replace(ctx context.Context, b []byte, want string) error {
 	if err := u.Tasks.StopAgent(ctx); err != nil {
 		u.Log.Warn("stop the agent", "err", err) // the lock below decides

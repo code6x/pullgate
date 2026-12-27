@@ -142,6 +142,10 @@ func runMacOS(ctx context.Context, args []string, out, errOut io.Writer) error {
 		if err := agentJob(macRoot).Stop(ctx); err != nil {
 			return err
 		}
+		// Again: the agent could make it until it ended.
+		if err := updateJob(macRoot).Stop(ctx); err != nil {
+			return err
+		}
 		_, err := fmt.Fprintln(out, "Stopped, and the launchd job is removed. The files are still in "+macRoot+".")
 		return err
 	}

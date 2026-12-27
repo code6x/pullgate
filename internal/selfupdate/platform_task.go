@@ -124,7 +124,7 @@ func (u *Updater) CheckGH(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, runTimeout)
 	defer cancel()
 	if err := verifygh.CheckGH(ctx, u.gh()); err != nil {
-		return noGH(err)
+		return noGH(err, u.Version)
 	}
 	return nil
 }

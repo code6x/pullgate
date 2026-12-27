@@ -205,6 +205,11 @@ func TestWindowsSSHConfig(t *testing.T) {
 	if !g.sshAllowed() || !strings.Contains(g.sshCommand(), `'UserKnownHostsFile="C:/ProgramData/pullgate/known hosts"'`) {
 		t.Fatal("known hosts path was not preserved")
 	}
+	for _, o := range []string{"-F /dev/null", "IdentitiesOnly=yes", "IdentityAgent=none", "GlobalKnownHostsFile=/dev/null", "StrictHostKeyChecking=yes", "CheckHostIP=no", "BatchMode=yes"} {
+		if !strings.Contains(g.sshCommand(), o+" ") && !strings.HasSuffix(g.sshCommand(), o) {
+			t.Errorf("the ssh command has no %s: %s", o, g.sshCommand())
+		}
+	}
 	g.Key += "%h"
 	if g.sshAllowed() {
 		t.Fatal("accepted an SSH key path with token expansion")

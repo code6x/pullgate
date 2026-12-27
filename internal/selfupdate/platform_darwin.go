@@ -58,11 +58,11 @@ func cutOffFix(version string) string {
 
 // noGH is the error of a GitHub CLI that cannot be used: the script is the
 // way then.
-func noGH(err error) error {
+func noGH(err error, installed string) error {
 	if ghTooNew(osVersion()) {
 		return fmt.Errorf("%w: GitHub CLI does not run on macOS 10.15 and 11. Fix: use install-macos.sh with --sha256 (README, \"An old macOS\")", errByHand)
 	}
-	return fmt.Errorf("%w: %w. Fix: run install-macos.sh, which keeps a checked gh, or set gh in [updates] of listener.toml", errByHand, err)
+	return fmt.Errorf("%w: %w. Fix: run install-macos.sh --version %s, which keeps a checked gh, or set gh in [updates] of listener.toml", errByHand, err, installed)
 }
 
 func (u *Updater) tarball(v string) string { return "pullgate_" + v + "_darwin_" + u.Arch + ".tar.gz" }

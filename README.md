@@ -2518,7 +2518,7 @@ has files for macOS when it lists `pullgate_X.Y.Z_darwin_arm64.tar.gz` and
 `pullgate_X.Y.Z_darwin_amd64.tar.gz`; 0.18.0 and older have none. It checks
 the SHA-256 and the build attestation before it installs. For the
 attestation it downloads GitHub CLI, checks it against a SHA-256 in the
-script, and deletes it at the end. Everything of pullgate is in
+script, and keeps it for `/update`. Everything of pullgate is in
 `/Library/pullgate`, and only root can change it. Behind a proxy, give it on
 the command line: `sudo https_proxy=http://HOST:PORT sh install-macos.sh`.
 Put no password into it: other users of the Mac can see it while the script
@@ -2595,8 +2595,9 @@ stops the daily look.
   `[[approver]]` in `/Library/pullgate/listener.toml`, then run
   `sudo /Library/pullgate/bin/pullgate start`.
 - The check needs GitHub CLI 2.93.0 or newer that only root can change. The
-  install script keeps one in `/Library/pullgate/bin/gh`, so run the script
-  once if `sudo /Library/pullgate/bin/pullgate doctor` finds none.
+  install script keeps one in `/Library/pullgate/bin/gh`. When
+  `sudo /Library/pullgate/bin/pullgate doctor` finds none, run the script once
+  with `--version` and the installed version.
   `gh = "/path/to/gh"` in `[updates]` names another one. A gh of Homebrew is
   refused: another user can change it.
 - **macOS 10.15 and 11:** GitHub CLI does not run there. You still get the

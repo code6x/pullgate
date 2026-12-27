@@ -43,6 +43,9 @@ type macUpdate struct {
 func (m *macUpdate) publish(version string, b []byte, good bool) {
 	m.t.Helper()
 	name := archiveName(version)
+	// The server adds a bundle with no use for an archive that has none of
+	// its own name.
+	bundle := strings.TrimSuffix(name, ".tar.gz") + ".sigstore.json"
 	if b == nil {
 		var err error
 		if b, err = os.ReadFile(filepath.Join(os.Getenv("PULLGATE_DIST"), name)); err != nil {
@@ -55,8 +58,8 @@ func (m *macUpdate) publish(version string, b []byte, good bool) {
 		sum = hex.EncodeToString(h[:])
 	}
 	m.web.Publish(version, map[string][]byte{
-		name:                                     b,
-		"pullgate_" + version + ".sigstore.json": verifytest.GHOutput(verifytest.GitHubClaims(selfupdate.ReleasePolicy, name, sum)),
+		name:   b,
+		bundle: verifytest.GHOutput(verifytest.GitHubClaims(selfupdate.ReleasePolicy, name, sum)),
 	})
 }
 
@@ -175,7 +178,7 @@ func TestMacOSUpdate(t *testing.T) {
 	first := remote.Commit("first", map[string]string{"policy.txt": "one\n"})
 	script := filepath.Join(t.TempDir(), "apply.sh")
 	log := at("applied.txt")
-	writeFile(t, script, "#!/bin/sh\nset -eu\necho start >>'"+log+"'\nsleep 60\necho end >>'"+log+"'\n", 0o755)
+	writeFile(t, script, "#!/bin/sh\nset -eu\necho start >>'"+log+"'\nsleep 45\necho end >>'"+log+"'\n", 0o755)
 	if out, err := m.setup(m.token, "--instance", "config-repo", "--repo", remote.Bare, "--apply", script, "--api-url", m.tg.URL); err != nil {
 		t.Fatalf("setup: %v\n%s", err, out)
 	}
@@ -226,7 +229,9 @@ func TestMacOSUpdate(t *testing.T) {
 	m.publish("0.0.3", scriptRelease(t, "0.0.3", "exit 1"), false)
 	m.resetGap()
 	m.say("/update")
-	m.answer("the release with a bad attestation", "so it is not offered", 90*time.Second)
+	if s := m.answer("the release with a bad attestation", "so it is not offered", 90*time.Second); !strings.Contains(s.Text, "no verified statement names the file") {
+		t.Fatalf("the release was refused for another reason: %s", s.Text)
+	}
 
 	// The files change between the question and the tap.
 	m.publish("0.0.4", scriptRelease(t, "0.0.4", "exit 1"), true)

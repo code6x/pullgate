@@ -594,8 +594,10 @@ file.
 *Attack.* A fake server, or a server that sends huge or broken data.
 
 *Defense.* SSH with `StrictHostKeyChecking=yes` and a pinned known hosts file
-from the host config; a read-only deploy key; no other protocols. git has
-a timeout and an output cap. The tree export has caps.
+from the host config; a read-only deploy key; no other protocols. ssh checks
+the key for the host in the URL, not for its IP address (`CheckHostIP=no`). So
+to revoke a key, name that host or `*` in the `@revoked` line. git has a
+timeout and an output cap. The tree export has caps.
 
 *Downloads of releases* (T17, T20). For `/update`, root also downloads
 from GitHub, with the built-in `install.sh`: HTTPS only, also after a
