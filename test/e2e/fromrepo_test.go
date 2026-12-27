@@ -573,8 +573,12 @@ func TestBootstrapFromRepoKeepsTheRecord(t *testing.T) {
 	if err := os.RemoveAll(filepath.Join(h.lib, recipetest.Owner, recipetest.Repo, "1.2.3")); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := h.run(owner, "--commit", strings.TrimSpace(h.remote.Git("rev-parse", "HEAD"))); err != nil {
+	out, err := h.run(owner, "--commit", strings.TrimSpace(h.remote.Git("rev-parse", "HEAD")))
+	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(out, "example-app: the setup of its recipe ran on this host before") {
+		t.Errorf("no word about the setup that does not run:\n%s", out)
 	}
 	if _, err := os.Stat(filepath.Join(h.lib, recipetest.Owner, recipetest.Repo, "1.2.3", "apply.sh")); err != nil {
 		t.Error(err)
