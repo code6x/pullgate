@@ -59,16 +59,23 @@ func Decide(v *View, files map[string][]byte, sha string) (*Plan, []error) {
 	}
 	d.hostCheck()
 	d.sinks()
+	d.secretUsers()
 	p := &Plan{Write: map[string][]byte{}, Old: old, New: cur}
 	var err error
 	if p.Changes, err = d.changes(); err != nil {
 		return nil, append(d.errs, err)
 	}
+	d.keys(p.Changes)
 	for _, n := range d.auto {
 		if slices.ContainsFunc(p.Changes, func(c hostfolder.Change) bool {
 			return c.Gate && (c.File == n+".toml" || c.File == n+hostfolder.KnownHostsSuffix)
 		}) {
 			d.refuse("%s.toml: a key of the gate changes for an instance in mode = \"auto\": from then on commits would run as root here with no tap under other rules. Fix: set mode = \"ask\" too, or let root add %q to allow_auto of [config] in %s.toml on the host", n, n, d.v.Instance)
+		}
+		for _, id := range named(find(d.old, n)) {
+			if !reflect.DeepEqual(old.Catalog.Find(id), cur.Catalog.Find(id)) {
+				d.refuse("%s changes %s, a plugin that %s.toml names, and that instance is in mode = \"auto\": what the plugin says may decide what is applied there with no tap. Fix: set mode = \"ask\" in it first, or let root add %q to allow_auto of [config] in %s.toml on the host", plugin.File, id, n, n, d.v.Instance)
+			}
 		}
 	}
 	for _, c := range p.Changes {
@@ -88,6 +95,22 @@ func Decide(v *View, files map[string][]byte, sha string) (*Plan, []error) {
 		return nil, d.errs
 	}
 	return p, nil
+}
+
+// named are the plugins that the config of an instance names: its sinks
+// (also the one of [promotion]) and the sources of a manager.
+func named(in *hostfolder.Instance) []string {
+	var ids []string
+	for _, s := range in.Config.Sinks {
+		ids = append(ids, s.Plugin)
+	}
+	if m := in.Config.Instances; m != nil {
+		for _, a := range m.Allow {
+			ids = append(ids, a.SourceID())
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
 }
 
 type decider struct {
@@ -158,11 +181,6 @@ func (d *decider) own() {
 	if !bytes.Equal(d.old.Files[n+".toml"], d.cur.Files[n+".toml"]) || !bytes.Equal(hosts(find(d.old, n)), hosts(find(d.cur, n))) {
 		d.refuse("%s.toml or its host keys differ from the host. This is the config instance itself, with the rules of root, so no commit changes it. Fix: copy the files of the host into the folder, or change them on the host as root", n)
 	}
-	for i := range d.cur.Instances {
-		if in := &d.cur.Instances[i]; in.Name != n && in.Config.Config != nil {
-			d.refuse("%s.toml has a [config] block; a host has one config instance, made by root. Fix: remove the block", in.Name)
-		}
-	}
 }
 
 // hosts are the known hosts that the host has for an instance: those of the
@@ -177,11 +195,30 @@ func hosts(in *hostfolder.Instance) []byte {
 	return []byte(gitx.GitHubKnownHosts)
 }
 
-// people: a new account or chat needs a pairing for this commit.
+// people: the name of an approver is what the instances, the passkeys and
+// the config instance itself know, and the account is what taps. So a new
+// pair of name and account needs a pairing for this commit, and so does a
+// new right to reboot.
 func (d *decider) people() {
 	for _, a := range d.cur.Listener.Approvers {
-		if !slices.ContainsFunc(d.old.Listener.Approvers, func(o config.Approver) bool { return o.Channel == a.Channel && o.ID == a.ID }) && !d.paired(a.Channel, a.ID) {
-			d.refuse("[[approver]] %q has an ID on the channel %s that is not an approver of this host. One tap must not let a new account in. Fix: as root on the host run pullgate host-config pair --commit %s --channel %s with this person, then pullgate status %s --ask-again", a.Name, a.Channel, d.sha, a.Channel, d.v.Instance)
+		var was *config.Approver // the same name on the same channel
+		for i, o := range d.old.Listener.Approvers {
+			if o.Name == a.Name && o.Channel == a.Channel {
+				was = &d.old.Listener.Approvers[i]
+			}
+		}
+		same := was != nil && was.ID == a.ID
+		if was != nil && !same && slices.ContainsFunc(d.old.Listener.Passkeys, func(k config.Passkey) bool { return k.Approver == a.Name && k.Channel == a.Channel }) {
+			d.refuse("[[approver]] %q on the channel %s has a [[passkey]], and the commit gives this name another account. The passkey is of the person before. Fix: on the host use pullgate approver remove and pullgate approver add, then copy its %s", a.Name, a.Channel, hostfolder.ListenerFile)
+			continue
+		}
+		pair := fmt.Sprintf("Fix: as root on the host run pullgate host-config pair --commit %s --channel %s with this person, then pullgate status %s --ask-again", d.sha, a.Channel, d.v.Instance)
+		switch {
+		case d.paired(a.Channel, a.ID):
+		case !same:
+			d.refuse("[[approver]] %q on the channel %s is not on the host with this name, channel and ID. One tap must not let a new account in, or give an account the rights of another name. %s", a.Name, a.Channel, pair)
+		case a.Reboot && !was.Reboot:
+			d.refuse("[[approver]] %q on the channel %s gets reboot = true. One tap must not give an account the right to reboot the host. %s", a.Name, a.Channel, pair)
 		}
 	}
 }
@@ -190,48 +227,33 @@ func (d *decider) paired(channel, id string) bool {
 	return slices.ContainsFunc(d.v.Pairings, func(p Pairing) bool { return p.Commit == d.sha && p.Channel == channel && p.ID == id })
 }
 
-// channels: what speaks for an approver does not change with a tap. The
-// chat may change to the private chat of a paired approver.
+// channels: the chat of a channel may change to the private chat of a paired
+// approver. Nothing else of a channel changes (keys), and not its plugin.
 func (d *decider) channels() {
-	a, b := d.old.Listener, d.cur.Listener
-	same := len(a.Channels) == len(b.Channels)
-	for i := 0; same && i < len(a.Channels); i++ {
-		x, y := a.Channels[i], b.Channels[i]
-		same = x.Name == y.Name && x.Plugin == y.Plugin && x.SecretFile == y.SecretFile &&
-			reflect.DeepEqual(noChat(x.Settings), noChat(y.Settings)) &&
-			reflect.DeepEqual(d.old.Catalog.Find(x.Plugin), d.cur.Catalog.Find(y.Plugin))
-		if !same || reflect.DeepEqual(x.Settings["chat_id"], y.Settings["chat_id"]) {
+	fixed := []string{}
+	for _, e := range plugin.Builtins {
+		fixed = append(fixed, e.ID)
+	}
+	b := d.cur.Listener
+	for _, x := range d.old.Listener.Channels {
+		if !slices.Contains(fixed, x.Plugin) {
+			fixed = append(fixed, x.Plugin)
+		}
+		i := slices.IndexFunc(b.Channels, func(y config.Channel) bool { return y.Name == x.Name })
+		if i < 0 || reflect.DeepEqual(x.Settings["chat_id"], b.Channels[i].Settings["chat_id"]) {
 			continue
 		}
-		id, _ := y.Settings["chat_id"].(int64)
+		id, _ := b.Channels[i].Settings["chat_id"].(int64)
 		chat := strconv.FormatInt(id, 10)
-		if _, ok := b.UpdateApprover(y.Name, chat); id <= 0 || !ok || !d.paired(y.Name, chat) {
-			d.refuse("the channel %s has another chat_id. One tap must not send the questions to a chat that is not paired. Fix: use the private chat of an [[approver]] with update = true, and as root on the host run pullgate host-config pair --commit %s --channel %s from that account, then pullgate status %s --ask-again. For a group: %s", y.Name, d.sha, y.Name, d.v.Instance, byHand)
+		if _, ok := b.UpdateApprover(x.Name, chat); id <= 0 || !ok || !d.paired(x.Name, chat) {
+			d.refuse("the channel %s has another chat_id. One tap must not send the questions to a chat that is not paired. Fix: use the private chat of an [[approver]] with update = true, and as root on the host run pullgate host-config pair --commit %s --channel %s from that account, then pullgate status %s --ask-again. For a group: %s", x.Name, d.sha, x.Name, d.v.Instance, byHand)
 		}
 	}
-	if !same {
-		d.refuse("the [[channel]] tables of %s, or a plugin of a channel in %s, differ from the host. They carry the answers of the approvers, so no commit changes more than chat_id. %s", hostfolder.ListenerFile, plugin.File, byHand)
-	}
-	if !reflect.DeepEqual(a.Passkeys, b.Passkeys) || !reflect.DeepEqual(a.Signing, b.Signing) {
-		d.refuse("[[passkey]] or [signing] of %s differ from the host. Fix: use pullgate approver add or remove on the host, then copy its %s", hostfolder.ListenerFile, hostfolder.ListenerFile)
-	}
-	if !reflect.DeepEqual(a.Updates, b.Updates) {
-		d.refuse("[updates] of %s differs from the host. It says how pullgate itself is updated and checked. %s", hostfolder.ListenerFile, byHand)
-	}
-	for _, e := range plugin.Builtins {
-		if !reflect.DeepEqual(d.old.Catalog.Find(e.ID), d.cur.Catalog.Find(e.ID)) {
-			d.refuse("%s changes %s, a plugin that pullgate ships. %s", plugin.File, e.ID, byHand)
+	for _, id := range fixed {
+		if !reflect.DeepEqual(d.old.Catalog.Find(id), d.cur.Catalog.Find(id)) {
+			d.refuse("%s changes %s, a plugin that pullgate ships or that a channel uses. %s", plugin.File, id, byHand)
 		}
 	}
-}
-
-func noChat(s map[string]any) map[string]any {
-	c := maps.Clone(s)
-	delete(c, "chat_id")
-	if len(c) == 0 {
-		return nil
-	}
-	return c
 }
 
 // levels: nothing gets a lower approval level.
@@ -312,27 +334,81 @@ func (d *decider) hostCheck() {
 
 // sinks: a secret of the host goes only where it went before. The settings
 // of the sink are in the commit, the secret is on the host, and only the
-// plugin knows which setting is an address.
+// plugin knows which setting is an address. So a sink with a secret file
+// needs the same one on the host: the file, the plugin and
+// the settings (and secretUsers keeps the plugin as it is). A file that no sink has is not free: it may be the secret of
+// a channel, or a key.
 func (d *decider) sinks() {
 	for i := range d.cur.Instances {
 		in := &d.cur.Instances[i]
 		for _, s := range in.Config.Sinks {
-			known, same := false, false
-			for j := range d.old.Instances {
-				for _, o := range d.old.Instances[j].Config.Sinks {
-					if s.SecretFile == "" || o.SecretFile != s.SecretFile {
-						continue
-					}
-					known = true
-					same = same || (o.Plugin == s.Plugin && reflect.DeepEqual(o.Settings, s.Settings) &&
-						reflect.DeepEqual(d.old.Catalog.Find(o.Plugin), d.cur.Catalog.Find(s.Plugin)))
-				}
+			if s.SecretFile == "" || d.bound(s) {
+				continue
 			}
-			if known && !same {
-				d.refuse("%s.toml: the sink %s gives the secret of %s to another plugin or with other settings, so it could go to another address. Fix: name a new secret_file for the new settings, or: %s", in.Name, s.Name, s.SecretFile, byHand)
+			d.refuse("%s.toml: the sink %s gives the secret of %s to a plugin and settings that no sink of this host has with this file, so it could go to another address. It is not a [[sink]] of this host yet. Fix: as root add this same [[sink]] to a config on the host first (and its plugin to %s); then the commit has nothing to change there", in.Name, s.Name, s.SecretFile, plugin.File)
+		}
+	}
+}
+
+// bound: a sink of the host has the secret of s, with the same plugin and
+// settings.
+func (d *decider) bound(s config.Sink) bool {
+	for i := range d.old.Instances {
+		for _, o := range d.old.Instances[i].Config.Sinks {
+			if o.SecretFile == s.SecretFile && o.Plugin == s.Plugin && reflect.DeepEqual(o.Settings, s.Settings) {
+				return true
 			}
 		}
 	}
+	return false
+}
+
+// secretUsers: the user of a sink owns its secret file, so each program that
+// runs as this user can read it. A commit neither changes a plugin that gets
+// a secret, nor adds or changes another plugin with its user. (root reads
+// every file; a new program of root is what the tap decides about.)
+func (d *decider) secretUsers() {
+	gets, reads := map[string]string{}, map[string]string{} // a plugin and a user: the secret file
+	for i := range d.old.Instances {
+		for _, s := range d.old.Instances[i].Config.Sinks {
+			if s.SecretFile == "" {
+				continue
+			}
+			gets[s.Plugin] = s.SecretFile
+			for _, u := range usersOf(d.old.Catalog.Find(s.Plugin)) {
+				reads[u] = s.SecretFile
+			}
+		}
+	}
+	delete(reads, "root")
+	for i := range d.cur.Catalog.Plugins {
+		e := &d.cur.Catalog.Plugins[i]
+		if reflect.DeepEqual(d.old.Catalog.Find(e.ID), e) {
+			continue
+		}
+		if f := gets[e.ID]; f != "" {
+			d.refuse("%s changes %s, a plugin that gets the secret of %s, so it could go to another address. %s", plugin.File, e.ID, f, byHand)
+			continue
+		}
+		for _, u := range usersOf(e) {
+			if f := reads[u]; f != "" {
+				d.refuse("%s: the plugin %s is new or changes, and it runs as %s, a user that can read the secret of %s. Fix: give the plugin a user of its own, or change it on the host as root", plugin.File, e.ID, u, f)
+			}
+		}
+	}
+}
+
+// usersOf are the users of the operations of a plugin.
+func usersOf(e *plugin.Entry) []string {
+	if e == nil {
+		return nil
+	}
+	users := slices.Collect(maps.Values(e.Users))
+	if e.User != "" { // else each operation has its own
+		users = append(users, e.User)
+	}
+	slices.Sort(users)
+	return slices.Compact(users)
 }
 
 // changes is the difference between the host and what it has after the

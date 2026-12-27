@@ -57,14 +57,15 @@ func TestMain(m *testing.M) {
 type host struct {
 	t *testing.T
 	Host
-	tree   string            // the folder of the commit
-	files  map[string][]byte // its files
-	env    map[string]string
-	out    bytes.Buffer
-	calls  []string // of systemctl
-	scFail string   // a call that fails
-	doctor func(baseline map[string]string) []string
-	step   func(string)
+	tree    string            // the folder of the commit
+	files   map[string][]byte // its files
+	env     map[string]string
+	out     bytes.Buffer
+	calls   []string // of systemctl
+	scFail  string   // a call that fails
+	doctor  func(baseline map[string]string) []string
+	step    func(string)
+	program string // the pullgate of the commands
 }
 
 func newHost(t *testing.T) *host {
@@ -86,7 +87,11 @@ func newHost(t *testing.T) *host {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ex[own+".toml"] = []byte(ownConfig)
+	h.program = filepath.Join(base, "pullgate")
+	if err := os.WriteFile(h.program, []byte("old"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ex[own+".toml"] = []byte(strings.ReplaceAll(ownConfig, "/usr/local/bin/pullgate", h.program))
 	ex["listener.toml"] = []byte(strings.Replace(string(ex["listener.toml"]), `"example-app"]`, `"example-app", "`+own+`"]`, 1))
 	for n, b := range ex {
 		b = []byte(strings.ReplaceAll(string(b), "/etc/pullgate/", h.Etc+"/"))
@@ -203,8 +208,13 @@ func (h *host) decide() (*Plan, string) {
 }
 
 func (h *host) cmd() *Cmd {
+	h.t.Helper()
+	self, err := os.Stat(h.program)
+	if err != nil {
+		h.t.Fatal(err)
+	}
 	return &Cmd{
-		Host: h.Host, Out: &h.out,
+		Host: h.Host, Out: &h.out, Self: self,
 		Getenv: func(k string) string { return h.env[k] },
 		Systemctl: func(_ context.Context, args ...string) (string, error) {
 			c := strings.Join(args, " ")
@@ -314,10 +324,10 @@ func TestDecideRefuses(t *testing.T) {
 		"a group":        {nil, func(h *host) { h.edit("listener.toml", "chat_id = 123456789", "chat_id = -100987654321") }, "another chat_id"},
 		"another secret file": {nil, func(h *host) {
 			h.edit("listener.toml", "[channel.settings]", "secret_file = \""+h.Etc+"/other-token\"\n[channel.settings]")
-		}, "[[channel]] tables"},
+		}, "It carries the answers of the approvers"},
 		"another api_url": {nil, func(h *host) {
 			h.edit("listener.toml", "chat_id = 123456789", "chat_id = 123456789\napi_url = \"https://telegram.example.com\"")
-		}, "[[channel]] tables"},
+		}, "It carries the answers of the approvers"},
 		"updates":               {nil, func(h *host) { h.edit("listener.toml", "", "\n[updates]\ncheck = false\n") }, "[updates]"},
 		"the level of the host": {func(h *host) { signed(h, "listener.toml") }, func(h *host) { h.edit("listener.toml", "approval_level = \"signed\"\n", "") }, "approval_level of listener.toml is lower"},
 		"auto":                  {nil, func(h *host) { h.edit("config-repo.toml", `mode = "ask"`, `mode = "auto"`) }, `mode = "auto" applies every commit with no tap`},
@@ -328,7 +338,7 @@ func TestDecideRefuses(t *testing.T) {
 		"its own config":        {nil, func(h *host) { h.edit(own+".toml", "[config]", "[config]\nallow_auto = [\"config-repo\"]") }, "This is the config instance itself"},
 		"a second config block": {nil, func(h *host) {
 			h.files["config-repo.toml"] = asConfigRepo(string(h.files[own+".toml"]))
-		}, "config-repo.toml has a [config] block"},
+		}, "A host has one config instance"},
 		"a new instance": {nil, func(h *host) {
 			h.edit("listener.toml", `"example-app"`, `"example-app", "new-app"`)
 			h.files["new-app.toml"] = []byte(strings.ReplaceAll(string(h.files["config-repo.toml"]), "config-repo", "new-app"))
@@ -362,6 +372,52 @@ func TestDecideRefuses(t *testing.T) {
 		"a secret for a new sink": {sink, func(h *host) {
 			h.edit("example-app.toml", "", strings.NewReplacer("git.example.com", "other.example.com", "example-org/config-repo", "example-org/example-app-config").Replace(sinkText(h)))
 		}, "could go to another address"},
+		"a secret that no sink has": {nil, func(h *host) { h.edit("config-repo.toml", "", sinkText(h)) }, "is not a [[sink]] of this host yet"},
+		"a new secret file":         {sink, func(h *host) { h.edit("config-repo.toml", "/sink-token", "/bot-token") }, "is not a [[sink]] of this host yet"},
+		"a token file": {nil, func(h *host) {
+			h.edit("config-repo.toml", "", "\n[github]\nrepository = \"example-org/config-repo\"\nenvironment = \"example\"\ntoken_file = \""+h.Etc+"/bot-token\"\n")
+		}, "is not a [[sink]] of this host yet"},
+		"another user for a secret":    {func(h *host) { ownSink(h, h.Etc+"/example-secret") }, func(h *host) { h.edit("plugins.toml", `user = "example-sink"`, `user = "other-sink"`) }, "a plugin that gets the secret of"},
+		"another program for a secret": {func(h *host) { ownSink(h, h.Etc+"/example-secret") }, func(h *host) { h.edit("plugins.toml", strings.Repeat("0", 64), strings.Repeat("1", 64)) }, "a plugin that gets the secret of"},
+		"a plugin with the user of a secret": {func(h *host) { ownSink(h, h.Etc+"/example-secret") }, func(h *host) {
+			h.edit("plugins.toml", "", strings.ReplaceAll(ownPlugin, "sink-example", "sink-other"))
+		}, "a user that can read the secret of"},
+		"one operation as the user of a secret": {func(h *host) {
+			ownSink(h, h.Etc+"/example-secret")
+			h.both("plugins.toml", "", strings.NewReplacer("sink-example", "sink-other", "example-sink", "other-sink").Replace(ownPlugin))
+		}, func(h *host) {
+			h.edit("plugins.toml", `user = "other-sink"`, "user = \"other-sink\"\nusers = { publish = \"example-sink\" }")
+		}, "a user that can read the secret of"},
+		"a plugin of a sink in auto": {func(h *host) {
+			ownSink(h, "")
+			h.both("config-repo.toml", `mode = "ask"`, `mode = "auto"`)
+		}, func(h *host) { h.edit("plugins.toml", "lib/sink-example", "lib/sink-other") }, "a plugin that config-repo.toml names"},
+		"a shipped plugin": {nil, func(h *host) {
+			h.files["plugins.toml"] = []byte(strings.ReplaceAll(ownPlugin, "example.tools/sink-example", "code6x.pullgate/sink-github"))
+		}, "a plugin that pullgate ships"},
+		"add from the chat": {nil, func(h *host) { h.edit("listener.toml", "", addText) }, "[add]"},
+		"one more recipe to add": {func(h *host) { h.both("listener.toml", "", addText) }, func(h *host) {
+			h.edit("listener.toml", "telegram_allow = [", `telegram_allow = [{ repo = "example-org/other" }, `)
+		}, "[add]"},
+		"another signer to add": {func(h *host) { h.both("listener.toml", "", addText) }, func(h *host) {
+			h.edit("listener.toml", "\"example-org/example-recipe\"", "\"example-org/example-recipe\", signer_workflow = \".github/workflows/x.yml\"")
+		}, "[add]"},
+		"the reboot command":        {nil, func(h *host) { h.edit("listener.toml", "", "\n[reboot]\ncommand = [\"/usr/bin/true\"]\n") }, "[reboot]"},
+		"the reboot notice":         {nil, func(h *host) { h.edit("listener.toml", "", "\n[reboot]\nnotice = true\n") }, "[reboot]"},
+		"a right to reboot":         {two, func(h *host) { h.edit("listener.toml", "id = \"987654321\"", "id = \"987654321\"\nreboot = true") }, "reboot = true"},
+		"two people swap their IDs": {two, swap, "is not on the host with this name, channel and ID"},
+		"another name for an account": {two, func(h *host) {
+			h.edit("listener.toml", "\n[[approver]]\nname = \"owner\"\nchannel = \"telegram\"\nid = \"123456789\"\nupdate = true\nreboot = true\n", "\n")
+			h.edit("listener.toml", `name = "second-admin"`, `name = "owner"`)
+		}, "is not on the host with this name, channel and ID"},
+		"a passkey for another account": {func(h *host) { two(h); signed(h, "") }, func(h *host) {
+			swap(h)
+			for _, id := range []string{"123456789", "987654321"} {
+				if err := SavePairing(h.Host, Pairing{Commit: sha, Channel: "telegram", ID: id, At: h.Now}); err != nil {
+					h.t.Fatal(err)
+				}
+			}
+		}, "has a [[passkey]]"},
 		"another health command": {hostCheck, func(h *host) { h.edit("listener.toml", "host-check.sh", "true.sh") }, "[host_check] of listener.toml is removed"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -374,10 +430,6 @@ func TestDecideRefuses(t *testing.T) {
 				}
 			}
 			c.edit(h)
-			if _, why := h.decide(); !strings.Contains(why, c.want) {
-				t.Fatalf("got %q, want %q", why, c.want)
-			}
-			// Root decides again, and writes nothing.
 			es, err := os.ReadDir(h.tree)
 			if err != nil {
 				t.Fatal(err)
@@ -386,12 +438,22 @@ func TestDecideRefuses(t *testing.T) {
 				_ = os.Remove(filepath.Join(h.tree, e.Name()))
 			}
 			h.commit()
-			h.env = map[string]string{"PULLGATE_TREE": h.tree, "PULLGATE_SHA": sha, "PULLGATE_INSTANCE": own, "PULLGATE_CONFIG_SHA256": h.view().Hash() + "-"}
+			// A tap on a question that shows everything: root decides again,
+			// and writes nothing.
+			p, why := h.decide()
+			token := h.view().Hash() + "-"
+			if p != nil {
+				token = Token(h.view().Hash(), p.Lines)
+			}
+			h.env = map[string]string{"PULLGATE_TREE": h.tree, "PULLGATE_SHA": sha, "PULLGATE_INSTANCE": own, "PULLGATE_CONFIG_SHA256": token}
 			old := h.snapshot()
 			if n := h.cmd().Apply(context.Background()); n != ExitFailed || !strings.Contains(h.out.String(), c.want) {
 				t.Fatalf("apply: exit %d\n%s", n, h.out.String())
 			}
 			h.same(old)
+			if !strings.Contains(why, c.want) {
+				t.Fatalf("the check says %q, want %q", why, c.want)
+			}
 		})
 	}
 }
@@ -425,6 +487,34 @@ func sinkText(h *host) string {
 	return "\n[[sink]]\nname = \"deployments\"\nplugin = \"code6x.pullgate/sink-github\"\nsecret_file = \"" + h.Etc + "/sink-token\"\n[sink.settings]\nrepository = \"example-org/config-repo\"\nenvironment = \"example\"\napi_url = \"https://git.example.com/api/v3\"\n"
 }
 
+const addText = "\n[add]\ntelegram = true\ntelegram_allow = [{ repo = \"example-org/example-recipe\" }]\n"
+
+// two: the host has a second approver.
+func two(h *host) { h.both("listener.toml", "", second) }
+
+// swap gives each of the two approvers the account of the other.
+func swap(h *host) {
+	h.edit("listener.toml", `id = "123456789"`, `id = "0"`)
+	h.edit("listener.toml", `id = "987654321"`, `id = "123456789"`)
+	h.edit("listener.toml", `id = "0"`, `id = "987654321"`)
+}
+
+var ownPlugin = "[[plugin]]\nid = \"example.tools/sink-example\"\ntype = \"sink\"\npath = \"/usr/local/lib/sink-example\"\nversion = \"1.0.0\"\nsha256 = \"" + strings.Repeat("0", 64) + "\"\nuser = \"example-sink\"\n"
+
+const ownSinkText = "\n[[sink]]\nname = \"example\"\nplugin = \"example.tools/sink-example\"\n"
+
+// ownSink gives the host a sink of its own; secret is its file, or "".
+func ownSink(h *host, secret string) {
+	h.t.Helper()
+	h.files["plugins.toml"] = []byte(ownPlugin)
+	h.write("plugins.toml", h.files["plugins.toml"])
+	s := ownSinkText
+	if secret != "" {
+		s += "secret_file = \"" + secret + "\"\n"
+	}
+	h.both("config-repo.toml", "", s)
+}
+
 func sink(h *host) { h.both("config-repo.toml", "", sinkText(h)) }
 
 func hostCheckText(h *host) string {
@@ -456,6 +546,34 @@ func TestDecideAllows(t *testing.T) {
 			h.edit("listener.toml", "", second)
 			h.edit("listener.toml", "chat_id = 123456789", "chat_id = 987654321")
 		}, "chat_id"},
+		"a paired account with another name": {func(h *host) { two(h); pair(h) }, func(h *host) { h.edit("listener.toml", `name = "second-admin"`, `name = "third-admin"`) }, `approver["third-admin" on "telegram"].id`},
+		"a paired right to reboot":           {func(h *host) { two(h); pair(h) }, func(h *host) { h.edit("listener.toml", `id = "987654321"`, "id = \"987654321\"\nreboot = true") }, `.reboot: not set → true`},
+		"a right to update": {func(h *host) {
+			h.both(own+".toml", `mode = "ask"`, "approvers = [\"owner\"]\nmode = \"ask\"")
+			h.both("listener.toml", "", strings.Replace(second, "update = true\n", "", 1))
+		}, func(h *host) {
+			h.edit("listener.toml", `id = "987654321"`, "id = \"987654321\"\nupdate = true")
+		}, `.update: not set → true`},
+		"an approver less": {two, func(h *host) { h.edit("listener.toml", second, "") }, `approver["second-admin" on "telegram"].name: "second-admin" → not set`},
+		"a sink with no secret": {nil, func(h *host) {
+			h.files["plugins.toml"] = []byte(ownPlugin)
+			h.edit("config-repo.toml", "", ownSinkText)
+		}, "GATE plugins.toml: plugin"},
+		"the same sink once more": {func(h *host) { ownSink(h, h.Etc+"/example-secret") }, func(h *host) {
+			h.edit("example-app.toml", "", ownSinkText+"secret_file = \""+h.Etc+"/example-secret\"\n")
+		}, "GATE example-app.toml: sink"},
+		"a secret sink with summary": {sink, func(h *host) {
+			h.edit("config-repo.toml", "name = \"deployments\"\n", "name = \"deployments\"\nsummary = true\n")
+		}, "summary: not set → true"},
+		"a host check": {nil, func(h *host) { h.edit("listener.toml", "", hostCheckText(h)) }, "GATE listener.toml: host_check"},
+		"a plugin with a user of its own": {func(h *host) { ownSink(h, h.Etc+"/example-secret") }, func(h *host) {
+			h.edit("plugins.toml", "", strings.NewReplacer("sink-example", "sink-other", "example-sink", "other-sink").Replace(ownPlugin))
+		}, "GATE plugins.toml: plugin"},
+		"a plugin of a sink in allow_auto": {func(h *host) {
+			rule(`allow_auto = ["config-repo"]`)(h)
+			ownSink(h, "")
+			h.both("config-repo.toml", `mode = "ask"`, `mode = "auto"`)
+		}, func(h *host) { h.edit("plugins.toml", "lib/sink-example", "lib/sink-other") }, "GATE plugins.toml: plugin"},
 		"another branch": {nil, func(h *host) { h.edit("config-repo.toml", `branch = "main"`, `branch = "next"`) }, `GATE config-repo.toml: repo.branch: "main" → "next"`},
 		"a wider watch":  {nil, func(h *host) { h.edit("config-repo.toml", `"policy/**"`, `"policy/**", "more/**"`) }, "watch.paths"},
 	} {

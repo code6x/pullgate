@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/testgit"
@@ -61,6 +62,23 @@ func TestEndConfigChange(t *testing.T) {
 	}
 	if _, err := os.Lstat(j); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("the journal is still there")
+	}
+	// An apply that is alive holds the lock of its instance until its health
+	// ended the change: a second one does not put the old files back.
+	put(`{"instance":"host-config","files":[{"name":"listener.toml","old":"eA==","had":true,"mode":384,"gid":-1,"new":""}],"baseline":{},"units":[]}`)
+	alive, err := state.Dir{Path: filepath.Join(st, "host-config")}.Lock(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error)
+	go func() { done <- end("apply", "host-config", nothing) }()
+	select {
+	case err := <-done:
+		t.Fatalf("it did not wait: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if err := errors.Join(os.Remove(j), alive.Close(), <-done); err != nil {
+		t.Fatal(err)
 	}
 	for _, bad := range []string{"{", `{"instance":""}`, `{"instance":"../x"}`} {
 		put(bad)

@@ -125,6 +125,8 @@ func (e *Env) configToken(string, string) string { return "" }
 
 func (e *Env) sameConfig(string) error { return e.noConfigInstance() }
 
+func (e *Env) undoConfig(_ context.Context, err error) error { return err }
+
 // writeView: a manager instance is not supported on Windows.
 func (e *Env) writeView(*trees, string) (string, error) {
 	return "", errors.New("a manager instance ([instances]) is not supported on Windows. Fix: remove [instances] from " + e.Cfg.Path)

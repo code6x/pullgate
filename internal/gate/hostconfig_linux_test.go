@@ -15,15 +15,20 @@ import (
 	"github.com/code6x/pullgate/internal/hostconfig"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
+	"github.com/code6x/pullgate/internal/testgit"
 )
 
 // hostConfigMain is pullgate host-config for the tests: the test binary,
 // started by a script as the four commands. PG_BASE has the fake host.
 // The file "doctor" there has the problems of doctor when it is run with a
-// new baseline; "hang" stops the apply before it runs.
+// new baseline; "hang" stops the apply before it runs. "health" makes the
+// health command fail, "health-hang" stops it, and "health-edit" is an edit
+// of root just before it.
 func hostConfigMain(args []string) int {
 	base := os.Getenv("PG_BASE")
+	self, _ := os.Stat(filepath.Join(base, "bin", "pullgate"))
 	c := &hostconfig.Cmd{
+		Self:   self,
 		Host:   hostconfig.Host{Etc: filepath.Join(base, "etc"), State: filepath.Join(base, "state"), UID: uint32(os.Geteuid()), Now: time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)},
 		Getenv: os.Getenv, Out: os.Stdout, //nolint:forbidigo // this is a program here
 		Systemctl: fakeSystemctl(base),
@@ -50,7 +55,23 @@ func hostConfigMain(args []string) int {
 	case "apply":
 		return c.Apply(context.Background())
 	case "health":
-		return c.Health()
+		there := func(n string) bool { _, err := os.Stat(filepath.Join(base, "ctrl", n)); return err == nil }
+		switch {
+		case there("health"):
+			return 1
+		case there("health-hang"):
+			time.Sleep(time.Minute)
+		case there("health-edit"):
+			p := filepath.Join(c.Host.Etc, "other.toml")
+			b, err := os.ReadFile(p)
+			if err == nil {
+				err = os.WriteFile(p, append(b, "# by hand\n"...), 0o600)
+			}
+			if err != nil {
+				return 70
+			}
+		}
+		return c.Health(context.Background())
 	}
 	return 64
 }
@@ -194,7 +215,7 @@ func TestConfigInstanceRollsBack(t *testing.T) {
 				f.setTimeout("2s")
 			}
 			old, oldListener := f.host("other.toml"), f.host("listener.toml")
-			f.push("another branch", "listener.toml", "update = true", "update = true\nreboot = true")
+			f.push("another branch", "listener.toml", `name = "owner"`, "name = \"owner\" # the owner")
 			f.push("another branch", "other.toml", `branch = "main"`, `branch = "next"`)
 			if r := f.run(); r != Sent {
 				t.Fatalf("run: %s %v", r, f.outbox())
@@ -218,7 +239,98 @@ func TestConfigInstanceRollsBack(t *testing.T) {
 			if st := f.state(); st.Applied != "" || st.InProgress != nil {
 				t.Fatalf("state %+v", st)
 			}
+			// Only a killed apply leaves the restore to pullgate apply.
+			if got := contains(f.outbox(), "the old config of the host is back"); got != (why == "hang") {
+				t.Fatalf("the message says that pullgate put it back: %v: %v", got, f.outbox())
+			}
 		})
+	}
+}
+
+// The apply is good and the health command after it fails or is killed: the
+// commit is held, so nothing of it stays on the host. An edit of root stays.
+func TestConfigInstanceHealthFails(t *testing.T) {
+	for _, why := range []string{"health", "health-hang", "health-edit"} {
+		t.Run(why, func(t *testing.T) {
+			f := newConfigFix(t)
+			if why == "health-hang" {
+				f.setTimeout("8s") // also for the good apply before it
+			}
+			old, oldListener := f.host("other.toml"), f.host("listener.toml")
+			f.push("another branch", "listener.toml", `name = "owner"`, "name = \"owner\" # the owner")
+			sha := f.push("another branch", "other.toml", `branch = "main"`, `branch = "next"`)
+			if r := f.run(); r != Sent {
+				t.Fatalf("run: %s %v", r, f.outbox())
+			}
+			f.tap(f.ask().Code, "apply")
+			f.touch(why)
+			if r := f.apply(); r != Held {
+				t.Fatalf("apply: %s", r)
+			}
+			if why == "health-edit" {
+				old = f.files["other.toml"] + "# by hand\n"
+			}
+			if f.host("listener.toml") != oldListener || f.host("other.toml") != old {
+				t.Fatalf("not the old config:\n%s\n%s", f.host("listener.toml"), f.host("other.toml"))
+			}
+			if n, err := state.ConfigJournal(filepath.Join(f.base, "state")); n != "" || err != nil {
+				t.Fatalf("journal %q %v", n, err)
+			}
+			if st := f.state(); st.Applied != "" || st.Held != sha || st.InProgress != nil {
+				t.Fatalf("state %+v", st)
+			}
+			if s := f.read("systemctl"); strings.Count(s, "restart pullgate-listen.service") != 2 {
+				t.Fatalf("the listener starts with the new and again with the old config: %s", s)
+			}
+			if ms := f.outbox(); !contains(ms, "the old config of the host is back") {
+				t.Fatalf("no message: %v", ms)
+			}
+		})
+	}
+}
+
+// A commit of another instance that failed before, and that waits for its
+// next try when the config changes: the count of its tries stays, so it gets
+// no more tries than max_failed_tries.
+func TestConfigInstanceKeepsTheTries(t *testing.T) {
+	f := newConfigFix(t)
+	r := testgit.New(t)
+	other := strings.Replace(f.files["other.toml"], f.r.Bare, r.Bare, 1)
+	other = "mode = \"auto\"\non_failure = \"rollback\"\n" + other + "\n[limits]\nmax_failed_tries = 2\n"
+	f.files["other.toml"] = other
+	if err := os.WriteFile(filepath.Join(f.cfg, "other.toml"), []byte(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := &fixture{t: t, r: r, base: f.base, ctrl: f.ctrl, cfg: f.cfg, now: f.now, name: "other"}
+	o.load()
+	try := func(want Result) {
+		t.Helper()
+		if r := o.run(); r != AutoQueued {
+			t.Fatalf("run: %s", r)
+		}
+		if r := o.apply(); r != want {
+			t.Fatalf("apply: %s", r)
+		}
+	}
+	o.commit("one", "one", nil)
+	try(Applied)
+	o.commit("bad", "two", map[string]string{"fail-apply": "1"})
+	try(RolledBack)
+	if r := o.run(); r != AutoQueued {
+		t.Fatalf("run: %s", r)
+	}
+	f.push("a longer apply", "other.toml", "[commands]", "[commands]\napply_timeout = \"10m\"")
+	if r := f.run(); r != Sent {
+		t.Fatalf("run: %s %v", r, f.outbox())
+	}
+	f.tap(f.ask().Code, "apply")
+	if r := f.apply(); r != Applied {
+		t.Fatalf("apply: %s %v", r, f.outbox())
+	}
+	o.load()
+	try(RolledBack)
+	if r := o.run(); r != Nothing {
+		t.Fatalf("two failed tries are the most: %s", r)
 	}
 }
 

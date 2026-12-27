@@ -2581,22 +2581,29 @@ root finds others, it applies nothing.
 
 What the config instance refuses, whatever the question showed (a tap on a
 new command is still root on the host; see *Left*):
-- let a new account or a new chat approve. It needs root on the host, who
-  runs a pairing for this exact commit, and a one-time code from the new
-  account;
+- let a new account or a new chat approve, put another account under the name
+  of an approver, or let an account reboot the host. It needs root on the
+  host, who runs a pairing for this exact commit, and a one-time code from
+  the account. A name with a passkey keeps its account in any case;
 - change what speaks for an approver: a channel, its plugin, its bot, a
   passkey, or a lower approval level;
-- turn an instance to `auto`, or change a key of the gate of an instance that
-  is in `auto` mode;
+- change what the chat may do on the host: `[add]` (T40) and `[reboot]` (T39);
+- turn an instance to `auto`, or change a key of the gate or a plugin of an
+  instance that is in `auto` mode;
 - empty a watch list or replace all of it, or weaken the host check or its
   heartbeat;
-- send a secret of a sink to another address, or run a check as a user that
-  other code uses;
+- give a file of the host to a sink as its secret, when no sink of the host has
+  this file with the same plugin and settings; change a plugin that gets a
+  secret, or run another plugin as the user of one (but not root); or run a
+  check as a user that other code uses;
 - change the config instance itself, which has these rules, `[updates]`, a
-  plugin that pullgate ships, or add and remove instances and recipes.
+  plugin that pullgate ships, or add and remove instances and recipes;
+- change a key that has no decision in pullgate's own table of all keys
+  (DESIGN.md section 38). A new key is refused until somebody decides.
 
-Root's file can allow the third and the fourth: by the name of the instance,
-and for the host check with a key of its own. A secret in the
+Root's file can allow a change of `auto` mode, of a watch list and of the host
+check: the first two by the name of the instance,
+and the host check with a key of its own. A secret in the
 folder is refused before a parser runs.
 
 The check user decides what is asked, but not what is applied: root reads
@@ -2607,19 +2614,28 @@ is bound to, and nothing is applied. The view gives the check user the config of
 no secrets, and root scans it before it writes it.
 
 The change is whole or not there: the old files are in a journal before the
-first write, `pullgate doctor` must find no new problem, and a failure, a
+first write, and the journal stays until `pullgate doctor` found no new problem
+and `health` passed. A failure of `apply` or `health`, a
 timeout, a crash or a reboot puts them back before any instance asks, applies
-or looks for a drift again. An
+or looks for a drift again. The apply can wait some minutes for a lock. So it
+compares the host with the question again after the wait and before each
+write: a change that root made in the meantime is not lost. It also stops when
+an update replaced pullgate while it waited. An
 open question of an instance whose config changes is dropped: its code would
-apply a commit that the old config checked.
+apply a commit that the old config checked. The count of failed tries stays.
+When the host crashes just after `health` passed, the new config stays: it is
+whole and checked, and the instance pauses until a person looked.
 
 *Left.* The tap is still what decides about the rest: a commit can name another
-command that runs as root, another `url` of an instance in `ask` mode, a new
+command or plugin that runs as root (which can read each secret of the host),
+another `url` of an instance in `ask` mode, a new
 plugin, or a wider `allow`. Each has its `⚠ GATE` line; the owner must read
 it. One approver can remove another one, or give them `update = true`, with one
 tap. A line for a key that does not guard the gate starts with `⚠` too; the
 word `GATE` tells them apart. After a new `chat_id`, the message with the result
 may not arrive in the old chat.
+After a commit removed a sink, its secret file is still on the host, and a later
+commit may add a plugin with its user. So remove the file by hand too.
 Between a crash and the first run after the boot, the listener may run with
 the new `listener.toml`, and the host check and the sinks with their new
 config: the owner approved them, but doctor did not check them.

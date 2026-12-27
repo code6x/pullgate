@@ -974,8 +974,8 @@ A question then has one line per changed key, old → new, the ones of the gate
 first with `⚠ GATE`. When one question cannot show every change whole, nothing
 is asked: make smaller commits. After the tap, pullgate writes the files,
 restarts the listener when it must, and runs `pullgate doctor`. When doctor
-finds a new problem, or the host reboots in the middle, the old files come
-back.
+finds a new problem, the health command fails, or the host reboots in the
+middle, the old files come back.
 
 Every approver of the config instance needs `update = true`. Some changes are
 refused, also with a tap. When root changes a file on the host by hand, copy it
@@ -983,11 +983,14 @@ into the folder too: a folder that differs is a change back.
 
 | Change | What to do |
 |---|---|
-| a new person or a new chat | as root on the host: `pullgate host-config pair --commit SHA`, with the new person; then `pullgate status host-config --ask-again`, and an approver of now taps Apply |
-| `mode = "auto"`, or a change of the gate of an instance in it | root adds the instance to `allow_auto` in `[config]` on the host |
+| a new person or a new chat, another name for a person, or `reboot = true` for a person | as root on the host: `pullgate host-config pair --commit SHA`, with this person; then `pullgate status host-config --ask-again`, and an approver of now taps Apply |
+| another account for a person with a passkey | `pullgate approver remove` and `pullgate approver add` on the host; then copy `listener.toml` into the folder |
+| `mode = "auto"`, or a change of the gate or of a plugin of an instance in it | root adds the instance to `allow_auto` in `[config]` on the host |
 | a `[watch]` that keeps none of its patterns | root adds the instance to `allow_empty_watch` |
 | `[host_check]` weaker or off | root sets `allow_host_check_off = true` |
-| a channel, a passkey, `[updates]`, a lower `approval_level`, the config instance itself | change it on the host by hand |
+| a new sink with a `secret_file` (or `[github]`), or another plugin or setting for one | root adds the same sink on the host first; then copy it into the folder |
+| in `plugins.toml`: a new version or another change of a plugin that gets a secret, or another plugin with its user | root changes `plugins.toml` on the host first, then copy it into the folder; or give the other plugin a user of its own |
+| a channel, a passkey, `[updates]`, `[add]`, `[reboot]`, a lower `approval_level`, the config instance itself | change it on the host by hand |
 | a new or removed instance, another recipe | `/add`, a manager or `pullgate recipe update` on the host; then copy the result into the folder |
 
 ## Add instances from git

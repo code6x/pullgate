@@ -4121,7 +4121,8 @@ env = ["EXAMPLE_LEVEL=2"]            # optional: NAME=value; not PATH, LD_*, PUL
 ```
 
 An instance config names a plugin only by its `id`. A commit can never
-choose or change a plugin (rule 1): the repo is never read for this.
+choose or change a plugin (rule 1): the repo is never read for this. Only a
+commit of the config instance can, with a tap and the limits of section 38.
 
 **The plugins that pullgate ships** are the pullgate binary itself, with
 fixed arguments (`args = ["plugin", "NAME"]`), pinned with `sha256 =
@@ -5857,7 +5858,9 @@ THREAT-MODEL.md, T39.
 gets it, as it gets `update = true`, and the new form that doctor prints
 keeps it. `update = true` does not allow `/reboot`, and `reboot = true`
 does not allow `/update`. The flag lives only in root's `listener.toml`:
-an instance config, a recipe or a commit cannot set it (rule 1).
+an instance config, a recipe or a commit cannot set it (rule 1). A commit of
+the config instance can give it only to an account that root paired for this
+commit, and it cannot change `[reboot]` (section 38).
 
 **The listener** handles `/reboot` as `/update`: only exactly `/reboot`
 (no words, no name of another bot, no new line), from an approver of the channel with
@@ -6689,21 +6692,29 @@ compared by what it names, not by its text.
    named `pullgate-check-…`, belongs to another instance, or is not on
    the host: the check runs before a tap.
 3. A change of the config instance itself (above).
-4. A new person or chat without a pairing: an `[[approver]]` whose channel
-   and ID are not an `[[approver]]` of the host now, or another `chat_id` of
-   a channel. Each needs a pairing for this exact commit (below).
+4. A new person or chat without a pairing: an `[[approver]]` that is not on
+   the host now with the same name, channel and ID; `reboot = true` for an
+   account that does not have it; or another `chat_id` of a channel. Each
+   needs a pairing for this exact commit (below). The name counts, because
+   `approvers` of an instance and `[[passkey]]` name a person: another account
+   under a name gets what this name has. A name that has a `[[passkey]]` keeps
+   its account, also with a pairing: the key is of the person before. Use
+   `pullgate approver remove` and `add` on the host.
    A `chat_id` of a group cannot be paired, so it is refused.
-5. Any other change of who can speak for an approver: a channel that is
+5. Any other change of who can speak for an approver, or of what only root
+   sets: a channel that is
    new, removed, in another place or has another `plugin`, `secret_file` or
    setting than `chat_id`; an entry of `plugins.toml` that a channel uses, or
    that has the ID of a plugin that pullgate ships; a `[[passkey]]`,
-   `[signing]`, `[updates]`. By hand only.
+   `[signing]`, `[updates]`, `[reboot]` (section 33), `[add]` (section 34). By
+   hand only.
    A lower `approval_level` is refused too, for the host and for an instance,
    and one that would leave the config instance below another instance.
 6. `mode = "auto"` for an instance that is not in it now, unless
    `allow_auto` names it. For an instance that is and stays in `auto` mode,
    also every change of its files with a `GATE` mark (another `url`, command
-   or watch list): no later tap would follow. `allow_auto` allows it.
+   or watch list), and of a plugin that it names (of a sink, or a source of a
+   manager): no later tap would follow. `allow_auto` allows it.
 7. `[watch] paths` that keeps none of the patterns that the host has, unless
    `allow_empty_watch` names the instance. So an empty list, and also a
    list with only a useless pattern.
@@ -6713,10 +6724,29 @@ compared by what it names, not by its text.
    `heartbeat_url_file` or `heartbeat_fail_url_file` (also a new one: with the
    URL of the good runs in it, a sick host would look healthy). `timeout` may
    change.
-9. A sink that would give a secret of the host (`secret_file`) to another
-   plugin or with other `settings`: only the plugin knows which setting is an
-   address.
-10. More text than one question can show whole (below).
+9. A sink with a `secret_file` that no sink of the host has in the same way:
+   the same file, the same plugin and the same `settings`. Only the plugin
+   knows which setting is an address. A file that no sink has yet is refused
+   too: it may be the token of the bot, or a key. The same holds for
+   `token_file` of `[github]`. So root adds a new sink with a secret on the
+   host first, and then to the folder. Also refused is a change in
+   `plugins.toml` of a plugin that gets a secret, and a new or changed plugin
+   that runs as the user of one (but not root): this user can read the secret.
+10. A key that nobody decided about (below).
+11. More text than one question can show whole (below).
+
+**Every key has a decision.** The table `fields` in
+`internal/hostconfig/fields_linux.go` says for each key of `listener.toml`,
+`plugins.toml` and `NAME.toml` who may change it. A test compares it with the
+structs of the config: a new key without a decision fails the test, and a
+commit that changes it is refused.
+
+| Who | Keys |
+|---|---|
+| only root, by hand | `[[channel]]` but `chat_id`, `[[passkey]]`, `[signing]`, `[updates]`, `[reboot]`, `[add]`, `[config]`, and old keys such as `token_file` and `spool_dir` |
+| a tap and a pairing | `name`, `channel`, `id` and `reboot` of an `[[approver]]` (to remove one, or its `reboot`, a tap is enough); `chat_id` of a channel |
+| a tap, with a rule above | `instances`; `approval_level`; `[host_check]` but `timeout`; `[[plugin]]`; `mode`; `known_hosts`; `check_user`; `drift` and `reboot` of `[commands]`; `[watch] paths`; `[listener] user`; `plugin`, `secret_file` and `settings` of a `[[sink]]`, and `[github]` |
+| a tap | `update` of an `[[approver]]`; all other keys of `NAME.toml`: `url`, `branch`, `dir`, `deploy_key`, the other commands and their limits, `approvers`, `host`, `on_failure`, `[limits]`, `[drift]`, `[promotion]`, `[instances]`, and `name` and `summary` of a sink |
 
 **`summary`** prints one `WARN: ` line per changed key, so all of them stand
 in the head of the question: first the ones that guard the gate, as
@@ -6749,8 +6779,9 @@ It is the pairing of section 17 on a channel of the host as it is now: a
 one-time code on the terminal, sent from the new account in a private chat
 with the bot. It writes `{commit, channel, id, time}` to
 `/var/lib/pullgate/_config/paired.json` (0600). It changes no config. A
-pairing is good for that commit, for 24 hours. It covers a new `[[approver]]`
-with that channel and ID, and a new `chat_id` of that channel that is the
+pairing is good for that commit, for 24 hours. It covers an `[[approver]]`
+with that channel and ID (new, with another name, or with a new
+`reboot = true`), and a new `chat_id` of that channel that is the
 private chat of this ID (in Telegram the two are the same number), when the
 ID is an approver with `update = true` in the folder. After the pairing, root
 runs `pullgate status NAME --ask-again`, because the check refused the commit
@@ -6761,21 +6792,29 @@ new account, and the tap of somebody who may approve now.
 of root's own files. Then, while it holds the lock of the updates
 (`_update/lock`) to the end:
 
-1. It reads the folder of the tree and makes the view again, compares the
+1. It checks that it is still the program that `[commands] apply` names. When an
+   update replaced that file while the old version waited for the lock, the old
+   version changes nothing (`bootstrap` has the same check): the new one may
+   read other keys. Then it reads the folder of the tree and makes the view
+   again, compares the
    token, and decides again with the same code. It trusts nothing that the
    check said.
 2. It takes the lock of each other instance whose files change, or of all when
    `listener.toml` or `plugins.toml` changes (at most 6 minutes for each). It
    refuses when one of them has an apply in progress, also one that waits for a
    reboot. It runs doctor once, to know the problems that were there before.
+   All this can take minutes, so it then does step 1 once more: when root
+   changed the config in the meantime, nothing is applied.
    Then it drops the open questions of these instances and an approval of the
    `auto` mode that waits: they show what the old config checked. Their next
-   run asks again (for a drift: the next drift run). The old message keeps its
+   run asks again (for a drift: the next drift run). The failed tries of a
+   commit still count for `max_failed_tries`. The old message keeps its
    buttons, but its code is not valid any more.
 3. It writes the **journal**, `/var/lib/pullgate/_config/journal.json`
    (0600, synced): for each file that changes the old bytes, or that there was
    none, the hash of the new bytes, its mode and group; and the baseline of
-   doctor.
+   doctor. The old bytes must be those of the view: a file that somebody
+   changed just now makes the apply fail.
 4. It writes each new file with a temporary file, sync and rename. The file
    keeps its mode and group; a new one gets those of bootstrap. A file that is
    not as the journal says was changed by somebody else: the apply fails. A
@@ -6789,32 +6828,41 @@ of root's own files. Then, while it holds the lock of the updates
    not there in step 2 fails it. The age of the last host check does not
    count: a shorter `interval` would always fail. Then it reads the host and
    the folder once more, and they must be the same.
-7. With no new problem, it saves the new baseline and then removes the journal.
-   That is the moment when the change is done.
+7. With no new problem, it saves the new baseline and ends. The journal stays
+   for `health`.
+
+**`health`** (root) takes the lock of the updates, and checks that the host is
+the same as the folder of the commit. Then it removes the journal. That is the
+moment when the change is done. Until then the lock of the updates is busy for
+everybody else, also between `apply` and `health`: a journal whose
+`pullgate apply` is alive (it holds the lock of the config instance) counts as
+held. When `health` is killed after this moment, or the host crashes before the
+state is saved, the new config stays. It is whole, and doctor and `health` found
+it good; the commit is held, or the instance pauses, as after any crash.
 
 Any error, a new problem of doctor or a stop puts back every old file and the
 old baseline, restarts the same units, and removes the journal last. When a
 unit does not start again, the journal goes all the same, because the files
 are whole, and the error names the unit. When the
-command was killed at `apply_timeout`, the `pullgate apply` that started it
-does this. The apply fails; `on_failure = "pause"` holds the commit.
+command was killed at `apply_timeout`, or when `health` failed or was killed,
+the `pullgate apply` that started it does this. The apply fails;
+`on_failure = "pause"` holds the commit. When `pullgate apply` put the old
+config back, or could not, the message says so.
 
 **A crash or a reboot in the middle** leaves the journal. Every `pullgate
 run`, `apply` and `drift`, of any instance, looks for it before it reads
 any config. Only the apply unit may write `/etc/pullgate`, so they start
 `pullgate-apply@NAME.service` of the config instance and wait for it. It takes
-the lock of the updates (so it waits for an apply that is alive), and when the
+the lock of the config instance (so it waits for an apply that is alive, also
+when it runs its `health`) and the lock of the updates, and when the
 journal is still there it puts the old files back as above. The timers start
 a run after each boot. When the restore fails, the run ends with an error and
 nothing is asked or applied. A file that has neither the old nor the new bytes
-was written by somebody else after the crash: it stays, with a line in the log.
+was written by somebody else: it stays, with a line in the log.
 The state still has `in_progress`, so the config instance pauses with the
 normal message (section 10). While the journal is there, nobody else gets the
 lock of the updates: `update`, `bootstrap`, `add` and `approver` refuse, and
 so do `recipe update` and `recipe use`.
-
-**`health`** (root) checks that there is no journal and that the host is the
-same as the folder of the commit.
 
 **Out of scope for now:** new and removed instances, new versions of
 recipes, groups as a new chat, new channels and passkeys, Windows and macOS.

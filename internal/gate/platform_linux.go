@@ -1,6 +1,7 @@
 package gate
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -15,6 +16,7 @@ import (
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/recipe"
+	"github.com/code6x/pullgate/internal/state"
 )
 
 // cmdPath is the PATH of every command.
@@ -106,6 +108,24 @@ func (e *Env) sameConfig(token string) error {
 		return errors.New("the config of this host changed after the question, so the old values of the question are not true any more")
 	}
 	return nil
+}
+
+// undoConfig puts the old config of the host back after err, the error of the
+// apply or the health of the config instance, when the change left its
+// journal: also after a kill at the timeout, when the command could not do it
+// itself. After a stop, the next start does it. It returns err, with what was
+// done.
+func (e *Env) undoConfig(ctx context.Context, err error) error {
+	if e.Cfg.Config == nil || e.RestoreConfig == nil || stopped(ctx, err) {
+		return err
+	}
+	if n, jerr := state.ConfigJournal(e.configHost().State); jerr == nil && n == "" {
+		return err // nothing was written, or it is back
+	}
+	if rerr := e.RestoreConfig(ctx); rerr != nil {
+		return fmt.Errorf("%w; when the old config was put back: %w", err, rerr)
+	}
+	return fmt.Errorf("%w; the old config of the host is back (a file that somebody else changed after the apply is not touched)", err)
 }
 
 func (e *Env) showRecipe(show func(string, string)) {

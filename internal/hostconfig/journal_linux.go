@@ -1,6 +1,7 @@
 package hostconfig
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -16,8 +17,8 @@ import (
 	"github.com/code6x/pullgate/internal/state"
 )
 
-// journal is written before the first change, and removed when the change
-// is done or undone.
+// journal is written before the first change, and removed when health finds
+// that the change is done, or when it is undone.
 type journal struct {
 	Instance string            `json:"instance"` // the config instance
 	Files    []journalFile     `json:"files"`
@@ -156,6 +157,11 @@ func activeUnits(ctx context.Context, sc Systemctl, units []string, say func(for
 	return out
 }
 
+// changedNow: the file name is not the one that the question showed.
+func (h Host) changedNow(name string) error {
+	return fmt.Errorf("%s was changed by somebody else just now, and the question did not show that. Fix: push a new commit; its question shows the host as it is now", filepath.Join(h.Etc, name))
+}
+
 // hashOf is "" for no file.
 func hashOf(b []byte, there bool) string {
 	if !there {
@@ -232,14 +238,17 @@ func (h Host) dropJournal() error {
 	return nil
 }
 
-// writeJournal records the old files. want are the new ones; nil removes
-// a file.
-func (h Host) writeJournal(instance string, want map[string][]byte, baseline map[string]string, units []string) (*journal, error) {
-	j := &journal{Instance: instance, Baseline: baseline, Units: units}
+// writeJournal records the old files, which must be those of the view v that
+// the question showed. want are the new ones; nil removes a file.
+func (h Host) writeJournal(v *View, want map[string][]byte, baseline map[string]string, units []string) (*journal, error) {
+	j := &journal{Instance: v.Instance, Baseline: baseline, Units: units}
 	for _, n := range sortedKeys(want) {
 		b, there, err := h.current(n)
 		if err != nil {
 			return nil, err
+		}
+		if shown, had := v.Files[n]; there != had || !bytes.Equal(b, shown) {
+			return nil, h.changedNow(n)
 		}
 		x := journalFile{Name: n, Old: b, Had: there, Mode: newMode(n), GID: -1, New: hashOf(want[n], want[n] != nil)}
 		if there {

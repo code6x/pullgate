@@ -50,7 +50,7 @@ type Env struct {
 	// question showed. Only for the config instance (DESIGN.md section 38).
 	viewSHA string
 	// RestoreConfig puts the old config back after a failed or killed
-	// apply of the config instance. pullgate run and apply set it.
+	// apply or health of the config instance. pullgate run and apply set it.
 	RestoreConfig func(ctx context.Context) error
 	// ReceiptWait is how long a run waits for the receipt of a new
 	// question: 0 is DefaultReceiptWait, below 0 is no wait (tests).

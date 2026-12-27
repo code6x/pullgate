@@ -789,21 +789,14 @@ func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed, dep
 	if madeSummary != nil && !stopped(ctx, err) {
 		summary = summaryText(e.takeSummary(p.env.Summary, madeSummary, sha, dep))
 	}
-	if err != nil && e.Cfg.Config != nil && e.RestoreConfig != nil && !stopped(ctx, err) {
-		// Also after a kill at the timeout, when the command could not put
-		// the files back itself. After a stop, the next start does it.
-		if rerr := e.RestoreConfig(ctx); rerr != nil {
-			err = fmt.Errorf("%w; when the old config was put back: %w", err, rerr)
-		}
-	}
 	if err != nil {
-		return "", stagedOr(err, len(e.Cfg.Commands.Reboot) > 0, reapply)
+		return "", stagedOr(e.undoConfig(ctx, err), len(e.Cfg.Commands.Reboot) > 0, reapply)
 	}
 	if argv := e.Cfg.Commands.Health; len(argv) > 0 {
 		h := p.env
 		h.Report, h.Summary = "", "" // both files are for apply only
 		if err := e.runRoot(ctx, "health", argv, h); err != nil {
-			return "", err
+			return "", e.undoConfig(ctx, err)
 		}
 	}
 	return "", nil

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/code6x/pullgate/internal/owned"
 	"github.com/code6x/pullgate/internal/state"
@@ -100,14 +101,26 @@ func TestApply(t *testing.T) {
 	if _, err := os.Stat(h.instance("config-repo").AutoFile()); len(st.Questions) != 0 || st.Marks[sha] != nil || len(st.Marks) != 1 || err == nil {
 		t.Errorf("the open question is still there: %+v %v", st, err)
 	}
-	if b, _ := os.ReadFile(report); !strings.Contains(string(b), "Changed config-repo.known_hosts, config-repo.toml, listener.toml") {
+	if b, _ := os.ReadFile(report); !strings.Contains(string(b), "Wrote config-repo.known_hosts, config-repo.toml, listener.toml") {
 		t.Errorf("report: %s", b)
 	}
-	if n := h.cmd().Health(); n != ExitOK {
-		t.Errorf("health: exit %d\n%s", n, h.out.String())
+	// The change is done only after health: until then nobody else changes the
+	// config, and the old files can come back.
+	up := state.Dir{Path: filepath.Join(h.State, state.UpdateLock)}
+	if f, err := up.Lock(false); err == nil {
+		_ = f.Close()
+		t.Error("the lock of the updates is free before health")
+	}
+	for range 2 {
+		if n := h.cmd().Health(context.Background()); n != ExitOK {
+			t.Errorf("health: exit %d\n%s", n, h.out.String())
+		}
+		if n, err := state.ConfigJournal(h.State); n != "" || err != nil {
+			t.Errorf("a journal is left: %q %v", n, err)
+		}
 	}
 	h.write("config-repo.toml", []byte(strings.Replace(h.read("config-repo.toml"), "next", "other", 1)))
-	if n := h.cmd().Health(); n != ExitFailed {
+	if n := h.cmd().Health(context.Background()); n != ExitFailed {
 		t.Error("health passed for another config")
 	}
 	h.doctor = nil
@@ -393,6 +406,11 @@ func TestRestoreAfterACut(t *testing.T) {
 			}
 			h.step = nil
 			if i >= 2 {
+				if at == "write config-repo.toml" {
+					if n := h.cmd().Health(context.Background()); n != ExitFailed {
+						t.Fatal("health passed for a half change")
+					}
+				}
 				if n := h.cmd().Apply(context.Background()); n != ExitFailed || !strings.Contains(h.out.String(), "was cut off") {
 					t.Fatalf("an apply on top: exit %d\n%s", n, h.out.String())
 				}
@@ -415,6 +433,92 @@ func TestRestoreAfterACut(t *testing.T) {
 			}
 			_ = f.Close()
 		})
+	}
+}
+
+// Between the apply and its health the lock of the updates is busy, not
+// broken: who waits for it goes on after health.
+func TestLockWhileTheChangeIsAlive(t *testing.T) {
+	t.Parallel()
+	h := newHost(t)
+	h.change()
+	d := h.instance(own)
+	if err := d.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	alive, err := d.Lock(false) // as pullgate apply holds it
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := h.cmd().Apply(context.Background()); n != ExitOK {
+		t.Fatalf("exit %d\n%s", n, h.out.String())
+	}
+	up := state.Dir{Path: filepath.Join(h.State, state.UpdateLock)}
+	if _, err := up.Lock(false); !errors.Is(err, state.ErrBusy) {
+		t.Fatalf("got %v, want busy", err)
+	}
+	got := make(chan error)
+	go func() {
+		f, err := up.Lock(true)
+		if err == nil {
+			_ = f.Close()
+		}
+		got <- err
+	}()
+	select {
+	case err := <-got:
+		t.Fatalf("the lock was given before health: %v", err)
+	case <-time.After(300 * time.Millisecond):
+	}
+	if n := h.cmd().Health(context.Background()); n != ExitOK {
+		t.Fatalf("health: exit %d\n%s", n, h.out.String())
+	}
+	if err := <-got; err != nil {
+		t.Fatal(err)
+	}
+	// The apply is dead, and its change is not done.
+	h.change2()
+	if n := h.cmd().Apply(context.Background()); n != ExitOK {
+		t.Fatalf("exit %d\n%s", n, h.out.String())
+	}
+	_ = alive.Close()
+	for _, wait := range []bool{false, true} {
+		if _, err := up.Lock(wait); err == nil || errors.Is(err, state.ErrBusy) || !strings.Contains(err.Error(), "was cut off") {
+			t.Fatalf("got %v", err)
+		}
+	}
+}
+
+// change2 is one more change, and its approval.
+func (h *host) change2() {
+	h.t.Helper()
+	h.edit("config-repo.toml", `branch = "next"`, `branch = "later"`)
+	h.approve()
+}
+
+// A stop or a failed health after a good apply: the old files, the old
+// baseline and the old units come back.
+func TestRestoreBeforeHealth(t *testing.T) {
+	t.Parallel()
+	h := newHost(t)
+	h.change()
+	old := h.snapshot()
+	if n := h.cmd().Apply(context.Background()); n != ExitOK {
+		t.Fatalf("exit %d\n%s", n, h.out.String())
+	}
+	if h.read("config-repo.toml") != string(h.files["config-repo.toml"]) {
+		t.Fatal("the new file is not there")
+	}
+	h.calls = nil
+	if err := Restore(context.Background(), h.Host, h.cmd().Systemctl, h.cmd().say); err != nil {
+		t.Fatal(err)
+	}
+	h.same(old)
+	if !slices.Contains(h.calls, "restart pullgate-listen.service") {
+		t.Fatalf("systemctl %q", h.calls)
+	}
+	if n := h.cmd().Health(context.Background()); n != ExitFailed {
+		t.Fatal("health passed for the old config")
 	}
 }
 
@@ -535,5 +639,107 @@ func TestChangedByHand(t *testing.T) {
 	}
 	if h.read("listener.toml") != "# by hand\n" || h.read("config-repo.toml") != before {
 		t.Fatal("the file of the person was replaced, or the old one is not back")
+	}
+}
+
+// Root edits the host while the apply waits for the locks or for doctor: the
+// question did not show that, so nothing is applied, and the edit stays.
+func TestEditWhileTheApplyWaits(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct{ step, file string }{
+		"a file of the commit":              {"doctor before", "config-repo.toml"},
+		"another file":                      {"doctor before", "example-app.toml"},
+		"the config instance":               {"doctor before", own + ".toml"},
+		"a file of the commit, late":        {"journal", "config-repo.toml"},
+		"a file with its first write, late": {"write config-repo.known_hosts", "config-repo.toml"},
+		"another file, after the writes":    {"restart", "example-app.toml"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHost(t)
+			h.change()
+			h.question("config-repo")
+			byHand := h.read(c.file) + "# by hand\n"
+			want := h.snapshot()
+			h.step = func(n string) {
+				if n == c.step {
+					h.write(c.file, []byte(byHand))
+				}
+			}
+			if n := h.cmd().Apply(context.Background()); n != ExitFailed {
+				t.Fatalf("exit %d\n%s", n, h.out.String())
+			}
+			if got := h.read(c.file); got != byHand {
+				t.Fatalf("the edit of root is gone:\n%s", got)
+			}
+			want[c.file] = strings.Replace(want[c.file], strings.TrimSuffix(byHand, "# by hand\n"), byHand, 1)
+			h.same(want)
+			if c.step != "doctor before" {
+				return
+			}
+			// Seen before the first step that changes something.
+			st, err := h.instance("config-repo").Load()
+			if err != nil || len(st.Questions) != 1 || len(h.calls) != 0 || strings.Contains(h.out.String(), "Putting the old config back") {
+				t.Fatalf("%+v %v, systemctl %q\n%s", st, err, h.calls, h.out.String())
+			}
+		})
+	}
+}
+
+// An update replaces pullgate while the apply waits for its lock: the old
+// program does not write a config that only it can read.
+func TestUpdateWhileTheApplyWaits(t *testing.T) {
+	t.Parallel()
+	h := newHost(t)
+	h.change()
+	old := h.snapshot()
+	up := state.Dir{Path: filepath.Join(h.State, state.UpdateLock)}
+	if err := up.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	f, err := up.Lock(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := h.cmd()
+	c.LockWait = 10 * time.Second
+	done := make(chan int)
+	go func() { done <- c.Apply(context.Background()) }()
+	time.Sleep(200 * time.Millisecond)
+	if err := errors.Join(os.WriteFile(h.program+".new", []byte("new"), 0o700), os.Rename(h.program+".new", h.program), f.Close()); err != nil {
+		t.Fatal(err)
+	}
+	if n := <-done; n != ExitFailed || !strings.Contains(h.out.String(), "is not the pullgate that runs now") {
+		t.Fatalf("exit %d\n%s", n, h.out.String())
+	}
+	h.same(old)
+	// The new program does it.
+	h.out.Reset()
+	if n := h.cmd().Apply(context.Background()); n != ExitOK {
+		t.Fatalf("exit %d\n%s", n, h.out.String())
+	}
+}
+
+// A commit that failed before keeps the count of its tries when its open
+// question is dropped.
+func TestDropKeepsTheTries(t *testing.T) {
+	t.Parallel()
+	h := newHost(t)
+	h.change()
+	h.question("config-repo")
+	d := h.instance("config-repo")
+	st, err := d.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Marks[sha].Tries = 1
+	if err := d.Save(st); err != nil {
+		t.Fatal(err)
+	}
+	if n := h.cmd().Apply(context.Background()); n != ExitOK {
+		t.Fatalf("exit %d\n%s", n, h.out.String())
+	}
+	if st, err = d.Load(); err != nil || len(st.Questions) != 0 || st.Marks[sha] == nil || st.Marks[sha].Mark != state.MarkFailed || st.Marks[sha].Tries != 1 {
+		t.Fatalf("%+v %v", st, err)
 	}
 }

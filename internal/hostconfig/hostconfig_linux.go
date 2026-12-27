@@ -34,6 +34,10 @@ type Cmd struct {
 	Getenv    func(string) string
 	Out       io.Writer
 	Systemctl Systemctl
+	// Self is the program that runs now (/proc/self/exe). apply writes
+	// nothing when it is not the program of the config instance any more: an
+	// update replaced it.
+	Self os.FileInfo
 	// Doctor runs pullgate doctor on the whole host, and returns the
 	// number of problems. baseline is what doctor compares the files with;
 	// nil is the saved one.
@@ -118,10 +122,17 @@ func (c *Cmd) Summary() int {
 }
 
 // asRoot loads the config instance and decides again from root's own files.
+// The caller holds the lock of the updates.
 func (c *Cmd) asRoot() (*View, *Plan, []error) {
 	cfg, err := config.Load(c.Host.Etc, c.Getenv("PULLGATE_INSTANCE"), c.Host.UID)
 	if err != nil {
 		return nil, nil, []error{err}
+	}
+	// As bootstrap: the old version may know other keys and rules than the
+	// pullgate that reads the config from now on.
+	program := cfg.Commands.Apply[0]
+	if fi, err := os.Stat(program); err != nil || c.Self == nil || !os.SameFile(fi, c.Self) {
+		return nil, nil, []error{fmt.Errorf("%s is not the pullgate that runs now: an update replaced it while this waited, and the old version changes no config. Fix: run pullgate status %s --ask-again, and tap Apply on the new question. If it comes again: [commands] of %s.toml must name pullgate itself, not a script", program, cfg.Name, cfg.Name)}
 	}
 	v, err := HostView(c.Host, cfg)
 	if err != nil {
@@ -135,8 +146,18 @@ func (c *Cmd) asRoot() (*View, *Plan, []error) {
 	return v, p, errs
 }
 
+// approved is asRoot for a change: it must be what the question showed.
+func (c *Cmd) approved() (*View, *Plan, []error) {
+	v, p, errs := c.asRoot()
+	if len(errs) == 0 && Token(v.Hash(), p.Lines) != c.Getenv("PULLGATE_CONFIG_SHA256") {
+		errs = []error{errors.New("the config of the host, or what this commit changes in it, is not what the question showed. Nothing was changed. Fix: push a new commit; its question shows the host as it is now")}
+	}
+	return v, p, errs
+}
+
 // Apply is "pullgate host-config apply", as root, under the lock of the
-// updates from the first look to the end.
+// updates from the first look to the end. A change that is good leaves its
+// journal for Health: until then the old files can still come back.
 func (c *Cmd) Apply(ctx context.Context) int {
 	f, err := lockUpdates(ctx, c.Host, cmpWait(c.LockWait, DefaultLockWait))
 	if err != nil {
@@ -146,14 +167,10 @@ func (c *Cmd) Apply(ctx context.Context) int {
 	if n, err := state.ConfigJournal(c.Host.State); err != nil || n != "" {
 		return c.fail(errors.New("a change before this one was cut off, and its old files are not back yet. Fix: run systemctl start pullgate-run@NAME.service of any instance, which puts them back; then push a new commit"))
 	}
-	v, p, errs := c.asRoot()
+	v, p, errs := c.approved()
 	if len(errs) > 0 {
 		c.report("Nothing was changed: " + firstLine(errs[0].Error()))
 		return c.fail(errs...)
-	}
-	if Token(v.Hash(), p.Lines) != c.Getenv("PULLGATE_CONFIG_SHA256") {
-		c.report("Nothing was changed: the config of the host, or what this commit changes in it, is not what the question showed.")
-		return c.fail(errors.New("the config of the host, or what this commit changes in it, is not what the question showed. Nothing was changed. Fix: push a new commit; its question shows the host as it is now"))
 	}
 	if p.Empty() {
 		c.say("The host has this config already.")
@@ -170,7 +187,7 @@ func (c *Cmd) Apply(ctx context.Context) int {
 		}
 		return c.fail(err)
 	}
-	c.report(fmt.Sprintf("Changed %s. pullgate doctor finds no new problem.", strings.Join(sortedKeys(p.Write), ", ")))
+	c.report(fmt.Sprintf("Wrote %s. pullgate doctor found no new problem.", strings.Join(sortedKeys(p.Write), ", ")))
 	return ExitOK
 }
 
@@ -213,6 +230,12 @@ func (c *Cmd) change(ctx context.Context, v *View, p *Plan) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// Root may have changed a file while this waited for a lock or for doctor.
+	// Then the commit would undo what no question showed.
+	v, p, errs := c.approved()
+	if len(errs) > 0 {
+		return errors.Join(errs...)
+	}
 	for _, n := range names {
 		// Their questions show what the old config checked and will run.
 		if err := dropQuestions(state.Dir{Path: filepath.Join(h.State, n)}); err != nil {
@@ -233,7 +256,7 @@ func (c *Cmd) change(ctx context.Context, v *View, p *Plan) error {
 		return err
 	}
 	c.step("journal")
-	j, err := h.writeJournal(v.Instance, p.Write, old, units)
+	j, err := h.writeJournal(v, p.Write, old, units)
 	if err == nil {
 		err = c.write(ctx, j, p, known, baseline, units)
 	}
@@ -265,7 +288,7 @@ func (c *Cmd) write(ctx context.Context, j *journal, p *Plan, known []string, ba
 			return err
 		}
 		if there != x.Had || !bytes.Equal(cur, x.Old) {
-			return fmt.Errorf("%s was changed by somebody else just now", filepath.Join(h.Etc, x.Name))
+			return h.changedNow(x.Name)
 		}
 		if err := h.put(x.Name, p.Write[x.Name], p.Write[x.Name] != nil, x.Mode, x.GID); err != nil {
 			return err
@@ -301,7 +324,7 @@ func (c *Cmd) write(ctx context.Context, j *journal, p *Plan, known []string, ba
 		return err
 	}
 	c.step("done")
-	return h.dropJournal()
+	return nil // the journal stays until Health
 }
 
 // problems runs doctor and returns the lines of its problems. A doctor
@@ -394,7 +417,11 @@ func dropQuestions(d state.Dir) error {
 			continue
 		}
 		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-			delete(st.Marks, q.SHA)
+			if m.Tries > 0 {
+				m.Mark = state.MarkFailed // its tries still count for max_failed_tries
+			} else {
+				delete(st.Marks, q.SHA)
+			}
 		}
 	}
 	st.Questions = nil
@@ -402,16 +429,23 @@ func dropQuestions(d state.Dir) error {
 }
 
 // Health is "pullgate host-config health": the host is as the commit says.
-func (c *Cmd) Health() int {
-	if n, err := state.ConfigJournal(c.Host.State); err != nil || n != "" {
-		return c.fail(errors.New("health: the change is not done: its journal is still there"))
+// Then the change is done, and its journal goes. After any other end the
+// journal stays, and pullgate puts the old files back.
+func (c *Cmd) Health(ctx context.Context) int {
+	f, err := lockUpdates(ctx, c.Host, cmpWait(c.LockWait, DefaultLockWait))
+	if err != nil {
+		return c.fail(fmt.Errorf("health: %w", err))
 	}
+	defer func() { _ = f.Close() }()
 	_, p, errs := c.asRoot()
 	if len(errs) > 0 {
 		return c.fail(errs...)
 	}
 	if !p.Empty() {
 		return c.fail(fmt.Errorf("health: %d setting(s) of the host differ from the commit", len(p.Changes)))
+	}
+	if err := c.Host.dropJournal(); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return c.fail(fmt.Errorf("health: %w", err))
 	}
 	return ExitOK
 }
