@@ -2,15 +2,20 @@ package config
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/code6x/pullgate/internal/config/configtest"
+	"github.com/code6x/pullgate/internal/testgit"
 )
 
-const configExample = "../../contrib/examples/config-instance/host-config.toml"
+const configExample = "testdata/host-config.toml"
 
 // TestConfigInstance: the example loads, and a config instance that could
 // apply without a full question is a config error (DESIGN.md section 38).
 func TestConfigInstance(t *testing.T) {
+	t.Cleanup(configtest.ConfigInstance())
 	b, err := os.ReadFile(configExample)
 	if err != nil {
 		t.Fatal(err)
@@ -51,8 +56,26 @@ func TestConfigInstance(t *testing.T) {
 	}
 }
 
+// TestConfigInstanceIsNotLoaded: Load, which root and the listener use,
+// refuses the example too.
+func TestConfigInstanceIsNotLoaded(t *testing.T) {
+	b, err := os.ReadFile(configExample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := testgit.PrivateDir(t)
+	if err := os.WriteFile(filepath.Join(d, "host-config.toml"), b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(d, "host-config", uint32(os.Geteuid()))
+	if c != nil || err == nil || !strings.Contains(err.Error(), "not in this version of pullgate") {
+		t.Fatalf("got %+v, %v", c, err)
+	}
+}
+
 // TestConfigInstanceApprovers: only approvers with update = true.
 func TestConfigInstanceApprovers(t *testing.T) {
+	t.Cleanup(configtest.ConfigInstance())
 	b, err := os.ReadFile(configExample)
 	if err != nil {
 		t.Fatal(err)

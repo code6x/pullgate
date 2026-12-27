@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/config/configtest"
 	"github.com/code6x/pullgate/internal/hostconfig"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -107,6 +108,7 @@ type configFix struct {
 // next to one instance other. The repo has the folder of the host.
 func newConfigFix(t *testing.T) *configFix {
 	t.Helper()
+	t.Cleanup(configtest.ConfigInstance())
 	f := &configFix{fixture: newFixture(t, "", ""), files: map[string]string{}}
 	exe, err := os.Executable()
 	if err != nil {

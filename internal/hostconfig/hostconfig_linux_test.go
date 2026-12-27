@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/config/configtest"
 	"github.com/code6x/pullgate/internal/hostfolder"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/owned"
@@ -51,6 +52,7 @@ check_user = "pullgate-check-host-config"
 
 func TestMain(m *testing.M) {
 	syscall.Umask(0o077)
+	_ = configtest.ConfigInstance()
 	os.Exit(m.Run())
 }
 

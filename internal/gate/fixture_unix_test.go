@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/config/configtest"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/testgit"
@@ -24,6 +25,7 @@ import (
 func TestMain(m *testing.M) {
 	syscall.Umask(0o077)
 	if os.Getenv("PG_HOSTCONFIG") == "1" {
+		_ = configtest.ConfigInstance()
 		os.Exit(hostConfigMain(os.Args[1:]))
 	}
 	os.Exit(m.Run())

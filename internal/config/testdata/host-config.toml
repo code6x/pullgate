@@ -1,3 +1,4 @@
+# Only for tests: no released pullgate takes this config yet.
 # The config instance (DESIGN.md section 38): it changes /etc/pullgate from
 # the folder pullgate/ of the host repo, after a tap. Root writes this file
 # by hand; no commit changes it. Its copy in the folder must be the same.

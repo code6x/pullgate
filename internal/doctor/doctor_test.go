@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/config/configtest"
 	"github.com/code6x/pullgate/internal/ghkeep/ghkeeptest"
 	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/passkey/passkeytest"
@@ -494,7 +495,7 @@ func TestTwoManagersAreAProblem(t *testing.T) {
 // Two config instances on one host are a problem, one is fine.
 func TestConfigInstances(t *testing.T) {
 	f := newFix(t)
-	b, err := os.ReadFile("../../contrib/examples/config-instance/host-config.toml")
+	b, err := os.ReadFile("../config/testdata/host-config.toml")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -519,6 +520,11 @@ func TestConfigInstances(t *testing.T) {
 		f.run()
 	}
 	f.write("etc/host-config.toml", string(b), 0o600)
+	add(`"host-config"`)
+	if s := f.out.String(); !strings.Contains(s, "PROBLEM  instance host-config") || !strings.Contains(s, "is not in this version of pullgate") || strings.Contains(s, "the config instance: it changes") {
+		t.Fatalf("switched off:\n%s", s)
+	}
+	t.Cleanup(configtest.ConfigInstance())
 	add(`"host-config"`)
 	if s := f.out.String(); !strings.Contains(s, "the config instance: it changes the config of this host from pullgate") || strings.Contains(s, "are both config instances") || strings.Contains(s, "PROBLEM  instance host-config") {
 		t.Fatalf("one:\n%s", s)

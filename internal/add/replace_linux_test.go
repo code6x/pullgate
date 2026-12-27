@@ -13,6 +13,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/bootstrap"
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/config/configtest"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/spool"
@@ -365,6 +366,7 @@ func TestReplaceNotAsked(t *testing.T) {
 func TestReplaceNotTheConfigInstance(t *testing.T) {
 	for what, cut := range map[string]bool{"idle": false, "an apply was cut off": true} {
 		t.Run(what, func(t *testing.T) {
+			t.Cleanup(configtest.ConfigInstance())
 			f := newReplaceFix(t)
 			f.write(f.cfgPath(), strings.ReplaceAll(configInstance, "ETC", f.etc))
 			if cut {
@@ -391,6 +393,23 @@ func TestReplaceNotTheConfigInstance(t *testing.T) {
 				t.Fatal("something was done")
 			}
 		})
+	}
+}
+
+// TestReplaceConfigSwitchedOff: this version refuses the config of a config
+// instance, so a replace of it asks nothing and changes nothing.
+func TestReplaceConfigSwitchedOff(t *testing.T) {
+	f := newReplaceFix(t)
+	f.write(f.cfgPath(), strings.ReplaceAll(configInstance, "ETC", f.etc))
+	before, _ := os.ReadFile(f.cfgPath())
+	if res := f.run(); res != ResFailed {
+		t.Errorf("want failed, got %s", res)
+	}
+	if ms := f.out(); len(ms) != 1 || !has(ms[0], "❌ Not asked: replace of", "is not valid", "pullgate doctor "+name, "Nothing was changed") {
+		t.Fatalf("%+v", ms)
+	}
+	if after, _ := os.ReadFile(f.cfgPath()); string(before) != string(after) || f.preflight != 0 || len(f.runs) != 0 || f.state().Question != nil {
+		t.Fatal("something was done")
 	}
 }
 

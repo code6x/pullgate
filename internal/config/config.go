@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/code6x/pullgate/internal/config/internal/onoff"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/passkey"
 )
@@ -351,6 +353,16 @@ type HostConfig struct {
 // HostConfigCommand is the subcommand of pullgate that the config instance
 // runs: pullgate host-config check|summary|apply|health.
 const HostConfigCommand = "host-config"
+
+// HostConfigOff is an error while the config instance is switched off (package
+// onoff). Everything that takes [config], or runs a command of the config
+// instance, asks it first.
+func HostConfigOff() error {
+	if onoff.ConfigInstance {
+		return nil
+	}
+	return errors.New("the config instance ([config] in NAME.toml) is not in this version of pullgate, so no commit changes the config of this host. Fix: remove the [config] block (and the whole instance, when it was only for this), and change the config by hand as root, or on Linux with pullgate bootstrap")
+}
 
 // validateHostConfig: a config instance has no way to change the gate
 // without a tap on a question that shows everything.
@@ -928,16 +940,11 @@ func Load(dir, name string, uid uint32) (*Instance, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
-	md, err := decodeBytes(path, b, c)
-	if err != nil {
+	if err := c.decode(b); err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256(b)
 	c.SHA256 = hex.EncodeToString(sum[:])
-	// Before the defaults, which would hide what the file sets.
-	if err := validateKeys(c, md); err != nil {
-		return nil, err
-	}
 	c.defaults()
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -954,12 +961,7 @@ func Parse(path, name string, b []byte) (*Instance, error) {
 		return nil, fmt.Errorf("%q is not an instance name. Fix: use [a-z0-9][a-z0-9-]{0,31}", name)
 	}
 	c := &Instance{Name: name, Path: path}
-	md, err := decodeBytes(path, b, c)
-	if err != nil {
-		return nil, err
-	}
-	// Before the defaults, which would hide what the file sets.
-	if err := validateKeys(c, md); err != nil {
+	if err := c.decode(b); err != nil {
 		return nil, err
 	}
 	c.defaults()
@@ -970,6 +972,21 @@ func Parse(path, name string, b []byte) (*Instance, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// decode reads the text of an instance config, for Load and Parse, and
+// checks its keys before the defaults, which would hide what the file sets.
+func (c *Instance) decode(b []byte) error {
+	md, err := decodeBytes(c.Path, b, c)
+	if err != nil {
+		return err
+	}
+	if c.Config != nil {
+		if err := HostConfigOff(); err != nil {
+			return c.errf("[config]", "%v", err)
+		}
+	}
+	return validateKeys(c, md)
 }
 
 // CheckGateFiles checks the deploy key, the known hosts file and the

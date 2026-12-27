@@ -9,12 +9,14 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/config/configtest"
 	"github.com/code6x/pullgate/internal/owned"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -95,6 +97,7 @@ func TestEndConfigChange(t *testing.T) {
 }
 
 func TestHostConfigCommand(t *testing.T) {
+	t.Cleanup(configtest.ConfigInstance())
 	for name, c := range map[string]struct {
 		args []string
 		want string
@@ -121,6 +124,57 @@ func TestHostConfigCommand(t *testing.T) {
 		if n := hostConfigCmd(context.Background(), log, args, t.TempDir(), t.TempDir(), t.TempDir(), 0, &out, &out); n == 0 || !strings.Contains(out.String(), "the full commit ID") {
 			t.Fatalf("%v: exit %d\n%s", args, n, out.String())
 		}
+	}
+}
+
+// TestConfigInstanceIsOff: a normal build refuses [config] and every command
+// of the config instance, each with what to do. It changes nothing, and it
+// makes no journal.
+func TestConfigInstanceIsOff(t *testing.T) {
+	inst, err := os.ReadFile("../../internal/config/testdata/host-config.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := testgit.PrivateDir(t)
+	etc, st, sp := filepath.Join(base, "etc"), filepath.Join(base, "state"), filepath.Join(base, "spool")
+	old, folder := filepath.Join(base, "old"), filepath.Join(base, "folder")
+	err = errors.Join(os.Mkdir(etc, 0o700), os.Mkdir(st, 0o700), os.Mkdir(sp, 0o700))
+	for _, d := range []string{old, folder} {
+		err = errors.Join(err, os.CopyFS(d, os.DirFS("../../contrib/examples/host-folder/pullgate")))
+	}
+	l, lerr := os.ReadFile(filepath.Join(folder, "listener.toml"))
+	list := strings.Replace(string(l), "instances = [", `instances = ["host-config", `, 1)
+	if err = errors.Join(err, lerr, os.WriteFile(filepath.Join(etc, "host-config.toml"), inst, 0o600), os.WriteFile(filepath.Join(folder, "host-config.toml"), inst, 0o600),
+		os.WriteFile(filepath.Join(folder, "listener.toml"), []byte(list), 0o600)); err != nil || list == string(l) {
+		t.Fatal(err, list)
+	}
+	// Exactly as the config instance and its units call them.
+	t.Setenv("PULLGATE_CONFIG_FILE", filepath.Join(base, "view.json"))
+	t.Setenv("PULLGATE_CONFIG_SHA256", strings.Repeat("a", 64))
+	t.Setenv("PULLGATE_INSTANCE", "host-config")
+	host := []string{"--config-dir", etc, "--state-dir", st, "--spool-dir", sp}
+	for _, args := range [][]string{
+		{"run", "host-config"}, {"apply", "host-config"}, {"status", "host-config"}, {"status", "host-config", "--ask-again"},
+		{"host-config"}, {"host-config", "check"}, {"host-config", "summary"}, {"host-config", "apply"}, {"host-config", "health"},
+		{"host-config", "pair", "--commit", strings.Repeat("a", 40)},
+		{"config", "check", folder}, {"config", "diff", old, folder}, {"config", "diff", folder, old},
+	} {
+		if args[0] != "config" {
+			args = append(slices.Clone(host), args...)
+		}
+		var out, errOut bytes.Buffer
+		code, all := run(args, &out, &errOut), ""
+		if all = out.String() + errOut.String(); code == 0 || !strings.Contains(all, "is not in this version of pullgate") || !strings.Contains(all, "Fix: remove the [config] block") {
+			t.Errorf("%v: exit %d\n%s", args, code, all)
+		}
+	}
+	for _, d := range []string{st, sp} {
+		if es, err := os.ReadDir(d); err != nil || len(es) != 0 {
+			t.Errorf("%s: %v %v", d, es, err)
+		}
+	}
+	if b, err := os.ReadFile(filepath.Join(etc, "host-config.toml")); err != nil || !bytes.Equal(b, inst) {
+		t.Errorf("the config changed: %v", err)
 	}
 }
 

@@ -81,6 +81,10 @@ var commitRE = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 // commands of the config instance (DESIGN.md section 38), and "pullgate
 // host-config pair", which root runs by hand.
 func hostConfigCmd(ctx context.Context, log *slog.Logger, args []string, configDir, stateDir, spoolDir string, euid uint32, stdout, stderr io.Writer) int {
+	if err := config.HostConfigOff(); err != nil {
+		log.Error("host-config", "err", err)
+		return 1
+	}
 	const give = "give pullgate host-config check, summary, apply or health (the commands of the config instance), or pullgate host-config pair --commit SHA [--channel NAME]"
 	if len(args) == 0 || (args[0] != "pair" && len(args) != 1) {
 		return usageErr(stderr, give)
