@@ -2588,13 +2588,15 @@ new command is still root on the host; see *Left*):
 - change what speaks for an approver: a channel, its plugin, its bot, a
   passkey, or a lower approval level;
 - change what the chat may do on the host: `[add]` (T40) and `[reboot]` (T39);
-- turn an instance to `auto`, or change a key of the gate or a plugin of an
-  instance that is in `auto` mode;
-- empty a watch list or replace all of it, or weaken the host check or its
-  heartbeat;
-- give a file of the host to a sink as its secret, when no sink of the host has
-  this file with the same plugin and settings; change a plugin that gets a
-  secret, or run another plugin as the user of one (but not root); or run a
+- turn an instance to `auto`, or change a key of the gate of an instance that
+  is in `auto` mode, or a plugin that it can use (of a sink, the source of a
+  recipe, a verifier);
+- empty a watch list or replace all of it in one commit, or weaken the host
+  check or its heartbeat;
+- add or change a sink that may get a secret, when no sink of the host has the
+  same plugin, secret file and settings. A plugin that pullgate does not ship
+  always counts, because only it knows which files it reads; change the plugin
+  of such a sink, or run another plugin as its user (but not root); or run a
   check as a user that other code uses;
 - change the config instance itself, which has these rules, `[updates]`, a
   plugin that pullgate ships, or add and remove instances and recipes;
@@ -2618,8 +2620,9 @@ first write, and the journal stays until `pullgate doctor` found no new problem
 and `health` passed. A failure of `apply` or `health`, a
 timeout, a crash or a reboot puts them back before any instance asks, applies
 or looks for a drift again. The apply can wait some minutes for a lock. So it
-compares the host with the question again after the wait and before each
-write: a change that root made in the meantime is not lost. It also stops when
+compares the host with the question again after the wait, and each file once
+more just before it replaces it: a change that root made in the meantime is not
+lost (see *Left* for the last moment). It also stops when
 an update replaced pullgate while it waited. An
 open question of an instance whose config changes is dropped: its code would
 apply a commit that the old config checked. The count of failed tries stays.
@@ -2636,6 +2639,13 @@ word `GATE` tells them apart. After a new `chat_id`, the message with the result
 may not arrive in the old chat.
 After a commit removed a sink, its secret file is still on the host, and a later
 commit may add a plugin with its user. So remove the file by hand too.
+Two commits, one after the other, can replace a watch list: the first adds a
+pattern, the second removes the old ones. Each has its tap and its `⚠ GATE`
+line with the old and the new list.
+Between the last look at a file and the rename that replaces it is a moment
+with no lock: an edit of root exactly then is lost. An editor holds no lock of
+pullgate, so do not edit `/etc/pullgate` while an apply of the config instance
+runs.
 Between a crash and the first run after the boot, the listener may run with
 the new `listener.toml`, and the host check and the sinks with their new
 config: the owner approved them, but doctor did not check them.

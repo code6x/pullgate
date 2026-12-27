@@ -283,14 +283,7 @@ func (c *Cmd) write(ctx context.Context, j *journal, p *Plan, known []string, ba
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		cur, there, err := h.current(x.Name)
-		if err != nil {
-			return err
-		}
-		if there != x.Had || !bytes.Equal(cur, x.Old) {
-			return h.changedNow(x.Name)
-		}
-		if err := h.put(x.Name, p.Write[x.Name], p.Write[x.Name] != nil, x.Mode, x.GID); err != nil {
+		if err := h.put(x.Name, content{x.Old, x.Had}, content{p.Write[x.Name], p.Write[x.Name] != nil}, x.Mode, x.GID); err != nil {
 			return err
 		}
 	}

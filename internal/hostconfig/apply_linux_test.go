@@ -686,6 +686,72 @@ func TestEditWhileTheApplyWaits(t *testing.T) {
 	}
 }
 
+// Root edits a file when its new text is ready beside it: the edit stays,
+// also in the restore.
+func TestEditJustBeforeTheRename(t *testing.T) {
+	t.Parallel()
+	const byHand = "# by hand\n"
+	t.Run("apply", func(t *testing.T) {
+		t.Parallel()
+		h := newHost(t)
+		h.change()
+		want := h.snapshot()
+		want["config-repo.toml"] += byHand
+		h.at = func(what string) {
+			if what == "written config-repo.toml" {
+				h.write("config-repo.toml", []byte(h.read("config-repo.toml")+byHand))
+			}
+		}
+		if n := h.cmd().Apply(context.Background()); n != ExitFailed || !strings.Contains(h.out.String(), "config-repo.toml was changed by somebody else") {
+			t.Fatalf("exit %d\n%s", n, h.out.String())
+		}
+		h.same(want)
+	})
+	t.Run("restore", func(t *testing.T) {
+		t.Parallel()
+		h := newHost(t)
+		h.change()
+		old := h.read("config-repo.known_hosts")
+		if n := h.cmd().Apply(context.Background()); n != ExitOK {
+			t.Fatalf("exit %d\n%s", n, h.out.String())
+		}
+		h.at = func(what string) {
+			if what == "written config-repo.toml" {
+				h.write("config-repo.toml", []byte(byHand))
+			}
+		}
+		if err := Restore(context.Background(), h.Host, h.cmd().Systemctl, h.cmd().say); err != nil {
+			t.Fatal(err)
+		}
+		if h.read("config-repo.toml") != byHand || h.read("config-repo.known_hosts") != old || !strings.Contains(h.out.String(), "config-repo.toml was changed by somebody else, so it stays") {
+			t.Fatalf("%s\n%s", h.read("config-repo.toml"), h.out.String())
+		}
+		if es, err := filepath.Glob(filepath.Join(h.Etc, ".tmp-*")); len(es) > 0 || err != nil {
+			t.Fatalf("a temporary file is left: %q %v", es, err)
+		}
+	})
+}
+
+// The folder of the journal is on the disk before the journal is: after a
+// power loss the old files can come back.
+func TestJournalFolderIsSynced(t *testing.T) {
+	t.Parallel()
+	h := newHost(t)
+	h.change()
+	var seen []string
+	h.at = func(what string) {
+		if _, err := os.Stat(state.ConfigJournalFile(h.State)); err != nil { // before the journal
+			seen = append(seen, what)
+		}
+	}
+	if n := h.cmd().Apply(context.Background()); n != ExitOK {
+		t.Fatalf("exit %d\n%s", n, h.out.String())
+	}
+	if !slices.Contains(seen, "synced "+h.State) {
+		t.Fatalf("before the journal: %q", seen)
+	}
+}
+
 // An update replaces pullgate while the apply waits for its lock: the old
 // program does not write a config that only it can read.
 func TestUpdateWhileTheApplyWaits(t *testing.T) {

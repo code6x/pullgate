@@ -4,13 +4,17 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/hostfolder"
+	"github.com/code6x/pullgate/internal/instances"
 	"github.com/code6x/pullgate/internal/plugin"
+	"github.com/code6x/pullgate/internal/recipe"
 )
 
 // free are the tables whose keys no struct has: one decision is for all of
@@ -35,6 +39,7 @@ func tomlKeys(t *testing.T, out map[string]bool, at string, ty reflect.Type) {
 		if ty == reflect.TypeFor[config.Duration]() {
 			break
 		}
+		before := len(out)
 		for i := range ty.NumField() {
 			f := ty.Field(i)
 			k, _, _ := strings.Cut(f.Tag.Get("toml"), ",")
@@ -52,9 +57,52 @@ func tomlKeys(t *testing.T, out map[string]bool, at string, ty reflect.Type) {
 			}
 			tomlKeys(t, out, k, f.Type)
 		}
-		return
+		if len(out) > before {
+			return
+		}
+		// No key of its own, like time.Time: it is a value.
 	}
 	out[at] = true
+}
+
+// pluginKey is a key whose value is likely the ID of a plugin.
+var pluginKey = regexp.MustCompile(`(^|[._])(plugin|source|verifier|channel_type|contract)s?$`)
+
+// uses knows every key that names a plugin: a new one fails here until
+// somebody adds it.
+func TestUses(t *testing.T) {
+	t.Parallel()
+	in := hostfolder.Instance{Name: "x", Config: &config.Instance{
+		Sinks:     []config.Sink{{Plugin: "a.b/sink"}},
+		Instances: &config.Instances{Allow: []config.Allow{{Source: "a.b/allow"}}},
+	}, Recipe: &hostfolder.Recipe{Source: "a.b/recipe", Src: recipe.Source{Plugin: "a.b/recipe"}}}
+	got := uses(&hostfolder.Folder{Listener: &config.Listener{Channels: []config.Channel{{Plugin: "a.b/channel"}}}, Instances: []hostfolder.Instance{in}})
+	want := []use{{"a.b/channel", "listener.toml", "channel.plugin"}, {"a.b/sink", "x.toml", "sink.plugin"}, {"a.b/allow", "x.toml", "instances.allow.source"}, {"a.b/recipe", "x.recipe.toml", "source"}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("%v, want %v", got, want)
+	}
+	for file, ty := range map[string]reflect.Type{
+		"listener.toml": reflect.TypeFor[config.Listener](),
+		"x.toml":        reflect.TypeFor[config.Instance](),
+		"x.recipe.toml": reflect.TypeFor[hostfolder.Recipe](),
+	} {
+		keys := map[string]bool{}
+		tomlKeys(t, keys, "", ty)
+		for k := range keys {
+			if pluginKey.MatchString(k) && !slices.ContainsFunc(want, func(u use) bool { return u.file == file && u.key == k }) {
+				t.Errorf("%s: %s may name a plugin, and uses does not know it. Fix: add it to uses in decide_linux.go", file, k)
+			}
+		}
+	}
+	// The instances.toml of a manager is in its repo, not in this folder: an
+	// entry there may not name a plugin (DESIGN.md section 23).
+	keys := map[string]bool{}
+	tomlKeys(t, keys, "", reflect.TypeFor[instances.Entry]())
+	for k := range keys {
+		if pluginKey.MatchString(k) {
+			t.Errorf("instances.toml: an entry can name a plugin with %s", k)
+		}
+	}
 }
 
 // Every key of the config has a decision: who may change it. A new key of a
@@ -74,7 +122,7 @@ func TestEveryKeyHasADecision(t *testing.T) {
 		}
 		for k := range keys {
 			if _, ok := fields[file][k]; !ok {
-				t.Errorf("%s: nobody decided if a commit may change %s. Fix: add it to fields in fields_linux.go, and a rule to Decide when a tap is not enough", file, k)
+				t.Errorf("%s: nobody decided if a commit may change %s. Fix: add it to fields in fields_linux.go, a rule to Decide when a tap is not enough, and to uses in decide_linux.go when it names a plugin", file, k)
 			}
 		}
 		for k, x := range fields[file] {
@@ -85,6 +133,28 @@ func TestEveryKeyHasADecision(t *testing.T) {
 				t.Errorf("%s: %s: the reason is for the keys that only root changes: %+v", file, k, x)
 			}
 		}
+	}
+}
+
+// A struct with no key of its own, like time.Time, is one key: it is not
+// left out without a word.
+func TestTomlKeys(t *testing.T) {
+	t.Parallel()
+	type inner struct {
+		A string `toml:"a"`
+	}
+	type table struct {
+		Until time.Time       `toml:"until"`
+		Many  []time.Time     `toml:"many"`
+		Wait  config.Duration `toml:"wait"`
+		In    *inner          `toml:"in"`
+		List  []inner         `toml:"list"`
+		Not   string          `toml:"-"`
+	}
+	keys := map[string]bool{}
+	tomlKeys(t, keys, "", reflect.TypeFor[table]())
+	if got, want := slices.Sorted(maps.Keys(keys)), []string{"in.a", "list.a", "many", "until", "wait"}; !slices.Equal(got, want) {
+		t.Fatalf("%q, want %q", got, want)
 	}
 }
 

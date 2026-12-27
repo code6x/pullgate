@@ -34,7 +34,9 @@ func (h Host) ensureDir() error {
 	if err := os.Mkdir(h.dir(), 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return fmt.Errorf("make %s: %w", h.dir(), err)
 	}
-	return nil
+	// Each time: who made it may have stopped before this. Else a power loss
+	// could take the folder away with the journal in it.
+	return h.syncDir(h.State)
 }
 
 func (h Host) pairingFile() string { return filepath.Join(h.dir(), "paired.json") }

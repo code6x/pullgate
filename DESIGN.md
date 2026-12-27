@@ -6713,25 +6713,31 @@ compared by what it names, not by its text.
 6. `mode = "auto"` for an instance that is not in it now, unless
    `allow_auto` names it. For an instance that is and stays in `auto` mode,
    also every change of its files with a `GATE` mark (another `url`, command
-   or watch list), and of a plugin that it names (of a sink, or a source of a
-   manager): no later tap would follow. `allow_auto` allows it.
+   or watch list), and every change of a plugin that it names or that root runs
+   for a command: the plugin of a sink, the `source` of its recipe or of a
+   manager, and each release source and verifier of `plugins.toml`. No later tap
+   would follow. `allow_auto` allows it.
 7. `[watch] paths` that keeps none of the patterns that the host has, unless
    `allow_empty_watch` names the instance. So an empty list, and also a
-   list with only a useless pattern.
+   list with only a useless pattern. The rule compares one commit with the host
+   as it is now: two commits, each with its own tap, can replace a list.
 8. `[host_check]` that gets weaker, unless `allow_host_check_off`: the table is
    removed, or it has another `command`, a longer `interval` or `"off"`, a
    lower `notices_per_day`, or, when the host has a heartbeat, any other
    `heartbeat_url_file` or `heartbeat_fail_url_file` (also a new one: with the
    URL of the good runs in it, a sick host would look healthy). `timeout` may
    change.
-9. A sink with a `secret_file` that no sink of the host has in the same way:
-   the same file, the same plugin and the same `settings`. Only the plugin
-   knows which setting is an address. A file that no sink has yet is refused
-   too: it may be the token of the bot, or a key. The same holds for
-   `token_file` of `[github]`. So root adds a new sink with a secret on the
+9. A sink that may get a secret, when no sink of the host is the same: the same
+   plugin, `secret_file` and `settings`. Only the plugin knows which setting is
+   an address. A sink may get a secret when it has a `secret_file` (or
+   `token_file` of `[github]`), when its plugin gets one in another sink of the
+   host, and always when pullgate does not ship its plugin: such a plugin may
+   read a file that its settings, its `env` or its program name, and nobody can
+   tell from the config. A file that no sink has yet is refused
+   too: it may be the token of the bot, or a key. So root adds such a sink on the
    host first, and then to the folder. Also refused is a change in
-   `plugins.toml` of a plugin that gets a secret, and a new or changed plugin
-   that runs as the user of one (but not root): this user can read the secret.
+   `plugins.toml` of the plugin of such a sink of the host, and a new or changed
+   plugin that runs as its user (but not root): this user can read the secret.
 10. A key that nobody decided about (below).
 11. More text than one question can show whole (below).
 
@@ -6817,7 +6823,9 @@ of root's own files. Then, while it holds the lock of the updates
    changed just now makes the apply fail.
 4. It writes each new file with a temporary file, sync and rename. The file
    keeps its mode and group; a new one gets those of bootstrap. A file that is
-   not as the journal says was changed by somebody else: the apply fails. A
+   not as the journal says was changed by somebody else: the apply fails. It
+   looks at this just before the rename, when the new text is on the disk. The
+   restore does the same. A
    `plugins.toml` that is gone is removed.
 5. When `listener.toml` or `plugins.toml` changed, it restarts the listener
    and the units of the later channels, and waits until they are active. A unit

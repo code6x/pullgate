@@ -101,6 +101,9 @@ func restoreLocked(ctx context.Context, h Host, sc Systemctl, say func(format st
 	if err := json.Unmarshal(b, &j); err != nil {
 		return fmt.Errorf("%s: %w. Fix: compare %s with the last good commit by hand, then remove this file", p, err, h.Etc)
 	}
+	stays := func(name string) {
+		say("%s was changed by somebody else, so it stays as it is. Look at it.", filepath.Join(h.Etc, name))
+	}
 	for _, x := range j.Files {
 		cur, there, err := h.current(x.Name)
 		if err != nil {
@@ -115,10 +118,15 @@ func restoreLocked(ctx context.Context, h Host, sc Systemctl, say func(format st
 			continue
 		case x.New:
 		default:
-			say("%s was changed by somebody else, so it stays as it is. Look at it.", filepath.Join(h.Etc, x.Name))
+			stays(x.Name)
 			continue
 		}
-		if err := h.put(x.Name, x.Old, x.Had, x.Mode, x.GID); err != nil {
+		err = h.put(x.Name, content{cur, there}, content{x.Old, x.Had}, x.Mode, x.GID)
+		if errors.Is(err, errChanged) {
+			stays(x.Name)
+			continue
+		}
+		if err != nil {
 			return err
 		}
 	}
@@ -159,8 +167,10 @@ func activeUnits(ctx context.Context, sc Systemctl, units []string, say func(for
 
 // changedNow: the file name is not the one that the question showed.
 func (h Host) changedNow(name string) error {
-	return fmt.Errorf("%s was changed by somebody else just now, and the question did not show that. Fix: push a new commit; its question shows the host as it is now", filepath.Join(h.Etc, name))
+	return fmt.Errorf("%s %w, and the question did not show that. Fix: push a new commit; its question shows the host as it is now", filepath.Join(h.Etc, name), errChanged)
 }
+
+var errChanged = errors.New("was changed by somebody else just now")
 
 // hashOf is "" for no file.
 func hashOf(b []byte, there bool) string {
@@ -183,14 +193,33 @@ func (h Host) current(name string) (b []byte, there bool, err error) {
 	return b, err == nil, err
 }
 
-// put writes a file of the config, or removes it.
-func (h Host) put(name string, data []byte, there bool, mode os.FileMode, gid int) error {
+// content is a file, or that there is none.
+type content struct {
+	data  []byte
+	there bool
+}
+
+// put writes a file of the config, or removes it. was is the file that the
+// caller saw. When it is another one now, put changes nothing and returns
+// changedNow. The sync of the new text takes time, so put looks just before
+// the rename: what is left is the moment between the two.
+func (h Host) put(name string, was, to content, mode os.FileMode, gid int) error {
 	p := filepath.Join(h.Etc, name)
-	if !there {
+	same := func() error {
+		cur, there, err := h.current(name)
+		if err == nil && (there != was.there || !bytes.Equal(cur, was.data)) {
+			err = h.changedNow(name)
+		}
+		return err
+	}
+	if !to.there {
+		if err := same(); err != nil {
+			return err
+		}
 		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		return syncDir(h.Etc)
+		return h.syncDir(h.Etc)
 	}
 	f, err := os.CreateTemp(h.Etc, ".tmp-")
 	if err != nil {
@@ -198,7 +227,7 @@ func (h Host) put(name string, data []byte, there bool, mode os.FileMode, gid in
 	}
 	tmp := f.Name()
 	defer func() { _ = os.Remove(tmp) }()
-	_, err = f.Write(data)
+	_, err = f.Write(to.data)
 	for _, step := range []func() error{
 		func() error { return f.Chown(-1, gid) }, func() error { return f.Chmod(mode) }, f.Sync,
 	} {
@@ -209,22 +238,30 @@ func (h Host) put(name string, data []byte, there bool, mode os.FileMode, gid in
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err == nil {
-		err = os.Rename(tmp, p)
-	}
 	if err != nil {
 		return fmt.Errorf("write %s: %w", p, err)
 	}
-	return syncDir(h.Etc)
+	h.did("written " + name)
+	if err := same(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, p); err != nil {
+		return fmt.Errorf("write %s: %w", p, err)
+	}
+	return h.syncDir(h.Etc)
 }
 
-func syncDir(p string) error {
+func (h Host) syncDir(p string) error {
 	d, err := os.Open(p) //nolint:gosec // a folder of root
 	if err != nil {
 		return err
 	}
 	defer func() { _ = d.Close() }()
-	return d.Sync()
+	if err := d.Sync(); err != nil {
+		return err
+	}
+	h.did("synced " + p)
+	return nil
 }
 
 // dropJournal ends a change. When only the sync of the folder fails, the
@@ -234,7 +271,7 @@ func (h Host) dropJournal() error {
 	if err := os.Remove(state.ConfigJournalFile(h.State)); err != nil {
 		return err
 	}
-	_ = syncDir(h.dir())
+	_ = h.syncDir(h.dir())
 	return nil
 }
 
@@ -273,7 +310,7 @@ func (h Host) writeJournal(v *View, want map[string][]byte, baseline map[string]
 	if err := state.WriteFileAtomic(state.ConfigJournalFile(h.State), b, 0o600); err != nil {
 		return nil, err
 	}
-	return j, syncDir(h.dir())
+	return j, h.syncDir(h.dir())
 }
 
 // restart restarts units, and waits until each one is active. It tries
