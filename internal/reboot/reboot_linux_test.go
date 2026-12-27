@@ -608,20 +608,14 @@ func TestAnInstanceAddedWhileRootWaits(t *testing.T) {
 		dir := c.dir
 		f := newFix(t)
 		f.r.LockWait = 2 * time.Second
-		sd := state.Dir{Path: filepath.Join(f.r.StateBase, dir)}
-		if err := os.Mkdir(sd.Path, 0o700); err != nil {
-			t.Fatal(err)
-		}
 		nd := state.Dir{Path: filepath.Join(f.r.StateBase, c.added)}
 		q := f.ask(owner)
 		f.tap(q.Code, "apply", owner)
-		l, err := sd.Lock(false)
-		if err != nil {
-			t.Fatal(err)
-		}
+		held := f.holdLater(dir)
 		done := make(chan error, 1)
 		var web *os.File
 		go func() {
+			l := <-held
 			time.Sleep(400 * time.Millisecond)
 			err := os.Mkdir(nd.Path, 0o700)
 			if err == nil {
@@ -652,18 +646,13 @@ func TestANewAddThatWaitsForTheUpdates(t *testing.T) {
 	f.r.LockWait = 10 * time.Second
 	up := state.Dir{Path: filepath.Join(f.r.StateBase, spool.SelfName)}
 	add := state.Dir{Path: filepath.Join(f.r.StateBase, spool.AddName)}
-	if err := os.Mkdir(up.Path, 0o700); err != nil {
-		t.Fatal(err)
-	}
 	q := f.ask(owner)
 	f.tap(q.Code, "apply", owner)
-	l, err := up.Lock(false)
-	if err != nil {
-		t.Fatal(err)
-	}
+	held := f.holdLater(spool.SelfName)
 	done := make(chan error, 1)
 	go func() {
 		done <- func() error {
+			l := <-held
 			time.Sleep(400 * time.Millisecond)
 			if err := os.Mkdir(add.Path, 0o700); err != nil {
 				return err
@@ -787,22 +776,21 @@ func TestApplyInProgressIsRefused(t *testing.T) {
 // TestUpdateAddAndHostCheckLocks: a running update of pullgate, add of an
 // instance or host check holds the reboot back too.
 func TestUpdateAddAndHostCheckLocks(t *testing.T) {
-	for _, dir := range []string{spool.SelfName, spool.AddName, state.HostDirName} {
+	for dir, what := range map[string]string{
+		spool.SelfName: "an update of pullgate", spool.AddName: "an add of an instance", state.HostDirName: "the host check",
+	} {
 		f := newFix(t)
-		sd := state.Dir{Path: filepath.Join(f.r.StateBase, dir)}
-		if err := os.Mkdir(sd.Path, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		l, err := sd.Lock(false)
-		if err != nil {
-			t.Fatal(err)
-		}
+		f.r.LockWait = 2 * time.Second
 		q := f.ask(owner)
 		f.tap(q.Code, "apply", owner)
+		held := f.holdLater(dir)
 		if res := f.run(context.Background()); res != ResRefused || len(f.commands()) != 0 {
 			t.Fatalf("%s: got %s", dir, res)
 		}
-		_ = l.Close()
+		if ms := f.out(); len(ms) != 1 || !has(ms[0], what+" is still busy") {
+			t.Fatalf("%s: the reply: %+v", dir, ms)
+		}
+		_ = (<-held).Close()
 	}
 }
 

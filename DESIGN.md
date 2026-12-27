@@ -5873,10 +5873,19 @@ never name a command: root takes only `{"command":"reboot",…}` in the
 spool `_reboot` (any other command, file name or key is removed and
 logged). On Windows there is no `/reboot`.
 
-**Root**, `pullgate reboot` in `pullgate-reboot.service`, reads
-`listener.toml` again under its lock (`_reboot/lock`), and takes the
-request only from an approver of that channel with `reboot = true`.
-Then:
+**Root**, `pullgate reboot` in `pullgate-reboot.service`, takes its lock
+(`_reboot/lock`). Then it takes the lock of the updates (`_update/lock`),
+reads `listener.toml` and the level again, looks at the plugins of the
+channels, and lets that lock go, as `/add` does (section 34). So who may
+reboot, and the reboot command, never come from a config that the apply of
+the config instance puts back (section 38). It waits at most 5 minutes for
+this lock, also while a config change that was cut off is not put back. When
+it does not get it, it ends with an error and takes nothing: the requests
+and the taps stay for the next start. Nothing waits for `_reboot/lock`
+while it holds another lock.
+
+It takes the request only from an approver of that channel with
+`reboot = true`. Then:
 
 - **At the level `signed`** (any instance, or the floor of
   `listener.toml`, as for an update): a reboot with a passkey signature is
@@ -5944,16 +5953,24 @@ runs every 5 minutes): "Expired: … Nothing was rebooted."
    folders, as a run does) and takes it, so the first run waits too. When
    it cannot be made, root refuses the reboot. An instance with an apply in progress, cut off, or staged
    for a boot (`in_progress` in its state) refuses the reboot: its own
-   apply handles its reboot (section 10);
-3. writes the marker (synced): the boot ID, the time, who asked and who
+   apply handles its reboot (section 10).
+   The lock of the updates also refuses while a config change that was cut
+   off is not put back;
+3. with all these locks, reads `listener.toml` and the level again, and
+   looks at the plugin of the channel again: the config may have changed
+   while root waited. It refuses when the approver of the tap may not
+   reboot any more, or when the reboot command is not the one of the start
+   of this run. The owner hears why, and the refusal does not count as a
+   reboot;
+4. writes the marker (synced): the boot ID, the time, who asked and who
    tapped;
-4. sends "Rebooting now. Asked by A, Reboot now tapped by B." and waits
+5. sends "Rebooting now. Asked by A, Reboot now tapped by B." and waits
    at most 15 seconds until the listener took it from the outbox;
-5. runs the reboot command: `[reboot] command` of `listener.toml`, else
+6. runs the reboot command: `[reboot] command` of `listener.toml`, else
    `systemctl reboot`. An argv list, no shell, a program that is a gate
    file (section 4), with a fixed `PATH`, from `/`, at most 2 minutes.
    The stop of the unit (the shutdown) does not stop it;
-6. keeps the locks until systemd stops the unit for the shutdown, so no
+7. keeps the locks until systemd stops the unit for the shutdown, so no
    new run or apply starts while the shutdown begins. An apply unit that
    was already waiting for its lock may get it while the host goes down;
    its context is cancelled then, and its state holds a cut apply as

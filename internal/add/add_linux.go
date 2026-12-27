@@ -401,59 +401,19 @@ func (a *Adder) reload() {
 	}
 }
 
-// lockUpdates takes the lock of the updates. It waits while another
-// command holds it, while a config change that was cut off is not put back,
-// and after any other error too: with an error at once, the taps that stay
-// in the inbox would start pullgate add again and again, until systemd
-// stops pullgate-add.path.
+// lockUpdates takes the lock of the updates, or says that nothing is lost.
 func (a *Adder) lockUpdates(ctx context.Context) (*os.File, error) {
 	wait := a.UpdateWait
 	if wait == 0 {
 		wait = bootstrap.DefaultLockWait
 	}
-	until := time.Now().Add(wait)
-	for said := false; ; said = true {
-		lock, err := a.tryLockUpdates()
-		if err == nil {
-			return lock, nil
-		}
-		if !time.Now().Before(until) {
-			return nil, fmt.Errorf("waited %s for the lock of the updates, so who may approve is not read. Nothing was added; the requests and taps are kept for the next start of pullgate-add.service: %w", wait, err)
-		}
-		if !said {
-			a.Log.Warn("waiting for the lock of the updates", "why", err)
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(200 * time.Millisecond):
-		}
+	lock, err := state.LockUpdates(ctx, a.StateBase, a.UID, wait, func(err error) {
+		a.Log.Warn("waiting for the lock of the updates", "why", err)
+	})
+	if err != nil && ctx.Err() == nil {
+		err = fmt.Errorf("waited %s for the lock of the updates, so who may approve is not read. Nothing was added; the requests and taps are kept for the next start of pullgate-add.service: %w", wait, err)
 	}
-}
-
-func (a *Adder) tryLockUpdates() (*os.File, error) {
-	d := filepath.Join(a.StateBase, state.UpdateLock)
-	if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return nil, fmt.Errorf("make %s: %w. Fix: check that root can write %s", d, err, a.StateBase)
-	}
-	fi, err := os.Lstat(d)
-	if err != nil {
-		return nil, err
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || !ok || st.Uid != a.UID || fi.Mode().Perm()&0o022 != 0 {
-		return nil, fmt.Errorf("%s is not a folder of root that only root can write. Fix: check what is in it, then chown root %s and chmod 700 %s", d, d, d)
-	}
-	lock, err := state.Dir{Path: d}.Lock(false)
-	file := filepath.Join(d, "lock")
-	switch {
-	case err == nil:
-		return lock, nil
-	case errors.Is(err, state.ErrBusy):
-		return nil, fmt.Errorf("pullgate update, a bootstrap or the apply of a config instance holds %s. Fix: wait until it ends (systemctl status pullgate-update.service; ps aux | grep pullgate)", file)
-	case strings.Contains(err.Error(), "Fix: "): // a config change that was cut off
-		return nil, fmt.Errorf("the lock %s: %w", file, err)
-	}
-	return nil, fmt.Errorf("the lock %s: %w. Fix: it must be a file of root, not a link; when nothing of pullgate runs, remove it", file, err)
+	return lock, err
 }
 
 // refuseChannels looks at the plugin of every channel, under the lock

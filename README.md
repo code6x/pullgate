@@ -564,7 +564,9 @@ reboot = true                # may send /reboot and tap Reboot now
    update or host check (it holds every lock, so no new apply starts),
    then sends "Rebooting now" with who asked and who tapped, and runs the
    reboot command. It refuses with a reason when an apply is still busy,
-   is in progress, or was cut off.
+   is in progress, or was cut off, and when `listener.toml` changed while
+   it waited and you may not reboot any more, or the command is another
+   one.
 4. After the boot, one message: "Up again after N s", who asked, the
    state of each instance, and the result of the host check of this boot
    when `[host_check]` is set (it waits for it up to 15 minutes after the

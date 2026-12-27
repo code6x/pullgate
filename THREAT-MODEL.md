@@ -2288,8 +2288,11 @@ of the host for a while. The risks:
   The flag is off by default; only the owner gets it (the owner of the
   old keys, and the owner that bootstrap pairs).
   The listener drops strangers early, but root checks the flag again for
-  each request and each tap, with `listener.toml` read again under its
-  lock. A tap of anyone else leaves the question open.
+  each request and each tap, with `listener.toml` read again under the
+  lock of the updates, and once more right before the reboot, when it holds
+  every lock. So the flag of a config that the apply of the config instance
+  puts back (DESIGN.md section 38) never counts. A tap of anyone else leaves
+  the question open.
 - **A listener that was taken over** (T2), or a channel plugin user with
   an approver that has the flag, can write a `/reboot` request, read the
   question with its code from the outbox, and write "Reboot now" for
@@ -2312,7 +2315,9 @@ of the host for a while. The risks:
   in root's code: an argv list, no shell, a program that is a gate file,
   with a fixed `PATH`. A commit, a recipe or an instance config cannot
   set it, change it, or turn `/reboot` on (rule 1). An approved apply
-  can change `listener.toml` (T5).
+  can change `listener.toml` (T5); the command of a change that is put back
+  never runs, and a command that changes between the two looks of one run
+  refuses the reboot.
 - **A reboot cuts an apply.** Root takes the lock of every instance of
   the host (of `listener.toml`, of each instance config, and of each
   state folder), of the adds, of the updates and of the host check; it waits at most
