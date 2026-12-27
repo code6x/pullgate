@@ -50,7 +50,7 @@ func (u *Updater) install(ctx context.Context, st *State, q *Question) (Result, 
 	}
 	u.Log.Info("update started", "version", q.Version, "sha256", q.SHA256, "from", u.Version)
 	if err := u.stage(ctx, ip, q); err != nil {
-		return u.failed(st, plugin.CleanReason(err.Error()))
+		return u.failed(st, stageReason(err))
 	}
 	ip.Phase = phaseReady
 	if err := u.save(st); err != nil {
@@ -97,8 +97,48 @@ func (u *Updater) stage(ctx context.Context, ip *InProgress, q *Question) error 
 			return fmt.Errorf("%s does not run, or does not say that it is pullgate %s", filepath.Base(f.path), f.version)
 		}
 	}
+	// Its SHA-256 and its attestation are checked: it may run now.
+	if err := u.checkConfigs(ctx, u.newExe(), q.Version); err != nil {
+		return err
+	}
 	ip.OldSHA256, ip.NewSHA256 = sumOf(old), sumOf(exe)
 	return nil
+}
+
+// refusedError is the answer of a new pullgate that refuses a config: one
+// clean line of at most maxRefused bytes and a bit.
+type refusedError struct{ text string }
+
+func (e *refusedError) Error() string { return e.text }
+
+// stageReason is why stage failed, for the owner. CleanReason would cut the
+// right form off the end of a refused config.
+func stageReason(err error) string {
+	if r := (*refusedError)(nil); errors.As(err, &r) {
+		return r.text
+	}
+	return plugin.CleanReason(err.Error())
+}
+
+// checkConfigs asks the new pullgate, the program exe, whether it reads the
+// configs that the installed one reads. Every answer but "ok" is an error.
+func (u *Updater) checkConfigs(ctx context.Context, exe, version string) error {
+	args, err := u.configArgs()
+	if err != nil {
+		return err
+	}
+	out, err := u.run(ctx, 4*maxRefused, exe, append([]string{CheckConfigsCommand}, args...)...)
+	if err != nil {
+		return fmt.Errorf("pullgate %s could not check the configs of this host: %w", version, err)
+	}
+	out = strings.TrimSpace(out)
+	if out == configsOK {
+		return nil
+	}
+	if why, ok := strings.CutPrefix(out, configsRefused); ok {
+		return &refusedError{"pullgate " + version + " refuses a config of this host: " + oneLine(why, maxRefused+100)}
+	}
+	return fmt.Errorf("pullgate %s gave no clear answer about the configs of this host. This is a bug in pullgate", version)
 }
 
 // Forget ends an update that is not finished, after an administrator

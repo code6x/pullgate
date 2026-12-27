@@ -96,6 +96,11 @@ func (u *Updater) install(ctx context.Context, st *State, q *Question) (Result, 
 		return "", err
 	}
 	u.Log.Info("update started", "version", q.Version, "sha256", q.SHA256, "from", from)
+	// The new pullgate reads these before install.sh puts it in place.
+	configs, err := u.configArgs()
+	if err != nil {
+		return u.failed(st, q, plugin.CleanReason(err.Error()))
+	}
 	// The release source gets the files again (DESIGN.md section 31);
 	// install.sh checks them again, and the SHA-256 of the question.
 	_, rdir, err := u.getRelease(ctx, q.Version)
@@ -121,6 +126,7 @@ func (u *Updater) install(ctx context.Context, st *State, q *Question) (Result, 
 	// The installed pullgate checks the attestation of the new release
 	// (DESIGN.md sections 15 and 29): the old version checks the new one.
 	args := []string{"--version", q.Version, "--sha256", q.SHA256, "--forward-only", "--bin-dir", dir, "--verify-with-installed", "--from-dir", rdir}
+	args = append(args, configs...)
 	if u.Cfg.Updates.GH != "" {
 		args = append(args, "--gh", u.Cfg.Updates.GH)
 	}

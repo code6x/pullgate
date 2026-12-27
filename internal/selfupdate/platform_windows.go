@@ -105,27 +105,33 @@ func (u *Updater) gh() string {
 	return verifygh.DefaultGH
 }
 
-// binVersion runs FILE version with an empty environment, and returns what
-// it printed, on one line.
-func (u *Updater) binVersion(parent context.Context, file string) (string, error) {
+// run runs a program of pullgate with an empty environment, at most
+// runTimeout, and returns its standard output, at most max bytes.
+func (u *Updater) run(parent context.Context, max int, file string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(parent, runTimeout)
 	defer cancel()
 	sys, err := windows.GetSystemWindowsDirectory()
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.CommandContext(ctx, file, "version")
+	cmd := exec.CommandContext(ctx, file, args...) //nolint:gosec // the installed binary, or one whose attestation is checked
 	cmd.Env = []string{"SystemRoot=" + sys, "PATH=" + filepath.Join(sys, "System32")}
 	cmd.Dir = u.StateDir
 	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: windows.CREATE_NO_WINDOW}
 	cmd.WaitDelay = 5 * time.Second
-	out := &capBuf{max: 256}
+	out := &capBuf{max: max}
 	cmd.Stdout = out
 	if err := cmd.Run(); err != nil {
 		return "", err
 	}
 	if out.cut {
-		return "", fmt.Errorf("%s version printed too much", filepath.Base(file))
+		return "", fmt.Errorf("%s %s printed more than %d bytes", filepath.Base(file), args[0], max)
 	}
-	return strings.TrimSpace(string(out.b)), nil
+	return string(out.b), nil
+}
+
+// binVersion runs FILE version, and returns what it printed, on one line.
+func (u *Updater) binVersion(ctx context.Context, file string) (string, error) {
+	out, err := u.run(ctx, 256, file, "version")
+	return strings.TrimSpace(out), err
 }

@@ -65,9 +65,13 @@ func (m *macUpdate) publish(version string, b []byte, good bool) {
 
 // scriptRelease is the archive of a release whose pullgate is a shell
 // script that says its version; agent is what its agent does.
-func scriptRelease(t *testing.T, version, agent string) []byte {
+func scriptRelease(t *testing.T, version, agent string, configs ...string) []byte {
 	t.Helper()
-	text := "#!/bin/sh\ncase $1 in\nversion) echo pullgate " + version + " ;;\nagent) " + agent + " ;;\n*) exit 1 ;;\nesac\n"
+	answer := "ok"
+	if len(configs) > 0 {
+		answer = configs[0]
+	}
+	text := "#!/bin/sh\ncase $1 in\nversion) echo pullgate " + version + " ;;\ncheck-configs) echo '" + answer + "' ;;\nagent) " + agent + " ;;\n*) exit 1 ;;\nesac\n"
 	var b bytes.Buffer
 	gz := gzip.NewWriter(&b)
 	tw := tar.NewWriter(gz)
@@ -240,6 +244,15 @@ func TestMacOSUpdate(t *testing.T) {
 	m.tg.Tap(macOwner, macOwner, ask.ID, ask.Buttons[0].CallbackData)
 	if s := m.answer("the changed release", "Nothing was installed", 90*time.Second); !strings.Contains(s.Text, "of the question") {
 		t.Fatalf("the changed release was refused for another reason: %s", s.Text)
+	}
+	m.over("0.0.2")
+
+	// A release that would refuse a config of this Mac.
+	m.publish("0.0.4", scriptRelease(t, "0.0.4", "exit 1", "refused: config-repo.toml: [watch] paths: Fix: use gate/**"), true)
+	ask = m.ask("0.0.4")
+	m.tg.Tap(macOwner, macOwner, ask.ID, ask.Buttons[0].CallbackData)
+	if s := m.answer("the release that refuses a config", "Nothing was installed", 90*time.Second); !strings.Contains(s.Text, "pullgate 0.0.4 refuses a config of this host: config-repo.toml: [watch] paths: Fix: use gate/**") {
+		t.Fatalf("the reason is another one: %s", s.Text)
 	}
 	m.over("0.0.2")
 

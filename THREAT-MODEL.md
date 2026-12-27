@@ -990,7 +990,7 @@ the release source source-github (T37), into a new folder of root;
 `install.sh --from-dir` copies them and checks them as it checks a
 download, so a source cannot skip a check. On Apply it gets the
 files again and does every check of T17 again, and also runs the new
-binary's `pullgate version`. On Apply, the tarball must also have the SHA-256 that the
+binary's `pullgate version` and `pullgate check-configs`. On Apply, the tarball must also have the SHA-256 that the
 question showed (`--sha256`), so Apply installs only that file (rule 2). The
 attestation check is required. There is no setting that skips it.
 `[updates] gh` names the gh that checks, as `install.sh --gh` does; it must
@@ -1043,6 +1043,17 @@ look urgent nor hide that it is. Without notes, a release is not a
 security release. A release is never installed without a tap: the daily
 notice only says "send /update". The owner can install a pinned version by
 hand with `install.sh --version X.Y.Z`.
+
+*Accident: the new version refuses a config of the host.* Its instance
+would stop, and with a bad `listener.toml` also the way to fix it from
+Telegram. So on Apply, after the checks of the SHA-256 and the
+attestation, the new binary reads the configs first (`pullgate
+check-configs`, DESIGN.md section 15). Only the answer `ok` goes on; a
+refusal, an error, a timeout or another answer installs nothing. The report
+shows the error, which can hold a key or a value of the config; a config
+holds no secret, only the paths of files with one. The command gives the
+new binary no new power: it runs as root after the tap anyway. An update
+from a version without the check is not checked.
 
 *Accident: the new binary does not start.* Root keeps the old binary as
 `.pullgate.prev` until the new one works: it runs `pullgate version`, gets

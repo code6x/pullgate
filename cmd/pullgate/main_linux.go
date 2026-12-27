@@ -110,6 +110,9 @@ commands:
                  check a Linux tarball of a pullgate release with its
                  bundle, through verify-gh, against the release workflow
                  of pullgate (install.sh --verify-with-installed runs it)
+  check-configs --config-dir DIR --files A,B
+                 say if this version refuses one of these configs; an
+                 update asks the new version before it installs it
   recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH]
                  [--dir DIR] [--verifier ID] [--source ID]   download a recipe
                  from a GitHub release, check its SHA-256 and build
@@ -369,6 +372,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// A plugin that pullgate ships, started by root through the
 		// catalog as the plugin's own user (DESIGN.md section 27).
 		return firstparty.Main(ctx, rest[1:], os.Stdin, stdout, stderr)
+	case selfupdate.CheckConfigsCommand:
+		// The installed pullgate asks the new one, before an update
+		// installs it (DESIGN.md section 15).
+		if err := selfupdate.CheckConfigs(rest[1:], selfupdate.ConfigReader{UID: euid}, stdout); err != nil {
+			return usageErr(stderr, err.Error())
+		}
+		return 0
 	case "verify-release":
 		return verifyRelease(ctx, log, rest[1:], euid, stdout, stderr)
 	case "deliver":

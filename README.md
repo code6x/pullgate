@@ -449,7 +449,11 @@ To install it, send the bot `/update`:
    version, what changed, the link to the release notes, the tarball for this CPU, and
    its SHA-256, with **Apply** and **Skip**.
 3. On **Apply**, root installs only that tarball, with every check of
-   `install.sh` done again. Then it installs the units of
+   `install.sh` done again. Before the install, the new pullgate reads
+   `listener.toml` and the config of each instance. When it refuses one,
+   nothing is installed, and the bot names the file, the key and the right
+   form: fix it, then send `/update` again. (An update from a version that
+   does not have this check yet is not checked.) Then root installs the units of
    `contrib/systemd/` of the new version where they differ from yours,
    runs `systemctl daemon-reload`, re-enables and restarts the units, and
    restarts the listener last.
@@ -2585,7 +2589,8 @@ key of a config that does nothing on macOS is an error that names the key.
 
 Send `/update` to the bot. pullgate looks for a newer release, checks its
 SHA-256 and its build attestation, and asks; **Apply** installs it. It waits
-for a running apply. When the new version or its listener does not stay up,
+for a running apply. When the new version refuses a config of the Mac,
+nothing is installed, and the bot says which file and key to fix. When the new version or its listener does not stay up,
 the old one comes back, also after a reboot in the middle. pullgate also looks
 once a day and sends a notice; `[updates] check = false` in `listener.toml`
 stops the daily look.
@@ -2773,7 +2778,9 @@ apply and health scripts after a tap, the modes
 
 **From Telegram:** send `/update`. The PC looks for a new release, checks
 it (the SHA-256, and the build attestation with GitHub CLI), and asks.
-After a tap on Apply it checks the files again, waits for a running apply,
+After a tap on Apply it checks the files again, and the new version reads the
+configs of the PC: when it refuses one, nothing is installed, and the bot
+says which file and key to fix. Then it waits for a running apply,
 replaces `pullgate.exe` and restarts the task. When the new version does
 not start, the old one comes back. A message says how it ended. An older
 version is never installed. Once a day the PC also looks for a new release
