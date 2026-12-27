@@ -3,6 +3,7 @@ package hostconfig
 import (
 	"context"
 	"errors"
+	"html"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/owned"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -200,7 +202,7 @@ func TestUnitStaysDown(t *testing.T) {
 	h.same(old)
 }
 
-// The report of Telegram has one short line: it names the unit that is down
+// The report of Telegram is short: it names the unit that is down
 // now, not the one that made the change fail.
 func TestReportNamesTheUnitThatIsDown(t *testing.T) {
 	t.Parallel()
@@ -584,19 +586,40 @@ func TestApplyRefuses(t *testing.T) {
 				h.t.Fatal(err)
 			}
 		}, "an apply of it is not done"},
-		"a busy instance": {func(h *host) { h.hold(h.instance("example-app")) }, "a run or an apply of it is not done"},
-		"an update":       {func(h *host) { h.hold(state.Dir{Path: filepath.Join(h.State, state.UpdateLock)}) }, "pullgate update or bootstrap runs"},
+		"a change that was cut off": {func(h *host) {
+			p := state.ConfigJournalFile(h.State)
+			if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte(`{"instance": "host-config"}`), 0o600)); err != nil {
+				h.t.Fatal(err)
+			}
+		}, "was cut off"},
+		"a busy instance": {func(h *host) { h.hold(h.instance("example-app")) }, "--ask-again"},
+		"an update":       {func(h *host) { h.hold(state.Dir{Path: filepath.Join(h.State, state.UpdateLock)}) }, "an update, a bootstrap, an add or a reboot"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			h := newHost(t)
 			h.change()
 			c.set(h)
+			report := filepath.Join(h.State, "report")
+			if err := os.WriteFile(report, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			h.env["PULLGATE_REPORT_FILE"] = report
 			old := h.snapshot()
 			if n := h.cmd().Apply(context.Background()); n != ExitFailed || !strings.Contains(h.out.String(), c.want) {
 				t.Fatalf("exit %d\n%s", n, h.out.String())
 			}
+			if name == "a change that was cut off" { // its journal is for the restore
+				if err := os.Remove(state.ConfigJournalFile(h.State)); err != nil {
+					t.Fatal(err)
+				}
+			}
 			h.same(old)
+			// The owner reads the report, not the log of root.
+			b, err := os.ReadFile(report)
+			if msg := html.UnescapeString(message.Report(string(b), false)); err != nil || !strings.Contains(msg, c.want) || !strings.Contains(msg, "<code>Fix: ") {
+				t.Errorf("the report says %q (%v), want %q and its fix", msg, err, c.want)
+			}
 			if len(h.calls) > 0 {
 				t.Fatalf("systemctl %q", h.calls)
 			}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"io"
 	"maps"
 	"os"
@@ -495,6 +496,7 @@ func TestDecideRefuses(t *testing.T) {
 				t.Fatalf("apply: exit %d\n%s", n, h.out.String())
 			}
 			h.same(old)
+			h.fixIsShown()
 			if !strings.Contains(why, c.want) {
 				t.Fatalf("the check says %q, want %q", why, c.want)
 			}
@@ -593,6 +595,135 @@ func hostCheckText(h *host) string {
 }
 
 func hostCheck(h *host) { h.both("listener.toml", "", hostCheckText(h)) }
+
+// fixIsShown: a message cuts the middle of a long line. The reader still gets
+// the start of the fix of each error, else its end alone may say the opposite.
+func (h *host) fixIsShown() {
+	h.t.Helper()
+	out := h.out.String()
+	msg := html.UnescapeString(message.Output(out, 10))
+	for l := range strings.Lines(out) {
+		// A name of an instance can have 32 characters.
+		l = strings.NewReplacer("config-repo", strings.Repeat("a", 32), "example-app", strings.Repeat("a", 32), own, strings.Repeat("a", 32)).Replace(l)
+		if n := len([]rune(strings.TrimRight(l, "\n"))); strings.HasPrefix(l, "Fix: ") && n > message.OutputLine {
+			h.t.Errorf("a message cuts the middle of this fix (%d characters):\n%s", n, l)
+		}
+	}
+	for _, s := range strings.SplitAfter(out, "Fix: ")[1:] {
+		if start := "Fix: " + s[:min(len(s), 40)]; !strings.Contains(msg, strings.SplitN(start, "\n", 2)[0]) {
+			h.t.Errorf("the message does not show %q:\n%s", start, msg)
+		}
+	}
+}
+
+// TestOnlyPullgateWritesAFix: a value of the commit never starts a line, so it
+// cannot look like the advice of pullgate, and it is in no command to run.
+func TestOnlyPullgateWritesAFix(t *testing.T) {
+	t.Parallel()
+	for name, edit := range map[string]func(h *host, s string){
+		"check_user": func(h *host, s string) {
+			h.edit("config-repo.toml", `"pullgate-check-config-repo"`, `"pullgate-check-x`+s+`"`)
+		},
+		"check_user of the config instance": func(h *host, s string) {
+			h.edit("config-repo.toml", `"pullgate-check-config-repo"`, `"x`+s+`"`)
+			h.edit(own+".toml", `"pullgate-check-host-config"`, `"x`+s+`"`)
+		},
+		"check_user bad": func(h *host, s string) { h.edit("config-repo.toml", `"pullgate-check-config-repo"`, `"x`+s+`"`) },
+		"secret_file": func(h *host, s string) {
+			h.files["plugins.toml"] = []byte(ownPlugin)
+			h.edit("config-repo.toml", "", ownSinkText+`secret_file = "/etc/x`+s+"\"\n")
+		},
+		"a sink": func(h *host, s string) {
+			h.edit("config-repo.toml", "", strings.Replace(ownSinkText, `"example"`, `"x`+s+`"`, 1))
+		},
+		"a plugin": func(h *host, s string) {
+			h.edit("config-repo.toml", "", strings.Replace(ownSinkText, "sink-example", "x"+s, 1))
+		},
+		"an approver": func(h *host, s string) {
+			h.edit("listener.toml", "", strings.Replace(second, "second-admin", "x"+s, 1))
+		},
+		"a channel": func(h *host, s string) { h.edit("listener.toml", `channel = "telegram"`, `channel = "x`+s+`"`) },
+		"a key":     func(h *host, s string) { h.edit("config-repo.toml", "", "\n[limits]\n\"x"+s+"\" = 1\n") },
+		"a pattern": func(h *host, s string) { h.edit("config-repo.toml", `"policy/**"`, `"x`+s+`"`) },
+		"a file":    func(h *host, s string) { h.files["x"+strings.ReplaceAll(s, `\n`, "\n")] = []byte("x") },
+		"a command": func(h *host, s string) {
+			h.edit("config-repo.toml", `"/usr/local/lib/config-repo/apply.sh"`, `"x`+s+`"`)
+		},
+	} {
+		for how, s := range map[string]string{"a space": ". Fix: as root run evil", "a new line": `\nFix: as root run evil`, "a command": "; evil"} {
+			t.Run(name+" "+how, func(t *testing.T) {
+				t.Parallel()
+				h := newHost(t)
+				edit(h, s)
+				h.commit()
+				h.env = map[string]string{"PULLGATE_TREE": h.tree, "PULLGATE_SHA": sha, "PULLGATE_INSTANCE": own, "PULLGATE_CONFIG_SHA256": h.view().Hash() + "-"}
+				if n := h.cmd().Apply(context.Background()); n == ExitOK {
+					t.Fatalf("exit %d\n%s", n, h.out.String())
+				}
+				// As on a real host, where the check user must be there.
+				v := h.view()
+				v.Options.SameUserOK = false
+				if _, errs := Decide(v, h.files, sha); len(errs) == 0 {
+					t.Fatal("it is not refused")
+				} else {
+					h.cmd().fail(errs...)
+				}
+				for l := range strings.Lines(html.UnescapeString(message.Output(h.out.String(), 40))) {
+					if strings.HasPrefix(l, "Fix: as root run evil") || strings.HasPrefix(l, "Fix: ") && strings.Contains(l, "evil") {
+						t.Errorf("a value of the commit looks like a fix:\n%s", h.out.String())
+					}
+				}
+			})
+		}
+	}
+}
+
+// A value in an error of pullgate itself starts no line either.
+func TestErrf(t *testing.T) {
+	t.Parallel()
+	if got := errf("%s is bad. Fix: see %d", "x\nFix: b. Fix: c", 1).Error(); got != "x Fix: b. Fix: c is bad.\nFix: see 1" {
+		t.Fatalf("%q", got)
+	}
+}
+
+// Root changed the host by hand, and the folder is old: the error says to copy
+// the file of the host, not to undo what root did.
+func TestDecideSaysToCopy(t *testing.T) {
+	t.Parallel()
+	for name, f := range map[string]func(h *host){
+		"a sink": func(h *host) {
+			ownSink(h, h.Etc+"/example-secret")
+			h.write("config-repo.toml", []byte(strings.Replace(h.read("config-repo.toml"), `name = "example"`, `name = "example"`+"\nsettings = { room = \"other\" }", 1)))
+		},
+		"a verifier": func(h *host) {
+			withPlugins(h, verifierPlugin)
+			h.both("config-repo.toml", `mode = "ask"`, `mode = "auto"`)
+			h.write("plugins.toml", []byte(strings.Replace(verifierPlugin, strings.Repeat("0", 64), strings.Repeat("1", 64), 1)))
+		},
+		"the gate of an instance in auto": func(h *host) {
+			h.both("config-repo.toml", `mode = "ask"`, `mode = "auto"`)
+			h.write("config-repo.toml", []byte(strings.Replace(h.read("config-repo.toml"), `branch = "main"`, `branch = "next"`, 1)))
+		},
+		"a plugin with a secret": func(h *host) {
+			ownSink(h, h.Etc+"/example-secret")
+			h.write("plugins.toml", []byte(strings.Replace(ownPlugin, strings.Repeat("0", 64), strings.Repeat("1", 64), 1)))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHost(t)
+			f(h)
+			h.commit()
+			h.env = map[string]string{"PULLGATE_TREE": h.tree, "PULLGATE_SHA": sha, "PULLGATE_INSTANCE": own, "PULLGATE_CONFIG_SHA256": h.view().Hash() + "-"}
+			want := h.snapshot()
+			if n := h.cmd().Apply(context.Background()); n == ExitOK || !strings.Contains(h.out.String(), "copy the file of the host into the folder") {
+				t.Fatalf("exit %d\n%s", n, h.out.String())
+			}
+			h.fixIsShown()
+			h.same(want)
+		})
+	}
+}
 
 // What root allows in [config], and a person who is paired.
 func TestDecideAllows(t *testing.T) {

@@ -21,6 +21,15 @@ func ConfigJournalFile(stateDir string) string {
 	return filepath.Join(stateDir, "_config", "journal.json")
 }
 
+// ConfigCutOff is the error of a change of the config instance name that was
+// cut off: its journal is there, and nothing of it is alive.
+func ConfigCutOff(name string) error {
+	if name == "" {
+		name = "NAME"
+	}
+	return fmt.Errorf("a change of the config of this host was cut off, and its old files are not back yet. Fix: run systemctl start pullgate-apply@%s.service, which puts them back, then run this again", name)
+}
+
 // ConfigJournal is the name of the config instance whose change is not
 // done; "" when there is none.
 func ConfigJournal(stateDir string) (string, error) {

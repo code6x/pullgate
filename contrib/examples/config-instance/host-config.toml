@@ -23,6 +23,7 @@ check_user = "pullgate-check-host-config"   # of no other instance
 
 # What a commit may do that weakens the gate. The defaults allow nothing.
 [config]
-allow_auto = []              # instances that may get mode = "auto"
+allow_auto = []              # instances that a commit may set to mode = "auto", or change
+                             # (their gate, and the plugins they can use) while they are in it
 allow_empty_watch = []       # instances whose [watch] paths may be emptied or replaced
 allow_host_check_off = false # [host_check] may get weaker or go away

@@ -855,8 +855,14 @@ func (r *Rebooter) lockOnce(ctx context.Context, until time.Time) (locks []*os.F
 		take := sd.LockReadOnly
 		if p.dir == state.UpdateLock {
 			// It makes the file, and refuses while a config change that
-			// was cut off is not put back.
-			take = func() (*os.File, error) { return sd.Lock(false) }
+			// was cut off is not put back. Lock asks if the config instance
+			// is alive with its lock. When root holds that one here, it is not.
+			take = func() (*os.File, error) {
+				if n, err := state.ConfigJournal(r.StateBase); err == nil && held[n] {
+					return nil, state.ConfigCutOff(n)
+				}
+				return sd.Lock(false)
+			}
 		}
 		for {
 			l, err := take()

@@ -2395,8 +2395,8 @@ add is worth as much as an update of pullgate.
   as a writer of a manager's host repo plus the tap (T26). This is why it
   is off by default, and why the project list is root's and is exact.
   What still holds: the switch and the list are only in root's
-  `listener.toml` (no commit changes them, but one of the config instance,
-  with a tap: T44); root checks
+  `listener.toml` (no commit changes them, also not one of the config instance:
+  T44); root checks
   them again when it takes the request and again at Apply; the fields go
   through the parser, the size limit and the name checks of a request
   file; a refused one is removed and never kept; the question starts
@@ -2621,6 +2621,11 @@ Root's file can allow a change of `auto` mode, of a watch list and of the host
 check: the first two by the name of the instance,
 and the host check with a key of its own. A secret in the
 folder is refused before a parser runs.
+
+The owner reads the reason of a refusal, and it can hold a value of the commit.
+Such a value starts no line, so a line that starts with `Fix: ` is always from
+pullgate; in the middle of a line, a value can still hold that text. A
+`check_user` that is not a plain name is in no command to run.
 
 The check user decides what is asked, but not what is applied: root reads
 the tree and its own files again, with the same code. The check is pullgate's

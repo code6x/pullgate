@@ -2,6 +2,7 @@ package hostconfig
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/hostfolder"
@@ -62,6 +64,45 @@ func (c *Cmd) fail(errs ...error) int {
 	return ExitFailed
 }
 
+// refuse is fail with a line in the report, for an apply that wrote nothing.
+func (c *Cmd) refuse(errs ...error) int {
+	c.report("Nothing was changed: " + brief(errs[0].Error()))
+	return c.fail(errs...)
+}
+
+// errf is an error with its fix on a line of its own: a message cuts the
+// middle of a long line, and the end of a fix alone can mislead. format is
+// text of pullgate. A value may come from the commit, so it starts no line and
+// cannot look like a fix.
+func errf(format string, a ...any) error {
+	if false {
+		_ = fmt.Errorf(format, a...) // so go vet checks the values of each caller
+	}
+	for i, v := range a {
+		if s, ok := v.(string); ok {
+			a[i] = oneLine(s)
+		}
+	}
+	return fmt.Errorf(strings.Replace(format, " Fix: ", "\nFix: ", 1), a...)
+}
+
+func oneLine(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
+// ofCommit are errors about the files of the commit, each on one line.
+func ofCommit(errs ...error) []error {
+	for i, err := range errs {
+		errs[i] = errors.New(oneLine(err.Error()))
+	}
+	return errs
+}
+
 func (c *Cmd) step(name string) {
 	if c.Step != nil {
 		c.Step(name)
@@ -88,7 +129,7 @@ func (c *Cmd) sandboxed() (*Plan, []error) {
 	}
 	files, err := c.tree()
 	if err != nil {
-		return nil, []error{err}
+		return nil, ofCommit(err)
 	}
 	return Decide(v, files, c.Getenv("PULLGATE_SHA"))
 }
@@ -132,7 +173,7 @@ func (c *Cmd) asRoot() (*View, *Plan, []error) {
 	// pullgate that reads the config from now on.
 	program := cfg.Commands.Apply[0]
 	if fi, err := os.Stat(program); err != nil || c.Self == nil || !os.SameFile(fi, c.Self) {
-		return nil, nil, []error{fmt.Errorf("%s is not the pullgate that runs now: an update replaced it while this waited, and the old version changes no config. Fix: run pullgate status %s --ask-again, and tap Apply on the new question. If it comes again: [commands] of %s.toml must name pullgate itself, not a script", program, cfg.Name, cfg.Name)}
+		return nil, nil, []error{errf("%s is not the pullgate that runs now: an update replaced it while this waited, and the old version changes no config. Fix: run pullgate status %s --ask-again, and tap Apply on the new question. If it comes again: [commands] of %s.toml must name pullgate itself, not a script", program, cfg.Name, cfg.Name)}
 	}
 	v, err := HostView(c.Host, cfg)
 	if err != nil {
@@ -140,7 +181,7 @@ func (c *Cmd) asRoot() (*View, *Plan, []error) {
 	}
 	files, err := c.tree()
 	if err != nil {
-		return nil, nil, []error{err}
+		return nil, nil, ofCommit(err)
 	}
 	p, errs := Decide(v, files, c.Getenv("PULLGATE_SHA"))
 	return v, p, errs
@@ -150,7 +191,7 @@ func (c *Cmd) asRoot() (*View, *Plan, []error) {
 func (c *Cmd) approved() (*View, *Plan, []error) {
 	v, p, errs := c.asRoot()
 	if len(errs) == 0 && Token(v.Hash(), p.Lines) != c.Getenv("PULLGATE_CONFIG_SHA256") {
-		errs = []error{errors.New("the config of the host, or what this commit changes in it, is not what the question showed. Nothing was changed. Fix: push a new commit; its question shows the host as it is now")}
+		errs = []error{errf("the config of the host, or what this commit changes in it, is not what the question showed. Nothing was changed. Fix: push a new commit; its question shows the host as it is now")}
 	}
 	return v, p, errs
 }
@@ -159,18 +200,17 @@ func (c *Cmd) approved() (*View, *Plan, []error) {
 // updates from the first look to the end. A change that is good leaves its
 // journal for Health: until then the old files can still come back.
 func (c *Cmd) Apply(ctx context.Context) int {
-	f, err := lockUpdates(ctx, c.Host, cmpWait(c.LockWait, DefaultLockWait))
+	f, err := lockUpdates(ctx, c.Host, cmpWait(c.LockWait, DefaultLockWait), c.again())
 	if err != nil {
-		return c.fail(err)
+		return c.refuse(err)
 	}
 	defer func() { _ = f.Close() }()
 	if n, err := state.ConfigJournal(c.Host.State); err != nil || n != "" {
-		return c.fail(errors.New("a change before this one was cut off, and its old files are not back yet. Fix: run systemctl start pullgate-run@NAME.service of any instance, which puts them back; then push a new commit"))
+		return c.refuse(errf("a change before this one was cut off, and its old files are not back yet. Fix: run systemctl start pullgate-run@NAME.service of any instance, which puts them back; then push a new commit"))
 	}
 	v, p, errs := c.approved()
 	if len(errs) > 0 {
-		c.report("Nothing was changed: " + firstLine(errs[0].Error()))
-		return c.fail(errs...)
+		return c.refuse(errs...)
 	}
 	if p.Empty() {
 		c.say("The host has this config already.")
@@ -179,11 +219,11 @@ func (c *Cmd) Apply(ctx context.Context) int {
 	if err := c.change(ctx, v, p); err != nil {
 		switch {
 		case errors.Is(err, errNotWhole):
-			c.report("⚠ The old config is NOT whole, look at the host: " + firstLine(err.Error()))
+			c.report("⚠ The old config is NOT whole, look at the host: " + brief(err.Error()))
 		case errors.Is(err, errUnits):
-			c.report("The old config is in place, but a unit does not run, look at the host: " + firstLine(err.Error()))
+			c.report("The old config is in place, but a unit does not run, look at the host: " + brief(err.Error()))
 		default:
-			c.report("The old config is in place: " + firstLine(err.Error()))
+			c.report("The old config is in place: " + brief(err.Error()))
 		}
 		return c.fail(err)
 	}
@@ -362,6 +402,11 @@ func newBaseline(old map[string]string, p *Plan) (map[string]string, error) {
 	return next, nil
 }
 
+// again is how to try a commit again that failed and is held.
+func (c *Cmd) again() string {
+	return "run pullgate status " + cmp.Or(c.Getenv("PULLGATE_INSTANCE"), "NAME") + " --ask-again"
+}
+
 // holdInstance takes the lock of an instance that is not in the middle of
 // an apply.
 func (c *Cmd) holdInstance(ctx context.Context, name string) (*os.File, error) {
@@ -369,13 +414,13 @@ func (c *Cmd) holdInstance(ctx context.Context, name string) (*os.File, error) {
 	if err := d.Ensure(); err != nil {
 		return nil, err
 	}
-	f, err := lock(ctx, d, cmpWait(c.InstanceWait, DefaultInstanceWait), "a run or an apply of it is not done")
+	f, err := lock(ctx, d, cmpWait(c.InstanceWait, DefaultInstanceWait), "a run or an apply of it is not done", c.again())
 	if err != nil {
 		return nil, err
 	}
 	st, err := d.Load()
 	if err == nil && st.InProgress != nil {
-		err = errors.New("an apply of it is not done, or waits for a reboot. Fix: finish it first (pullgate status " + name + ")")
+		err = errf("an apply of it is not done, or waits for a reboot. Fix: finish it first (pullgate status %s), then %s", name, c.again())
 	}
 	if err != nil {
 		_ = f.Close()
@@ -425,7 +470,7 @@ func dropQuestions(d state.Dir) error {
 // Then the change is done, and its journal goes. After any other end the
 // journal stays, and pullgate puts the old files back.
 func (c *Cmd) Health(ctx context.Context) int {
-	f, err := lockUpdates(ctx, c.Host, cmpWait(c.LockWait, DefaultLockWait))
+	f, err := lockUpdates(ctx, c.Host, cmpWait(c.LockWait, DefaultLockWait), c.again())
 	if err != nil {
 		return c.fail(fmt.Errorf("health: %w", err))
 	}
@@ -458,10 +503,11 @@ func (c *Cmd) report(line string) {
 	_ = f.Close()
 }
 
-func firstLine(s string) string {
-	s, _, _ = strings.Cut(s, "\n")
-	if r := []rune(s); len(r) > 300 {
-		s = string(r[:300]) + "…"
+// brief is the first line of an error for the report, and its fix below it.
+func brief(s string) string {
+	s, more, _ := strings.Cut(s, "\n")
+	if fix, _, _ := strings.Cut(more, "\n"); strings.HasPrefix(fix, "Fix: ") {
+		s += "\n" + fix
 	}
 	return s
 }

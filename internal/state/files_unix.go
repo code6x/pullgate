@@ -3,7 +3,6 @@
 package state
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -180,7 +179,7 @@ func (d Dir) Lock(wait bool) (*os.File, error) {
 			if again, aerr := ConfigJournal(base); err == nil && aerr == nil && again == "" {
 				continue // it ended just now
 			}
-			return nil, fmt.Errorf("a change of the config of this host was cut off, and its old files are not back yet. Fix: run systemctl start pullgate-apply@%s.service, which puts them back, then run this again", cmp.Or(n, "NAME"))
+			return nil, ConfigCutOff(n)
 		}
 		if !wait {
 			return nil, ErrBusy

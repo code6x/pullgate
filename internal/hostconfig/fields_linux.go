@@ -99,8 +99,9 @@ var fields = map[string]map[string]decision{
 		"state_file": oldKey,
 	},
 	// channels: not the plugin of a channel, and not one that pullgate ships.
-	// secretUsers: not one that gets a secret, or has the user of one. Decide:
-	// not one that an instance in auto mode names.
+	// secretUsers: not one that gets a secret, or has the user of one.
+	// autoPlugins: not one that an instance in auto mode names, and no release
+	// source or verifier while there is such an instance.
 	plugin.File: {
 		"plugin.id":           {who: rule},
 		"plugin.type":         {who: rule},
@@ -236,6 +237,6 @@ func (d *decider) keys(changes []hostfolder.Change) {
 		if fix == "" {
 			fix = byHand
 		}
-		d.refuse("%s: [%s] differs from the host (%s), and only root changes it. %s. %s", c.File, top, c.Key, x.why, fix)
+		d.refuse("%s: [%s] differs from the host (%s), and only root changes it. "+x.why+". "+fix, c.File, top, c.Key)
 	}
 }

@@ -998,7 +998,8 @@ into the folder too: a folder that differs is a change back.
 |---|---|
 | a new person or a new chat, another name for a person, or `reboot = true` for a person | as root on the host: `pullgate host-config pair --commit SHA`, with this person; then `pullgate status host-config --ask-again`, and an approver of now taps Apply |
 | another account for a person with a passkey | `pullgate approver remove` and `pullgate approver add` on the host; then copy `listener.toml` into the folder |
-| `mode = "auto"`, or a change of the gate of an instance in it, or of a plugin that it can use (a sink, a source, a verifier) | root adds the instance to `allow_auto` in `[config]` on the host |
+| `mode = "auto"` | root adds the instance to `allow_auto` in `[config]` on the host |
+| for an instance in `auto` mode: a change of its gate, or of a plugin that it can use (a sink, a source, a verifier) | change it on the host by hand, then copy the file into the folder; or root adds the instance to `allow_auto`, and then a tap is enough |
 | a `[watch]` that keeps none of its patterns | root adds the instance to `allow_empty_watch` |
 | `[host_check]` weaker or off | root sets `allow_host_check_off = true` |
 | a new sink, or another plugin or setting for one, when it has a `secret_file` (or `[github]`), or its plugin is not one of pullgate or gets a secret in another sink | root adds the same sink on the host first; then copy it into the folder |

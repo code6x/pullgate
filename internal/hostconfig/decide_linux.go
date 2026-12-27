@@ -44,7 +44,7 @@ func Decide(v *View, files map[string][]byte, sha string) (*Plan, []error) {
 	}
 	cur, errs := hostfolder.Parse(files, v.Options)
 	if len(errs) > 0 {
-		return nil, errs
+		return nil, ofCommit(errs...)
 	}
 	d := &decider{v: v, sha: sha, old: old, cur: cur}
 	if !d.instances() {
@@ -57,7 +57,7 @@ func Decide(v *View, files map[string][]byte, sha string) (*Plan, []error) {
 	d.eachInstance()
 	d.autoPlugins()
 	if err := checkLevels(cur, v.Instance, v.Options.SameUserOK); err != nil {
-		d.errs = append(d.errs, err)
+		d.errs = append(d.errs, ofCommit(err)...)
 	}
 	d.hostCheck()
 	d.sinks()
@@ -72,7 +72,7 @@ func Decide(v *View, files map[string][]byte, sha string) (*Plan, []error) {
 		if slices.ContainsFunc(p.Changes, func(c hostfolder.Change) bool {
 			return c.Gate && (c.File == n+".toml" || c.File == n+hostfolder.KnownHostsSuffix)
 		}) {
-			d.refuse("%s.toml: a key of the gate changes for an instance in mode = \"auto\": from then on commits would run as root here with no tap under other rules. Fix: set mode = \"ask\" too, or let root add %q to allow_auto of [config] in %s.toml on the host", n, n, d.v.Instance)
+			d.refuse("%s.toml: a key of the gate changes for an instance in mode = \"auto\": from then on commits would run as root here with no tap under other rules. "+byHand+".\nOr set mode = \"ask\" too, or let root add %q to allow_auto of [config] in %s.toml on the host", n, n, d.v.Instance)
 		}
 	}
 	for _, c := range p.Changes {
@@ -143,7 +143,7 @@ func (d *decider) autoPlugins() {
 				why = "root runs it, and any command can use it"
 			}
 			if why != "" && !reflect.DeepEqual(e, d.cur.Catalog.Find(e.ID)) {
-				d.refuse("%s changes or removes %s (%s), and the instance %s is in mode = \"auto\": the plugin may decide what is applied there with no tap. Fix: set mode = \"ask\" in %s.toml first, or let root add %q to allow_auto of [config] in %s.toml on the host", plugin.File, e.ID, why, n, n, n, d.v.Instance)
+				d.refuse("%s changes or removes %s (%s), and the instance %s is in mode = \"auto\": the plugin may decide what is applied there with no tap. "+byHand+".\nOr set mode = \"ask\" in %s.toml first, or let root add %q to allow_auto of [config] in %s.toml on the host", plugin.File, e.ID, why, n, n, n, d.v.Instance)
 			}
 		}
 	}
@@ -159,11 +159,11 @@ type decider struct {
 }
 
 func (d *decider) refuse(format string, a ...any) {
-	d.errs = append(d.errs, fmt.Errorf(format, a...))
+	d.errs = append(d.errs, errf(format, a...))
 }
 
 // byHand is the end of an error about a change that no tap makes.
-const byHand = "Fix: change it on the host as root; then the commit has nothing to change there"
+const byHand = "Fix: change it on the host as root, or, when root did that already, copy the file of the host into the folder; then the commit has nothing to change there"
 
 // instances: the same instances, from the same recipes.
 func (d *decider) instances() bool {
@@ -248,13 +248,13 @@ func (d *decider) people() {
 			d.refuse("[[approver]] %q on the channel %s has a [[passkey]], and the commit gives this name another account. The passkey is of the person before. Fix: on the host use pullgate approver remove and pullgate approver add, then copy its %s", a.Name, a.Channel, hostfolder.ListenerFile)
 			continue
 		}
-		pair := fmt.Sprintf("Fix: as root on the host run pullgate host-config pair --commit %s --channel %s with this person, then pullgate status %s --ask-again", d.sha, a.Channel, d.v.Instance)
+		const pair = " Fix: as root on the host run pullgate host-config pair --commit %s --channel %s with this person, then pullgate status %s --ask-again"
 		switch {
 		case d.paired(a.Channel, a.ID):
 		case !same:
-			d.refuse("[[approver]] %q on the channel %s is not on the host with this name, channel and ID. One tap must not let a new account in, or give an account the rights of another name. %s", a.Name, a.Channel, pair)
+			d.refuse("[[approver]] %q on the channel %s is not on the host with this name, channel and ID. One tap must not let a new account in, or give an account the rights of another name."+pair, a.Name, a.Channel, d.sha, a.Channel, d.v.Instance)
 		case a.Reboot && !was.Reboot:
-			d.refuse("[[approver]] %q on the channel %s gets reboot = true. One tap must not give an account the right to reboot the host. %s", a.Name, a.Channel, pair)
+			d.refuse("[[approver]] %q on the channel %s gets reboot = true. One tap must not give an account the right to reboot the host."+pair, a.Name, a.Channel, d.sha, a.Channel, d.v.Instance)
 		}
 	}
 }
@@ -284,12 +284,12 @@ func (d *decider) channels() {
 		id, _ := b.Channels[i].Settings["chat_id"].(int64)
 		chat := strconv.FormatInt(id, 10)
 		if _, ok := b.UpdateApprover(x.Name, chat); id <= 0 || !ok || !d.paired(x.Name, chat) {
-			d.refuse("the channel %s has another chat_id. One tap must not send the questions to a chat that is not paired. Fix: use the private chat of an [[approver]] with update = true, and as root on the host run pullgate host-config pair --commit %s --channel %s from that account, then pullgate status %s --ask-again. For a group: %s", x.Name, d.sha, x.Name, d.v.Instance, byHand)
+			d.refuse("the channel %s has another chat_id. One tap must not send the questions to a chat that is not paired. Fix: use the private chat of an [[approver]] with update = true, and as root on the host run pullgate host-config pair --commit %s --channel %s from that account, then pullgate status %s --ask-again.\nFor a group: "+strings.TrimPrefix(byHand, "Fix: "), x.Name, d.sha, x.Name, d.v.Instance)
 		}
 	}
 	for _, id := range fixed {
 		if !reflect.DeepEqual(d.old.Catalog.Find(id), d.cur.Catalog.Find(id)) {
-			d.refuse("%s changes %s, a plugin that pullgate ships or that a channel uses. %s", plugin.File, id, byHand)
+			d.refuse("%s changes %s, a plugin that pullgate ships or that a channel uses. "+byHand, plugin.File, id)
 		}
 	}
 }
@@ -300,12 +300,12 @@ func (d *decider) levels() {
 		return f.Listener.ApprovalLevel == config.LevelSigned || own == config.LevelSigned
 	}
 	if signed(d.old, "") && !signed(d.cur, "") {
-		d.refuse("approval_level of %s is lower than on the host. %s", hostfolder.ListenerFile, byHand)
+		d.refuse("approval_level of %s is lower than on the host. "+byHand, hostfolder.ListenerFile)
 	}
 	for i := range d.cur.Instances {
 		in := &d.cur.Instances[i]
 		if signed(d.old, find(d.old, in.Name).Config.ApprovalLevel) && !signed(d.cur, in.Config.ApprovalLevel) {
-			d.refuse("%s.toml: approval_level is lower than on the host. %s", in.Name, byHand)
+			d.refuse("%s.toml: approval_level is lower than on the host. "+byHand, in.Name)
 		}
 	}
 }
@@ -329,15 +329,16 @@ func (d *decider) eachInstance() {
 		}
 		if u := b.Commands.CheckUser; u != a.Commands.CheckUser {
 			// Its commands run before a tap.
-			if !strings.HasPrefix(u, "pullgate-check-") || d.otherHas(in.Name, u) {
-				d.refuse("%s.toml: check_user %s is not a user of its own. The check runs before a tap, and could change what the question of another instance shows. Fix: use pullgate-check-%s", in.Name, u, in.Name)
+			// The rest is a plain name: the next error puts it in a command.
+			if rest, ok := strings.CutPrefix(u, "pullgate-check-"); !ok || !config.ValidName(rest) || d.otherHas(in.Name, u) {
+				d.refuse("%s.toml: check_user %q is not a user of its own. The check runs before a tap, and could change what the question of another instance shows. Fix: use pullgate-check-%s", in.Name, u, in.Name)
 			} else if _, err := user.Lookup(u); err != nil && !d.v.Options.SameUserOK {
 				d.refuse("%s.toml: there is no user %s on this host. Fix: as root run useradd --system --no-create-home --shell /usr/sbin/nologin %s", in.Name, u, u)
 			}
 		}
 		for k, c := range map[string][2][]string{"drift": {a.Commands.Drift, b.Commands.Drift}, "reboot": {a.Commands.Reboot, b.Commands.Reboot}} {
 			if (len(c[0]) == 0) != (len(c[1]) == 0) {
-				d.refuse("%s.toml: [commands] %s is new or removed, and it needs a unit that is enabled or disabled. %s", in.Name, k, byHand)
+				d.refuse("%s.toml: [commands] %s is new or removed, and it needs a unit that is enabled or disabled. "+byHand, in.Name, k)
 			}
 		}
 	}
@@ -378,7 +379,7 @@ func secretOf(f *hostfolder.Folder, s config.Sink) string {
 	e := f.Catalog.Find(s.Plugin)
 	switch {
 	case s.SecretFile != "":
-		return "the secret of " + s.SecretFile
+		return fmt.Sprintf("the secret of %q", s.SecretFile)
 	case e == nil || !e.Builtin:
 		return "a secret that only the plugin " + s.Plugin + " knows"
 	}
@@ -422,7 +423,7 @@ func (d *decider) sinks() {
 			if what == "" || d.bound(s) {
 				continue
 			}
-			d.refuse("%s.toml: the plugin of the sink %s can read %s, and no sink of this host has the same plugin, secret_file and settings. So the secret could go to another address. It is not a [[sink]] of this host yet. Fix: as root add this same [[sink]] to a config on the host first (and its plugin to %s); then the commit has nothing to change there", in.Name, s.Name, what, plugin.File)
+			d.refuse("%s.toml: the plugin of the sink %s can read %s, and no sink of this host has the same plugin, secret_file and settings. So the secret could go to another address. It is not a [[sink]] of this host yet. Fix: when root changed the sink on the host, copy the file of the host into the folder; for a new or changed sink, as root make the same [[sink]] on the host first (and its plugin in %s). Then the commit has nothing to change there", in.Name, s.Name, what, plugin.File)
 		}
 	}
 }
@@ -450,7 +451,7 @@ func (d *decider) secretUsers() {
 			continue
 		}
 		if what := gets[e.ID]; what != "" {
-			d.refuse("%s changes %s, a plugin that can read %s, so it could go to another address. %s", plugin.File, e.ID, what, byHand)
+			d.refuse("%s changes %s, a plugin that can read %s, so it could go to another address. "+byHand, plugin.File, e.ID, what)
 			continue
 		}
 		for _, u := range usersOf(e) {

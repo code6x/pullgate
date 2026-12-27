@@ -43,15 +43,17 @@ type Systemctl func(ctx context.Context, args ...string) (string, error)
 const DefaultLockWait = 15 * time.Minute
 
 // lockUpdates takes _update/lock, also when a journal is there.
-func lockUpdates(ctx context.Context, h Host, wait time.Duration) (*os.File, error) {
+func lockUpdates(ctx context.Context, h Host, wait time.Duration, then string) (*os.File, error) {
 	d := filepath.Join(h.State, state.UpdateLock)
 	if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, fmt.Errorf("make %s: %w", d, err)
 	}
-	return lock(ctx, state.Dir{Path: d, Restore: true}, wait, "pullgate update or bootstrap runs")
+	return lock(ctx, state.Dir{Path: d, Restore: true}, wait, "an update, a bootstrap, an add or a reboot of pullgate runs", then)
 }
 
-func lock(ctx context.Context, d state.Dir, wait time.Duration, who string) (*os.File, error) {
+// lock waits for the lock of d. who may hold it, and then is what to do after
+// that: to wait alone does not try the commit again.
+func lock(ctx context.Context, d state.Dir, wait time.Duration, who, then string) (*os.File, error) {
 	until := time.Now().Add(wait)
 	for {
 		f, err := d.Lock(false)
@@ -59,7 +61,7 @@ func lock(ctx context.Context, d state.Dir, wait time.Duration, who string) (*os
 			return f, err
 		}
 		if !time.Now().Before(until) {
-			return nil, fmt.Errorf("%s: it held the lock of %s for more than %s. Fix: wait until it ends", who, d.Path, wait)
+			return nil, errf("%s: it held the lock of %s for more than %s. Fix: wait until it ends, then %s", who, d.Path, wait, then)
 		}
 		select {
 		case <-ctx.Done():
@@ -76,7 +78,7 @@ func Restore(ctx context.Context, h Host, sc Systemctl, say func(format string, 
 		return nil
 	}
 	ctx = context.WithoutCancel(ctx) // a half state is worse than a late end
-	f, err := lockUpdates(ctx, h, DefaultLockWait)
+	f, err := lockUpdates(ctx, h, DefaultLockWait, "start pullgate-run@NAME.service of any instance, which tries again")
 	if err != nil {
 		return err
 	}
@@ -167,7 +169,7 @@ func activeUnits(ctx context.Context, sc Systemctl, units []string, say func(for
 
 // changedNow: the file name is not the one that the question showed.
 func (h Host) changedNow(name string) error {
-	return fmt.Errorf("%s %w, and the question did not show that. Fix: push a new commit; its question shows the host as it is now", filepath.Join(h.Etc, name), errChanged)
+	return errf("%s %w, and the question did not show that. Fix: push a new commit; its question shows the host as it is now", filepath.Join(h.Etc, name), errChanged)
 }
 
 var errChanged = errors.New("was changed by somebody else just now")

@@ -161,6 +161,7 @@ func TestRebootLastLook(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			f := newFix(t)
+			f.r.LockWait = 2 * time.Second
 			q := f.ask(owner)
 			looks, host := 0, f.r.Cfg
 			f.r.Reload = func() (*config.Listener, string) {
@@ -168,8 +169,9 @@ func TestRebootLastLook(t *testing.T) {
 				switch {
 				case looks == 1:
 					if c.journal {
+						// The config instance ran, so root holds its lock too.
 						p := state.ConfigJournalFile(f.r.StateBase)
-						if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte(`{"instance": "host-config"}`), 0o600)); err != nil {
+						if err := errors.Join(state.Dir{Path: filepath.Join(f.r.StateBase, "host-config")}.EnsureLock(), os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte(`{"instance": "host-config"}`), 0o600)); err != nil {
 							t.Error(err)
 						}
 					}

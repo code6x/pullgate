@@ -6395,8 +6395,8 @@ telegram_allow = [
 ]
 ```
 
-It is in root's `listener.toml` only. No commit changes it, but one of the
-config instance (section 38), after a tap on a question that shows it. And bootstrap and doctor do not count a hand edit of `[add]` as drift
+It is in root's `listener.toml` only. No commit changes it, also not one of
+the config instance (section 38). Bootstrap and doctor do not count a hand edit of `[add]` as drift
 (as `[updates]`, `[host_check]` and `[reboot]`). `telegram = true` needs
 at least one entry (at most 32); each `repo` is `OWNER/REPO` of GitHub
 and matches exactly, with the signer workflow. Windows refuses it.
@@ -6739,8 +6739,8 @@ compared by what it names, not by its text.
    `drift` or `reboot` command that is new or removed (it needs a unit). The
    ways for them today are `/add`, a manager, `recipe update` and the hand;
    then the folder follows the host. Also another `check_user` that is not
-   named `pullgate-check-…`, belongs to another instance, or is not on
-   the host: the check runs before a tap.
+   named `pullgate-check-` and a valid instance name, belongs to another
+   instance, or is not on the host: the check runs before a tap.
 3. A change of the config instance itself (above).
 4. A new person or chat without a pairing: an `[[approver]]` that is not on
    the host now with the same name, channel and ID; `reboot = true` for an
@@ -6790,6 +6790,11 @@ compared by what it names, not by its text.
    plugin that runs as its user (but not root): this user can read the secret.
 10. A key that nobody decided about (below).
 11. More text than one question can show whole (below).
+
+A value of the commit never starts a line in these errors, so a line that
+starts with `Fix: ` is always text of pullgate. The errors of rule 1 and of the
+level of the config instance are one line each: there, a `Fix: ` in the middle
+can come from the commit.
 
 **Every key has a decision.** The table `fields` in
 `internal/hostconfig/fields_linux.go` says for each key of `listener.toml`,
