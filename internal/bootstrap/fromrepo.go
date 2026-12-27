@@ -212,8 +212,11 @@ func (o *Options) fromRepo(ctx context.Context) error {
 			if err := o.withUpdateLock(ctx, func() error { return o.instanceSame(in.Name, pending) }); err != nil {
 				return err
 			}
-			if err := o.runSetup(ctx, in.Name, rr); err != nil {
-				return err
+			// With a record, the setup ran: only the recipe folder was gone.
+			if o.folderRecords[in.Name] == nil {
+				if err := o.runSetup(ctx, in.Name, rr); err != nil {
+					return err
+				}
 			}
 		}
 		if err := o.instanceDirs(in.Name); err != nil {
@@ -1030,7 +1033,9 @@ func (o *Options) copyKey(ctx context.Context, from, to string) error {
 
 // writeFolderInstance writes what is missing on the host: NAME.toml as it is in
 // the folder, with its mode for doctor, and NAME.recipe, the record of rr. Both
-// are compared again first, under one lock, so they stay of one version.
+// are compared again first, under one lock, so they stay of one version. A record
+// that is there matches the folder (compareHost) and stays as it is, with the
+// manager of the instance.
 func (o *Options) writeFolderInstance(ctx context.Context, in *hostfolder.Instance, rr *recipeRun, pending map[string]bool) error {
 	file := in.Name + ".toml"
 	if !pending[file] && rr == nil {
@@ -1052,7 +1057,7 @@ func (o *Options) writeFolderInstance(ctx context.Context, in *hostfolder.Instan
 			}
 			o.say("Instance %s: wrote %s from the folder.", in.Name, o.instanceConfig(in.Name))
 		}
-		if rr == nil {
+		if rr == nil || o.folderRecords[in.Name] != nil {
 			return nil
 		}
 		return o.writeRecord(in.Name, rr)

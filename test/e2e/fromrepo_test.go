@@ -552,6 +552,41 @@ func TestBootstrapFromRepoKeepsANewerRecipe(t *testing.T) {
 	}
 }
 
+// TestBootstrapFromRepoKeepsTheRecord: the folder of a recipe is gone, and the
+// record of the host is of that recipe. bootstrap makes the folder again and
+// keeps the record as it is: a manager finds its instances by it. The setup ran
+// before the record was written, so it does not run again.
+func TestBootstrapFromRepoKeepsTheRecord(t *testing.T) {
+	h := newFromRepoHost(t)
+	if out, err := h.run(owner); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	p := recipe.RecordPath(h.etc, "example-app")
+	r, err := recipe.ReadInstanceRecord(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.ManagedBy, r.Host, r.Installed, r.Bundle = "config-repo", "another-host", "2026-11-11T10:00:00Z", "/srv/example.bundle"
+	write(t, p, string(r.Encode()), 0o644)
+	before := h.snapshot()
+	setups, _ := os.ReadFile(filepath.Join(h.base, "setup-ran"))
+	if err := os.RemoveAll(filepath.Join(h.lib, recipetest.Owner, recipetest.Repo, "1.2.3")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := h.run(owner, "--commit", strings.TrimSpace(h.remote.Git("rev-parse", "HEAD"))); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(h.lib, recipetest.Owner, recipetest.Repo, "1.2.3", "apply.sh")); err != nil {
+		t.Error(err)
+	}
+	if b, _ := os.ReadFile(p); h.snapshot()[p] != before[p] {
+		t.Errorf("the record was written again:\n%s", b)
+	}
+	if b, _ := os.ReadFile(filepath.Join(h.base, "setup-ran")); !bytes.Equal(b, setups) {
+		t.Errorf("the setup ran again: %s", b)
+	}
+}
+
 // update is pullgate recipe update of example-app. It fails at once when
 // another program holds the lock of the updates.
 func (h *fromRepoHost) update(version string) *bootstrap.Update {

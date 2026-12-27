@@ -6632,9 +6632,9 @@ no message starts it, so rule 1 holds for every run of the gate.
      writes `listener.toml` as it is in the folder, and `bot-token`.
    - on a host that is paired (a run that goes on): `yes` on the terminal, or
      `--commit SHA`.
-7. **Recipes.** Each one that has no record is fetched with the checks of
-   section 19, the `sha256` and the signer workflow of the folder. Another
-   release source runs from the catalog of the folder, with the rules of
+7. **Recipes.** Each one that has no record, or whose recipe folder is gone,
+   is fetched with the checks of section 19, the `sha256` and the signer
+   workflow of the folder. Another release source runs from the catalog of the folder, with the rules of
    section 27: its file must have the pinned SHA-256.
 8. **Keys.** One deploy key per `deploy_key` path. An instance whose repo is
    the host repo gets a copy of the key of step 1. All keys are shown (and
@@ -6646,8 +6646,11 @@ no message starts it, so rule 1 holds for every run of the gate.
    replaced this pullgate (section 17). `NAME.toml` and `NAME.recipe` are one:
    both must be as step 2 saw them, and root writes both in one hold of the lock.
    So a `pullgate recipe update` that ended meanwhile keeps its newer record, and
-   the older setup of the folder does not run. The files are recorded for doctor
-   as those of any bootstrap; for `NAME.toml` that is its `mode`.
+   the older setup of the folder does not run. A record that is there already
+   (step 2: it matches) stays as it is, with its manager (section 23): when only
+   the folder of its recipe is gone, step 7 makes that again, and the setup does
+   not run again. The files are recorded for doctor as those of any bootstrap;
+   for `NAME.toml` that is its `mode`.
 10. **Doctor, then enable**, as section 17, also the units of the later
     channels, `pullgate-drift@NAME.timer` of an instance with `drift`, and
     `pullgate-boot@NAME.service` of one with `reboot`.
