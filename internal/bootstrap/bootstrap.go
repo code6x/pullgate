@@ -89,6 +89,11 @@ type Options struct {
 	// showed. A recipe that makes another one now is refused, before its
 	// setup runs. Preflight does not look at it.
 	ReplaceNewSHA256 string
+	// Allowed, when set, is asked under the lock of the updates, right
+	// before the users, the units or a config is written: an error ends
+	// the run (pullgate add: the approver may still approve, DESIGN.md
+	// section 34). Not for FromRepo.
+	Allowed func() error
 	// Backup is set by Run: the copy of the old NAME.toml, "" for none.
 	// BackupRecord is the copy of the old NAME.recipe, of a replace.
 	Backup, BackupRecord string
@@ -443,15 +448,23 @@ func (o *Options) run(ctx context.Context) error {
 		if err := o.dirs(); err != nil {
 			return err
 		}
-		// The users and the units are shared by the whole host.
-		if err := o.withUpdateLock(ctx, func() error {
-			if err := o.users(ctx); err != nil {
+	}
+	if err := o.withUpdateLock(ctx, func() error {
+		if o.Allowed != nil {
+			if err := o.Allowed(); err != nil {
 				return err
 			}
-			return o.units(ctx)
-		}); err != nil {
+		}
+		if o.Setup == nil {
+			return nil
+		}
+		// The users and the units are shared by the whole host.
+		if err := o.users(ctx); err != nil {
 			return err
 		}
+		return o.units(ctx)
+	}); err != nil {
+		return err
 	}
 	gid, err := o.listenerGID()
 	if err != nil {

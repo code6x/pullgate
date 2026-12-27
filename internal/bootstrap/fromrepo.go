@@ -117,7 +117,7 @@ func (o *Options) fromRepo(ctx context.Context) error {
 	if err := o.checkHost(ctx); err != nil {
 		return err
 	}
-	o.wasInstalled = sameFile(o.Setup.Binary, o.Setup.Self)
+	o.wasInstalled = o.Setup.Installed()
 	if err := o.Setup.checkBinary(o.Setup.unitsDiffer()); err != nil {
 		return err
 	}

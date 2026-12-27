@@ -18,9 +18,10 @@ Type=oneshot
 ExecStart=/usr/local/bin/pullgate reboot
 SyslogIdentifier=pullgate
 UMask=0077
-# Up to 5 minutes for a running apply, then up to 5 minutes for the host
-# to go down.
-TimeoutStartSec=15min
+# Up to 5 minutes for the lock of the updates, up to 5 minutes for a
+# running apply, up to 2 minutes for the reboot command, then up to 5
+# minutes for the host to go down.
+TimeoutStartSec=20min
 KillMode=control-group
 PrivateTmp=yes
 ProtectHome=read-only

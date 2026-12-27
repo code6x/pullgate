@@ -77,8 +77,9 @@ type Adder struct {
 	// Level is the level of the host (DESIGN.md section 30). At
 	// "signed", an add is refused: an add with a passkey is not built.
 	Level string
-	// Reload reads Cfg and Level again under the lock. A nil Cfg refuses
-	// every request and decision.
+	// Reload reads Cfg and Level again under the lock of the updates, at
+	// the start and right before an approved add writes anything. A nil
+	// Cfg refuses every request and decision.
 	Reload func() (*config.Listener, string)
 	// BadChannels returns the error of each channel of listener.toml
 	// whose plugin is refused (plugin.BadChannels). It is asked under the
@@ -104,11 +105,16 @@ type Adder struct {
 	// BusyWait is how long the Apply of a replace waits for the lock of
 	// the instance; 0 is DefaultBusyWait.
 	BusyWait time.Duration
+	// UpdateWait is how long a start waits for the lock of the updates;
+	// 0 is bootstrap.DefaultLockWait.
+	UpdateWait time.Duration
 	// ChannelLeftOut: a channel of listener.toml is not in Channels (its
 	// user cannot be looked up), so its inbox is not read: no Apply.
 	ChannelLeftOut bool
 
 	noConfig bool
+	// installed: this program was the installed pullgate at the start.
+	installed bool
 }
 
 // Result is what one start did, for the log.
@@ -125,7 +131,18 @@ const (
 	// ResReplaced and ResWaits are of a request with replace = true.
 	ResReplaced Result = "replaced"
 	ResWaits    Result = "waits"
+	// ResOld: an update replaced this pullgate while it waited.
+	ResOld Result = "left to the new pullgate"
 )
+
+// errOld ends a start of the old pullgate after an update: its units and
+// its rules are not the ones of the host any more.
+var errOld = errors.New("an update replaced the installed pullgate, and this one is the old version")
+
+// notAllowedError is the no of stillAllowed: nothing was written.
+type notAllowedError struct{ why string }
+
+func (e *notAllowedError) Error() string { return e.why }
 
 func (a *Adder) now() time.Time {
 	if a.Now != nil {
@@ -241,16 +258,17 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 	if err := a.ensure(); err != nil {
 		return "", err
 	}
+	a.installed = !a.replaced(true) // before any wait
 	lock, err := state.Dir{Path: a.Dir()}.Lock(true)
 	if err != nil {
 		return "", fmt.Errorf("the lock of pullgate add: %w. Fix: run pullgate doctor", err)
 	}
 	defer func() { _ = lock.Close() }()
-	if a.Reload != nil {
-		lc, level := a.Reload()
-		a.Cfg, a.Level, a.noConfig = lc, level, lc == nil
+	dropped, err := a.rights(ctx)
+	if errors.Is(err, errOld) {
+		a.Log.Warn("nothing was taken: the next start of pullgate-add.service runs the new pullgate", "why", err)
+		return ResOld, nil
 	}
-	dropped, err := a.refuseChannels()
 	if err != nil {
 		return "", err
 	}
@@ -346,6 +364,56 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 		return lres, err
 	}
 	return res, nil
+}
+
+// rights reads again who may approve an add, and what the chat may ask
+// for, under the lock of the updates. The apply of a config instance
+// (DESIGN.md section 38) holds that lock until it keeps the files that it
+// wrote or puts the old ones back, so rights that go away again never
+// count. The lock is free again at the end: bootstrap takes it itself.
+// Channels are from before the lock: a config apply changes no channel.
+func (a *Adder) rights(ctx context.Context) (dropped int, err error) {
+	lock, err := a.lockUpdates(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = lock.Close() }()
+	if a.replaced(a.installed) {
+		return 0, errOld
+	}
+	a.reload()
+	return a.refuseChannels()
+}
+
+// replaced reports whether this program was the installed pullgate and is
+// not any more: an update ran.
+func (a *Adder) replaced(was bool) bool {
+	s := a.Bootstrap.Setup
+	return was && s != nil && s.Binary != "" && !s.Installed()
+}
+
+// reload reads Cfg and Level again. The caller holds the lock of the
+// updates.
+func (a *Adder) reload() {
+	if a.Reload != nil {
+		a.Cfg, a.Level = a.Reload()
+		a.noConfig = a.Cfg == nil
+	}
+}
+
+// lockUpdates takes the lock of the updates, or says that nothing is lost.
+func (a *Adder) lockUpdates(ctx context.Context) (*os.File, error) {
+	wait := a.UpdateWait
+	if wait == 0 {
+		wait = bootstrap.DefaultLockWait
+	}
+	lock, err := state.LockUpdates(ctx, a.StateBase, a.UID, wait, func(err error) {
+		a.Log.Warn("waiting for the lock of the updates", "why", err)
+	})
+	if err != nil && ctx.Err() == nil {
+		err = fmt.Errorf("waited %s for the lock of the updates, so who may approve is not read. Nothing was added; the requests and taps are kept for the next start of pullgate-add.service: %w", wait, err)
+	}
+	return lock, err
 }
 
 // refuseChannels looks at the plugin of every channel, under the lock
@@ -1156,6 +1224,32 @@ func (a *Adder) refused(q *Question, p pending) string {
 	return ""
 }
 
+// stillAllowed is asked by bootstrap under the lock of the updates, right
+// before its first write: the approver of p may still approve q, and the
+// chat may still ask for its recipe. The config may have changed since the
+// tap was read.
+func (a *Adder) stillAllowed(q *Question, p pending, r *Request) error {
+	if a.replaced(a.installed) {
+		return &notAllowedError{"nothing was written: " + errOld.Error() + ". Fix: ask again"}
+	}
+	now := *a // Cfg of a stays: the reply about a refusal goes out with it
+	now.reload()
+	why := now.refused(q, p)
+	if why == "" && now.BadChannels != nil && now.BadChannels(now.Cfg)[p.ch] != nil {
+		why = "the plugin of the channel " + p.ch + " is refused"
+	}
+	if why == "" && a.FromTelegram(q.Path) {
+		why = now.telegramNotAllowed(r)
+	}
+	if why == "" {
+		return nil
+	}
+	if !strings.Contains(why, "Fix: ") {
+		why += ". Fix: look at " + filepath.Join(a.ConfigDir, "listener.toml") + ", then ask again"
+	}
+	return &notAllowedError{"nothing was written, the config changed after the tap: " + why}
+}
+
 // decide takes the decisions of one start. One Skip wins over Apply.
 func (a *Adder) decide(ctx context.Context, st *State, ps []pending, inboxErr bool) (Result, error) {
 	q := st.Question
@@ -1219,13 +1313,13 @@ func (a *Adder) decide(ctx context.Context, st *State, ps []pending, inboxErr bo
 	if err := a.save(st); err != nil {
 		return "", err
 	}
-	return a.apply(ctx, st, q, who.Name)
+	return a.apply(ctx, st, q, *p, who.Name)
 }
 
 // apply adds the instance of the question (DESIGN.md section 34): the
 // request must be the one of the question, then the steps of bootstrap
 // --add --recipe run, with the recipe folder checked again.
-func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (Result, error) {
+func (a *Adder) apply(ctx context.Context, st *State, q *Question, p pending, who string) (Result, error) {
 	esc := html.EscapeString
 	f, err := ReadFile(q.Path, a.UID)
 	if err == nil && f.SHA256 != q.SHA256 {
@@ -1288,8 +1382,9 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 		a.reply(q, no+reason(err.Error())+". "+q.nothing()+" "+again)
 		return ResRefused, a.save(st)
 	}
+	allowed := func() error { return a.stillAllowed(q, p, f.Request) }
 	if q.Replace {
-		return a.replace(ctx, st, q, f, old, who)
+		return a.replace(ctx, st, q, f, old, who, allowed)
 	}
 	run := a.RunBootstrap
 	if run == nil {
@@ -1297,7 +1392,7 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 	}
 	a.Log.Info("adding", "name", q.Name, "approver", who, "request", q.Path)
 	o := a.options(f.Request, nil)
-	o.KeyMade = q.KeyMade
+	o.KeyMade, o.Allowed = q.KeyMade, allowed
 	if hosts != nil {
 		// Bootstrap reads the host keys that the owner approved, from a
 		// private copy, not the file that root may change meanwhile.
@@ -1323,7 +1418,19 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, who string) (
 			return ResRefused, a.save(st)
 		}
 	}
-	if err := run(ctx, o); err != nil {
+	err = run(ctx, o)
+	if no := (*notAllowedError)(nil); errors.As(err, &no) && a.FromTelegram(q.Path) {
+		// A request from the chat is asked once, and the key made for it
+		// goes with it: a later /add must not find it again.
+		if q.KeyMade {
+			a.removeKey(q.Name, q.KeyHash)
+		}
+		a.removeTelegram(q.Path, q.SHA256)
+		a.Log.Warn("not added: the approval does not count any more", "name", q.Name, "err", err)
+		a.reply(q, "Not added: "+message.Reason(err.Error())+". The request from the chat is removed; send it again to ask again.")
+		return ResRefused, a.save(st)
+	}
+	if err != nil {
 		if st.Failed == nil {
 			st.Failed = map[string]Mark{}
 		}
