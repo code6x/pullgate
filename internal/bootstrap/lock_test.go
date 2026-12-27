@@ -418,3 +418,47 @@ func TestNoEnableAfterAnUpdateReplacedTheBinary(t *testing.T) {
 		t.Fatal("units were enabled")
 	}
 }
+
+// TestAllowedIsAskedUnderTheLock: pullgate add looks again who may approve
+// while bootstrap holds the lock of the updates, so no config apply is in
+// the middle; with an error, no user, unit, config or setup came.
+func TestAllowedIsAskedUnderTheLock(t *testing.T) {
+	no := errors.New("the approver may not add any more")
+	for _, replace := range []bool{false, true} {
+		var f *recipeFx
+		var rep *replaceFx
+		if replace {
+			rep = newReplaceFx(t, recipeFiles())
+			f = rep.recipeFx
+		} else {
+			f = newRecipeFx(t, recipeFiles(), "--add")
+			f.o.TokenStdin, f.o.APIURL, f.o.Stdin = false, DefaultAPI, strings.NewReader("")
+			f.paired()
+		}
+		answer, asked := no, 0
+		f.o.Allowed = func() error {
+			asked++
+			if l, err := (state.Dir{Path: f.o.Setup.UpdateLockDir()}).Lock(false); !errors.Is(err, state.ErrBusy) {
+				_ = l.Close()
+				t.Errorf("replace %v: asked without the lock: %v", replace, err)
+			}
+			return answer
+		}
+		if err := Run(context.Background(), f.o); !errors.Is(err, no) || asked != 1 {
+			t.Fatalf("replace %v: %v, asked %d times", replace, err, asked)
+		}
+		left, _ := os.ReadDir(f.o.Setup.UnitDir)
+		if _, err := os.Lstat(filepath.Join(f.o.Fetcher.Dir, "..", "setup.out")); err == nil || len(left) != 0 || len(f.added) != 0 || len(f.calls) != 0 {
+			t.Fatalf("replace %v: the setup ran (%v), units %v, users %v or systemctl %v", replace, err == nil, left, f.added, f.calls)
+		}
+		if replace {
+			rep.same(rep.old)
+		} else if _, err := os.Lstat(f.o.instanceConfig("config-repo")); err == nil {
+			t.Fatal("the config was written")
+		}
+		answer = nil
+		if err := Run(context.Background(), f.o); err != nil || asked != 2 {
+			t.Fatalf("replace %v: %v, asked %d times\n%s", replace, err, asked, f.out.String())
+		}
+	}
+}

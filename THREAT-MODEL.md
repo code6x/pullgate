@@ -2363,6 +2363,14 @@ add is worth as much as an update of pullgate.
   The listener drops the others early; root checks the flag again for
   each request and each tap, with `listener.toml` read again under its
   lock. A tap of anyone else leaves the question open.
+- **A tap with the rights of a config that goes away again.** The apply of
+  the config instance (T44) writes a new `listener.toml`, looks at the host
+  with doctor, and may put the old file back. It holds the lock of the
+  updates all that time. So root reads who may approve, and `[add]`, only
+  under that lock, and waits for it before it takes a request or a tap. When
+  the lock does not come free, nothing is taken. Right before the first
+  write of an approved add, root reads both once more under the lock: an
+  approver who lost the flag in the meantime adds nothing.
 - **The message names the instance, the recipe or the repo.** With the
   opt-in `[add] telegram` off (the default), it cannot. The listener
   writes only `{"command":"add","approvers":[ID]}` in
@@ -2382,7 +2390,8 @@ add is worth as much as an update of pullgate.
   as a writer of a manager's host repo plus the tap (T26). This is why it
   is off by default, and why the project list is root's and is exact.
   What still holds: the switch and the list are only in root's
-  `listener.toml` (no commit of any instance changes them); root checks
+  `listener.toml` (no commit changes them, but one of the config instance,
+  with a tap: T44); root checks
   them again when it takes the request and again at Apply; the fields go
   through the parser, the size limit and the name checks of a request
   file; a refused one is removed and never kept; the question starts

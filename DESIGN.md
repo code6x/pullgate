@@ -6101,9 +6101,28 @@ true` may send /add."; a stranger gets nothing.
 Root takes only `{"command":"add",…}` in the spool `_add`. On Windows
 there is no `/add`.
 
-**Root**, `pullgate add` in `pullgate-add.service`, reads
-`listener.toml` again under its lock (`_add/lock`), and takes the
-requests and the taps of every channel. Then:
+**Root**, `pullgate add` in `pullgate-add.service`, takes its lock
+(`_add/lock`). Then it takes the lock of the updates (`_update/lock`),
+reads `listener.toml` and the level again, looks at the plugins of the
+channels, and lets that lock go. The apply of the config instance (section
+38) holds the lock of the updates until it keeps the files that it wrote or
+puts the old ones back. So who may approve, and what the chat may ask for,
+never comes from a config that goes away again. `pullgate add` waits at most
+15 minutes for this lock, also while a config change that was cut off is not
+put back. When it does not get it, it ends with an error and takes nothing:
+the requests and the taps stay for the next start. It also takes nothing when
+an update replaced pullgate while it waited: the next start is the new version.
+
+**The order of the locks** is `_add/lock`, then the lock of an instance (only
+a replace), then `_update/lock`. Bootstrap takes `_update/lock` itself, so
+`pullgate add` does not hold it then. No holder of `_update/lock` waits for
+`_add/lock`. Only the apply of the config instance waits for the locks of
+other instances while it holds `_update/lock`. So it and a replace can wait
+for each other, but not for ever: the config apply gives up after 6 minutes
+for an instance, with nothing changed, and the add waits up to 15.
+
+With what it read, root takes the requests and the taps of every channel.
+Then:
 
 1. **The look.** With no open question, it reads the request files in
    name order. A file that was added (`.done`), skipped or failed with
@@ -6182,6 +6201,13 @@ requests and the taps of every channel. Then:
    record; checked again right before the setup): the recipe is fetched
    and checked again, the users,
    the setup of the recipe as root, the config, doctor, and the units.
+   Before the first write to the config, the users or the units, bootstrap
+   holds the lock of the updates, and root reads `listener.toml` once more:
+   the approver of the tap must still have `update = true`, the level must
+   not be `signed`, the plugin of the channel must not be refused, and
+   `[add]` must still allow a request from the chat. Else the add fails, and
+   nothing but the recipe folder was written. The same when an update
+   replaced pullgate since the start.
    It waits up to 2 minutes for the deploy key on the git host. On
    success the request becomes `NAME.toml.done` (unless root changed it
    while the add ran: then it stays as a new request) and the reply is
@@ -6345,8 +6371,8 @@ telegram_allow = [
 ]
 ```
 
-It is in root's `listener.toml` only. No commit of any instance changes
-it, and bootstrap and doctor do not count a hand edit of `[add]` as drift
+It is in root's `listener.toml` only. No commit changes it, but one of the
+config instance (section 38), after a tap on a question that shows it. And bootstrap and doctor do not count a hand edit of `[add]` as drift
 (as `[updates]`, `[host_check]` and `[reboot]`). `telegram = true` needs
 at least one entry (at most 32); each `repo` is `OWNER/REPO` of GitHub
 and matches exactly, with the signer workflow. Windows refuses it.
@@ -6406,7 +6432,8 @@ repo = "git@github.com:example-org/config-repo.git"
 - **At Apply** root checks the switch and `telegram_allow` again: a
   request from the chat that they no longer allow is not added. A
   request from the chat is asked once: Skip, expiry, or a refused Apply
-  remove it (and the key made for it); to ask again, send it again.
+  remove it (and the key made for it), also a refusal right before the
+  first write (step 5); to ask again, send it again.
   After a good add it becomes `NAME.toml.done` in that folder.
 
 **Not built yet**: an add at the level `signed`, the switch as a flag of
@@ -6812,8 +6839,9 @@ nothing is asked or applied. A file that has neither the old nor the new bytes
 was written by somebody else after the crash: it stays, with a line in the log.
 The state still has `in_progress`, so the config instance pauses with the
 normal message (section 10). While the journal is there, nobody else gets the
-lock of the updates: `update`, `bootstrap`, `add` and `approver` refuse, and
-so do `recipe update` and `recipe use`.
+lock of the updates: `update`, `bootstrap` and `approver` refuse, and
+so do `recipe update` and `recipe use`. `add` waits at most 15 minutes, then
+it refuses too (section 34).
 
 **`health`** (root) checks that there is no journal and that the host is the
 same as the folder of the commit.
