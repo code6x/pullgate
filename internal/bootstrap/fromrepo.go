@@ -217,7 +217,7 @@ func (o *Options) fromRepo(ctx context.Context) error {
 				if err := o.runSetup(ctx, in.Name, rr); err != nil {
 					return err
 				}
-			} else {
+			} else if len(rr.picks[in.Name].Setup) > 0 {
 				o.say("%s: the setup of its recipe ran on this host before, so it does not run again. If its files are missing too, run it by hand.", in.Name)
 			}
 		}
