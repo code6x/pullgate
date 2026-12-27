@@ -208,16 +208,27 @@ agent_stays() {
 # update may have stopped the agent.
 end_update() {
 	updating=''
-	[ -e "/Library/LaunchDaemons/$label-update.plist" ] || return 0
-	updating=1
+	[ ! -e "/Library/LaunchDaemons/$label-update.plist" ] || updating=1
 	rm -f "/Library/LaunchDaemons/$label-update.plist"
 	n=0
-	while launchctl print "system/$label-update" >/dev/null 2>&1; do
-		[ "$n" -lt 90 ] || die "the job of an unfinished /update did not stop. Fix: restart the Mac, then run this again"
+	while
+		code=0
+		launchctl print "system/$label-update" >/dev/null 2>&1 || code=$?
+		[ "$code" -ne 113 ] # 113: no such job; any other error is no answer
+	do
+		updating=1
+		[ "$n" -lt 90 ] || die "the job of an unfinished /update did not stop, and pullgate may not run. Nothing was installed. Fix: restart the Mac, then run this again"
 		[ $((n % 10)) -ne 0 ] || launchctl bootout "system/$label-update" 2>/dev/null || :
 		n=$((n + 1))
 		sleep 1
 	done
+}
+
+# start_again starts the agent that an unfinished update may have stopped,
+# before the script ends with an error.
+start_again() {
+	[ -n "$updating" ] && [ -n "$installed" ] || return 0
+	"$bin" start || say "pullgate does not run now. Fix: sudo $bin start"
 }
 
 # keep_gh keeps the gh that checked the release, for the next /update. No
@@ -300,17 +311,19 @@ put_new() {
 	trap '' HUP INT TERM PIPE
 	end_update
 	if ! look_agent; then
-		[ -z "$updating" ] || "$bin" start || :
+		start_again
 		die "launchd did not say if pullgate runs. Nothing was installed. Fix: run this again, or restart the Mac"
 	fi
 	before=$pid
 	loaded=$loaded$updating
 	if [ -n "$installed" ]; then
-		cat "$bin" >"$tmp/old"
-		chmod 700 "$tmp/old"
+		if ! { cat "$bin" >"$tmp/old" && chmod 700 "$tmp/old"; }; then
+			start_again
+			die "the installed pullgate cannot be copied to $tmp. Nothing was installed. Fix: check the free space of the disk, then run this again"
+		fi
 	fi
 	if ! "$tmp/pullgate" install-binary; then
-		[ -z "$updating" ] || "$bin" start || : # the update may have stopped it
+		start_again
 		die "the new pullgate was not installed. Fix: read the error above"
 	fi
 	keep_gh

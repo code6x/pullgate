@@ -246,6 +246,27 @@ func TestSwap(t *testing.T) {
 		r.agent["new"] = func() { _ = os.Remove(r.u.Bin) } // a virus scanner
 		r.finish(ResFailed, "old", "<code>0.2.0</code> is back.")
 	})
+	t.Run("a power cut before the swap, and the old agent does not start", func(t *testing.T) {
+		r := newSwapRig(t, phaseSwap)
+		old := r.agent["old"]
+		delete(r.agent, "old")
+		r.stays()
+		if r.removed {
+			t.Fatal("the update task is gone while no agent runs")
+		}
+		r.agent["old"] = old
+		r.finish(ResFailed, "old", "<code>0.2.0</code> is back.")
+	})
+	t.Run("the swap fails, and the old agent does not start", func(t *testing.T) {
+		r := newSwapRig(t, phaseReady)
+		old := r.agent["old"]
+		delete(r.agent, "old")
+		l := r.lock("")
+		r.stays()
+		_ = l.Close()
+		r.agent["old"] = old
+		r.finish(ResFailed, "old", "<code>0.2.0</code> is back.")
+	})
 	t.Run("a power cut in the rollback", func(t *testing.T) {
 		r := newSwapRig(t, phaseBack)
 		r.put(r.u.Bin, "new")

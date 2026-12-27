@@ -6951,7 +6951,8 @@ level, approvers and texts. What is different on Windows:
   again at step 1, but at most 12 hours after the tap; after that nothing
   is installed. Later, with the old binary in place, it reports that
   nothing was installed; with the new one it does step 5, and the way back
-  when that fails. An update before step 3 with no update task for
+  when that fails. When the old agent does not start here, the update stays
+  and is tried again, as above. An update before step 3 with no update task for
   5 minutes is reported as cut off, and also a later one when the copy of
   the old binary is lost.
 - **`install.ps1`** ends and removes the update task first, on an install

@@ -206,9 +206,15 @@ func (u *Updater) swap(ctx context.Context, st *State, ip *InProgress) (Result, 
 			if ctx.Err() != nil {
 				return "", ctx.Err()
 			}
-			u.startAnyAgent(ctx)
+			started := u.startAnyAgent(ctx)
 			if errors.Is(err, errOther) {
 				return u.other(st)
+			}
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			if !started {
+				return u.rollback(ctx, st, err.Error()) // it stays until the agent runs
 			}
 			return u.failed(st, plugin.CleanReason(err.Error()))
 		}
@@ -228,8 +234,15 @@ func (u *Updater) swap(ctx context.Context, st *State, ip *InProgress) (Result, 
 			break
 		}
 		if _, oerr := readSum(u.Bin, ip.OldSHA256); oerr == nil {
-			u.startAnyAgent(ctx)
-			return u.failed(st, "it was cut off by a crash or a reboot")
+			const cut = "it was cut off by a crash or a reboot"
+			started := u.startAnyAgent(ctx)
+			if ctx.Err() != nil {
+				return "", ctx.Err()
+			}
+			if !started {
+				return u.rollback(ctx, st, cut) // it stays until the agent runs
+			}
+			return u.failed(st, cut)
 		}
 		if errors.Is(err, errSum) {
 			u.startAnyAgent(ctx)
@@ -386,11 +399,14 @@ func (u *Updater) replace(ctx context.Context, b []byte, want string) error {
 }
 
 // startAnyAgent starts the task of the agent until an agent of any version
-// runs, when no new version is in place to be judged.
-func (u *Updater) startAnyAgent(ctx context.Context) {
-	if err := u.startAgent(ctx, ""); err != nil {
+// runs, when no new version is in place to be judged. It says whether one
+// runs.
+func (u *Updater) startAnyAgent(ctx context.Context) bool {
+	err := u.startAgent(ctx, "")
+	if err != nil {
 		u.Log.Error("start the agent", "err", err)
 	}
+	return err == nil
 }
 
 // startAgent starts the task of the agent, and returns nil when an agent
