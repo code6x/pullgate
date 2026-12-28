@@ -2646,8 +2646,9 @@ The checks:
   folder must be a folder of root that only root can write, and its `lock` a
   file. A change of the host's config (section 38) that was cut off and is not
   put back is a problem, with the unit that puts the old files back; one that
-  runs now is `ok`. While one of these problems stays, `/add`, `/reboot`,
-  `/update` and bootstrap do nothing.
+  runs now is `ok`. While one of these problems stays, `/add`, `/reboot` and
+  bootstrap do nothing. `/doctor` shows only the problems of the folder: while a
+  change is cut off, `pullgate run` puts it back or stops before it answers.
 - **Host check** (section 32). Without `[host_check]` one `ok` line.
   With it: its program is a gate file; each heartbeat URL file is root's
   private file with one https URL (never printed); a URL file with
@@ -6232,15 +6233,18 @@ an update replaced pullgate while it waited: the next start is the new version.
 **A busy lock** (code6x/pullgate#285). When a start of `/add` or `/reboot` ends
 its wait with no lock, and a tap or a request waits, the owner gets one short
 message: nothing was done, another change of the host still runs or was cut off,
-the message is kept, and `pullgate doctor` says more. It is a reply to the open
-question for a tap, else a notice. It comes at most once for each question,
-however often the service starts, and once for the requests until a start gets the
-lock. Root writes that in `lock-told.json` before it sends the message; when it
-cannot write it, it sends nothing. (It is no field of `state.json`: an older
-pullgate refuses a state with a field that it does not know.) The message goes
-only to channels with an approver who may do this, never to a refused one, by the
-config as it is at that moment. It decides nothing, and it names no path, no file
-and no reason: these are in the journal and in `pullgate doctor`.
+or its lock is not safe, root looks at the tap or the request again by itself
+(an expired question must be asked again), and `pullgate doctor` says more. It
+is a reply to the open question for a tap, else a notice. It comes at most once
+for each question, however often the service starts, and once for the requests
+until a start gets the lock. Root writes that in `lock-told.json` before it
+sends the message; when it cannot write it, or when that file was broken, it
+sends nothing. When no channel takes the message, the next start tries again.
+(It is no field of `state.json`: an older pullgate refuses a state with a field
+that it does not know.) The message goes only to channels with an approver who
+may do this, never to a refused one. For that, root reads the config again,
+without the lock: the message decides nothing. It names no path, no file and not
+the exact reason: these are in the journal and in `pullgate doctor`.
 
 **The order of the locks** is `_add/lock`, then the lock of an instance (only
 a replace), then the recipe lock of the instance (section 17), then

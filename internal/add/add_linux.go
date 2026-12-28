@@ -422,37 +422,35 @@ func (a *Adder) lockUpdates(ctx context.Context) (*os.File, error) {
 
 // tellBusy tells the owner that this start did nothing, when a tap or a
 // request waits: at most once for each question (state.TellLock). It takes
-// nothing, and a refused channel gets nothing.
+// nothing. The message goes by the config of now, read without the lock: it
+// decides nothing. A refused channel gets nothing.
 func (a *Adder) tellBusy() {
 	now := *a
-	if a.BadChannels != nil && a.Cfg != nil {
-		bad := a.BadChannels(a.Cfg)
+	now.reload()
+	if a.BadChannels != nil && now.Cfg != nil {
+		bad := a.BadChannels(now.Cfg)
 		now.Channels = slices.DeleteFunc(slices.Clone(a.Channels), func(c Channel) bool { return bad[c.Name] != nil })
 	}
 	if len(now.outChans()) == 0 {
 		return
 	}
-	request := slices.ContainsFunc(now.Channels, func(c Channel) bool { return c.Spool.HasCheck() })
 	var q *Question
+	key := ""
 	if slices.ContainsFunc(now.Channels, func(c Channel) bool { return c.Spool.HasInbox() }) {
 		if st, err := a.load(); err != nil {
 			a.Log.Error("the open question is not known", "err", err)
-		} else {
-			q = st.Question
+		} else if q = st.Question; q != nil {
+			key = state.QuestionKey(q.ID, q.Asked)
 		}
 	}
-	id := int64(0)
-	if q != nil {
-		id = q.ID
-	}
-	tap, req, err := state.Dir{Path: a.Dir()}.TellLock(id, request)
-	switch {
-	case err != nil:
+	request := slices.ContainsFunc(now.Channels, func(c Channel) bool { return c.Spool.HasCheck() })
+	if err := (state.Dir{Path: a.Dir()}).TellLock(key, request, func(aboutQuestion bool) bool {
+		if aboutQuestion {
+			return now.send(spool.Message{Kind: spool.KindReply, Question: q.ID, Text: state.LockBusyText(q.nothing())}, q.Replace)
+		}
+		return now.send(spool.Message{Kind: spool.KindNotice, Text: state.LockBusyText("Nothing was done.")}, false)
+	}); err != nil {
 		a.Log.Error("the owner is not told that the lock is busy", "err", err)
-	case tap:
-		now.reply(q, state.LockBusyText(q.nothing()))
-	case req:
-		now.notice(state.LockBusyText("Nothing was done."))
 	}
 }
 

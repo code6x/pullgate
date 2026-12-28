@@ -10,11 +10,10 @@ import (
 // updateLock checks what keeps the lock of the updates from everybody
 // (code6x/pullgate#285): a folder _update that others can write, and a change
 // of the host's config that was cut off and is not put back (DESIGN.md
-// section 38). While one of them stays, /add, /reboot, /update and bootstrap
-// do nothing.
+// section 38). While one of them stays, /add, /reboot and bootstrap do nothing.
 func (d *doc) updateLock() {
 	const what = "lock of the updates"
-	const stops = ". Until then /add, /reboot, /update and bootstrap do nothing"
+	const stops = ". Until then an add, a reboot from the chat and a bootstrap do nothing" // no "/add": /doctor would show it as a path
 	if d.o.StateDir == "" {
 		return
 	}

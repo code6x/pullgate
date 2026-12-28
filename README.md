@@ -2324,7 +2324,8 @@ not work there.
 ### `/add` or `/reboot` says that another change still runs
 
 Then root could not get the lock of the updates in time, and did nothing. Your
-tap is kept, and pullgate tries again by itself. When nothing comes, run
+tap is kept, and pullgate tries again by itself. When the question expires
+before that, send the command again. When this stays, run
 `pullgate doctor` as root: the line "lock of the updates" says when a change of
 the host's config was cut off, or when others can write the folder of the lock,
 each with the fix. An update or a bootstrap that takes long is no problem.

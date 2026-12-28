@@ -86,6 +86,9 @@ func TestAddTellsNobodyWhoMayNotAdd(t *testing.T) {
 				return map[string]error{"telegram": errors.New("refused")}
 			}
 		},
+		"listener.toml went away while it waited": func(f *fix) {
+			f.a.Reload = func() (*config.Listener, string) { return nil, "" }
+		},
 		"the record cannot be written": func(f *fix) {
 			if err := os.Mkdir(filepath.Join(f.a.Dir(), "lock-told.json"), 0o700); err != nil {
 				f.t.Fatal(err)
@@ -112,6 +115,29 @@ func TestAddTellsNobodyWhoMayNotAdd(t *testing.T) {
 	defer cancel()
 	if _, err := f.a.Run(ctx); !errors.Is(err, context.DeadlineExceeded) || len(f.out()) != 0 {
 		t.Fatalf("a stopped start tells nothing: %v", err)
+	}
+}
+
+// TestAddTellsTheApproversOfNow: the owner moved the right to add to the
+// helper while the start waited. The message goes out by the new config. And
+// when no channel takes it, a later start sends it.
+func TestAddTellsTheApproversOfNow(t *testing.T) {
+	f := newFix(t)
+	f.hold()
+	f.slash(owner)
+	next := withUpdate(f.a.Cfg)
+	for i := range f.a.Cfg.Approvers {
+		f.a.Cfg.Approvers[i].Update = false
+	}
+	f.a.Reload = func() (*config.Listener, string) { return next, config.LevelChat }
+	good := f.a.Channels[0].Owners
+	f.a.Channels[0].Owners.ListenerGID = -2 // no file can get this group
+	if ms := f.noLock(1); len(ms) != 0 {
+		t.Skipf("this user can give a file to any group: %+v", ms)
+	}
+	f.a.Channels[0].Owners = good
+	if ms := f.noLock(3); len(ms) != 1 {
+		t.Fatalf("want one message: %+v", ms)
 	}
 }
 

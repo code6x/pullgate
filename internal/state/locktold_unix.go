@@ -5,67 +5,86 @@ package state
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 )
 
-// LockTold is what the owner heard about starts of /add or /reboot that did
+// lockTold is what the owner heard about starts of /add or /reboot that did
 // not get the lock of the updates (code6x/pullgate#285). It is a file of its
 // own, not a part of the state: an older pullgate refuses a state with a field
 // that it does not know.
-type LockTold struct {
-	Question int64 `json:"question,omitempty"` // the last question that it was told for
-	Request  bool  `json:"request,omitempty"`  // told for a request; false again after a start that got the lock
+type lockTold struct {
+	Question string `json:"question,omitempty"` // the last question that it was told for (QuestionKey)
+	Request  bool   `json:"request,omitempty"`  // told for a request; false again after a start that got the lock
 }
 
 func (d Dir) lockToldFile() string { return d.file("lock-told.json") }
 
-// TellLock says whether the owner must hear now that a start got no lock:
-// question is the ID of the open question with a tap that waits, or 0, and
-// request says that a request waits. aboutQuestion is true at most once for
-// each question, and aboutRequest once until ForgetLock; one message is enough
-// for both. The answer is written first: after a crash the owner hears nothing,
-// and never the same again and again. The caller holds the lock of d.
-func (d Dir) TellLock(question int64, request bool) (aboutQuestion, aboutRequest bool, err error) {
-	t := d.lockTold()
-	aboutQuestion = question != 0 && question != t.Question
-	aboutRequest = request && !t.Request
-	if !aboutQuestion && !aboutRequest {
-		return false, false, nil
+// QuestionKey names one question for TellLock. The ID alone is not enough: it
+// starts at 1 again when root removed a broken state.
+func QuestionKey(id int64, asked time.Time) string {
+	return fmt.Sprintf("%d asked %s", id, asked.UTC().Format(time.RFC3339Nano))
+}
+
+// TellLock lets a start that got no lock tell the owner: question is the
+// QuestionKey of the open question with a tap that waits, or "", and request
+// says that a request waits. It calls send at most once for each question, and
+// once for the requests until ForgetLock; one message is enough for both.
+// aboutQuestion: it is for the question.
+//
+// The record is written before the message: after a crash, or when the record
+// was broken, the owner hears nothing, and never the same again and again. When
+// send reports that no channel took the message, the next start tries again.
+// The caller holds the lock of d.
+func (d Dir) TellLock(question string, request bool, send func(aboutQuestion bool) bool) error {
+	was, broken := d.lockTold()
+	aboutQuestion := question != "" && question != was.Question
+	if !aboutQuestion && (!request || was.Request) && !broken {
+		return nil
 	}
-	if question != 0 {
-		t.Question = question
+	now := lockTold{Question: was.Question, Request: was.Request || request}
+	if question != "" {
+		now.Question = question
 	}
-	t.Request = t.Request || request
-	if err := d.saveLockTold(t); err != nil {
-		return false, false, err
+	if err := d.saveLockTold(now); err != nil {
+		return err
 	}
-	return aboutQuestion, aboutRequest, nil
+	if broken {
+		return errors.New("the record of what the owner was told was broken, so nothing was sent; it is written again")
+	}
+	if !send(aboutQuestion) {
+		return errors.Join(errors.New("no channel took the message; the next start tries again"), d.saveLockTold(was))
+	}
+	return nil
 }
 
 // ForgetLock is for a start that got the lock: the next request that waits is
 // told again. A question is never told twice.
 func (d Dir) ForgetLock() error {
-	t := d.lockTold()
-	if !t.Request {
+	t, broken := d.lockTold()
+	if !t.Request || broken {
 		return nil
 	}
 	t.Request = false
 	return d.saveLockTold(t)
 }
 
-// lockTold reads the file. One that is missing or broken is empty: TellLock
-// writes it whole again before anything is sent.
-func (d Dir) lockTold() (t LockTold) {
+// lockTold reads the record. A missing one is empty.
+func (d Dir) lockTold() (t lockTold, broken bool) {
 	b, err := os.ReadFile(d.lockToldFile())
-	if err != nil || json.Unmarshal(b, &t) != nil {
-		return LockTold{}
+	if errors.Is(err, fs.ErrNotExist) {
+		return t, false
 	}
-	return t
+	if err != nil || json.Unmarshal(b, &t) != nil {
+		return lockTold{}, true
+	}
+	return t, false
 }
 
-func (d Dir) saveLockTold(t LockTold) error {
+func (d Dir) saveLockTold(t lockTold) error {
 	b, err := json.Marshal(t)
 	if err != nil {
 		return err
@@ -76,7 +95,7 @@ func (d Dir) saveLockTold(t LockTold) error {
 // LockBusyText is the message about it. It names no path and no file: the
 // host says the reason only in its journal and in pullgate doctor.
 func LockBusyText(nothing string) string {
-	return "⚠ " + nothing + " Another change of the host still runs, or it was cut off, so root did not look at your message yet. It is kept, and pullgate tries again by itself. If nothing comes, run as root: <code>pullgate doctor</code>"
+	return "⚠ " + nothing + " Another change of the host still runs or was cut off, or its lock is not safe. pullgate looks at your message again by itself; if the question expires before that, send the command again. If this stays, run as root: <code>pullgate doctor</code>"
 }
 
 // ConfigChange says whether a change of the config of this host is not done:

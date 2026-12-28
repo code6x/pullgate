@@ -360,34 +360,37 @@ func (r *Rebooter) rights(ctx context.Context) error {
 
 // tellBusy tells the owner that this start did nothing, when a tap or a
 // request waits: at most once for each question (state.TellLock). It takes
-// nothing, and a refused channel gets nothing.
+// nothing. The message goes by the config of now, read without the lock: it
+// decides nothing. A refused channel gets nothing.
 func (r *Rebooter) tellBusy() {
 	now := *r
-	if r.BadChannels != nil && r.Cfg != nil {
-		bad := r.BadChannels(r.Cfg)
+	now.reload()
+	if r.BadChannels != nil && now.Cfg != nil {
+		bad := r.BadChannels(now.Cfg)
 		now.Channels = slices.DeleteFunc(slices.Clone(r.Channels), func(c Channel) bool { return bad[c.Name] != nil })
 	}
 	if len(now.outChans()) == 0 {
 		return
 	}
-	request := slices.ContainsFunc(now.Channels, func(c Channel) bool { return c.Spool.HasCheck() })
-	id := int64(0)
+	var q *Question
+	key := ""
 	if slices.ContainsFunc(now.Channels, func(c Channel) bool { return c.Spool.HasInbox() }) {
 		if st, err := r.load(); err != nil {
 			r.Log.Error("the open question is not known", "err", err)
-		} else if st.Question != nil {
-			id = st.Question.ID
+		} else if q = st.Question; q != nil {
+			key = state.QuestionKey(q.ID, q.Asked)
 		}
 	}
-	tap, req, err := state.Dir{Path: r.Dir()}.TellLock(id, request)
-	text := state.LockBusyText("Nothing was done, and the host was not rebooted.")
-	switch {
-	case err != nil:
+	request := slices.ContainsFunc(now.Channels, func(c Channel) bool { return c.Spool.HasCheck() })
+	if err := (state.Dir{Path: r.Dir()}).TellLock(key, request, func(aboutQuestion bool) bool {
+		m := spool.Message{Kind: spool.KindNotice, Text: state.LockBusyText("Nothing was done, and the host was not rebooted.")}
+		if aboutQuestion {
+			m.Kind, m.Question = spool.KindReply, q.ID
+		}
+		_, ok := now.send(m)
+		return ok
+	}); err != nil {
 		r.Log.Error("the owner is not told that the lock is busy", "err", err)
-	case tap:
-		now.reply(id, text)
-	case req:
-		now.notice(text)
 	}
 }
 

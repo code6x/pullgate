@@ -41,12 +41,12 @@ func TestUpdateLock(t *testing.T) {
 			if err := os.Chmod(updates(f), 0o777); err != nil {
 				t.Fatal(err)
 			}
-		}, 1, []string{"_update is not a folder of root that only root can write. Fix: ", "chmod 700", "/add, /reboot, /update and bootstrap do nothing"}},
+		}, 1, []string{"_update is not a folder of root that only root can write. Fix: ", "chmod 700", "an add, a reboot from the chat and a bootstrap do nothing"}},
 		"the folder is a link": {func(f *fix) {
 			if err := os.Symlink(t.TempDir(), filepath.Join(f.o.StateDir, state.UpdateLock)); err != nil {
 				t.Fatal(err)
 			}
-		}, 1, []string{"Fix: "}},
+		}, 1, []string{"_update is not a folder. Fix: ", "remove it"}},
 		"the lock is a link": {func(f *fix) {
 			if err := os.Symlink("/dev/null", filepath.Join(updates(f), "lock")); err != nil {
 				t.Fatal(err)
@@ -79,7 +79,7 @@ func TestUpdateLock(t *testing.T) {
 					t.Errorf("%q is not in:\n%s", w, f.out.String())
 				}
 			}
-			if public := RunPublic(context.Background(), f.o); c.n > 0 && !strings.Contains(public, "PROBLEM  lock of the updates: ") {
+			if public := RunPublic(context.Background(), f.o); c.n > 0 && (!strings.Contains(public, "PROBLEM  lock of the updates: ") || !strings.Contains(public, "Until then an add, a reboot from the chat and a bootstrap do nothing")) {
 				t.Errorf("the reply to /doctor:\n%s", public)
 			}
 		})

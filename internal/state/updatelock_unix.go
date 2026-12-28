@@ -56,7 +56,11 @@ func checkUpdateFolder(d string, uid uint32) error {
 	if err != nil {
 		return err
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || !ok || st.Uid != uid || fi.Mode().Perm()&0o022 != 0 {
+	if !fi.IsDir() {
+		// No chown or chmod: they would follow a link.
+		return fmt.Errorf("%s is not a folder. Fix: check what it is; when nothing of pullgate runs, remove it, and pullgate makes the folder again", d)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != uid || fi.Mode().Perm()&0o022 != 0 {
 		return fmt.Errorf("%s is not a folder of root that only root can write. Fix: check what is in it, then chown root %s and chmod 700 %s", d, d, d)
 	}
 	return nil
