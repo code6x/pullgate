@@ -1112,6 +1112,23 @@ tries is asked again on the next run; with `max_failed_tries` failed tries
 it is not asked again until a new commit (or `--ask-again`). With `pause`,
 a failed SHA is held at once and the count does not matter.
 
+The count stays when a question closes without a decision: a tap that is
+ignored (paused, off, a reboot that waits), a newer commit, a refused
+channel, a question that could not be written, or an error before the apply
+starts (code6x/pullgate#286). It starts again only here:
+
+- After a good apply: all marks go.
+- When a person asks again: `--ask-again`, or `/ask_again` for an open or
+  expired question.
+- When `run` or `apply` closes a question of a commit that has no try left:
+  `on_failure` or `max_failed_tries` was changed while the question was open,
+  or root ended the broken state (`--resume`) in that time. The commit is
+  asked again as a new one.
+- When the state file is full: it keeps the marks of the 500 newest commits.
+
+In the broken state (below) the count stays, but it does not matter: a
+commit that failed before and is a fix forward is asked, always with a tap.
+
 **Broken.** After a failed rollback the host may be in a half state. A
 plain pause would need root on the host for every such case, and most of
 them are fixed by a new commit. So the instance becomes broken instead:

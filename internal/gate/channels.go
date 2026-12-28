@@ -160,9 +160,7 @@ func (e *Env) closeRefused(st *state.State, first bool) (changed bool) {
 		case q.Auto && !first:
 		case len(left) == 0:
 			e.Log.Warn("a question is closed: every channel that got it is refused. The commit is asked again when the plugin is good", "question", q.ID, "sha", q.SHA, "auto", q.Auto)
-			if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-				delete(st.Marks, q.SHA)
-			}
+			e.unmarkAsked(st, q.SHA)
 			if q.Open && q.Reapply {
 				e.resendDrift()
 			}

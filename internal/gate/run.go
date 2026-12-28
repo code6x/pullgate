@@ -113,24 +113,28 @@ func (e *Env) expire(st *state.State) {
 // mark, so the next run asks again, and it returns true.
 func (e *Env) markExpired(st *state.State, q state.Question, now time.Time) bool {
 	again := e.Asleep != nil && !now.Before(q.Expires) && !q.Reapply && e.Asleep(q.Expires)
-	if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-		if again && e.retries(st, m) {
-			m.Mark = state.MarkFailed // keeps the count of the failed tries
-		} else if again {
-			delete(st.Marks, q.SHA)
-		} else {
-			st.SetMark(q.SHA, state.MarkExpired, now)
-		}
+	if askedAnew(st, q) {
+		return again // the mark is of the newer question
+	}
+	if again {
+		e.unmarkAsked(st, q.SHA)
+	} else if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
+		st.SetMark(q.SHA, state.MarkExpired, now)
 	}
 	return again
+}
+
+// askedAnew says whether a newer question for the SHA of q is open: the
+// mark "asked" is of that one.
+func askedAnew(st *state.State, q state.Question) bool {
+	o := st.Open()
+	return o != nil && o.ID != q.ID && o.SHA == q.SHA
 }
 
 func (e *Env) closeOpen(st *state.State, why string) {
 	if q := st.Open(); q != nil {
 		q.Open = false
-		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-			delete(st.Marks, q.SHA) // a closed question does not block a later ask
-		}
+		e.unmarkAsked(st, q.SHA) // a closed question does not block a later ask
 		if !q.Auto {
 			e.edit(q.ID, "This question for "+code(q.SHA)+" is closed: "+why)
 		}
@@ -489,8 +493,9 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	// In the broken state the owner is always asked, also in auto mode.
 	ask := e.Cfg.Mode == config.ModeAsk || st.Broken != nil
 	if m := st.Marks[tip]; m != nil {
-		// No retry in the broken state: a rollback is never tried there.
-		retry := st.Broken == nil && m.Mark == state.MarkFailed && e.Cfg.OnFailure == config.OnFailureRollback && m.Tries < e.Cfg.Limits.MaxFailedTries
+		// In the broken state the last failed commit never gets here: this
+		// one failed before the instance broke, and may be the fix forward.
+		retry := m.Mark == state.MarkFailed && e.retries(st, m)
 		reask := e.reaskOn() && e.reaskDue(m, now)
 		if !retry && !reask {
 			e.Log.Info("the tip was handled before; waiting for a new commit", "sha", tip, "mark", m.Mark)
@@ -712,7 +717,7 @@ func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, 
 			st.Remove(i)
 		}
 		if !reapply {
-			delete(st.Marks, tip)
+			e.unmarkAsked(st, tip)
 		}
 		return "", err
 	}

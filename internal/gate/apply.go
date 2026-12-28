@@ -352,9 +352,7 @@ func (e *Env) ignoreWith(st *state.State, why string, res Result) (Result, error
 			if q.Reapply {
 				e.resendDrift() // the next drift run sends the button again
 			}
-			if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-				delete(st.Marks, q.SHA) // ask again after resume
-			}
+			e.unmarkAsked(st, q.SHA) // ask again after resume
 			e.reply(q.ID, "The tap for "+code(q.SHA)+" was ignored: "+why)
 		}
 		e.Log.Info("approval ignored", "reason", string(res))
@@ -554,26 +552,40 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 }
 
 // retries says whether decide asks again about a SHA with m.Tries failed
-// tries, when its mark is "failed".
+// tries, when its mark is "failed". In the broken state the count does not
+// matter: a run asks only a commit on top of the last failed one, always
+// with a tap, and no rollback is tried.
 func (e *Env) retries(st *state.State, m *state.Mark) bool {
-	return m.Tries > 0 && st.Broken == nil && e.Cfg.OnFailure == config.OnFailureRollback && m.Tries < e.Cfg.Limits.MaxFailedTries
+	if m.Tries == 0 {
+		return false
+	}
+	return st.Broken != nil || (e.Cfg.OnFailure == config.OnFailureRollback && m.Tries < e.Cfg.Limits.MaxFailedTries)
+}
+
+// unmarkAsked takes the mark "asked" away from sha, whose question is gone
+// without a decision, so that a later run may ask it again. A commit that
+// failed before, and that decide asks again for that, gets its mark
+// "failed" back: its tries still count for max_failed_tries. Any other
+// commit keeps no mark, or decide would never ask it again (DESIGN.md
+// section 10, "Tries").
+func (e *Env) unmarkAsked(st *state.State, sha string) {
+	m := st.Marks[sha]
+	switch {
+	case m == nil || m.Mark != state.MarkAsked:
+	case e.retries(st, m):
+		m.Mark = state.MarkFailed
+	default:
+		delete(st.Marks, sha)
+	}
 }
 
 // notStarted ends an Apply that failed with err before in_progress was
 // saved: no command ran. The question is gone and its code is used, so
-// the mark "asked" is removed (else no later run asks this commit again),
+// the mark "asked" goes (else no later run asks this commit again),
 // and the owner is told. It never applies: that needs a new question and
 // a new tap (in mode = "auto", a new run). It returns err.
 func (e *Env) notStarted(st *state.State, q state.Question, err error) error {
-	if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-		if e.retries(st, m) {
-			// It failed before: decide asks it again by this mark, and
-			// its tries still count for max_failed_tries.
-			m.Mark = state.MarkFailed
-		} else {
-			delete(st.Marks, q.SHA)
-		}
-	}
+	e.unmarkAsked(st, q.SHA)
 	next := "The next run asks again, with a new question."
 	switch open := st.Open(); {
 	case q.Reapply:
@@ -742,9 +754,7 @@ func (e *Env) finishRollback(ctx context.Context, st *state.State, qid int64, sh
 // open one in the chat.
 func (e *Env) dropQuestions(st *state.State, why string) {
 	for _, q := range st.Questions {
-		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-			delete(st.Marks, q.SHA)
-		}
+		e.unmarkAsked(st, q.SHA)
 		if q.Open && !q.Auto {
 			e.edit(q.ID, "This question for "+code(q.SHA)+" is closed: "+why)
 		}
