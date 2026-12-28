@@ -34,6 +34,7 @@ import (
 	"github.com/code6x/pullgate/internal/recipe/recipetest"
 	"github.com/code6x/pullgate/internal/selfupdate"
 	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram/faketg"
 	"github.com/code6x/pullgate/internal/testgit"
 )
@@ -61,6 +62,7 @@ func (s *syncBuffer) String() string {
 // fromRepoHost is a new host with the real doctor. Users, systemctl and
 // the probe of the git host are fakes, because the test is not root.
 type fromRepoHost struct {
+	lockWait                  time.Duration // of bootstrap; 0 is its default
 	t                         *testing.T
 	base, etc, state, spool   string
 	units, lib, user, group   string
@@ -267,6 +269,7 @@ func (h *fromRepoHost) run(pair int64, args ...string) (string, error) {
 	units := map[string]string{"pullgate-listen.service": "listen\n", "pullgate-run@.timer": "timer\n"}
 	enable := []string{"pullgate-listen.service", "pullgate-run@NAME.timer"}
 	o.Setup = &bootstrap.Setup{
+		LockWait: h.lockWait,
 		StateDir: h.state, SpoolDir: h.spool, UnitDir: h.units, UID: uid, Units: units, Enable: enable, ListenerUser: h.user,
 		UserExists: func(n string) bool { return h.users[n] },
 		AddUser:    func(_ context.Context, n string) error { h.users[n] = true; return nil },
@@ -588,6 +591,43 @@ func TestBootstrapFromRepoKeepsTheRecord(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(h.base, "setup-ran")); !bytes.Equal(b, setups) {
 		t.Errorf("the setup ran again: %s", b)
+	}
+}
+
+// TestBootstrapFromRepoWaitsForTheRecipeLock: another program sets up the
+// recipe of the instance now. The setup does not run next to it, and when the
+// wait ends, the error says who it is.
+func TestBootstrapFromRepoWaitsForTheRecipeLock(t *testing.T) {
+	h := newFromRepoHost(t)
+	h.lockWait = 300 * time.Millisecond
+	var lock *os.File
+	h.onProbe = func() { // after the fetch, before the setup
+		h.onProbe = nil
+		d := filepath.Join(h.state, "_recipe", "example-app")
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Error(err)
+		}
+		var err error
+		if lock, err = (state.Dir{Path: d}).Lock(false); err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := lock.WriteString("pullgate bootstrap (process 1)"); err != nil {
+			t.Error(err)
+		}
+	}
+	out, err := h.run(owner)
+	if !errors.Is(err, bootstrap.ErrRecipeBusy) || !strings.Contains(err.Error(), "pullgate bootstrap (process 1) holds") {
+		t.Fatalf("got %v\n%s", err, out)
+	}
+	if b, err := os.ReadFile(filepath.Join(h.base, "setup-ran")); err == nil {
+		t.Fatalf("the setup ran: %s", b)
+	}
+	if _, err := os.Lstat(recipe.RecordPath(h.etc, "example-app")); err == nil {
+		t.Fatal("a record was written")
+	}
+	if err := lock.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 

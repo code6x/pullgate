@@ -136,7 +136,7 @@ func (o *Options) locals() error {
 
 // readRecord is the text of NAME.recipe, or nil when there is none.
 func readRecord(etc, name string) ([]byte, error) {
-	b, err := os.ReadFile(recipe.RecordPath(etc, name)) //nolint:gosec // root's own config folder
+	b, err := os.ReadFile(recipe.RecordPath(etc, name))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
