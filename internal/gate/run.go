@@ -113,14 +113,10 @@ func (e *Env) expire(st *state.State) {
 // mark, so the next run asks again, and it returns true.
 func (e *Env) markExpired(st *state.State, q state.Question, now time.Time) bool {
 	again := e.Asleep != nil && !now.Before(q.Expires) && !q.Reapply && e.Asleep(q.Expires)
-	if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-		if again && e.retries(st, m) {
-			m.Mark = state.MarkFailed // keeps the count of the failed tries
-		} else if again {
-			delete(st.Marks, q.SHA)
-		} else {
-			st.SetMark(q.SHA, state.MarkExpired, now)
-		}
+	if again {
+		e.unmarkAsked(st, q.SHA)
+	} else if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
+		st.SetMark(q.SHA, state.MarkExpired, now)
 	}
 	return again
 }
@@ -128,9 +124,7 @@ func (e *Env) markExpired(st *state.State, q state.Question, now time.Time) bool
 func (e *Env) closeOpen(st *state.State, why string) {
 	if q := st.Open(); q != nil {
 		q.Open = false
-		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-			delete(st.Marks, q.SHA) // a closed question does not block a later ask
-		}
+		e.unmarkAsked(st, q.SHA) // a closed question does not block a later ask
 		if !q.Auto {
 			e.edit(q.ID, "This question for "+code(q.SHA)+" is closed: "+why)
 		}
@@ -712,7 +706,7 @@ func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, 
 			st.Remove(i)
 		}
 		if !reapply {
-			delete(st.Marks, tip)
+			e.unmarkAsked(st, tip)
 		}
 		return "", err
 	}
