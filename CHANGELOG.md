@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.20.0](https://github.com/code6x/pullgate/compare/v0.19.2...v0.20.0) (2026-12-28)
+
+
+### Features
+
+* an update asks the new version first if it reads the configs of the host ([#283](https://github.com/code6x/pullgate/issues/283)) ([c28532d](https://github.com/code6x/pullgate/commit/c28532d5ff786151f8154e5d2d150fe6f5bacf45))
+* check the config of a host in a folder of its repo ([#263](https://github.com/code6x/pullgate/issues/263)) ([e7e4ee1](https://github.com/code6x/pullgate/commit/e7e4ee1eefa25d3a5ec936f8a30b9b214f4dffc3))
+* compare two folders of a host key by key (pullgate config diff) ([#265](https://github.com/code6x/pullgate/issues/265)) ([d69af03](https://github.com/code6x/pullgate/commit/d69af039c66a39db31ead3969a8feb196c073862))
+* **macos:** the notice of a new release, and /update with a tap ([#282](https://github.com/code6x/pullgate/issues/282)) ([43a0d62](https://github.com/code6x/pullgate/commit/43a0d62241be2ecb68d008f1970a6d7c48f08522))
+* set up a host from a folder of its repo (bootstrap --from-repo) ([#264](https://github.com/code6x/pullgate/issues/264)) ([92a789f](https://github.com/code6x/pullgate/commit/92a789f14dd51ab4a7a4330cce9f244565dac180))
+
+
+### Bug Fixes
+
+* /add and /reboot read who may approve under the lock of the updates ([#287](https://github.com/code6x/pullgate/issues/287)) ([2fce9fa](https://github.com/code6x/pullgate/commit/2fce9fa447fe110f5990b53b37a8ace246bf4b43))
+* an old ssh no longer writes into the known hosts file of an instance ([#278](https://github.com/code6x/pullgate/issues/278)) ([7f49d37](https://github.com/code6x/pullgate/commit/7f49d3707ce5c32f2c7163b42354e614b7a035a0))
+
+
+### Documentation
+
+* AGENTS.md names the update code that Windows and macOS share ([#284](https://github.com/code6x/pullgate/issues/284)) ([6760739](https://github.com/code6x/pullgate/commit/6760739e1407f980098fd2dc59f9556f1578874c))
+* macOS 10.15 is tested, and how to build git there ([#275](https://github.com/code6x/pullgate/issues/275)) ([adf4812](https://github.com/code6x/pullgate/commit/adf481245d20ebe475b70708c6ea991f693a39f4))
+* the host folder in AGENTS.md ([#266](https://github.com/code6x/pullgate/issues/266)) ([8b3ecbb](https://github.com/code6x/pullgate/commit/8b3ecbb7bb2b1e7d5f2bdc4c4ca63aef37dd7fbd))
+
 ## [0.19.2](https://github.com/code6x/pullgate/compare/v0.19.1...v0.19.2) (2026-12-26)
 
 
