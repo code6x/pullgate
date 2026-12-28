@@ -99,8 +99,9 @@ goes into core and what goes into a recipe.
     passkey on the host; `pullgate approver pair` and `remove`.
   - `internal/selfupdate/` - `pullgate update`: the notice of a new release,
     `/update`, and the install with its units (DESIGN.md section 15). On
-    Windows, the checks and the swap with the update task
-    (`*_windows.go`; DESIGN.md, "Windows").
+    Windows and macOS, the checks and the swap with the update task or
+    job (`install_task.go`, `platform_task.go`; DESIGN.md, "Windows" and
+    "macOS").
   - `internal/winsecure/` - Windows: the ACL checks of files, and the
     one-time account of check and summary (DESIGN.md, "Windows").
   - `internal/add/` - `pullgate add`: `/add` with a tap, the request
