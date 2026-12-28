@@ -216,6 +216,79 @@ func TestTwoUpdatesAtTheSameTime(t *testing.T) {
 	f.oneVersion("1.2.4")
 }
 
+// TestUseGoesOnAfterABootstrap: recipe use, as an apply calls it, comes while
+// a bootstrap runs the setup. It waits, and then installs its version.
+func TestUseGoesOnAfterABootstrap(t *testing.T) {
+	f := newSlowFx(t)
+	if _, err := f.o.Fetcher.Fetch(context.Background(), strings.ReplaceAll(f.url, "1.2.3", "1.2.4")); err != nil {
+		t.Fatal(err)
+	}
+	f.touch("slow")
+	boot, use := make(chan error, 1), make(chan error, 1)
+	go func() { boot <- Run(context.Background(), f.o) }()
+	f.waitFor("the setup", func() bool { return strings.HasSuffix(f.setups(), "start 1.2.3") })
+	go func() { use <- f.update("1.2.4", true, false) }()
+	f.waitFor("the wait", func() bool { return strings.Contains(f.out.String(), "waiting for ") })
+	f.touch("go")
+	if err := wait(t, boot); err != nil {
+		t.Fatalf("bootstrap: %v", err)
+	}
+	if err := wait(t, use); err != nil {
+		t.Fatalf("recipe use: %v", err)
+	}
+	f.oneVersion("1.2.4")
+}
+
+// TestSetupKeepsTheLockOfAKilledBootstrap: the kernel closes the files of a
+// killed bootstrap, but a setup that goes on keeps the lock to its end. After
+// a normal end, a daemon that the setup started does not keep it.
+func TestSetupKeepsTheLockOfAKilledBootstrap(t *testing.T) {
+	f := newSlowFx(t)
+	ctx := context.Background()
+	busy := func() bool {
+		free, err := (&Options{Setup: f.o.Setup, Out: &syncBuf{}}).lockRecipes(ctx, 0, "config-repo")
+		if err == nil {
+			free()
+		}
+		return errors.Is(err, ErrRecipeBusy)
+	}
+	// A setup with a process that goes on until the file "go" is there.
+	script := "#!/bin/sh\ncd \"$PULLGATE_RECIPE_DIR/../../../..\" || exit 1\n(while [ ! -e go ]; do sleep 0.05; done) >/dev/null 2>&1 &\n"
+	if err := os.WriteFile(filepath.Join(f.dir("1.2.3"), "daemon.sh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.touch("go") })
+	rr := &recipeRun{dir: f.dir("1.2.3"), picks: map[string]*recipe.Instance{"config-repo": {Setup: []string{"daemon.sh"}}}}
+	setup := func() (free func()) {
+		t.Helper()
+		free, err := f.o.lockRecipes(ctx, 0, "config-repo")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.o.runSetup(ctx, "config-repo", rr); err != nil {
+			t.Fatal(err)
+		}
+		return free
+	}
+	setup()
+	if err := f.o.recipeLock["config-repo"].Close(); err != nil { // as a kill does, with no free
+		t.Fatal(err)
+	}
+	if !busy() {
+		t.Fatal("the lock is free while the setup of a killed bootstrap runs")
+	}
+	f.touch("go")
+	f.waitFor("a free lock after the end of the setup", func() bool { return !busy() })
+
+	if err := os.Remove(f.file("go")); err != nil {
+		t.Fatal(err)
+	}
+	setup()()
+	if busy() {
+		t.Fatal("a daemon of the setup keeps the lock")
+	}
+}
+
 // TestReplaceHoldsTheRecipeLockToItsEnd: when a replace fails after its
 // writes, the old record goes back under the same lock.
 func TestReplaceHoldsTheRecipeLockToItsEnd(t *testing.T) {

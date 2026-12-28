@@ -44,13 +44,20 @@ var ErrRecipeBusy = errors.New("another program sets up its recipe now")
 // free lets every lock go; it is safe to call it again. Without Setup (tests
 // of the other steps) there is no lock.
 func (o *Options) lockRecipes(ctx context.Context, wait time.Duration, names ...string) (free func(), err error) {
-	var held []*os.File
+	held := map[string]*os.File{}
 	free = func() {
-		for _, f := range held {
+		for n, f := range held {
 			_ = f.Truncate(0)
+			// Not only a close: a daemon that the setup started may still
+			// have the file open (runSetup).
+			_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 			_ = f.Close()
+			delete(held, n)
+			delete(o.recipeLock, n)
 		}
-		held = nil
+	}
+	if o.recipeLock == nil {
+		o.recipeLock = map[string]*os.File{}
 	}
 	if o.Setup == nil {
 		return free, nil
@@ -62,7 +69,7 @@ func (o *Options) lockRecipes(ctx context.Context, wait time.Duration, names ...
 			free()
 			return func() {}, err
 		}
-		held = append(held, f)
+		held[n], o.recipeLock[n] = f, f
 	}
 	return free, nil
 }
@@ -92,7 +99,7 @@ func (o *Options) lockRecipe(ctx context.Context, name string, wait time.Duratio
 			return nil, fmt.Errorf("the lock %s: %w. Nothing more was written. Fix: it must be a file of root, not a link; when nothing of pullgate runs, remove it", file, err)
 		}
 		if !time.Now().Before(until) {
-			return nil, fmt.Errorf("instance %s: %w: %s holds %s, and it did not end in %s. Nothing more was written. Fix: wait until it ends (ps aux | grep pullgate), then run %s again", name, ErrRecipeBusy, holder(file), file, wait, command)
+			return nil, fmt.Errorf("instance %s: %w: %s holds %s, and it did not end in %s. Nothing more was written. Fix: wait until it ends (ps aux | grep -e pullgate -e recipes; the setup of a recipe may go on when its pullgate was killed), then run %s again", name, ErrRecipeBusy, holder(file), file, wait, command)
 		}
 		if !said {
 			o.say("Instance %s: waiting for %s: %s sets up its recipe now…", name, file, holder(file))

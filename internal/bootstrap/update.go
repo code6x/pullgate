@@ -53,6 +53,20 @@ func (u *Update) Run(ctx context.Context) error {
 		return fmt.Errorf("%q is not an instance name", u.Name)
 	}
 	u.Setup.noteInstalled()
+	free := func() {}
+	defer func() { free() }()
+	lock := func() (err error) {
+		o := &Options{Setup: u.Setup, Out: u.Out}
+		free, err = o.lockRecipes(ctx, o.lockWait(DefaultRecipeWait), u.Name)
+		return err
+	}
+	if u.Use {
+		// It downloads nothing, so it can hold the lock from its first look:
+		// after a wait it goes on from what the other program wrote.
+		if err := lock(); err != nil {
+			return err
+		}
+	}
 	rp := recipe.RecordPath(u.EtcDir, u.Name)
 	rec, err := recipe.ReadInstanceRecord(rp)
 	if err != nil {
@@ -126,11 +140,11 @@ func (u *Update) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	free, err := o.lockRecipes(ctx, o.lockWait(DefaultRecipeWait), u.Name)
-	if err != nil {
-		return err
+	if !u.Use {
+		if err := lock(); err != nil {
+			return err
+		}
 	}
-	defer free()
 	write := func() error { return u.write(o, c.Path, rp, rec, src, rr) }
 	if config.HostConfigOff() != nil {
 		// No config instance writes these files. So it does not take the lock

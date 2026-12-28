@@ -148,6 +148,7 @@ type Options struct {
 	undo     *undo
 	// freeRecipes lets the recipe locks of this run go.
 	freeRecipes func()
+	recipeLock  map[string]*os.File // the recipe locks that this run holds, by instance
 	// Probe replaces git ls-remote in tests (a fake git host that checks
 	// the key); nil is the real one.
 	Probe func(ctx context.Context, url, branch, key, knownHosts string) error

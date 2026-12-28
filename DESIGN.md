@@ -2518,7 +2518,9 @@ a manager and of `/add`), `bootstrap --from-repo`, `recipe update` and `recipe
 use`. Under it, and before the setup, bootstrap looks again if the record is
 still the one that it read at its start. So the setup of an older version never
 runs next to, or after, the install of a newer one, and `NAME.toml` and
-`NAME.recipe` always name one version. A replace (section 34) keeps it until it
+`NAME.recipe` always name one version. The setup gets the lock file as an open
+file: when bootstrap is killed and its setup goes on, the lock stays busy until
+that setup ends. A replace (section 34) keeps it until it
 is done or the old config and record are back.
 
 Bootstrap waits at most 15 minutes for it, `recipe update` and `recipe use` at
@@ -3071,7 +3073,9 @@ Both run as root, on an instance that has a record `NAME.recipe`
   `NAME.recipe` with what they read at the start. When one of them changed, they
   write nothing and say so. They hold the recipe lock (section 17) from the
   compare to the last write, so of two updates at the same time one writes both
-  files, and the other one says that they changed. They do not take the lock of the
+  files, and the other one says that they changed. `use` downloads nothing, so it
+  takes the lock before it reads the two files: after a wait it goes on from what
+  the other program wrote. They do not take the lock of the
   updates: `pullgate update` holds it while it waits for the network, and an `apply`
   that calls them has a time limit. Only when the config instance (section 38) is
   switched on, they compare and write both files in one hold of that lock, also

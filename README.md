@@ -825,7 +825,9 @@ itself: `pullgate recipe fetch URL` (the last line it prints is the new
 folder), run what you need from there, then `pullgate recipe use NAME
 X.Y.Z`. Both are safe while the `apply` holds the instance lock. When a
 bootstrap of the same instance runs, `recipe use` waits for it, at most 5
-minutes, then it fails and names it. The new
+minutes, then it fails and names it. `recipe update` waits too, but when the
+bootstrap changed the config or the record meanwhile, it writes nothing and says
+to run it again. The new
 config counts from the next run. `recipe use` of the version in use does
 nothing, so an `apply` that runs again does not fail.
 

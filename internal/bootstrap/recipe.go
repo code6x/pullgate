@@ -551,6 +551,11 @@ func (o *Options) runSetup(ctx context.Context, name string, rr *recipeRun) erro
 	cmd.Env = []string{"PATH=" + recipe.SearchPath, "LC_ALL=C", "PULLGATE_INSTANCE=" + name, "PULLGATE_RECIPE_DIR=" + rr.dir}
 	cmd.Dir = rr.dir
 	cmd.Stdout, cmd.Stderr = o.Out, o.Out
+	if f := o.recipeLock[name]; f != nil {
+		// When this program is killed, the setup may go on. Then it still
+		// has the recipe lock, and no other setup starts next to it.
+		cmd.ExtraFiles = []*os.File{f}
+	}
 	// A child it leaves behind is killed with it at the timeout.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
