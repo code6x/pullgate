@@ -342,9 +342,13 @@ func (r *Rebooter) rights(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return err
 		}
+		r.tellBusy()
 		return fmt.Errorf("waited %s for the lock of the updates, so who may approve is not read. This start did nothing, and nothing was rebooted; the requests and taps are kept for the next start of pullgate-reboot.service: %w", durText(wait), err)
 	}
 	defer func() { _ = lock.Close() }()
+	if err := (state.Dir{Path: r.Dir()}).ForgetLock(); err != nil {
+		r.Log.Error("the record of a busy lock", "err", err)
+	}
 	if r.Still != nil {
 		if err := r.Still(); err != nil {
 			return err
@@ -352,6 +356,39 @@ func (r *Rebooter) rights(ctx context.Context) error {
 	}
 	r.reload()
 	return r.refuseChannels()
+}
+
+// tellBusy tells the owner that this start did nothing, when a tap or a
+// request waits: at most once for each question (state.TellLock). It takes
+// nothing, and a refused channel gets nothing.
+func (r *Rebooter) tellBusy() {
+	now := *r
+	if r.BadChannels != nil && r.Cfg != nil {
+		bad := r.BadChannels(r.Cfg)
+		now.Channels = slices.DeleteFunc(slices.Clone(r.Channels), func(c Channel) bool { return bad[c.Name] != nil })
+	}
+	if len(now.outChans()) == 0 {
+		return
+	}
+	request := slices.ContainsFunc(now.Channels, func(c Channel) bool { return c.Spool.HasCheck() })
+	id := int64(0)
+	if slices.ContainsFunc(now.Channels, func(c Channel) bool { return c.Spool.HasInbox() }) {
+		if st, err := r.load(); err != nil {
+			r.Log.Error("the open question is not known", "err", err)
+		} else if st.Question != nil {
+			id = st.Question.ID
+		}
+	}
+	tap, req, err := state.Dir{Path: r.Dir()}.TellLock(id, request)
+	text := state.LockBusyText("Nothing was done, and the host was not rebooted.")
+	switch {
+	case err != nil:
+		r.Log.Error("the owner is not told that the lock is busy", "err", err)
+	case tap:
+		now.reply(id, text)
+	case req:
+		now.notice(text)
+	}
 }
 
 // reload reads Cfg and Level again. The caller holds the lock of the

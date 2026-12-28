@@ -378,6 +378,9 @@ func (a *Adder) rights(ctx context.Context) (dropped int, err error) {
 		return 0, err
 	}
 	defer func() { _ = lock.Close() }()
+	if err := (state.Dir{Path: a.Dir()}).ForgetLock(); err != nil {
+		a.Log.Error("the record of a busy lock", "err", err)
+	}
 	if a.replaced(a.installed) {
 		return 0, errOld
 	}
@@ -411,9 +414,46 @@ func (a *Adder) lockUpdates(ctx context.Context) (*os.File, error) {
 		a.Log.Warn("waiting for the lock of the updates", "why", err)
 	})
 	if err != nil && ctx.Err() == nil {
+		a.tellBusy()
 		err = fmt.Errorf("waited %s for the lock of the updates, so who may approve is not read. Nothing was added; the requests and taps are kept for the next start of pullgate-add.service: %w", wait, err)
 	}
 	return lock, err
+}
+
+// tellBusy tells the owner that this start did nothing, when a tap or a
+// request waits: at most once for each question (state.TellLock). It takes
+// nothing, and a refused channel gets nothing.
+func (a *Adder) tellBusy() {
+	now := *a
+	if a.BadChannels != nil && a.Cfg != nil {
+		bad := a.BadChannels(a.Cfg)
+		now.Channels = slices.DeleteFunc(slices.Clone(a.Channels), func(c Channel) bool { return bad[c.Name] != nil })
+	}
+	if len(now.outChans()) == 0 {
+		return
+	}
+	request := slices.ContainsFunc(now.Channels, func(c Channel) bool { return c.Spool.HasCheck() })
+	var q *Question
+	if slices.ContainsFunc(now.Channels, func(c Channel) bool { return c.Spool.HasInbox() }) {
+		if st, err := a.load(); err != nil {
+			a.Log.Error("the open question is not known", "err", err)
+		} else {
+			q = st.Question
+		}
+	}
+	id := int64(0)
+	if q != nil {
+		id = q.ID
+	}
+	tap, req, err := state.Dir{Path: a.Dir()}.TellLock(id, request)
+	switch {
+	case err != nil:
+		a.Log.Error("the owner is not told that the lock is busy", "err", err)
+	case tap:
+		now.reply(q, state.LockBusyText(q.nothing()))
+	case req:
+		now.notice(state.LockBusyText("Nothing was done."))
+	}
 }
 
 // refuseChannels looks at the plugin of every channel, under the lock

@@ -2321,6 +2321,14 @@ The run unit sets `MemoryDenyWriteExecute=yes`, which also holds for
 `check` and `summary`. A command that needs a JIT (for example Node.js) does
 not work there.
 
+### `/add` or `/reboot` says that another change still runs
+
+Then root could not get the lock of the updates in time, and did nothing. Your
+tap is kept, and pullgate tries again by itself. When nothing comes, run
+`pullgate doctor` as root: the line "lock of the updates" says when a change of
+the host's config was cut off, or when others can write the folder of the lock,
+each with the fix. An update or a bootstrap that takes long is no problem.
+
 ### The versions of git and systemd
 
 `pullgate doctor` has one line for each. `/doctor` in Telegram shows a
