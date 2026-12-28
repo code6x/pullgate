@@ -113,9 +113,12 @@ func (e *Env) expire(st *state.State) {
 // mark, so the next run asks again, and it returns true.
 func (e *Env) markExpired(st *state.State, q state.Question, now time.Time) bool {
 	again := e.Asleep != nil && !now.Before(q.Expires) && !q.Reapply && e.Asleep(q.Expires)
+	if askedAnew(st, q) {
+		return again // the mark is of the newer question
+	}
 	if again {
 		e.unmarkAsked(st, q.SHA)
-	} else if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked && !askedAnew(st, q) {
+	} else if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
 		st.SetMark(q.SHA, state.MarkExpired, now)
 	}
 	return again

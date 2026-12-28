@@ -165,7 +165,13 @@ func TestFailedCommitIsAFixForward(t *testing.T) {
 // TestExpiredOldQuestionKeepsTheMarkOfTheNew: the older question of a
 // commit expires while a newer one for the same commit is open.
 func TestExpiredOldQuestionKeepsTheMarkOfTheNew(t *testing.T) {
+	t.Run("awake", func(t *testing.T) { expiredOldQuestion(t, false) })
+	t.Run("the host slept", func(t *testing.T) { expiredOldQuestion(t, true) })
+}
+
+func expiredOldQuestion(t *testing.T, asleep bool) {
 	f := newFixture(t, "", "")
+	f.env.Asleep = func(time.Time) bool { return asleep }
 	b := f.commit("b", "one", nil)
 	f.askFor()
 	f.now = f.now.Add(time.Hour)

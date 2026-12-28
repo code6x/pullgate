@@ -1120,9 +1120,10 @@ starts (code6x/pullgate#286). It starts again only here:
 - After a good apply: all marks go.
 - When a person asks again: `--ask-again`, or `/ask_again` for an open or
   expired question.
-- When `run` or `apply` closes a question and the config does not allow
-  another try any more (`on_failure` or `max_failed_tries` was changed while
-  the question was open): the commit is asked again as a new one.
+- When `run` or `apply` closes a question of a commit that has no try left:
+  `on_failure` or `max_failed_tries` was changed while the question was open,
+  or root ended the broken state (`--resume`) in that time. The commit is
+  asked again as a new one.
 - When the state file is full: it keeps the marks of the 500 newest commits.
 
 In the broken state (below) the count stays, but it does not matter: a
