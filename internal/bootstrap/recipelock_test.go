@@ -101,6 +101,8 @@ func newSlowFx(t *testing.T) *slowFx {
 	if err := Run(context.Background(), f.o); err != nil {
 		t.Fatalf("bootstrap: %v\n%s", err, f.out.String())
 	}
+	// The next bootstrap writes another time into the record.
+	f.o.Now = func() time.Time { return time.Now().Add(time.Hour) }
 	for _, v := range []string{"1.2.4", "1.2.5"} {
 		f.rel.Publish(v, "example_"+v+"_recipe.tar.gz", recipetest.Tarball(t, slowSetup(v)))
 	}

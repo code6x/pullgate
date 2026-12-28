@@ -2520,7 +2520,8 @@ still the one that it read at its start. So the setup of an older version never
 runs next to, or after, the install of a newer one, and `NAME.toml` and
 `NAME.recipe` always name one version. The setup gets the lock file as an open
 file: when bootstrap is killed and its setup goes on, the lock stays busy until
-that setup ends. A replace (section 34) keeps it until it
+that setup ends, and every process that it started and that still has the file
+open. A replace (section 34) keeps it until it
 is done or the old config and record are back.
 
 Bootstrap waits at most 15 minutes for it, `recipe update` and `recipe use` at
