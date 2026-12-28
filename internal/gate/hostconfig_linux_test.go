@@ -307,7 +307,7 @@ func TestConfigInstanceHealthFails(t *testing.T) {
 // no more tries than max_failed_tries.
 func TestConfigInstanceKeepsTheTries(t *testing.T) {
 	f := newConfigFix(t)
-	r := testgit.New(t)
+	r := testgit.NewAt(t, testgit.PlainDir(t))
 	other := strings.Replace(f.files["other.toml"], f.r.Bare, r.Bare, 1)
 	other = "mode = \"auto\"\non_failure = \"rollback\"\n" + other + "\n[limits]\nmax_failed_tries = 2\n"
 	f.files["other.toml"] = other

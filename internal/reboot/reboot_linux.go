@@ -730,7 +730,7 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who strin
 		if serr := r.save(st); serr != nil {
 			return "", serr
 		}
-		r.reply(q.ID, "⚠ The reboot command failed: "+message.Reason(err.Error())+". Nothing was rebooted. Fix: check reboot.command in listener.toml, and run "+shownCommand(argv)+" as root to see why.")
+		r.reply(q.ID, "⚠ The reboot command failed: "+message.Reason(err.Error())+". Nothing was rebooted. Fix: check reboot.command in listener.toml, and run it as root to see why. Its words, quoted (do not paste them into a shell): "+shownCommand(argv))
 		return ResFailed, nil
 	}
 	// The host goes down: systemd stops this unit (ctx ends). Keep the

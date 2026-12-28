@@ -67,6 +67,9 @@ func TestOnlyTestsSwitchTheConfigInstanceOn(t *testing.T) {
 			return err
 		}
 		rel = filepath.ToSlash(rel)
+		if slices.Contains(b, 0) {
+			return nil // a program that somebody built here, such as config.test: no source
+		}
 		if strings.Contains(string(b), switchTag) {
 			tag = append(tag, rel)
 		}
