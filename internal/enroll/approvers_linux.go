@@ -108,6 +108,7 @@ type Pair struct {
 	// under the lock of the updates.
 	Record  func(channel, id string) error
 	Command string
+	Still   Still
 }
 
 // PairTTL is how long a pairing code works.
@@ -188,7 +189,7 @@ func (p *Pair) Run(ctx context.Context) (err error) {
 	}
 	id := strconv.FormatInt(user, 10)
 	if p.Record != nil {
-		return withLock(p.StateDir, func() error { return p.Record(ch.Name, id) })
+		return withLock(p.StateDir, p.Still, func() error { return p.Record(ch.Name, id) })
 	}
 	if a, ok := l.ApproverFor(ch.Name, id); ok {
 		return fmt.Errorf("this Telegram user is the approver %s of the channel %s already. Nothing was written. Fix: to rename them, run pullgate approver remove %s --channel %s first; else pair another person", a.Name, ch.Name, a.Name, ch.Name)
@@ -202,7 +203,7 @@ func (p *Pair) Run(ctx context.Context) (err error) {
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
-	if err := withLock(p.StateDir, func() error { return writeChecked(p.Path, p.StateDir, p.UID, loaded, text+block, nil) }); err != nil {
+	if err := withLock(p.StateDir, p.Still, func() error { return writeChecked(p.Path, p.StateDir, p.UID, loaded, text+block, nil) }); err != nil {
 		return err
 	}
 	p.say("Paired %s on the channel %s. Wrote the [[approver]] to %s.", p.Name, ch.Name, p.Path)
@@ -287,6 +288,7 @@ type Remove struct {
 	UID       uint32
 	Out       io.Writer
 	Systemctl Systemctl
+	Still     Still
 }
 
 // The keys that a removed table may hold. A table with any other key is
@@ -378,7 +380,7 @@ func (r *Remove) Run(ctx context.Context) error {
 		lost = lostFlags(l, nl)
 		return r.stillApprovable(l, nl)
 	}
-	if err := withLock(r.StateDir, func() error { return writeChecked(r.Path, r.StateDir, r.UID, loaded, text, verify) }); err != nil {
+	if err := withLock(r.StateDir, r.Still, func() error { return writeChecked(r.Path, r.StateDir, r.UID, loaded, text, verify) }); err != nil {
 		// The file may be replaced although a later step failed: then
 		// the channels must still get the new list.
 		if now, rerr := os.ReadFile(r.Path); rerr == nil && !bytes.Equal(now, loaded) {

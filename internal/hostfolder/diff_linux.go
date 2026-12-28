@@ -47,6 +47,39 @@ func (c Change) Line() string {
 	return fmt.Sprintf("%s %s: %s → %s", mark, at, c.Old, c.New)
 }
 
+// Field is the key without the elements of the table arrays: of
+// approver["owner" on "telegram"].id it is approver.id. The order of an array
+// has the name of the array.
+func (c Change) Field() string {
+	var out strings.Builder
+	quoted, inside := false, false
+	key := strings.TrimSuffix(c.Key, " (order)")
+	for i := 0; i < len(key); i++ {
+		b := key[i]
+		if quoted && b == '\\' && i+1 < len(key) { // a value of strconv.Quote
+			if !inside {
+				out.WriteString(key[i : i+2])
+			}
+			i++
+			continue
+		}
+		switch {
+		case b == '"':
+			quoted = !quoted
+		case b == '[' && !quoted:
+			inside = true
+			continue
+		case b == ']' && !quoted:
+			inside = false
+			continue
+		}
+		if !inside {
+			out.WriteByte(b)
+		}
+	}
+	return out.String()
+}
+
 // harmless are the keys of NAME.toml that do not guard the gate. Every
 // other key does, also one that a later version adds: a key that is
 // missing here is marked, never the other way round. A bump of the version

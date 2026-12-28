@@ -301,3 +301,34 @@ func TestAcceptErrorsNameTheCommand(t *testing.T) {
 		t.Fatal("the baseline changed")
 	}
 }
+
+// An update replaced the program while the person read the settings: the old
+// version records nothing.
+func TestAcceptAfterAnUpdate(t *testing.T) {
+	f := newAcceptFx(t)
+	f.toPrivate()
+	dir := t.TempDir()
+	installed, next := filepath.Join(dir, "pullgate"), filepath.Join(dir, ".next")
+	for _, p := range []string{installed, next} {
+		if err := os.WriteFile(p, nil, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self, err := os.Stat(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.a.Binary, f.a.Self = installed, self
+	f.a.In = &changeOnRead{do: func() {
+		if err := os.Rename(next, installed); err != nil {
+			t.Error(err)
+		}
+	}, r: strings.NewReader("yes\n")}
+	before := f.entries()["listener.toml"]
+	if err := f.a.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "an update replaced") || !strings.Contains(err.Error(), "run "+AcceptCommand+" again") {
+		t.Fatalf("got %v", err)
+	}
+	if f.entries()["listener.toml"] != before {
+		t.Fatal("recorded")
+	}
+}

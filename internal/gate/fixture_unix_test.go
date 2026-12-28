@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/config/configtest"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/testgit"
@@ -24,6 +25,7 @@ import (
 func TestMain(m *testing.M) {
 	syscall.Umask(0o077)
 	if os.Getenv("PG_HOSTCONFIG") == "1" {
+		_ = configtest.ConfigInstance()
 		os.Exit(hostConfigMain(os.Args[1:]))
 	}
 	os.Exit(m.Run())
@@ -58,7 +60,13 @@ func newFixture(t *testing.T, top, sections string) *fixture {
 // one repo: each has its own state, spool and scripts.
 func newFixtureOn(t *testing.T, r *testgit.Remote, n, dir, top, sections string) *fixture {
 	t.Helper()
-	f := &fixture{t: t, r: r, base: testgit.PrivateDir(t), now: time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC), name: n, dir: dir}
+	return newFixtureIn(t, testgit.PrivateDir(t), r, n, dir, top, sections)
+}
+
+// newFixtureIn is newFixtureOn in the folder base.
+func newFixtureIn(t *testing.T, base string, r *testgit.Remote, n, dir, top, sections string) *fixture {
+	t.Helper()
+	f := &fixture{t: t, r: r, base: base, now: time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC), name: n, dir: dir}
 	f.ctrl = filepath.Join(f.base, "ctrl")
 	f.cfg = filepath.Join(f.base, "etc")
 	for _, d := range []string{f.ctrl, f.cfg, filepath.Join(f.base, "bin"), filepath.Join(f.base, "state"), filepath.Join(f.base, "spool")} {

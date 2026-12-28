@@ -72,6 +72,9 @@ func (a *Adder) oldInstance(r *Request) (*config.Instance, []byte, string) {
 	if err != nil {
 		return no("the config " + p + " is not valid or not safe. Fix: run pullgate doctor " + r.Name + " as root to see why")
 	}
+	if c.Config != nil {
+		return no(r.Name + " is the config instance of this host ([config]): a recipe cannot take its place. Fix: as root on the host, change " + p + " by hand, and remove this request file")
+	}
 	b, err := readBounded(p, maxConfig)
 	if err != nil {
 		return no("the config " + p + " cannot be read: " + err.Error())
@@ -157,6 +160,10 @@ func (a *Adder) busy(name string) string {
 // owner hears it once for each content of the request, and after /add.
 func (a *Adder) waits(st *State, f *File, look bool) bool {
 	n := f.Request.Name
+	if c, err := config.Load(a.ConfigDir, n, a.UID); err == nil && c.Config != nil {
+		delete(st.Waiting, n)
+		return false // oldInstance refuses it now: no question comes later
+	}
 	why := a.busy(n)
 	if r := st.Replacing; r != nil {
 		why = "the replace of " + r.Name + " was cut off, and a run of it holds its lock"
@@ -426,7 +433,7 @@ func (a *Adder) replaceLines(f *File, pv *bootstrap.Preview, old *config.Instanc
 	lines := []string{
 		"⚠ replace <b>" + esc(r.Name) + "</b>: " + esc(src.Slug()) + " v" + esc(src.Version) + " (its setup and apply run as root)",
 		"Recipe: " + full(r.Recipe),
-		"File: " + message.Code(src.File) + ", SHA-256 " + message.Code(pv.SHA256),
+		"File: " + full(src.File) + ", SHA-256 " + message.Code(pv.SHA256),
 		"Verifier: code6x.pullgate/verify-gh passed: repo " + full(src.Slug()) + ", signer workflow " + full(pv.Workflow) + ", ref " + full("refs/heads/main"),
 		"Recipe instance: " + message.Code(pv.Instance),
 		"Repo: " + full(r.Repo) + ", branch " + full(r.Branch) + ", folder " + esc(dir),

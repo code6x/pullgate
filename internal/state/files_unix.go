@@ -3,7 +3,6 @@
 package state
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"io"
@@ -13,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/code6x/pullgate/internal/safedir"
 )
@@ -158,7 +158,51 @@ func (d Dir) ChannelPaused(uid uint32) bool {
 
 // Lock takes the lock of the instance. With wait false it fails at once
 // when another process holds it. Close the file to free it.
+//
+// The lock of the updates is also held, by its journal, while a change of the
+// host's config is not done (DESIGN.md section 38). When the apply of that
+// change is alive, this is as if another process has the lock. When it was cut
+// off, nothing may be written on top of it, and Lock fails.
 func (d Dir) Lock(wait bool) (*os.File, error) {
+	for {
+		f, err := d.flock(wait)
+		if err != nil || d.Restore || filepath.Base(d.Path) != UpdateLock {
+			return f, err
+		}
+		base := filepath.Dir(d.Path)
+		n, err := ConfigJournal(base)
+		if err == nil && n == "" {
+			return f, nil
+		}
+		_ = f.Close()
+		if err != nil || !(Dir{Path: filepath.Join(base, filepath.Base(n))}).held() {
+			if again, aerr := ConfigJournal(base); err == nil && aerr == nil && again == "" {
+				continue // it ended just now
+			}
+			if err != nil {
+				return nil, err // no apply can put the files back: it cannot read the journal either
+			}
+			return nil, ConfigCutOff(n)
+		}
+		if !wait {
+			return nil, ErrBusy
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// held reports whether a process has the lock of the instance now.
+func (d Dir) held() bool {
+	f, err := os.OpenFile(d.file("lock"), os.O_RDWR|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	return errors.Is(syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB), syscall.EWOULDBLOCK)
+}
+
+// flock is Lock without a look at the journal.
+func (d Dir) flock(wait bool) (*os.File, error) {
 	f, err := os.OpenFile(d.file("lock"), os.O_RDWR|os.O_CREATE|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open the lock: %w", err)
@@ -173,14 +217,6 @@ func (d Dir) Lock(wait bool) (*os.File, error) {
 			return nil, ErrBusy
 		}
 		return nil, fmt.Errorf("take the lock: %w", err)
-	}
-	if !d.Restore && filepath.Base(d.Path) == UpdateLock {
-		// A change of the host's config was cut off, and nothing may be
-		// written on top of it (DESIGN.md section 38).
-		if n, err := (ConfigJournal(filepath.Dir(d.Path))); err != nil || n != "" {
-			_ = f.Close()
-			return nil, fmt.Errorf("a change of the config of this host was cut off, and its old files are not back yet. Fix: run systemctl start pullgate-apply@%s.service, which puts them back, then run this again", cmp.Or(n, "NAME"))
-		}
 	}
 	return f, nil
 }

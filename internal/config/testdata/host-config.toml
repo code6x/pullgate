@@ -1,3 +1,4 @@
+# Only for tests: no released pullgate takes this config yet.
 # The config instance (DESIGN.md section 38): it changes /etc/pullgate from
 # the folder pullgate/ of the host repo, after a tap. Root writes this file
 # by hand; no commit changes it. Its copy in the folder must be the same.
@@ -23,6 +24,7 @@ check_user = "pullgate-check-host-config"   # of no other instance
 
 # What a commit may do that weakens the gate. The defaults allow nothing.
 [config]
-allow_auto = []              # instances that may get mode = "auto"
+allow_auto = []              # instances that a commit may set to mode = "auto", or whose gate
+                             # it may change while they are in it
 allow_empty_watch = []       # instances whose [watch] paths may be emptied or replaced
 allow_host_check_off = false # [host_check] may get weaker or go away

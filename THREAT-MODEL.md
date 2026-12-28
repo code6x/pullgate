@@ -441,8 +441,8 @@ every check of `install.sh` and a way back (T20).
 *Left.* An approved commit can change everything. This is the price of
 having the host manage itself.
 
-*The better way.* To keep the gate files in git, use the config instance
-(DESIGN.md section 38, T44) and not an `apply` of your own: pullgate then
+*The better way.* A later version has the config instance for this
+(DESIGN.md section 38, T44; switched off in this version): pullgate then
 knows what changes, shows it key by key, refuses what one tap must not do, and
 puts the old files back when doctor fails. An `apply` of another instance that
 writes to `/etc/pullgate` is still as this threat says.
@@ -2317,7 +2317,11 @@ of the host for a while. The risks:
   set it, change it, or turn `/reboot` on (rule 1). An approved apply
   can change `listener.toml` (T5); the command of a change that is put back
   never runs, and root runs only the command that the question showed: when
-  it changed since, root refuses the reboot.
+  it changed since, or the question is of a version that kept no command, root
+  refuses the reboot. The question shows the whole command, with quotes where
+  an argument could be read as two. When it does not fit, nothing is asked: a
+  command with a harmless start and its end cut off would get a tap that it
+  should not get.
 - **A reboot cuts an apply.** Root takes the lock of every instance of
   the host (of `listener.toml`, of each instance config, and of each
   state folder), of the adds, of the updates and of the host check; it waits at most
@@ -2334,6 +2338,9 @@ of the host for a while. The risks:
   so a tap that comes after the boot is refused. The notice "A reboot is
   needed" is off by default, comes at most once a day, and its button
   only writes the same request as `/reboot`: root asks again.
+- **An update that goes back.** A start of `pullgate reboot` that waited while
+  its program was replaced takes and writes nothing: the installed version
+  could not read its state, and `/reboot` would not work any more.
 - **A false "Up again", or none.** "Up again" needs a marker that root
   wrote before the command, with a boot ID that differs from the
   current one. A failed command removes the marker and says so; a host
@@ -2395,8 +2402,8 @@ add is worth as much as an update of pullgate.
   as a writer of a manager's host repo plus the tap (T26). This is why it
   is off by default, and why the project list is root's and is exact.
   What still holds: the switch and the list are only in root's
-  `listener.toml` (no commit changes them, but one of the config instance,
-  with a tap: T44); root checks
+  `listener.toml` (no commit changes them, also not one of the config instance:
+  T44); root checks
   them again when it takes the request and again at Apply; the fields go
   through the parser, the size limit and the name checks of a request
   file; a refused one is removed and never kept; the question starts
@@ -2516,8 +2523,8 @@ CI run does not show it either. The other checks are the
 code of the host's loaders, so a config means the same in both places, and
 an unknown file or key is an error. The command only reads the folder.
 An ordinary run of the gate does not read the folder: rule 1 stays as it is.
-Only root, by hand, sets up a host from it (T42), and only the config
-instance, with a tap, changes a host from it (T44).
+Only root, by hand, sets up a host from it (T42). The config instance, which
+changes a host from it with a tap, is switched off in this version (T44).
 
 *Left.* The scan cannot know every form of a secret: a short password under
 a harmless name passes, and so does a token of only hex digits, which looks
@@ -2581,6 +2588,10 @@ set shows no default.
 
 ### T44. A commit that changes the gate through the config instance
 
+**Switched off in this version: this part is not finished.** Every host refuses
+an instance config with `[config]`, so no commit has this way to the gate
+(DESIGN.md section 38). The rest says how it is guarded when it is on.
+
 *Attack.* The config instance (DESIGN.md section 38) writes the gate files
 from a folder of the host repo. Somebody who can push there tries to make
 themselves an approver, to turn off a tap or a warning, or to hide such a
@@ -2595,23 +2606,42 @@ root finds others, it applies nothing.
 
 What the config instance refuses, whatever the question showed (a tap on a
 new command is still root on the host; see *Left*):
-- let a new account or a new chat approve. It needs root on the host, who
-  runs a pairing for this exact commit, and a one-time code from the new
-  account;
+- let a new account or a new chat approve, put another account under the name
+  of an approver, or let an account reboot the host. It needs root on the
+  host, who runs a pairing for this exact commit, and a one-time code from
+  the account. A name with a passkey keeps its account in any case;
 - change what speaks for an approver: a channel, its plugin, its bot, a
   passkey, or a lower approval level;
+- change what the chat may do on the host: `[add]` (T40) and `[reboot]` (T39);
 - turn an instance to `auto`, or change a key of the gate of an instance that
   is in `auto` mode;
-- empty a watch list or replace all of it, or weaken the host check or its
-  heartbeat;
-- send a secret of a sink to another address, or run a check as a user that
-  other code uses;
-- change the config instance itself, which has these rules, `[updates]`, a
-  plugin that pullgate ships, or add and remove instances and recipes.
+- empty a watch list or replace all of it in one commit, or weaken the host
+  check or its heartbeat;
+- add or change a sink that may get a secret, when no sink of the host has the
+  same plugin, secret file and settings. A plugin that pullgate does not ship
+  always counts, because only it knows which files it reads. The same for an
+  `allow` entry of a manager with a release source that pullgate does not ship
+  and another base;
+- name a system user: change `plugins.toml` or a `check_user`. The secret file
+  of a sink stays on the host when the sink and its plugin go, and so does its
+  user. Else one commit could remove them, and a later one give the user to a
+  check, which runs code of a commit before a tap, or to another plugin. The
+  host cannot know who had a user before, so it does not try: only root names
+  users, by hand;
+- change the config instance itself, which has these rules, `[updates]`, or add
+  and remove instances and recipes;
+- change a key that has no decision in pullgate's own table of all keys
+  (DESIGN.md section 38). A new key is refused until somebody decides.
 
-Root's file can allow the third and the fourth: by the name of the instance,
-and for the host check with a key of its own. A secret in the
+Root's file can allow a change of `auto` mode, of a watch list and of the host
+check: the first two by the name of the instance,
+and the host check with a key of its own. A secret in the
 folder is refused before a parser runs.
+
+The owner reads the reason of a refusal, and it can hold a value of the commit.
+Such a value starts no line, so a line that starts with `Fix: ` is always from
+pullgate; in the middle of a line, a value can still hold that text. A
+`check_user` that is not a plain name is in no command to run.
 
 The check user decides what is asked, but not what is applied: root reads
 the tree and its own files again, with the same code. The check is pullgate's
@@ -2621,22 +2651,49 @@ is bound to, and nothing is applied. The view gives the check user the config of
 no secrets, and root scans it before it writes it.
 
 The change is whole or not there: the old files are in a journal before the
-first write, `pullgate doctor` must find no new problem, and a failure, a
+first write, and the journal stays until `pullgate doctor` found no new problem
+and `health` passed. A failure of `apply` or `health`, a
 timeout, a crash or a reboot puts them back before any instance asks, applies
-or looks for a drift again. An
+or looks for a drift again. This holds also for a program that read the new
+config before it went back: root looks for the journal under the lock of the
+instance, and then compares the files. An approval of the `auto` mode counts
+only when the mode is `auto` at the moment of the apply. A command that writes
+a config (`bootstrap`, `recipe update`, `approver` and others) compares it
+under the lock of the updates, so it never undoes a change that was approved
+while it ran. It also writes nothing when an update replaced its program. The
+apply can wait some minutes for a lock. So it
+compares the host with the question again after the wait, and each file once
+more just before it replaces it: a change that root made in the meantime is not
+lost (see *Left* for the last moment). It also stops when
+an update replaced pullgate while it waited. An
 open question of an instance whose config changes is dropped: its code would
-apply a commit that the old config checked.
+apply a commit that the old config checked. The count of failed tries stays.
+When the host crashes just after `health` passed, the new config stays: it is
+whole and checked, and the instance pauses until a person looked.
 
 *Left.* The tap is still what decides about the rest: a commit can name another
-command that runs as root, another `url` of an instance in `ask` mode, a new
-plugin, or a wider `allow`. Each has its `⚠ GATE` line; the owner must read
+command that runs as root (which can read each secret of the host),
+another `url` of an instance in `ask` mode, or a wider `allow`. Each has its `⚠ GATE` line; the owner must read
 it. One approver can remove another one, or give them `update = true`, with one
 tap. A line for a key that does not guard the gate starts with `⚠` too; the
 word `GATE` tells them apart. After a new `chat_id`, the message with the result
 may not arrive in the old chat.
+After a commit removed a sink, its secret file is still on the host. No commit
+gives its user another program, but root can by mistake. So remove the file by
+hand too, and the user when no plugin has it.
+Two commits, one after the other, can replace a watch list: the first adds a
+pattern, the second removes the old ones. Each has its tap and its `⚠ GATE`
+line with the old and the new list.
+Between the last look at a file and the rename that replaces it is a moment
+with no lock: an edit of root exactly then is lost. An editor holds no lock of
+pullgate, so do not edit `/etc/pullgate` while an apply of the config instance
+runs.
 Between a crash and the first run after the boot, the listener may run with
 the new `listener.toml`, and the host check and the sinks with their new
 config: the owner approved them, but doctor did not check them.
+The sinks (`pullgate deliver`), the host check and a `recipe fetch` by hand
+take no such lock. They may use a plugin or a setting of a config once that
+goes back a moment later. They approve nothing and write no config.
 A compromised listener can approve such a commit as it can any other
 (T2); the level `signed` stops that, and the config instance must have it when
 any instance has it.

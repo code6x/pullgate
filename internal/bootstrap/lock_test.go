@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -461,4 +462,65 @@ func TestAllowedIsAskedUnderTheLock(t *testing.T) {
 			t.Fatalf("replace %v: %v, asked %d times\n%s", replace, err, asked, f.out.String())
 		}
 	}
+}
+
+// An update replaces the program while the setup of the recipe runs: the old
+// bootstrap writes no config and no record any more. The setup was the last
+// step of it.
+func TestNoConfigAfterAnUpdateReplacedTheBinary(t *testing.T) {
+	dir := t.TempDir()
+	installed, next := filepath.Join(dir, "pullgate"), filepath.Join(dir, ".next")
+	for _, p := range []string{installed, next} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fi, err := os.Stat(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := recipeFiles()
+	files["setup.sh"] = "#!/bin/sh\nmv '" + next + "' '" + installed + "'\n"
+	f := newRecipeFx(t, files, "--add")
+	f.o.TokenStdin, f.o.APIURL = false, DefaultAPI
+	f.paired()
+	f.o.Setup.Binary, f.o.Setup.Self = installed, fi
+	lp := filepath.Join(f.etc, "listener.toml")
+	before, _ := os.ReadFile(lp)
+	err = Run(context.Background(), f.o)
+	if err == nil || !strings.Contains(err.Error(), "an update replaced") || !strings.Contains(err.Error(), "Fix: ") {
+		t.Errorf("bootstrap: %v\n%s", err, f.out.String())
+	}
+	for _, p := range []string{f.o.instanceConfig("config-repo"), recipe.RecordPath(f.etc, "config-repo")} {
+		if _, err := os.Lstat(p); err == nil {
+			t.Errorf("the old program wrote %s", p)
+		}
+	}
+	if after, _ := os.ReadFile(lp); string(after) != string(before) || f.enabled() {
+		t.Error("listener.toml changed, or the units are enabled")
+	}
+}
+
+// The same with a replace: the old config stays, and nothing has to go back.
+func TestNoReplaceAfterAnUpdateReplacedTheBinary(t *testing.T) {
+	dir := t.TempDir()
+	installed, next := filepath.Join(dir, "pullgate"), filepath.Join(dir, ".next")
+	for _, p := range []string{installed, next} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fi, err := os.Stat(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := recipeFiles()
+	files["setup.sh"] = "#!/bin/sh\nmv '" + next + "' '" + installed + "'\n"
+	f := newReplaceFx(t, files)
+	f.o.Setup.Binary, f.o.Setup.Self = installed, fi
+	err = Run(context.Background(), f.o)
+	if err == nil || !strings.Contains(err.Error(), "an update replaced") || strings.Contains(f.out.String(), "is back") {
+		t.Errorf("bootstrap: %v\n%s", err, f.out.String())
+	}
+	f.same(f.old)
 }

@@ -266,6 +266,9 @@ func TestEveryCommandChecksThePlugins(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if r.Still == nil {
+		t.Error("reboot does not ask if an update replaced it")
+	}
 	for name, bad := range map[string]func(*config.Listener) map[string]error{"reboot": r.BadChannels, "add": a.BadChannels} {
 		if bad == nil {
 			t.Fatalf("%s does not check the plugins of the channels", name)

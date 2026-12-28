@@ -256,3 +256,22 @@ func TestGateUnknownKey(t *testing.T) {
 		t.Error("only the harmless keys have no mark")
 	}
 }
+
+// Field has no element of a table array in it, whatever its name holds.
+func TestField(t *testing.T) {
+	for key, want := range map[string]string{
+		`approver["owner" on "telegram"].id`:            "approver.id",
+		"approver (order)":                              "approver",
+		`plugin["a.b/c"].users.publish`:                 "plugin.users.publish",
+		`sink["x\"] .id[\\"].settings.url`:              "sink.settings.url",
+		`sink["x"#2].name`:                              "sink.name",
+		`add.telegram_allow["o/r" on "w[1].yml"].repo`:  "add.telegram_allow.repo",
+		`channel["telegram"].settings."chat_id\"[x].y"`: `channel.settings."chat_id\"[x].y"`,
+		"repo.url": "repo.url",
+		"":         "",
+	} {
+		if got := (Change{Key: key}).Field(); got != want {
+			t.Errorf("%s: %q, want %q", key, got, want)
+		}
+	}
+}

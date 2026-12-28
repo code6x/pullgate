@@ -138,12 +138,14 @@ type Options struct {
 	folder    *hostfolder.Folder
 	folderSHA string
 	oldUsers  map[string]bool // users of the folder that others made before
+	// folderRecords are the recipe records of the host as compareHost saw
+	// them, by the name of the instance.
+	folderRecords map[string]*recipe.InstanceRecord
 
-	chat         *ownerChat // the chat of the pairing of this run
-	local        map[string]*local
-	keepMode     bool // recipe update: the mode of the config stays
-	wasInstalled bool // at the checks, the running file was Setup.Binary
-	undo         *undo
+	chat     *ownerChat // the chat of the pairing of this run
+	local    map[string]*local
+	keepMode bool // recipe update: the mode of the config stays
+	undo     *undo
 	// Probe replaces git ls-remote in tests (a fake git host that checks
 	// the key); nil is the real one.
 	Probe func(ctx context.Context, url, branch, key, knownHosts string) error
@@ -403,6 +405,7 @@ func (o *Options) checkNew(name string) error {
 // the new config was written puts the old one back.
 func Run(ctx context.Context, o *Options) error {
 	o.undo, o.Backup, o.BackupRecord = nil, "", ""
+	o.Setup.noteInstalled()
 	err := o.run(ctx)
 	if err == nil || o.undo == nil {
 		return err
@@ -449,11 +452,15 @@ func (o *Options) run(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := o.withUpdateLock(ctx, func() error {
+	if err := o.holdUpdateLock(ctx, func() error {
+		// Before the look for an update: /add has its own, with its reply.
 		if o.Allowed != nil {
 			if err := o.Allowed(); err != nil {
 				return err
 			}
+		}
+		if err := o.Setup.CheckNoUpdate(); err != nil {
+			return err
 		}
 		if o.Setup == nil {
 			return nil
@@ -505,22 +512,12 @@ func (o *Options) run(ctx context.Context) error {
 			}
 		}
 		for _, in := range o.Instances {
-			ok, err := o.recipeConfig(ctx, in.Name, rr)
-			if err != nil {
-				return err
-			}
-			if !ok {
-				continue
-			}
-			if err := o.writeRecord(in.Name, rr); err != nil {
+			if err := o.withUpdateLock(ctx, func() error { return o.recipeFiles(in.Name, rr) }); err != nil {
 				return err
 			}
 		}
 	}
 	if err := o.withUpdateLock(ctx, func() error {
-		if err := o.checkNoUpdate(); err != nil {
-			return err
-		}
 		if o.Add {
 			// Last: the listener asks for a new instance only once it is
 			// set up. Under the lock: it reads listener.toml and writes

@@ -117,7 +117,6 @@ func (o *Options) fromRepo(ctx context.Context) error {
 	if err := o.checkHost(ctx); err != nil {
 		return err
 	}
-	o.wasInstalled = o.Setup.Installed()
 	if err := o.Setup.checkBinary(o.Setup.unitsDiffer()); err != nil {
 		return err
 	}
@@ -209,31 +208,27 @@ func (o *Options) fromRepo(ctx context.Context) error {
 	for i := range f.Instances {
 		in := &f.Instances[i]
 		if rr := runs[in.Name]; rr != nil {
-			if err := o.runSetup(ctx, in.Name, rr); err != nil {
+			// The setup of an old version must not run over a newer one.
+			if err := o.withUpdateLock(ctx, func() error { return o.instanceSame(in.Name, pending) }); err != nil {
 				return err
+			}
+			// With a record, the setup ran: only the recipe folder was gone.
+			if o.folderRecords[in.Name] == nil {
+				if err := o.runSetup(ctx, in.Name, rr); err != nil {
+					return err
+				}
+			} else if len(rr.picks[in.Name].Setup) > 0 {
+				o.say("%s: the setup of its recipe ran on this host before, so it does not run again. If its files are missing too, run it by hand.", in.Name)
 			}
 		}
 		if err := o.instanceDirs(in.Name); err != nil {
 			return err
 		}
-		if pending[in.Name+".toml"] {
-			if err := o.writeFolderConfig(ctx, in); err != nil {
-				return err
-			}
-			o.say("Instance %s: wrote %s from the folder.", in.Name, o.instanceConfig(in.Name))
-		}
-		if rr := runs[in.Name]; rr != nil {
-			if err := o.writeRecord(in.Name, rr); err != nil {
-				return err
-			}
-		}
-	}
-	if err := o.withUpdateLock(ctx, func() error {
-		if err := o.checkNoUpdate(); err != nil {
+		if err := o.writeFolderInstance(ctx, in, runs[in.Name], pending); err != nil {
 			return err
 		}
-		return o.enable(ctx)
-	}); err != nil {
+	}
+	if err := o.withUpdateLock(ctx, func() error { return o.enable(ctx) }); err != nil {
 		return err
 	}
 	o.say("Done. The host is set up from %s of the repo, commit %s.", o.hostRepo.Dir, o.folderSHA)
@@ -336,6 +331,7 @@ func folderHosts(in *hostfolder.Instance) []byte {
 func (o *Options) compareHost(ctx context.Context) (map[string]bool, error) {
 	f := o.folder
 	pending := map[string]bool{}
+	o.folderRecords = map[string]*recipe.InstanceRecord{}
 	var differ []string
 	err := o.withUpdateLock(ctx, func() error {
 		look := func(name string, want []byte) error {
@@ -384,6 +380,9 @@ func (o *Options) compareHost(ctx context.Context) (map[string]bool, error) {
 				}
 			}
 			r, err := recipe.ReadInstanceRecord(recipe.RecordPath(o.EtcDir, in.Name))
+			if err == nil {
+				o.folderRecords[in.Name] = r
+			}
 			switch {
 			case errors.Is(err, fs.ErrNotExist):
 				if in.Recipe != nil {
@@ -391,7 +390,7 @@ func (o *Options) compareHost(ctx context.Context) (map[string]bool, error) {
 				}
 			case err != nil:
 				return err
-			case in.Recipe == nil, r.SHA256 != in.Recipe.SHA256, r.Repo != in.Recipe.Src.Slug(), r.Version != in.Recipe.Src.Version,
+			case in.Recipe == nil, r.SHA256 != in.Recipe.SHA256, r.Repo != in.Recipe.Src.Slug(), r.Version != in.Recipe.Src.Version, !sameRecipeFile(r, in.Recipe.Src),
 				in.Recipe.RecipeInstance != "" && r.Instance != in.Recipe.RecipeInstance,
 				cmp.Or(r.SignerWorkflow, config.DefaultSignerWorkflow) != cmp.Or(in.Recipe.SignerWorkflow, config.DefaultSignerWorkflow):
 				differ = append(differ, in.Name+recipeFile)
@@ -420,6 +419,21 @@ func (o *Options) compareHost(ctx context.Context) (map[string]bool, error) {
 		return nil, fmt.Errorf("this host has another config than the folder: %s in %s. bootstrap --from-repo sets up a new host, or goes on with one that it began; it never changes a config that is there. Nothing of the folder was written. Fix: make the folder the same as the host, or, to start new, move the files away", strings.Join(differ, ", "), o.EtcDir)
 	}
 	return pending, nil
+}
+
+// sameRecipeFile reports whether the record r names the release source, the
+// base and the file of want. With the project and the version, that is also the
+// URL. A manager records a GitHub release without a URL.
+func sameRecipeFile(r *recipe.InstanceRecord, want recipe.Source) bool {
+	id, base, file := r.Source, r.Base, r.File
+	if r.URL != "" {
+		s, err := recipe.ParseURL(r.URL)
+		if err != nil {
+			return false
+		}
+		id, base, file = s.SourceID(), s.Base, s.File
+	}
+	return id == want.SourceID() && base == want.Base && file == want.File
 }
 
 // checkFolderHere checks the folder against this host and this run, before
@@ -1019,19 +1033,59 @@ func (o *Options) copyKey(ctx context.Context, from, to string) error {
 	})
 }
 
-// writeFolderConfig writes NAME.toml as it is in the folder, and records
-// its mode for doctor.
-func (o *Options) writeFolderConfig(ctx context.Context, in *hostfolder.Instance) error {
-	return o.trackWrite(ctx, func(entries map[string]string) error {
-		if err := o.stillFree(in.Name + ".toml"); err != nil {
-			return err
-		}
-		if err := state.WriteFileAtomic(o.instanceConfig(in.Name), o.folder.Files[in.Name+".toml"], 0o600); err != nil {
-			return err
-		}
-		entries[in.Name+".toml"] = in.Config.Mode
+// writeFolderInstance writes what is missing on the host: NAME.toml as it is in
+// the folder, with its mode for doctor, and NAME.recipe, the record of rr. Both
+// are compared again first, under one lock, so they stay of one version. A record
+// that is there matches the folder (compareHost) and stays as it is, with the
+// manager of the instance.
+func (o *Options) writeFolderInstance(ctx context.Context, in *hostfolder.Instance, rr *recipeRun, pending map[string]bool) error {
+	file := in.Name + ".toml"
+	if !pending[file] && rr == nil {
 		return nil
+	}
+	return o.withUpdateLock(ctx, func() error {
+		if err := o.instanceSame(in.Name, pending); err != nil {
+			return err
+		}
+		if pending[file] {
+			if err := o.trackLocked(func(entries map[string]string) error {
+				if err := state.WriteFileAtomic(o.instanceConfig(in.Name), o.folder.Files[file], 0o600); err != nil {
+					return err
+				}
+				entries[file] = in.Config.Mode
+				return nil
+			}); err != nil {
+				return err
+			}
+			o.say("Instance %s: wrote %s from the folder.", in.Name, o.instanceConfig(in.Name))
+		}
+		if rr == nil || o.folderRecords[in.Name] != nil {
+			return nil
+		}
+		return o.writeRecord(in.Name, rr)
 	})
+}
+
+// instanceSame checks, under the lock of the write, that no other program (a
+// recipe update, a bootstrap) wrote the config or the recipe record of the
+// instance since compareHost looked.
+func (o *Options) instanceSame(name string, pending map[string]bool) error {
+	if err := o.stillFree(name + ".toml"); err != nil {
+		return err
+	}
+	if p := o.instanceConfig(name); !pending[name+".toml"] && !exists(p) {
+		return writtenByOther(p)
+	}
+	p := recipe.RecordPath(o.EtcDir, name)
+	was := o.folderRecords[name]
+	now, err := recipe.ReadInstanceRecord(p)
+	if errors.Is(err, fs.ErrNotExist) && was == nil {
+		return nil
+	}
+	if err != nil || was == nil || *now != *was {
+		return writtenByOther(p)
+	}
+	return nil
 }
 
 // folderUnits are the units that only some hosts need: those to enable and

@@ -31,6 +31,10 @@ type Accept struct {
 	Terminal bool // In and Out are a terminal
 	In       io.Reader
 	Out      io.Writer
+	// Binary and Self are those of Setup: nothing is recorded after an
+	// update replaced this program.
+	Binary string
+	Self   os.FileInfo
 }
 
 // Run shows every setting that the baseline covers, asks, and records.
@@ -42,6 +46,8 @@ func (a *Accept) Run(ctx context.Context) error {
 		// at the host answers the question.
 		return errors.New("it asks a question, so it needs a terminal. Nothing was recorded. Fix: run it by hand, as root, in a terminal")
 	}
+	o := &Options{Out: a.Out, Setup: &Setup{StateDir: a.StateDir, UID: a.UID, Command: AcceptCommand, Binary: a.Binary, Self: a.Self}}
+	o.Setup.noteInstalled()
 	p := filepath.Join(a.EtcDir, "listener.toml")
 	shown, h, lc, err := a.read(p)
 	if err != nil {
@@ -84,7 +90,6 @@ func (a *Accept) Run(ctx context.Context) error {
 	if err != nil || strings.TrimSpace(answer) != "yes" {
 		return errors.New("the answer is not yes, so nothing was recorded")
 	}
-	o := &Options{Out: a.Out, Setup: &Setup{StateDir: a.StateDir, UID: a.UID, Command: AcceptCommand}}
 	if err := o.withUpdateLock(ctx, func() error {
 		// Under the lock of every write of the file: only the bytes that
 		// were shown are recorded.

@@ -774,3 +774,27 @@ func TestReplaceConfigKeepsPauseAndLimits(t *testing.T) {
 		t.Fatalf("on_failure %q, settle %s, mode %q", c.OnFailure, c.Limits.Settle.Duration, c.Mode)
 	}
 }
+
+// The config changes while bootstrap fetches the recipe that shall replace
+// it: the change stays.
+func TestRecipeReplaceConfigKeepsAChangeFromMeanwhile(t *testing.T) {
+	f := newRecipeFx(t, recipeFiles(), "--add", "--replace-config")
+	f.o.TokenStdin, f.o.APIURL = false, DefaultAPI
+	f.paired()
+	changed := f.keptConfig(f.r.Bare) + "[limits]\nmax_diff_lines = 7\n"
+	f.whileFetching(func() {
+		if err := os.WriteFile(f.o.instanceConfig("config-repo"), []byte(changed), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	})
+	err := Run(context.Background(), f.o)
+	if err == nil || !strings.Contains(err.Error(), "changed while this ran") {
+		t.Errorf("bootstrap: %v", err)
+	}
+	if b, _ := os.ReadFile(f.o.instanceConfig("config-repo")); string(b) != changed {
+		t.Fatalf("the change is lost:\n%s", b)
+	}
+	if _, err := os.Lstat(recipe.RecordPath(f.etc, "config-repo")); err == nil || f.enabled() {
+		t.Fatalf("a record, or the units enabled: %v", f.calls)
+	}
+}

@@ -67,6 +67,38 @@ func TestExampleFolder(t *testing.T) {
 	}
 }
 
+// Two recipes of one project and version need the same folder on the host
+// (OWNER/REPO/X.Y.Z), so bootstrap can set up only one of them.
+func TestTwoRecipesOfOneVersion(t *testing.T) {
+	const (
+		release = "https://github.com/example-org/example-recipe/releases/download/"
+		zeros   = "0000000000000000000000000000000000000000000000000000000000000000" // of example-app
+		other   = "1111111111111111111111111111111111111111111111111111111111111111"
+		named   = "project = \"example-org/example-recipe\"\nversion = \"1.2.3\"\nfile = \"example_1.2.3_recipe.tar.gz\"\nsource = \"example.tools/source-folder\"\nbase = \"https://files.example.com/releases\"\n"
+	)
+	url := func(file string) string { return "recipe = \"" + release + file + "\"\n" }
+	for name, c := range map[string]struct {
+		recipe, sum string // of config-repo
+		ok          bool
+	}{
+		"the same recipe":        {url("v1.2.3/example_1.2.3_recipe.tar.gz"), zeros, true},
+		"the same tarball":       {url("v1.2.3/copy_1.2.3_recipe.tar.gz"), zeros, true},
+		"another version":        {url("v1.2.4/other_1.2.4_recipe.tar.gz"), other, true},
+		"another recipe":         {url("v1.2.3/other_1.2.3_recipe.tar.gz"), other, false},
+		"another release source": {named, zeros, false},
+	} {
+		files := with(t, "config-repo.recipe.toml", "", c.recipe+"sha256 = \""+c.sum+"\"\n")
+		files["plugins.toml"] = []byte("[[plugin]]\nid = \"example.tools/source-folder\"\ntype = \"source\"\npath = \"/usr/local/lib/x\"\nversion = \"1\"\nsha256 = \"" + zeros + "\"\nuser = \"pullgate-source\"\n")
+		_, errs := Parse(files, Options{})
+		if c.ok && len(errs) > 0 {
+			t.Errorf("%s: %s", name, text(errs))
+		}
+		if got := text(errs); !c.ok && (len(errs) != 1 || !strings.HasPrefix(got, "example-app.recipe.toml: ") || !strings.Contains(got, "config-repo.recipe.toml") || !strings.Contains(got, "example-org/example-recipe v1.2.3") || !strings.Contains(got, "Fix: ")) {
+			t.Errorf("%s: %q", name, got)
+		}
+	}
+}
+
 func TestNotes(t *testing.T) {
 	files := with(t, "config-repo.toml", `mode = "ask"`, `mode = "auto"`)
 	files["example-app.toml"] = []byte(strings.Replace(string(files["example-app.toml"]), `["compose.yaml"]`, `[]`, 1))

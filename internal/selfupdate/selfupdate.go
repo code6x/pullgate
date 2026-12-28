@@ -153,6 +153,10 @@ type Updater struct {
 	// updates (from the files on the disk then). A nil Cfg refuses every
 	// decision.
 	Reload func() (*config.Listener, string)
+	// Still is asked first under the lock of the updates. An error: another
+	// update replaced this program while it waited, so Version is not what is
+	// installed, and Run takes no request and no tap. nil is not asked.
+	Still func() error
 	// BadChannels returns the error of each channel of listener.toml
 	// whose plugin is refused (plugin.BadChannels). It is asked under the
 	// lock, after Reload. nil: none is.
@@ -432,6 +436,11 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	if u.Still != nil {
+		if err := u.Still(); err != nil {
+			return "", err
+		}
+	}
 	if u.Reload != nil {
 		// Under the lock that bootstrap also takes: the approvers, the
 		// passkeys and the level as they are now, so an instance that

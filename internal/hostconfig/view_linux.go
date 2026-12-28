@@ -34,6 +34,16 @@ type Host struct {
 	RecipeDir string
 	UID       uint32 // the owner of the files: root (the test user in tests)
 	Now       time.Time
+
+	// at is called after a step of a write ("written NAME", "synced DIR");
+	// only tests set it.
+	at func(what string)
+}
+
+func (h Host) did(what string) {
+	if h.at != nil {
+		h.at(what)
+	}
 }
 
 // options are the checks of a folder for this host. A user other than root

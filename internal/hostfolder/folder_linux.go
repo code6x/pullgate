@@ -282,6 +282,19 @@ func (f *Folder) checkHost(insts map[string]*Instance, o Options) []error {
 			errs = append(errs, fmt.Errorf("%s.toml: %s does not list it in instances. Fix: add %q there, or remove the file", n, ListenerFile, n))
 		}
 	}
+	first := map[string]string{} // the folder of a recipe: the first instance of it
+	for _, n := range slices.Sorted(maps.Keys(insts)) {
+		r := insts[n].Recipe
+		if r == nil {
+			continue
+		}
+		dir := r.Dir(o.RecipeDir)
+		if a := first[dir]; a == "" {
+			first[dir] = n
+		} else if !r.sameUnpack(insts[a].Recipe) {
+			errs = append(errs, fmt.Errorf("%s%s: it is another recipe of %s v%s than %s%s. A host keeps one recipe of a project and version, in %s, so bootstrap could not set up both. Fix: use another version for one of them", n, RecipeSuffix, r.Src.Slug(), r.Src.Version, a, RecipeSuffix, dir))
+		}
+	}
 	for i, ch := range l.Channels {
 		if err := plugin.ChannelEntry(f.Catalog, ch); err != nil {
 			errs = append(errs, fmt.Errorf("%s: channel %s: %w", ListenerFile, ch.Name, err))

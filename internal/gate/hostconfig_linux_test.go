@@ -12,18 +12,25 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/config/configtest"
 	"github.com/code6x/pullgate/internal/hostconfig"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
+	"github.com/code6x/pullgate/internal/testgit"
 )
 
 // hostConfigMain is pullgate host-config for the tests: the test binary,
 // started by a script as the four commands. PG_BASE has the fake host.
 // The file "doctor" there has the problems of doctor when it is run with a
-// new baseline; "hang" stops the apply before it runs.
+// new baseline; "hang" stops the apply before it runs. "health" makes the
+// health command fail, "health-hang" stops it, "health-wait" stops it until
+// "go-on" is there and then makes it fail, and "health-edit" is an edit of
+// root just before it.
 func hostConfigMain(args []string) int {
 	base := os.Getenv("PG_BASE")
+	self, _ := os.Stat(filepath.Join(base, "bin", "pullgate"))
 	c := &hostconfig.Cmd{
+		Self:   self,
 		Host:   hostconfig.Host{Etc: filepath.Join(base, "etc"), State: filepath.Join(base, "state"), UID: uint32(os.Geteuid()), Now: time.Date(2026, 11, 11, 12, 0, 0, 0, time.UTC)},
 		Getenv: os.Getenv, Out: os.Stdout, //nolint:forbidigo // this is a program here
 		Systemctl: fakeSystemctl(base),
@@ -50,7 +57,33 @@ func hostConfigMain(args []string) int {
 	case "apply":
 		return c.Apply(context.Background())
 	case "health":
-		return c.Health()
+		there := func(n string) bool { _, err := os.Stat(filepath.Join(base, "ctrl", n)); return err == nil }
+		switch {
+		case there("health"):
+			return 1
+		case there("health-wait"):
+			// The health of another program: the new files are there, the
+			// locks of the other instances are free, and the journal waits.
+			if os.WriteFile(filepath.Join(base, "ctrl", "waits"), nil, 0o600) != nil {
+				return 70
+			}
+			for !there("go-on") {
+				time.Sleep(10 * time.Millisecond)
+			}
+			return 1
+		case there("health-hang"):
+			time.Sleep(time.Minute)
+		case there("health-edit"):
+			p := filepath.Join(c.Host.Etc, "other.toml")
+			b, err := os.ReadFile(p)
+			if err == nil {
+				err = os.WriteFile(p, append(b, "# by hand\n"...), 0o600)
+			}
+			if err != nil {
+				return 70
+			}
+		}
+		return c.Health(context.Background())
 	}
 	return 64
 }
@@ -75,7 +108,8 @@ type configFix struct {
 // next to one instance other. The repo has the folder of the host.
 func newConfigFix(t *testing.T) *configFix {
 	t.Helper()
-	f := &configFix{fixture: newFixture(t, "", ""), files: map[string]string{}}
+	t.Cleanup(configtest.ConfigInstance())
+	f := &configFix{fixture: newFixtureIn(t, testgit.PlainDir(t), testgit.NewAt(t, testgit.PlainDir(t)), name, "", "", ""), files: map[string]string{}}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -194,7 +228,7 @@ func TestConfigInstanceRollsBack(t *testing.T) {
 				f.setTimeout("2s")
 			}
 			old, oldListener := f.host("other.toml"), f.host("listener.toml")
-			f.push("another branch", "listener.toml", "update = true", "update = true\nreboot = true")
+			f.push("another branch", "listener.toml", `name = "owner"`, "name = \"owner\" # the owner")
 			f.push("another branch", "other.toml", `branch = "main"`, `branch = "next"`)
 			if r := f.run(); r != Sent {
 				t.Fatalf("run: %s %v", r, f.outbox())
@@ -218,7 +252,301 @@ func TestConfigInstanceRollsBack(t *testing.T) {
 			if st := f.state(); st.Applied != "" || st.InProgress != nil {
 				t.Fatalf("state %+v", st)
 			}
+			// Only a killed apply leaves the restore to pullgate apply.
+			if got := contains(f.outbox(), "the old config of the host is back"); got != (why == "hang") {
+				t.Fatalf("the message says that pullgate put it back: %v: %v", got, f.outbox())
+			}
 		})
+	}
+}
+
+// The apply is good and the health command after it fails or is killed: the
+// commit is held, so nothing of it stays on the host. An edit of root stays.
+func TestConfigInstanceHealthFails(t *testing.T) {
+	for _, why := range []string{"health", "health-hang", "health-edit"} {
+		t.Run(why, func(t *testing.T) {
+			f := newConfigFix(t)
+			if why == "health-hang" {
+				f.setTimeout("8s") // also for the good apply before it
+			}
+			old, oldListener := f.host("other.toml"), f.host("listener.toml")
+			f.push("another branch", "listener.toml", `name = "owner"`, "name = \"owner\" # the owner")
+			sha := f.push("another branch", "other.toml", `branch = "main"`, `branch = "next"`)
+			if r := f.run(); r != Sent {
+				t.Fatalf("run: %s %v", r, f.outbox())
+			}
+			f.tap(f.ask().Code, "apply")
+			f.touch(why)
+			if r := f.apply(); r != Held {
+				t.Fatalf("apply: %s", r)
+			}
+			if why == "health-edit" {
+				old = f.files["other.toml"] + "# by hand\n"
+			}
+			if f.host("listener.toml") != oldListener || f.host("other.toml") != old {
+				t.Fatalf("not the old config:\n%s\n%s", f.host("listener.toml"), f.host("other.toml"))
+			}
+			if n, err := state.ConfigJournal(filepath.Join(f.base, "state")); n != "" || err != nil {
+				t.Fatalf("journal %q %v", n, err)
+			}
+			if st := f.state(); st.Applied != "" || st.Held != sha || st.InProgress != nil {
+				t.Fatalf("state %+v", st)
+			}
+			if s := f.read("systemctl"); strings.Count(s, "restart pullgate-listen.service") != 2 {
+				t.Fatalf("the listener starts with the new and again with the old config: %s", s)
+			}
+			if ms := f.outbox(); !contains(ms, "the old config of the host is back") {
+				t.Fatalf("no message: %v", ms)
+			}
+		})
+	}
+}
+
+// A commit of another instance that failed before, and that waits for its
+// next try when the config changes: the count of its tries stays, so it gets
+// no more tries than max_failed_tries.
+func TestConfigInstanceKeepsTheTries(t *testing.T) {
+	f := newConfigFix(t)
+	r := testgit.NewAt(t, testgit.PlainDir(t))
+	other := strings.Replace(f.files["other.toml"], f.r.Bare, r.Bare, 1)
+	other = "mode = \"auto\"\non_failure = \"rollback\"\n" + other + "\n[limits]\nmax_failed_tries = 2\n"
+	f.files["other.toml"] = other
+	if err := os.WriteFile(filepath.Join(f.cfg, "other.toml"), []byte(other), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	o := &fixture{t: t, r: r, base: f.base, ctrl: f.ctrl, cfg: f.cfg, now: f.now, name: "other"}
+	o.load()
+	try := func(want Result) {
+		t.Helper()
+		if r := o.run(); r != AutoQueued {
+			t.Fatalf("run: %s", r)
+		}
+		if r := o.apply(); r != want {
+			t.Fatalf("apply: %s", r)
+		}
+	}
+	o.commit("one", "one", nil)
+	try(Applied)
+	o.commit("bad", "two", map[string]string{"fail-apply": "1"})
+	try(RolledBack)
+	if r := o.run(); r != AutoQueued {
+		t.Fatalf("run: %s", r)
+	}
+	f.push("a longer apply", "other.toml", "[commands]", "[commands]\napply_timeout = \"10m\"")
+	if r := f.run(); r != Sent {
+		t.Fatalf("run: %s %v", r, f.outbox())
+	}
+	f.tap(f.ask().Code, "apply")
+	if r := f.apply(); r != Applied {
+		t.Fatalf("apply: %s %v", r, f.outbox())
+	}
+	o.load()
+	try(RolledBack)
+	if r := o.run(); r != Nothing {
+		t.Fatalf("two failed tries are the most: %s", r)
+	}
+}
+
+// otherRepo gives the instance other its own repo, and returns it. top is
+// what its config starts with. The config instance may turn it to auto.
+func (f *configFix) otherRepo(top string) *fixture {
+	f.t.Helper()
+	r := testgit.NewAt(f.t, testgit.PlainDir(f.t))
+	f.files["other.toml"] = top + strings.Replace(f.files["other.toml"], f.r.Bare, r.Bare, 1)
+	f.files[name+".toml"] = strings.Replace(f.files[name+".toml"], "[config]\n", "[config]\nallow_auto = [\"other\"]\n", 1)
+	for _, n := range []string{"other.toml", name + ".toml"} {
+		if err := os.WriteFile(filepath.Join(f.cfg, n), []byte(f.files[n]), 0o600); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	f.load()
+	o := &fixture{t: f.t, r: r, base: f.base, ctrl: f.ctrl, cfg: f.cfg, now: f.now, name: "other"}
+	o.load()
+	return o
+}
+
+// duringHealth applies the open question, whose health fails, and calls fn
+// while the new files are there and can still go away.
+func (f *configFix) duringHealth(fn func()) {
+	f.t.Helper()
+	f.tap(f.ask().Code, "apply")
+	f.touch("health-wait")
+	done := make(chan error, 1)
+	go func() {
+		r, err := f.env.Apply(context.Background())
+		if err == nil && r != Held {
+			err = fmt.Errorf("apply: %s, want held", r)
+		}
+		done <- err
+	}()
+	for {
+		if _, err := os.Stat(filepath.Join(f.ctrl, "waits")); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			f.t.Fatalf("the apply ended before its health: %v", err)
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	func() {
+		defer f.touch("go-on") // also when fn ends the test
+		fn()
+	}()
+	if err := <-done; err != nil {
+		f.t.Fatal(err)
+	}
+	if n, err := state.ConfigJournal(filepath.Join(f.base, "state")); n != "" || err != nil {
+		f.t.Fatalf("journal %q %v", n, err)
+	}
+}
+
+// A start of another instance reads its config while a change of the config
+// waits for its health, and the change is put back: nothing of the new config
+// counts. No commit is applied with no tap because the mode was auto for a
+// moment.
+func TestConfigInstanceNotDoneYet(t *testing.T) {
+	f := newConfigFix(t)
+	o := f.otherRepo("mode = \"ask\"\n")
+	o.commit("one", "one", nil)
+	f.push("no tap for other", "other.toml", `mode = "ask"`, `mode = "auto"`)
+	if r := f.run(); r != Sent {
+		t.Fatalf("run: %s %v", r, f.outbox())
+	}
+	var during Result
+	f.duringHealth(func() {
+		o.load()
+		if o.env.Cfg.Mode != config.ModeAuto {
+			t.Fatalf("the new config is not there: %s", o.env.Cfg.Mode)
+		}
+		during = o.run()
+	})
+	o.load()
+	if o.env.Cfg.Mode != config.ModeAsk {
+		t.Fatalf("the old config is not back: %s", o.env.Cfg.Mode)
+	}
+	if r := o.apply(); r != Nothing || o.read("log") != "" {
+		t.Errorf("applied with no tap: %s %s", r, o.read("log"))
+	}
+	if during != Busy {
+		t.Errorf("the run during the change: %s, want busy", during)
+	}
+	if r := o.run(); r != Sent {
+		t.Fatalf("run after the change: %s", r)
+	}
+	o.ask()
+}
+
+// A start of another instance has the config of a change that is not done,
+// and gets the lock of its instance only after the change is put back. Or it
+// has the old config, and gets it while the change is not done.
+func TestConfigInstanceLateLock(t *testing.T) {
+	f := newConfigFix(t)
+	o := f.otherRepo("mode = \"ask\"\n")
+	o.commit("one", "one", nil)
+	if r := o.run(); r != Sent {
+		t.Fatalf("run: %s", r)
+	}
+	code := o.ask().Code
+	f.push("no tap for other", "other.toml", `mode = "ask"`, `mode = "auto"`)
+	if r := f.run(); r != Sent {
+		t.Fatalf("run: %s %v", r, f.outbox())
+	}
+	old, oldEnv := "", o.env
+	f.duringHealth(func() {
+		o.tap(code, "apply")
+		if r, err := oldEnv.Apply(context.Background()); r != Busy || err != nil {
+			old = fmt.Sprintf("%s %v", r, err)
+		}
+		o.load()
+	})
+	if old != "" {
+		t.Errorf("the start with the old config, during the change: %s, want busy", old)
+	}
+	if r := o.run(); r != Busy {
+		t.Errorf("run with the config that went away: %s", r)
+	}
+	if r := o.apply(); r != Busy || !o.env.Spool.HasInbox() || o.read("log") != "" {
+		t.Errorf("apply with the config that went away: %s %s", r, o.read("log"))
+	}
+}
+
+// Nobody can read who made the journal: no instance goes on.
+func TestConfigInstanceBadJournal(t *testing.T) {
+	f := newConfigFix(t)
+	f.script("drift.sh", "echo ran >> "+f.ctrl+"/drift\n")
+	f.files["other.toml"] = strings.Replace(f.files["other.toml"], "[commands]", fmt.Sprintf("[commands]\ndrift = [%q]", filepath.Join(f.base, "bin", "drift.sh")), 1)
+	o := f.otherRepo("mode = \"auto\"\n")
+	o.commit("one", "one", nil)
+	if r := o.run(); r != AutoQueued {
+		t.Fatalf("run: %s", r)
+	}
+	j := state.ConfigJournalFile(filepath.Join(f.base, "state"))
+	if err := errors.Join(os.MkdirAll(filepath.Dir(j), 0o700), os.WriteFile(j, []byte("{"), 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	if r := o.apply(); r != Busy {
+		t.Fatalf("apply: %s", r)
+	}
+	if r, err := o.env.Drift(context.Background()); r != Busy || err != nil || o.read("drift") != "" {
+		t.Fatalf("drift: %s %v", r, err)
+	}
+	if err := os.Remove(j); err != nil {
+		t.Fatal(err)
+	}
+	if r := o.apply(); r != Applied {
+		t.Fatalf("apply: %s", r)
+	}
+}
+
+// A host with no config instance: a run and an apply never wait for the lock
+// of the updates. Somebody holds it here for the whole test.
+func TestNoWaitForTheUpdates(t *testing.T) {
+	f := newFixture(t, "", "")
+	d := state.Dir{Path: filepath.Join(f.base, "state", state.UpdateLock)}
+	if err := os.Mkdir(d.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l, err := d.Lock(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	f.applyNew("one")
+}
+
+// The auto approval waits when the mode goes back to ask: it does not count
+// any more, and the commit is asked.
+func TestAutoApprovalNeedsAutoMode(t *testing.T) {
+	f := newFixture(t, "mode = \"auto\"", "")
+	f.commit("one", "one", nil)
+	if r := f.run(); r != AutoQueued {
+		t.Fatalf("run: %s", r)
+	}
+	p := filepath.Join(f.cfg, f.name+".toml")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(strings.Replace(string(b), `mode = "auto"`, `mode = "ask"`, 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.load()
+	if r := f.apply(); r != Ignored || f.read("log") != "" {
+		t.Fatalf("applied with no tap: %s %s", r, f.read("log"))
+	}
+	if st := f.state(); len(st.Questions) != 0 || st.InProgress != nil || st.Applied != "" {
+		t.Fatalf("state %+v", st)
+	}
+	if ms := f.outbox(); !contains(ms, "is not in mode = &#34;auto&#34; any more") {
+		t.Fatalf("no message: %v", ms)
+	}
+	if r := f.run(); r != Sent {
+		t.Fatalf("run: %s", r)
+	}
+	f.tap(f.ask().Code, "apply")
+	if r := f.apply(); r != Applied {
+		t.Fatalf("apply: %s", r)
 	}
 }
 

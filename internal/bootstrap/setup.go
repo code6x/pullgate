@@ -60,6 +60,10 @@ type Setup struct {
 	// section 17).
 	Binary string
 	Self   os.FileInfo
+	// WasInstalled: Self was Binary at the start of this program.
+	// cmd/pullgate sets it before any wait. When it is not Binary any more,
+	// an update ran, and this program writes no config (CheckNoUpdate).
+	WasInstalled bool
 	// LockWait is the most time bootstrap waits for the lock of the
 	// updates; 0 is DefaultLockWait.
 	LockWait time.Duration
@@ -82,7 +86,21 @@ func (s *Setup) UpdateLockDir() string { return filepath.Join(s.StateDir, "_upda
 // units at the same time. It takes no instance lock: the apply of an
 // instance may run bootstrap while it holds its own lock. Without Setup
 // (tests of the other steps) there is no lock.
+//
+// It does not run fn when an update replaced this program while it waited:
+// the rules of the old version are not the ones of the host any more.
 func (o *Options) withUpdateLock(ctx context.Context, fn func() error) error {
+	return o.holdUpdateLock(ctx, func() error {
+		if err := o.Setup.CheckNoUpdate(); err != nil {
+			return err
+		}
+		return fn()
+	})
+}
+
+// holdUpdateLock is withUpdateLock also for a program that an update
+// replaced: for a caller that puts back what it wrote before.
+func (o *Options) holdUpdateLock(ctx context.Context, fn func() error) error {
 	s := o.Setup
 	if s == nil {
 		return fn()
@@ -236,7 +254,6 @@ func (o *Options) checkSetup() error {
 	if _, err := o.userNames(); err != nil {
 		return err
 	}
-	o.wasInstalled = o.Setup.Installed()
 	return o.Setup.checkBinary(o.Setup.unitsDiffer())
 }
 
@@ -265,14 +282,26 @@ func (o *Options) checkHost(ctx context.Context) error {
 	return nil
 }
 
-// checkNoUpdate stops bootstrap when it ran as the installed pullgate,
-// and an update replaced that file while it waited: its list of units
-// to enable is the list of the old version.
-func (o *Options) checkNoUpdate() error {
-	if o.Setup == nil || o.Setup.Binary == "" || !o.wasInstalled || o.Setup.Installed() {
+// CheckNoUpdate is an error when this program was the installed pullgate, and
+// an update replaced that file while it ran: the old version knows other keys,
+// rules and units than the pullgate that reads the config from now on. The
+// caller holds the lock of the updates, so no update can come after it.
+func (s *Setup) CheckNoUpdate() error {
+	if s == nil || s.Binary == "" || !s.WasInstalled || s.Installed() {
 		return nil
 	}
-	return fmt.Errorf("an update replaced %s while bootstrap ran, so this bootstrap is the old version. Its instances may be set up, but no unit was enabled (and with --add, listener.toml was not changed). Fix: run %s bootstrap again with the same options", o.Setup.Binary, o.Setup.Binary)
+	again := "run pullgate bootstrap again with the same options: it goes on from what is there"
+	if s.Command != "" {
+		again = "run " + s.Command + " again"
+	}
+	return fmt.Errorf("an update replaced %s while this command ran, so this is the old version. Nothing more was written, and no unit was enabled. Fix: %s", s.Binary, again)
+}
+
+// noteInstalled notes that this program is Binary now.
+func (s *Setup) noteInstalled() {
+	if s != nil && s.Installed() {
+		s.WasInstalled = true
+	}
 }
 
 // users makes the listener user and the check user of each instance, as

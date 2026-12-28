@@ -34,6 +34,32 @@ func PrivateDir(t testing.TB) string {
 	return d
 }
 
+// PlainDir is PrivateDir with a plain name, for a test that compares a config
+// with a commit. The name of t.TempDir is the name of the test and random
+// digits: with few digits, that looks like a secret, and no config may hold one.
+func PlainDir(t testing.TB) string {
+	t.Helper()
+	parent, err := os.MkdirTemp("", "pullgate-test-") //nolint:usetesting // see above
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(parent); err != nil {
+			t.Error(err)
+		}
+	})
+	d := filepath.Join(parent, "dir")
+	for _, p := range []string{parent, d} {
+		if err := os.MkdirAll(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(p, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return d
+}
+
 // Remote is a bare repo and a work tree that pushes to it.
 type Remote struct {
 	t    testing.TB

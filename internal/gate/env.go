@@ -50,7 +50,7 @@ type Env struct {
 	// question showed. Only for the config instance (DESIGN.md section 38).
 	viewSHA string
 	// RestoreConfig puts the old config back after a failed or killed
-	// apply of the config instance. pullgate run and apply set it.
+	// apply or health of the config instance. pullgate run and apply set it.
 	RestoreConfig func(ctx context.Context) error
 	// ReceiptWait is how long a run waits for the receipt of a new
 	// question: 0 is DefaultReceiptWait, below 0 is no wait (tests).
@@ -157,7 +157,16 @@ func (e *Env) emitCutOff(ip *state.InProgress) {
 // replace by pullgate add, DESIGN.md section 34). The caller holds the
 // lock. It then ends before it takes any file of the spool, and the path
 // unit or the timer starts it again with the config of now.
+//
+// It is also true while the apply of the config instance can still put the
+// old files back (DESIGN.md section 38). That look comes first: such an apply
+// needs the lock of this instance before it changes anything that the
+// instance reads, so what is the same after the look stays the same until the
+// lock is free.
 func (e *Env) configChanged() bool {
+	if e.changeOpen() {
+		return true
+	}
 	if e.Cfg.SHA256 == "" || runtime.GOOS == "windows" {
 		// Not from config.Load (tests). Or the Windows agent: it reads the
 		// config once and keeps it until it restarts, and there is no

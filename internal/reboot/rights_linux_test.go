@@ -1,8 +1,11 @@
 package reboot
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"html"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -11,8 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/bootstrap"
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -161,6 +166,7 @@ func TestRebootLastLook(t *testing.T) {
 	} {
 		t.Run(what, func(t *testing.T) {
 			f := newFix(t)
+			f.r.LockWait = 2 * time.Second
 			q := f.ask(owner)
 			looks, host := 0, f.r.Cfg
 			f.r.Reload = func() (*config.Listener, string) {
@@ -168,8 +174,9 @@ func TestRebootLastLook(t *testing.T) {
 				switch {
 				case looks == 1:
 					if c.journal {
+						// The config instance ran, so root holds its lock too.
 						p := state.ConfigJournalFile(f.r.StateBase)
-						if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte(`{"instance": "host-config"}`), 0o600)); err != nil {
+						if err := errors.Join(state.Dir{Path: filepath.Join(f.r.StateBase, "host-config")}.EnsureLock(), os.MkdirAll(filepath.Dir(p), 0o700), os.WriteFile(p, []byte(`{"instance": "host-config"}`), 0o600)); err != nil {
 							t.Error(err)
 						}
 					}
@@ -229,6 +236,67 @@ func TestRebootWaitsForTheUpdates(t *testing.T) {
 	}
 }
 
+// onWarn is a log that calls the function at each warning.
+type onWarn func()
+
+func (onWarn) Enabled(_ context.Context, l slog.Level) bool { return l >= slog.LevelWarn }
+func (w onWarn) Handle(context.Context, slog.Record) error  { w(); return nil }
+func (w onWarn) WithAttrs([]slog.Attr) slog.Handler         { return w }
+func (w onWarn) WithGroup(string) slog.Handler              { return w }
+
+// TestRebootReplacedProgram: an update put a new pullgate in place and holds the
+// lock of the updates. A request starts the new one, which waits. The update
+// goes back to the old one. The new one, not installed any more, takes and
+// writes nothing: the old one finds the request, the tap, and a state that it
+// can read.
+func TestRebootReplacedProgram(t *testing.T) {
+	f := newFix(t)
+	f.r.LockWait = 10 * time.Second
+	q := f.ask(owner)
+	before, err := os.ReadFile(f.r.stateFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := filepath.Join(t.TempDir(), "pullgate")
+	program := func() *bootstrap.Setup { // starts the installed one
+		fi, err := os.Stat(bin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &bootstrap.Setup{Binary: bin, Self: fi, WasInstalled: true, Command: "systemctl start pullgate-reboot.service"}
+	}
+	for _, n := range []string{bin, bin + ".old"} {
+		if err := os.WriteFile(n, []byte(n), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.tap(q.Code, "apply", owner)
+	f.request(owner)
+	log, l := f.r.Log, f.hold()
+	f.r.Still = program().CheckNoUpdate
+	f.r.Log = slog.New(onWarn(func() { // it waits
+		if err := os.Rename(bin+".old", bin); err != nil {
+			t.Error(err)
+		}
+		_ = l.Close()
+	}))
+	res, err := f.r.Run(context.Background())
+	if res != "" || err == nil || !strings.Contains(err.Error(), "an update replaced") || !strings.Contains(err.Error(), "Fix: ") {
+		t.Errorf("want an error with the fix: %q, %v", res, err)
+	}
+	after, err := os.ReadFile(f.r.stateFile())
+	if err != nil || !bytes.Equal(before, after) || len(f.commands()) != 0 || len(f.out()) != 0 || !f.sp.HasInbox() || !f.sp.HasCheck() {
+		t.Fatalf("something was taken, written or rebooted: %v, %v\n%s", err, f.commands(), after)
+	}
+	f.r.Log, f.r.Still = log, program().CheckNoUpdate
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.runFn = func(context.Context, []string) error { cancel(); return nil }
+	if res := f.run(ctx); res != ResRebooting || len(f.commands()) != 1 {
+		t.Fatalf("the tap was lost: %s", res)
+	}
+}
+
 // TestRebootStoppedBeforeTheRights: a start that is stopped before it has
 // the lock of the updates takes no tap: the tap counts at the next start.
 func TestRebootStoppedBeforeTheRights(t *testing.T) {
@@ -246,17 +314,28 @@ func TestRebootStoppedBeforeTheRights(t *testing.T) {
 }
 
 // TestRebootCommandOfTheQuestion: only the command that the question showed
-// runs. A question of 0.19.2 holds no command: the one of now runs.
+// runs. A question of 0.19.2 does not say which one that was, so its tap runs
+// nothing; its Cancel works.
 func TestRebootCommandOfTheQuestion(t *testing.T) {
-	now := []string{"/usr/sbin/shutdown", "-r", "now"}
-	for what, old := range map[string]bool{"a question with its command": false, "a question of 0.19.2": true} {
+	other := func(c *config.Listener) *config.Listener {
+		return other(c, func(c *config.Listener) { c.Reboot.Command = []string{"/usr/sbin/shutdown", "-r", "now"} })
+	}
+	same := func(c *config.Listener) *config.Listener { return c }
+	for what, c := range map[string]struct {
+		old    bool // a question of 0.19.2
+		cfg    func(*config.Listener) *config.Listener
+		action string
+		want   []string
+	}{
+		"another command":                    {false, other, "apply", []string{"Not rebooted", "is not the one that the question showed", "Send /reboot again"}},
+		"0.19.2, another command":            {true, other, "apply", []string{"Not rebooted", "an older pullgate", "Send /reboot again after 07:10 UTC"}},
+		"0.19.2, the same command":           {true, same, "apply", []string{"Not rebooted", "an older pullgate", "Send /reboot again after 07:10 UTC"}},
+		"0.19.2, another command and Cancel": {true, other, "skip", []string{"Cancelled by <b>owner</b>", "Nothing was rebooted"}},
+	} {
 		t.Run(what, func(t *testing.T) {
 			f := newFix(t)
 			q := f.ask(owner)
-			if !has(q, message.Code(strings.Join(Argv(f.r.Cfg), " "))) {
-				t.Fatalf("the question shows the command: %s", q.Text)
-			}
-			if old {
+			if c.old {
 				st := f.state()
 				st.Question.Command = nil
 				if err := f.r.save(st); err != nil {
@@ -268,23 +347,75 @@ func TestRebootCommandOfTheQuestion(t *testing.T) {
 				}
 			}
 			// A config change that is kept, between the question and the tap.
-			f.r.Cfg = other(f.r.Cfg, func(c *config.Listener) { c.Reboot.Command = now })
-			f.tap(q.Code, "apply", owner)
+			f.r.Cfg = c.cfg(f.r.Cfg)
+			f.tap(q.Code, c.action, owner)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			f.runFn = func(context.Context, []string) error { cancel(); return nil }
+			want := ResRefused
+			if c.action == "skip" {
+				want = ResCancelled
+			}
 			res, ran := f.run(ctx), f.commands()
-			if old {
-				if res != ResRebooting || len(ran) != 1 || !slices.Equal(ran[0], now) {
-					t.Fatalf("got %s, %v", res, ran)
+			if st := f.state(); res != want || len(ran) != 0 || st.Marker != nil || !st.RebootAt.IsZero() || st.Question != nil {
+				t.Fatalf("want %s: %s, %v, %+v", want, res, ran, st)
+			}
+			if ms := f.out(); len(ms) != 1 || !has(ms[0], c.want...) {
+				t.Fatalf("the reply: %+v", ms)
+			}
+		})
+	}
+}
+
+// TestRebootShowsTheWholeCommand: the question shows every argument, whole, and
+// where one ends. When the command does not fit in one message, nothing is
+// asked, and the owner hears why.
+func TestRebootShowsTheWholeCommand(t *testing.T) {
+	end := strings.Repeat("a", 400) + ";evil"
+	for what, c := range map[string]struct {
+		argv []string
+		want string // "": it is refused
+	}{
+		"a plain one":   {[]string{"/usr/sbin/shutdown", "-r", "+1"}, "/usr/sbin/shutdown -r +1"},
+		"a long one":    {[]string{"/usr/bin/env", "X=" + end, "reboot"}, "/usr/bin/env &#34;X=" + end + "&#34; reboot"},
+		"a space":       {[]string{"/usr/bin/sh", "-c", "reboot now", "", "a b"}, "/usr/bin/sh -c &#34;reboot now&#34; &#34;&#34; &#34;a b&#34;"},
+		"not seen":      {[]string{"/usr/bin/echo", "a\u202eb\nc", "<b>"}, `/usr/bin/echo &#34;a\u202eb\nc&#34; &#34;&lt;b&gt;&#34;`},
+		"far too long":  {[]string{"/usr/bin/env", strings.Repeat("a", 5000)}, ""},
+		"many of them":  {append([]string{"/usr/bin/env"}, slices.Repeat([]string{"x"}, 2000)...), ""},
+		"long escaped":  {[]string{"/usr/bin/env", strings.Repeat("&", 1000)}, ""},
+		"most of a fit": {[]string{"/usr/bin/env", strings.Repeat("a", 3000)}, "/usr/bin/env " + strings.Repeat("a", 3000)},
+	} {
+		t.Run(what, func(t *testing.T) {
+			f := newFix(t)
+			f.r.Cfg.Reboot.Command = c.argv
+			f.request(owner)
+			res, ms := f.run(context.Background()), f.out()
+			if len(ms) != 1 || message.Len(ms[0].Text) > 4000 {
+				t.Fatalf("%s, %+v", res, ms)
+			}
+			if c.want == "" {
+				st := f.state()
+				if res != ResRefused || ms[0].Kind != spool.KindNotice || st.Question != nil || !st.AskedAt.IsZero() ||
+					!has(ms[0], "/reboot is not asked", "does not fit in one message", "Nothing was rebooted", "Fix: ", "reboot.command") {
+					t.Fatalf("%s, %+v, %+v", res, ms[0], st)
 				}
 				return
 			}
-			if st := f.state(); res != ResRefused || len(ran) != 0 || st.Marker != nil || !st.RebootAt.IsZero() || st.Question != nil {
-				t.Fatalf("want a refusal: %s, %v, %+v", res, ran, st)
+			if res != ResAsked || !has(ms[0], "then reboots with <code>"+c.want+"</code>. ") {
+				t.Fatalf("%s: %s", res, ms[0].Text)
 			}
-			if ms := f.out(); len(ms) != 1 || !has(ms[0], "Not rebooted", "is not the one that the question showed", "Send /reboot again") {
-				t.Fatalf("the reply: %+v", ms)
+			if !strings.Contains(f.r.Status(f.state()), "command: "+html.UnescapeString(c.want)+"\n") {
+				t.Errorf("status:\n%s", f.r.Status(f.state()))
+			}
+			// A reply about the command fits too, and shows no half of it.
+			f.runFn = func(context.Context, []string) error { return errors.New(strings.Repeat("no ", 400)) }
+			f.tap(ms[0].Code, "apply", owner)
+			if res := f.run(context.Background()); res != ResFailed {
+				t.Fatal(res)
+			}
+			ms = f.out()
+			if r := ms[len(ms)-1]; message.Len(r.Text) > 4000 || !has(r, "The reboot command failed") || strings.Contains(strings.SplitAfter(r.Text, "Fix: ")[1], "…") {
+				t.Errorf("the reply: %s", r.Text)
 			}
 		})
 	}

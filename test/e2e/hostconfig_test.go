@@ -18,6 +18,32 @@ import (
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
+// TestReleaseHasNoConfigInstance: a program that is built as a release is
+// (.github/workflows/release.yml) refuses [config] and its commands.
+func TestReleaseHasNoConfigInstance(t *testing.T) {
+	base := testgit.PrivateDir(t)
+	bin := filepath.Join(base, "pullgate")
+	build := exec.Command("go", "build", "-trimpath", "-ldflags", "-w -X main.version=1.2.3", "-o", bin, "github.com/code6x/pullgate/cmd/pullgate")
+	build.Env = append(os.Environ(), "CGO_ENABLED=0")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build: %v\n%s", err, out)
+	}
+	etc := filepath.Join(base, "etc")
+	if err := os.Mkdir(etc, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(etc, "host-config.toml"), "[repo]\nurl = \"git@github.com:example-org/host-repo.git\"\n[config]\n", 0o600)
+	for _, args := range [][]string{{"run", "host-config"}, {"host-config", "apply"}, {"host-config", "pair", "--commit", strings.Repeat("a", 40)}, {"config", "check", etc}} {
+		if args[0] != "config" {
+			args = append([]string{"--config-dir", etc, "--state-dir", base, "--spool-dir", base}, args...)
+		}
+		out, err := exec.Command(bin, args...).CombinedOutput()
+		if err == nil || !strings.Contains(string(out), "is not in this version of pullgate") {
+			t.Errorf("%v: %v\n%s", args, err, out)
+		}
+	}
+}
+
 // TestConfigInstanceAsks runs a config instance as a host runs it
 // (code6x/pullgate#162): the real binary, pullgate run, and pullgate
 // host-config check and summary as its commands. The folder as the host is
@@ -26,9 +52,9 @@ import (
 func TestConfigInstanceAsks(t *testing.T) {
 	syscall.Umask(0o077)
 	testgit.NeedGit(t)
-	base := testgit.PrivateDir(t)
+	base := testgit.PlainDir(t)
 	bin := filepath.Join(base, "pullgate")
-	build := exec.Command("go", "build", "-o", bin, "github.com/code6x/pullgate/cmd/pullgate")
+	build := exec.Command("go", "build", "-tags", "pullgate_config_instance", "-o", bin, "github.com/code6x/pullgate/cmd/pullgate")
 	build.Env = append(os.Environ(), "CGO_ENABLED=0")
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
@@ -46,7 +72,7 @@ func TestConfigInstanceAsks(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	r := testgit.New(t)
+	r := testgit.NewAt(t, testgit.PlainDir(t))
 	files := map[string]string{
 		"listener.toml": fmt.Sprintf(`instances = ["host-config", "example-app"]
 [[channel]]
