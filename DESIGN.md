@@ -1120,13 +1120,13 @@ starts (code6x/pullgate#286). It starts again only here:
 - After a good apply: all marks go.
 - When a person asks again: `--ask-again`, or `/ask_again` for an open or
   expired question.
-- When a question closes while the instance is broken. There a run asks a
-  commit only when it has no mark, always with a tap, and the count does not
-  matter. A commit that was dropped with its count could never be asked as
-  the fix forward.
-- When the config does not allow another try any more (`on_failure` or
-  `max_failed_tries` was changed while the question was open): the question
-  that closes is asked again as a new one.
+- When `run` or `apply` closes a question and the config does not allow
+  another try any more (`on_failure` or `max_failed_tries` was changed while
+  the question was open): the commit is asked again as a new one.
+- When the state file is full: it keeps the marks of the 500 newest commits.
+
+In the broken state (below) the count stays, but it does not matter: a
+commit that failed before and is a fix forward is asked, always with a tap.
 
 **Broken.** After a failed rollback the host may be in a half state. A
 plain pause would need root on the host for every such case, and most of

@@ -115,10 +115,17 @@ func (e *Env) markExpired(st *state.State, q state.Question, now time.Time) bool
 	again := e.Asleep != nil && !now.Before(q.Expires) && !q.Reapply && e.Asleep(q.Expires)
 	if again {
 		e.unmarkAsked(st, q.SHA)
-	} else if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
+	} else if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked && !askedAnew(st, q) {
 		st.SetMark(q.SHA, state.MarkExpired, now)
 	}
 	return again
+}
+
+// askedAnew says whether a newer question for the SHA of q is open: the
+// mark "asked" is of that one.
+func askedAnew(st *state.State, q state.Question) bool {
+	o := st.Open()
+	return o != nil && o.ID != q.ID && o.SHA == q.SHA
 }
 
 func (e *Env) closeOpen(st *state.State, why string) {
@@ -483,8 +490,9 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	// In the broken state the owner is always asked, also in auto mode.
 	ask := e.Cfg.Mode == config.ModeAsk || st.Broken != nil
 	if m := st.Marks[tip]; m != nil {
-		// No retry in the broken state: a rollback is never tried there.
-		retry := st.Broken == nil && m.Mark == state.MarkFailed && e.Cfg.OnFailure == config.OnFailureRollback && m.Tries < e.Cfg.Limits.MaxFailedTries
+		// In the broken state the last failed commit never gets here: this
+		// one failed before the instance broke, and may be the fix forward.
+		retry := m.Mark == state.MarkFailed && e.retries(st, m)
 		reask := e.reaskOn() && e.reaskDue(m, now)
 		if !retry && !reask {
 			e.Log.Info("the tip was handled before; waiting for a new commit", "sha", tip, "mark", m.Mark)

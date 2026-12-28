@@ -552,9 +552,14 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 }
 
 // retries says whether decide asks again about a SHA with m.Tries failed
-// tries, when its mark is "failed".
+// tries, when its mark is "failed". In the broken state the count does not
+// matter: a run asks only a commit on top of the last failed one, always
+// with a tap, and no rollback is tried.
 func (e *Env) retries(st *state.State, m *state.Mark) bool {
-	return m.Tries > 0 && st.Broken == nil && e.Cfg.OnFailure == config.OnFailureRollback && m.Tries < e.Cfg.Limits.MaxFailedTries
+	if m.Tries == 0 {
+		return false
+	}
+	return st.Broken != nil || (e.Cfg.OnFailure == config.OnFailureRollback && m.Tries < e.Cfg.Limits.MaxFailedTries)
 }
 
 // unmarkAsked takes the mark "asked" away from sha, whose question is gone

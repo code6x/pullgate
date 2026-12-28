@@ -3,7 +3,9 @@ package gate
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/state"
@@ -125,6 +127,61 @@ func TestClosedQuestionLeavesNoMark(t *testing.T) {
 	}
 }
 
+// TestFailedCommitIsAFixForward: a commit that failed once is on top of the
+// commit that broke the instance. It is asked, whatever its count is, and
+// never applied without a tap.
+func TestFailedCommitIsAFixForward(t *testing.T) {
+	for n, limit := range map[string]string{"a try left": "2", "no try left": "1"} {
+		t.Run(n, func(t *testing.T) {
+			f := newFixture(t, `on_failure = "rollback"`, "[limits]\nmax_failed_tries = "+limit+"\n")
+			f.applyNew("one")
+			b := f.commit("b", "two", map[string]string{"fail-health": "1"})
+			c := f.commit("c", "three", nil)
+			f.tap(f.askFor(), "apply")
+			if r := f.apply(); r != RolledBack {
+				t.Fatalf("apply of c: %s", r)
+			}
+			f.run() // c is asked again when a try is left
+			f.outbox()
+			f.r.Push(b)
+			f.touch("fail-rollback")
+			f.tap(f.askFor(), "apply")
+			if r := f.apply(); r != RollbackError {
+				t.Fatalf("apply of b: %s", r)
+			}
+			f.outbox()
+			f.r.Push(c)
+			f.env.Cfg.Mode = config.ModeAuto
+			if r := f.run(); r != Sent {
+				t.Fatalf("the fix forward is asked with a tap: %s", r)
+			}
+			if q := f.ask(); !strings.Contains(q.Text, "This commit is a fix forward.") {
+				t.Fatalf("the question:\n%s", q.Text)
+			}
+		})
+	}
+}
+
+// TestExpiredOldQuestionKeepsTheMarkOfTheNew: the older question of a
+// commit expires while a newer one for the same commit is open.
+func TestExpiredOldQuestionKeepsTheMarkOfTheNew(t *testing.T) {
+	f := newFixture(t, "", "")
+	b := f.commit("b", "one", nil)
+	f.askFor()
+	f.now = f.now.Add(time.Hour)
+	f.commit("c", "two", nil)
+	f.askFor()
+	f.r.Push(b)
+	f.askFor()
+	f.now = f.state().Questions[0].Expires
+	if r := f.run(); r != Nothing {
+		t.Fatalf("the newer question is open: %s", r)
+	}
+	if st := f.state(); len(st.Questions) != 2 || st.Marks[b] == nil || st.Marks[b].Mark != state.MarkAsked {
+		t.Fatalf("%d questions, mark %+v", len(st.Questions), st.Marks[b])
+	}
+}
+
 // TestUnmarkAsked: the mark "failed" comes back only when a run asks the
 // commit again by it. Else no mark stays, or the commit is never asked.
 func TestUnmarkAsked(t *testing.T) {
@@ -140,7 +197,7 @@ func TestUnmarkAsked(t *testing.T) {
 		"failed once":      {state.MarkAsked, 1, config.OnFailureRollback, false, state.MarkFailed},
 		"no try left":      {state.MarkAsked, 2, config.OnFailureRollback, false, ""},
 		"on_failure pause": {state.MarkAsked, 1, config.OnFailurePause, false, ""},
-		"broken":           {state.MarkAsked, 1, config.OnFailureRollback, true, ""},
+		"broken":           {state.MarkAsked, 1, config.OnFailureRollback, true, state.MarkFailed},
 		"skipped":          {state.MarkSkipped, 1, config.OnFailureRollback, false, state.MarkSkipped},
 	} {
 		t.Run(n, func(t *testing.T) {
