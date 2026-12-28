@@ -231,7 +231,9 @@ Bootstrap writes the units only when it runs as `/usr/local/bin/pullgate`
 (the program that the units start); install the version first. It takes
 the lock of `pullgate update` (`/var/lib/pullgate/_update/lock`) while it
 writes the users, the units and `listener.toml`, so it may wait a few
-minutes while an update runs ("Waiting for …").
+minutes while an update runs ("Waiting for …"). While it runs the setup
+of a recipe, a `recipe update` or another bootstrap of the same instance
+waits for it, and the other way round.
 
 **Several instances on one repo, with one key.** Instances of one host
 may share one repo: each gets its own folder of the repo
@@ -821,7 +823,11 @@ When an `apply` must run code of the new version before the switch (for
 example the new playbook first), use the split form from the `apply`
 itself: `pullgate recipe fetch URL` (the last line it prints is the new
 folder), run what you need from there, then `pullgate recipe use NAME
-X.Y.Z`. Both are safe while the `apply` holds the instance lock; the new
+X.Y.Z`. Both are safe while the `apply` holds the instance lock. When a
+bootstrap of the same instance runs, `recipe use` waits for it, at most 5
+minutes, then it fails and names it. `recipe update` waits too, but when the
+bootstrap changed the config or the record meanwhile, it writes nothing and says
+to run it again. The new
 config counts from the next run. `recipe use` of the version in use does
 nothing, so an `apply` that runs again does not fail.
 

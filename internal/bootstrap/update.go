@@ -34,8 +34,8 @@ type Update struct {
 	// whose recipe came from another source than a GitHub URL. nil: such
 	// an instance is refused.
 	SourceFor func(id string) (source.Caller, error)
-	// Setup is for the lock of the updates only, so for a host with a config
-	// instance: StateDir, UID, Command, and the program (Binary, Self,
+	// Setup is for the locks only, the recipe lock and, on a host with a config
+	// instance, the lock of the updates: StateDir, UID, Command, and the program (Binary, Self,
 	// WasInstalled). nil: no lock (tests).
 	Setup *Setup
 }
@@ -53,6 +53,20 @@ func (u *Update) Run(ctx context.Context) error {
 		return fmt.Errorf("%q is not an instance name", u.Name)
 	}
 	u.Setup.noteInstalled()
+	free := func() {}
+	defer func() { free() }()
+	lock := func() (err error) {
+		o := &Options{Setup: u.Setup, Out: u.Out}
+		free, err = o.lockRecipes(ctx, o.lockWait(DefaultRecipeWait), u.Name)
+		return err
+	}
+	if u.Use {
+		// It downloads nothing, so it can hold the lock from its first look:
+		// after a wait it goes on from what the other program wrote.
+		if err := lock(); err != nil {
+			return err
+		}
+	}
 	rp := recipe.RecordPath(u.EtcDir, u.Name)
 	rec, err := recipe.ReadInstanceRecord(rp)
 	if err != nil {
@@ -126,10 +140,15 @@ func (u *Update) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	if !u.Use {
+		if err := lock(); err != nil {
+			return err
+		}
+	}
 	write := func() error { return u.write(o, c.Path, rp, rec, src, rr) }
 	if config.HostConfigOff() != nil {
-		// No config instance writes these files. So it does not wait: pullgate
-		// update holds that lock while it waits for the network, and the apply
+		// No config instance writes these files. So it does not take the lock
+		// of the updates: pullgate update holds that lock while it waits for the network, and the apply
 		// that calls this has a time limit.
 		return write()
 	}
@@ -138,8 +157,9 @@ func (u *Update) Run(ctx context.Context) error {
 
 // write writes the new config and the new record, over those that Run read. A
 // config that somebody else changed in the meantime, for example the apply of
-// the config instance after a tap, is not touched. With a config instance the
-// caller holds the lock of the updates.
+// the config instance after a tap, is not touched. The
+// caller holds the recipe lock of the instance, and with a config instance the
+// lock of the updates too.
 func (u *Update) write(o *Options, path, rp string, rec *recipe.InstanceRecord, src recipe.Source, rr *recipeRun) error {
 	if now, err := recipe.ReadInstanceRecord(rp); err != nil || *now != *rec {
 		return changedMeanwhile(rp)

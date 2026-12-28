@@ -152,6 +152,7 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/spool/pullgate/NAME/receipts` | listener, 0700 | receipts from the listener to root: which outbox files it sent (section 8) |
 | `/var/lib/pullgate-listener/state.json` | listener, 0600 | the listener's open questions |
 | `/var/lib/pullgate/_update/` and `.../tmp/` | root, 0700 | the state, the lock and the downloads of `pullgate update` (section 15) |
+| `/var/lib/pullgate/_recipe/NAME/lock` | root, 0600, in 0700 folders | the recipe lock of an instance (section 17); while it is held it has the command, the process and the time of its holder in it |
 | `/var/spool/pullgate/_update/` | as `NAME/` above | the outbox, inbox and check request of the updates |
 | `/var/spool/pullgate/_channels/N/NAME/` and `.../_update/` | as `NAME/` above, with the user of that channel | the spool of the channel at place N (2 to 4) of `listener.toml` (section 30, "More than one channel") |
 | `/var/lib/pullgate-channel-CHANNEL/state.json` | the user of that channel, 0600 | the open questions of each channel after the first |
@@ -2509,6 +2510,36 @@ of an instance may run it while it holds its own lock. Two
 fetches of the same recipe version at the same time use one folder: the
 second one checks the folder of the first one (section 19 step 7).
 
+**The recipe lock.** There is one for each instance,
+`/var/lib/pullgate/_recipe/NAME/lock` (code6x/pullgate#288). Whoever runs the
+`setup` of a recipe or writes `NAME.toml` and `NAME.recipe` of one holds it,
+from the compare of these files to the last write: `bootstrap --recipe` (also of
+a manager and of `/add`), `bootstrap --from-repo`, `recipe update` and `recipe
+use`. Under it, and before the setup, bootstrap looks again if the record is
+still the one that it read at its start. So the setup of an older version never
+runs next to, or after, the install of a newer one, and `NAME.toml` and
+`NAME.recipe` always name one version. The setup gets the lock file as an open
+file: when bootstrap is killed and its setup goes on, the lock stays busy until
+that setup ends, and every process that it started and that still has the file
+open. A replace (section 34) keeps it until it
+is done or the old config and record are back.
+
+Bootstrap waits at most 15 minutes for it, `recipe update` and `recipe use` at
+most 5 (an `apply` that calls them has a time limit). The put-back of a cut-off
+replace does not wait: the next start of `pullgate add` tries again. When the
+wait ends, nothing more is written, and the error names who holds the lock: the
+command, its process and since when.
+
+**The order of these locks** is the same everywhere: `_add/lock`, the lock of an
+instance, its recipe lock, `_update/lock`. A program that holds one of them never
+waits for one that comes before it. (Two exceptions wait with a limit and let go:
+the config apply of section 38 and the reboot of section 33.) Bootstrap and the
+`recipe` commands never wait for the lock of an instance, so the `apply` of an
+instance may run them while it holds its own lock. With several instances,
+bootstrap takes their recipe locks sorted by name. A `setup` must not call
+bootstrap, `recipe update` or `recipe use` for its own instance: that would wait
+for the setup itself, until the limit above.
+
 **pullgate's own files.** `listener.toml`, `bot-token`, `NAME.key`,
 `NAME.known_hosts` and the instance `mode` belong to pullgate. A later
 config tool, for example Ansible run by an instance, must not write them.
@@ -3041,12 +3072,17 @@ Both run as root, on an instance that has a record `NAME.recipe`
   bootstrap.
 - **The compare.** Before they write, both compare `NAME.toml` and
   `NAME.recipe` with what they read at the start. When one of them changed, they
-  write nothing and say so. They take no lock and do not wait: `pullgate update`
-  holds the lock of the updates while it waits for the network, and an `apply`
+  write nothing and say so. They hold the recipe lock (section 17) from the
+  compare to the last write, so of two updates at the same time one writes both
+  files, and the other one says that they changed. `use` downloads nothing, so it
+  takes the lock before it reads the two files: after a wait it goes on from what
+  the other program wrote. They do not take the lock of the
+  updates: `pullgate update` holds it while it waits for the network, and an `apply`
   that calls them has a time limit. Only when the config instance (section 38) is
   switched on, they compare and write both files in one hold of that lock, also
   when the record cannot be written and the old config goes back. `bootstrap
-  --recipe --replace-config` compares `NAME.toml` in the same way.
+  --recipe` compares `NAME.recipe` in the same way before the setup, and with
+  `--replace-config` also `NAME.toml` before it writes it.
 - **Folders.** The folder of the version before is kept. A version
   folder of the same recipe that is older than that one is removed when
   no record in `/etc/pullgate` names it (by its repo and version, or its
@@ -6186,8 +6222,9 @@ the requests and the taps stay for the next start. It also takes nothing when
 an update replaced pullgate while it waited: the next start is the new version.
 
 **The order of the locks** is `_add/lock`, then the lock of an instance (only
-a replace), then `_update/lock`. Bootstrap takes `_update/lock` itself, so
-`pullgate add` does not hold it then. No holder of `_update/lock` waits for
+a replace), then the recipe lock of the instance (section 17), then
+`_update/lock`. Bootstrap takes the last two itself, so `pullgate add` does not
+hold them then. No holder of `_update/lock` waits for
 `_add/lock`. Only the apply of the config instance waits for the locks of
 other instances while it holds `_update/lock`. So it and a replace can wait
 for each other, but not for ever: the config apply gives up after 6 minutes
@@ -6390,7 +6427,7 @@ add, with these differences:
   one whole file, the old or the new one. Root puts nothing back when the
   instance asked or applied with the new config since, or when
   someone changed the file: it says so, with the fix. While a run holds
-  the lock of that instance, the next start tries again, and no other
+  the lock of that instance, or another program its recipe lock, the next start tries again, and no other
   replace is asked or applied before. The end of a good replace is saved
   before the "✅" reply: a kill between the two keeps the new config, and
   only `pullgate status --add` and the journal show it.
@@ -6662,6 +6699,8 @@ no message starts it, so rule 1 holds for every run of the gate.
    lock of the updates, that no other program wrote the file, and that no update
    replaced this pullgate (section 17). `NAME.toml` and `NAME.recipe` are one:
    both must be as step 2 saw them, and root writes both in one hold of the lock.
+   For an instance from a recipe, root holds its recipe lock (section 17) from the
+   look before the setup to the last write, so no `recipe update` comes in between.
    So a `pullgate recipe update` that ended meanwhile keeps its newer record, and
    the older setup of the folder does not run. A record that is there already
    (step 2: it matches) stays as it is, with its manager (section 23): when only

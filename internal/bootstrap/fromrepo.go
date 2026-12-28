@@ -205,8 +205,15 @@ func (o *Options) fromRepo(ctx context.Context) error {
 			return err
 		}
 	}
-	for i := range f.Instances {
-		in := &f.Instances[i]
+	// One instance after the other, so one recipe lock at a time.
+	one := func(in *hostfolder.Instance) error {
+		if in.Recipe != nil && (runs[in.Name] != nil || pending[in.Name+".toml"]) {
+			free, err := o.lockRecipes(ctx, o.lockWait(DefaultLockWait), in.Name)
+			if err != nil {
+				return err
+			}
+			defer free()
+		}
 		if rr := runs[in.Name]; rr != nil {
 			// The setup of an old version must not run over a newer one.
 			if err := o.withUpdateLock(ctx, func() error { return o.instanceSame(in.Name, pending) }); err != nil {
@@ -224,7 +231,10 @@ func (o *Options) fromRepo(ctx context.Context) error {
 		if err := o.instanceDirs(in.Name); err != nil {
 			return err
 		}
-		if err := o.writeFolderInstance(ctx, in, runs[in.Name], pending); err != nil {
+		return o.writeFolderInstance(ctx, in, runs[in.Name], pending)
+	}
+	for i := range f.Instances {
+		if err := one(&f.Instances[i]); err != nil {
 			return err
 		}
 	}

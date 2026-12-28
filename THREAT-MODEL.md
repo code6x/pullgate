@@ -1223,6 +1223,14 @@ instance names. The recipe's `setup` runs as root with only `PATH`,
 `LC_ALL`, `PULLGATE_INSTANCE` and `PULLGATE_RECIPE_DIR`: never the token.
 A failed `setup` writes no config and enables no unit.
 
+*Accident: a bootstrap and a recipe update of one instance at the same time.*
+Without a lock, the setup of an older version could run as root over the files
+of the newer one. Both hold the recipe lock of the instance (DESIGN.md section
+17) from their compare to their last write, and bootstrap looks at the record
+again under it, before the setup (`TestUpdateWaitsForTheSetupOfABootstrap`,
+`TestNoOldSetupAfterAnUpdate`, `TestTwoUpdatesAtTheSameTime`). Only root can
+write its folder; a folder that others can write is refused.
+
 An update (`recipe update`, `recipe use`) goes forward only, so an
 attacker cannot bring back an older signed version with a known bug;
 `update` has every check of the first install, and `use` takes only a

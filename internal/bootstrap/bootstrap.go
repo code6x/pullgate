@@ -146,6 +146,9 @@ type Options struct {
 	local    map[string]*local
 	keepMode bool // recipe update: the mode of the config stays
 	undo     *undo
+	// freeRecipes lets the recipe locks of this run go.
+	freeRecipes func()
+	recipeLock  map[string]*os.File // the recipe locks that this run holds, by instance
 	// Probe replaces git ls-remote in tests (a fake git host that checks
 	// the key); nil is the real one.
 	Probe func(ctx context.Context, url, branch, key, knownHosts string) error
@@ -405,6 +408,8 @@ func (o *Options) checkNew(name string) error {
 // the new config was written puts the old one back.
 func Run(ctx context.Context, o *Options) error {
 	o.undo, o.Backup, o.BackupRecord = nil, "", ""
+	o.freeRecipes = func() {}
+	defer func() { o.freeRecipes() }() // after putBack, which writes the record too
 	o.Setup.noteInstalled()
 	err := o.run(ctx)
 	if err == nil || o.undo == nil {
@@ -496,6 +501,20 @@ func (o *Options) run(ctx context.Context) error {
 		}
 	}
 	if rr != nil {
+		// From here to the records, no other setup and no recipe update of
+		// these instances runs.
+		var names []string
+		for _, in := range o.Instances {
+			names = append(names, in.Name)
+		}
+		if o.freeRecipes, err = o.lockRecipes(ctx, o.lockWait(DefaultLockWait), names...); err != nil {
+			return err
+		}
+		for _, n := range names {
+			if err := o.sameRecord(n); err != nil {
+				return err
+			}
+		}
 		for _, in := range o.Instances {
 			if err := o.checkNew(in.Name); err != nil {
 				return err
@@ -515,6 +534,9 @@ func (o *Options) run(ctx context.Context) error {
 			if err := o.withUpdateLock(ctx, func() error { return o.recipeFiles(in.Name, rr) }); err != nil {
 				return err
 			}
+		}
+		if o.undo == nil { // else putBack may still write the old record
+			o.freeRecipes()
 		}
 	}
 	if err := o.withUpdateLock(ctx, func() error {

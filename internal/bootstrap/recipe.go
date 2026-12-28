@@ -44,6 +44,7 @@ type local struct {
 	url, branch, key, knownHosts, checkUser, dir string
 	kept                                         *config.Instance // the NAME.toml that is there, or nil
 	limits                                       map[string]any   // the [limits] keys that kept sets itself, with no defaults
+	record                                       []byte           // the NAME.recipe that is there, or nil
 }
 
 // SetupTimeout is the most a recipe's setup may run.
@@ -82,7 +83,12 @@ func (o *Options) host() string {
 func (o *Options) locals() error {
 	o.local = map[string]*local{}
 	for _, in := range o.Instances {
-		l := &local{url: in.URL, branch: in.Branch, checkUser: "pullgate-check-" + in.Name, dir: in.Dir}
+		// First: a later change of the config or of the record shows.
+		record, err := readRecord(o.EtcDir, in.Name)
+		if err != nil {
+			return fmt.Errorf("--instance %s: %w", in.Name, err)
+		}
+		l := &local{record: record, url: in.URL, branch: in.Branch, checkUser: "pullgate-check-" + in.Name, dir: in.Dir}
 		if p, _ := gitx.LocalPath(in.URL); p == "" {
 			l.key, l.knownHosts = filepath.Join(o.EtcDir, in.Name+".key"), filepath.Join(o.EtcDir, in.Name+".known_hosts")
 			if in.DeployKey != "" {
@@ -124,6 +130,30 @@ func (o *Options) locals() error {
 				return fmt.Errorf("--instance %s runs version %s of %s; %s is older. Updates go forward only. Nothing was written. Fix: give a newer version", in.Name, r.Version, r.Repo, src.Version)
 			}
 		}
+	}
+	return nil
+}
+
+// readRecord is the text of NAME.recipe, or nil when there is none.
+func readRecord(etc, name string) ([]byte, error) {
+	b, err := os.ReadFile(recipe.RecordPath(etc, name))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return b, err
+}
+
+// sameRecord refuses to go on when another program installed a version of the
+// recipe since locals looked. The caller holds the recipe lock of the
+// instance and has run nothing of the recipe yet: the setup of an old version
+// must not run over a newer one.
+func (o *Options) sameRecord(name string) error {
+	now, err := readRecord(o.EtcDir, name)
+	if err != nil {
+		return err
+	}
+	if was := o.local[name].record; (now == nil) != (was == nil) || !bytes.Equal(now, was) {
+		return changedMeanwhile(recipe.RecordPath(o.EtcDir, name))
 	}
 	return nil
 }
@@ -521,6 +551,11 @@ func (o *Options) runSetup(ctx context.Context, name string, rr *recipeRun) erro
 	cmd.Env = []string{"PATH=" + recipe.SearchPath, "LC_ALL=C", "PULLGATE_INSTANCE=" + name, "PULLGATE_RECIPE_DIR=" + rr.dir}
 	cmd.Dir = rr.dir
 	cmd.Stdout, cmd.Stderr = o.Out, o.Out
+	if f := o.recipeLock[name]; f != nil {
+		// When this program is killed, the setup may go on. Then it still
+		// has the recipe lock, and no other setup starts next to it.
+		cmd.ExtraFiles = []*os.File{f}
+	}
 	// A child it leaves behind is killed with it at the timeout.
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
