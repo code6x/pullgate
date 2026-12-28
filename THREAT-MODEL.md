@@ -949,7 +949,15 @@ commands, the instance names and the `pullgate status` commands. It holds
 no secret, no path and nothing about the host beyond the instance names,
 which every question shows too (with the `host` value). It never repeats the text of a message.
 The `/help` reply and the "Not a command" reply are each sent at most
-once per minute.
+once per minute. The message of `/add` and `/reboot` that nothing was done,
+because the lock of the updates stayed busy, is a fixed text (a reply to a replace also names
+its instance) with no path, no file name and not the exact reason. Root sends it at
+most once for each question, and for requests at most once until a start gets
+the lock. So a service that starts again and again does not fill the chat, and
+somebody who controls the listener user gets at most two from `/add` and two from
+`/reboot` while the lock stays busy: one for the open question and one for the
+requests
+(`TestAddTellsABusyLockOnce`, `TestRebootTellsABusyLockOnce`).
 
 *Many or long messages from a stranger.* Anyone can write to a Telegram
 bot. These messages get no answer, change nothing and approve nothing.

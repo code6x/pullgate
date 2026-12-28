@@ -49,17 +49,30 @@ func LockUpdates(ctx context.Context, stateDir string, uid uint32, wait time.Dur
 	}
 }
 
+// checkUpdateFolder refuses a folder d of the lock of the updates that
+// another user than uid could write.
+func checkUpdateFolder(d string, uid uint32) error {
+	fi, err := os.Lstat(d)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		// No chown or chmod: they would follow a link.
+		return fmt.Errorf("%s is not a folder. Fix: check what it is; when nothing of pullgate runs, remove it, and pullgate makes the folder again", d)
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != uid || fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s is not a folder of root that only root can write. Fix: check what is in it, then chown root %s and chmod 700 %s", d, d, d)
+	}
+	return nil
+}
+
 func tryLockUpdates(stateDir string, uid uint32) (*os.File, error) {
 	d := filepath.Join(stateDir, UpdateLock)
 	if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, fmt.Errorf("make %s: %w. Fix: check that root can write %s", d, err, stateDir)
 	}
-	fi, err := os.Lstat(d)
-	if err != nil {
+	if err := checkUpdateFolder(d, uid); err != nil {
 		return nil, err
-	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || !ok || st.Uid != uid || fi.Mode().Perm()&0o022 != 0 {
-		return nil, fmt.Errorf("%s is not a folder of root that only root can write. Fix: check what is in it, then chown root %s and chmod 700 %s", d, d, d)
 	}
 	lock, err := Dir{Path: d}.Lock(false)
 	file := filepath.Join(d, "lock")
