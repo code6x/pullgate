@@ -3,6 +3,7 @@ package doctor
 import (
 	"errors"
 	"io/fs"
+	"strings"
 
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -27,7 +28,11 @@ func (d *doc) updateLock() {
 			d.note(what, "not checked: only root can read it. Fix: run pullgate doctor as root")
 			return
 		}
-		d.problem(what, err.Error()+stops)
+		text := err.Error()
+		if !strings.Contains(text, "Fix: ") { // the plain error of a read
+			text += ". Fix: check the disk, and that " + d.o.StateDir + " and the folders in it are folders of root"
+		}
+		d.problem(what, text+stops)
 	}
 	look(state.CheckUpdateLock(d.o.StateDir, d.o.UID))
 	name, alive, err := state.ConfigChange(d.o.StateDir)
@@ -39,6 +44,9 @@ func (d *doc) updateLock() {
 	case bad:
 	case alive:
 		d.ok(what, "a change of the config of this host by "+name+" runs now")
+	case state.UpdateLockHeld(d.o.StateDir):
+		// No problem: doctor also runs while a bootstrap holds it.
+		d.note(what, "a command of pullgate holds it now, so an add and a reboot from the chat wait. When this stays, see what runs: systemctl status pullgate-update.service; ps aux | grep pullgate")
 	default:
 		d.ok(what, "its folder is safe, and no change of the config of this host was cut off")
 	}

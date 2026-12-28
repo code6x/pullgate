@@ -83,7 +83,7 @@ type Adder struct {
 	Reload func() (*config.Listener, string)
 	// BadChannels returns the error of each channel of listener.toml
 	// whose plugin is refused (plugin.BadChannels). It is asked under the
-	// lock, after Reload. nil: none is.
+	// lock, after Reload (tellBusy: with no lock). nil: none is.
 	BadChannels func(*config.Listener) map[string]error
 	StateBase   string // /var/lib/pullgate
 	SpoolBase   string // /var/spool/pullgate: a left spool folder makes a name taken
@@ -396,7 +396,7 @@ func (a *Adder) replaced(was bool) bool {
 }
 
 // reload reads Cfg and Level again. The caller holds the lock of the
-// updates.
+// updates, or decides nothing with them (tellBusy, on a copy).
 func (a *Adder) reload() {
 	if a.Reload != nil {
 		a.Cfg, a.Level = a.Reload()

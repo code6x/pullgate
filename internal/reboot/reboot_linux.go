@@ -97,7 +97,7 @@ type Rebooter struct {
 	Reload func() (*config.Listener, string)
 	// BadChannels returns the error of each channel of listener.toml
 	// whose plugin is refused (plugin.BadChannels). It is asked under the
-	// lock, after Reload. nil: none is.
+	// lock, after Reload (tellBusy: with no lock). nil: none is.
 	BadChannels func(*config.Listener) map[string]error
 	// Still is asked first under the lock of the updates. An error: another
 	// pullgate was installed while this one waited, and nothing is taken.
@@ -395,7 +395,7 @@ func (r *Rebooter) tellBusy() {
 }
 
 // reload reads Cfg and Level again. The caller holds the lock of the
-// updates.
+// updates, or decides nothing with them (tellBusy, on a copy).
 func (r *Rebooter) reload() {
 	if r.Reload != nil {
 		r.Cfg, r.Level = r.Reload()

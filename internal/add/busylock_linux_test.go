@@ -133,7 +133,11 @@ func TestAddTellsTheApproversOfNow(t *testing.T) {
 	good := f.a.Channels[0].Owners
 	f.a.Channels[0].Owners.ListenerGID = -2 // no file can get this group
 	if ms := f.noLock(1); len(ms) != 0 {
-		t.Skipf("this user can give a file to any group: %+v", ms)
+		// This user (root) can give a file to any group: it is sent already.
+		if ms = append(ms, f.noLock(2)...); len(ms) != 1 {
+			t.Fatalf("want one message: %+v", ms)
+		}
+		return
 	}
 	f.a.Channels[0].Owners = good
 	if ms := f.noLock(3); len(ms) != 1 {

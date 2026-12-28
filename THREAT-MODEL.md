@@ -954,8 +954,9 @@ because the lock of the updates stayed busy, is a fixed text (a reply to a repla
 its instance) with no path, no file name and not the exact reason. Root sends it at
 most once for each question, and for requests at most once until a start gets
 the lock. So a service that starts again and again does not fill the chat, and
-somebody who controls the listener user gets at most one for each time that the
-lock stays busy for the whole wait
+somebody who controls the listener user gets at most two from `/add` and two from
+`/reboot` while the lock stays busy: one for the open question and one for the
+requests
 (`TestAddTellsABusyLockOnce`, `TestRebootTellsABusyLockOnce`).
 
 *Many or long messages from a stranger.* Anyone can write to a Telegram

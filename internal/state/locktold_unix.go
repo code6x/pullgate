@@ -136,3 +136,9 @@ func CheckUpdateLock(stateDir string, uid uint32) error {
 	}
 	return nil
 }
+
+// UpdateLockHeld says whether a command holds the lock of the updates now. Call
+// it only after CheckUpdateLock found the folder safe.
+func UpdateLockHeld(stateDir string) bool {
+	return Dir{Path: filepath.Join(stateDir, UpdateLock)}.held()
+}

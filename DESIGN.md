@@ -2646,9 +2646,11 @@ The checks:
   folder must be a folder of root that only root can write, and its `lock` a
   file. A change of the host's config (section 38) that was cut off and is not
   put back is a problem, with the unit that puts the old files back; one that
-  runs now is `ok`. While one of these problems stays, `/add`, `/reboot` and
-  bootstrap do nothing. `/doctor` shows only the problems of the folder: while a
-  change is cut off, `pullgate run` puts it back or stops before it answers.
+  runs now is `ok`. When another command holds the lock, that is a note: it
+  may only take long. While one of these problems stays, `/add`, `/reboot` and
+  bootstrap do nothing. `/doctor` shows only that note and the problems of the folder:
+  while a change is cut off, `pullgate run` puts it back or stops before it
+  answers.
 - **Host check** (section 32). Without `[host_check]` one `ok` line.
   With it: its program is a gate file; each heartbeat URL file is root's
   private file with one https URL (never printed); a URL file with

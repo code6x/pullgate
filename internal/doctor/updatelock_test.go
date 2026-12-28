@@ -66,6 +66,18 @@ func TestUpdateLock(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = l.Close() })
 		}, 0, []string{"a change of the config of this host by " + name + " runs now"}},
+		"a command holds the lock": {func(f *fix) {
+			l, err := state.Dir{Path: updates(f)}.Lock(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = l.Close() })
+		}, 0, []string{"note     lock of the updates: a command of pullgate holds it now", "systemctl status pullgate-update.service"}},
+		"the folder of the journal is a file": {func(f *fix) {
+			if err := os.WriteFile(filepath.Dir(state.ConfigJournalFile(f.o.StateDir)), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, 1, []string{"not a directory. Fix: check the disk"}},
 		"a broken journal": {func(f *fix) { journal(f, `{`) }, 1, []string{"cannot be read", "Fix: "}},
 	} {
 		t.Run(what, func(t *testing.T) {
@@ -79,7 +91,11 @@ func TestUpdateLock(t *testing.T) {
 					t.Errorf("%q is not in:\n%s", w, f.out.String())
 				}
 			}
-			if public := RunPublic(context.Background(), f.o); c.n > 0 && (!strings.Contains(public, "PROBLEM  lock of the updates: ") || !strings.Contains(public, "Until then an add, a reboot from the chat and a bootstrap do nothing")) {
+			public := RunPublic(context.Background(), f.o)
+			if strings.HasPrefix(c.want[0], "note ") && !strings.Contains(public, c.want[0]) {
+				t.Errorf("the note is not in the reply to /doctor:\n%s", public)
+			}
+			if c.n > 0 && (!strings.Contains(public, "PROBLEM  lock of the updates: ") || !strings.Contains(public, "Until then an add, a reboot from the chat and a bootstrap do nothing")) {
 				t.Errorf("the reply to /doctor:\n%s", public)
 			}
 		})
