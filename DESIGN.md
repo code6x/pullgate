@@ -1999,7 +1999,9 @@ own; never an older one from the channel):
    /var/lib/pullgate/_update/tmp/release` (and `--gh` from `[updates]
    gh`). It does every check again on these files; the tarball must
    also have the SHA-256 of the question. It renames the new file over
-   `DIR/pullgate` as its last step. A failure here installs nothing: root
+   `DIR/pullgate` as its last step. Just before that, the new pullgate
+   reads the configs of the host ("The configs of the host" below, with
+   `--config-dir` and `--files`). A failure here installs nothing: root
    removes `.pullgate.prev`, clears `in_progress` and reports why.
 3. Run `DIR/pullgate version`: it must print `pullgate X.Y.Z`.
 4. Run `DIR/pullgate units` (the new binary). Check the list: only names
@@ -2026,6 +2028,39 @@ When step 3, 4, 5 or 6 fails: rename `.pullgate.prev` back over
 and report "the update failed: REASON. pullgate OLD is back". If the
 rollback has problems too, the report says which, and how to fix it by
 hand with `install.sh`.
+
+**The configs of the host.** A new version may refuse a config that the
+old one still reads: a later version will refuse a `[watch]` pattern that
+can match no path, which this version only warns about. So before it is installed, on Apply, the new pullgate reads them:
+`pullgate check-configs --config-dir DIR --files listener.toml,NAME.toml`.
+
+- It runs only after the SHA-256 and the attestation of the new release
+  were checked, and after the tap, like `pullgate version`. It runs as
+  root, reads the files as each command does, and changes nothing.
+- The old pullgate gives it the names of the files that it reads itself
+  without an error: `listener.toml`, `plugins.toml` and every
+  `NAME.toml` of the folder, also one that `listener.toml` does not list.
+  `plugins.toml` is the catalog (section 27) on Linux. Windows and macOS have
+  no catalog: there it is the instance `plugins`. For an instance the check includes its approvers in
+  `listener.toml`. A config that the old version refuses already is left out and
+  named in the log: it cannot get worse, and the update may be the fix.
+- The answer is one line: `ok`, or `refused: ` and the error of the first
+  bad file, at most 1000 bytes, which names the file, the key and the
+  right form. Any other answer, an error or a timeout counts as a no.
+- After a no, nothing is installed, no unit is changed, and the report
+  says why. The owner fixes the config and sends `/update` again.
+
+The command and its answers are a contract between versions: each later
+version must keep them, or no host can update to it. The check starts with
+the version that has it as the **old** one: the update to the first version
+with the check, from a version without it, is not checked. An install by
+hand with `install.sh` or the installers of macOS and Windows does not ask.
+Not part of the check: files that a config names (a key, a program) and the
+users of the channels (`pullgate doctor` checks these), and a config that
+changes after the check, while the update waits for a running apply on
+macOS or Windows. A later version with a new rule for a config must add it
+to `ConfigReader` (`internal/selfupdate/configs.go`), else the check says
+`ok`.
 
 **A crash** leaves `in_progress`. The binary is the old file or the new
 one: each change of the name `pullgate` is a rename in one directory, after
@@ -2111,13 +2146,15 @@ sh install.sh [--version X.Y.Z] [--bin-dir DIR] [--gh PATH] [--reinstall]
 ```
 
 `pullgate update` runs the copy of this script that is built into the
-binary, with five more flags (section 15): `--check-only` (every check,
+binary, with seven more flags (section 15): `--check-only` (every check,
 install nothing), `--sha256 HEX` (with `--version`: install only a tarball
 with this SHA-256), `--forward-only` (never the same or an older
 version), `--verify-with-installed` (step 11: the installed pullgate
-checks the attestation, so the old version checks the new one), and
+checks the attestation, so the old version checks the new one),
 `--from-dir DIR` (steps 6 and 8: take the files from DIR, download no
-release file; only gh, pinned, when `--gh` is not given). It reads the lines that start with `@pullgate ` on the standard
+release file; only gh, pinned, when `--gh` is not given), and
+`--config-dir DIR` with `--files A,B` (before the install, the new
+pullgate must read these configs of the host). It reads the lines that start with `@pullgate ` on the standard
 output.
 
 All the work is in functions. Only the last line starts `main`, so a
@@ -4066,7 +4103,7 @@ core names no tool and no service; a plugin does. Each contract (for
 example the sinks of section 28) uses the mechanism of this section.
 
 **The catalog.** Root's host config lists each plugin in
-`/etc/pullgate/plugins.toml`, so no instance may be named `plugins`. The file is checked like the instance
+`/etc/pullgate/plugins.toml`, so on Linux no instance may be named `plugins`. The file is checked like the instance
 config (section 4): owned by root, not writable by group or others, not
 a symlink, in safe folders. A missing file is an empty catalog.
 
@@ -5836,10 +5873,19 @@ never name a command: root takes only `{"command":"reboot",…}` in the
 spool `_reboot` (any other command, file name or key is removed and
 logged). On Windows there is no `/reboot`.
 
-**Root**, `pullgate reboot` in `pullgate-reboot.service`, reads
-`listener.toml` again under its lock (`_reboot/lock`), and takes the
-request only from an approver of that channel with `reboot = true`.
-Then:
+**Root**, `pullgate reboot` in `pullgate-reboot.service`, takes its lock
+(`_reboot/lock`). Then it takes the lock of the updates (`_update/lock`),
+reads `listener.toml` and the level again, looks at the plugins of the
+channels, and lets that lock go, as `/add` does (section 34). So who may
+reboot, and the reboot command, never come from a config that the apply of
+the config instance puts back (section 38). It waits at most 5 minutes for
+this lock, also while a config change that was cut off is not put back. When
+it does not get it, it ends with an error and takes nothing: the requests
+and the taps stay for the next start. Nothing waits for `_reboot/lock`
+while it holds another lock.
+
+It takes the request only from an approver of that channel with
+`reboot = true`. Then:
 
 - **At the level `signed`** (any instance, or the floor of
   `listener.toml`, as for an update): a reboot with a passkey signature is
@@ -5860,9 +5906,9 @@ Reboot needed: yes (linux-image-generic, libc6)     (or: no)
 Instances: all idle                                  (or each one that is not)
 Uptime: 23 days
 
-Reboot now waits up to 5 minutes for a running apply, then reboots with
-<code>/usr/bin/systemctl reboot</code>. A message says when the host is up
-again. The question expires at 07:10 UTC.
+Reboot now waits for a running apply or update, at most until 07:15 UTC,
+then reboots with <code>/usr/bin/systemctl reboot</code>. A message says when
+the host is up again. The question expires at 07:10 UTC.
 ```
 
 "Reboot needed" is yes when `/run/reboot-required` is a regular file; the
@@ -5876,10 +5922,11 @@ N more". "Up again" cuts the lines of the host check to their first line
 when the message would pass 3500 characters.
 
 **The question** can be answered for 10 minutes. Root keeps it in its
-state (`question`: id, code, asked, expires, who asked, the channels),
-and checks each tap as for an update question: the code (constant-time),
-the time, a channel that got the question, and an approver of that
-channel with `reboot = true`. A tap of anyone else leaves the question
+state (`question`: id, code, asked, expires, who asked, the channels, the
+reboot command; 0.19.2 refuses a state with that command), and checks each
+tap as for an update question: the code (constant-time), the time, a channel
+that got the question, and an approver of that channel with
+`reboot = true`. A tap of anyone else leaves the question
 open. The code works once. A Cancel in the same batch as Reboot now wins.
 An expired question is closed by the next start of the unit (its timer
 runs every 5 minutes): "Expired: … Nothing was rebooted."
@@ -5899,24 +5946,35 @@ runs every 5 minutes): "Expired: … Nothing was rebooted."
    (`_host/lock`). The lock of the adds comes first. When root holds the
    lock of the updates, it tries the lock of the adds again when it had no
    file, and lists the instances again, so an instance that was added while root
-   waited is locked too. When such a new lock is busy, it lets every
-   lock go and starts again: an add waits for the lock of the updates, so
-   root must not hold that one meanwhile. It waits for a busy lock, at most 5 minutes in all;
+   waited is locked too. When an instance or an add is busy, root lets every
+   lock go and starts again: the apply of the config instance holds its own
+   lock and waits for the other instances (section 38), and an add waits for
+   the lock of the updates, so root must hold none of these meanwhile. It
+   waits for a busy lock, at most 5 minutes in all;
    then it refuses ("instance NAME is still busy after 5 minutes"). An
    instance that never ran has no lock file: root makes it (and the state
    folders, as a run does) and takes it, so the first run waits too. When
    it cannot be made, root refuses the reboot. An instance with an apply in progress, cut off, or staged
    for a boot (`in_progress` in its state) refuses the reboot: its own
-   apply handles its reboot (section 10);
-3. writes the marker (synced): the boot ID, the time, who asked and who
+   apply handles its reboot (section 10).
+   The lock of the updates also refuses while a config change that was cut
+   off is not put back;
+3. with all these locks, reads `listener.toml` and the level again, and
+   looks at the plugin of the channel again: the config may have changed
+   while root waited. It refuses when the approver of the tap may not
+   reboot any more, or when the reboot command is not the one that the
+   question showed (a question of 0.19.2 holds none: then not the one of the
+   start of this run). The owner hears why, and the refusal does not count as a
+   reboot;
+4. writes the marker (synced): the boot ID, the time, who asked and who
    tapped;
-4. sends "Rebooting now. Asked by A, Reboot now tapped by B." and waits
+5. sends "Rebooting now. Asked by A, Reboot now tapped by B." and waits
    at most 15 seconds until the listener took it from the outbox;
-5. runs the reboot command: `[reboot] command` of `listener.toml`, else
+6. runs the reboot command: `[reboot] command` of `listener.toml`, else
    `systemctl reboot`. An argv list, no shell, a program that is a gate
    file (section 4), with a fixed `PATH`, from `/`, at most 2 minutes.
    The stop of the unit (the shutdown) does not stop it;
-6. keeps the locks until systemd stops the unit for the shutdown, so no
+7. keeps the locks until systemd stops the unit for the shutdown, so no
    new run or apply starts while the shutdown begins. An apply unit that
    was already waiting for its lock may get it while the host goes down;
    its context is cancelled then, and its state holds a cut apply as
@@ -6064,9 +6122,28 @@ true` may send /add."; a stranger gets nothing.
 Root takes only `{"command":"add",…}` in the spool `_add`. On Windows
 there is no `/add`.
 
-**Root**, `pullgate add` in `pullgate-add.service`, reads
-`listener.toml` again under its lock (`_add/lock`), and takes the
-requests and the taps of every channel. Then:
+**Root**, `pullgate add` in `pullgate-add.service`, takes its lock
+(`_add/lock`). Then it takes the lock of the updates (`_update/lock`),
+reads `listener.toml` and the level again, looks at the plugins of the
+channels, and lets that lock go. The apply of the config instance (section
+38) holds the lock of the updates until it keeps the files that it wrote or
+puts the old ones back. So who may approve, and what the chat may ask for,
+never comes from a config that goes away again. `pullgate add` waits at most
+15 minutes for this lock, also while a config change that was cut off is not
+put back. When it does not get it, it ends with an error and takes nothing:
+the requests and the taps stay for the next start. It also takes nothing when
+an update replaced pullgate while it waited: the next start is the new version.
+
+**The order of the locks** is `_add/lock`, then the lock of an instance (only
+a replace), then `_update/lock`. Bootstrap takes `_update/lock` itself, so
+`pullgate add` does not hold it then. No holder of `_update/lock` waits for
+`_add/lock`. Only the apply of the config instance waits for the locks of
+other instances while it holds `_update/lock`. So it and a replace can wait
+for each other, but not for ever: the config apply gives up after 6 minutes
+for an instance, with nothing changed, and the add waits up to 15.
+
+With what it read, root takes the requests and the taps of every channel.
+Then:
 
 1. **The look.** With no open question, it reads the request files in
    name order. A file that was added (`.done`), skipped or failed with
@@ -6145,6 +6222,13 @@ requests and the taps of every channel. Then:
    record; checked again right before the setup): the recipe is fetched
    and checked again, the users,
    the setup of the recipe as root, the config, doctor, and the units.
+   Before the first write to the config, the users or the units, bootstrap
+   holds the lock of the updates, and root reads `listener.toml` once more:
+   the approver of the tap must still have `update = true`, the level must
+   not be `signed`, the plugin of the channel must not be refused, and
+   `[add]` must still allow a request from the chat. Else the add fails, and
+   nothing but the recipe folder was written. The same when an update
+   replaced pullgate since the start.
    It waits up to 2 minutes for the deploy key on the git host. On
    success the request becomes `NAME.toml.done` (unless root changed it
    while the add ran: then it stays as a new request) and the reply is
@@ -6308,8 +6392,8 @@ telegram_allow = [
 ]
 ```
 
-It is in root's `listener.toml` only. No commit of any instance changes
-it, and bootstrap and doctor do not count a hand edit of `[add]` as drift
+It is in root's `listener.toml` only. No commit changes it, but one of the
+config instance (section 38), after a tap on a question that shows it. And bootstrap and doctor do not count a hand edit of `[add]` as drift
 (as `[updates]`, `[host_check]` and `[reboot]`). `telegram = true` needs
 at least one entry (at most 32); each `repo` is `OWNER/REPO` of GitHub
 and matches exactly, with the signer workflow. Windows refuses it.
@@ -6369,7 +6453,8 @@ repo = "git@github.com:example-org/config-repo.git"
 - **At Apply** root checks the switch and `telegram_allow` again: a
   request from the chat that they no longer allow is not added. A
   request from the chat is asked once: Skip, expiry, or a refused Apply
-  remove it (and the key made for it); to ask again, send it again.
+  remove it (and the key made for it), also a refusal right before the
+  first write (step 5); to ask again, send it again.
   After a good add it becomes `NAME.toml.done` in that folder.
 
 **Not built yet**: an add at the level `signed`, the switch as a flag of
@@ -6775,8 +6860,9 @@ nothing is asked or applied. A file that has neither the old nor the new bytes
 was written by somebody else after the crash: it stays, with a line in the log.
 The state still has `in_progress`, so the config instance pauses with the
 normal message (section 10). While the journal is there, nobody else gets the
-lock of the updates: `update`, `bootstrap`, `add` and `approver` refuse, and
-so do `recipe update` and `recipe use`.
+lock of the updates: `update`, `bootstrap` and `approver` refuse, and
+so do `recipe update` and `recipe use`. `add` waits at most 15 minutes, then
+it refuses too (section 34).
 
 **`health`** (root) checks that there is no journal and that the host is the
 same as the folder of the commit.
@@ -6916,7 +7002,9 @@ level, approvers and texts. What is different on Windows:
   again, and compares the SHA-256 with the one of the question. It writes
   the new binary (`new.exe`) and a copy of the old one
   (`pullgate-update.exe`) into `state\_update`, runs `version` of both,
-  and saves their SHA-256 in its state.
+  and saves their SHA-256 in its state. Before it saves them, the new
+  binary reads the configs of the host (section 15, "The configs of the
+  host"); when it refuses one, nothing is installed.
 - **The update task.** Windows cannot replace the file of a running
   program, and the agent cannot judge its own successor. So the agent
   makes a second task, `pullgate-update`: SYSTEM, the old binary, the
@@ -7226,8 +7314,11 @@ checks, and a second process swaps the binary. Section "Windows",
   leaves these out: a message of the chat starts no gh.
 
 `pullgate setup` gives the owner `update = true`. A Mac that was set up
-before needs it by hand. pullgate 0.19 and older refuse the key and
-`[updates]` on macOS, so remove both before you install such a version.
+before needs it by hand, after the install of a version with `/update`.
+pullgate 0.19.2 and older refuse on macOS the key `update` of an
+`[[approver]]` and the keys `check`, `gh` and `test_server` of `[updates]`,
+also when they are `false`, and then do not start. So remove them before you
+install such a version. `[updates] listener_user` may stay.
 
 **The Intel build** has a patch of one function of Go, so that it starts on
 macOS 10.15 and 11 (`internal/macosbuild`; docs/releasing.md, "The macOS

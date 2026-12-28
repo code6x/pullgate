@@ -97,6 +97,9 @@ printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleMADE pullgate-example-app\n'
 		return &bootstrap.Preview{Source: src, SHA256: o.Fetcher.WantSHA256, Instance: "app", Workflow: o.Fetcher.Workflow}, nil
 	}
 	f.a.RunBootstrap = func(_ context.Context, o *bootstrap.Options) error {
+		if err := f.allowed(o); err != nil {
+			return err
+		}
 		f.runs = append(f.runs, o)
 		return f.runErr
 	}
@@ -104,6 +107,15 @@ printf 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleMADE pullgate-example-app\n'
 		t.Fatal(err)
 	}
 	return f
+}
+
+// allowed is what bootstrap asks before its first write.
+func (f *fix) allowed(o *bootstrap.Options) error {
+	if o.Allowed == nil {
+		f.t.Error("bootstrap does not look again who may approve")
+		return nil
+	}
+	return o.Allowed()
 }
 
 const goodReq = `name = "example-app"

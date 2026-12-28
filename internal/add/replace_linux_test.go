@@ -116,6 +116,9 @@ func newReplaceFix(t *testing.T) *fix {
 		return pv, err
 	}
 	f.a.RunBootstrap = func(_ context.Context, o *bootstrap.Options) error {
+		if err := f.allowed(o); err != nil {
+			return err
+		}
 		f.runs = append(f.runs, o)
 		if f.runErr != nil {
 			return f.runErr

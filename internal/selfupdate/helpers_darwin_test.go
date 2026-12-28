@@ -204,3 +204,35 @@ func TestGH(t *testing.T) {
 		t.Fatalf("gh is %s", got)
 	}
 }
+
+// TestNewReadsConfigs: every answer of the new pullgate but "ok" stops the
+// update before the stop of the agent, and the owner reads why.
+func TestNewReadsConfigs(t *testing.T) {
+	r := newSwapRig(t, "")
+	r.u.Cfg.Path = filepath.Join(r.u.Root, "listener.toml")
+	r.u.ReadListener = func(string) (*config.Listener, error) { return nil, nil }
+	calls := filepath.Join(r.u.Root, "calls")
+	long := "a.toml: [watch] paths: " + strings.Repeat("x", 500) + " Fix: use gate/**"
+	for script, want := range map[string]string{
+		"echo ok": "",
+		"echo 'refused: a.toml: [watch] paths. Fix: use gate/**'": "pullgate 0.3.0 refuses a config of this host: a.toml: [watch] paths. Fix: use gate/**",
+		"echo 'refused: " + long + "'":                            long,
+		"echo ok; exit 1":                                         "could not check the configs",
+		":":                                                       "no clear answer",
+		"echo ok; echo more":                                      "no clear answer",
+	} {
+		r.put(r.u.newExe(), "#!/bin/sh\necho \"$*\" >'"+calls+"'\n"+script+"\n")
+		err := r.u.checkConfigs(context.Background(), r.u.newExe(), "0.3.0")
+		if (want == "") != (err == nil) || (err != nil && !strings.Contains(stageReason(err), want)) {
+			t.Errorf("%s: %v; want %q", script, err, want)
+		}
+		if b, _ := os.ReadFile(calls); string(b) != "check-configs --config-dir "+r.u.Root+" --files listener.toml\n" {
+			t.Errorf("the new pullgate got %q", b)
+		}
+	}
+	// No config that this pullgate reads: fail closed.
+	r.u.ReadListener = func(string) (*config.Listener, error) { return nil, os.ErrNotExist }
+	if err := r.u.checkConfigs(context.Background(), r.u.newExe(), "0.3.0"); err == nil || !strings.Contains(err.Error(), "reads no config") {
+		t.Errorf("no config: %v", err)
+	}
+}

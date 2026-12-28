@@ -279,3 +279,26 @@ func TestEveryCommandChecksThePlugins(t *testing.T) {
 		t.Fatalf("host-check: %v, refused %v", err, h.Refused)
 	}
 }
+
+// TestCheckConfigsCommand: what the installed pullgate asks the new one
+// before an update (DESIGN.md section 15).
+func TestCheckConfigsCommand(t *testing.T) {
+	dir := testgit.PrivateDir(t)
+	for n, c := range map[string]string{
+		"good.toml": "[repo]\nurl = \"/srv/repo.git\"\nbranch = \"main\"\n[commands]\napply = [\"/usr/local/sbin/x\"]\n",
+		"bad.toml":  "wach = 1\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, n), []byte(c), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code, out, errOut := runArgs(t, "check-configs", "--config-dir", dir, "--files", "good.toml"); code != 0 || out != "ok\n" {
+		t.Errorf("a good config: %d, %q, %q", code, out, errOut)
+	}
+	if code, out, errOut := runArgs(t, "check-configs", "--config-dir", dir, "--files", "good.toml,bad.toml"); code != 0 || !strings.HasPrefix(out, "refused: ") || !strings.Contains(out, "bad.toml") || !strings.Contains(out, "wach") {
+		t.Errorf("a bad config: %d, %q, %q", code, out, errOut)
+	}
+	if code, out, _ := runArgs(t, "check-configs", "--files", "good.toml"); code != 64 || out != "" {
+		t.Errorf("no folder: %d, %q", code, out)
+	}
+}

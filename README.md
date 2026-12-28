@@ -301,9 +301,9 @@ own edit of `listener.toml`, run `pullgate listener accept` instead); remove
 the key (and its `.pub`) for a new deploy key; any run for the known hosts
 file. Set a changed `mode` back to `"ask"` by hand.
 
-Comments and the `[updates]` table of `listener.toml` are yours to edit:
-they are not checked. Pairing again writes a new `listener.toml`, so copy
-your `[updates]` table back after it.
+Comments and the tables `[updates]`, `[host_check]`, `[reboot]` and `[add]`
+of `listener.toml` are yours to edit: they are not checked. Pairing again
+writes a new `listener.toml`, so copy these tables back after it.
 
 **When a question does not come.** The listener writes a receipt for each
 message it sends. A run logs `asked` only after the receipt. Without one,
@@ -449,7 +449,12 @@ To install it, send the bot `/update`:
    version, what changed, the link to the release notes, the tarball for this CPU, and
    its SHA-256, with **Apply** and **Skip**.
 3. On **Apply**, root installs only that tarball, with every check of
-   `install.sh` done again. Then it installs the units of
+   `install.sh` done again. Before the install, the new pullgate reads
+   `listener.toml`, `plugins.toml` and the config of each instance. When it
+   refuses one, nothing is installed, and the bot names the file, the key and
+   the right form: fix it, then send `/update` again. The installed version
+   starts this check, and 0.19.2 and older do not have it: after an update
+   from one of them, run `pullgate doctor`. Then root installs the units of
    `contrib/systemd/` of the new version where they differ from yours,
    runs `systemctl daemon-reload`, re-enables and restarts the units, and
    restarts the listener last.
@@ -459,8 +464,14 @@ To install it, send the bot `/update`:
 
 If the new listener does not stay active, root puts the old binary and the
 old units back, and reports why. pullgate never installs an older version
-from Telegram; to install one, run `install.sh --version X.Y.Z` by hand. A
-build from the source (`pullgate dev`) does not update itself.
+from Telegram; to install one, run `install.sh --version X.Y.Z` by hand.
+`install.sh` does not check the configs, and an older version refuses a file
+with a key that it does not know: remove such keys first. For 0.19.2 that is
+only `[config]`: remove the config instance. No `/reboot` question may be
+open either: 0.19.2 refuses its state, and `/reboot` then stops working. When
+`pullgate status --reboot` shows an open question, tap **Cancel**, or wait
+until it is gone. A build from the source (`pullgate dev`) does not update
+itself.
 
 Keep your changes to a unit in a drop-in (`systemctl edit UNIT`): an
 update replaces the unit files. A unit that you disabled stays disabled,
@@ -552,11 +563,13 @@ reboot = true                # may send /reboot and tap Reboot now
    whether a reboot is needed (and which packages, from
    `/run/reboot-required.pkgs`), the state of each instance, the uptime,
    and the reboot command. It expires after 10 minutes.
-3. On **Reboot now**, root waits up to 5 minutes for a running apply,
-   update or host check (it holds every lock, so no new apply starts),
-   then sends "Rebooting now" with who asked and who tapped, and runs the
-   reboot command. It refuses with a reason when an apply is still busy,
-   is in progress, or was cut off.
+3. On **Reboot now**, root waits for a running apply, update or host
+   check, at most until 5 minutes after the question expires. When it holds
+   every lock (so no new apply starts), it sends "Rebooting now" with who
+   asked and who tapped, and runs the reboot command. It refuses with a
+   reason when an apply is still busy, is in progress, or was cut off, when
+   you may not reboot any more, and when the command is not the one that the
+   question showed.
 4. After the boot, one message: "Up again after N s", who asked, the
    state of each instance, and the result of the host check of this boot
    when `[host_check]` is set (it waits for it up to 15 minutes after the
@@ -959,6 +972,10 @@ Linux only. Root sets it up once:
    [contrib/examples/config-instance/host-config.toml](contrib/examples/config-instance/host-config.toml),
    put the host keys of the git host in `/etc/pullgate/host-config.known_hosts`,
    and add the name to `instances` in `listener.toml`. Restart the listener.
+   Then run `pullgate listener accept` as root in a terminal. Without it,
+   `pullgate doctor` in step 4 shows a problem, and `/add` and
+   `pullgate bootstrap --add` refuse: `listener.toml` is not the file that
+   bootstrap recorded.
 3. Copy both files into the folder of the repo too, and check it with
    `pullgate config check`. The folder has to say what the host has now.
 4. Enable its units as for any instance (`systemctl enable --now` for
@@ -983,7 +1000,7 @@ into the folder too: a folder that differs is a change back.
 | `mode = "auto"`, or a change of the gate of an instance in it | root adds the instance to `allow_auto` in `[config]` on the host |
 | a `[watch]` that keeps none of its patterns | root adds the instance to `allow_empty_watch` |
 | `[host_check]` weaker or off | root sets `allow_host_check_off = true` |
-| a channel, a passkey, `[updates]`, a lower `approval_level`, the config instance itself | change it on the host by hand |
+| a channel, a passkey, `[updates]`, a lower `approval_level`, the config instance itself | change it on the host by hand; after an edit of `listener.toml`, also run `pullgate listener accept` |
 | a new or removed instance, another recipe | `/add`, a manager or `pullgate recipe update` on the host; then copy the result into the folder |
 
 ## Add instances from git
@@ -1079,7 +1096,8 @@ The rules:
 - Never remove an entry while its instance is on the host. To remove
   one, as root: `systemctl disable --now pullgate-run@NAME.timer
   pullgate-apply@NAME.path pullgate-check@NAME.path`, remove it from
-  `instances` in `listener.toml`, move `/etc/pullgate/NAME.*`,
+  `instances` in `listener.toml`, run `pullgate listener accept` (else the
+  next add is refused), move `/etc/pullgate/NAME.*`,
   `/var/lib/pullgate/NAME` and `/var/spool/pullgate/NAME` away. Then
   remove the entry.
 - The name of a new instance is also its folder: it may not be the
@@ -2585,15 +2603,19 @@ key of a config that does nothing on macOS is an error that names the key.
 
 Send `/update` to the bot. pullgate looks for a newer release, checks its
 SHA-256 and its build attestation, and asks; **Apply** installs it. It waits
-for a running apply. When the new version or its listener does not stay up,
-the old one comes back, also after a reboot in the middle. pullgate also looks
+for a running apply. When the new version refuses a config of the Mac,
+nothing is installed, and the bot says which file and key to fix. When the
+new version or its listener does not stay up, the old one comes back, also
+after a reboot in the middle. pullgate also looks
 once a day and sends a notice; `[updates] check = false` in `listener.toml`
 stops the daily look.
 
 - Only an approver with `update = true` can send `/update`. `pullgate setup`
-  writes it. On a Mac that you set up with 0.19 or older, add it to your
-  `[[approver]]` in `/Library/pullgate/listener.toml`, then run
-  `sudo /Library/pullgate/bin/pullgate start`.
+  writes it. A Mac that you set up with 0.19.2 or older does not have it.
+  First install the new version with the script (below). Then add
+  `update = true` to your `[[approver]]` in `/Library/pullgate/listener.toml`,
+  and run `sudo /Library/pullgate/bin/pullgate start`. Not the other way
+  round: 0.19.2 and older refuse the key and then do not start.
 - The check needs GitHub CLI 2.93.0 or newer that only root can change. The
   install script keeps one in `/Library/pullgate/bin/gh`. When
   `sudo /Library/pullgate/bin/pullgate doctor` finds none, run the script once
@@ -2619,7 +2641,16 @@ the old one comes back. Six minutes after the update,
 `sudo /Library/pullgate/bin/pullgate doctor` says if Telegram answers it. When
 the installed version is the newest one already, the script does nothing.
 `--version` with an older version is a downgrade; the script says so, and does
-it. It also ends an `/update` that is not finished.
+it. It also ends an `/update` that is not finished. The script does not ask
+the new version about the configs first, as `/update` does. A version that
+refuses one does not start.
+
+**Back to 0.19.2 or older:** these versions refuse the keys of `/update`.
+First edit `/Library/pullgate/listener.toml`: remove `update` from every
+`[[approver]]` (also `update = false`), and `check`, `gh` and `test_server`
+from `[updates]`. Then run the script with `--version`. With one of these
+keys left, the old version does not start. When pullgate ran before, the
+script then puts the newer one back.
 
 ### Remove pullgate from a Mac
 
@@ -2773,9 +2804,14 @@ apply and health scripts after a tap, the modes
 
 **From Telegram:** send `/update`. The PC looks for a new release, checks
 it (the SHA-256, and the build attestation with GitHub CLI), and asks.
-After a tap on Apply it checks the files again, waits for a running apply,
+After a tap on Apply it checks the files again, and the new version reads the
+configs of the PC: when it refuses one, nothing is installed, and the bot
+says which file and key to fix. Then it waits for a running apply,
 replaces `pullgate.exe` and restarts the task. When the new version does
-not start, the old one comes back. A message says how it ended. An older
+not start, the old one comes back. A message says how it ended. The
+installed version starts the check of the configs, and 0.19.2 and older do
+not have it. In an update from one of them, a new version that refuses a
+config does not start, and the old one comes back. An older
 version is never installed. Once a day the PC also looks for a new release
 and sends a notice; `[updates] check = false` in `listener.toml` stops
 that (an older `setup` wrote this line). `pullgate doctor` says if

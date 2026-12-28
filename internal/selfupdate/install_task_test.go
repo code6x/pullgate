@@ -9,6 +9,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -550,5 +551,17 @@ func TestUnpack(t *testing.T) {
 		if _, _, err := unpack(b); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// TestStageReason: the whole reason of a refused config reaches the owner,
+// with the right form at its end; another error is cut and cleaned.
+func TestStageReason(t *testing.T) {
+	long := strings.Repeat("x", 500) + " Fix: use gate/**"
+	if got := stageReason(fmt.Errorf("stage: %w", &refusedError{long})); got != long {
+		t.Errorf("a refused config: %q", got)
+	}
+	if got := stageReason(errors.New(long + "\nmore")); len(got) > 250 || strings.Contains(got, "more") {
+		t.Errorf("another error: %q", got)
 	}
 }

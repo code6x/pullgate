@@ -990,7 +990,7 @@ the release source source-github (T37), into a new folder of root;
 `install.sh --from-dir` copies them and checks them as it checks a
 download, so a source cannot skip a check. On Apply it gets the
 files again and does every check of T17 again, and also runs the new
-binary's `pullgate version`. On Apply, the tarball must also have the SHA-256 that the
+binary's `pullgate version` and `pullgate check-configs`. On Apply, the tarball must also have the SHA-256 that the
 question showed (`--sha256`), so Apply installs only that file (rule 2). The
 attestation check is required. There is no setting that skips it.
 `[updates] gh` names the gh that checks, as `install.sh --gh` does; it must
@@ -1043,6 +1043,17 @@ look urgent nor hide that it is. Without notes, a release is not a
 security release. A release is never installed without a tap: the daily
 notice only says "send /update". The owner can install a pinned version by
 hand with `install.sh --version X.Y.Z`.
+
+*Accident: the new version refuses a config of the host.* Its instance
+would stop, and with a bad `listener.toml` also the way to fix it from
+Telegram. So on Apply, after the checks of the SHA-256 and the
+attestation, the new binary reads the configs first (`pullgate
+check-configs`, DESIGN.md section 15). Only the answer `ok` goes on; a
+refusal, an error, a timeout or another answer installs nothing. The report
+shows the error, which can hold a key or a value of the config; a config
+holds no secret, only the paths of files with one. The command gives the
+new binary no new power: it runs as root after the tap anyway. An update
+from a version without the check is not checked.
 
 *Accident: the new binary does not start.* Root keeps the old binary as
 `.pullgate.prev` until the new one works: it runs `pullgate version`, gets
@@ -2277,8 +2288,11 @@ of the host for a while. The risks:
   The flag is off by default; only the owner gets it (the owner of the
   old keys, and the owner that bootstrap pairs).
   The listener drops strangers early, but root checks the flag again for
-  each request and each tap, with `listener.toml` read again under its
-  lock. A tap of anyone else leaves the question open.
+  each request and each tap, with `listener.toml` read again under the
+  lock of the updates, and once more right before the reboot, when it holds
+  every lock. So the flag of a config that the apply of the config instance
+  puts back (DESIGN.md section 38) never counts. A tap of anyone else leaves
+  the question open.
 - **A listener that was taken over** (T2), or a channel plugin user with
   an approver that has the flag, can write a `/reboot` request, read the
   question with its code from the outbox, and write "Reboot now" for
@@ -2301,7 +2315,9 @@ of the host for a while. The risks:
   in root's code: an argv list, no shell, a program that is a gate file,
   with a fixed `PATH`. A commit, a recipe or an instance config cannot
   set it, change it, or turn `/reboot` on (rule 1). An approved apply
-  can change `listener.toml` (T5).
+  can change `listener.toml` (T5); the command of a change that is put back
+  never runs, and root runs only the command that the question showed: when
+  it changed since, root refuses the reboot.
 - **A reboot cuts an apply.** Root takes the lock of every instance of
   the host (of `listener.toml`, of each instance config, and of each
   state folder), of the adds, of the updates and of the host check; it waits at most
@@ -2350,8 +2366,16 @@ add is worth as much as an update of pullgate.
 - **Someone who may not add asks or taps.** Only an `[[approver]]` of
   root's `listener.toml` with `update = true` counts, on its own channel.
   The listener drops the others early; root checks the flag again for
-  each request and each tap, with `listener.toml` read again under its
-  lock. A tap of anyone else leaves the question open.
+  each request and each tap, with `listener.toml` read again under the
+  lock of the updates. A tap of anyone else leaves the question open.
+- **A tap with the rights of a config that goes away again.** The apply of
+  the config instance (T44) writes a new `listener.toml`, looks at the host
+  with doctor, and may put the old file back. It holds the lock of the
+  updates all that time. So root reads who may approve, and `[add]`, only
+  under that lock, and waits for it before it takes a request or a tap. When
+  the lock does not come free, nothing is taken. Right before the first
+  write of an approved add, root reads both once more under the lock: an
+  approver who lost the flag in the meantime adds nothing.
 - **The message names the instance, the recipe or the repo.** With the
   opt-in `[add] telegram` off (the default), it cannot. The listener
   writes only `{"command":"add","approvers":[ID]}` in
@@ -2371,7 +2395,8 @@ add is worth as much as an update of pullgate.
   as a writer of a manager's host repo plus the tap (T26). This is why it
   is off by default, and why the project list is root's and is exact.
   What still holds: the switch and the list are only in root's
-  `listener.toml` (no commit of any instance changes them); root checks
+  `listener.toml` (no commit changes them, but one of the config instance,
+  with a tap: T44); root checks
   them again when it takes the request and again at Apply; the fields go
   through the parser, the size limit and the name checks of a request
   file; a refused one is removed and never kept; the question starts
