@@ -65,7 +65,8 @@ type Setup struct {
 	// an update ran, and this program writes no config (CheckNoUpdate).
 	WasInstalled bool
 	// LockWait is the most time bootstrap waits for the lock of the
-	// updates; 0 is DefaultLockWait.
+	// updates, and for the recipe locks; 0 is DefaultLockWait, and
+	// DefaultRecipeWait for the recipe lock of recipe update and recipe use.
 	LockWait time.Duration
 	Command  string // the command that the errors name; "" is pullgate bootstrap
 }
@@ -98,6 +99,14 @@ func (o *Options) withUpdateLock(ctx context.Context, fn func() error) error {
 	})
 }
 
+// lockWait is the most time to wait for a lock: LockWait, or def.
+func (o *Options) lockWait(def time.Duration) time.Duration {
+	if o.Setup == nil {
+		return def
+	}
+	return cmp.Or(o.Setup.LockWait, def)
+}
+
 // holdUpdateLock is withUpdateLock also for a program that an update
 // replaced: for a caller that puts back what it wrote before.
 func (o *Options) holdUpdateLock(ctx context.Context, fn func() error) error {
@@ -106,21 +115,10 @@ func (o *Options) holdUpdateLock(ctx context.Context, fn func() error) error {
 		return fn()
 	}
 	d := s.UpdateLockDir()
-	if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("make %s: %w. Fix: check that %s exists and that root can write it", d, err, s.StateDir)
-	}
-	fi, err := os.Lstat(d)
-	if err != nil {
+	if err := rootFolder(d, s.UID); err != nil {
 		return err
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !fi.IsDir() || !ok || st.Uid != s.UID || fi.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("%s is not a folder of root that only root can write. Nothing more was written. Fix: check what is in it, then chown root %s and chmod 700 %s", d, d, d)
-	}
-	wait := s.LockWait
-	if wait == 0 {
-		wait = DefaultLockWait
-	}
+	wait := o.lockWait(DefaultLockWait)
 	until := time.Now().Add(wait)
 	said := false
 	for {

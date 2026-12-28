@@ -44,6 +44,7 @@ type local struct {
 	url, branch, key, knownHosts, checkUser, dir string
 	kept                                         *config.Instance // the NAME.toml that is there, or nil
 	limits                                       map[string]any   // the [limits] keys that kept sets itself, with no defaults
+	record                                       []byte           // the NAME.recipe that is there, or nil
 }
 
 // SetupTimeout is the most a recipe's setup may run.
@@ -82,7 +83,12 @@ func (o *Options) host() string {
 func (o *Options) locals() error {
 	o.local = map[string]*local{}
 	for _, in := range o.Instances {
-		l := &local{url: in.URL, branch: in.Branch, checkUser: "pullgate-check-" + in.Name, dir: in.Dir}
+		// First: a later change of the config or of the record shows.
+		record, err := readRecord(o.EtcDir, in.Name)
+		if err != nil {
+			return fmt.Errorf("--instance %s: %w", in.Name, err)
+		}
+		l := &local{record: record, url: in.URL, branch: in.Branch, checkUser: "pullgate-check-" + in.Name, dir: in.Dir}
 		if p, _ := gitx.LocalPath(in.URL); p == "" {
 			l.key, l.knownHosts = filepath.Join(o.EtcDir, in.Name+".key"), filepath.Join(o.EtcDir, in.Name+".known_hosts")
 			if in.DeployKey != "" {
@@ -124,6 +130,30 @@ func (o *Options) locals() error {
 				return fmt.Errorf("--instance %s runs version %s of %s; %s is older. Updates go forward only. Nothing was written. Fix: give a newer version", in.Name, r.Version, r.Repo, src.Version)
 			}
 		}
+	}
+	return nil
+}
+
+// readRecord is the text of NAME.recipe, or nil when there is none.
+func readRecord(etc, name string) ([]byte, error) {
+	b, err := os.ReadFile(recipe.RecordPath(etc, name)) //nolint:gosec // root's own config folder
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return b, err
+}
+
+// sameRecord refuses to go on when another program installed a version of the
+// recipe since locals looked. The caller holds the recipe lock of the
+// instance and has run nothing of the recipe yet: the setup of an old version
+// must not run over a newer one.
+func (o *Options) sameRecord(name string) error {
+	now, err := readRecord(o.EtcDir, name)
+	if err != nil {
+		return err
+	}
+	if was := o.local[name].record; (now == nil) != (was == nil) || !bytes.Equal(now, was) {
+		return changedMeanwhile(recipe.RecordPath(o.EtcDir, name))
 	}
 	return nil
 }

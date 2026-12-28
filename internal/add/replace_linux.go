@@ -369,7 +369,10 @@ func (a *Adder) cutOff(ctx context.Context, st *State) error {
 		text = "Its lock cannot be taken: " + reason(lerr.Error()) + ". Nothing was put back." + fix
 	} else if why != "" {
 		text = "It may run with the new config: " + reason(why) + ". Nothing was put back." + fix
-	} else if ok, err := bootstrap.PutBackCutOff(ctx, a.Bootstrap, r.Name, r.ConfigSum, r.NewSum, r.RecipeSum); err != nil {
+	} else if ok, err := bootstrap.PutBackCutOff(ctx, a.Bootstrap, r.Name, r.ConfigSum, r.NewSum, r.RecipeSum); errors.Is(err, bootstrap.ErrRecipeBusy) {
+		a.Log.Warn("a replace was cut off, and a bootstrap or a recipe update of its instance runs; the next start looks again", "name", r.Name, "err", err)
+		return nil
+	} else if err != nil {
 		text = "Its old config could not be put back: " + reason(err.Error()) + "." + fix
 	} else if !ok {
 		text = "Its config is neither the old nor the new one, and is kept." + fix

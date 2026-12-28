@@ -110,6 +110,12 @@ func Copies(etc, name string) []string {
 // with no error: NAME.toml is another file, which is kept.
 func PutBackCutOff(ctx context.Context, o *Options, name, oldSum, newSum, recipeSum string) (bool, error) {
 	p, rec := o.instanceConfig(name), recipe.RecordPath(o.EtcDir, name)
+	// No wait: with ErrRecipeBusy the caller tries again at its next start.
+	free, err := o.lockRecipes(ctx, 0, name)
+	if err != nil {
+		return false, err
+	}
+	defer free()
 	b, err := os.ReadFile(p) //nolint:gosec // root's own config folder
 	if err != nil {
 		return false, err
@@ -162,7 +168,7 @@ func PutBackCutOff(ctx context.Context, o *Options, name, oldSum, newSum, recipe
 var errCutOff = errors.New("the replace was cut off")
 
 // putBack writes the old config and the old record again after a replace
-// that failed with cause. It never writes over a NAME.toml that someone
+// that failed with cause. The caller holds the recipe lock. It never writes over a NAME.toml that someone
 // else changed in the meantime. It also works when ctx was stopped.
 func (o *Options) putBack(ctx context.Context, cause error) error {
 	u := o.undo
