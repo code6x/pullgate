@@ -465,10 +465,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// section 30). A config that cannot approve is an error for run
 		// and apply, which ask and decide. status (the pause, the
 		// resume), drift and the apply after a boot do not need it: they
-		// go on with no approvers, so every decision stays refused.
-		lc, err := config.LoadListenerForUpdate(filepath.Join(*configDir, "listener.toml"), euid)
-		if err == nil {
+		// go on with no approvers, so every decision stays refused. So
+		// does a plain instance in auto mode on a host with no
+		// listener.toml and no bot-token: it asks nothing. A file that
+		// is there must be good.
+		listener := filepath.Join(*configDir, "listener.toml")
+		lc, err := config.LoadListenerForUpdate(listener, euid)
+		switch {
+		case err == nil:
 			env.Approval, err = config.ApprovalFor(cfg, lc)
+		case config.NoListener(listener):
+			if bot := cfg.NoBot(*configDir); bot != nil {
+				err = fmt.Errorf("%w; %w. Fix: put the file back, or run pullgate bootstrap. A host with no bot: see the README", err, bot)
+				break
+			}
+			log.Info("this host has no listener.toml, so no bot: going on without approvers", "mode", cfg.Mode)
+			env.NoListener = listener
+			lc, err = nil, nil
 		}
 		if err == nil {
 			// The spool and the user of each channel.

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -67,6 +68,11 @@ type Env struct {
 	// listener.toml (DESIGN.md section 30). nil: every decision of a
 	// channel is refused.
 	Approval *config.Approval
+	// NoListener is the path of the listener.toml that was not there when
+	// this start looked: the host has no bot (DESIGN.md section 13). The
+	// messages go to the journal (logText). When the file is there under
+	// the lock, the start is busy (listenerChanged). "": there is one.
+	NoListener string
 	// Channels are the spools of the channels of the host (DESIGN.md
 	// section 30, "More than one channel"); the first is Spool. nil: one
 	// channel, Spool.
@@ -187,6 +193,14 @@ func (e *Env) configChanged() bool {
 // listenerChanged is configChanged for listener.toml, which says who may
 // approve. Only on Linux: the agent of macOS reads it once.
 func (e *Env) listenerChanged() bool {
+	if e.NoListener != "" {
+		// An error counts as changed: only "not there" is no bot.
+		if _, err := os.Lstat(e.NoListener); errors.Is(err, fs.ErrNotExist) {
+			return false
+		}
+		e.Log.Info("busy: listener.toml is there now, and this start did not read it; the next start reads it", "file", e.NoListener)
+		return true
+	}
 	if runtime.GOOS != "linux" || e.listener == nil || e.listener.SHA256 == "" {
 		return false
 	}

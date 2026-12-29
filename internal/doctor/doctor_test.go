@@ -1006,3 +1006,77 @@ id = "42"
 		t.Fatalf("the other channels are checked when the first fails:\n%s", f.out.String())
 	}
 }
+
+// TestNoBot: a host with no listener.toml has no bot, and doctor finds no
+// problem there. When something of a bot is left, or an instance needs the
+// file, the missing file is a problem, also when no name is given.
+func TestNoBot(t *testing.T) {
+	const auto, note = "mode = \"auto\"\n", "so this host has no bot"
+	set := func(t *testing.T, top string) *fix {
+		f := newFix(t)
+		b, err := os.ReadFile(filepath.Join(f.base, "etc", name+".toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.write("etc/"+name+".toml", top+string(b), 0o600)
+		for _, p := range []string{"etc/listener.toml", "etc/bot-token", "units/pullgate-listen.service"} {
+			if err := os.Remove(filepath.Join(f.base, p)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		delete(f.enabled, "pullgate-listen.service")
+		f.active = "inactive"
+		return f
+	}
+	t.Run("good", func(t *testing.T) {
+		f := set(t, auto)
+		for _, names := range [][]string{nil, {name}} {
+			f.o.Names = names
+			n := f.run()
+			out := f.out.String()
+			if n != 0 || !strings.Contains(out, note) || !strings.Contains(out, "All checks passed") {
+				t.Errorf("names %v: %d problems:\n%s", names, n, out)
+			}
+			if !strings.Contains(out, name+".toml is valid") {
+				t.Errorf("names %v: the instance was not checked:\n%s", names, out)
+			}
+		}
+	})
+	for _, c := range []struct {
+		name, top string
+		change    func(f *fix)
+		want      string
+	}{
+		{"ask", "", nil, `needs it for mode = "ask"`},
+		{"approvers", auto + "approvers = [\"owner\"]\n", nil, "needs it for approvers"},
+		{"another instance asks", auto, func(f *fix) {
+			b, _ := os.ReadFile(filepath.Join(f.base, "etc", name+".toml"))
+			f.write("etc/other.toml", strings.TrimPrefix(string(b), auto), 0o600)
+		}, "the instance other needs it"},
+		{"the token is there", auto, func(f *fix) { f.write("etc/bot-token", token+"\n", 0o600) }, "bot-token is there"},
+		{"the token is there, and the instance is broken", auto, func(f *fix) {
+			f.write("etc/bot-token", token+"\n", 0o600)
+			f.write("etc/"+name+".toml", "mode", 0o600)
+		}, "bot-token is there"},
+		{"the listener runs", auto, func(f *fix) { f.active = "active" }, "is enabled or runs"},
+		{"the listener is enabled", auto, func(f *fix) { f.enabled["pullgate-listen.service"] = "enabled" }, "is enabled or runs"},
+		{"no instance", auto, func(f *fix) { _ = os.Remove(filepath.Join(f.base, "etc", name+".toml")) }, "pullgate is not set up here"},
+		{"a wrong --config", auto, func(f *fix) { f.o.Listener += ".typo" }, "with --config"},
+		{"a broken file", auto, func(f *fix) { f.write("etc/listener.toml", "owner_id", 0o600) }, "correct the TOML"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := set(t, c.top)
+			if c.change != nil {
+				c.change(f)
+			}
+			n := f.run()
+			out := f.out.String()
+			if n == 0 || strings.Contains(out, note) || !strings.Contains(out, c.want) {
+				t.Errorf("%d problems, want %q and not %q:\n%s", n, c.want, note, out)
+			}
+			if strings.Contains(out, token) {
+				t.Error("the token is in the output")
+			}
+		})
+	}
+}

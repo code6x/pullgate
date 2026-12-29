@@ -695,6 +695,9 @@ func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, 
 	if ask {
 		if e.Approval == nil {
 			// Nobody could approve it: never ask (DESIGN.md section 30).
+			if e.NoListener != "" {
+				return "", errors.New("the instance is broken, and this host has no bot, so nobody can approve the fix. Fix: look at the host, then run pullgate status " + e.Cfg.Name + " --resume")
+			}
 			return "", errors.New("no approvers are loaded for this instance, so it does not ask. Fix: run pullgate doctor, and check listener.toml and approvers")
 		}
 		nq.Channels = slices.Clone(e.Approval.Channels)

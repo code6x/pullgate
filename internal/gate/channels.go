@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 
+	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -95,7 +96,12 @@ func (e *Env) outChannels() []ChannelSpool {
 // the IDs of the instance's approvers on that channel: a channel with
 // private_chats sends it only to them (DESIGN.md section 30). first is
 // true when the message is in the outbox of the first channel of the host.
+// On a host with no bot the text goes to the journal.
 func (e *Env) send(chs []ChannelSpool, m spool.Message, what string) (first bool) {
+	if e.NoListener != "" {
+		e.logText(m.Text)
+		return false
+	}
 	for _, c := range chs {
 		if e.Approval != nil {
 			m.Approvers = e.Approval.IDs(c.Name)
@@ -109,6 +115,13 @@ func (e *Env) send(chs []ChannelSpool, m spool.Message, what string) (first bool
 	return first
 }
 
+// logText writes the text of a message to the journal, on a host with no bot
+// (NoListener): nobody would read or remove a file in the outbox, and some
+// reasons are only in the message.
+func (e *Env) logText(text string) {
+	e.Log.Info("no bot sends this message", "text", message.Plain(text))
+}
+
 // refuseChannels looks at the plugin of every channel again, under the
 // lock: the owner may have removed or changed one while this start waited
 // for it. A channel that was refused before the wait stays refused in this
@@ -119,7 +132,7 @@ func (e *Env) send(chs []ChannelSpool, m spool.Message, what string) (first bool
 // is an error.
 func (e *Env) refuseChannels() (requests int, err error) {
 	if e.checkPlugins == nil {
-		return 0, nil // no listener.toml here (tests)
+		return 0, nil // no listener.toml: no bot, or a test
 	}
 	bad := e.checkPlugins()
 	maps.Copy(bad, e.badChannels)

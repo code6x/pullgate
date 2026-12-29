@@ -658,3 +658,31 @@ func TestConfigChangedLooksAtTheListener(t *testing.T) {
 		t.Fatal("listener.toml changed")
 	}
 }
+
+// A start that found no listener.toml is busy when the file is there under
+// the lock, also when it cannot be read: it says who may approve and pause.
+func TestConfigChangedSeesANewListener(t *testing.T) {
+	f := newConfigFix(t)
+	path := filepath.Join(f.cfg, "listener.toml")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	f.env.listener, f.env.NoListener = nil, path
+	if f.env.configChanged() {
+		t.Fatal("there is still no listener.toml")
+	}
+	for name, make := range map[string]func() error{
+		"a file":            func() error { return os.WriteFile(path, []byte("broken"), 0o600) },
+		"a link to nowhere": func() error { return os.Symlink(path+".gone", path) },
+	} {
+		if err := make(); err != nil {
+			t.Fatal(err)
+		}
+		if !f.env.configChanged() {
+			t.Errorf("%s appeared, and the start went on", name)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

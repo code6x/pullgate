@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/user"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/hostcheck"
+	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -180,6 +183,155 @@ func TestPauseWithoutApprovers(t *testing.T) {
 		if code, _, errOut := runArgs(t, append(flags, cmd, "x")...); code != 78 || !strings.Contains(errOut, "nobody can approve") {
 			t.Fatalf("%s must refuse an instance that nobody can approve: %d %s", cmd, code, errOut)
 		}
+	}
+}
+
+// TestAutoWithoutListener: a host with no listener.toml has no bot. An
+// instance in auto mode asks nothing, so it fetches and applies there
+// (DESIGN.md section 13). Everything else that has no approver still stops
+// with exit 78, and applies nothing.
+func TestAutoWithoutListener(t *testing.T) {
+	u, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	syscall.Umask(0o022) // as run does; git makes the remote before it
+	base := testgit.PrivateDir(t)
+	etc, st, sp := filepath.Join(base, "etc"), filepath.Join(base, "state"), filepath.Join(base, "spool")
+	for d, m := range map[string]os.FileMode{etc: 0o755, st: 0o711, sp: 0o755} {
+		if err := os.Mkdir(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(d, m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := testgit.New(t)
+	applied := filepath.Join(base, "applied")
+	script := filepath.Join(base, "apply.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\necho \"$PULLGATE_SHA\" >> \""+applied+"\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	write := func(name, text string, mode os.FileMode) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(etc, name), []byte(text), mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(filepath.Join(etc, name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	instance := func(top string) {
+		t.Helper()
+		write("x.toml", top+"[repo]\nurl = \""+r.Bare+"\"\n\n[commands]\napply = [\""+script+"\"]\ncheck_user = \""+u.Username+"\"\n\n[listener]\nuser = \""+u.Username+"\"\n", 0o600)
+	}
+	pullgate := func(cmd ...string) (int, string, string) {
+		return runArgs(t, append([]string{"--config-dir", etc, "--state-dir", st, "--spool-dir", sp}, cmd...)...)
+	}
+	shas := func() string {
+		b, err := os.ReadFile(applied)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+
+	const auto = "mode = \"auto\"\n"
+	instance(auto)
+	want := ""
+	for _, subject := range []string{"first", "second"} {
+		sha := r.Commit(subject, map[string]string{"value": subject})
+		want += sha + "\n"
+		for _, cmd := range []string{"run", "apply"} {
+			if code, _, errOut := pullgate(cmd, "x"); code != 0 {
+				t.Fatalf("%s of the %s commit without listener.toml: exit %d\n%s", cmd, subject, code, errOut)
+			}
+		}
+		if shas() != want {
+			t.Fatalf("applied %q, want %q", shas(), want)
+		}
+		if code, out, errOut := pullgate("status", "x"); code != 0 || !strings.Contains(out, sha) || strings.Contains(errOut, "nobody can approve") {
+			t.Fatalf("status after the %s commit: exit %d\n%s%s", subject, code, out, errOut)
+		}
+	}
+	// The brake works there too.
+	if code, _, errOut := pullgate("status", "x", "--pause"); code != 0 {
+		t.Fatalf("status --pause: exit %d\n%s", code, errOut)
+	}
+	// No bot reads messages, so none waits there for a later one.
+	if err := filepath.WalkDir(sp, func(p string, e fs.DirEntry, err error) error {
+		if err == nil && !e.IsDir() {
+			t.Errorf("a file in the spool of a host with no bot: %s", p)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	r.Commit("while it is paused", map[string]string{"value": "3"})
+	// A resume in the inbox does not count: nobody may send one.
+	if err := (spool.Dirs{Base: sp, Name: "x"}).WriteRequest(spool.RequestResume, "1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range []string{"run", "apply"} {
+		pullgate(cmd, "x")
+	}
+	if shas() != want {
+		t.Fatalf("a paused instance applied: %q, want %q", shas(), want)
+	}
+	if code, _, errOut := pullgate("status", "x", "--resume"); code != 0 {
+		t.Fatalf("status --resume: exit %d\n%s", code, errOut)
+	}
+
+	// Off works with no file too: nothing is applied.
+	instance("mode = \"off\"\n")
+	for _, cmd := range []string{"run", "apply"} {
+		if code, _, errOut := pullgate(cmd, "x"); code != 0 || shas() != want {
+			t.Fatalf("%s in off mode: exit %d, applied %q\n%s", cmd, code, shas(), errOut)
+		}
+	}
+	// A commit waits now, and nobody may apply it in any of these.
+	good := "owner_id = 1\nchat_id = 1\ninstances = [\"x\"]\n"
+	listener := filepath.Join(etc, "listener.toml")
+	for _, c := range []struct {
+		name, instance string
+		listener       func()
+		want           string
+	}{
+		{"ask", "", nil, `mode = "ask"`},
+		{"approvers", auto + "approvers = [\"owner\"]\n", nil, "approvers"},
+		{"the level signed", auto + "approval_level = \"signed\"\n", nil, `approval_level = "signed"`},
+		{"a sink", auto + "[[sink]]\nname = \"hooks\"\nplugin = \"code6x.pullgate/sink-http\"\n[sink.settings]\nurl = \"https://hooks.example.com/x\"\n", nil, "needs it for [[sink]]"},
+		{"the token of a bot is left", auto, func() { write("bot-token", "", 0o600) }, "bot-token is there"},
+		{"a broken file", auto, func() { write("listener.toml", "owner_id", 0o600) }, "TOML"},
+		{"an empty file", auto, func() { write("listener.toml", "", 0o600) }, "listener.toml"},
+		{"a file that all can write", auto, func() { write("listener.toml", good, 0o666) }, "listener.toml"},
+		{"an unknown key", auto, func() { write("listener.toml", good+"nope = 1\n", 0o600) }, "nope"},
+		{"a folder", auto, func() { _ = os.Mkdir(listener, 0o700) }, "listener.toml"},
+		{"a link to nowhere", auto, func() { _ = os.Symlink(filepath.Join(etc, "gone"), listener) }, "listener.toml"},
+		{"a link to a good file", auto, func() {
+			write("real", good, 0o600)
+			_ = os.Symlink(filepath.Join(etc, "real"), listener)
+		}, "listener.toml"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if err := os.Remove(listener); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+			_ = os.Remove(applied)
+			_ = os.Remove(filepath.Join(etc, "bot-token"))
+			instance(c.instance)
+			if c.listener != nil {
+				c.listener()
+			}
+			for _, cmd := range []string{"run", "apply"} {
+				if code, _, errOut := pullgate(cmd, "x"); code != 78 || !strings.Contains(strings.ReplaceAll(errOut, `\"`, `"`), c.want) {
+					t.Errorf("%s: exit %d, want 78 and %q\n%s", cmd, code, c.want, errOut)
+				}
+			}
+			if shas() != "" {
+				t.Errorf("applied %q", shas())
+			}
+		})
 	}
 }
 

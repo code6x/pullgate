@@ -65,6 +65,12 @@ func isInvisible(r rune) bool {
 // become "?", cut to MaxLine characters. It does not escape HTML.
 func Clean(s string) string { return clean(s) }
 
+var tag = regexp.MustCompile(`<[^>]*>`)
+
+// Plain is the text of a message with no HTML, for the journal. Every "<" of
+// a value is escaped in a message, so only our own tags go away.
+func Plain(text string) string { return html.UnescapeString(tag.ReplaceAllString(text, "")) }
+
 // esc cleans and HTML-escapes text from the commit. It is not exported:
 // text from the repo leaves this package only through Code and Output, so
 // it is always inside <code> or <pre> (code6x/pullgate#29).

@@ -1548,6 +1548,16 @@ A config that nobody can approve (an empty list, a name that is not an
 `[[approver]]`) is an error: the instance does not run, and
 `pullgate doctor` names it. A recipe cannot set `approvers`.
 
+**A host with no bot (Linux).** With only plain `mode = "auto"` instances you
+need no `listener.toml`, no `bot-token` and no `pullgate-listen.service`:
+nothing is asked. The user of `[listener] user` must still exist. An instance there may
+not use `approvers`, `approval_level = "signed"`, `[config]`, `[instances]`,
+`[promotion]`, `[[sink]]`, `[github]` or `[drift] reapply = "ask"`, and there
+is no `/update`: use `install.sh`. Its messages go to the journal, where
+everyone who may read the journal reads them. To pause it: `sudo pullgate status NAME --pause`. After a failed rollback
+nothing can ask you about a fix: look at the host, then run `sudo pullgate
+status NAME --resume`. `pullgate doctor` checks such a host too.
+
 The old keys `owner_id`, `chat_id`, `api_url` and `token_file` at the top
 of `listener.toml` still work until at least 2027-06-30 (and for six
 releases after 0.12.0). `pullgate doctor` prints the exact
