@@ -175,7 +175,7 @@ func (l *Listener) sendAll(ctx context.Context, chats []int64, text string, butt
 		msg, err := l.TG.SendMessage(ctx, c, text, buttons, to)
 		if err != nil {
 			last = l.worse(last, err)
-			if len(chats) > 1 {
+			if len(chats) > 1 && !cut(ctx) {
 				l.Log.Warn("send to one chat", "chat", c, "err", err)
 			}
 			continue
@@ -199,7 +199,7 @@ func (l *Listener) editAll(ctx context.Context, cs []Copy, text, key string) err
 		}
 		if err := l.TG.EditMessageText(ctx, c.Chat, c.MsgID, text); err != nil {
 			last = l.worse(last, err)
-			if len(cs) > 1 {
+			if len(cs) > 1 && !cut(ctx) {
 				l.Log.Warn("edit in one chat", "chat", c.Chat, "err", err)
 			}
 			continue

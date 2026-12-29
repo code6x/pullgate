@@ -132,6 +132,7 @@ func (l *Listener) signed(ctx context.Context, m *telegram.Message) {
 	// still count. Root uses a decision once, so a second good text does
 	// nothing there. At most MaxSigned texts for one question.
 	q.SignedTexts++
+	_ = l.save() // as for a tap
 	note := "Signed Apply sent. Waiting for the host."
 	if s.Action == "skip" {
 		note = "Signed Skip sent."

@@ -199,7 +199,11 @@ unit_quiet() {
 	if ! journalctl --no-pager -o cat -u "$1" | grep -q 'level=INFO'; then
 		err "$1: no log line found in the journal, so its errors cannot be checked"
 	fi
-	if journalctl --no-pager -o cat -u "$1" | grep -E 'level=(ERROR|WARN)'; then
+	# 0.21.1 and older log a call that a restart cut as a warning
+	# (code6x/pullgate#302), and --installed starts with such a release.
+	cut='no such line'
+	[ -z "$installed" ] || cut='level=WARN .*: terminated signal received"'
+	if journalctl --no-pager -o cat -u "$1" | grep -E 'level=(ERROR|WARN)' | grep -v "$cut"; then
 		err "$1 logged an error or a warning (above)"
 	fi
 }

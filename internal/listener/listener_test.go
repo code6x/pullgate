@@ -1,6 +1,7 @@
 package listener
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -113,6 +115,207 @@ func TestValidTapWritesOnlyTheCode(t *testing.T) {
 	last := f.tg.Messages()[len(f.tg.Messages())-1]
 	if last.Method != "editMessageText" || !strings.Contains(last.Text, "Apply tapped") || len(last.Buttons) != 0 {
 		t.Fatalf("the question must say so and lose its buttons: %+v", last)
+	}
+}
+
+// A restart in the moment of a tap: the decision is saved, so the question
+// says so and the tap gets its answer.
+func TestAStopDoesNotCutTheAnswerToATap(t *testing.T) {
+	f := newL(t)
+	log := &bytes.Buffer{}
+	f.l.Log = slog.New(slog.NewTextHandler(log, nil))
+	msg := f.ask(1, code)
+	f.tg.Tap(owner, chat, msg, "a:"+code)
+	ups, err := f.l.TG.GetUpdates(context.Background(), f.l.st.Offset, 0)
+	if err != nil || len(ups) != 1 {
+		t.Fatal(ups, err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	f.l.Update(ctx, ups[0])
+	if es := f.approvals(); len(es) != 1 {
+		t.Fatalf("approvals %+v", es)
+	}
+	last := f.tg.Messages()[len(f.tg.Messages())-1]
+	if last.Method != "editMessageText" || !strings.Contains(last.Text, "Apply tapped") || len(last.Buttons) != 0 {
+		t.Errorf("the question does not say that it was tapped: %+v", last)
+	}
+	if as := f.tg.CallbackAnswers(); len(as) != 1 || as[0] != "Apply tapped." {
+		t.Errorf("answers to the tap: %q", as)
+	}
+	if strings.Contains(log.String(), "level=WARN") {
+		t.Errorf("a normal stop is no warning:\n%s", log)
+	}
+}
+
+// A stop ends a batch after the update in work, so that a server that hangs
+// holds the listener once, not once for each tap. The rest comes again.
+func TestAStopEndsTheBatch(t *testing.T) {
+	f := newL(t)
+	msg := f.ask(1, code)
+	for range 3 {
+		f.tg.Tap(owner, chat, msg, "a:"+code)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	log := &onLine{word: "tap taken", do: stop}
+	f.l.Log = slog.New(slog.NewTextHandler(log, nil))
+	if err := f.l.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.l.st.Seen); n != 1 {
+		t.Errorf("%d updates were handled after the stop, want only the one in work", n)
+	}
+	if as := f.tg.CallbackAnswers(); len(as) != 1 || as[0] != "Apply tapped." {
+		t.Errorf("answers: %q", as)
+	}
+	ups, err := f.l.TG.GetUpdates(context.Background(), f.l.st.Offset, 0)
+	if err != nil || len(ups) != 2 {
+		t.Errorf("%d updates come again, want 2: %v", len(ups), err)
+	}
+	if strings.Contains(log.String(), "level=WARN") {
+		t.Errorf("a normal stop is no warning:\n%s", log)
+	}
+}
+
+// onLine is a log that calls do when a line has word.
+type onLine struct {
+	bytes.Buffer
+	word string
+	do   func()
+}
+
+func (o *onLine) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(o.word)) {
+		o.do()
+	}
+	return o.Buffer.Write(p)
+}
+
+// A message that waits when the listener stops stays for the next start, and
+// that is no warning. So does one whose send the stop cuts.
+func TestAStopLeavesTheOutbox(t *testing.T) {
+	f := newL(t)
+	log := &bytes.Buffer{}
+	f.l.Log = slog.New(slog.NewTextHandler(log, nil))
+	if _, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindNotice, Text: "a notice"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	n := len(f.tg.Messages())
+	f.l.Outbox(ctx)
+	cut := &cutCtx{Context: ctx}
+	f.l.Outbox(cut)
+	if len(f.tg.Messages()) != n || strings.Contains(log.String(), "level=WARN") {
+		t.Fatalf("messages %+v, log:\n%s", f.tg.Messages()[n:], log)
+	}
+	if !strings.Contains(log.String(), "the next start sends it") {
+		t.Errorf("the cut send left no line:\n%s", log)
+	}
+	f.l.Outbox(context.Background())
+	if ms := f.tg.Messages(); len(ms) != n+1 || ms[n].Text != "a notice" {
+		t.Fatalf("the next start did not send it: %+v", ms[n:])
+	}
+}
+
+// A stop before the bad files leaves them too: the owner gets their notice
+// after the next start.
+func TestAStopLeavesABadFile(t *testing.T) {
+	f := newL(t)
+	bad := filepath.Join(f.d.Outbox(), "0-b-broken")
+	if err := os.WriteFile(bad, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	f.l.Outbox(ctx)
+	if _, err := os.Stat(bad); err != nil {
+		t.Fatalf("the file is gone, and nobody was told: %v", err)
+	}
+	f.l.Outbox(context.Background())
+	if ms := f.tg.Messages(); len(ms) != 1 || !strings.Contains(ms[0].Text, "removed") {
+		t.Fatalf("the next start must tell the owner: %+v", ms)
+	}
+}
+
+// A stop during the first calls after a start, or during a send to several
+// chats, is no warning.
+func TestAStopIsNoWarning(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	for name, do := range map[string]func(*lfix){
+		"the name": func(f *lfix) { f.l.askName(ctx) },
+		"the menu": func(f *lfix) { f.l.setMenu(ctx) },
+		"a send":   func(f *lfix) { _, _ = f.l.sendAll(ctx, []int64{1, 2}, "text", nil, nil) },
+		"an edit":  func(f *lfix) { _ = f.l.editAll(ctx, []Copy{{Chat: 1, MsgID: 1}, {Chat: 2, MsgID: 2}}, "text", "") },
+	} {
+		f := newL(t)
+		log := &bytes.Buffer{}
+		f.l.Log = slog.New(slog.NewTextHandler(log, nil))
+		do(f)
+		if strings.Contains(log.String(), "level=WARN") {
+			t.Errorf("%s: a normal stop is no warning:\n%s", name, log)
+		}
+	}
+	// The end of the 5 seconds is one: the approver may not have seen it.
+	late, cancel := context.WithCancelCause(context.Background())
+	cancel(errStopped)
+	if cut(late) || cut(context.Background()) || !cut(ctx) {
+		t.Errorf("cut: %v %v %v, want false false true", cut(late), cut(context.Background()), cut(ctx))
+	}
+}
+
+// cutCtx is a context that ended, but says so only from its second look: the
+// stop comes between the check and the call.
+type cutCtx struct {
+	context.Context
+	looks atomic.Int32
+}
+
+func (c *cutCtx) Err() error {
+	if c.looks.Add(1) == 1 {
+		return nil
+	}
+	return c.Context.Err()
+}
+
+// The state is saved before the calls to Telegram, so a kill during them
+// does not write the decision twice.
+func TestATapIsSavedBeforeItsAnswer(t *testing.T) {
+	f := newL(t)
+	msg := f.ask(1, code)
+	log := &onLine{word: "tap taken", do: func() {
+		b, err := os.ReadFile(f.l.Cfg.StateFile)
+		if err != nil || bytes.Contains(b, []byte(code)) {
+			t.Errorf("the state still holds the code of the question (read: %v)", err)
+		}
+	}}
+	f.l.Log = slog.New(slog.NewTextHandler(log, nil))
+	f.tap(owner, chat, msg, "a:"+code)
+	if !strings.Contains(log.String(), "tap taken") {
+		t.Fatal("no tap was taken")
+	}
+}
+
+func TestOutlive(t *testing.T) {
+	const d = 50 * time.Millisecond
+	parent, stop := context.WithCancel(context.Background())
+	ctx, cancel := outlive(parent, d)
+	defer cancel()
+	time.Sleep(2 * d)
+	if ctx.Err() != nil {
+		t.Fatal("it ended with no stop")
+	}
+	start := time.Now()
+	stop()
+	select {
+	case <-ctx.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("it never ends after the stop, so a server that hangs would hold the listener")
+	}
+	if e := time.Since(start); e < d {
+		t.Fatalf("it ended after %s, want %s", e, d)
 	}
 }
 
