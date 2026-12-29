@@ -1559,10 +1559,9 @@ who may read the journal reads them. To pause it: `sudo pullgate status NAME
 host, then run `sudo pullgate status NAME --resume`. `pullgate doctor` checks
 such a host too.
 
-Do not start `pullgate-listen.service` there; `sudo systemctl mask
-pullgate-listen.service` makes sure of it. A start leaves
-`/var/lib/pullgate-listener`, and then pullgate takes the host for one that
-had a bot. Such a host stops without `listener.toml` (exit 78), so that a lost
+Do not start `pullgate-listen.service` there; best is not to have the unit file
+at all. A start leaves `/var/lib/pullgate-listener`, and then pullgate takes
+the host for one that had a bot. Such a host stops without `listener.toml` (exit 78), so that a lost
 file does not take the brake from you. Only a listener that never ran from its
 unit, set up by hand with its token and state in other places, leaves no trace.
 If you started the unit by mistake, or want to end a bot on purpose
@@ -1573,6 +1572,8 @@ key, the known hosts or a mode changed; doctor cannot do that any more):
 sudo systemctl disable --now pullgate-listen.service
 # The same for each other channel: pullgate-channel@NAME.service
 sudo systemctl reset-failed pullgate-listen.service
+sudo rm -f /etc/systemd/system/pullgate-listen.service
+sudo systemctl daemon-reload
 sudo rm -f /etc/pullgate/listener.toml /etc/pullgate/bot-token /var/lib/pullgate/bootstrap-owned.json
 sudo rm -r /var/lib/pullgate-listener
 sudo pullgate doctor
