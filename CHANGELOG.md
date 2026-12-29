@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.1](https://github.com/code6x/pullgate/compare/v0.21.0...v0.21.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* an auto instance runs again on a host with no listener.toml ([#300](https://github.com/code6x/pullgate/issues/300)) ([0e1f021](https://github.com/code6x/pullgate/commit/0e1f021d7156fe748c4c919ddab6424b3e9fe7ad))
+
 ## [0.21.0](https://github.com/code6x/pullgate/compare/v0.20.0...v0.21.0) (2026-12-29)
 
 
