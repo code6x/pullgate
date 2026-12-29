@@ -142,7 +142,7 @@ func (l *Listener) askName(ctx context.Context) {
 		err = errors.New("telegram getMe: the answer has no username")
 	}
 	if err != nil {
-		if first && !cut(ctx) {
+		if first && !cut(ctx, err) {
 			l.Log.Warn("ask Telegram for the bot's own name; until it is known, a command with a name (/check@NAME, as the menu sends it in a group) is refused. pullgate tries again at most once a minute and logs only this first failure. Fix: until then, type the command without @NAME. With a second pullgate bot in the group, run pullgate status NAME on the host instead, because the other bot could take the command", "err", err)
 		}
 		return
@@ -215,10 +215,10 @@ func (l *Listener) setMenu(ctx context.Context) {
 	// approver of the channel.
 	for _, chat := range l.recipients(spool.HostName, nil) { // every approver of the channel
 		have, err := l.TG.GetMyCommands(ctx, chat)
-		if cut(stop) {
-			return // the next start sets the menu
-		}
 		if err != nil {
+			if cut(stop, err) {
+				return // the next start sets the menu
+			}
 			l.Log.Warn("read the command menu of the chat; the menu is not set. pullgate tries again at the next start. Fix: if it says \"chat not found\", send /help to the bot once from the chat", "chat", chat, "err", err)
 			continue
 		}
@@ -227,7 +227,7 @@ func (l *Listener) setMenu(ctx context.Context) {
 			continue
 		}
 		if err := l.TG.SetMyCommands(ctx, chat, want); err != nil {
-			if cut(stop) {
+			if cut(stop, err) {
 				return
 			}
 			l.Log.Warn("set the command menu of the chat; the menu is not set. pullgate tries again at the next start. Fix: if it says \"chat not found\", send /help to the bot once from the chat", "chat", chat, "err", err)

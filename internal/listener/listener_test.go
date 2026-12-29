@@ -122,8 +122,6 @@ func TestValidTapWritesOnlyTheCode(t *testing.T) {
 // says so and the tap gets its answer.
 func TestAStopDoesNotCutTheAnswerToATap(t *testing.T) {
 	f := newL(t)
-	log := &bytes.Buffer{}
-	f.l.Log = slog.New(slog.NewTextHandler(log, nil))
 	msg := f.ask(1, code)
 	f.tg.Tap(owner, chat, msg, "a:"+code)
 	ups, err := f.l.TG.GetUpdates(context.Background(), f.l.st.Offset, 0)
@@ -131,8 +129,13 @@ func TestAStopDoesNotCutTheAnswerToATap(t *testing.T) {
 		t.Fatal(ups, err)
 	}
 	ctx, stop := context.WithCancel(context.Background())
-	stop()
+	defer stop()
+	log := &onLine{word: "tap taken", do: stop}
+	f.l.Log = slog.New(slog.NewTextHandler(log, nil))
 	f.l.Update(ctx, ups[0])
+	if ctx.Err() == nil {
+		t.Fatal("the test did not stop the listener")
+	}
 	if es := f.approvals(); len(es) != 1 {
 		t.Fatalf("approvals %+v", es)
 	}
@@ -175,6 +178,34 @@ func TestAStopEndsTheBatch(t *testing.T) {
 	}
 	if strings.Contains(log.String(), "level=WARN") {
 		t.Errorf("a normal stop is no warning:\n%s", log)
+	}
+}
+
+// An update that waits for the lock when the stop comes does not begin: the
+// 5 seconds count from the stop.
+func TestAStopBeforeTheLock(t *testing.T) {
+	f := newL(t)
+	msg := f.ask(1, code)
+	f.tg.Tap(owner, chat, msg, "a:"+code)
+	ups, err := f.l.TG.GetUpdates(context.Background(), f.l.st.Offset, 0)
+	if err != nil || len(ups) != 1 {
+		t.Fatal(ups, err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	off := f.l.st.Offset
+	done := make(chan struct{})
+	f.l.mu.Lock()
+	go func() { defer close(done); f.l.Update(ctx, ups[0]) }()
+	stop()
+	f.l.mu.Unlock()
+	<-done
+	if es := f.approvals(); len(es) != 0 || f.l.st.Offset != off {
+		t.Fatalf("approvals %+v, offset %d, want none and %d", es, f.l.st.Offset, off)
+	}
+	f.l.Update(context.Background(), ups[0])
+	if es := f.approvals(); len(es) != 1 {
+		t.Fatalf("after the start: approvals %+v", es)
 	}
 }
 
@@ -261,8 +292,20 @@ func TestAStopIsNoWarning(t *testing.T) {
 	// The end of the 5 seconds is one: the approver may not have seen it.
 	late, cancel := context.WithCancelCause(context.Background())
 	cancel(errStopped)
-	if cut(late) || cut(context.Background()) || !cut(ctx) {
-		t.Errorf("cut: %v %v %v, want false false true", cut(late), cut(context.Background()), cut(ctx))
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{"a stop", ctx, context.Canceled, true},
+		{"a stop, but Telegram refused", ctx, &telegram.APIError{Code: 403}, false},
+		{"the end of the 5 seconds", late, errStopped, false},
+		{"no stop", context.Background(), context.DeadlineExceeded, false},
+	} {
+		if got := cut(tt.ctx, tt.err); got != tt.want {
+			t.Errorf("%s: cut = %v, want %v", tt.name, got, tt.want)
+		}
 	}
 }
 

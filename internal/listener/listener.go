@@ -282,9 +282,6 @@ func (l *Listener) Run(ctx context.Context) error {
 		}
 		l.alive()
 		for _, u := range ups {
-			if ctx.Err() != nil {
-				break // not handled: Telegram gives it again after the start
-			}
 			l.Update(ctx, u)
 		}
 	}
@@ -691,19 +688,25 @@ func outlive(parent context.Context, d time.Duration) (context.Context, context.
 	return ctx, func() { stop(); cancel(nil) }
 }
 
-// cut reports whether a stop of pullgate ended the context, so that a call
-// that failed is no problem to log. The end of stopGrace is one.
-func cut(ctx context.Context) bool {
-	return ctx.Err() != nil && !errors.Is(context.Cause(ctx), errStopped)
+// cut reports whether a call failed only because pullgate stops, so that it
+// is no problem to log. The end of stopGrace is one, and so is an answer of
+// Telegram that refuses the call.
+func cut(ctx context.Context, err error) bool {
+	var ae *telegram.APIError
+	return ctx.Err() != nil && !errors.Is(context.Cause(ctx), errStopped) && !errors.As(err, &ae)
 }
 
 // Update handles one update: only a valid tap or /check of the owner
 // counts. An update with an ID below the offset was handled before and is
 // ignored. A stop (a restart) in this moment does not cut it: the decision
-// is written and counts, so the approver must see that it was taken.
+// is written and counts, so the approver must see that it was taken. After
+// a stop no update begins.
 func (l *Listener) Update(ctx context.Context, u telegram.Update) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if ctx.Err() != nil {
+		return // not handled: Telegram gives it again after the start
+	}
 	ctx, cancel := outlive(ctx, stopGrace)
 	defer cancel()
 	if slices.Contains(l.st.Seen, u.UpdateID) {
@@ -764,8 +767,10 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 	}
 	q.Code = "" // a second tap does nothing
 	// Save now: after a kill during the calls below, the same tap must not
-	// write a second decision. Update saves again, and logs an error.
-	_ = l.save()
+	// write a second decision (root would ignore it).
+	if err := l.save(); err != nil {
+		l.Log.Error("save the listener state", "err", err)
+	}
 	if l.decidedBy == nil {
 		l.decidedBy = map[string]string{}
 	}
