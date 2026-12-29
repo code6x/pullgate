@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.21.0](https://github.com/code6x/pullgate/compare/v0.20.0...v0.21.0) (2026-12-29)
+
+
+### Features
+
+* /add and /reboot say when another change keeps them waiting ([#294](https://github.com/code6x/pullgate/issues/294)) ([d0acd52](https://github.com/code6x/pullgate/commit/d0acd52b276eff81599ae55af66803439df7fdb2))
+* /pause, /resume and /ask_again need no name when the host has one instance ([#298](https://github.com/code6x/pullgate/issues/298)) ([6c83ff1](https://github.com/code6x/pullgate/commit/6c83ff1c2e042738b87093559a85f26cef37e61b))
+
+
+### Bug Fixes
+
+* a question that closes keeps the count of failed tries ([#291](https://github.com/code6x/pullgate/issues/291)) ([aab7b33](https://github.com/code6x/pullgate/commit/aab7b33c274ea7d6f51192cf337a242c03877b3f))
+* one lock for the setup of a recipe and its record ([#293](https://github.com/code6x/pullgate/issues/293)) ([09c7c31](https://github.com/code6x/pullgate/commit/09c7c31cc21b8317a50e6aec69c9e95e11f81b8f))
+
+
+### Documentation
+
+* add a pull request form with a license box ([#295](https://github.com/code6x/pullgate/issues/295)) ([c9f9fca](https://github.com/code6x/pullgate/commit/c9f9fcace3f2af4bfd616d7c96d100e08c5b0f07))
+
 ## [0.20.0](https://github.com/code6x/pullgate/compare/v0.19.2...v0.20.0) (2026-12-28)
 
 
