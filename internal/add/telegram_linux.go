@@ -29,7 +29,7 @@ const TelegramLine = "⚠ asked from the chat"
 
 // telegramOff is the notice when a /add with fields reaches root, but
 // root's config has the opt-in off.
-const telegramOff = "❌ Not taken: an /add with fields, but <code>[add] telegram</code> is off in listener.toml. Nothing was added. Root writes a request in <code>/etc/pullgate/add/NAME.toml</code>, or turns the opt-in on (DESIGN.md section 34)."
+const telegramOff = "❌ Not taken: an <code>/add</code> with fields, but <code>[add] telegram</code> is off in listener.toml. Nothing was added. Root writes a request in <code>/etc/pullgate/add/NAME.toml</code>, or turns the opt-in on (DESIGN.md section 34)."
 
 // TelegramDir is the folder of the requests from the chat.
 func (a *Adder) TelegramDir() string { return filepath.Join(a.Dir(), TelegramDirName) }
@@ -98,7 +98,7 @@ func (a *Adder) takeTelegram(st *State) (string, []string, error) {
 		ar, err := c.Spool.TakeAddRequest(c.Owners.ListenerUID)
 		if err != nil {
 			a.Log.Warn("a bad /add with fields, removed", "channel", c.Name, "err", err)
-			a.notice("❌ Not taken: an /add with fields could not be read: " + message.Reason(err.Error()) + ". Nothing was added.")
+			a.notice("❌ Not taken: an <code>/add</code> with fields could not be read: " + message.Reason(err.Error()) + ". Nothing was added.")
 			continue
 		}
 		if ar == nil {
@@ -109,7 +109,7 @@ func (a *Adder) takeTelegram(st *State) (string, []string, error) {
 			// The reason may quote the message: the log gets only its
 			// class, the owner gets the cleaned reason.
 			a.Log.Warn("an /add with fields refused", "channel", c.Name, "reason", class)
-			a.notice("❌ Not taken: an /add with fields: " + message.Reason(why) + "\nNothing was added.")
+			a.notice("❌ Not taken: an <code>/add</code> with fields: " + message.Reason(why) + "\nNothing was added.")
 			continue
 		}
 		a.Log.Info("an /add with fields taken", "channel", c.Name, "approver", who, "request", p)

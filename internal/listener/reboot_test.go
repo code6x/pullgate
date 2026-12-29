@@ -301,7 +301,12 @@ func TestCommandsNotOnMacOS(t *testing.T) {
 			t.Errorf("/help or the menu lists /%s on macOS", c)
 		}
 		f.say(owner, chat, "/"+c, false)
-		if m := f.tg.Messages(); len(m) == 0 || !strings.Contains(m[len(m)-1].Text, "/"+c+" is not supported on macOS") {
+		// /reboot and /add act, so they are no links.
+		want := "<code>/" + c + "</code>"
+		if c == "host" {
+			want = "/host"
+		}
+		if m := f.tg.Messages(); len(m) == 0 || !strings.Contains(m[len(m)-1].Text, want+" is not supported on macOS") {
 			t.Errorf("/%s: %+v", c, m)
 		}
 	}

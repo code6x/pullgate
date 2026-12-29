@@ -1142,9 +1142,9 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 		case !l.commander(m.From.ID):
 			// Root checks it again: an update needs update = true.
 			l.Log.Info("message ignored", "reason", "/update needs an approver with update = true", "from", fromID(m))
-			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> may send /update.")
+			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> may send <code>/update</code>.")
 		case l.NoUpdate:
-			l.sendReply(ctx, m, "/update is not supported here. Update pullgate on the host with the release installer.")
+			l.sendReply(ctx, m, "<code>/update</code> is not supported here. Update pullgate on the host with the release installer.")
 		default:
 			l.update(ctx, m)
 		}
@@ -1153,11 +1153,11 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	if why == doReboot {
 		switch {
 		case l.lacks(doReboot):
-			l.sendReply(ctx, m, "/reboot is not supported on "+l.system()+".")
+			l.sendReply(ctx, m, "<code>/reboot</code> is not supported on "+l.system()+".")
 		case !l.rebooter(m.From.ID):
 			// Root checks it again: a reboot needs reboot = true.
 			l.Log.Info("message ignored", "reason", "/reboot needs an approver with reboot = true", "from", fromID(m))
-			l.sendReply(ctx, m, "Only an approver with <code>reboot = true</code> in listener.toml may send /reboot.")
+			l.sendReply(ctx, m, "Only an approver with <code>reboot = true</code> in listener.toml may send <code>/reboot</code>.")
 		default:
 			l.reboot(ctx, m)
 		}
@@ -1166,11 +1166,11 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	if why == doAdd {
 		switch {
 		case l.lacks(doAdd):
-			l.sendReply(ctx, m, "/add is not supported on "+l.system()+".")
+			l.sendReply(ctx, m, "<code>/add</code> is not supported on "+l.system()+".")
 		case !l.commander(m.From.ID):
 			// Root checks it again: an add needs update = true.
 			l.Log.Info("message ignored", "reason", "/add needs an approver with update = true", "from", fromID(m))
-			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> in listener.toml may send /add.")
+			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> in listener.toml may send <code>/add</code>.")
 		case m.Text != "/add" && !l.Cfg.Add.Telegram:
 			// With the opt-in off, the fields of an add never come
 			// from a message: root writes the request on the host
@@ -1351,14 +1351,14 @@ func (l *Listener) update(ctx context.Context, m *telegram.Message) {
 	if err := l.dirs(spool.SelfName).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
 		l.Log.Error("write the update request", "err", err)
 		if l.Windows {
-			l.sendReply(ctx, m, "Error: the /update request was not saved. Fix: on the PC, as an administrator, run <code>pullgate doctor</code>, restart the task <code>pullgate</code>, then send /update again.")
+			l.sendReply(ctx, m, "Error: the <code>/update</code> request was not saved. Fix: on the PC, as an administrator, run <code>pullgate doctor</code>, restart the task <code>pullgate</code>, then send <code>/update</code> again.")
 			return
 		}
 		if l.MacOS {
-			l.sendReply(ctx, m, "Error: the /update request was not saved. Fix: on the Mac, run <code>sudo /Library/pullgate/bin/pullgate doctor</code>, then send /update again.")
+			l.sendReply(ctx, m, "Error: the <code>/update</code> request was not saved. Fix: on the Mac, run <code>sudo /Library/pullgate/bin/pullgate doctor</code>, then send <code>/update</code> again.")
 			return
 		}
-		l.sendReply(ctx, m, "Error: the /update request was not saved. pullgate-update.service makes its directory on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-update.timer pullgate-update.path</code> and <code>systemctl start pullgate-update.service</code>, then send /update again.")
+		l.sendReply(ctx, m, "Error: the <code>/update</code> request was not saved. pullgate-update.service makes its directory on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-update.timer pullgate-update.path</code> and <code>systemctl start pullgate-update.service</code>, then send <code>/update</code> again.")
 		return
 	}
 	l.lastCheck[spool.SelfName] = now
@@ -1463,17 +1463,17 @@ func (l *Listener) addFields(ctx context.Context, m *telegram.Message) {
 	now := l.now()
 	if d := now.Sub(l.lastCheck[spool.AddName]); d < CheckGap && d > -CheckGap {
 		l.Log.Info("message ignored", "reason", "a second /add within a few seconds", "from", fromID(m))
-		l.sendReply(ctx, m, "An /add was sent a few seconds ago. Wait for its answer.")
+		l.sendReply(ctx, m, "An <code>/add</code> was sent a few seconds ago. Wait for its answer.")
 		return
 	}
 	err := l.dirs(spool.AddName).WriteAddRequest(strconv.FormatInt(m.From.ID, 10), body)
 	switch {
 	case errors.Is(err, spool.ErrAddWaiting):
-		l.sendReply(ctx, m, "Not sent: an /add with fields waits for root already. Wait for its answer.")
+		l.sendReply(ctx, m, "Not sent: an <code>/add</code> with fields waits for root already. Wait for its answer.")
 		return
 	case err != nil:
 		l.Log.Error("write the add request", "err", err)
-		l.sendReply(ctx, m, "Error: the /add request was not saved. pullgate-add.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-add.timer pullgate-add.path</code> and <code>systemctl start pullgate-add.service</code>, then send /add again.")
+		l.sendReply(ctx, m, "Error: the <code>/add</code> request was not saved. pullgate-add.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-add.timer pullgate-add.path</code> and <code>systemctl start pullgate-add.service</code>, then send <code>/add</code> again.")
 		return
 	}
 	l.lastCheck[spool.AddName] = now
@@ -1496,7 +1496,7 @@ func (l *Listener) add(ctx context.Context, m *telegram.Message) {
 	}
 	if err := l.dirs(spool.AddName).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
 		l.Log.Error("write the add request", "err", err)
-		l.sendReply(ctx, m, "Error: the /add request was not saved. pullgate-add.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-add.timer pullgate-add.path</code> and <code>systemctl start pullgate-add.service</code>, then send /add again.")
+		l.sendReply(ctx, m, "Error: the <code>/add</code> request was not saved. pullgate-add.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-add.timer pullgate-add.path</code> and <code>systemctl start pullgate-add.service</code>, then send <code>/add</code> again.")
 		return
 	}
 	l.lastCheck[spool.AddName] = now
@@ -1506,7 +1506,7 @@ func (l *Listener) add(ctx context.Context, m *telegram.Message) {
 
 // rebootNotSaved is the reply when the request of /reboot cannot be
 // written.
-const rebootNotSaved = "Error: the /reboot request was not saved. pullgate-reboot.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-reboot.timer pullgate-reboot.path</code> and <code>systemctl start pullgate-reboot.service</code>, then send /reboot again."
+const rebootNotSaved = "Error: the <code>/reboot</code> request was not saved. pullgate-reboot.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-reboot.timer pullgate-reboot.path</code> and <code>systemctl start pullgate-reboot.service</code>, then send <code>/reboot</code> again."
 
 // rebootTap handles a tap on "Reboot now" of the notice "A reboot is
 // needed". With the checks of a question tap, it writes the same request

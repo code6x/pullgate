@@ -869,10 +869,13 @@ writes a request file in the check directory: `status` or `pause`, with
 the command and the approver's ID in it (as `check/request`), and nothing
 else from the message. The
 same command for the same instance from the same sender within a minute
-writes nothing, and gets "asked less than a minute ago" (as does a
-request over the limit of section 8). One exception: a `/resume` that is
-written ends this wait for `/pause` of that instance, for every sender, so a
-`/pause` right after a mistaken `/resume` is not dropped. Root
+writes nothing, and gets "this was asked a few seconds ago". A request over
+the limit of section 8 gets "not sent". One exception to the wait: a
+`/resume` that is written ends it for `/pause` of that instance, so a
+`/pause` right after a mistaken `/resume` is not dropped. It does so for
+every sender of the same channel only: the wait is in the memory of each
+listener. It does not end the limit: a fifth new `pause` file in a minute
+gets "not sent", also after a `/resume`. Root
 takes the requests in its run, as check requests (owned by the listener,
 a regular file, the exact form, an approver of the instance; any other
 file is removed and does nothing):
@@ -882,6 +885,8 @@ file is removed and does nothing):
   other reason starts with it). A pause file that is there is never
   changed, so that a pause that pullgate or root set keeps its reason. The
   pause is never rate-limited; its reply goes out at most once a minute.
+  A resume that lifts the pause (`/resume` or `status --resume`) ends that
+  wait, so the next `/pause` is answered.
   The file is made with a hard link, which fails when the name exists, so
   a pause that root writes at the same moment is never replaced.
 - `status`: root sends a notice with the facts of `pullgate status`
@@ -934,7 +939,8 @@ that they cannot undo a safety stop:
   refuses every other case: a tip that is skipped, failed, held, refused,
   failed its check, the failed commit of the broken state, or an instance
   that is paused or off. When `resume` and `pause` come in one run, the
-  pause wins. Root's `pullgate status
+  pause wins: root does not act on the `resume`, so a pause that is there is never
+  lifted and made again, and it answers once, that it is paused. Root's `pullgate status
   NAME --ask-again` still clears every mark.
 
 **`/check`.** The listener writes a check request (section 8) only when all
@@ -1567,6 +1573,11 @@ Full: <code>FULL SHA</code>
 (After a tap, the listener adds its note below it.) Logs,
 the state and `pullgate status` keep the full SHA. Root applies the full
 SHA from its own state, never a SHA from the text.
+
+**pullgate's own commands are only shown as code.** A text of pullgate names
+`/check`, `/pause`, `/resume`, `/ask_again`, `/reboot`, `/update` and `/add`
+only inside `<code>`: else it is a link, and one tap on an old message sends
+it. A test reads the texts of the code for this.
 
 **Text from the repo is only shown as code.** Text from the repo, the
 commit, or a command that ran on it (paths, subjects, symlink targets,

@@ -327,9 +327,9 @@ func TestRebootCommandOfTheQuestion(t *testing.T) {
 		action string
 		want   []string
 	}{
-		"another command":                    {false, other, "apply", []string{"Not rebooted", "is not the one that the question showed", "Send /reboot again"}},
-		"0.19.2, another command":            {true, other, "apply", []string{"Not rebooted", "an older pullgate", "Send /reboot again after 07:10 UTC"}},
-		"0.19.2, the same command":           {true, same, "apply", []string{"Not rebooted", "an older pullgate", "Send /reboot again after 07:10 UTC"}},
+		"another command":                    {false, other, "apply", []string{"Not rebooted", "is not the one that the question showed", "Send <code>/reboot</code> again"}},
+		"0.19.2, another command":            {true, other, "apply", []string{"Not rebooted", "an older pullgate", "Send <code>/reboot</code> again after 07:10 UTC"}},
+		"0.19.2, the same command":           {true, same, "apply", []string{"Not rebooted", "an older pullgate", "Send <code>/reboot</code> again after 07:10 UTC"}},
 		"0.19.2, another command and Cancel": {true, other, "skip", []string{"Cancelled by <b>owner</b>", "Nothing was rebooted"}},
 	} {
 		t.Run(what, func(t *testing.T) {
@@ -396,7 +396,7 @@ func TestRebootShowsTheWholeCommand(t *testing.T) {
 			if c.want == "" {
 				st := f.state()
 				if res != ResRefused || ms[0].Kind != spool.KindNotice || st.Question != nil || !st.AskedAt.IsZero() ||
-					!has(ms[0], "/reboot is not asked", "does not fit in one message", "Nothing was rebooted", "Fix: ", "reboot.command") {
+					!has(ms[0], "<code>/reboot</code> is not asked", "does not fit in one message", "Nothing was rebooted", "Fix: ", "reboot.command") {
 					t.Fatalf("%s, %+v, %+v", res, ms[0], st)
 				}
 				return

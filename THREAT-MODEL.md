@@ -324,7 +324,9 @@ or during the review.
   of these, and only through one function (DESIGN.md section 12). Link
   previews are off for every message, so a link that slips through still
   shows no preview. A test feeds hostile values into every field of every
-  message kind.
+  message kind. pullgate's own texts name a command only in `<code>` too:
+  one tap on an old message must not pause, resume or ask again. A test
+  reads the texts of the code for this.
 - **A short SHA that looks right.** Messages show 12 characters of a SHA
   (48 bits). Someone could grind a commit whose short SHA matches one the
   owner expects. This does not change what is applied: root applies the
@@ -910,7 +912,7 @@ replaced.
 instance. `/resume` is next to `/pause` in the menu, and in `auto` mode the
 run that lifts the pause can apply a waiting commit with no further tap. A
 `/pause` sent right after it is not dropped, also within the same minute
-(up to the limit of new `/pause` files). In a group with
+(up to the limit of new `/pause` files, and only in the same channel). In a group with
 several pullgate bots, a command without a bot's name can reach more than
 one of them, or only another one than the approver means (Telegram's privacy
 mode gives it to the bot that wrote last). Each host with one instance then

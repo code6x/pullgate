@@ -178,7 +178,7 @@ func (a *Adder) waits(st *State, f *File, look bool) bool {
 	}
 	a.Log.Info("a replace waits for its instance", "name", n, "reason", why)
 	if look || !told {
-		a.notice("⏳ The replace of <b>" + html.EscapeString(n) + "</b> waits: " + reason(why) + ". pullgate asks it after that; /add looks at once.")
+		a.notice("⏳ The replace of <b>" + html.EscapeString(n) + "</b> waits: " + reason(why) + ". pullgate asks it after that; <code>/add</code> looks at once.")
 	}
 	return true
 }
@@ -244,7 +244,7 @@ func (a *Adder) replace(ctx context.Context, st *State, q *Question, f *File, ol
 	if why != "" {
 		a.setWaiting(st, q.Name, q.SHA256, why)
 		a.Log.Warn("not replaced: the instance is busy", "name", q.Name, "reason", why)
-		a.reply(q, "Not replaced yet"+by+": "+name+" is busy: "+reason(why)+". "+q.nothing()+" pullgate asks again after that; /add looks at once.")
+		a.reply(q, "Not replaced yet"+by+": "+name+" is busy: "+reason(why)+". "+q.nothing()+" pullgate asks again after that; <code>/add</code> looks at once.")
 		return ResWaits, a.save(st)
 	}
 	defer func() { _ = lock.Close() }()
@@ -255,7 +255,7 @@ func (a *Adder) replace(ctx context.Context, st *State, q *Question, f *File, ol
 	nextID, err := a.dropOldQuestions(q.Name)
 	if err != nil {
 		a.Log.Error("not replaced: the old questions of the instance could not be removed", "name", q.Name, "err", err)
-		a.reply(q, "Not replaced"+by+": the old questions of "+name+" could not be removed: "+reason(err.Error())+". "+q.nothing()+" Fix it, then send /add to ask again.")
+		a.reply(q, "Not replaced"+by+": the old questions of "+name+" could not be removed: "+reason(err.Error())+". "+q.nothing()+" Fix it, then send <code>/add</code> to ask again.")
 		return ResRefused, a.save(st)
 	}
 	st.Replacing = &Replacing{Name: q.Name, ConfigSum: q.ConfigSum, NewSum: q.NewSum, RecipeSum: f.Request.SHA256, NextID: nextID}
@@ -274,7 +274,7 @@ func (a *Adder) replace(ctx context.Context, st *State, q *Question, f *File, ol
 		st.Failed[q.Name] = Mark{SHA256: q.SHA256, Why: err.Error(), At: a.now()}
 		a.Log.Error("replace failed", "name", q.Name, "err", err)
 		// Root looks at the file itself, and does not trust the error.
-		now := "Its old config is in place, so it runs on as before. If the setup of the recipe ran, it may have changed the host: see <code>journalctl -u pullgate-add.service</code>. Fix the cause, then send /add to ask again."
+		now := "Its old config is in place, so it runs on as before. If the setup of the recipe ran, it may have changed the host: see <code>journalctl -u pullgate-add.service</code>. Fix the cause, then send <code>/add</code> to ask again."
 		if h, herr := keyHash(old.Path); herr != nil || h != q.ConfigSum {
 			now = "⚠ " + message.Code(old.Path) + " is not the old config. Fix: as root, look at that file and its copies " + message.Code(old.Path+".bak-…") + ", then run <code>pullgate doctor " + html.EscapeString(q.Name) + "</code>."
 		}

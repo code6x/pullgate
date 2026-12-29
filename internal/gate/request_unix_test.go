@@ -172,6 +172,64 @@ func TestResumeLiftsOnlyAChannelPause(t *testing.T) {
 	}
 }
 
+// A /pause after a /resume gets its answer, also within a minute: else
+// the last message would say that the instance goes on.
+func TestPauseAfterResumeIsAnswered(t *testing.T) {
+	for name, resume := range map[string]func(f *fixture){
+		"/resume":         func(f *fixture) { f.requestKind(spool.RequestResume); f.run() },
+		"status --resume": func(f *fixture) { _ = f.env.Status(new(strings.Builder), StatusFlags{Resume: true}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, ``, "")
+			f.applyNew("one")
+			f.requestKind(spool.RequestPause)
+			f.run()
+			resume(f)
+			f.outbox()
+			f.now = f.now.Add(10 * time.Second)
+			f.requestKind(spool.RequestPause)
+			f.run()
+			if out := f.outbox(); !f.env.Dir.Paused() || len(out) != 1 || !strings.Contains(out[0].Text, "is paused.") {
+				t.Fatalf("paused %v, answers %+v", f.env.Dir.Paused(), out)
+			}
+		})
+	}
+}
+
+// /resume and /pause in one run: the pause wins, its file is not lifted
+// and made again, and there is one answer.
+func TestPauseAndResumeInOneRun(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		f := newFixture(t, ``, "")
+		f.applyNew("one")
+		before, says := "", "is paused."
+		if paused {
+			f.requestKind(spool.RequestPause)
+			f.run()
+			f.outbox()
+			before, says = f.env.Dir.PauseReason(), "was paused already"
+			f.now = f.now.Add(10 * time.Minute)
+			// Within a minute of the last answer too.
+			st := f.state()
+			st.PauseNote = f.now
+			if err := f.env.Dir.Save(st); err != nil {
+				t.Fatal(err)
+			}
+		}
+		f.requestKind(spool.RequestResume)
+		f.requestKind(spool.RequestPause)
+		if r := f.run(); r != Paused {
+			t.Fatalf("paused before %v: run: %s", paused, r)
+		}
+		if !f.env.Dir.Paused() || (paused && f.env.Dir.PauseReason() != before) {
+			t.Fatalf("paused before %v: the pause file is %q", paused, f.env.Dir.PauseReason())
+		}
+		if out := f.outbox(); len(out) != 1 || !strings.Contains(out[0].Text, says) {
+			t.Fatalf("paused before %v: one answer that it is paused: %+v", paused, out)
+		}
+	}
+}
+
 func TestResumeDoesNotEndBroken(t *testing.T) {
 	f := newFixture(t, `on_failure = "rollback"`, "")
 	breakIt(t, f)

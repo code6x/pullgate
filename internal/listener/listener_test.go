@@ -820,6 +820,48 @@ func TestPauseAfterResumeIsWritten(t *testing.T) {
 	}
 }
 
+// TestPauseLimitHoldsAcrossResume: a /resume ends the wait for /pause,
+// not the limit of new /pause files, and only for its own instance.
+func TestPauseLimitHoldsAcrossResume(t *testing.T) {
+	f, d2 := newL2(t)
+	take := func(d spool.Dirs) spool.Requests {
+		t.Helper()
+		r, bad, err := d.TakeRequests(os.Geteuid(), allowAll)
+		if len(bad) != 0 || err != nil {
+			t.Fatal(bad, err)
+		}
+		return r
+	}
+	f.say(owner, chat, "/pause "+inst2, false)
+	take(d2)
+	// Each with another approver: the limits of one sender stay out.
+	for i := range MaxPauseWakesPerMinute + 1 {
+		id := int64(1000 + i)
+		f.l.Cfg.Approvers = append(f.l.Cfg.Approvers, config.Approver{Name: "a" + strconv.Itoa(i), Channel: "telegram", ID: strconv.FormatInt(id, 10)})
+		f.say(id, chat, "/pause "+inst, false)
+		want := spool.Requests{Pause: 1}
+		if i == MaxPauseWakesPerMinute {
+			want = spool.Requests{}
+		}
+		if r := take(f.d); r != want {
+			t.Fatalf("pause %d: %+v", i+1, r)
+		}
+		if i < MaxPauseWakesPerMinute {
+			f.say(id, chat, "/resume "+inst, false)
+			if r := take(f.d); r != (spool.Requests{Resume: 1}) {
+				t.Fatalf("resume %d: %+v", i+1, r)
+			}
+		}
+	}
+	if ms := f.tg.Messages(); !strings.Contains(ms[len(ms)-1].Text, "not sent") {
+		t.Fatalf("the last reply: %q", ms[len(ms)-1].Text)
+	}
+	f.say(owner, chat, "/pause "+inst2, false)
+	if ms := f.tg.Messages(); take(d2) != (spool.Requests{}) || !strings.Contains(ms[len(ms)-1].Text, "a few seconds ago") {
+		t.Fatalf("the other instance keeps its wait: %q", ms[len(ms)-1].Text)
+	}
+}
+
 // driftNotice puts a drift notice with the re-apply button in the outbox
 // and lets the listener send it.
 func (f *lfix) driftNotice(expires time.Time) int64 {
