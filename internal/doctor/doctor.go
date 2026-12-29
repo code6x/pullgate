@@ -114,14 +114,24 @@ func (o *Options) now() time.Time {
 	return time.Now()
 }
 
+const (
+	listenUnit = "pullgate-listen.service"
+	noAnswer   = "no answer" // of systemctl (Systemctl)
+)
+
+// plain are the units of Enable that work on a host with no bot. The others
+// need listener.toml.
+var plain = map[string]bool{"pullgate-apply@NAME.path": true, "pullgate-run@NAME.timer": true}
+
 // The units that must be enabled. The others of Enable are optional.
 var required = map[string]bool{
-	"pullgate-listen.service":  true,
+	listenUnit:                 true,
 	"pullgate-apply@NAME.path": true,
 	"pullgate-run@NAME.timer":  true,
 }
 
 type doc struct {
+	noBot    bool // no listener.toml, and nothing needs one (noListener)
 	owned    map[string]string
 	o        *Options
 	problems int
@@ -163,6 +173,8 @@ func Run(ctx context.Context, o *Options) int {
 		// The error may quote a value of the config (api_url): from
 		// Telegram, only where it is.
 		d.problem("listener config", o.Listener+" is not valid or not safe. Fix: run pullgate doctor as root to see why")
+	case errors.Is(err, fs.ErrNotExist) && config.NotThere(o.Listener):
+		d.noListener(ctx)
 	case err != nil:
 		d.problem("listener config", err.Error())
 	default:
@@ -189,6 +201,10 @@ func Run(ctx context.Context, o *Options) int {
 		}
 	case lc != nil:
 		names = lc.Instances
+	case d.noBot:
+		// No list says which ones run here: every config of the host. An
+		// error was a problem above.
+		names, _ = config.InstanceNames(o.ConfigDir)
 	}
 	d.units(ctx, names)
 	var owners *spool.Owners
@@ -238,6 +254,54 @@ func Run(ctx context.Context, o *Options) int {
 	return d.problems
 }
 
+// noListener looks at a host with no listener.toml. It has no bot (d.noBot)
+// only when nothing of a bot is there, and no instance needs one
+// (config.NeedsListener); else the missing file is a problem.
+func (d *doc) noListener(ctx context.Context) {
+	o := d.o
+	bot := func(why string) {
+		d.problem("listener config", "there is no "+o.Listener+", but "+why+". So nobody can approve. Fix: put the file back, or run pullgate bootstrap. A host with no bot: see the README")
+	}
+	if filepath.Clean(o.Listener) != filepath.Join(o.ConfigDir, "listener.toml") {
+		d.problem("listener config", "there is no "+o.Listener+". Fix: give the path of listener.toml with --config")
+		return
+	}
+	// Only a state that says "off" is off. For a unit that is not there, an
+	// old systemctl has no answer to is-enabled, but show has one.
+	en, _ := o.Systemctl(ctx, "is-enabled", listenUnit)
+	if en == noAnswer {
+		en, _ = o.Systemctl(ctx, "show", "--property=LoadState", listenUnit)
+	}
+	act, _ := o.Systemctl(ctx, "is-active", listenUnit)
+	off := slices.Contains([]string{"disabled", "masked", "not-found", "LoadState=not-found"}, en)
+	if !off || (act != "inactive" && act != "unknown") {
+		bot(listenUnit + " is not off (systemctl says " + strconv.Quote(en) + " and " + strconv.Quote(act) + ")")
+		return
+	}
+	names, err := config.InstanceNames(o.ConfigDir)
+	if err != nil {
+		d.problem("listener config", err.Error())
+		return
+	}
+	if len(names) == 0 {
+		d.problem("listener config", "there is no "+o.Listener+" and no instance in "+o.ConfigDir+": pullgate is not set up here. Fix: run pullgate bootstrap")
+		return
+	}
+	for _, n := range names {
+		c, err := config.Load(o.ConfigDir, n, o.UID)
+		if err != nil {
+			// instance says it. What a bot leaves counts all the same.
+			c = &config.Instance{Name: n, Mode: config.ModeOff}
+		}
+		if err := c.NoBot(o.ConfigDir, o.StateDir); err != nil {
+			bot(err.Error())
+			return
+		}
+	}
+	d.noBot = true
+	d.note("listener config", "there is no "+o.Listener+", so this host has no bot: nothing is asked. An instance in auto mode works, and its messages go to the journal")
+}
+
 // units checks that the units of this version are installed, enabled
 // where the README says so, and that the listener runs.
 func (d *doc) units(ctx context.Context, names []string) {
@@ -246,6 +310,8 @@ func (d *doc) units(ctx context.Context, names []string) {
 	for _, n := range slices.Sorted(maps.Keys(o.Units)) {
 		b, err := os.ReadFile(filepath.Join(o.UnitDir, n)) //nolint:gosec // a unit file, read only to compare
 		switch {
+		case errors.Is(err, fs.ErrNotExist) && d.noBot && n == listenUnit:
+			d.ok("unit "+n, "not installed; this host has no bot")
 		case errors.Is(err, fs.ErrNotExist):
 			d.problem("unit "+n, "it is not installed in "+o.UnitDir+". Fix: "+fix)
 		case err != nil:
@@ -271,6 +337,10 @@ func (d *doc) units(ctx context.Context, names []string) {
 		for _, u := range list {
 			out, _ := o.Systemctl(ctx, "is-enabled", u)
 			switch {
+			case d.noBot && !plain[e]:
+				if strings.HasPrefix(out, "enabled") {
+					d.note("unit "+u, "enabled, but it has no use on a host with no bot, and it may fail. To turn it off: systemctl disable --now "+u)
+				}
 			case out == "enabled":
 				d.ok("unit "+u, "enabled")
 			case required[e]:
@@ -280,7 +350,10 @@ func (d *doc) units(ctx context.Context, names []string) {
 			}
 		}
 	}
-	out, _ := o.Systemctl(ctx, "is-active", "pullgate-listen.service")
+	if d.noBot {
+		return
+	}
+	out, _ := o.Systemctl(ctx, "is-active", listenUnit)
 	if out == "active" {
 		d.ok("unit pullgate-listen.service", "active")
 	} else {
@@ -820,7 +893,7 @@ func Systemctl(ctx context.Context, args ...string) (string, error) {
 		s = s[:i]
 	}
 	if s == "" && err != nil {
-		s = "no answer"
+		s = noAnswer
 	}
 	return s, err
 }
@@ -1285,6 +1358,10 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 		}
 		if p.Type == channel.Type && inUse[p.ID] {
 			continue // shown above, for each channel that uses it
+		}
+		if d.noBot {
+			d.note("plugin "+p.ID, "not run: a host with no bot runs no plugin")
+			continue
 		}
 		if !known {
 			d.problem("plugin "+p.ID, "not run: the listener config or the config of an instance cannot be read, so the users that no plugin may run as are not known. Fix: the problems above, then run pullgate doctor again")

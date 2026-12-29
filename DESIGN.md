@@ -1646,6 +1646,30 @@ the summary" line, so that the message still fits.
   approval from the inbox, then removes it, and reports. The apply needs
   the same checks (code, time, forward only), and on Linux the mode must
   still be `auto`. For development hosts.
+  **A host with no bot** (Linux). A plain `auto` instance asks nothing, so it
+  works with no `listener.toml`: `run` and `apply` go on with no approvers,
+  and every decision and command of a channel is refused. A host whose
+  `listener.toml` only went away has a bot, and its owner must not lose the
+  brake and the messages. So this holds only when none of these is there:
+  `listener.toml`, `bot-token` next to it, the state folder of the listener
+  (`/var/lib/pullgate-listener`), and the record of `bootstrap`
+  (`/var/lib/pullgate/bootstrap-owned.json`). Else `run` and `apply` stop
+  (exit 78), also for a file that is broken, not safe or a link. Root looks
+  again under the lock: a start that found no bot, and finds one of them
+  there, is busy.
+  *What still needs `listener.toml`:* an instance with `mode = "ask"`,
+  `approvers`, `approval_level = "signed"`, `[config]`, `[instances]`,
+  `[promotion]`, `[[sink]]`, `[github]` or `[drift] reapply = "ask"` (exit 78
+  without it); `/update`, `/reboot`, `/add`, `pullgate host-check` and
+  `pullgate status --host`; and every plugin that is not in the binary. The
+  user of `[listener] user` must exist.
+  *What is different.* No message is written to the outbox, as nobody would
+  read it: its text goes to the journal, also the output of a failed check,
+  and the drift text on each drift run. Everyone who may read the journal
+  reads it. Nobody can pause from a chat: use `pullgate status NAME --pause`.
+  In the broken state (section 10) a fix forward always needs a tap, so there
+  it waits until root looks at the host and runs `pullgate status NAME
+  --resume`. `mode = "off"` works with no file too.
   **`/check` on an `auto` instance** starts the run as the timer does, so a
   new commit is applied at once, without a tap. This is a choice: an auto
   instance applies every new commit within one timer period anyway, so
@@ -2614,7 +2638,10 @@ checks the setup of a host, as root. It prints one line per check: `ok`,
 `note` (worth a look, not a problem), or `PROBLEM` with the fix in the same
 line. It exits 1 when there is a problem, else 0. With NAME it checks that
 instance, else every instance of `listener.toml`. It changes nothing, but
-for one test file in each outbox, which it removes.
+for one test file in each outbox, which it removes. A host with no
+`listener.toml` has no bot when section 13 says so and systemctl says that
+`pullgate-listen.service` is off. That is a `note`, and there doctor checks
+every config of the host. Else the missing file is a problem.
 
 `/doctor` from Telegram runs these checks too, without the ones that read
 a secret, and redacted (section 9).
@@ -4670,7 +4697,8 @@ channel is one root asked on, the approver is an `[[approver]]` of that
 channel and in the subset, and the level. Root puts the IDs of the
 instance's approvers into the question in the outbox, so the listener
 leaves a question open when someone else taps it. `run` and `apply` refuse
-an instance that nobody can approve (exit 78); `status` (so `--pause` and
+an instance that nobody can approve (exit 78), except a plain one in `auto`
+or `off` mode on a host with no bot (section 13); `status` (so `--pause` and
 `--resume`), `drift` and the apply after a boot go on, with every
 decision refused. A `listener.toml` that moved from the old keys to the
 form that doctor prints still matches the baseline of bootstrap.
@@ -4689,7 +4717,7 @@ never in the group of a check user (section 27, "Users").
 **What is built (the third step).** `pullgate channel-exec`, below in
 "Trust". `pullgate-listen.service` runs it (`ExecStart=!/usr/local/bin/pullgate
 channel-exec`) for the first channel of the host. The unit keeps its
-name: every host has it enabled, and `pullgate update` restarts it. Each
+name: every host with a bot has it enabled, and `pullgate update` restarts it. Each
 other channel has its own unit, `pullgate-channel@NAME.service` (the
 sixth step). `pullgate doctor` checks the channel
 plugin as it checks a used plugin, with describe and its `can`.

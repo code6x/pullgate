@@ -9,11 +9,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -921,6 +923,64 @@ func (c *Instance) validateApproval() error {
 	case "", LevelChat, LevelSigned:
 	default:
 		return c.errf("approval_level", "%q is not a level. Fix: use \"chat\" or \"signed\", or remove the key", c.ApprovalLevel)
+	}
+	return nil
+}
+
+// NeedsListener says why the instance needs a listener.toml, as the key
+// that needs it, or "". Only a plain instance in auto or off mode needs
+// none: it asks nothing, and it uses nothing that reads who approves or
+// which users the channels have (DESIGN.md section 13).
+func (c *Instance) NeedsListener() string {
+	switch {
+	case c.Mode != ModeAuto && c.Mode != ModeOff:
+		return "mode = " + strconv.Quote(c.Mode)
+	case c.Approvers != nil:
+		return "approvers"
+	case c.ApprovalLevel == LevelSigned:
+		return "approval_level = \"signed\""
+	case c.Config != nil:
+		return "[config]"
+	case c.Instances != nil:
+		return "[instances]"
+	case c.Promotion != nil:
+		return "[promotion]"
+	case slices.ContainsFunc(c.Sinks, func(s Sink) bool { return s.Legacy }):
+		return "[github]"
+	case len(c.Sinks) > 0:
+		return "[[sink]]"
+	case c.Drift.Reapply == ReapplyAsk:
+		return "[drift] reapply = \"ask\""
+	}
+	return ""
+}
+
+// NotThere reports whether nothing is at path. A link to nowhere, a folder
+// that cannot be read and any other error are not that.
+func NotThere(path string) bool {
+	_, err := os.Lstat(path)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// NoBot returns nil when the host has no bot and never had one, and the
+// instance needs none (NeedsListener). dir is the config folder and state
+// the state folder of the host. A host whose listener.toml went away has
+// more left: the token, the state of the listener (StateDirectory= of
+// pullgate-listen.service) or the record of bootstrap. Nothing may go on
+// there without its owner.
+func (c *Instance) NoBot(dir, state string) error {
+	if why := c.NeedsListener(); why != "" {
+		return errors.New("the instance " + c.Name + " needs it for " + why)
+	}
+	for _, p := range []string{
+		filepath.Join(dir, "listener.toml"),
+		filepath.Join(dir, "bot-token"),
+		filepath.Clean(state) + "-listener",
+		filepath.Join(state, "bootstrap-owned.json"),
+	} {
+		if !NotThere(p) {
+			return errors.New(p + " is there, so this host has or had a bot")
+		}
 	}
 	return nil
 }

@@ -658,3 +658,29 @@ func TestConfigChangedLooksAtTheListener(t *testing.T) {
 		t.Fatal("listener.toml changed")
 	}
 }
+
+// A start that found no bot is busy when that changed under the lock, also
+// when only the token is there or the file cannot be read.
+func TestConfigChangedSeesANewBot(t *testing.T) {
+	f := newConfigFix(t)
+	if err := os.Remove(filepath.Join(f.cfg, "listener.toml")); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &config.Instance{Name: "x", Mode: config.ModeAuto}
+	f.env.listener, f.env.NoBot = nil, func() error { return cfg.NoBot(f.cfg, f.env.Dir.Path) }
+	if f.env.configChanged() {
+		t.Fatal("there is still no bot")
+	}
+	for name, body := range map[string]string{"listener.toml": "broken", "bot-token": ""} {
+		path := filepath.Join(f.cfg, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if !f.env.configChanged() {
+			t.Errorf("%s appeared, and the start went on", name)
+		}
+		if err := os.Remove(path); err != nil {
+			t.Fatal(err)
+		}
+	}
+}

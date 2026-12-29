@@ -359,3 +359,9 @@ func TestReasonKeepsItsEnd(t *testing.T) {
 		t.Errorf("a short reason: %q", got)
 	}
 }
+
+func TestPlain(t *testing.T) {
+	if got := Plain("⚠ <b>x</b>: <code>a &lt;b&gt; &amp;amp; c</code>\n<a href=\"https://example.com\">d</a>"); got != "⚠ x: a <b> &amp; c\nd" {
+		t.Fatalf("%q", got)
+	}
+}

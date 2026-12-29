@@ -1722,7 +1722,8 @@ a tool without `--check`. pullgate limits what that mistake can do:
   before and after.
 - Its output goes to Telegram only as code, cut and cleaned like the
   output of `check` (DESIGN.md section 12). The notices are limited
-  (`drift_notices_per_day`), and one drift is sent once.
+  (`drift_notices_per_day`), and one drift is sent once. On a host with no
+  bot (T36) the text goes to the journal instead, on each drift run.
 
 **Root's data in the output.** The drift command runs as root, and its
 output goes to an outbox file that the listener user can read, and to
@@ -2047,6 +2048,22 @@ channel-telegram.
   (`update = true`), not one of an instance subset. A config that cannot
   approve (no channel that can, no approver, `signed` with no passkey) is
   an error, never a fallback to `chat`.
+- **`auto` mode with no `listener.toml`.** Nothing needs an approver there, so
+  `run` and `apply` go on with none (DESIGN.md section 13). It opens no way
+  in: only root can remove `listener.toml`, `auto` is a choice in root's
+  config, and with no approvers every decision and command of a channel is
+  refused. An instance that uses anything that needs the file stops. The
+  risk is a host with a bot that loses only this file: its owner could not
+  pause it any more, a request that waits would be removed, and the messages
+  would go to the journal. So `run` and `apply` stop there while anything of
+  a bot is left: the token, the state folder of the listener, or the record of
+  `bootstrap`; they look again under the lock. *Left.* A listener that never
+  ran from its unit, set up by hand with a token in another place, leaves
+  none of these. `pullgate doctor` calls the missing file a problem while the
+  unit is on. On a host with no bot, everyone who may read the journal reads
+  the messages: the output of a failed check, and the drift text and the
+  report of `apply`, which come from root commands and may show data of the
+  host.
 - **A planted passkey.** A key enrolled through a channel or a page could
   be the attacker's (like a planted owner ID, T21). Enrollment is only
   `pullgate approver add` as root on the host: root makes a fresh

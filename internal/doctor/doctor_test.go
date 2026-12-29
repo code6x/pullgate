@@ -45,7 +45,9 @@ type fix struct {
 	tg      *faketg.Server
 	enabled map[string]string // systemctl is-enabled answers
 	active  string
-	readErr error
+	// loadState answers systemctl show --property=LoadState.
+	loadState string
+	readErr   error
 	// channelScript replaces the fake channel-telegram; noChannel
 	// leaves it out of the catalog.
 	channelScript string
@@ -160,6 +162,10 @@ user = %q
 				return "disabled", errors.New("exit status 1")
 			case "is-active":
 				return f.active, nil
+			case "show":
+				if f.loadState != "" && args[1] == "--property=LoadState" {
+					return f.loadState, nil
+				}
 			}
 			return "", errors.New("unknown")
 		},
@@ -1004,5 +1010,110 @@ id = "42"
 	f.out.Reset()
 	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "the bot can reach the chat of the channel backup") || !strings.Contains(f.out.String(), "not compared with it") {
 		t.Fatalf("the other channels are checked when the first fails:\n%s", f.out.String())
+	}
+}
+
+// TestNoBot: a host with no listener.toml has no bot, and doctor finds no
+// problem there. When something of a bot is left, or an instance needs the
+// file, the missing file is a problem, also when no name is given.
+func TestNoBot(t *testing.T) {
+	const auto, note = "mode = \"auto\"\n", "so this host has no bot"
+	set := func(t *testing.T, top string) *fix {
+		f := newFix(t)
+		b, err := os.ReadFile(filepath.Join(f.base, "etc", name+".toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.write("etc/"+name+".toml", top+string(b), 0o600)
+		for _, p := range []string{"etc/listener.toml", "etc/bot-token", "units/pullgate-listen.service"} {
+			if err := os.Remove(filepath.Join(f.base, p)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		delete(f.enabled, "pullgate-listen.service")
+		f.active = "inactive"
+		return f
+	}
+	t.Run("good", func(t *testing.T) {
+		f := set(t, auto)
+		// An old systemctl has no answer for a unit that is not there.
+		f.enabled["pullgate-listen.service"], f.loadState = "no answer", "LoadState=not-found"
+		for _, names := range [][]string{nil, {name}} {
+			f.o.Names = names
+			n := f.run()
+			out := f.out.String()
+			if strings.Contains(out, "To use it: systemctl enable") {
+				t.Errorf("names %v: doctor advises a unit that needs a bot:\n%s", names, out)
+			}
+			if n != 0 || !strings.Contains(out, note) || !strings.Contains(out, "All checks passed") {
+				t.Errorf("names %v: %d problems:\n%s", names, n, out)
+			}
+			if !strings.Contains(out, name+".toml is valid") {
+				t.Errorf("names %v: the instance was not checked:\n%s", names, out)
+			}
+		}
+	})
+	t.Run("a plugin of the catalog does not run", func(t *testing.T) {
+		f := set(t, auto)
+		ran := filepath.Join(f.base, "plugin-ran")
+		body := "#!/bin/sh\necho x > '" + ran + "'\necho '{\"id\":\"example.tools/doctor-one\",\"version\":\"1.0.0\",\"contract\":\"doctortest\",\"contract_version\":1,\"operations\":[\"describe\",\"send\"]}'\n"
+		f.write("etc/doctor-one", body, 0o755)
+		me, err := user.Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256([]byte(body))
+		f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.tools/doctor-one\"\ntype = \"doctortest\"\npath = \""+filepath.Join(f.base, "etc", "doctor-one")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n", 0o644)
+		n := f.run()
+		if out := f.out.String(); n != 0 || !strings.Contains(out, "plugin example.tools/doctor-one: not run") {
+			t.Errorf("%d problems:\n%s", n, out)
+		}
+		if _, err := os.Lstat(ran); err == nil {
+			t.Error("the plugin ran, but doctor does not know which users it may not run as")
+		}
+	})
+	for _, c := range []struct {
+		name, top string
+		change    func(f *fix)
+		want      string
+	}{
+		{"ask", "", nil, `needs it for mode = "ask"`},
+		{"approvers", auto + "approvers = [\"owner\"]\n", nil, "needs it for approvers"},
+		{"another instance asks", auto, func(f *fix) {
+			b, _ := os.ReadFile(filepath.Join(f.base, "etc", name+".toml"))
+			f.write("etc/other.toml", strings.TrimPrefix(string(b), auto), 0o600)
+		}, "the instance other needs it"},
+		{"the token is there", auto, func(f *fix) { f.write("etc/bot-token", token+"\n", 0o600) }, "bot-token is there"},
+		{"the token is there, and the instance is broken", auto, func(f *fix) {
+			f.write("etc/bot-token", token+"\n", 0o600)
+			f.write("etc/"+name+".toml", "mode", 0o600)
+		}, "bot-token is there"},
+		{"the listener runs", auto, func(f *fix) { f.active = "active" }, "is not off"},
+		{"the listener starts", auto, func(f *fix) { f.active = "activating" }, "is not off"},
+		{"the listener is enabled", auto, func(f *fix) { f.enabled["pullgate-listen.service"] = "enabled" }, "is not off"},
+		{"the listener is enabled until the next boot", auto, func(f *fix) { f.enabled["pullgate-listen.service"] = "enabled-runtime" }, "is not off"},
+		{"systemctl gives no answer", auto, func(f *fix) {
+			f.enabled["pullgate-listen.service"] = "no answer"
+			f.loadState = "LoadState=loaded"
+		}, "is not off"},
+		{"the state of the listener is left", auto, func(f *fix) { _ = os.Mkdir(f.o.StateDir+"-listener", 0o700) }, "-listener is there"},
+		{"no instance", auto, func(f *fix) { _ = os.Remove(filepath.Join(f.base, "etc", name+".toml")) }, "pullgate is not set up here"},
+		{"a wrong --config", auto, func(f *fix) { f.o.Listener += ".typo" }, "with --config"},
+		{"a broken file", auto, func(f *fix) { f.write("etc/listener.toml", "owner_id", 0o600) }, "correct the TOML"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := set(t, c.top)
+			if c.change != nil {
+				c.change(f)
+			}
+			n := f.run()
+			out := f.out.String()
+			if n == 0 || strings.Contains(out, note) || !strings.Contains(out, c.want) {
+				t.Errorf("%d problems, want %q and not %q:\n%s", n, c.want, note, out)
+			}
+			if strings.Contains(out, token) {
+				t.Error("the token is in the output")
+			}
+		})
 	}
 }
