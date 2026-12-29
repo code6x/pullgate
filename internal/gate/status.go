@@ -59,7 +59,11 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 			// Root checked the host: the broken state ends here.
 			st.Broken = nil
 			changed = true
-			_, _ = fmt.Fprintln(w, "The broken state is ended. A new commit, or --ask-again, asks again.")
+			if e.Cfg.Mode == config.ModeAuto {
+				_, _ = fmt.Fprintln(w, "The broken state is ended. The instance is in auto mode, so a new commit is applied with no question.")
+			} else {
+				_, _ = fmt.Fprintln(w, "The broken state is ended. A new commit, or --ask-again, asks again.")
+			}
 		}
 	}
 	if f.AskAgain && st.LastTip != "" {

@@ -659,23 +659,21 @@ func TestConfigChangedLooksAtTheListener(t *testing.T) {
 	}
 }
 
-// A start that found no listener.toml is busy when the file is there under
-// the lock, also when it cannot be read: it says who may approve and pause.
-func TestConfigChangedSeesANewListener(t *testing.T) {
+// A start that found no bot is busy when that changed under the lock, also
+// when only the token is there or the file cannot be read.
+func TestConfigChangedSeesANewBot(t *testing.T) {
 	f := newConfigFix(t)
-	path := filepath.Join(f.cfg, "listener.toml")
-	if err := os.Remove(path); err != nil {
+	if err := os.Remove(filepath.Join(f.cfg, "listener.toml")); err != nil {
 		t.Fatal(err)
 	}
-	f.env.listener, f.env.NoListener = nil, path
+	cfg := &config.Instance{Name: "x", Mode: config.ModeAuto}
+	f.env.listener, f.env.NoBot = nil, func() error { return cfg.NoBot(f.cfg, f.env.Dir.Path) }
 	if f.env.configChanged() {
-		t.Fatal("there is still no listener.toml")
+		t.Fatal("there is still no bot")
 	}
-	for name, make := range map[string]func() error{
-		"a file":            func() error { return os.WriteFile(path, []byte("broken"), 0o600) },
-		"a link to nowhere": func() error { return os.Symlink(path+".gone", path) },
-	} {
-		if err := make(); err != nil {
+	for name, body := range map[string]string{"listener.toml": "broken", "bot-token": ""} {
+		path := filepath.Join(f.cfg, name)
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		if !f.env.configChanged() {

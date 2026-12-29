@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -18,7 +17,7 @@ func (f *fixture) noBot() *bytes.Buffer {
 	f.outbox() // the messages before it
 	log := &bytes.Buffer{}
 	f.env.Log = slog.New(slog.NewTextHandler(log, nil))
-	f.env.NoListener, f.env.Approval = filepath.Join(f.cfg, "listener.toml"), nil
+	f.env.NoBot, f.env.Approval = func() error { return nil }, nil
 	return log
 }
 
@@ -63,11 +62,18 @@ func TestNoBotLogsItsMessages(t *testing.T) {
 		if l := f.env.DriftLine(); !strings.Contains(l, "no notice sent yet (no bot") {
 			t.Errorf("status says a notice was sent: %s", l)
 		}
-		// A notice that an earlier bot sent is over, and that is said once.
+		// What an earlier bot sent hides nothing, and is over once.
 		rec := f.driftRecord()
-		rec.SentHash, rec.SentApplied = rec.Hash, rec.Applied
+		rec.SentHash, rec.SentApplied, rec.FailNote = rec.Hash, rec.Applied, f.now
 		if err := f.env.Dir.SaveDrift(rec); err != nil {
 			t.Fatal(err)
+		}
+		for exit, words := range map[string]string{"1": "PLAY a / TASK b", "2": "The drift command failed"} {
+			f.setDrift(exit, "PLAY a / TASK b\n")
+			f.later()
+			log.Reset()
+			f.drift()
+			want(t, f, log, words)
 		}
 		f.setDrift("0", "")
 		for i := range 2 {
@@ -89,6 +95,9 @@ func TestNoBotLogsItsMessages(t *testing.T) {
 		f.commit("fix", "three", nil)
 		if _, err := f.env.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "status "+f.name+" --resume") {
 			t.Errorf("the error does not say how to go on: %v", err)
+		}
+		if w := f.env.waysOut(); strings.Contains(w, "push a fix forward") || !strings.Contains(w, "--resume") {
+			t.Errorf("the way out names a tap that nobody can give: %s", w)
 		}
 	})
 }

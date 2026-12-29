@@ -114,7 +114,14 @@ func (o *Options) now() time.Time {
 	return time.Now()
 }
 
-const listenUnit = "pullgate-listen.service"
+const (
+	listenUnit = "pullgate-listen.service"
+	noAnswer   = "no answer" // of systemctl (Systemctl)
+)
+
+// plain are the units of Enable that work on a host with no bot. The others
+// need listener.toml.
+var plain = map[string]bool{"pullgate-apply@NAME.path": true, "pullgate-run@NAME.timer": true}
 
 // The units that must be enabled. The others of Enable are optional.
 var required = map[string]bool{
@@ -166,7 +173,7 @@ func Run(ctx context.Context, o *Options) int {
 		// The error may quote a value of the config (api_url): from
 		// Telegram, only where it is.
 		d.problem("listener config", o.Listener+" is not valid or not safe. Fix: run pullgate doctor as root to see why")
-	case err != nil && config.NoListener(o.Listener):
+	case errors.Is(err, fs.ErrNotExist) && config.NotThere(o.Listener):
 		d.noListener(ctx)
 	case err != nil:
 		d.problem("listener config", err.Error())
@@ -259,10 +266,16 @@ func (d *doc) noListener(ctx context.Context) {
 		d.problem("listener config", "there is no "+o.Listener+". Fix: give the path of listener.toml with --config")
 		return
 	}
+	// Only a state that says "off" is off. For a unit that is not there, an
+	// old systemctl has no answer to is-enabled, but show has one.
 	en, _ := o.Systemctl(ctx, "is-enabled", listenUnit)
+	if en == noAnswer {
+		en, _ = o.Systemctl(ctx, "show", "--property=LoadState", listenUnit)
+	}
 	act, _ := o.Systemctl(ctx, "is-active", listenUnit)
-	if en == "enabled" || act == "active" {
-		bot(listenUnit + " is enabled or runs")
+	off := slices.Contains([]string{"disabled", "masked", "not-found", "LoadState=not-found"}, en)
+	if !off || (act != "inactive" && act != "unknown") {
+		bot(listenUnit + " is not off (systemctl says " + strconv.Quote(en) + " and " + strconv.Quote(act) + ")")
 		return
 	}
 	names, err := config.InstanceNames(o.ConfigDir)
@@ -277,10 +290,10 @@ func (d *doc) noListener(ctx context.Context) {
 	for _, n := range names {
 		c, err := config.Load(o.ConfigDir, n, o.UID)
 		if err != nil {
-			// instance says it. The bot-token counts all the same.
+			// instance says it. What a bot leaves counts all the same.
 			c = &config.Instance{Name: n, Mode: config.ModeOff}
 		}
-		if err := c.NoBot(o.ConfigDir); err != nil {
+		if err := c.NoBot(o.ConfigDir, o.StateDir); err != nil {
 			bot(err.Error())
 			return
 		}
@@ -314,9 +327,6 @@ func (d *doc) units(ctx context.Context, names []string) {
 		return
 	}
 	for _, e := range o.Enable {
-		if d.noBot && e == listenUnit {
-			continue // noListener saw that it is off
-		}
 		list := []string{e}
 		if strings.Contains(e, "NAME") {
 			list = nil
@@ -327,6 +337,10 @@ func (d *doc) units(ctx context.Context, names []string) {
 		for _, u := range list {
 			out, _ := o.Systemctl(ctx, "is-enabled", u)
 			switch {
+			case d.noBot && !plain[e]:
+				if strings.HasPrefix(out, "enabled") {
+					d.note("unit "+u, "enabled, but it has no use on a host with no bot, and it may fail. To turn it off: systemctl disable --now "+u)
+				}
 			case out == "enabled":
 				d.ok("unit "+u, "enabled")
 			case required[e]:
@@ -879,7 +893,7 @@ func Systemctl(ctx context.Context, args ...string) (string, error) {
 		s = s[:i]
 	}
 	if s == "" && err != nil {
-		s = "no answer"
+		s = noAnswer
 	}
 	return s, err
 }
@@ -1265,7 +1279,7 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	host, err := config.InstanceNames(d.o.ConfigDir)
 	all = append(all, host...)
 	var others, checks []string
-	known := (lc != nil || d.noBot) && err == nil
+	known := lc != nil && err == nil
 	if lc != nil {
 		// No plugin runs as the user of a channel after the first
 		// either (plugin.HostUsers, DESIGN.md section 30).
@@ -1344,6 +1358,10 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 		}
 		if p.Type == channel.Type && inUse[p.ID] {
 			continue // shown above, for each channel that uses it
+		}
+		if d.noBot {
+			d.note("plugin "+p.ID, "not run: a host with no bot runs no plugin")
+			continue
 		}
 		if !known {
 			d.problem("plugin "+p.ID, "not run: the listener config or the config of an instance cannot be read, so the users that no plugin may run as are not known. Fix: the problems above, then run pullgate doctor again")

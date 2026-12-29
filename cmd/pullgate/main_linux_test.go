@@ -17,6 +17,7 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/hostcheck"
 	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -254,10 +255,6 @@ func TestAutoWithoutListener(t *testing.T) {
 			t.Fatalf("status after the %s commit: exit %d\n%s%s", subject, code, out, errOut)
 		}
 	}
-	// The brake works there too.
-	if code, _, errOut := pullgate("status", "x", "--pause"); code != 0 {
-		t.Fatalf("status --pause: exit %d\n%s", code, errOut)
-	}
 	// No bot reads messages, so none waits there for a later one.
 	if err := filepath.WalkDir(sp, func(p string, e fs.DirEntry, err error) error {
 		if err == nil && !e.IsDir() {
@@ -267,19 +264,34 @@ func TestAutoWithoutListener(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	// The brake works there too, and a resume in the inbox does not lift it:
+	// nobody may send one. Not even the pause of a chat, which a bot could.
 	r.Commit("while it is paused", map[string]string{"value": "3"})
-	// A resume in the inbox does not count: nobody may send one.
-	if err := (spool.Dirs{Base: sp, Name: "x"}).WriteRequest(spool.RequestResume, "1"); err != nil {
-		t.Fatal(err)
-	}
-	for _, cmd := range []string{"run", "apply"} {
-		pullgate(cmd, "x")
-	}
-	if shas() != want {
-		t.Fatalf("a paused instance applied: %q, want %q", shas(), want)
-	}
-	if code, _, errOut := pullgate("status", "x", "--resume"); code != 0 {
-		t.Fatalf("status --resume: exit %d\n%s", code, errOut)
+	dir := state.Dir{Path: filepath.Join(st, "x")}
+	for name, pause := range map[string]func() error{
+		"root": func() error { return dir.Pause("by root") },
+		"chat": func() error { return dir.Pause(state.ChannelPause + "2026-11-11 12:00 UTC") },
+	} {
+		if err := pause(); err != nil {
+			t.Fatal(err)
+		}
+		if dir.ChannelPaused(uint32(os.Geteuid())) != (name == "chat") {
+			t.Fatalf("%s: not the pause this test needs", name)
+		}
+		if err := (spool.Dirs{Base: sp, Name: "x"}).WriteRequest(spool.RequestResume, "1"); err != nil {
+			t.Fatal(err)
+		}
+		for _, cmd := range []string{"run", "apply"} {
+			if code, _, errOut := pullgate(cmd, "x"); code != 0 {
+				t.Fatalf("%s: %s of a paused instance: exit %d\n%s", name, cmd, code, errOut)
+			}
+		}
+		if shas() != want || dir.PauseReason() == "" {
+			t.Fatalf("%s: a paused instance went on: applied %q, want %q", name, shas(), want)
+		}
+		if code, _, errOut := pullgate("status", "x", "--resume"); code != 0 {
+			t.Fatalf("status --resume: exit %d\n%s", code, errOut)
+		}
 	}
 
 	// Off works with no file too: nothing is applied.
@@ -289,9 +301,18 @@ func TestAutoWithoutListener(t *testing.T) {
 			t.Fatalf("%s in off mode: exit %d, applied %q\n%s", cmd, code, shas(), errOut)
 		}
 	}
-	// A commit waits now, and nobody may apply it in any of these.
+	// A commit waits, approved by auto mode, and nobody may apply it in any
+	// of these.
 	good := "owner_id = 1\nchat_id = 1\ninstances = [\"x\"]\n"
 	listener := filepath.Join(etc, "listener.toml")
+	noBot := func() {
+		t.Helper()
+		for _, p := range []string{listener, filepath.Join(etc, "bot-token"), st + "-listener", filepath.Join(st, "bootstrap-owned.json")} {
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				t.Fatal(err)
+			}
+		}
+	}
 	for _, c := range []struct {
 		name, instance string
 		listener       func()
@@ -302,6 +323,8 @@ func TestAutoWithoutListener(t *testing.T) {
 		{"the level signed", auto + "approval_level = \"signed\"\n", nil, `approval_level = "signed"`},
 		{"a sink", auto + "[[sink]]\nname = \"hooks\"\nplugin = \"code6x.pullgate/sink-http\"\n[sink.settings]\nurl = \"https://hooks.example.com/x\"\n", nil, "needs it for [[sink]]"},
 		{"the token of a bot is left", auto, func() { write("bot-token", "", 0o600) }, "bot-token is there"},
+		{"the state of a listener is left", auto, func() { _ = os.Mkdir(st+"-listener", 0o700) }, "state-listener is there"},
+		{"the record of bootstrap is left", auto, func() { _ = os.WriteFile(filepath.Join(st, "bootstrap-owned.json"), nil, 0o600) }, "bootstrap-owned.json is there"},
 		{"a broken file", auto, func() { write("listener.toml", "owner_id", 0o600) }, "TOML"},
 		{"an empty file", auto, func() { write("listener.toml", "", 0o600) }, "listener.toml"},
 		{"a file that all can write", auto, func() { write("listener.toml", good, 0o666) }, "listener.toml"},
@@ -314,16 +337,21 @@ func TestAutoWithoutListener(t *testing.T) {
 		}, "listener.toml"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			if err := os.Remove(listener); err != nil && !errors.Is(err, fs.ErrNotExist) {
-				t.Fatal(err)
-			}
+			noBot()
 			_ = os.Remove(applied)
-			_ = os.Remove(filepath.Join(etc, "bot-token"))
+			instance(auto)
+			if code, _, errOut := pullgate("run", "x"); code != 0 {
+				t.Fatalf("run before the change: exit %d\n%s", code, errOut)
+			}
+			// The state holds codes, so it is never printed.
+			if s, err := dir.Load(); err != nil || s.Open() == nil || !s.Open().Auto {
+				t.Fatalf("no automatic apply waits before the change: %v", err)
+			}
 			instance(c.instance)
 			if c.listener != nil {
 				c.listener()
 			}
-			for _, cmd := range []string{"run", "apply"} {
+			for _, cmd := range []string{"apply", "run"} {
 				if code, _, errOut := pullgate(cmd, "x"); code != 78 || !strings.Contains(strings.ReplaceAll(errOut, `\"`, `"`), c.want) {
 					t.Errorf("%s: exit %d, want 78 and %q\n%s", cmd, code, c.want, errOut)
 				}
@@ -332,6 +360,12 @@ func TestAutoWithoutListener(t *testing.T) {
 				t.Errorf("applied %q", shas())
 			}
 		})
+	}
+	// The same approval works when the host is as before.
+	noBot()
+	instance(auto)
+	if code, _, errOut := pullgate("apply", "x"); code != 0 || strings.Count(shas(), "\n") != 1 {
+		t.Errorf("apply after all of these: exit %d, applied %q\n%s", code, shas(), errOut)
 	}
 }
 

@@ -209,7 +209,7 @@ func (e *Env) driftResult(rec *state.Drift, prev, applied, out string, exit int,
 		rec.Result, rec.Hash, rec.Text, rec.FoundAt = state.DriftNone, "", "", time.Time{}
 		e.Log.Info("no drift: the host matches the applied commit", "sha", applied)
 		// With no bot now, the notice of an earlier bot is over too.
-		if rec.SentHash != "" && (e.driftNotice(rec, now, "✅ Drift is gone: the host matches the applied commit "+code(applied)+" again.", false) || e.NoListener != "") {
+		if rec.SentHash != "" && (e.driftNotice(rec, now, "✅ Drift is gone: the host matches the applied commit "+code(applied)+" again.", false) || e.NoBot != nil) {
 			rec.SentHash, rec.SentApplied = "", ""
 		}
 		return DriftNone
@@ -222,7 +222,7 @@ func (e *Env) driftResult(rec *state.Drift, prev, applied, out string, exit int,
 		}
 		rec.Result, rec.Hash, rec.Text = state.DriftFound, hash, text
 		e.Log.Warn("drift: the host differs from the applied commit", "sha", applied)
-		if rec.SentHash == hash && rec.SentApplied == applied {
+		if e.NoBot == nil && rec.SentHash == hash && rec.SentApplied == applied {
 			e.Log.Info("the same drift as the last notice; no new notice")
 			return DriftFound
 		}
@@ -244,7 +244,7 @@ func (e *Env) driftResult(rec *state.Drift, prev, applied, out string, exit int,
 		rec.Hash, rec.Text, rec.FoundAt = "", "", time.Time{}
 	}
 	e.Log.Warn("the drift command failed", "sha", applied, "exit", exit, "err", err)
-	if d := now.Sub(rec.FailNote); !rec.FailNote.IsZero() && d < 24*time.Hour && d > -24*time.Hour {
+	if d := now.Sub(rec.FailNote); e.NoBot == nil && !rec.FailNote.IsZero() && d < 24*time.Hour && d > -24*time.Hour {
 		e.Log.Info("a notice of a failed drift command went out less than a day ago; no new notice")
 		return DriftFailed
 	}
@@ -269,7 +269,7 @@ func (e *Env) driftResult(rec *state.Drift, prev, applied, out string, exit int,
 // button "Apply the same commit again", which works for ReapplyMaxAge.
 // On a host with no bot the text goes to the journal, on each drift run.
 func (e *Env) driftNotice(rec *state.Drift, now time.Time, text string, button bool) bool {
-	if e.NoListener != "" {
+	if e.NoBot != nil {
 		e.logText(text)
 		return false
 	}

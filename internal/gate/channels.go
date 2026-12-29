@@ -98,7 +98,7 @@ func (e *Env) outChannels() []ChannelSpool {
 // true when the message is in the outbox of the first channel of the host.
 // On a host with no bot the text goes to the journal.
 func (e *Env) send(chs []ChannelSpool, m spool.Message, what string) (first bool) {
-	if e.NoListener != "" {
+	if e.NoBot != nil {
 		e.logText(m.Text)
 		return false
 	}
@@ -116,7 +116,7 @@ func (e *Env) send(chs []ChannelSpool, m spool.Message, what string) (first bool
 }
 
 // logText writes the text of a message to the journal, on a host with no bot
-// (NoListener): nobody would read or remove a file in the outbox, and some
+// (NoBot): nobody would read or remove a file in the outbox, and some
 // reasons are only in the message.
 func (e *Env) logText(text string) {
 	e.Log.Info("no bot sends this message", "text", message.Plain(text))

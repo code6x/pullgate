@@ -764,6 +764,9 @@ func (e *Env) dropQuestions(st *state.State, why string) {
 
 // waysOut says how the broken state ends.
 func (e *Env) waysOut() string {
+	if e.NoBot != nil {
+		return "Nobody can approve a fix forward here, as the host has no bot. Check the host and run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>"
+	}
 	return "Two ways out: push a fix forward (a commit on top of the failed one; it is asked with a warning), or check the host and run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>"
 }
 

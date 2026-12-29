@@ -955,25 +955,31 @@ func (c *Instance) NeedsListener() string {
 	return ""
 }
 
-// NoListener reports whether there is no listener.toml at path. A link to
-// nowhere, a folder that cannot be read and any other error are not that:
-// they stay errors.
-func NoListener(path string) bool {
+// NotThere reports whether nothing is at path. A link to nowhere, a folder
+// that cannot be read and any other error are not that.
+func NotThere(path string) bool {
 	_, err := os.Lstat(path)
 	return errors.Is(err, fs.ErrNotExist)
 }
 
-// NoBot returns nil when the host of the config folder dir has no bot, for
-// this instance: no listener.toml, no bot-token, and the instance needs
-// none (NeedsListener). A bot-token with no listener.toml is a host whose
-// file went away: nothing may go on there without its owner.
-func (c *Instance) NoBot(dir string) error {
+// NoBot returns nil when the host has no bot and never had one, and the
+// instance needs none (NeedsListener). dir is the config folder and state
+// the state folder of the host. A host whose listener.toml went away has
+// more left: the token, the state of the listener (StateDirectory= of
+// pullgate-listen.service) or the record of bootstrap. Nothing may go on
+// there without its owner.
+func (c *Instance) NoBot(dir, state string) error {
 	if why := c.NeedsListener(); why != "" {
 		return errors.New("the instance " + c.Name + " needs it for " + why)
 	}
-	for _, n := range []string{"listener.toml", "bot-token"} {
-		if p := filepath.Join(dir, n); !NoListener(p) {
-			return errors.New(p + " is there, so this host has a bot")
+	for _, p := range []string{
+		filepath.Join(dir, "listener.toml"),
+		filepath.Join(dir, "bot-token"),
+		filepath.Clean(state) + "-listener",
+		filepath.Join(state, "bootstrap-owned.json"),
+	} {
+		if !NotThere(p) {
+			return errors.New(p + " is there, so this host has or had a bot")
 		}
 	}
 	return nil

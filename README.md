@@ -1549,14 +1549,34 @@ A config that nobody can approve (an empty list, a name that is not an
 `pullgate doctor` names it. A recipe cannot set `approvers`.
 
 **A host with no bot (Linux).** With only plain `mode = "auto"` instances you
-need no `listener.toml`, no `bot-token` and no `pullgate-listen.service`:
-nothing is asked. The user of `[listener] user` must still exist. An instance there may
-not use `approvers`, `approval_level = "signed"`, `[config]`, `[instances]`,
-`[promotion]`, `[[sink]]`, `[github]` or `[drift] reapply = "ask"`, and there
-is no `/update`: use `install.sh`. Its messages go to the journal, where
-everyone who may read the journal reads them. To pause it: `sudo pullgate status NAME --pause`. After a failed rollback
-nothing can ask you about a fix: look at the host, then run `sudo pullgate
-status NAME --resume`. `pullgate doctor` checks such a host too.
+need no bot and no `listener.toml`: nothing is asked. The user of `[listener]
+user` must still exist. An instance there may not use `approvers`,
+`approval_level = "signed"`, `[config]`, `[instances]`, `[promotion]`,
+`[[sink]]`, `[github]` or `[drift] reapply = "ask"`, and there is no
+`/update`: use `install.sh`. Its messages go to the journal, where everyone
+who may read the journal reads them. To pause it: `sudo pullgate status NAME
+--pause`. After a failed rollback nothing can ask you about a fix: look at the
+host, then run `sudo pullgate status NAME --resume`. `pullgate doctor` checks
+such a host too.
+
+Do not start `pullgate-listen.service` there; `sudo systemctl mask
+pullgate-listen.service` makes sure of it. A start leaves
+`/var/lib/pullgate-listener`, and then pullgate takes the host for one that
+had a bot. Such a host stops without `listener.toml` (exit 78), so that a lost
+file does not take the brake from you. Only a listener that never ran from its
+unit, set up by hand with its token and state in other places, leaves no trace.
+If you started the unit by mistake, or want to end a bot on purpose
+(`bootstrap-owned.json` also holds what doctor compares to see that a deploy
+key, the known hosts or a mode changed; doctor cannot do that any more):
+
+```sh
+sudo systemctl disable --now pullgate-listen.service
+# The same for each other channel: pullgate-channel@NAME.service
+sudo systemctl reset-failed pullgate-listen.service
+sudo rm -f /etc/pullgate/listener.toml /etc/pullgate/bot-token /var/lib/pullgate/bootstrap-owned.json
+sudo rm -r /var/lib/pullgate-listener
+sudo pullgate doctor
+```
 
 The old keys `owner_id`, `chat_id`, `api_url` and `token_file` at the top
 of `listener.toml` still work until at least 2027-06-30 (and for six

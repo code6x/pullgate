@@ -2052,17 +2052,18 @@ channel-telegram.
   `run` and `apply` go on with none (DESIGN.md section 13). It opens no way
   in: only root can remove `listener.toml`, `auto` is a choice in root's
   config, and with no approvers every decision and command of a channel is
-  refused. It holds only when nothing is at that path, looked at again under
-  the lock, and no `bot-token` is next to it: a file that is broken, unsafe
-  or a link stops `run` and `apply`, and so does an instance that uses
-  anything that needs the file. *Left.* When root removes both files of a
-  host with a bot by mistake, its plain `auto` instances go on: nobody can
-  pause them from the chat, a request that waits there is removed, and the
-  messages go to the journal. `pullgate doctor` calls that a problem while
-  the listener is on. On a host with no bot, everyone who may read the
-  journal reads the messages: the output of a failed check, and the drift
-  text and the report of `apply`, which come from root commands and may show
-  data of the host.
+  refused. An instance that uses anything that needs the file stops. The
+  risk is a host with a bot that loses only this file: its owner could not
+  pause it any more, a request that waits would be removed, and the messages
+  would go to the journal. So `run` and `apply` stop there while anything of
+  a bot is left: the token, the state folder of the listener, or the record of
+  `bootstrap`; they look again under the lock. *Left.* A listener that never
+  ran from its unit, set up by hand with a token in another place, leaves
+  none of these. `pullgate doctor` calls the missing file a problem while the
+  unit is on. On a host with no bot, everyone who may read the journal reads
+  the messages: the output of a failed check, and the drift text and the
+  report of `apply`, which come from root commands and may show data of the
+  host.
 - **A planted passkey.** A key enrolled through a channel or a page could
   be the attacker's (like a planted owner ID, T21). Enrollment is only
   `pullgate approver add` as root on the host: root makes a fresh

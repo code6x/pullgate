@@ -1341,8 +1341,9 @@ print_restart() {
 	if done_out=$(limited "$max_run" "$target" version </dev/null); then
 		say "Done. $target version says: $done_out"
 	fi
-	say "This script restarts nothing. The listener still runs the old version. Restart it:"
+	say "This script restarts nothing. If this host has a bot, its listener still runs the old version. Restart it:"
 	say "  systemctl restart pullgate-listen.service"
+	say "Do not do that on a host with no bot (README, \"A host with no bot\")."
 	say "The timers (pullgate-run@NAME.timer) and the path units (pullgate-apply@NAME.path, pullgate-check@NAME.path)"
 	say "start a new process each time, so they use the new file from their next start."
 	say "A run or an apply that is running now ends with the old version. See them with:"
