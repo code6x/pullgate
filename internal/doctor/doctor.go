@@ -152,6 +152,7 @@ func Run(ctx context.Context, o *Options) int {
 	} else {
 		d.ok("version", "pullgate "+o.Version)
 	}
+	d.updateLock()
 	d.systemd(ctx)
 	d.noGit = !d.git(ctx)
 	// token_file may be empty: the example unit gives the token as a

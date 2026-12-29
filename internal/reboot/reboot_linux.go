@@ -97,7 +97,7 @@ type Rebooter struct {
 	Reload func() (*config.Listener, string)
 	// BadChannels returns the error of each channel of listener.toml
 	// whose plugin is refused (plugin.BadChannels). It is asked under the
-	// lock, after Reload. nil: none is.
+	// lock, after Reload (tellBusy: with no lock). nil: none is.
 	BadChannels func(*config.Listener) map[string]error
 	// Still is asked first under the lock of the updates. An error: another
 	// pullgate was installed while this one waited, and nothing is taken.
@@ -342,9 +342,13 @@ func (r *Rebooter) rights(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return err
 		}
+		r.tellBusy()
 		return fmt.Errorf("waited %s for the lock of the updates, so who may approve is not read. This start did nothing, and nothing was rebooted; the requests and taps are kept for the next start of pullgate-reboot.service: %w", durText(wait), err)
 	}
 	defer func() { _ = lock.Close() }()
+	if err := (state.Dir{Path: r.Dir()}).ForgetLock(); err != nil {
+		r.Log.Error("the record of a busy lock", "err", err)
+	}
 	if r.Still != nil {
 		if err := r.Still(); err != nil {
 			return err
@@ -354,8 +358,44 @@ func (r *Rebooter) rights(ctx context.Context) error {
 	return r.refuseChannels()
 }
 
+// tellBusy tells the owner that this start did nothing, when a tap or a
+// request waits: at most once for each question (state.TellLock). It takes
+// nothing. The message goes by the config of now, read without the lock: it
+// decides nothing. A refused channel gets nothing.
+func (r *Rebooter) tellBusy() {
+	now := *r
+	now.reload()
+	if r.BadChannels != nil && now.Cfg != nil {
+		bad := r.BadChannels(now.Cfg)
+		now.Channels = slices.DeleteFunc(slices.Clone(r.Channels), func(c Channel) bool { return bad[c.Name] != nil })
+	}
+	if len(now.outChans()) == 0 {
+		return
+	}
+	var q *Question
+	key := ""
+	if slices.ContainsFunc(now.Channels, func(c Channel) bool { return c.Spool.HasInbox() }) {
+		if st, err := r.load(); err != nil {
+			r.Log.Error("the open question is not known", "err", err)
+		} else if q = st.Question; q != nil {
+			key = state.QuestionKey(q.ID, q.Asked)
+		}
+	}
+	request := slices.ContainsFunc(now.Channels, func(c Channel) bool { return c.Spool.HasCheck() })
+	if err := (state.Dir{Path: r.Dir()}).TellLock(key, request, func(aboutQuestion bool) bool {
+		m := spool.Message{Kind: spool.KindNotice, Text: state.LockBusyText("Nothing was done, and the host was not rebooted.")}
+		if aboutQuestion {
+			m.Kind, m.Question = spool.KindReply, q.ID
+		}
+		_, ok := now.send(m)
+		return ok
+	}); err != nil {
+		r.Log.Error("the owner is not told that the lock is busy", "err", err)
+	}
+}
+
 // reload reads Cfg and Level again. The caller holds the lock of the
-// updates.
+// updates, or decides nothing with them (tellBusy, on a copy).
 func (r *Rebooter) reload() {
 	if r.Reload != nil {
 		r.Cfg, r.Level = r.Reload()

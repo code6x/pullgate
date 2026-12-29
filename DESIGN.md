@@ -160,6 +160,7 @@ can be less strict; each example sets what its `apply` needs.
 | `/var/spool/pullgate/_host/outbox` | as `NAME/outbox` above | the notices of the host check, and the answers to `/host` |
 | `/var/spool/pullgate/_host/check` | as `NAME/check` above | the request of `/host` (section 32) |
 | `/var/lib/pullgate/_reboot/` | root, 0700 | the lock and the state (`state.json`, root, 0600) of `/reboot`: the open question, the marker with the boot ID, the last reboot (section 33) |
+| `/var/lib/pullgate/_add/lock-told.json`, `.../_reboot/lock-told.json` | root, 0600 | the question that the owner was told about when the lock of the updates stayed busy (section 34) |
 | `/var/spool/pullgate/_reboot/` (and `_channels/N/_reboot/`) | as `NAME/` above | the outbox, inbox and check request of `/reboot` |
 | `/var/lib/pullgate-listener/alive` | the listener user, 0600 | written after a good contact of the channel with its service (for channel-telegram, a good poll), at most once a minute; root reads only its time, for the heartbeat (section 32) |
 | the files of `heartbeat_url_file` and `heartbeat_fail_url_file` | root, 0600 | one https URL each: a secret (section 32) |
@@ -2641,6 +2642,15 @@ The checks:
   and the update units are optional (a note). `pullgate-listen.service`
   must be active. `[updates] test_server` in `listener.toml` is a note
   (section 15: only for tests).
+- **The lock of the updates** (code6x/pullgate#285). `_update` in the state
+  folder must be a folder of root that only root can write, and its `lock` a
+  file. A change of the host's config (section 38) that was cut off and is not
+  put back is a problem, with the unit that puts the old files back; one that
+  runs now is `ok`. When another command holds the lock, that is a note: it
+  may only take long. While one of these problems stays, `/add`, `/reboot` and
+  bootstrap do nothing. `/doctor` shows only that note and the problems of the folder:
+  while a change is cut off, `pullgate run` puts it back or stops before it
+  answers.
 - **Host check** (section 32). Without `[host_check]` one `ok` line.
   With it: its program is a gate file; each heartbeat URL file is root's
   private file with one https URL (never printed); a URL file with
@@ -5961,7 +5971,8 @@ reboot, and the reboot command, never come from a config that the apply of
 the config instance puts back (section 38). It waits at most 5 minutes for
 this lock, also while a config change that was cut off is not put back. When
 it does not get it, it ends with an error and takes nothing: the requests
-and the taps stay for the next start. It also takes nothing when pullgate
+and the taps stay for the next start, and the owner is told once, as for `/add`
+(section 34, "A busy lock"). It also takes nothing when pullgate
 was replaced while it waited, by an update or by the way back to the old
 version: the program that is installed then finds the request, and a state
 that it can read. Nothing waits for `_reboot/lock` while it holds another
@@ -6220,6 +6231,22 @@ never comes from a config that goes away again. `pullgate add` waits at most
 put back. When it does not get it, it ends with an error and takes nothing:
 the requests and the taps stay for the next start. It also takes nothing when
 an update replaced pullgate while it waited: the next start is the new version.
+
+**A busy lock** (code6x/pullgate#285). When a start of `/add` or `/reboot` ends
+its wait with no lock, and a tap or a request waits, the owner gets one short
+message: nothing was done, another change of the host still runs or was cut off,
+or its lock is not safe, root looks at the tap or the request again by itself
+(an expired question must be asked again), and `pullgate doctor` says more. It
+is a reply to the open question for a tap, else a notice. It comes at most once
+for each question, however often the service starts, and once for the requests
+until a start gets the lock. Root writes that in `lock-told.json` before it
+sends the message; when it cannot write it, or when that file was broken, it
+sends nothing. When no channel takes the message, the next start tries again.
+(It is no field of `state.json`: an older pullgate refuses a state with a field
+that it does not know.) The message goes only to channels with an approver who
+may do this, never to a refused one. For that, root reads the config again,
+without the lock: the message decides nothing. It names no path, no file and not
+the exact reason: these are in the journal and in `pullgate doctor`.
 
 **The order of the locks** is `_add/lock`, then the lock of an instance (only
 a replace), then the recipe lock of the instance (section 17), then
