@@ -74,4 +74,6 @@ comment on the issue or the pull request.
 ## License
 
 pullgate is under the [Apache License 2.0](LICENSE). What you send is under
-the same license (section 5). There is no extra agreement to sign.
+the same license (section 5). There is no extra agreement to sign. The pull
+request form has one box about the license: tick it when you wrote the
+change, or may send it under this license.
