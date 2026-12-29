@@ -324,7 +324,9 @@ or during the review.
   of these, and only through one function (DESIGN.md section 12). Link
   previews are off for every message, so a link that slips through still
   shows no preview. A test feeds hostile values into every field of every
-  message kind.
+  message kind. pullgate's own texts name a command only in `<code>` too:
+  one tap on an old message must not pause, resume or ask again. A test
+  reads the texts of the code for this.
 - **A short SHA that looks right.** Messages show 12 characters of a SHA
   (48 bits). Someone could grind a commit whose short SHA matches one the
   owner expects. This does not change what is applied: root applies the
@@ -850,8 +852,9 @@ approver account, not a compromised listener. So the most they can do:
   channel this is still so: the serve data holds the approvers of the
   channel, not of each instance (DESIGN.md section 30, the sixth step). Two of them can keep
   its 6 request writes of a minute in use (3 each), so the other commands
-  for it get "not sent" for as long as they go on; four of them, each
-  with one `/pause` a minute, can do the same to `/pause`. One of them
+  for it get "not sent" for as long as they go on. Two of them can do the
+  same to `/pause`, as a `/resume` ends the wait for `/pause` (they send
+  `/pause` and `/resume` in turns, to use up its 4 new files). One of them
   can also send a refused `/check` each minute: root then fetches (as
   the timer would) and drops an approved `/check` in the same minute with
   "a check ran less than a minute ago". Root still refuses all of theirs.
@@ -895,6 +898,30 @@ check, or change its record. Any approver of the first channel may send
 it, not only one of every instance: the notices of the host check go to
 all of them too.
 
+*`/pause`, `/resume` and `/ask_again` without a name*
+(code6x/pullgate#296). When the listener serves exactly one instance, these
+mean that instance, so one tap on its menu pauses, resumes or asks again.
+This is no new power: it counts only as a command of an approver, with the
+same checks of the sender, the chat and the edit, and the same limits. The
+request file is the same as with the name, and root's checks do not change.
+A token holder or a compromised listener could name the instance already.
+With two or more instances nothing is guessed, and a wrong name is never
+replaced.
+
+*Left.* An approver can tap a menu entry by mistake; the answer names the
+instance. `/resume` is next to `/pause` in the menu, and in `auto` mode the
+run that lifts the pause can apply a waiting commit with no further tap. A
+`/pause` sent right after it is not dropped, also within the same minute
+(up to the limit of new `/pause` files, and only in the same channel). In a group with
+several pullgate bots, a command without a bot's name can reach more than
+one of them, or only another one than the approver means (Telegram's privacy
+mode gives it to the bot that wrote last). Each host with one instance then
+acts on it: a `/resume` can lift a `/pause` there, and a `/pause` can stop
+the wrong host while the meant one goes on. The answer names the instance,
+not the host, so two instances with the same name look alike. Telegram puts the bot's name into a command from the menu. Type
+the name too (README, "In a group"). A host with one instance already acts
+on `/check` and `/reboot` without a name in the same way.
+
 *`/resume` and `/ask_again`* (code6x/pullgate#33) can undo a stop, so
 they are limited. `/resume` lifts only a pause whose file is exactly what
 `/pause` writes (root's regular file, one link, one line in that form):
@@ -930,7 +957,9 @@ only its own name off a command. It gets the name from Telegram (`getMe`),
 never from the message. A command with any other name does nothing. While
 the name is not known, a command with a name writes no request. The
 listener takes the name off before all checks, and changes none of them:
-the approver, the chat, no edit, the exact text. A failed `getMe` never stops the listener, and
+the approver, the chat, no edit, the exact text. So `/pause@NAME` with its
+own name pauses the only instance of a host (above), and with another name it
+does nothing. A failed `getMe` never stops the listener, and
 each try ends after 10 seconds, at most one try a minute, so it cannot be
 used to stop the taps.
 

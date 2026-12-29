@@ -225,7 +225,7 @@ func (e *Env) AfterBoot(ctx context.Context) (Result, error) {
 		e.Log.Info("after the boot: health after the boot does not run", "why", why, "sha", bootSHA(ip))
 		fix := "set the mode back to ask or auto"
 		if res == Paused {
-			fix = "send /resume " + e.Cfg.Name + " after a /pause, or as root remove " + e.Dir.PauseFile() + " (not pullgate status --resume: it ends the wait for the reboot)"
+			fix = "send <code>/resume " + e.Cfg.Name + "</code> after a <code>/pause</code>, or as root remove " + e.Dir.PauseFile() + " (not pullgate status --resume: it ends the wait for the reboot)"
 		}
 		e.notice("⚠ The host rebooted, but " + e.Cfg.Name + " is " + why + ", so health after the boot of " + code(bootSHA(ip)) + " did not run. pullgate still waits for it. Fix: " + fix + ", then run as root: <code>systemctl start pullgate-boot@" + e.Cfg.Name + ".service</code>")
 		return res, nil

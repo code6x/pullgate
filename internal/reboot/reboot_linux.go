@@ -518,7 +518,7 @@ func (r *Rebooter) request(st *State, names []string) (Result, error) {
 	r.Log.Info("reboot request", "approvers", by)
 	if r.Level == config.LevelSigned {
 		r.Log.Warn("refused: the host is at the level signed, and a reboot with a passkey is not built", "approvers", by)
-		r.notice("/reboot is refused: this host is at the level <b>signed</b>, and a reboot with a passkey signature is not built yet. Nothing was rebooted. Fix: reboot by hand as root.")
+		r.notice("<code>/reboot</code> is refused: this host is at the level <b>signed</b>, and a reboot with a passkey signature is not built yet. Nothing was rebooted. Fix: reboot by hand as root.")
 		return ResRefused, nil
 	}
 	if q := st.Question; q != nil {
@@ -533,7 +533,7 @@ func (r *Rebooter) request(st *State, names []string) (Result, error) {
 		r.Log.Info("a /reboot less than 10 minutes after the last question, dropped", "last", st.AskedAt)
 		if d := now.Sub(st.AskNote); d >= time.Minute || d <= -time.Minute {
 			st.AskNote = now
-			r.notice("A reboot was asked at " + clock(st.AskedAt) + ". pullgate asks at most once in 10 minutes. Send /reboot again after " + clock(st.AskedAt.Add(AskGap)) + ".")
+			r.notice("A reboot was asked at " + clock(st.AskedAt) + ". pullgate asks at most once in 10 minutes. Send <code>/reboot</code> again after " + clock(st.AskedAt.Add(AskGap)) + ".")
 		}
 		return ResNothing, r.save(st)
 	}
@@ -558,7 +558,7 @@ func (r *Rebooter) ask(st *State, names []string) (Result, error) {
 	text := r.questionText(q)
 	if n := message.Len(text); n > maxText {
 		r.Log.Warn("refused: the question does not fit in one message with the whole reboot command", "approvers", strings.Join(names, ", "), "length", n)
-		r.notice("/reboot is not asked: the reboot command does not fit in one message, and a question never shows a part of it. Nothing was rebooted. Fix: as root, put the command into a script that only root can change, and name the script in reboot.command of listener.toml. Then send /reboot again.")
+		r.notice("<code>/reboot</code> is not asked: the reboot command does not fit in one message, and a question never shows a part of it. Nothing was rebooted. Fix: as root, put the command into a script that only root can change, and name the script in reboot.command of listener.toml. Then send <code>/reboot</code> again.")
 		return ResRefused, nil
 	}
 	before := st.AskedAt
@@ -599,7 +599,7 @@ func (r *Rebooter) expire(st *State) bool {
 	if q == nil || r.now().Before(q.Expires) {
 		return false
 	}
-	r.edit(q.ID, "Expired: the reboot question was not answered in 10 minutes. Nothing was rebooted. Send /reboot to ask again.")
+	r.edit(q.ID, "Expired: the reboot question was not answered in 10 minutes. Nothing was rebooted. Send <code>/reboot</code> to ask again.")
 	r.Log.Info("the reboot question expired", "question", q.ID)
 	st.Question = nil
 	return true
@@ -655,7 +655,7 @@ func (r *Rebooter) decide(ctx context.Context, st *State, ps []pending) (Result,
 	}
 	if closed && skip == nil && apply == nil {
 		r.Log.Info("a decision for no open reboot question, ignored")
-		r.notice("A tap came for a reboot question that is closed. Nothing was rebooted. Send /reboot to ask again.")
+		r.notice("A tap came for a reboot question that is closed. Nothing was rebooted. Send <code>/reboot</code> to ask again.")
 	}
 	p := skip
 	if p == nil {
@@ -673,7 +673,7 @@ func (r *Rebooter) decide(ctx context.Context, st *State, ps []pending) (Result,
 	}
 	r.Log.Info("decision", "question", q.ID, "action", p.Approval.Action, "approver", who.Name, "channel", p.ch)
 	if now.Before(q.Asked) || !now.Before(q.Expires) {
-		r.reply(q.ID, "Expired: nothing was rebooted. Send /reboot to ask again.")
+		r.reply(q.ID, "Expired: nothing was rebooted. Send <code>/reboot</code> to ask again.")
 		return ResNothing, nil
 	}
 	if p.Approval.Action == "skip" {
@@ -692,23 +692,23 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who strin
 	now := r.now()
 	if len(q.Command) == 0 {
 		r.Log.Warn("refused: the question is of an older pullgate, and does not say which command it showed", "question", q.ID)
-		r.reply(q.ID, "Not rebooted: an older pullgate asked this question, before an update. pullgate cannot check that the reboot command is still the one that the question showed. Send /reboot again after "+clock(st.AskedAt.Add(AskGap))+": the new question shows the command.")
+		r.reply(q.ID, "Not rebooted: an older pullgate asked this question, before an update. pullgate cannot check that the reboot command is still the one that the question showed. Send <code>/reboot</code> again after "+clock(st.AskedAt.Add(AskGap))+": the new question shows the command.")
 		return ResRefused, nil
 	}
 	if d := now.Sub(st.RebootAt); d < RebootGap && d > -RebootGap {
 		r.Log.Warn("refused: a reboot started less than 10 minutes ago", "last", st.RebootAt)
-		r.reply(q.ID, "Not rebooted: a reboot started at "+clock(st.RebootAt)+", less than 10 minutes ago. Send /reboot again after "+clock(st.RebootAt.Add(RebootGap))+".")
+		r.reply(q.ID, "Not rebooted: a reboot started at "+clock(st.RebootAt)+", less than 10 minutes ago. Send <code>/reboot</code> again after "+clock(st.RebootAt.Add(RebootGap))+".")
 		return ResRefused, nil
 	}
 	if recent := recentReboots(st, now); len(recent) >= MaxRebootsPerDay {
 		next := recent[0].Add(24 * time.Hour)
 		r.Log.Warn("refused: the most reboots in 24 hours", "limit", MaxRebootsPerDay, "next", next)
-		r.reply(q.ID, "Not rebooted: pullgate starts at most "+strconv.Itoa(MaxRebootsPerDay)+" reboots in 24 hours. Send /reboot again after "+next.UTC().Format("2006-01-02 15:04")+" UTC, or reboot by hand as root.")
+		r.reply(q.ID, "Not rebooted: pullgate starts at most "+strconv.Itoa(MaxRebootsPerDay)+" reboots in 24 hours. Send <code>/reboot</code> again after "+next.UTC().Format("2006-01-02 15:04")+" UTC, or reboot by hand as root.")
 		return ResRefused, nil
 	}
 	boot := r.bootID()
 	if boot == "" {
-		r.reply(q.ID, "Not rebooted: the boot ID cannot be read, so pullgate could not tell that the host came back. Fix: check "+message.Code(orDefault(r.BootIDFile, DefaultBootIDFile))+", then send /reboot again.")
+		r.reply(q.ID, "Not rebooted: the boot ID cannot be read, so pullgate could not tell that the host came back. Fix: check "+message.Code(orDefault(r.BootIDFile, DefaultBootIDFile))+", then send <code>/reboot</code> again.")
 		return ResRefused, nil
 	}
 	locks, why := r.lockAll(ctx)
@@ -723,7 +723,7 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who strin
 	}
 	if why != "" {
 		r.Log.Warn("refused: "+why, "question", q.ID)
-		r.reply(q.ID, "Not rebooted: "+html.EscapeString(why)+". Send /reboot again later.")
+		r.reply(q.ID, "Not rebooted: "+html.EscapeString(why)+". Send <code>/reboot</code> again later.")
 		return ResRefused, nil
 	}
 	now = r.now()
@@ -745,7 +745,7 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who strin
 		if err := r.save(st); err != nil {
 			return "", err
 		}
-		r.reply(q.ID, "Not rebooted: pullgate-reboot.service was stopped before the reboot command. Send /reboot again.")
+		r.reply(q.ID, "Not rebooted: pullgate-reboot.service was stopped before the reboot command. Send <code>/reboot</code> again.")
 		return ResRefused, nil
 	}
 	r.Log.Info("rebooting", "approver", who, "asked_by", st.Marker.By, "command", message.Argv(argv), "boot_id", boot)
@@ -1056,7 +1056,7 @@ func (r *Rebooter) afterBoot(st *State) (Result, error) {
 		}
 		r.Log.Error("a reboot did not happen: the host runs the same boot", "asked_by", m.By, "at", m.At)
 		st.Marker = nil
-		r.notice("⚠ The reboot asked by <b>" + html.EscapeString(m.By) + "</b> at " + clock(m.At) + " did not happen: the host still runs the same boot. Fix: see " + message.Code("journalctl -u pullgate-reboot.service") + ", then send /reboot again.")
+		r.notice("⚠ The reboot asked by <b>" + html.EscapeString(m.By) + "</b> at " + clock(m.At) + " did not happen: the host still runs the same boot. Fix: see " + message.Code("journalctl -u pullgate-reboot.service") + ", then send <code>/reboot</code> again.")
 		return ResFailed, r.save(st)
 	}
 	up, upOK := r.uptime()
@@ -1130,7 +1130,7 @@ func (r *Rebooter) needed(st *State) (Result, error) {
 	if d := now.Sub(st.NoticeAt); d < NoticeGap && d > -NoticeGap {
 		return ResNothing, nil
 	}
-	text := "A reboot is needed: " + r.neededText() + ".\nUptime: " + r.uptimeText() + "\n" + r.instancesText() + "\nTap <b>Reboot now</b> for the question (or send /reboot). This notice comes again in a day while the reboot is needed."
+	text := "A reboot is needed: " + r.neededText() + ".\nUptime: " + r.uptimeText() + "\n" + r.instancesText() + "\nTap <b>Reboot now</b> for the question (or send <code>/reboot</code>). This notice comes again in a day while the reboot is needed."
 	if _, ok := r.send(spool.Message{Kind: spool.KindDrift, Expires: now.Add(NoticeGap), Text: text}); !ok {
 		return ResNothing, nil
 	}

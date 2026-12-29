@@ -608,7 +608,7 @@ func (a *Adder) lookAt(ctx context.Context, st *State, look bool, by []string, f
 		if m, ok := st.Done[n]; ok && m.SHA256 == f.SHA256 {
 			if look && f.Request.Replace {
 				// Root may have gone back to the old config.
-				a.notice("Not asked: the replace of <b>" + html.EscapeString(n) + "</b> with this request was done already. To ask it again, for example after you went back, change the request file (a comment is enough), then send /add.")
+				a.notice("Not asked: the replace of <b>" + html.EscapeString(n) + "</b> with this request was done already. To ask it again, for example after you went back, change the request file (a comment is enough), then send <code>/add</code>.")
 			}
 			continue
 		}
@@ -629,14 +629,14 @@ func (a *Adder) lookAt(ctx context.Context, st *State, look bool, by []string, f
 		if recent := recentTimes(st.Checks, a.now()); len(recent) >= MaxChecksPerDay {
 			a.Log.Warn("the most checks of add requests in 24 hours", "limit", MaxChecksPerDay)
 			if look {
-				a.notice("Not asked: pullgate checks at most " + strconv.Itoa(MaxChecksPerDay) + " add requests in 24 hours. Send /add again after " + recent[0].Add(24*time.Hour).UTC().Format("2006-01-02 15:04") + " UTC.")
+				a.notice("Not asked: pullgate checks at most " + strconv.Itoa(MaxChecksPerDay) + " add requests in 24 hours. Send <code>/add</code> again after " + recent[0].Add(24*time.Hour).UTC().Format("2006-01-02 15:04") + " UTC.")
 			}
 			return ResNothing, nil
 		}
 		if recent := recentAsks(st, a.now()); len(recent) >= MaxQuestionsPerDay {
 			a.Log.Warn("the most add questions in 24 hours", "limit", MaxQuestionsPerDay)
 			if look {
-				a.notice("Not asked: pullgate asks at most " + strconv.Itoa(MaxQuestionsPerDay) + " add questions in 24 hours. Send /add again after " + recent[0].Add(24*time.Hour).UTC().Format("2006-01-02 15:04") + " UTC.")
+				a.notice("Not asked: pullgate asks at most " + strconv.Itoa(MaxQuestionsPerDay) + " add questions in 24 hours. Send <code>/add</code> again after " + recent[0].Add(24*time.Hour).UTC().Format("2006-01-02 15:04") + " UTC.")
 			}
 			return ResNothing, nil
 		}
@@ -697,7 +697,7 @@ func (a *Adder) prepare(ctx context.Context, st *State, f *File, by []string) (R
 		if r.Replace {
 			what, nothing = "replace", "changed"
 		}
-		a.notice("❌ Not asked: " + what + " of <b>" + html.EscapeString(r.Name) + "</b> (" + message.Code(f.Path) + "): " + reason(why) + "\nNothing was " + nothing + ". Fix the request or the host, then send /add to look again.")
+		a.notice("❌ Not asked: " + what + " of <b>" + html.EscapeString(r.Name) + "</b> (" + message.Code(f.Path) + "): " + reason(why) + "\nNothing was " + nothing + ". Fix the request or the host, then send <code>/add</code> to look again.")
 		return ResFailed, a.save(st)
 	}
 	if why := a.refusedRequest(f); why != "" {
@@ -1217,7 +1217,7 @@ func (a *Adder) expire(st *State) bool {
 	if q == nil || a.now().Before(q.Expires) {
 		return false
 	}
-	a.edit(q, "Expired: the add question was not answered in time. "+q.nothing()+" Send /add to ask again.")
+	a.edit(q, "Expired: the add question was not answered in time. "+q.nothing()+" Send <code>/add</code> to ask again.")
 	a.Log.Info("the add question expired", "question", q.ID, "name", q.Name)
 	a.close(st, q, "expired")
 	return true
@@ -1318,7 +1318,7 @@ func (a *Adder) decide(ctx context.Context, st *State, ps []pending, inboxErr bo
 	}
 	if closed && skip == nil && apply == nil {
 		a.Log.Info("a decision for no open add question, ignored")
-		a.notice("A tap came for an add question that is closed. Nothing was added. Send /add to ask again.")
+		a.notice("A tap came for an add question that is closed. Nothing was added. Send <code>/add</code> to ask again.")
 	}
 	p := skip
 	if p == nil {
@@ -1332,18 +1332,18 @@ func (a *Adder) decide(ctx context.Context, st *State, ps []pending, inboxErr bo
 	a.Log.Info("decision", "question", q.ID, "action", p.Approval.Action, "approver", who.Name, "channel", p.ch, "name", q.Name)
 	if now.Before(q.Asked) || !now.Before(q.Expires) {
 		a.close(st, q, "expired")
-		a.reply(q, "Expired. "+q.nothing()+" Send /add to ask again.")
+		a.reply(q, "Expired. "+q.nothing()+" Send <code>/add</code> to ask again.")
 		return ResNothing, a.save(st)
 	}
 	if p.Approval.Action == "skip" {
 		a.close(st, q, "skipped by "+who.Name)
-		a.reply(q, "Skipped by <b>"+html.EscapeString(who.Name)+"</b>. "+q.nothing()+" The timer does not ask about this request again until it changes; /add asks again.")
+		a.reply(q, "Skipped by <b>"+html.EscapeString(who.Name)+"</b>. "+q.nothing()+" The timer does not ask about this request again until it changes; <code>/add</code> asks again.")
 		return ResSkipped, a.save(st)
 	}
 	if inboxErr {
 		a.Log.Warn("Apply not used: an inbox could not be read, and it may hold a Skip", "question", q.ID)
 		a.close(st, q, "not used: an inbox could not be read")
-		a.reply(q, "The Apply was not used: an inbox of the host could not be read, and it may hold a Skip. "+q.nothing()+" Send /add to ask again; if this stays, run pullgate doctor on the host.")
+		a.reply(q, "The Apply was not used: an inbox of the host could not be read, and it may hold a Skip. "+q.nothing()+" Send <code>/add</code> to ask again; if this stays, run pullgate doctor on the host.")
 		return ResNothing, a.save(st)
 	}
 	// The code works once.
@@ -1407,7 +1407,7 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, p pending, wh
 			a.removeKey(q.Name, q.KeyHash)
 		}
 		a.Log.Warn("not added: the request is not the one of the question", "name", q.Name, "err", err)
-		again := "The request is looked at again (send /add)."
+		again := "The request is looked at again (send <code>/add</code>)."
 		if a.FromTelegram(q.Path) {
 			// A request from the chat is asked once.
 			a.removeTelegram(q.Path, q.SHA256)
@@ -1447,7 +1447,7 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, p pending, wh
 			if q.KeyMade {
 				a.removeKey(q.Name, q.KeyHash)
 			}
-			again := "Send /add to ask again."
+			again := "Send <code>/add</code> to ask again."
 			if a.FromTelegram(q.Path) {
 				a.removeTelegram(q.Path, q.SHA256)
 				again = "The request from the chat is removed; send it again to ask again."
@@ -1474,11 +1474,11 @@ func (a *Adder) apply(ctx context.Context, st *State, q *Question, p pending, wh
 		}
 		st.Failed[q.Name] = Mark{SHA256: q.SHA256, Why: err.Error(), At: a.now()}
 		a.Log.Error("add failed", "name", q.Name, "err", err)
-		fix := "Fix it, then send /add to ask again."
+		fix := "Fix it, then send <code>/add</code> to ask again."
 		if _, cerr := os.Lstat(filepath.Join(a.ConfigDir, q.Name+".toml")); cerr == nil {
 			// A late step failed: the instance is partly there, and a
 			// new /add refuses its name.
-			fix = "Some steps were done: " + message.Code(filepath.Join(a.ConfigDir, q.Name+".toml")) + " exists. Fix: as root, run <code>pullgate doctor</code> and fix what it says, or remove the instance by hand (its config, units, users and folders), then send /add."
+			fix = "Some steps were done: " + message.Code(filepath.Join(a.ConfigDir, q.Name+".toml")) + " exists. Fix: as root, run <code>pullgate doctor</code> and fix what it says, or remove the instance by hand (its config, units, users and folders), then send <code>/add</code>."
 		}
 		a.reply(q, "❌ <b>"+esc(q.Name)+"</b> was not added (Apply by <b>"+esc(who)+"</b>): "+message.Reason(err.Error())+"\n"+fix)
 		return ResFailed, a.save(st)

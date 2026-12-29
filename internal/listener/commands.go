@@ -41,8 +41,9 @@ type botCommand struct {
 	// Menu is the plain-text description in the menu, 1 to 256
 	// characters. A tap on a menu entry sends the command without an
 	// instance (in a group with the bot's name, which withoutName takes
-	// off), so a command that needs NAME says so; without NAME it answers
-	// with the list of instances.
+	// off), so a command that takes NAME says so; without NAME, /pause,
+	// /resume and /ask_again work when there is only one instance, and
+	// answer with the list of instances when there are more.
 	Menu string
 }
 
@@ -54,14 +55,14 @@ var commands = []botCommand{
 		Help: []string{"<code>/status</code> or <code>/status NAME</code>: the mode, the applied commit, the open question, paused or not"},
 		Menu: "The mode, the applied commit, the open question: /status or /status NAME"},
 	{Name: "pause", Do: spool.RequestPause,
-		Help: []string{"<code>/pause NAME</code>: stop the instance"},
-		Menu: "Stop an instance: /pause NAME"},
+		Help: []string{"<code>/pause NAME</code>: stop the instance; with only one instance, <code>/pause</code> is enough"},
+		Menu: "Stop an instance: /pause NAME (with only one: /pause)"},
 	{Name: "resume", Do: spool.RequestResume,
-		Help: []string{"<code>/resume NAME</code>: go on after a <code>/pause</code>; any other pause needs root"},
-		Menu: "Go on after /pause: /resume NAME"},
+		Help: []string{"<code>/resume NAME</code>: go on after a <code>/pause</code>; any other pause needs root; with only one instance, <code>/resume</code> is enough"},
+		Menu: "Go on after /pause: /resume NAME (with only one instance: /resume)"},
 	{Name: "ask_again", Aliases: []string{"ask-again"}, Do: spool.RequestAskAgain,
-		Help: []string{"<code>/ask_again NAME</code>: ask again about a question that expired or was lost"},
-		Menu: "Ask again about a question that expired or was lost: /ask_again NAME"},
+		Help: []string{"<code>/ask_again NAME</code>: ask again about a question that expired or was lost; with only one instance, <code>/ask_again</code> is enough"},
+		Menu: "Ask again about a question that expired or was lost: /ask_again NAME (with only one instance: /ask_again)"},
 	{Name: "doctor", Do: spool.RequestDoctor,
 		Help: []string{"<code>/doctor</code> or <code>/doctor NAME</code>: the checks of <code>pullgate doctor</code> that need no secret; the problems and how to fix them"},
 		Menu: "Check the setup of the host: /doctor or /doctor NAME"},

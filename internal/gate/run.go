@@ -239,8 +239,13 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 			return "", err
 		}
 	}
-	// Resume before pause: when both came, the pause wins (fail closed).
-	if requests.Resume > 0 {
+	// When both came, the pause wins (fail closed): the resume is not done,
+	// so a pause that is there is never lifted and made again. The one
+	// answer is the answer to /pause, also right after an earlier one.
+	switch {
+	case requests.Resume > 0 && requests.Pause > 0:
+		st.PauseNote = time.Time{}
+	case requests.Resume > 0:
 		e.resumeRequest(st)
 		paused = e.Dir.Paused()
 	}

@@ -539,7 +539,7 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 			// next request. Other approvals were removed already: their
 			// question is gone with this one.
 			if requests > 0 && err == nil {
-				u.notice("The update ran, so the /update sent with it was not handled. Send <code>/update</code> again.")
+				u.notice("The update ran, so the <code>/update</code> sent with it was not handled. Send <code>/update</code> again.")
 			}
 			return res, err
 		}
@@ -553,7 +553,7 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 			u.Log.Info("an /update request less than a minute after the last one, dropped")
 			if d := now.Sub(st.CheckNote); d >= CheckInterval || d <= -CheckInterval {
 				st.CheckNote = now
-				u.notice("A look for a new release ran less than a minute ago, so this /update was dropped.")
+				u.notice("A look for a new release ran less than a minute ago, so this <code>/update</code> was dropped.")
 			}
 			return ResNothing, u.save(st)
 		}

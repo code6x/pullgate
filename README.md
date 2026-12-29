@@ -334,8 +334,9 @@ BotFather for other chats is not changed. If Telegram refuses (for example
 once and goes on; send `/help` once and restart `pullgate-listen.service`
 to get the menu. If `chat_id` is a group, every member of the group sees
 the menu, but only the taps and commands of an `[[approver]]` count. A tap
-on a menu entry sends the command without an instance: a command that
-needs NAME, such as `/pause`, then answers with the list of instances.
+on a menu entry sends the command without an instance. If the host has only
+one instance, `/pause`, `/resume` and `/ask_again` then mean that one. With
+two or more instances, they answer with the list of instances.
 
 **In a group**, Telegram adds the bot's name to a command from the menu:
 `/check@my_pullgate_bot`. This works as `/check`, for every command, and
@@ -343,7 +344,9 @@ you can add an instance: `/check@my_pullgate_bot NAME`. A command with the
 name of another bot gets no answer. With only one bot in the group, you can
 also type the command without the bot's name; when the bot does not see it,
 reply to a message of the bot. With two pullgate bots in one group, always
-use the name, so that only that bot takes the command.
+use the name, so that only that bot takes the command. This matters most on a
+host with one instance: there a `/pause` or `/resume` without a name works at
+once, also when Telegram gives it only to the bot of the other host.
 
 The listener asks Telegram for its own name at its start. If that fails, it
 logs it once and tries again, at most once a minute. Until then, a command
@@ -387,6 +390,11 @@ usual Apply question, or "No new commit (the applied commit is …)", or
 
 ## Status and pause: `/status`, `/pause`, `/resume`, `/ask_again`
 
+If the host has only one instance, you can leave NAME out of `/pause`,
+`/resume` and `/ask_again`: one tap in the menu is enough. The answer names
+the instance. A wrong NAME does nothing, also then. So `/pause because it is
+late` does not pause.
+
 - `/status` (all instances) or `/status NAME`: the mode, the applied
   commit, the last tip, the open question, the last decision (Apply or
   Skip, who decided, and when), paused or not and why, broken or not. It changes nothing. At most one answer per instance a minute.
@@ -396,7 +404,10 @@ usual Apply question, or "No new commit (the applied commit is …)", or
   sent to the host.
 
 - `/resume NAME`: lifts a pause that `/pause` set. Whoever holds the bot
-  token can do that too: if you suspect the token, pause as root. Any other pause (one
+  token can do that too: if you suspect the token, pause as root. **In `auto`
+  mode, `/resume` can apply a waiting commit at once, without a tap.** If you
+  tapped it by mistake, send `/pause NAME` (NAME is optional only when the
+  host has one instance). Any other pause (one
   that pullgate set itself after a cut-off apply, or one that root set)
   stays: run `pullgate status NAME --resume` as root.
 - `/ask_again NAME`: asks again about the newest commit, but only when its

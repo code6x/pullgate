@@ -399,7 +399,7 @@ func TestHelp(t *testing.T) {
 	if len(ms) != 1 || ms[0].Chat != chat || ms[0].ReplyTo == 0 {
 		t.Fatalf("want one reply: %+v", ms)
 	}
-	for _, want := range []string{"<code>/check</code>", "<code>/check NAME</code>", "<code>/help</code>", "<b>" + inst + "</b>", "<b>" + inst2 + "</b>", "Apply", "Skip", "--pause", "--resume", "--ask-again", "<code>/status</code>", "<code>/pause NAME</code>", "<code>/resume NAME</code>", "<code>/ask_again NAME</code>"} {
+	for _, want := range []string{"<code>/check</code>", "<code>/check NAME</code>", "<code>/help</code>", "<b>" + inst + "</b>", "<b>" + inst2 + "</b>", "Apply", "Skip", "--pause", "--resume", "--ask-again", "<code>/status</code>", "<code>/pause NAME</code>", "<code>/resume NAME</code>", "<code>/ask_again NAME</code>", "<code>/pause</code> is enough", "<code>/resume</code> is enough", "<code>/ask_again</code> is enough"} {
 		if !strings.Contains(ms[0].Text, want) {
 			t.Errorf("the help must hold %q:\n%s", want, ms[0].Text)
 		}
@@ -675,7 +675,7 @@ func TestResumeAndAskAgainCommands(t *testing.T) {
 	f := newL(t)
 	f.say(owner, chat, "/resume "+inst, false)
 	f.say(owner, chat, "/ask-again "+inst, false)
-	f.say(owner, chat, "/resume", false)               // needs a name
+	f.say(owner, chat, "/resume nope", false)          // a wrong name
 	f.say(owner, chat, "/ask-again "+inst+" x", false) // no more words
 	f.say(999, chat, "/resume "+inst, false)           // not the owner
 	r, bad, err := f.d.TakeRequests(os.Geteuid(), allowAll)
@@ -684,6 +684,181 @@ func TestResumeAndAskAgainCommands(t *testing.T) {
 	}
 	if ms := f.tg.Messages(); len(ms) != 4 {
 		t.Fatalf("want 2 answers and 2 usage replies, got %+v", ms)
+	}
+}
+
+// oneInstance are the commands that need no name when there is only one
+// instance, with what root then finds and how the answer starts
+// (code6x/pullgate#296).
+var oneInstance = []struct {
+	cmd  string
+	want spool.Requests
+	says string
+}{
+	{"/pause", spool.Requests{Pause: 1}, "Pausing"},
+	{"/resume", spool.Requests{Resume: 1}, "Asking to resume"},
+	{"/ask_again", spool.Requests{AskAgain: 1}, "Asking to ask again on"},
+	{"/ask-again", spool.Requests{AskAgain: 1}, "Asking to ask again on"},
+}
+
+func TestOneInstanceNeedsNoName(t *testing.T) {
+	for _, c := range oneInstance {
+		for _, at := range []string{"", "@" + faketg.BotName} {
+			f := newNamed(t)
+			f.say(owner, chat, c.cmd+at, false)
+			r, bad, err := f.d.TakeRequests(os.Geteuid(), func(_, by string) string {
+				if by != strconv.Itoa(owner) {
+					return "not the sender"
+				}
+				return ""
+			})
+			if r != c.want || len(bad) != 0 || err != nil {
+				t.Fatalf("%s%s: requests %+v %v %v", c.cmd, at, r, bad, err)
+			}
+			if ms := f.tg.Messages(); len(ms) != 1 || ms[0].Text != c.says+" <b>"+inst+"</b>…" {
+				t.Fatalf("%s%s: the answer must name the instance: %+v", c.cmd, at, ms)
+			}
+		}
+	}
+}
+
+func TestTwoInstancesNeedAName(t *testing.T) {
+	for _, c := range oneInstance {
+		f, d2 := newL2(t)
+		f.say(owner, chat, c.cmd, false)
+		if len(f.checkFiles()) != 0 || d2.HasCheck() {
+			t.Fatalf("%s: nothing is guessed", c.cmd)
+		}
+		ms := f.tg.Messages()
+		if len(ms) != 1 || !strings.HasPrefix(ms[0].Text, "Use <code>/") || strings.Contains(ms[0].Text, " or ") ||
+			!strings.Contains(ms[0].Text, "NAME is one of: "+inst+", "+inst2+".") {
+			t.Fatalf("%s: the answer must list the names: %+v", c.cmd, ms)
+		}
+	}
+}
+
+func TestOneInstanceKeepsAWrongName(t *testing.T) {
+	for _, c := range oneInstance {
+		for _, rest := range []string{" nope", " because it is late"} {
+			f := newL(t)
+			f.say(owner, chat, c.cmd+rest, false)
+			if len(f.checkFiles()) != 0 {
+				t.Fatalf("%s%s: a wrong name is never replaced", c.cmd, rest)
+			}
+			if ms := f.tg.Messages(); len(ms) != 1 || !strings.Contains(ms[0].Text, "NAME is one of: "+inst+".") {
+				t.Fatalf("%s%s: want the usage text: %+v", c.cmd, rest, ms)
+			}
+		}
+	}
+}
+
+func TestOneInstanceWithoutNameNotForOthers(t *testing.T) {
+	for _, c := range oneInstance {
+		f := newL(t)
+		f.say(999, chat, c.cmd, false)
+		f.say(owner, 999, c.cmd, false)
+		f.say(owner, chat, c.cmd, true)
+		if len(f.checkFiles()) != 0 || len(f.tg.Messages()) != 0 {
+			t.Fatalf("%s: others get no reply and write no request", c.cmd)
+		}
+	}
+}
+
+func TestOneInstanceWithoutNameKeepsTheGap(t *testing.T) {
+	for _, c := range oneInstance {
+		f := newL(t)
+		f.say(owner, chat, c.cmd, false)
+		if _, _, err := f.d.TakeRequests(os.Geteuid(), allowAll); err != nil {
+			t.Fatal(err)
+		}
+		// With and without the name it is the same command for the gap.
+		f.now = f.now.Add(RequestGap - time.Second)
+		f.say(owner, chat, c.cmd, false)
+		f.say(owner, chat, c.cmd+" "+inst, false)
+		if len(f.checkFiles()) != 0 {
+			t.Fatalf("%s: a second one within RequestGap must not write", c.cmd)
+		}
+		if ms := f.tg.Messages(); len(ms) != 3 || !strings.Contains(ms[1].Text, "a few seconds ago") {
+			t.Fatalf("%s: replies %+v", c.cmd, ms)
+		}
+		f.now = f.now.Add(time.Second)
+		f.say(owner, chat, c.cmd, false)
+		if r, _, _ := f.d.TakeRequests(os.Geteuid(), allowAll); r != c.want {
+			t.Fatalf("%s: after the gap it is written again: %+v", c.cmd, r)
+		}
+	}
+}
+
+// TestPauseAfterResumeIsWritten: a /resume ends the gap of /pause, for
+// every sender, so a /pause right after a /resume sent by mistake is not
+// dropped. The gap of a repeated /resume stays.
+func TestPauseAfterResumeIsWritten(t *testing.T) {
+	f := newL(t)
+	take := func() spool.Requests {
+		t.Helper()
+		r, bad, err := f.d.TakeRequests(os.Geteuid(), allowAll)
+		if len(bad) != 0 || err != nil {
+			t.Fatal(bad, err)
+		}
+		return r
+	}
+	for _, from := range []int64{owner, helper} {
+		f.say(from, chat, "/pause", false)
+	}
+	take()
+	f.say(owner, chat, "/resume", false)
+	take()
+	f.say(owner, chat, "/resume", false)
+	if r := take(); r != (spool.Requests{}) {
+		t.Fatalf("a second /resume within RequestGap must not write: %+v", r)
+	}
+	for _, from := range []int64{owner, helper} {
+		f.say(from, chat, "/pause", false)
+		if r := take(); r != (spool.Requests{Pause: 1}) {
+			t.Fatalf("/pause of %d after /resume: %+v", from, r)
+		}
+	}
+}
+
+// TestPauseLimitHoldsAcrossResume: a /resume ends the wait for /pause,
+// not the limit of new /pause files, and only for its own instance.
+func TestPauseLimitHoldsAcrossResume(t *testing.T) {
+	f, d2 := newL2(t)
+	take := func(d spool.Dirs) spool.Requests {
+		t.Helper()
+		r, bad, err := d.TakeRequests(os.Geteuid(), allowAll)
+		if len(bad) != 0 || err != nil {
+			t.Fatal(bad, err)
+		}
+		return r
+	}
+	f.say(owner, chat, "/pause "+inst2, false)
+	take(d2)
+	// Each with another approver: the limits of one sender stay out.
+	for i := range MaxPauseWakesPerMinute + 1 {
+		id := int64(1000 + i)
+		f.l.Cfg.Approvers = append(f.l.Cfg.Approvers, config.Approver{Name: "a" + strconv.Itoa(i), Channel: "telegram", ID: strconv.FormatInt(id, 10)})
+		f.say(id, chat, "/pause "+inst, false)
+		want := spool.Requests{Pause: 1}
+		if i == MaxPauseWakesPerMinute {
+			want = spool.Requests{}
+		}
+		if r := take(f.d); r != want {
+			t.Fatalf("pause %d: %+v", i+1, r)
+		}
+		if i < MaxPauseWakesPerMinute {
+			f.say(id, chat, "/resume "+inst, false)
+			if r := take(f.d); r != (spool.Requests{Resume: 1}) {
+				t.Fatalf("resume %d: %+v", i+1, r)
+			}
+		}
+	}
+	if ms := f.tg.Messages(); !strings.Contains(ms[len(ms)-1].Text, "not sent") {
+		t.Fatalf("the last reply: %q", ms[len(ms)-1].Text)
+	}
+	f.say(owner, chat, "/pause "+inst2, false)
+	if ms := f.tg.Messages(); take(d2) != (spool.Requests{}) || !strings.Contains(ms[len(ms)-1].Text, "a few seconds ago") {
+		t.Fatalf("the other instance keeps its wait: %q", ms[len(ms)-1].Text)
 	}
 }
 

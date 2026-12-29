@@ -202,7 +202,7 @@ func (u *Updater) checkRelease(ctx context.Context) found {
 			// The error can have its own way to fix it.
 			why, _, _ := strings.Cut(plugin.CleanReason(err.Error()), ". Fix: ")
 			f.ByHand = "pullgate " + message.Code(ver) + " is out. Installed: " + message.Code(u.Version) + ".\n" +
-				"/update does not install it: " + message.Code(why) + ".\n" +
+				"<code>/update</code> does not install it: " + message.Code(why) + ".\n" +
 				"To install it, " + byHand(ver) + ".\n" +
 				"Release notes: " + releaseURL(ver)
 		}

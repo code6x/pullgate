@@ -3,6 +3,7 @@ package gate
 import (
 	"fmt"
 	"io"
+	"time"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/sink"
@@ -43,6 +44,11 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 	if f.Resume {
 		if err := e.Dir.Resume(); err != nil {
 			return err
+		}
+		if !st.PauseNote.IsZero() {
+			// The next /pause gets its answer, also within a minute.
+			st.PauseNote = time.Time{}
+			changed = true
 		}
 		if st.InProgress != nil {
 			cut = st.InProgress
