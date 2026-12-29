@@ -168,9 +168,9 @@ func TestAskAgainNewAndOldName(t *testing.T) {
 		if r != (spool.Requests{AskAgain: 1}) || len(bad) != 0 || err != nil {
 			t.Fatalf("%s: requests %+v %v %v", name, r, bad, err)
 		}
-		f.say(owner, chat, name, false) // needs a name
+		f.say(owner, chat, name+" nope", false) // a wrong name
 		ms := f.tg.Messages()
-		if len(ms) != 2 || !strings.Contains(ms[0].Text, "Asking to ask again on") || !strings.Contains(ms[1].Text, "<code>/ask_again NAME</code>") {
+		if len(ms) != 2 || !strings.Contains(ms[0].Text, "Asking to ask again on") || !strings.Contains(ms[1].Text, "<code>/ask_again</code> or <code>/ask_again NAME</code>") {
 			t.Fatalf("%s: replies %+v", name, ms)
 		}
 		f.say(999, chat, name+" "+inst, false) // not the owner

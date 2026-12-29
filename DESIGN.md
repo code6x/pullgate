@@ -857,13 +857,22 @@ nothing.
 **`/status` and `/pause`** (code6x/pullgate#32). The same checks of the
 sender, the chat and the edit hold, as for `/check`. The text is `/status`
 (every instance), `/status NAME`, or `/pause NAME` (more words after NAME
-are allowed and dropped: the reason never reaches root). The listener
+are allowed and dropped: the reason never reaches root). When `instances`
+holds exactly one name, `/pause` alone means that instance (as `/resume` and
+`/ask_again` below): the menu sends a command without a name, and the safety
+stop must work with one tap. With two or more, nothing is guessed: the
+command writes nothing and gets the usage text with the list. A word after
+the command is always read as NAME, so a wrong one is never replaced by the
+only instance (`/pause because it is late` writes nothing). The answer names
+the instance. The listener
 writes a request file in the check directory: `status` or `pause`, with
 the command and the approver's ID in it (as `check/request`), and nothing
 else from the message. The
 same command for the same instance from the same sender within a minute
 writes nothing, and gets "asked less than a minute ago" (as does a
-request over the limit of section 8). Root
+request over the limit of section 8). One exception: a `/resume` that is
+written ends this wait for `/pause` of that instance, for every sender, so a
+`/pause` right after a mistaken `/resume` is not dropped. Root
 takes the requests in its run, as check requests (owned by the listener,
 a regular file, the exact form, an approver of the instance; any other
 file is removed and does nothing):
@@ -907,7 +916,8 @@ saves `doctor_at` at once, also when the instance is paused or off, so the
 limit holds then too. The normal run goes on after it, as after `/status`.
 
 **`/resume NAME` and `/ask_again NAME`** (code6x/pullgate#33) go the same
-way, with request files `resume` and `ask-again`. They are limited, so
+way, with request files `resume` and `ask-again`. With exactly one instance,
+they work without NAME, as `/pause`. They are limited, so
 that they cannot undo a safety stop:
 
 - `resume`: root lifts the pause only if the pause file is one that
@@ -1016,7 +1026,8 @@ never stops the listener; the next start tries again. The menu shows only
 names and fixed texts; it holds no instance name and nothing of the host.
 A tap on a menu entry sends the command without an instance (in a group
 with the bot's name, above), so the text of a command that needs NAME says
-so, and without NAME it answers with the list of instances.
+so. Without NAME, `/pause`, `/resume` and `/ask_again` work when there is
+only one instance; with two or more they answer with the list of instances.
 
 The command to ask again is `/ask_again`, as Telegram allows no `-` in a
 command name. `/ask-again` stays as an alias that is never shown. The
@@ -4962,7 +4973,9 @@ channel reads, and an inbox that the channel writes and root reads.
   a drift notice, section 25) is one more command of the list. `/host` is
   `_host/check/request` with the command `host`, only from the first
   channel (section 32). A command
-  without a name is a file in every instance's folder; root checks the
+  without a name is a file in every instance's folder (`pause`, `resume` and
+  `ask_again` may come without a name only when `instances` holds exactly
+  one); root checks the
   approvers in each run and drops the file where none of them is in the
   subset. A later request of the same command adds its approver to the
   file that root has not read yet; it never replaces the ones there. The channel may leave out an approver it knows root will

@@ -16,6 +16,7 @@ import (
 	"html"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -896,20 +897,22 @@ func firstWord(s string) string {
 
 // request writes a status or pause request. Like /check, the file holds
 // no data from the message but the command and the approver who sent it:
-// root checks the approver, reads its own state and acts.
+// root checks the approver, reads its own state and acts. With only one
+// instance, /pause, /resume and /ask_again without a name mean that one.
+// A name that is wrong is never replaced.
 func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botCommand) {
 	kind := c.Do
 	f := strings.Fields(m.Text)
 	var names []string
 	switch {
-	case (kind == spool.RequestStatus || kind == spool.RequestDoctor) && len(f) == 1:
+	case len(f) == 1 && (kind == spool.RequestStatus || kind == spool.RequestDoctor || len(l.Cfg.Instances) == 1):
 		names = slices.Clone(l.Cfg.Instances)
 	case len(f) >= 2 && slices.Contains(l.Cfg.Instances, f[1]) && (kind == spool.RequestPause || len(f) == 2):
 		names = []string{f[1]}
 	default:
 		l.Log.Info("message ignored", "reason", "bad "+kind+" arguments", "from", fromID(m))
 		use := "<code>/" + c.Name + "</code> or <code>/" + c.Name + " NAME</code>"
-		if kind != spool.RequestStatus && kind != spool.RequestDoctor {
+		if kind != spool.RequestStatus && kind != spool.RequestDoctor && len(l.Cfg.Instances) != 1 {
 			use = "<code>/" + c.Name + " NAME</code>"
 		}
 		l.sendReply(ctx, m, "Use "+use+". NAME is one of: "+html.EscapeString(strings.Join(l.Cfg.Instances, ", "))+".")
@@ -941,6 +944,14 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 			continue
 		}
 		l.lastCheck[key] = now
+		if kind == spool.RequestResume {
+			// A /pause after a /resume is a new one, also within the gap
+			// and from any sender: the safety stop must not be dropped.
+			// Its own count of new files still holds.
+			maps.DeleteFunc(l.lastCheck, func(k string, _ time.Time) bool {
+				return strings.HasPrefix(k, spool.RequestPause+":"+n+":")
+			})
+		}
 		ok = append(ok, n)
 	}
 	l.Log.Info(kind+" request taken", "instances", ok)
