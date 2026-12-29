@@ -343,6 +343,9 @@ instances:
 		}
 		told := false
 		for _, f := range files {
+			if ctx.Err() != nil {
+				return // the files stay, and the next start sends them
+			}
 			if f.Err != nil {
 				if err := d.Done(f.Name); err != nil {
 					// Not removed: say nothing to the owner, or every
@@ -369,6 +372,9 @@ instances:
 			case errors.Is(err, errDropped):
 			case errors.As(err, &ae) && ae.Permanent():
 				l.Log.Warn("telegram refused a message, dropped", "instance", inst, "kind", f.Message.Kind, "err", err)
+			case ctx.Err() != nil:
+				l.Log.Info("pullgate stops, so a message was not sent; the next start sends it", "instance", inst, "kind", f.Message.Kind)
+				return
 			case f.Age > 24*time.Hour:
 				// "failed" is for a message that no chat got. For a
 				// question, delivered holds only its "expired" notice.
@@ -661,12 +667,48 @@ func (l *Listener) send(ctx context.Context, inst, file string, m spool.Message)
 	}
 }
 
+// stopGrace is how long the update in work may go on after a stop signal:
+// less than the 10 seconds that the agent of macOS waits.
+const stopGrace = 5 * time.Second
+
+var errStopped = errors.New("pullgate stopped, and Telegram did not answer in " + stopGrace.String())
+
+// outlive returns a context that ends d after parent ends, not at once.
+func outlive(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(context.WithoutCancel(parent))
+	stop := context.AfterFunc(parent, func() {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			cancel(errStopped)
+		case <-ctx.Done():
+		}
+	})
+	return ctx, func() { stop(); cancel(nil) }
+}
+
+// cut reports whether a call failed only because pullgate stops, so that it
+// is no problem to log. The end of stopGrace is one, and so is an answer of
+// Telegram that refuses the call.
+func cut(ctx context.Context, err error) bool {
+	var ae *telegram.APIError
+	return ctx.Err() != nil && !errors.Is(context.Cause(ctx), errStopped) && !errors.As(err, &ae)
+}
+
 // Update handles one update: only a valid tap or /check of the owner
 // counts. An update with an ID below the offset was handled before and is
-// ignored.
+// ignored. A stop (a restart) in this moment does not cut it: the decision
+// is written and counts, so the approver must see that it was taken. After
+// a stop no update begins.
 func (l *Listener) Update(ctx context.Context, u telegram.Update) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if ctx.Err() != nil {
+		return // not handled: Telegram gives it again after the start
+	}
+	ctx, cancel := outlive(ctx, stopGrace)
+	defer cancel()
 	if slices.Contains(l.st.Seen, u.UpdateID) {
 		l.Log.Info("update ignored", "reason", "an update that was handled before", "update", u.UpdateID)
 		return
@@ -724,6 +766,11 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 		return
 	}
 	q.Code = "" // a second tap does nothing
+	// Save now: after a kill during the calls below, the same tap must not
+	// write a second decision (root would ignore it).
+	if err := l.save(); err != nil {
+		l.Log.Error("save the listener state", "err", err)
+	}
 	if l.decidedBy == nil {
 		l.decidedBy = map[string]string{}
 	}
@@ -743,9 +790,9 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 		note, answer = "Skipped"+by+".", "Skipped."
 	}
 	l.Log.Info("tap taken", "instance", q.Instance, "question", q.ID, "action", action, "approver", who.Name)
-	q.Text = q.Text + "\n\n<b>" + note + "</b>"
+	text := q.Text + "\n\n<b>" + note + "</b>"
 	// Every copy: the first tap wins, and no copy keeps its buttons.
-	if err := l.editAll(ctx, l.copies(q.MsgID, q.TextHash, q.Copies), q.Text, ""); err != nil {
+	if err := l.editAll(ctx, l.copies(q.MsgID, q.TextHash, q.Copies), text, ""); err != nil {
 		l.Log.Warn("edit the question", "err", err)
 	}
 }

@@ -135,14 +135,14 @@ func (l *Listener) askName(ctx context.Context) {
 		return
 	}
 	l.nameAt = now
-	ctx, cancel := context.WithTimeout(ctx, nameTimeout)
+	call, cancel := context.WithTimeout(ctx, nameTimeout)
 	defer cancel()
-	me, err := l.TG.GetMe(ctx)
+	me, err := l.TG.GetMe(call)
 	if err == nil && me.Username == "" {
 		err = errors.New("telegram getMe: the answer has no username")
 	}
 	if err != nil {
-		if first {
+		if first && !cut(ctx, err) {
 			l.Log.Warn("ask Telegram for the bot's own name; until it is known, a command with a name (/check@NAME, as the menu sends it in a group) is refused. pullgate tries again at most once a minute and logs only this first failure. Fix: until then, type the command without @NAME. With a second pullgate bot in the group, run pullgate status NAME on the host instead, because the other bot could take the command", "err", err)
 		}
 		return
@@ -207,6 +207,7 @@ const MenuTimeout = 30 * time.Second
 // set by hand in BotFather) is left alone. A failure is logged and never
 // stops the listener; the next start tries again.
 func (l *Listener) setMenu(ctx context.Context) {
+	stop := ctx
 	ctx, cancel := context.WithTimeout(ctx, MenuTimeout)
 	defer cancel()
 	want := l.menu()
@@ -215,6 +216,9 @@ func (l *Listener) setMenu(ctx context.Context) {
 	for _, chat := range l.recipients(spool.HostName, nil) { // every approver of the channel
 		have, err := l.TG.GetMyCommands(ctx, chat)
 		if err != nil {
+			if cut(stop, err) {
+				return // the next start sets the menu
+			}
 			l.Log.Warn("read the command menu of the chat; the menu is not set. pullgate tries again at the next start. Fix: if it says \"chat not found\", send /help to the bot once from the chat", "chat", chat, "err", err)
 			continue
 		}
@@ -223,6 +227,9 @@ func (l *Listener) setMenu(ctx context.Context) {
 			continue
 		}
 		if err := l.TG.SetMyCommands(ctx, chat, want); err != nil {
+			if cut(stop, err) {
+				return
+			}
 			l.Log.Warn("set the command menu of the chat; the menu is not set. pullgate tries again at the next start. Fix: if it says \"chat not found\", send /help to the bot once from the chat", "chat", chat, "err", err)
 			continue
 		}

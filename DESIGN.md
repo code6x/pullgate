@@ -827,19 +827,27 @@ these hold, else it answers "This question is closed." and writes nothing:
 
 Then it writes the decision with `from.id` as `approver`, edits the
 question with the name of that `[[approver]]` ("Apply tapped by NAME.
-Waiting for the host." or "Skipped by NAME."), and answers the tap. It
-keeps the name in memory (not in its state file, which an older
+Waiting for the host." or "Skipped by NAME."), and answers the tap. The
+listener keeps the name in memory (not in its state file, which an older
 pullgate must still read), so a later tap of an approver of the channel
 on that message is answered "Already decided by NAME." until the
 listener restarts; anyone else gets "This question is closed.". The name
 is of the tap that the channel took: when root refuses that decision,
-root's reply says so. A
-question that root closed (an edit from the outbox) has no name in the
-channel, and a late tap on it gets "This question is closed.". Root checks every decision again (section 30, "Root
-checks every decision"): a decision of an approver outside the
+root's reply says so. A question that root closed (an edit from the
+outbox) has no name in the channel, and a late tap on it gets "This
+question is closed.". Root checks every decision again (section 30,
+"Root checks every decision"): a decision of an approver outside the
 `approvers` of the instance is refused, logged, and writes nothing; the
 question stays open in root's state, and root replies to it with the
 reason and the command that asks again.
+
+**A stop** (a restart) does not cut the update in work: its calls to
+Telegram get 5 more seconds, so the approver sees that a tap or a command
+was taken. No other update of the batch is handled, and no other file of
+the outbox is sent: both come again after the start. A decision about a
+question is saved, with the state, before these calls, so a kill does not
+write it twice. A request (`/check`, a re-apply or a reboot tap) can come
+twice after a kill: root then only answers or asks again.
 
 **A tap on a drift notice** (section 25). The data of the button is the
 fixed `reapply`. The listener accepts it with the checks of a question
