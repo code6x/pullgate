@@ -73,6 +73,7 @@ var riskyKeys = []struct{ name, add, other, want string }{
 const dataVolume = "volumes:\n  data: {}\n"
 
 func TestComposeWarnsForEveryFile(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, twoFiles)
 	for _, c := range riskyKeys {
 		for _, place := range []string{"the first file", "the last file"} {
@@ -99,6 +100,7 @@ func TestComposeWarnsForEveryFile(t *testing.T) {
 }
 
 func TestComposeWarnsForEveryBase(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	for _, c := range riskyKeys {
 		t.Run(c.name, func(t *testing.T) {
@@ -117,6 +119,7 @@ func TestComposeWarnsForEveryBase(t *testing.T) {
 // TestComposeTopLevelOfEveryFile: a volume that binds a host path, and the
 // host network, also when a later file has the same name.
 func TestComposeTopLevelOfEveryFile(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, twoFiles)
 	services := compose(web(d1) + "    volumes: [\"data:/data\"]\n")
 	prod := compose("  web:\n    restart: always\n") + "volumes:\n  data:\n    driver_opts: {type: none}\nnetworks:\n  host: {}\n  n: {}\n"
@@ -133,6 +136,7 @@ func TestComposeTopLevelOfEveryFile(t *testing.T) {
 
 // TestComposeChangeInAnEarlierFile: any key that a later file sets too.
 func TestComposeChangeInAnEarlierFile(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, twoFiles)
 	prod := compose("  web:\n    image: example/app:2@sha256:" + d2 + "\n    ports: [\"80:80\"]\n    environment: {A: \"1\"}\n")
 	files := func(digest, more string) map[string]string {
@@ -151,6 +155,7 @@ func TestComposeChangeInAnEarlierFile(t *testing.T) {
 }
 
 func TestComposeEveryImageIsPinned(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, twoFiles)
 	ok := "example/app@sha256:" + d1
 	for name, files := range map[string]map[string]string{
@@ -205,6 +210,7 @@ func TestComposeEveryImageIsPinned(t *testing.T) {
 // pinned. The question, the cosign check and the report name the image
 // that docker compose runs: of web, the base of the first file.
 func TestComposeImageThatRuns(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, twoFiles+"verify = \"key\"\nverify_key = \"cosign.pub\"\n")
 	write(t, filepath.Join(filepath.Dir(h.settings), "cosign.pub"), "k\n", 0o644)
 	files := map[string]string{
@@ -219,6 +225,7 @@ func TestComposeImageThatRuns(t *testing.T) {
 // TestComposeYAMLThatHides: YAML that the recipe and compose could read in
 // different ways is refused.
 func TestComposeYAMLThatHides(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	for name, c := range map[string][2]string{
 		"a key twice in a merge": {compose(web(d1) + "    <<: {init: true, init: false}\n"), "the key 'init' is set twice"},
@@ -243,6 +250,7 @@ func TestComposeYAMLThatHides(t *testing.T) {
 // TestComposeNormalFilesPass: common shapes of two files still pass, with
 // no warning for what is not risky.
 func TestComposeNormalFilesPass(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, twoFiles)
 	files := func(d string) map[string]string {
 		return map[string]string{
@@ -265,6 +273,7 @@ func TestComposeNormalFilesPass(t *testing.T) {
 // TestComposeNumbersAreText: YAML readers do not agree on some plain
 // values, so the summary compares the text.
 func TestComposeNumbersAreText(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	for _, c := range [][3]string{
 		{"    ports: [80]\n", "    ports: [1:20]\n", "~ web: changed ports"},
@@ -281,6 +290,7 @@ func TestComposeNumbersAreText(t *testing.T) {
 
 // TestComposeTextIsNoNumber: quotes around plain text change nothing.
 func TestComposeTextIsNoNumber(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	files := func(v string) map[string]string {
 		return map[string]string{"compose.yaml": compose(web(d1) + "    environment: {L: " + v + "}\n")}
@@ -292,6 +302,7 @@ func TestComposeTextIsNoNumber(t *testing.T) {
 
 // TestComposeMergeBomb: merges of merges are refused before they grow.
 func TestComposeMergeBomb(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "model_check = false\n")
 	s := "x-0: &a0 {k: 1}\n"
 	for i := 1; i < 12; i++ {
@@ -318,6 +329,7 @@ func TestComposeMergeBomb(t *testing.T) {
 // TestComposeKeysThatLookLikeBooleans: a mapping with such keys next to
 // others is a normal file.
 func TestComposeKeysThatLookLikeBooleans(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, twoFiles)
 	files := func(v string) map[string]string {
 		return map[string]string{
@@ -332,6 +344,7 @@ func TestComposeKeysThatLookLikeBooleans(t *testing.T) {
 // applied files may break them. The question says so, and shows every
 // warning; the commit that repairs it can be asked.
 func TestComposeAppliedFilesThatCannotBeRead(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	worker := "  worker:\n    image: example/w@sha256:" + d2 + "\n"
 	now := map[string]string{"compose.yaml": compose(web(d1) + "    cap_add: [SYS_ADMIN]\n")}
@@ -358,6 +371,7 @@ func TestComposeAppliedFilesThatCannotBeRead(t *testing.T) {
 }
 
 func TestComposeHostNetworkOfAService(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	project := func(nets, add string) map[string]string {
 		return map[string]string{"compose.yaml": compose(web(d1)+add) + "networks:\n  " + nets + "\n"}
@@ -380,6 +394,7 @@ func TestComposeHostNetworkOfAService(t *testing.T) {
 // TestComposeLongNames: root cuts a line of the summary at 200 characters.
 // What matters must come before that.
 func TestComposeLongNames(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "model_check = false\n")
 	long := strings.Repeat("a", 230)
 	img := func(d, more string) map[string]string {
@@ -413,6 +428,7 @@ func TestComposeLongNames(t *testing.T) {
 // TestComposeWorstWarningsFirst: the question shows 10 warnings, so
 // harmless ones must not push out the worst.
 func TestComposeWorstWarningsFirst(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	mounts := func(n int, path string) string {
 		s := "    volumes:\n"
@@ -472,6 +488,7 @@ func TestComposeWorstWarningsFirst(t *testing.T) {
 // TestComposeTopLevelOfAnUnchangedService: a volume or a network of a
 // service that did not change becomes the host's, next to many warnings.
 func TestComposeTopLevelOfAnUnchangedService(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	project := func(more, top string) map[string]string {
 		return map[string]string{"compose.yaml": compose(web(d1)+"    volumes: [\"data:/data\"]\n"+more) + top}
@@ -495,6 +512,7 @@ func TestComposeTopLevelOfAnUnchangedService(t *testing.T) {
 // TestComposeOverlayVolume: the folders of an overlay are in its options,
 // also when two files give a part each. No other option is shown.
 func TestComposeOverlayVolume(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, twoFiles)
 	for _, c := range [][3]string{
 		{"type: overlay, o: \"lowerdir=/etc,upperdir=/srv/u\"", "device: overlay", "WARN: service web: the volume data binds the host path /etc\n"},
@@ -521,6 +539,7 @@ func TestComposeOverlayVolume(t *testing.T) {
 }
 
 func TestComposeWindowsPaths(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	for _, v := range []string{`"c:/../../..:/host"`, `"c:data:/host"`, `"c:/data:ro"`, `"C:\\x:/host"`, `"\\\\srv\\x:/host"`, `{type: volume, source: "c:/etc", target: /e}`, `{type: bind, source: "c:x", target: /e}`, `"a\\b:/host"`} {
 		out, code := h.run("check", map[string]string{"PULLGATE_TREE": h.tree(map[string]string{"compose.yaml": compose(web(d1) + "    volumes: [" + v + "]\n")})})
@@ -538,6 +557,7 @@ func TestComposeWindowsPaths(t *testing.T) {
 // TestComposeNamesWithALineEnd: "$" in a Python pattern also matches
 // before a last line end.
 func TestComposeNamesWithALineEnd(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "model_check = false\n")
 	for _, f := range []string{
 		compose("  \"w\\n\":\n    image: example/w@sha256:" + d2 + "\n"),
@@ -551,6 +571,7 @@ func TestComposeNamesWithALineEnd(t *testing.T) {
 
 // TestComposeExternalNetworkWithAName: the name counts, not the key.
 func TestComposeExternalNetworkWithAName(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	files := map[string]string{"compose.yaml": compose(web(d1)+"    networks: [host]\n") + "networks:\n  host: {external: true, name: example-bridge}\n"}
 	if out := h.summaryOf(map[string]string{"compose.yaml": compose(web(d1))}, files, "compose.yaml"); strings.Contains(out, "WARN") {
@@ -560,6 +581,7 @@ func TestComposeExternalNetworkWithAName(t *testing.T) {
 
 // TestComposeLongPathsThatLookTheSame: a path that is cut is still counted.
 func TestComposeLongPathsThatLookTheSame(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	add := "    volumes:\n"
 	for i := range 12 {
@@ -591,6 +613,7 @@ var hiddenVolumes = []struct {
 // TestComposeVolumeOptionsHideNothing: each case in one file, joined from
 // two files in both orders, through extends, and on the old side.
 func TestComposeVolumeOptionsHideNothing(t *testing.T) {
+	t.Parallel()
 	const use = "    volumes: [\"data:/d\"]\n"
 	vol := func(opts string) string { return "volumes:\n  data: {driver_opts: {" + opts + "}}\n" }
 	for _, c := range hiddenVolumes {
@@ -641,6 +664,7 @@ func TestComposeVolumeOptionsHideNothing(t *testing.T) {
 // TestComposeRelativeDevice: compose makes a relative device of a bind a
 // path in the project, where a symlink of the commit can lead anywhere.
 func TestComposeRelativeDevice(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, twoFiles)
 	for _, c := range [][2]string{
 		{"driver: local, driver_opts: {type: none, o: bind, device: ./sub/data}", "driver_opts: {}"},
@@ -663,6 +687,7 @@ func TestComposeRelativeDevice(t *testing.T) {
 // TestComposeVolumeReplacedByAnotherFile: a device in memory in one file and
 // a bind of a full path in the other is a normal pair.
 func TestComposeVolumeReplacedByAnotherFile(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, twoFiles)
 	memory, bind := "{driver_opts: {type: tmpfs, device: tmpfs, o: size=64m}}", "{driver_opts: {type: none, device: /srv/cache, o: bind}}"
 	for _, c := range [][2]string{{memory, bind}, {bind, memory}} {
@@ -678,6 +703,7 @@ func TestComposeVolumeReplacedByAnotherFile(t *testing.T) {
 // TestComposeSmallFileWithMuchWork: extends and aliases that would keep the
 // summary busy until its time is over.
 func TestComposeSmallFileWithMuchWork(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "model_check = false\n")
 	device := "x-o: &o {type: tmpfs, device: \"" + strings.Repeat("a", 300000) + "\"}\n" + compose(web(d1)) + "volumes:\n"
 	mounts := compose(web(d1) + "    volumes:\n" + strings.Repeat("      - /srv/a:/a\n", 2000))
@@ -720,6 +746,7 @@ func TestComposeManyNetworks(t *testing.T) {
 // TestComposeManyVolumeOptions: long options are refused before anything
 // walks them.
 func TestComposeManyVolumeOptions(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "model_check = false\n")
 	long := func(n int) string { return "\"lowerdir=" + strings.Repeat("/a:", n) + "/a\"" }
 	many := "x-o: &o {type: overlay, device: overlay, o: " + long(1300) + "}\n" + compose(web(d1)) + "volumes:\n"
@@ -735,6 +762,7 @@ func TestComposeManyVolumeOptions(t *testing.T) {
 
 // TestComposeLabelsDoNotHideAMount: device is only a label in memory.
 func TestComposeLabelsDoNotHideAMount(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	image, services, top := "    image: example/x@sha256:"+d2+"\n", "", "volumes:\n"
 	for i := range 11 {
@@ -758,6 +786,7 @@ func TestComposeLabelsDoNotHideAMount(t *testing.T) {
 // TestComposeVolumeOptionOnTheOldSide: a value that a warning did not show
 // before is a change when it changes, also next to one that stays.
 func TestComposeVolumeOptionOnTheOldSide(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	files := func(device, o string) map[string]string {
 		return map[string]string{"compose.yaml": compose(web(d1)+"    volumes: [\"data:/d\"]\n") + "volumes:\n  data: {driver_opts: {type: none, device: " + device + ", o: \"" + o + "\"}}\n"}
@@ -773,6 +802,7 @@ func TestComposeVolumeOptionOnTheOldSide(t *testing.T) {
 
 // TestComposeRealOverlayShowsNoDevice: the plain word overlay is no path.
 func TestComposeRealOverlayShowsNoDevice(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, twoFiles)
 	files := func(add string) map[string]string {
 		return map[string]string{
@@ -790,6 +820,7 @@ func TestComposeRealOverlayShowsNoDevice(t *testing.T) {
 // TestComposeTwoNamesOfOneVolume: Docker makes the volume once, with the
 // options of one of the two keys.
 func TestComposeTwoNamesOfOneVolume(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	const bind = "driver_opts: {type: none, o: bind, device: /etc}"
 	for name, top := range map[string]string{
@@ -855,6 +886,7 @@ func TestComposeTwoNamesOfOneVolume(t *testing.T) {
 }
 
 func TestComposeVolumeDriver(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	files := func(driver, add string) map[string]string {
 		return map[string]string{"compose.yaml": compose(web(d1)+add) + "volumes:\n  data: {driver: " + driver + ", driver_opts: {mountpoint: /etc}}\n"}
@@ -870,6 +902,7 @@ func TestComposeVolumeDriver(t *testing.T) {
 // TestComposeVolumeNameThatIsNoText: compose reads the key true as the
 // text "true"; the recipe refuses it, so both see the same name.
 func TestComposeVolumeNameThatIsNoText(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	f := compose(web(d1)+"    volumes: [\"true:/d\"]\n") + "volumes:\n  %s: {driver_opts: {type: none, o: bind, device: /etc}}\n"
 	out, code := h.run("check", map[string]string{"PULLGATE_TREE": h.tree(map[string]string{"compose.yaml": fmt.Sprintf(f, "true")})})

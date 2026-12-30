@@ -96,6 +96,7 @@ var siteSummary = &state.Summary{
 // with a secret in every place. The counts and the names of the tasks as
 // the repo writes them come into the summary, and no secret.
 func TestAnsibleSummaryHasNoSecret(t *testing.T) {
+	t.Parallel()
 	h := newAnsibleHost(t, "")
 	tree := h.tree(secretTree(t))
 	failed := func(dry string, ok int, name string) *state.Summary {
@@ -143,6 +144,7 @@ func TestAnsibleSummaryHasNoSecret(t *testing.T) {
 // TestAnsibleSummaryWithRealAnsible runs the same playbook with the
 // ansible-playbook of this host, when there is one.
 func TestAnsibleSummaryWithRealAnsible(t *testing.T) {
+	t.Parallel()
 	ap, err := exec.LookPath("ansible-playbook")
 	if err != nil {
 		t.Skip("no ansible-playbook on this host; TestAnsibleSummaryHasNoSecret uses its recorded output")
@@ -165,6 +167,7 @@ func TestAnsibleSummaryWithRealAnsible(t *testing.T) {
 // TestAnsibleSummaryNames: a name goes into the summary only as the YAML
 // files of the commit write it.
 func TestAnsibleSummaryNames(t *testing.T) {
+	t.Parallel()
 	h := newAnsibleHost(t, "")
 	long := strings.Repeat("ж", 150)
 	tree := h.tree(repo(map[string]string{
@@ -214,6 +217,7 @@ func TestAnsibleSummaryNames(t *testing.T) {
 // TestAnsibleSummaryOfTwoHosts: "...ignoring" belongs to the result
 // before it, so the real failure of the other host keeps its name.
 func TestAnsibleSummaryOfTwoHosts(t *testing.T) {
+	t.Parallel()
 	h := newAnsibleHost(t, "")
 	tree := h.tree(repo(map[string]string{"site.yml": "- hosts: all\n  tasks:\n    - {name: early, debug: }\n    - {name: both, debug: }\n"}))
 	got, _, _, code := h.applySummary(tree, map[string]string{"FAKE_RUN_RC": "2", "FAKE_RUN_OUT": h.logFile(
@@ -227,6 +231,7 @@ func TestAnsibleSummaryOfTwoHosts(t *testing.T) {
 // TestAnsibleSummaryOfAStoppedRun: the second playbook stops with no recap
 // of its own. The recap of the first one is not the end of the run.
 func TestAnsibleSummaryOfAStoppedRun(t *testing.T) {
+	t.Parallel()
 	h := newAnsibleHost(t, "")
 	tree := h.tree(repo(map[string]string{"site.yml": "- hosts: all\n  tasks:\n    - {name: one, debug: }\n    - {name: two, debug: }\n"}))
 	log := "PLAY [all] ****\nTASK [one] ****\nchanged: [a]\nPLAY RECAP ****\na : ok=1 changed=1 unreachable=0 failed=0 skipped=0\n" +
@@ -268,6 +273,7 @@ func TestAnsibleSummaryHostileNames(t *testing.T) {
 // TestAnsibleSummaryFitsTheLimits: many long names are cut to what root
 // takes; the counts stay.
 func TestAnsibleSummaryFitsTheLimits(t *testing.T) {
+	t.Parallel()
 	h := newAnsibleHost(t, "")
 	var yml, log strings.Builder
 	yml.WriteString("- hosts: all\n  tasks:\n")
@@ -292,6 +298,7 @@ func TestAnsibleSummaryFitsTheLimits(t *testing.T) {
 // that cannot be written, or an output that nobody can read, apply ends as
 // before.
 func TestAnsibleSummaryNeverChangesTheApply(t *testing.T) {
+	t.Parallel()
 	h := newAnsibleHost(t, "")
 	tree := h.tree(secretTree(t))
 	const dropped = "no summary: the names of the tasks, the output of ansible-playbook or the summary file could not be used. The apply is not changed."

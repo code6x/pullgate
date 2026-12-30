@@ -141,6 +141,7 @@ func img(digest string) map[string]string {
 }
 
 func TestBootcCheckRefuses(t *testing.T) {
+	t.Parallel()
 	cases := []struct{ name, file, extra, want string }{
 		{"no file", "", "", "the commit has no file bootc-image"},
 		{"two lines", osImage + "@sha256:" + d1 + "\n" + osImage + "@sha256:" + d2 + "\n", "", "must hold exactly one line"},
@@ -172,6 +173,7 @@ func TestBootcCheckRefuses(t *testing.T) {
 }
 
 func TestBootcCheckPassesAndNothingToApply(t *testing.T) {
+	t.Parallel()
 	b := newBootcHost(t, "")
 	newT, oldT := b.tree(img(d2)), b.tree(img(d1))
 	if out, code := b.run("check", map[string]string{"PULLGATE_TREE": newT}); code != 0 {
@@ -195,6 +197,7 @@ func TestBootcCheckPassesAndNothingToApply(t *testing.T) {
 }
 
 func TestBootcSummary(t *testing.T) {
+	t.Parallel()
 	b := newBootcHost(t, "allowed_images = [\""+osImage+"\", \"registry.example.com/example-org/other-os\"]\n")
 	out, code := b.run("summary", map[string]string{"PULLGATE_TREE": b.tree(img(d2)), "PULLGATE_OLD_TREE": b.tree(img(d1))})
 	if code != 0 || !strings.Contains(out, "digest: sha256:"+d1+" → sha256:"+d2) || strings.Contains(out, "WARN: ") ||
@@ -380,6 +383,7 @@ func TestBootcApply(t *testing.T) {
 // old image is the rollback deployment (no download), with no report
 // file; else it switches.
 func TestBootcRollback(t *testing.T) {
+	t.Parallel()
 	old := map[string]string{"PULLGATE_TREE": "", "PULLGATE_OLD_TREE": "", "PULLGATE_ROLLBACK": "1", "PULLGATE_REPORT_FILE": ""}
 	t.Run("bootc rollback", func(t *testing.T) {
 		b := newBootcHost(t, "")
@@ -503,6 +507,7 @@ func TestBootcHealth(t *testing.T) {
 }
 
 func TestBootcSetup(t *testing.T) {
+	t.Parallel()
 	b := newBootcHost(t, "")
 	run := func(env ...string) (string, int) {
 		cmd := exec.Command(filepath.Join(b.recipe, "setup"), "--settings", b.settings)
@@ -511,6 +516,9 @@ func TestBootcSetup(t *testing.T) {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			return string(out), ee.ExitCode()
+		}
+		if err != nil {
+			t.Fatal(err)
 		}
 		return string(out), 0
 	}
@@ -530,6 +538,7 @@ func TestBootcSetup(t *testing.T) {
 }
 
 func TestBootcFetch(t *testing.T) {
+	t.Parallel()
 	b := recipeTarball(t, "bootc")
 	rel := recipetest.New(t)
 	u := rel.Publish(version, "pullgate_"+version+"_recipe_bootc.tar.gz", b)

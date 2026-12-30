@@ -102,6 +102,7 @@ func deploy(name, image string) string {
 }
 
 func TestFluxCheckRefuses(t *testing.T) {
+	t.Parallel()
 	good := deploy("web", "example/app@sha256:"+d1)
 	cases := []struct {
 		name, kust, built string
@@ -219,6 +220,7 @@ func TestFluxCheckRefuses(t *testing.T) {
 }
 
 func TestFluxCheckPasses(t *testing.T) {
+	t.Parallel()
 	f := newFluxHost(t, "")
 	built := deploy("web", "example/app@sha256:"+d1) + "---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: other\nspec:\n  ref:\n    commit: " + sha1 + "\n---\napiVersion: source.toolkit.fluxcd.io/v1beta2\nkind: OCIRepository\nmetadata:\n  name: charts\nspec:\n  ref:\n    digest: sha256:" + d2 + "\n---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h\nspec:\n  chartRef:\n    kind: OCIRepository\n    name: charts\n---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: h2\nspec:\n  chart:\n    spec:\n      version: 1.2.3\n      sourceRef:\n        kind: HelmRepository\n        name: anywhere\n  values:\n    since: 2026-01-01\n---\napiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  name: k2\nspec:\n  path: ./x\n  sourceRef:\n    kind: GitRepository\n    name: other\n"
 	tree := f.fluxTree("Resources:\n- ../../base\n- web.yaml\ngenerators:\n- gen.yaml\ntransformers:\n- |\n  apiVersion: builtin\n  kind: PatchTransformer\n  metadata:\n    name: p\n  path: web.yaml\n", built, map[string]string{
@@ -256,6 +258,7 @@ func TestFluxCheckPasses(t *testing.T) {
 }
 
 func TestFluxCheckNothingToApply(t *testing.T) {
+	t.Parallel()
 	f := newFluxHost(t, "")
 	old := f.fluxTree("", deploy("web", "a")+"---\n"+deploy("db", "b"), nil)
 	same := f.fluxTree("# a comment\n", deploy("db", "b")+"---\n"+deploy("web", "a"), map[string]string{"README.md": "changed"})
@@ -289,6 +292,7 @@ func TestFluxCheckNothingToApply(t *testing.T) {
 }
 
 func TestFluxSummary(t *testing.T) {
+	t.Parallel()
 	f := newFluxHost(t, "")
 	secret := func(v string) string {
 		return "apiVersion: v1\nkind: Secret\nmetadata:\n  name: token\n  namespace: example\ndata:\n  key: " + v + "\n"
@@ -372,6 +376,7 @@ func (f *fhost) kustomizations(items ...string) {
 }
 
 func TestFluxApplyGated(t *testing.T) {
+	t.Parallel()
 	for name, c := range map[string]struct{ body, want string }{
 		"another source":               {gatedKs("apps", "./clusters/example", "other", ""), "does not use the GitRepository"},
 		"another path":                 {gatedKs("apps", "./clusters/other", "example-app", ""), "builds ./clusters/other"},
@@ -439,6 +444,7 @@ func TestFluxApplyGated(t *testing.T) {
 }
 
 func TestFluxApply(t *testing.T) {
+	t.Parallel()
 	f := newFluxHost(t, "")
 	f.gated()
 	report := filepath.Join(f.base, "report")
@@ -527,6 +533,7 @@ func TestFluxApply(t *testing.T) {
 }
 
 func TestFluxRollback(t *testing.T) {
+	t.Parallel()
 	f := newFluxHost(t, "")
 	f.gated()
 	old := f.fluxTree("", deploy("web", "a"), nil)
@@ -597,6 +604,7 @@ func TestFluxHealth(t *testing.T) {
 }
 
 func TestFluxSettings(t *testing.T) {
+	t.Parallel()
 	for name, extra := range map[string]string{
 		"no source":           "source = \"\"\n",
 		"a bad source":        "source = \"Example App\"\n",

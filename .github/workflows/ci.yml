@@ -55,7 +55,8 @@ jobs:
           if ! /usr/bin/python3 -c 'import yaml' || [ ! -x /usr/bin/sqlite3 ]; then
             sudo apt-get update && sudo apt-get install -y python3-yaml sqlite3
           fi
-      # contrib/recipes alone takes about 10 minutes with -race.
+      # contrib/recipes alone takes about 5 minutes with -race, and more on a
+      # slow runner. The default limit is 10 minutes.
       - run: go test -race -timeout 20m ./...
       - name: Build static binaries
         run: |

@@ -241,6 +241,7 @@ func outsideHost(t *testing.T, extra string) (*mhost, string) {
 }
 
 func TestMigrateOutsideAdapter(t *testing.T) {
+	t.Parallel()
 	needPython(t)
 	v1 := map[string]string{"migrations/V1__init.sql": "CREATE TABLE a (id int);", "migrations/R__views.sql": "CREATE VIEW v AS SELECT 1;"}
 	v2 := map[string]string{"migrations/V1__init.sql": v1["migrations/V1__init.sql"], "migrations/R__views.sql": "CREATE VIEW v AS SELECT 2;",
@@ -409,6 +410,7 @@ func TestMigrateOutsideAdapter(t *testing.T) {
 // the conformance suite, a database that misses an old migration is
 // refused before any change, and the fake database stays as it was.
 func TestMigrateShippedAdapterBehind(t *testing.T) {
+	t.Parallel()
 	needPython(t)
 	h := newMigrateHost(t, "")
 	fake := filepath.Join(h.recipe, "conformance", "fake-tool")
@@ -443,6 +445,7 @@ func TestMigrateShippedAdapterBehind(t *testing.T) {
 // TestMigrateTemplateSummaryRequired: the template of the recipe sets
 // summary_required, so a failed summary sends no question.
 func TestMigrateTemplateSummaryRequired(t *testing.T) {
+	t.Parallel()
 	dir := unpack(t, recipeTarball(t, "migrate"))
 	tpl := string(must(os.ReadFile(filepath.Join(dir, "migrate.toml.in"))))
 	if !strings.Contains(tpl, "\nsummary_required = true\n") {
@@ -453,6 +456,7 @@ func TestMigrateTemplateSummaryRequired(t *testing.T) {
 // TestMigrateNewSettingsForm: the settings in the new form (adapter and
 // [adapter_settings]) work, and the old and new form together are refused.
 func TestMigrateNewSettingsForm(t *testing.T) {
+	t.Parallel()
 	needPython(t)
 	h := newMigrateHost(t, "")
 	tool := filepath.Join(h.bin, "dbmate")
@@ -491,6 +495,7 @@ func TestMigrateNewSettingsForm(t *testing.T) {
 // TestMigrateSameVersion: a new migration with the version of an applied
 // one never runs in dbmate (it tracks versions), so it is refused.
 func TestMigrateSameVersion(t *testing.T) {
+	t.Parallel()
 	needPython(t)
 	h := newMigrateHost(t, "")
 	old := h.tree(map[string]string{"migrations/20240101000000_a.sql": "x;"})
@@ -507,6 +512,7 @@ func TestMigrateSameVersion(t *testing.T) {
 // adapter cannot tell what dbmate would run, so it refuses before any
 // change.
 func TestMigrateDbmateStatusFails(t *testing.T) {
+	t.Parallel()
 	needPython(t)
 	h := newMigrateHost(t, "")
 	fake := filepath.Join(h.recipe, "conformance", "fake-tool")
@@ -528,6 +534,7 @@ func TestMigrateDbmateStatusFails(t *testing.T) {
 // TestMigrateExistingDatabase: the first apply on a database that has the
 // migrations already (golang-migrate and Atlas) runs nothing and passes.
 func TestMigrateExistingDatabase(t *testing.T) {
+	t.Parallel()
 	needPython(t)
 	for _, c := range []struct {
 		adapter string
@@ -565,6 +572,7 @@ func TestMigrateExistingDatabase(t *testing.T) {
 // refused too. With the #98 fake, an empty atlas status is refused when
 // there is an applied commit.
 func TestMigrateAlreadyAppliedLater(t *testing.T) {
+	t.Parallel()
 	needPython(t)
 	h := newMigrateHost(t, "")
 	fake := filepath.Join(h.recipe, "conformance", "fake-tool")
@@ -621,6 +629,7 @@ func TestMigrateAlreadyAppliedLater(t *testing.T) {
 // migration that ran, is not a first apply again: the changed migration
 // that the database has already is refused, never counted as applied.
 func TestMigrateHeldFirstApply(t *testing.T) {
+	t.Parallel()
 	needPython(t)
 	h := newMigrateHost(t, "")
 	fake := filepath.Join(h.recipe, "conformance", "fake-tool")

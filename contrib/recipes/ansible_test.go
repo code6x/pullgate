@@ -100,6 +100,7 @@ func repo(over map[string]string) map[string]string {
 }
 
 func TestAnsibleCheck(t *testing.T) {
+	t.Parallel()
 	cases := []struct {
 		name  string
 		files map[string]string
@@ -134,6 +135,7 @@ func TestAnsibleCheck(t *testing.T) {
 }
 
 func TestAnsibleCheckNothingToApply(t *testing.T) {
+	t.Parallel()
 	h := newAnsibleHost(t, "")
 	old := h.tree(repo(nil))
 	tr := h.tree(repo(nil))
@@ -170,6 +172,7 @@ func TestAnsibleCheckNothingToApply(t *testing.T) {
 }
 
 func TestAnsibleSummary(t *testing.T) {
+	t.Parallel()
 	h := newAnsibleHost(t, "use_tree_config = true\n")
 	old := h.tree(repo(map[string]string{"group_vars/vault.yml": "$ANSIBLE_VAULT;1.1;AES256\n616263\n"}))
 	tr := h.tree(repo(map[string]string{
@@ -275,6 +278,7 @@ func TestAnsibleSummary(t *testing.T) {
 }
 
 func TestAnsibleApply(t *testing.T) {
+	t.Parallel()
 	vault := ""
 	h := newAnsibleHost(t, "")
 	vault = filepath.Join(h.base, "etc", "vault-pass")
@@ -372,6 +376,7 @@ func TestAnsibleApply(t *testing.T) {
 }
 
 func TestAnsibleSetup(t *testing.T) {
+	t.Parallel()
 	h := newAnsibleHost(t, "")
 	fresh := filepath.Join(h.base, "etc", "new", "settings.toml")
 	cmd := exec.Command(filepath.Join(h.recipe, "setup"), "--settings", fresh)
@@ -394,6 +399,7 @@ func TestAnsibleSetup(t *testing.T) {
 }
 
 func TestAnsibleFetch(t *testing.T) {
+	t.Parallel()
 	b := recipeTarball(t, "ansible")
 	rel := recipetest.New(t)
 	u := rel.Publish(version, "pullgate_"+version+"_recipe_ansible.tar.gz", b)
@@ -421,6 +427,7 @@ func TestAnsibleFetch(t *testing.T) {
 // section 25): a dry run with the arguments of apply, one sorted line per
 // changed task, exit 0, 1 or 2.
 func TestAnsibleDrift(t *testing.T) {
+	t.Parallel()
 	h := newAnsibleHost(t, "")
 	tr := h.tree(repo(map[string]string{
 		"site.yml":                    "- hosts: web\n  roles: [web]\n  tasks:\n    - {name: files, debug: }\n- name: db\n  hosts: all\n  roles: [db]\n",
@@ -521,6 +528,7 @@ func TestAnsibleDrift(t *testing.T) {
 // of the commit write them. Ansible fills in their variables, so nothing
 // of its output comes into the report.
 func TestAnsibleDriftNames(t *testing.T) {
+	t.Parallel()
 	h := newAnsibleHost(t, "")
 	long := strings.Repeat("x", 120)
 	tr := h.tree(repo(map[string]string{

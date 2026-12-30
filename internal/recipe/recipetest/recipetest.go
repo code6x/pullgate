@@ -17,6 +17,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/code6x/pullgate/internal/testgit"
@@ -116,7 +117,12 @@ s=$(sha256sum "$f" | cut -d' ' -f1)
 printf '[{"verificationResult":{"statement":{"predicateType":"https://slsa.dev/provenance/v1","subject":[{"name":"%s","digest":{"sha256":"%s"}}]},' "$(basename "$f")" "$s"
 printf '"signature":{"certificate":{"issuer":"https://token.actions.githubusercontent.com","subjectAlternativeName":"%s","sourceRepositoryURI":"https://github.com/` + Owner + "/" + Repo + `","buildSignerURI":"%s","sourceRepositoryRef":"refs/heads/main","runnerEnvironment":"github-hosted"}}}}]' "$id" "$id"
 `
-	if err := os.WriteFile(r.GH, []byte(script), 0o755); err != nil { //nolint:gosec // a test program
+	// With the lock, no child process that a parallel test starts now gets a
+	// copy of the open file ("text file busy", go.dev/issue/22315).
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(r.GH, []byte(script), 0o755) //nolint:gosec // a test program
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	return r

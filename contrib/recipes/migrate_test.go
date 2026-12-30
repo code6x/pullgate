@@ -108,6 +108,7 @@ func newMigrateHost(t *testing.T, extra string) *mhost {
 }
 
 func TestMigrateCheck(t *testing.T) {
+	t.Parallel()
 	m1 := "migrations/20261101120000_create_users.sql"
 	m2 := "migrations/20261102120000_add_email.sql"
 	cases := []struct {
@@ -168,6 +169,7 @@ func TestMigrateCheck(t *testing.T) {
 }
 
 func TestMigrateSummary(t *testing.T) {
+	t.Parallel()
 	h := newMigrateHost(t, "")
 	old := h.tree(map[string]string{"migrations/20261101120000_init.sql": "CREATE TABLE users (id int);"})
 	files := map[string]string{
@@ -237,6 +239,7 @@ func TestMigrateSummary(t *testing.T) {
 }
 
 func TestMigrateApply(t *testing.T) {
+	t.Parallel()
 	h := newMigrateHost(t, "backup_keep = 2\n")
 	old := h.tree(map[string]string{"migrations/20261101120000_init.sql": "x;"})
 	tr := h.tree(map[string]string{"migrations/20261101120000_init.sql": "x;", "migrations/20261102120000_more.sql": "y;"})
@@ -358,6 +361,7 @@ func TestMigrateApply(t *testing.T) {
 }
 
 func TestMigrateAtlasAndGolangMigrate(t *testing.T) {
+	t.Parallel()
 	h := newMigrateHost(t, "tool = \"atlas\"\n")
 	tr := h.tree(map[string]string{"migrations/20261101_init.sql": "x;", "migrations/atlas.sum": "h1:a=\n20261101_init.sql h1:b=\n"})
 	if out, code := h.run("apply", map[string]string{"PULLGATE_TREE": tr, "PULLGATE_SHA": sha1}); code != 0 {
@@ -381,6 +385,7 @@ func TestMigrateAtlasAndGolangMigrate(t *testing.T) {
 // first migration, a commit with a second one, the backup, the migration,
 // and a restore of the backup that brings back the database before it.
 func TestMigrateSQLite(t *testing.T) {
+	t.Parallel()
 	h := newMigrateHost(t, "backup = \"sqlite\"\n")
 	sqlite := "/usr/bin/sqlite3"
 	if _, err := os.Stat(sqlite); err != nil {
@@ -448,6 +453,7 @@ func TestMigrateSQLite(t *testing.T) {
 }
 
 func TestMigrateHealth(t *testing.T) {
+	t.Parallel()
 	tr := map[string]string{"migrations/1_init.up.sql": "x;", "migrations/1_init.down.sql": "y;", "migrations/2_more.up.sql": "x;", "migrations/2_more.down.sql": "y;"}
 	cases := []struct {
 		name, extra string
@@ -477,6 +483,7 @@ func TestMigrateHealth(t *testing.T) {
 }
 
 func TestMigrateFetch(t *testing.T) {
+	t.Parallel()
 	b := recipeTarball(t, "migrate")
 	rel := recipetest.New(t)
 	u := rel.Publish(version, "pullgate_"+version+"_recipe_migrate.tar.gz", b)
@@ -501,6 +508,7 @@ func TestMigrateFetch(t *testing.T) {
 }
 
 func TestMigrateURL(t *testing.T) {
+	t.Parallel()
 	needPython(t)
 	dir := unpack(t, recipeTarball(t, "migrate"))
 	f := filepath.Join(testgit.PrivateDir(t), "url")
@@ -530,6 +538,7 @@ func TestMigrateURL(t *testing.T) {
 }
 
 func TestMigratePgQuery(t *testing.T) {
+	t.Parallel()
 	h := newMigrateHost(t, "")
 	tr := h.tree(map[string]string{"migrations/20261101120000_init.sql": "x;"})
 	write(t, h.urlFile, "postgres://app:pa55word@db.example.com/appdb?sslmode=verify-full\n", 0o600)

@@ -118,6 +118,7 @@ func backupSuite(t *testing.T, recipe, adapter, profile string) (string, int) {
 }
 
 func TestMigrateOutsideBackupAdapter(t *testing.T) {
+	t.Parallel()
 	needPython(t)
 	files := map[string]string{"migrations/20261101120000_init.sql": "CREATE TABLE a (id int);"}
 	apply := func(t *testing.T, h *mhost, bug string) (string, string, int) {
@@ -241,6 +242,7 @@ func runCmd(t *testing.T, argv []string) (string, int) {
 }
 
 func TestMySQLBackupTCP(t *testing.T) {
+	t.Parallel()
 	needPython(t)
 	dir := unpack(t, recipeTarball(t, "migrate"))
 	base := filepath.Dir(dir)
