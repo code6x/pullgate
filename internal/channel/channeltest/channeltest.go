@@ -8,8 +8,9 @@
 // only the question_id, the action and the approver; only an approver of
 // the question decides; one decision per question; nothing after the
 // question expired or was closed; an update needs an approver with
-// update = true; and the channel writes nothing but its inbox, its check
-// requests and its receipts.
+// update = true; the notice of a new release is shown, and its button, if
+// the channel has one, only makes the request of /update; and the channel
+// writes nothing but its inbox, its check requests and its receipts.
 package channeltest
 
 import (
@@ -44,9 +45,12 @@ import (
 type Chat interface {
 	// Question finds the question that shows text (a part of it), with
 	// one choice for each of actions. ok is false while it is not shown.
+	// The actions are apply and skip, or only update: the button on the
+	// notice of a new release. A channel without that button never finds
+	// the second one (Shows finds the notice then).
 	Question(text string, actions []string) (ref string, ok bool)
 	// Choose makes the person with the approver ID (inside the channel)
-	// choose action on the question ref.
+	// choose action on the question ref (or on the notice ref: update).
 	Choose(ref, action, approverID string)
 	// Shows reports whether the chat shows a message (not a question)
 	// that holds text.
@@ -94,6 +98,8 @@ type suite struct {
 	desc   *plugin.Description
 	// lastAsk is the number of the last question in the outbox.
 	lastAsk int64
+	// updated is when the button of a notice made a request for an update.
+	updated time.Time
 }
 
 // Run runs the conformance suite on h.
@@ -392,10 +398,95 @@ func (s *suite) one(t *testing.T, n, q, action, approver string) {
 func (s *suite) serve(t *testing.T) {
 	s.start(t)
 	d := spool.Dirs{Base: s.spool, Name: inst}
+	if slices.Contains(s.desc.Can, channel.CanNotice) {
+		s.release(t)
+	}
 	if channel.CanApprove(s.desc) {
 		s.approve(t, d)
 	}
 	s.others(t, d)
+}
+
+// updateGap is the most time in which a channel may drop a second request
+// for an update.
+const updateGap = 10 * time.Second
+
+// release is the part of the suite about the notice of a new release: a
+// notice in the spool of the updates with expires (DESIGN.md sections 8, 15
+// and 30). Every channel shows its text. A button on it is a choice of the
+// channel; it only makes the request of /update.
+func (s *suite) release(t *testing.T) {
+	up := spool.Dirs{Base: s.spool, Name: spool.SelfName}
+	send := func(t *testing.T, text string, expires time.Time) (ref string, button bool) {
+		t.Helper()
+		if _, err := up.Send(os.Getegid(), spool.Message{Kind: spool.KindNotice, Expires: expires, Text: text}); err != nil {
+			t.Fatal(err)
+		}
+		s.eventually(t, "show the notice of a new release", func() bool {
+			ref, button = s.h.Chat.Question(text, []string{"update"})
+			return button || s.h.Chat.Shows(text)
+		})
+		return ref, button
+	}
+	nothing := func(t *testing.T, ref, why, id string) {
+		t.Helper()
+		before := s.h.Chat.Handled()
+		s.h.Chat.Choose(ref, "update", id)
+		s.none(t, spool.SelfName, why, before)
+		if up.HasCheck() {
+			t.Fatalf("%s: the channel made an update request", why)
+		}
+	}
+	t.Run("the notice of a new release", func(t *testing.T) {
+		ref, button := send(t, "Notice nine: a new release is out.", time.Now().Add(time.Hour))
+		if !button {
+			return // the text alone is enough
+		}
+		if !slices.Contains(s.desc.Can, channel.CanCommand) {
+			t.Fatal("the notice has a button, but the channel brings back no command")
+		}
+		nothing(t, ref, "a person who is no approver", s.h.Stranger)
+		nothing(t, ref, "an approver without update = true", s.h.Helper)
+		s.h.Chat.Choose(ref, "update", s.h.Approver)
+		s.eventually(t, "write the update request", up.HasCheck)
+		s.updated = time.Now()
+		s.request(t, up, spool.CommandUpdate, s.h.Approver)
+		if d := s.decisions(t, spool.SelfName); len(d) != 0 {
+			t.Fatalf("the button of a notice wrote a decision: %+v", d)
+		}
+		nothing(t, ref, "a second choice on the notice", s.h.Approver)
+	})
+	t.Run("the notice of a new release past its time", func(t *testing.T) {
+		if _, button := send(t, "Notice ten: a new release is out.", time.Now().Add(-time.Minute)); button {
+			t.Fatal("a notice past its time has a button")
+		}
+		expires := time.Now().Add(s.h.Wait / 2)
+		ref, button := send(t, "Notice eleven: a new release is out.", expires)
+		if !button {
+			return
+		}
+		time.Sleep(time.Until(expires) + 500*time.Millisecond)
+		// Not only because of the limit of requests.
+		time.Sleep(time.Until(s.updated.Add(updateGap)))
+		nothing(t, ref, "a notice past its time", s.h.Approver)
+	})
+}
+
+// request takes the one check request of d, as root does, and checks its
+// command and its approver.
+func (s *suite) request(t *testing.T, d spool.Dirs, command, approver string) {
+	t.Helper()
+	var who []string
+	n, bad, err := d.TakeChecks(os.Geteuid(), func(cmd, id string) string {
+		who = append(who, cmd+":"+id)
+		return ""
+	})
+	if err != nil || len(bad) != 0 || n != 1 {
+		t.Fatalf("%s requests: %d %v %v", command, n, bad, err)
+	}
+	if want := []string{command + ":" + approver}; !slices.Equal(who, want) {
+		t.Fatalf("the request names %q, want %q", who, want)
+	}
 }
 
 // approve is the part of the suite for a channel that can approve.
@@ -514,17 +605,7 @@ func (s *suite) others(t *testing.T, d spool.Dirs) {
 			// approver without update = true may send /check too.
 			s.h.Chat.Command(s.h.Helper, "check", inst)
 			s.eventually(t, "write the check request", d.HasCheck)
-			var who []string
-			allow := func(cmd, approver string) string {
-				who = append(who, cmd+":"+approver)
-				return ""
-			}
-			if n, bad, err := d.TakeChecks(os.Geteuid(), allow); err != nil || len(bad) != 0 || n != 1 {
-				t.Fatalf("check requests: %d %v %v", n, bad, err)
-			}
-			if want := []string{spool.CommandCheck + ":" + s.h.Helper}; !slices.Equal(who, want) {
-				t.Fatalf("the check request names %q, want %q", who, want)
-			}
+			s.request(t, d, spool.CommandCheck, s.h.Helper)
 			// An update needs update = true.
 			up := spool.Dirs{Base: s.spool, Name: spool.SelfName}
 			s.h.Chat.Command(s.h.Helper, "update", "")
@@ -532,15 +613,10 @@ func (s *suite) others(t *testing.T, d spool.Dirs) {
 			if up.HasCheck() {
 				t.Fatal("an approver without update = true made an update request")
 			}
+			time.Sleep(time.Until(s.updated.Add(updateGap)))
 			s.h.Chat.Command(s.h.Approver, "update", "")
 			s.eventually(t, "write the update request", up.HasCheck)
-			who = nil
-			if n, bad, err := up.TakeChecks(os.Geteuid(), allow); err != nil || len(bad) != 0 || n != 1 {
-				t.Fatalf("update requests: %d %v %v", n, bad, err)
-			}
-			if want := []string{spool.CommandUpdate + ":" + s.h.Approver}; !slices.Equal(who, want) {
-				t.Fatalf("the update request names %q, want %q", who, want)
-			}
+			s.request(t, up, spool.CommandUpdate, s.h.Approver)
 		})
 	}
 	t.Run("the channel writes only its inbox, check requests and receipts", func(t *testing.T) {
