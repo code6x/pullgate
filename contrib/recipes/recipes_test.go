@@ -529,6 +529,51 @@ func TestCheckRefuses(t *testing.T) {
 	}
 }
 
+func TestCheckHealthcheckNone(t *testing.T) {
+	active := web(d1) + "    healthcheck: {test: [CMD, \"true\"]}\n"
+	required := newHost(t, "require_healthcheck = true\n")
+	// NONE counts only as the first item: here it is an argument, and a part of a command.
+	for _, test := range []string{`[CMD, "true"]`, `[CMD, check, NONE]`, `[CMD-SHELL, "check || exit 1"]`, `[CMD, curl, "http://localhost:${PORT}"]`, "check NONE"} {
+		tree := required.tree(map[string]string{"compose.yaml": compose(web(d1) + "    healthcheck: {test: " + test + "}\n")})
+		if out, code := required.run("check", map[string]string{"PULLGATE_TREE": tree}); code != 0 {
+			t.Fatalf("active healthcheck %s: code %d:\n%s", test, code, out)
+		}
+	}
+	for _, test := range []string{"NONE", `["NONE"]`, `["NONE", "x"]`, `["${HC:-NONE}", "x"]`, `["$KIND", "x"]`, `["", "NONE"]`, `[none]`, `[["NONE"]]`, "{NONE: x}", "true", "[]", `""`} {
+		off := "    healthcheck: {test: " + test + "}\n"
+		for _, c := range []struct {
+			name     string
+			files    map[string]string
+			settings string
+			where    string
+		}{
+			{"direct", map[string]string{"compose.yaml": compose(web(d1) + off)}, "", "compose.yaml: service web"},
+			{"override", map[string]string{
+				"compose.yaml": compose(active),
+				"other.yaml":   compose("  web:\n" + off),
+			}, "files = [\"compose.yaml\", \"other.yaml\"]\n", "other.yaml: service web"},
+			{"extends", map[string]string{
+				"compose.yaml": compose(active + "    extends: base\n  base:\n    image: example/app@sha256:" + d1 + "\n" + off),
+			}, "", "compose.yaml: service base"},
+		} {
+			t.Run(c.name+"/"+test, func(t *testing.T) {
+				h := newHost(t, c.settings+"require_healthcheck = true\n")
+				out, code := h.run("check", map[string]string{"PULLGATE_TREE": h.tree(c.files)})
+				if code != 1 || !strings.Contains(out, c.where+" has no healthcheck") || h.dockerLog() != "" {
+					t.Fatalf("required healthcheck: code %d, docker log %q:\n%s", code, h.dockerLog(), out)
+				}
+				if test != "NONE" && test != `["NONE"]` {
+					return // the rule is the same; a compose tool may refuse the odd ones by itself
+				}
+				optional := newHost(t, c.settings)
+				if out, code := optional.run("check", map[string]string{"PULLGATE_TREE": optional.tree(c.files)}); code != 0 {
+					t.Fatalf("optional healthcheck: code %d:\n%s", code, out)
+				}
+			})
+		}
+	}
+}
+
 func TestCheckPasses(t *testing.T) {
 	h := newHost(t, "")
 	files := map[string]string{

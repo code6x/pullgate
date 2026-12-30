@@ -3663,7 +3663,12 @@ The recipes: `compose` ([contrib/recipes/compose/](contrib/recipes/compose/READM
 images pinned by digest; `check` refuses `build:`, `include:`,
 `extends: file:`, an image with no digest, paths that leave the tree, and
 a volume that binds a relative path, before any compose tool reads the
-files, and `$` outside a few keys; `summary` warns for every option of a
+files, and `$` outside a few keys. With `require_healthcheck`, each service
+in each file must have a health check with a test. `disable: true`
+does not count as one, and a list must start with `CMD` or `CMD-SHELL` as
+plain text: `NONE` there, also from a variable, turns the check off.
+`test: NONE` as text is refused too: it runs a command named `NONE`.
+`summary` warns for every option of a
 named volume that brings in more than its own folder, and for `runtime`,
 `gpus` and `annotations`;
 `apply` checks again, copies the tree to a new folder

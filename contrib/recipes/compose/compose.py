@@ -540,8 +540,16 @@ def rules(tree, files, require_healthcheck=False):
                             raise Refuse("%s: the bind mount %r holds %s; a container could change the files that compose reads. Fix: mount a folder that holds no compose file" % (where, src, f))
             if require_healthcheck:
                 hc = svc.get("healthcheck")
-                if not isinstance(hc, dict) or truthy(hc.get("disable")) or not hc.get("test"):
-                    raise Refuse("%s has no healthcheck, and the settings say require_healthcheck = true" % where)
+                test = hc.get("test") if isinstance(hc, dict) else None
+                # Docker looks only at the first item of a list: ["NONE", "x"] is off.
+                # So only the good ones pass, also not a variable, which can be NONE.
+                # The text NONE is a command of that name, and no check.
+                if isinstance(test, list):
+                    on = bool(test) and test[0] in ("CMD", "CMD-SHELL")
+                else:
+                    on = isinstance(test, str) and test not in ("", "NONE")
+                if not on or truthy(hc.get("disable")):
+                    raise Refuse("%s has no healthcheck, and the settings say require_healthcheck = true. Fix: set healthcheck.test to a command, or to a list that starts with CMD or CMD-SHELL as plain text, and remove disable: true" % where)
     check_volume_options(project)
     check_size(project)
     for name in project.names():
