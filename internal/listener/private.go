@@ -2,6 +2,7 @@ package listener
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"slices"
 	"strconv"
@@ -211,23 +212,57 @@ func (l *Listener) editAll(ctx context.Context, cs []Copy, text, key string) err
 	return last
 }
 
-// driftAt is the drift notice (reboot: the notice "A reboot is needed")
-// with a copy in the chat with the message ID, and that copy; nil when
-// there is none.
-func (l *Listener) driftAt(chat, msgID int64, reboot bool) (*DriftNotice, *Copy) {
+// tapped is the notice with a button that a tap in the right chat is for,
+// or nil and why not. folder is the spool folder of the notice:
+// spool.RebootName ("A reboot is needed"), spool.SelfName (a new release),
+// or "" for a drift notice of an instance. The message must be one that
+// the listener sent, not edited, with the text that Telegram gave back
+// then, and not past its time.
+func (l *Listener) tapped(cq *telegram.CallbackQuery, folder string) (*DriftNotice, string) {
 	for i := range l.st.Drift {
 		d := &l.st.Drift[i]
-		if (d.Instance == spool.RebootName) != reboot {
+		own := ""
+		if d.Instance == spool.RebootName || d.Instance == spool.SelfName {
+			own = d.Instance
+		}
+		if own != folder {
 			continue
 		}
-		if cp := copyAt(l.copies(d.MsgID, d.TextHash, d.Copies), chat, msgID); cp != nil {
-			return d, cp
+		cp := copyAt(l.copies(d.MsgID, d.TextHash, d.Copies), cq.Message.Chat.ID, cq.Message.MessageID)
+		switch {
+		case cp == nil:
+			continue
+		case cq.Message.EditDate != 0 || subtle.ConstantTimeCompare([]byte(hash(cq.Message.Text)), []byte(cp.TextHash)) != 1:
+			return nil, "the message text was changed"
+		case !l.now().Before(d.Expires):
+			return nil, "the notice is too old"
 		}
+		return d, ""
 	}
-	return nil, nil
+	return nil, "no notice with this button in this message"
 }
 
-// dropDrift forgets the drift notice d: one tap per notice, on any copy.
+// noticeButton is the one button of the notice m of the spool folder inst;
+// false: it has none, and goes out as text. A button only makes a request:
+// root then asks the normal question.
+func (l *Listener) noticeButton(inst string, m spool.Message) (telegram.Button, bool) {
+	switch {
+	case !l.now().Before(m.Expires):
+		// No time at all (every other notice), or too old for its button.
+		return telegram.Button{}, false
+	case m.Kind == spool.KindNotice:
+		// The notice of a new release: its button asks for the update
+		// (DESIGN.md section 15).
+		return telegram.Button{Text: "Update…", CallbackData: UpdateData}, inst == spool.SelfName && !l.lacks(doUpdate)
+	case inst == spool.RebootName:
+		// The notice "A reboot is needed": its button asks the reboot
+		// question (DESIGN.md section 33).
+		return telegram.Button{Text: "Reboot now", CallbackData: RebootData}, true
+	}
+	return telegram.Button{Text: "Apply the same commit again", CallbackData: ReapplyData}, true
+}
+
+// dropDrift forgets the notice d: one tap per notice, on any copy.
 func (l *Listener) dropDrift(d *DriftNotice) {
 	inst, msg := d.Instance, d.MsgID
 	keep := l.st.Drift[:0]

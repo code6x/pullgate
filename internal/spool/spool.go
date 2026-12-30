@@ -24,8 +24,13 @@ import (
 
 // Message kinds of the outbox.
 const (
-	KindAsk    = "ask"
-	KindEdit   = "edit"
+	KindAsk  = "ask"
+	KindEdit = "edit"
+	// KindNotice is a new message. With expires, in the spool of the
+	// updates (SelfName), it is the notice of a new release: until then it
+	// may have one button that asks for the update as /update does
+	// (DESIGN.md section 15). It is no kind and no field of its own, so a
+	// channel that does not know the button shows the text.
 	KindNotice = "notice"
 	KindReply  = "reply"
 	// KindDrift is a drift notice with the button "Apply the same commit
