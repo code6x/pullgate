@@ -41,6 +41,7 @@ func worstFirst(t *testing.T, out string, want ...string) {
 }
 
 func TestQuadletWorstWarningsFirst(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	files := map[string]string{
 		"web.container": ctr(d1, ""),
@@ -64,6 +65,7 @@ func TestQuadletWorstWarningsFirst(t *testing.T) {
 // TestQuadletRanksWhatReachesTheHost: each of these comes before 20 mounts
 // of a folder of the app, and not in one line with them.
 func TestQuadletRanksWhatReachesTheHost(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	old := q.tree(map[string]string{"web.container": ctr(d1, "")})
 	noise := ""
@@ -134,6 +136,7 @@ func TestJoinedLineKeepsItsCount(t *testing.T) {
 // TestMigrateBackupWarningIsNotPushedOut: a warning of the backup adapter
 // comes before many harmless ones of the migrations.
 func TestMigrateBackupWarningIsNotPushedOut(t *testing.T) {
+	t.Parallel()
 	h, _ := backupHost(t)
 	h.env["TESTBACKUP_BUG"] = "preview-warn"
 	files := map[string]string{"migrations/20261101120000_init.sql": "CREATE TABLE users (id int);"}
@@ -153,6 +156,7 @@ func TestMigrateBackupWarningIsNotPushedOut(t *testing.T) {
 
 // TestLongValueKeepsTheOtherWarnings: pullgate keeps 64 KiB of a summary.
 func TestLongValueKeepsTheOtherWarnings(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	files := map[string]string{"web.container": ctr(d1, ""), "a.volume": "[Volume]\nDevice=" + strings.Repeat("/", 65536) + "\n", "z.container": ctr(d1, "PodmanArgs=--privileged\n")}
 	out, code := q.run("summary", map[string]string{"PULLGATE_TREE": q.tree(files), "PULLGATE_OLD_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")})})
@@ -163,6 +167,7 @@ func TestLongValueKeepsTheOtherWarnings(t *testing.T) {
 
 // TestSQLWarningNameWithAColon: a name cannot lift a harmless warning.
 func TestSQLWarningNameWithAColon(t *testing.T) {
+	t.Parallel()
 	out, err := exec.Command("python3", "-I", "-B", "-c", `import sys; sys.path.insert(0, "lib"); import sqlwarn, warnlines
 print("\n".join(warnlines.warn_lines([sqlwarn.warning("%d: b.sql: RENAME" % i) for i in range(12)] + [sqlwarn.warning("odd %d: new text" % i) for i in range(12)] + [sqlwarn.warning("z.sql: DROP")])))`).CombinedOutput()
 	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
@@ -172,6 +177,7 @@ print("\n".join(warnlines.warn_lines([sqlwarn.warning("%d: b.sql: RENAME" % i) f
 }
 
 func TestAnsibleWorstWarningsFirst(t *testing.T) {
+	t.Parallel()
 	h := newAnsibleHost(t, "use_tree_config = true\n")
 	files := map[string]string{"library/mymod.py": "x", "ansible.cfg": "[defaults]\n"}
 	vars := ""
@@ -198,6 +204,7 @@ func TestAnsibleWorstWarningsFirst(t *testing.T) {
 }
 
 func TestFluxWorstWarningsFirst(t *testing.T) {
+	t.Parallel()
 	f := newFluxHost(t, "")
 	doc := func(api, kind, name string) string {
 		return "---\napiVersion: " + api + "\nkind: " + kind + "\nmetadata:\n  name: " + name + "\n"
@@ -221,6 +228,7 @@ func TestFluxWorstWarningsFirst(t *testing.T) {
 // TestFluxShowsTheHost: a user or a long name before the real host of a url
 // does not hide it, in a line of its own and in a joined one.
 func TestFluxShowsTheHost(t *testing.T) {
+	t.Parallel()
 	f := newFluxHost(t, "")
 	src := func(name, url string) string {
 		return "---\napiVersion: source.toolkit.fluxcd.io/v1\nkind: GitRepository\nmetadata:\n  name: " + name + "\n  namespace: flux-system\nspec:\n  url: " + url + "\n"
@@ -246,6 +254,7 @@ func TestFluxShowsTheHost(t *testing.T) {
 }
 
 func TestMigrateWorstWarningsFirst(t *testing.T) {
+	t.Parallel()
 	h := newMigrateHost(t, "backup = \"none\"\n")
 	files := map[string]string{"migrations/20261101120000_init.sql": "CREATE TABLE users (id int);"}
 	old := h.tree(files)

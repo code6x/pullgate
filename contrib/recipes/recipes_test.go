@@ -6,6 +6,10 @@
 // the PULLGATE_* variables and a tree of files. The tools that do the
 // work (docker, cosign) are fakes that write what they were asked to a
 // log.
+//
+// The tests run in parallel. A test that measures time, or that needs a
+// step to end within a short time (a health_timeout of 2 seconds, or a
+// connection that the conformance suite must count), does not.
 package recipes_test
 
 import (
@@ -21,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 
 	"github.com/code6x/pullgate/internal/config"
@@ -112,13 +117,8 @@ func unpack(t *testing.T, b []byte) string {
 				t.Fatal(err)
 			}
 		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-				t.Fatal(err)
-			}
 			body, _ := io.ReadAll(tr)
-			if err := os.WriteFile(p, body, os.FileMode(h.Mode)&0o755); err != nil {
-				t.Fatal(err)
-			}
+			write(t, p, string(body), os.FileMode(h.Mode)&0o755)
 		default:
 			t.Fatalf("the tarball holds %s of type %c", h.Name, h.Typeflag)
 		}
@@ -208,12 +208,19 @@ func newHost(t *testing.T, extra string) *host {
 	return h
 }
 
+// write writes a file and its folder. It holds syscall.ForkLock while the
+// file is open, so that no script that a parallel test starts at that time
+// gets a copy of the descriptor: then running the file would fail with
+// "text file busy" (go.dev/issue/22315).
 func write(t *testing.T, p, body string, mode os.FileMode) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(p, []byte(body), mode); err != nil {
+	syscall.ForkLock.RLock()
+	err := os.WriteFile(p, []byte(body), mode)
+	syscall.ForkLock.RUnlock()
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(p, mode); err != nil {
@@ -322,6 +329,7 @@ func web(digest string) string {
 // --- the settings and the shared lib ---
 
 func TestSettings(t *testing.T) {
+	t.Parallel()
 	tree := map[string]string{"compose.yaml": compose(web(d1))}
 	cases := []struct{ name, extra, want string }{
 		{"unknown key", "colour = \"blue\"\n", `unknown key "colour"`},
@@ -417,6 +425,7 @@ func libSh(t *testing.T, recipeDir string, env []string, script string, args ...
 }
 
 func TestProgram(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	other := "PULLGATE_RECIPE_TEST_UID=" + strconv.Itoa(os.Geteuid()+1)
 	if out, code := libSh(t, h.recipe, nil, `pg_program "$1" docker`, h.docker); code != 0 {
@@ -447,6 +456,7 @@ func TestProgram(t *testing.T) {
 }
 
 func TestReport(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	if out, code := libSh(t, h.recipe, nil, `set -eu; pg_report "a line"; echo ok`); code != 0 || !strings.Contains(out, "ok") {
 		t.Fatalf("pg_report with no PULLGATE_REPORT_FILE must do nothing and not fail: code %d: %s", code, out)
@@ -464,6 +474,7 @@ func TestReport(t *testing.T) {
 // --- check ---
 
 func TestCheckRefuses(t *testing.T) {
+	t.Parallel()
 	good := web(d1)
 	cases := []struct {
 		name  string
@@ -530,6 +541,7 @@ func TestCheckRefuses(t *testing.T) {
 }
 
 func TestCheckHealthcheckNone(t *testing.T) {
+	t.Parallel()
 	active := web(d1) + "    healthcheck: {test: [CMD, \"true\"]}\n"
 	required := newHost(t, "require_healthcheck = true\n")
 	// NONE counts only as the first item: here it is an argument, and a part of a command.
@@ -575,6 +587,7 @@ func TestCheckHealthcheckNone(t *testing.T) {
 }
 
 func TestCheckPasses(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	files := map[string]string{
 		"compose.yaml": compose(web(d1)+"    env_file: app.env\n    volumes:\n      - ./config:/config:ro\n      - data:/data\n"+
@@ -619,6 +632,7 @@ func TestCheckPasses(t *testing.T) {
 }
 
 func TestCheckNothingToApply(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	files := map[string]string{
 		"compose.yaml":    compose(web(d1) + "    volumes:\n      - ./config:/config\n"),
@@ -659,6 +673,7 @@ func TestCheckNothingToApply(t *testing.T) {
 // --- cosign ---
 
 func TestCosign(t *testing.T) {
+	t.Parallel()
 	files := map[string]string{"compose.yaml": compose(web(d1) + "  db:\n    image: registry.example.com:5000/db:16@sha256:" + d2 + "\n")}
 	t.Run("off", func(t *testing.T) {
 		h := newHost(t, "")
@@ -739,6 +754,7 @@ func TestCosign(t *testing.T) {
 // --- summary ---
 
 func TestSummary(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	old := h.tree(map[string]string{
 		"compose.yaml": compose(web(d1) + "    environment:\n      PASSWORD: hunter2\n" +
@@ -832,6 +848,7 @@ func TestSummary(t *testing.T) {
 // --- apply ---
 
 func TestApply(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	t1 := h.tree(map[string]string{"compose.yaml": compose(web(d1)), "config/a": "1\n"})
 	t2 := h.tree(map[string]string{"compose.yaml": compose(web(d2)), "config/a": "2\n"})
@@ -1006,6 +1023,7 @@ func TestHealth(t *testing.T) {
 // The health check waits for each service that compose starts, and for no
 // other one. The cases follow what "docker compose config" makes of them.
 func TestHealthOfServicesThatAreOff(t *testing.T) {
+	t.Parallel()
 	img := "image: example/x@sha256:" + d2
 	x := func(keys string) string { return "  x: {" + img + keys + "}\n" }
 	ext := func(baseKeys, keys string) string {
@@ -1073,6 +1091,7 @@ func TestHealthOfServicesThatAreOff(t *testing.T) {
 // policy counts as in compose: through extends, and deploy.restart_policy
 // goes before restart.
 func TestHealthRestartPolicy(t *testing.T) {
+	t.Parallel()
 	img := "image: example/x@sha256:" + d2
 	policy := func(c string) string { return "deploy: {restart_policy: {condition: " + c + "}}" }
 	for _, c := range []struct {
@@ -1150,6 +1169,7 @@ func TestRollback(t *testing.T) {
 // --- setup ---
 
 func TestSetup(t *testing.T) {
+	t.Parallel()
 	h := newHost(t, "")
 	fresh := filepath.Join(filepath.Dir(h.settings), "..", "new", "settings.toml")
 	cmd := exec.Command(filepath.Join(h.recipe, "setup"), "--settings", fresh)
@@ -1177,6 +1197,9 @@ func TestSetup(t *testing.T) {
 		if errors.As(err, &ee) {
 			return string(out), ee.ExitCode()
 		}
+		if err != nil {
+			t.Fatal(err)
+		}
 		return string(out), 0
 	}
 	before, _ := os.ReadFile(h.settings)
@@ -1200,6 +1223,7 @@ func TestSetup(t *testing.T) {
 // --- the tarball through pullgate recipe fetch ---
 
 func TestFetch(t *testing.T) {
+	t.Parallel()
 	b := tarball(t)
 	rel := recipetest.New(t)
 	file := "pullgate_" + version + "_recipe_compose.tar.gz"

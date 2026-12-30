@@ -101,6 +101,7 @@ func ctr(digest, extra string) string {
 }
 
 func TestQuadletCheckRefuses(t *testing.T) {
+	t.Parallel()
 	good := ctr(d1, "Network=app.network\n")
 	cases := []struct {
 		name  string
@@ -215,6 +216,7 @@ func must(b []byte, err error) []byte {
 }
 
 func TestQuadletCheckPasses(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	files := map[string]string{
 		"web.container": ctr(d1, "Network=app.network\nVolume=data.volume:/data\nVolume=/srv/www:/www:ro\nPull=missing\nEnvironmentFile=/etc/app.env\nHealthCmd=true\n") +
@@ -246,6 +248,7 @@ func TestQuadletCheckPasses(t *testing.T) {
 }
 
 func TestQuadletSummary(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	old := q.tree(map[string]string{
 		"web.container": ctr(d1, "Environment=PASSWORD=hunter2\n"),
@@ -326,6 +329,7 @@ func (q *qhost) calls() []string {
 }
 
 func TestQuadletApply(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	report := filepath.Join(q.base, "report")
 	apply := func(tree, sha string, extra map[string]string) (string, int) {
@@ -572,6 +576,7 @@ func TestQuadletRollback(t *testing.T) {
 }
 
 func TestQuadletSetup(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	run := func(env ...string) (string, int) {
 		cmd := exec.Command(filepath.Join(q.recipe, "setup"), "--settings", q.settings)
@@ -580,6 +585,9 @@ func TestQuadletSetup(t *testing.T) {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {
 			return string(out), ee.ExitCode()
+		}
+		if err != nil {
+			t.Fatal(err)
 		}
 		return string(out), 0
 	}
@@ -592,6 +600,7 @@ func TestQuadletSetup(t *testing.T) {
 }
 
 func TestQuadletFetch(t *testing.T) {
+	t.Parallel()
 	b := recipeTarball(t, "quadlet")
 	rel := recipetest.New(t)
 	u := rel.Publish(version, "pullgate_"+version+"_recipe_quadlet.tar.gz", b)
@@ -617,6 +626,7 @@ func TestQuadletFetch(t *testing.T) {
 }
 
 func TestQuadletRetryFailedStart(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")}), "PULLGATE_SHA": sha1, "FAKE_FAIL_UNIT": "web.service"}
 	if out, c := q.run("apply", env); c == 0 {
@@ -633,6 +643,7 @@ func TestQuadletRetryFailedStart(t *testing.T) {
 }
 
 func TestQuadletPending(t *testing.T) {
+	t.Parallel()
 	for _, failure := range []string{"restart", "crash"} {
 		t.Run(failure, func(t *testing.T) {
 			q := newQuadletHost(t, "")
@@ -670,6 +681,7 @@ func TestQuadletPending(t *testing.T) {
 }
 
 func TestQuadletPendingScope(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	pending := filepath.Join(q.state, "example", "pending")
 	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"api.container": ctr(d1, ""), "web.container": ctr(d1, "")}), "PULLGATE_SHA": sha1}
@@ -692,6 +704,7 @@ func TestQuadletPendingScope(t *testing.T) {
 // When the pending file cannot be written, apply fails: before the first
 // unit file, or after the start whose entry it cannot take out.
 func TestQuadletPendingNotWritable(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	block := filepath.Join(q.state, "example", "pending.tmp")
 	env := map[string]string{"PULLGATE_TREE": q.tree(map[string]string{"web.container": ctr(d1, "")}), "PULLGATE_SHA": sha1, "FAKE_BLOCK": block}
@@ -711,6 +724,7 @@ func TestQuadletPendingNotWritable(t *testing.T) {
 // A crash after the files are written but before the owned list is: the
 // unit may run already (a reboot starts it), so a new file restarts it.
 func TestQuadletPendingBeforeOwned(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	write(t, filepath.Join(q.state, "example", "pending"), "start web.service\n", 0o600)
 	write(t, filepath.Join(q.dest, "web.container"), ctr(d1, ""), 0o644)
@@ -724,6 +738,7 @@ func TestQuadletPendingBeforeOwned(t *testing.T) {
 // owned list: the rollback removes the file, although systemd never knew
 // its unit.
 func TestQuadletRollbackAfterAHalfInstall(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	old := map[string]string{"web.container": ctr(d1, "")}
 	if out, c := q.run("apply", map[string]string{"PULLGATE_TREE": q.tree(old)}); c != 0 {
@@ -778,6 +793,7 @@ func dirNames(t *testing.T, dir string) string {
 // A stop that fails is fine only for a unit that systemd does not know
 // and that does not run.
 func TestQuadletStopFails(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		name, load, active string
 		ok                 bool
@@ -815,6 +831,7 @@ func TestQuadletStopFails(t *testing.T) {
 
 // An owned list that cannot be read is not an empty one.
 func TestQuadletOwnedNotReadable(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	if err := os.MkdirAll(filepath.Join(q.state, "example", "owned"), 0o755); err != nil {
 		t.Fatal(err)
@@ -828,6 +845,7 @@ func TestQuadletOwnedNotReadable(t *testing.T) {
 // The owned list names a file that was never written, and the host has a
 // unit of that name since: apply does not stop it.
 func TestQuadletDoesNotStopAUnitOfTheHost(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	write(t, filepath.Join(q.state, "example", "owned"), "old.container\nweb.container\n", 0o644)
 	write(t, filepath.Join(q.env["FAKE_SHOW"], "old.service.state"), "loaded\n", 0o644)
@@ -847,6 +865,7 @@ func TestQuadletDoesNotStopAUnitOfTheHost(t *testing.T) {
 // unit_dir with slashes too many is the same folder: the unit of a removed
 // file is still ours, and it is stopped.
 func TestQuadletStopsWithSlashesInUnitDir(t *testing.T) {
+	t.Parallel()
 	q := newQuadletHost(t, "")
 	b := string(must(os.ReadFile(q.settings)))
 	write(t, q.settings, strings.Replace(b, `unit_dir = "`+q.unitDir+`"`, `unit_dir = "`+filepath.Dir(q.unitDir)+"//"+filepath.Base(q.unitDir)+`/"`, 1), 0o644)
