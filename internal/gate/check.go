@@ -75,7 +75,7 @@ func (e *Env) allowCommandOn(ch, cmd, approver string) string {
 // resumeHint says how to go on after a pause: /resume for a /pause, else
 // root.
 func (e *Env) resumeHint() string {
-	if e.Dir.TelegramPaused(e.UID) {
+	if e.Dir.ChannelPaused(e.UID) {
 		return "Send <code>/resume " + e.Cfg.Name + "</code>"
 	}
 	return "Run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>"
@@ -88,15 +88,15 @@ func (e *Env) resumeHint() string {
 func (e *Env) pauseRequest(st *state.State) {
 	now := e.now()
 	var text string
-	wrote, err := e.Dir.PauseIfNone(state.TelegramPause + now.UTC().Format("2006-01-02 15:04 MST"))
+	wrote, err := e.Dir.PauseIfNone(state.ChannelPause + now.UTC().Format("2006-01-02 15:04 MST"))
 	switch {
 	case err != nil:
 		e.Log.Error("write the pause file", "err", err)
-		text = "Error: " + e.Cfg.Name + " could not be paused. See the journal of the host."
+		text = "Error: " + e.Cfg.Name + " could not be paused. " + seeLog
 	case !wrote:
 		text = "⏸ " + e.Cfg.Name + " was paused already: " + message.Code(e.Dir.PauseReason())
 	default:
-		e.Log.Info("paused from Telegram")
+		e.Log.Info("paused from the channel")
 		e.emit(sink.Paused, sink.Data{})
 		text = "⏸ " + e.Cfg.Name + " is paused. Nothing is fetched, asked or applied. To go on, send <code>/resume " + e.Cfg.Name + "</code>."
 	}
@@ -115,22 +115,27 @@ func (e *Env) resumeRequest(st *state.State) {
 	case !e.Dir.Paused():
 		text = e.Cfg.Name + " is not paused."
 	default:
-		lifted, err := e.Dir.ResumeTelegram(e.UID)
+		lifted, err := e.Dir.ResumeChannel(e.UID)
 		if err != nil {
 			e.Log.Error("remove the pause file", "err", err)
-			text = "Error: " + e.Cfg.Name + " could not be resumed. See the journal of the host."
+			text = "Error: " + e.Cfg.Name + " could not be resumed. " + seeLog
 			break
 		}
 		if !lifted && st.InProgress.Booting() {
 			// status --resume would end the wait for the reboot too.
-			text = "⏸ " + e.Cfg.Name + " stays paused: this pause was not set from Telegram (" + message.Code(e.Dir.PauseReason()) + "), so /resume does not lift it. pullgate waits for the reboot of " + code(bootSHA(st.InProgress)) + ". To keep that wait, run as root: <code>rm " + e.Dir.PauseFile() + "</code>, then, if the host rebooted already, <code>systemctl start pullgate-boot@" + e.Cfg.Name + ".service</code>"
+			text = "⏸ " + e.Cfg.Name + " stays paused: this pause was not set from the channel (" + message.Code(e.Dir.PauseReason()) + "), so <code>/resume</code> does not lift it. pullgate waits for the reboot of " + code(bootSHA(st.InProgress)) + ". To keep that wait, run as root: <code>rm " + e.Dir.PauseFile() + "</code>, then, if the host rebooted already, <code>systemctl start pullgate-boot@" + e.Cfg.Name + ".service</code>"
 			break
 		}
 		if !lifted {
-			text = "⏸ " + e.Cfg.Name + " stays paused: this pause was not set from Telegram (" + message.Code(e.Dir.PauseReason()) + "), so /resume does not lift it. Check the host, then run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>"
+			text = "⏸ " + e.Cfg.Name + " stays paused: this pause was not set from the channel (" + message.Code(e.Dir.PauseReason()) + "), so <code>/resume</code> does not lift it. Check the host, then run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>"
 			break
 		}
-		e.Log.Info("resumed from Telegram")
+		e.Log.Info("resumed from the channel")
+		// A /pause from now on is a new one: it gets its answer.
+		st.PauseNote = time.Time{}
+		if err := e.Dir.Save(st); err != nil {
+			e.Log.Error("save the state", "err", err)
+		}
 		e.emit(sink.Resumed, sink.Data{})
 		text = "▶ " + e.Cfg.Name + " goes on."
 		if st.Broken != nil {
@@ -161,17 +166,17 @@ func (e *Env) askAgainRequest(st *state.State) {
 		// Save first: the listener forgets the code only when root has.
 		if err := e.Dir.Save(st); err != nil {
 			e.Log.Error("save the state", "err", err)
-			e.notice("Error: the question could not be closed. See the journal of the host.")
+			e.notice("Error: the question could not be closed. " + seeLog)
 			return
 		}
 		if q != nil && !q.Auto {
-			e.edit(q.ID, "This question for "+code(q.SHA)+" is closed: the owner sent /ask_again. The next question has a new code.")
+			e.edit(q.ID, "This question for "+code(q.SHA)+" is closed: the owner sent <code>/ask_again</code>. The next question has a new code.")
 		}
-		e.Log.Info("ask again from Telegram: open question", "sha", tip)
+		e.Log.Info("ask again from the channel: open question", "sha", tip)
 		e.notice("Asking again about " + code(tip) + ".")
 	case m != nil && m.Mark == state.MarkExpired:
 		delete(st.Marks, tip)
-		e.Log.Info("ask again from Telegram: expired question", "sha", tip)
+		e.Log.Info("ask again from the channel: expired question", "sha", tip)
 		e.notice("Asking again about " + code(tip) + ".")
 	case m == nil:
 		e.notice("Nothing to ask again: " + code(tip) + " has no question that expired or was lost.")
@@ -180,7 +185,7 @@ func (e *Env) askAgainRequest(st *state.State) {
 		if m.Mark == state.MarkSkipped && e.reaskOn() {
 			hint = " It is asked once more " + e.Cfg.Limits.ReaskAfter.String() + " after the Skip (reask_after)."
 		}
-		e.notice("Not asked again: " + code(tip) + " was " + m.Mark + ". /ask_again asks only about a question that expired or was lost. To ask anyway, run as root: <code>pullgate status " + e.Cfg.Name + " --ask-again</code>" + hint)
+		e.notice("Not asked again: " + code(tip) + " was " + m.Mark + ". <code>/ask_again</code> asks only about a question that expired or was lost. To ask anyway, run as root: <code>pullgate status " + e.Cfg.Name + " --ask-again</code>" + hint)
 	}
 }
 
@@ -227,7 +232,7 @@ func (e *Env) limitCheck(st *state.State) Result {
 		e.Log.Warn("check request dropped: the last one was less than a minute ago")
 		if d := now.Sub(st.CheckNote); d >= CheckInterval || d <= -CheckInterval {
 			st.CheckNote = now
-			e.notice("A check ran less than a minute ago, so this /check was dropped. Try again in a minute.")
+			e.notice("A check ran less than a minute ago, so this <code>/check</code> was dropped. Try again in a minute.")
 		}
 		return CheckLimited
 	}
@@ -240,7 +245,7 @@ func (e *Env) limitCheck(st *state.State) Result {
 // sent the questions_per_day notice.
 func (e *Env) checkReply(st *state.State, res Result, err error, limitSent bool) {
 	if err != nil {
-		e.notice("The check failed. See the journal of the host: <code>journalctl -u pullgate-run@" + e.Cfg.Name + ".service</code>")
+		e.notice("The check failed. " + runLog(e.Cfg.Name))
 		return
 	}
 	tip := st.LastTip

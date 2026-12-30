@@ -227,7 +227,7 @@ done
 for d in /etc/pullgate /var/lib/pullgate; do
 	[ -z "$(nsenter -t "$pid" -m -- ls -A "$d")" ] || err "the channel's namespace shows the files of $d"
 done
-[ "$(nsenter -t "$pid" -m -- ls -A /var/spool/pullgate | sort | tr '\n' ' ')" = "_reboot _update $name " ] ||
+[ "$(nsenter -t "$pid" -m -- ls -A /var/spool/pullgate | sort | tr '\n' ' ')" = "_add _reboot _update $name " ] ||
 	err "the channel's spool is not only its own folders: $(nsenter -t "$pid" -m -- ls -A /var/spool/pullgate | tr '\n' ' ')"
 as_channel ls "/var/spool/pullgate/$name/inbox" >/dev/null || err "the channel cannot read its own inbox"
 # Read-only, also for root in that namespace: / and the hidden folders.

@@ -192,8 +192,7 @@ func runFakeVerify() int {
 		return 2
 	}
 	settings, _ := json.Marshal(verifygh.Settings{GH: *gh})
-	c := verify.Local{ID: verify.GH, Impl: &verifygh.Impl{OwnGroup: true}}
-	if _, err := verifyWith(context.Background(), rules, c, verify.GH, settings, *file, *bundle, *sum, uint32(os.Geteuid())); err != nil {
+	if _, err := verifyWith(context.Background(), rules, ReleaseVerifier(), verify.GH, settings, *file, *bundle, *sum, uint32(os.Geteuid())); err != nil {
 		_, _ = fmt.Fprintln(stderr, "pullgate verify-release:", err)
 		if f, ferr := os.OpenFile(os.Getenv("PULLGATE_FAKE_VERIFY_LOG"), os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600); ferr == nil {
 			_, _ = fmt.Fprintln(f, err)
@@ -248,7 +247,7 @@ func TestBridgeReleaseThroughUpdate(t *testing.T) {
 		if res == ResAsked || r.binSays() != "pullgate "+installed {
 			t.Fatalf("the old host took a release under the new rules: %q %+v", res, ms)
 		}
-		one(t, ms, spool.KindNotice, "0.4.0", "failed a check")
+		one(t, ms, spool.KindNotice, "0.4.0", "could not be checked", "a release that is not genuine")
 		// The refusal is the old rule set's: the workflow of the release.
 		got, _ := os.ReadFile(filepath.Join(r.web, "verify-errors"))
 		t.Log(string(got))

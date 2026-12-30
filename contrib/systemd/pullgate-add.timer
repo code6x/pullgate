@@ -1,0 +1,14 @@
+# Starts pullgate-add.service (DESIGN.md section 34): 5 minutes after a
+# boot, then every 10 minutes. It closes an expired add question, and
+# asks about a request file that pullgate-add.path missed. Each run
+# without work does nothing.
+[Unit]
+Description=pullgate add: expiry of the add question, and missed requests
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=30s
+
+[Install]
+WantedBy=timers.target

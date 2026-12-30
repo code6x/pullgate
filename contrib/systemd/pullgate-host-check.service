@@ -13,8 +13,9 @@ After=network-online.target pullgate-listen.service
 Wants=network-online.target
 [Service]
 Type=oneshot
-# Makes the folder of the host check and its outbox, as root, before the
-# sandbox: the read-only file system below cannot make them.
+# Makes the folder of the host check, its outbox and the missing lock files
+# of the instances, as root, before the sandbox: the read-only file system
+# below cannot make them.
 ExecStartPre=+/usr/local/bin/pullgate host-check --prepare
 ExecStart=/usr/local/bin/pullgate host-check
 # pullgate host-check runs the check as root only with this, so a run by

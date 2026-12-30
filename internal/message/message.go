@@ -1,4 +1,4 @@
-// Package message builds the text of the Telegram messages (DESIGN.md
+// Package message builds the text of the messages to the channel (DESIGN.md
 // section 12): it cleans text from the commit, matches the watch list, and
 // cuts the question to fit one message.
 package message
@@ -7,6 +7,10 @@ import (
 	"fmt"
 	"html"
 	"path"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -61,6 +65,12 @@ func isInvisible(r rune) bool {
 // become "?", cut to MaxLine characters. It does not escape HTML.
 func Clean(s string) string { return clean(s) }
 
+var tag = regexp.MustCompile(`<[^>]*>`)
+
+// Plain is the text of a message with no HTML, for the journal. Every "<" of
+// a value is escaped in a message, so only our own tags go away.
+func Plain(text string) string { return html.UnescapeString(tag.ReplaceAllString(text, "")) }
+
 // esc cleans and HTML-escapes text from the commit. It is not exported:
 // text from the repo leaves this package only through Code and Output, so
 // it is always inside <code> or <pre> (code6x/pullgate#29).
@@ -71,6 +81,27 @@ func esc(s string) string { return html.EscapeString(clean(s)) }
 // inside <code>. Telegram makes no link, mention, hashtag or command of
 // text inside <code> (code6x/pullgate#23).
 func Code(s string) string { return "<code>" + esc(s) + "</code>" }
+
+// plainArg is an argument that needs no quotes.
+var plainArg = regexp.MustCompile(`^[A-Za-z0-9_@%+=:,./-]+$`)
+
+// Argv is a command as one line of plain ASCII. Any argument with another
+// character than those of plainArg is in quotes, with escapes as in TOML: so
+// it shows where an argument ends, also an empty one, and a character that
+// cannot be seen. Nothing is cut.
+func Argv(argv []string) string {
+	words := make([]string, len(argv))
+	for i, a := range argv {
+		if words[i] = a; !plainArg.MatchString(a) {
+			words[i] = strconv.QuoteToASCII(a)
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+// Command is Argv in a message: escaped and inside <code>, and never cut, as
+// Code would do. The caller looks that the message is not too long.
+func Command(argv []string) string { return "<code>" + html.EscapeString(Argv(argv)) + "</code>" }
 
 // SHA shows a commit as its short form, in <code> (code6x/pullgate#30).
 // The full SHA is shown once per question, on the "Full:" line.
@@ -122,7 +153,24 @@ func Tail(out string, n int) string {
 // Reason is an error in a message: one line, cut in the middle so its
 // start and its end (where most tools print the reason) stay, in <code>
 // (code6x/pullgate#25).
-func Reason(s string) string { return Code(CutLine(s)) }
+func Reason(s string) string { return codeMiddle(s, OutputLine) }
+
+// reasonUnits is the most room of a reason in a message, escaped: as much
+// as a line of MaxLine characters that all need an escape ("&amp;").
+const reasonUnits = 5 * MaxLine
+
+// codeMiddle is Code for a longer line: at most max characters, cut in
+// the middle, and fewer when their escapes need more than reasonUnits.
+// Not with Code, which cuts at MaxLine and drops the end.
+func codeMiddle(s string, max int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	for {
+		if h := html.EscapeString(cutMiddle(s, max)); Len(h) <= reasonUnits {
+			return "<code>" + h + "</code>"
+		}
+		max -= max / 8
+	}
+}
 
 // CutLine is s as one line of at most OutputLine characters, cut in the
 // middle.
@@ -134,7 +182,7 @@ func CutLine(s string) string {
 // two errors, each cut with CutLine already, so it gets more room than
 // Reason.
 func BrokenReason(s string) string {
-	return Code(cutMiddle(strings.Join(strings.Fields(s), " "), 2*OutputLine+200))
+	return codeMiddle(s, 2*OutputLine+200)
 }
 
 // cutMiddle cleans one line like clean, but a line longer than max keeps
@@ -159,8 +207,53 @@ func Len(s string) int { return len(utf16.Encode([]rune(s))) }
 // Match reports whether p matches the watch pattern. "*" and the other
 // path.Match patterns work inside one path part; "**" matches any number
 // of parts. A pattern without "/" matches the last part (the file name)
-// too, so "*.toml" matches "a/b.toml".
+// too, so "*.toml" matches "a/b.toml". On macOS and Windows the letter case
+// does not count: "Gate/a" and "gate/a" are one file there.
 func Match(pattern, p string) bool {
+	return matchPath(pattern, p) || foldNames && newFolded(p).match(pattern, fold(pattern))
+}
+
+// foldNames says that the volumes of this system usually take two names
+// that differ only in letter case for one file.
+var foldNames = runtime.GOOS == "darwin" || runtime.GOOS == "windows"
+
+// foldLong are the letters that a volume may take for two or more others.
+var foldLong = map[rune]string{'ß': "ss", 'ẞ': "ss", 'ﬀ': "ff", 'ﬁ': "fi", 'ﬂ': "fl", 'ﬃ': "ffi", 'ﬄ': "ffl", 'ﬅ': "st", 'ﬆ': "st"}
+
+// fold gives two names the same text when a volume may take them for one
+// file. It may do that for a few names that are two files: a warning too
+// many is fine, a missing one is not.
+func fold(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.Is(unicode.Cf, r) {
+			continue // the older file system of macOS ignores zero-width characters
+		}
+		if l, ok := foldLong[r]; ok {
+			b.WriteString(l)
+			continue
+		}
+		b.WriteRune(unicode.ToLower(unicode.ToUpper(r)))
+	}
+	return b.String()
+}
+
+// folded is a path in the forms that match a pattern in any letter case.
+type folded struct{ fold, lower, upper string }
+
+func newFolded(p string) folded {
+	return folded{fold(p), strings.ToLower(p), strings.ToUpper(p)}
+}
+
+// match compares with the pattern and its fold. A [class] has another
+// meaning when it is folded ("[^A-Z]", "[A-_]"), so the pattern as it is
+// written must also fail for the path in lower and in upper case.
+func (f folded) match(pattern, foldedPattern string) bool {
+	return matchPath(foldedPattern, f.fold) ||
+		strings.Contains(pattern, "[") && (matchPath(pattern, f.lower) || matchPath(pattern, f.upper))
+}
+
+func matchPath(pattern, p string) bool {
 	if !strings.Contains(pattern, "/") && pattern != "**" {
 		if ok, _ := path.Match(pattern, path.Base(p)); ok {
 			return true
@@ -193,18 +286,34 @@ func matchParts(pat, parts []string) bool {
 	return len(parts) == 0
 }
 
-// Watched returns the files that match any watch pattern.
+// Watched returns the files that match any watch pattern. Those that match
+// only in another letter case come last: a message shows the first ones,
+// and many odd names must not push out the path that the pattern names.
 func Watched(patterns, files []string) []string {
-	var out []string
-	for _, f := range files {
+	var out, other []string
+	var foldedPatterns []string
+	if foldNames {
 		for _, p := range patterns {
-			if Match(p, f) {
-				out = append(out, f)
+			foldedPatterns = append(foldedPatterns, fold(p))
+		}
+	}
+	for _, f := range files {
+		if slices.ContainsFunc(patterns, func(p string) bool { return matchPath(p, f) }) {
+			out = append(out, f)
+			continue
+		}
+		if !foldNames {
+			continue
+		}
+		n := newFolded(f)
+		for i, p := range patterns {
+			if n.match(p, foldedPatterns[i]) {
+				other = append(other, f)
 				break
 			}
 		}
 	}
-	return out
+	return append(out, other...)
 }
 
 // Fit joins head and body lines with newlines, then tail, if it is not

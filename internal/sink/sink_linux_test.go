@@ -18,6 +18,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/plugin"
+	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -67,6 +68,59 @@ func TestEmitWritesOneEventPerSink(t *testing.T) {
 	}
 	if ids[0] != ids[1] {
 		t.Fatal("one event has two ids")
+	}
+}
+
+// The summary of an apply goes only into the queue of a sink that has
+// summary = true (code6x/pullgate#153).
+func TestEmitGivesTheSummaryOnlyToASinkThatWantsIt(t *testing.T) {
+	cfg := testCfg("one", "two", "three")
+	cfg.Sinks[1].Summary = true
+	q := newEmitter(t, cfg)
+	q.Emit(Applied, Data{SHA: sha2, OldSHA: sha1, Summary: &state.Summary{Version: 1, OK: 3, Changed: 1, ChangedSteps: []string{"NAME-of-a-step"}}})
+	for s, want := range map[string]bool{"one": false, "two": true, "three": false} {
+		dir := filepath.Join(q.Dir, s)
+		l, err := events(dir)
+		if err != nil || len(l) != 1 {
+			t.Fatalf("%s: %v %v", s, l, err)
+		}
+		b, err := os.ReadFile(filepath.Join(dir, l[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ev Event
+		if err := json.Unmarshal(b, &ev); err != nil || ev.Data.SHA != sha2 {
+			t.Fatalf("%s: %v %+v", s, err, ev)
+		}
+		if got := ev.Data.Summary != nil && ev.Data.Summary.Changed == 1; got != want {
+			t.Fatalf("%s: summary %v, want %v", s, got, want)
+		}
+		if has := strings.Contains(string(b), "NAME-of-a-step") || strings.Contains(string(b), `"summary"`); has != want {
+			t.Fatalf("%s: the file:\n%s", s, b)
+		}
+	}
+}
+
+// The owner turns the summary off while an event waits: the sink gets the
+// event without it.
+func TestDeliverDropsASummaryThatWasTurnedOff(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		cfg := testCfg("one")
+		cfg.Sinks[0].Summary = true
+		q := newEmitter(t, cfg)
+		q.Emit(Applied, Data{SHA: sha2, Deployment: "d1", Summary: &state.Summary{Version: 1, OK: 1}})
+		p := &fakePub{answers: []PublishOut{{Result: Retry}, {Result: Accepted}}}
+		c := &clock{t: time.Date(2026, 12, 4, 8, 0, 0, 0, time.UTC)}
+		for range 2 {
+			if err := deliverer(q, p, c).Run(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			cfg.Sinks[0].Summary = on
+			c.t = c.t.Add(time.Hour)
+		}
+		if len(p.seen) != 2 || p.seen[0].Event.Data.Summary == nil || (p.seen[1].Event.Data.Summary != nil) != on || p.seen[1].Event.Data.SHA != sha2 {
+			t.Fatalf("still on %v: %+v", on, p.seen)
+		}
 	}
 }
 

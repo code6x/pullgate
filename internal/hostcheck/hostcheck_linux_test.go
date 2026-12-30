@@ -3,6 +3,7 @@ package hostcheck
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -94,10 +95,12 @@ func newFx(t *testing.T, hc string) *fx {
 		Log:            slog.New(slog.NewTextHandler(f.logs, nil)),
 		Now:            func() time.Time { return f.now },
 		BootIDFile:     filepath.Join(f.ctrl, "boot_id"),
+		UptimeFile:     filepath.Join(f.ctrl, "uptime"),
 		ListenerActive: func(context.Context) bool { return true },
 		LockWait:       2 * time.Second,
 	}
 	f.write("boot_id", "boot-1")
+	f.write("uptime", "200000.12 100.00\n")
 	if err := f.r.Prepare(); err != nil {
 		t.Fatal(err)
 	}
@@ -337,6 +340,139 @@ func TestIntervalOffHeldNoticeIsSentLater(t *testing.T) {
 	}
 }
 
+// TestACutRunRunsAgain: a run that was cut (the unit was stopped, or the
+// host went down) has no result. The next timer run runs the check again,
+// with the same trigger, also with interval = "off" and after a boot run.
+func TestACutRunRunsAgain(t *testing.T) {
+	f := newFx(t, "interval = \"off\"\n")
+	f.run() // the first run
+	f.write("boot_id", "boot-2")
+	f.set(1, "a problem\n")
+	f.write("sleep", "30")
+	before := f.runs()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { _, err := f.r.Run(ctx); done <- err }()
+	for until := time.Now().Add(10 * time.Second); f.runs() == before; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("the check did not start")
+		}
+	}
+	cancel()
+	if err := <-done; err == nil {
+		t.Fatal("a cut run must be an error")
+	}
+	if rec := f.rec(); rec.Result != state.HostStarted || rec.BootID != "boot-2" {
+		t.Fatalf("record %+v", rec)
+	}
+	_ = os.Remove(filepath.Join(f.ctrl, "sleep"))
+	if r := f.run(); r != Problems || f.rec().Trigger != TriggerBoot {
+		t.Fatalf("run after a cut run: %s, %+v; want the boot run again", r, f.rec())
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "(the first run after a boot)") {
+		t.Fatalf("notices %q", n)
+	}
+	if r := f.run(); r != NotDue {
+		t.Fatalf("run: %s, want not due once it has a result", r)
+	}
+}
+
+// TestACheckThatIsAlwaysCut: after MaxCuts cut runs the check counts as
+// failed, with one notice and no heartbeat ping, and the timer goes back to
+// the interval: it does not run the check on every tick for ever.
+func TestACheckThatIsAlwaysCut(t *testing.T) {
+	f := newFx(t, "")
+	b := withBeat(t, f, false)
+	f.write("sleep", "30")
+	cut := func() {
+		t.Helper()
+		before := f.runs()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() { _, err := f.r.Run(ctx); done <- err }()
+		for until := time.Now().Add(10 * time.Second); f.runs() == before; time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(until) {
+				t.Fatal("the check did not start")
+			}
+		}
+		cancel()
+		if err := <-done; err == nil {
+			t.Fatal("a cut run must be an error")
+		}
+		f.now = f.now.Add(5 * time.Minute)
+	}
+	for range MaxCuts {
+		cut()
+	}
+	if r := f.run(); r != Failed || f.runs() != MaxCuts {
+		t.Fatalf("run: %s, %d runs; want failed with no new run", r, f.runs())
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "were cut before they had a result") {
+		t.Fatalf("notices %q", n)
+	}
+	if got := b.paths(); len(got) != 0 {
+		t.Fatalf("requests %q, want none", got)
+	}
+	if r := f.run(); r != NotDue || f.runs() != MaxCuts {
+		t.Fatalf("run: %s, %d runs; want not due", r, f.runs())
+	}
+	_ = os.Remove(filepath.Join(f.ctrl, "sleep"))
+	f.later()
+	if r := f.run(); r != OK || f.rec().Cuts != 0 {
+		t.Fatalf("run: %s, %+v", r, f.rec())
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "OK again") {
+		t.Fatalf("notices %q", n)
+	}
+}
+
+// TestACheckThatTakesTheHostDown: each run after a boot is cut by the next
+// boot. After MaxCuts of them the check counts as failed, with a notice,
+// and does not run after this boot; it runs after the next one.
+func TestACheckThatTakesTheHostDown(t *testing.T) {
+	f := newFx(t, "interval = \"off\"\n")
+	f.run() // the first run
+	rec := f.rec()
+	rec.Trigger, rec.Result, rec.Cuts = TriggerBoot, state.HostStarted, MaxCuts-1
+	if err := f.r.Dir().SaveHostCheck(rec); err != nil {
+		t.Fatal(err)
+	}
+	f.write("boot_id", "boot-2")
+	if r := f.run(); r != Failed || f.runs() != 1 || f.rec().BootID != "boot-2" {
+		t.Fatalf("run: %s, %d runs, %+v", r, f.runs(), f.rec())
+	}
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "were cut") {
+		t.Fatalf("notices %q", n)
+	}
+	if r := f.run(); r != NotDue {
+		t.Fatalf("run: %s", r)
+	}
+	f.write("boot_id", "boot-3")
+	if r := f.run(); r != OK || f.runs() != 2 {
+		t.Fatalf("run after the next boot: %s, %d runs", r, f.runs())
+	}
+}
+
+// TestACutRunAfterAnApplyRunsAgain: the apply got no result of the cut
+// run, so the timer runs the check and sends the result.
+func TestACutRunAfterAnApplyRunsAgain(t *testing.T) {
+	f := newFx(t, "")
+	f.run() // the first run
+	rec := f.rec()
+	rec.RunAt, rec.Trigger, rec.Result, rec.Exit = f.now, TriggerApply+" config-repo", state.HostStarted, -1
+	if err := f.r.Dir().SaveHostCheck(rec); err != nil {
+		t.Fatal(err)
+	}
+	f.set(1, "a problem\n")
+	if r := f.run(); r != Problems || f.rec().Trigger != TriggerTimer {
+		t.Fatalf("run: %s, %+v", r, f.rec())
+	}
+	if n := f.notices(); len(n) != 1 {
+		t.Fatalf("notices %q", n)
+	}
+}
+
 // TestIntervalOffBrokenOutboxStops: with interval = "off", a notice that
 // cannot be written is tried again, but each try counts against
 // notices_per_day, so a broken outbox does not run the check on every
@@ -405,13 +541,11 @@ func TestUnseenApplyResultIsSentWithIntervalOff(t *testing.T) {
 		t.Fatalf("run: %s, want not due once sent", r)
 	}
 	f.set(1, "other\n")
-	got := Message(context.Background(), f.r, "config-repo", 3000, func(ctx context.Context, _ string) error {
-		_, err := f.r.AfterApply(ctx, "config-repo")
-		return err
-	})
-	if !strings.Contains(got, "other") {
+	got, shown := f.message(3000)
+	if !strings.Contains(got, "other") || shown == nil {
 		t.Fatalf("message %q", got)
 	}
+	shown(context.Background())
 	if r := f.run(); r != NotDue {
 		t.Fatalf("run: %s, want not due: the apply showed it", r)
 	}
@@ -477,6 +611,68 @@ func TestTimerSkipsABusyInstance(t *testing.T) {
 	}
 	if r := f.run(); r != OK || f.rec().Trigger != TriggerFirst {
 		t.Fatalf("run: %s, %+v", r, f.rec())
+	}
+}
+
+// TestFirstRunOfANewInstance: an instance that never ran has no lock
+// file. A timer run skips the check until Prepare made it: else the first
+// run of the instance could apply while the check runs. After Prepare the
+// check holds the lock, so the first run finds it busy.
+func TestFirstRunOfANewInstance(t *testing.T) {
+	f := newFx(t, "")
+	sd := state.Dir{Path: filepath.Join(f.base, "state", "web")}
+	f.r.Instances = append(f.r.Instances, "web")
+	if r := f.run(); r != Busy || f.runs() != 0 {
+		t.Fatalf("run with no lock file: %s, %d runs", r, f.runs())
+	}
+	if !strings.Contains(f.logs.String(), "instance web has no lock file yet") {
+		t.Fatalf("log %s", f.logs)
+	}
+	if err := f.r.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	f.write("sleep", "2")
+	done := make(chan Result, 1)
+	go func() { res, _ := f.r.Run(context.Background()); done <- res }()
+	for until := time.Now().Add(10 * time.Second); f.runs() == 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("the check did not start")
+		}
+	}
+	if err := sd.Ensure(); err != nil {
+		t.Fatal(err)
+	}
+	l, err := sd.Lock(false) // the first run
+	if err == nil {
+		_ = l.Close()
+	}
+	if !errors.Is(err, state.ErrBusy) {
+		t.Fatalf("the first run got its lock during the check (%v), want busy", err)
+	}
+	if r := <-done; r != OK {
+		t.Fatalf("run: %s", r)
+	}
+}
+
+// TestPrepareWithALockThatCannotBeMade: one broken state folder stops the
+// timer runs, but not the runs after an apply.
+func TestPrepareWithALockThatCannotBeMade(t *testing.T) {
+	f := newFx(t, "")
+	f.r.Instances = append(f.r.Instances, "web")
+	if err := os.WriteFile(filepath.Join(f.base, "state", "web"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.r.Prepare(); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.logs.String(), "make the lock file of an instance") {
+		t.Fatalf("log %s", f.logs)
+	}
+	if r := f.run(); r != Busy || f.runs() != 0 {
+		t.Fatalf("run: %s, %d runs", r, f.runs())
+	}
+	if r, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil || r != OK {
+		t.Fatalf("after apply: %s %v", r, err)
 	}
 }
 
@@ -558,14 +754,85 @@ func TestAfterApplyNotShownIsSent(t *testing.T) {
 	if _, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil {
 		t.Fatal(err)
 	}
-	f.r.MarkShown(context.Background(), old) // a stale result: no change
-	if rec := f.rec(); rec.SentKey != "" {
+	f.r.MarkShown(context.Background(), old) // the owner saw only the old one
+	if rec := f.rec(); rec.SentKey != old.Key || rec.SentKey == rec.Key {
 		t.Fatalf("a stale result marked the record: %+v", rec)
 	}
 	f.later()
 	f.run()
 	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "other problem") {
 		t.Fatalf("notices %q", n)
+	}
+}
+
+// TestOldProblemsAgainAfterAnOK: the owner saw the problems, then "OK" in
+// the message of an apply. Before that message counts, a run after another
+// apply, which no message on the first channel shows, finds the same
+// problems again. The timer sends them: the owner saw "OK" last.
+func TestOldProblemsAgainAfterAnOK(t *testing.T) {
+	f := newFx(t, "")
+	f.set(1, "firewall rule missing\n")
+	f.run()
+	if n := f.notices(); len(n) != 1 {
+		t.Fatalf("notices %q", n)
+	}
+	f.later()
+	f.set(0, "")
+	_, shown := Message(context.Background(), f.r, "config-repo", 3000, func(ctx context.Context, _ string) error {
+		_, err := f.r.AfterApply(ctx, "config-repo")
+		return err
+	})
+	f.now = f.now.Add(time.Second)
+	f.set(1, "firewall rule missing\n")
+	if _, err := f.r.AfterApply(context.Background(), "other"); err != nil {
+		t.Fatal(err)
+	}
+	shown(context.Background())
+	f.later()
+	f.run()
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "firewall rule missing") {
+		t.Fatalf("notices %q", n)
+	}
+	// A message from before the last notice changes nothing.
+	old := &state.HostCheck{RunAt: f.rec().SentAt.Add(-time.Minute), Key: "failed"}
+	f.r.MarkShown(context.Background(), old)
+	if rec := f.rec(); rec.SentKey != rec.Key {
+		t.Fatalf("record %+v: an older message counts as the last one", rec)
+	}
+}
+
+// TestMarksInTheOrderOfTheRuns: two applies close together. The older one
+// marks its problems late, after the run of the newer one started. The OK of
+// the newer one still counts as seen last, in both orders of the marks, so
+// the same problems are sent when they come back.
+func TestMarksInTheOrderOfTheRuns(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		f := newFx(t, "")
+		one := func(name string, exit int, out string) *state.HostCheck {
+			f.now = f.now.Add(time.Second)
+			f.set(exit, out)
+			if _, err := f.r.AfterApply(context.Background(), name); err != nil {
+				t.Fatal(err)
+			}
+			return f.rec()
+		}
+		marks := []*state.HostCheck{one("config-repo", 1, "firewall rule missing\n"), one("other", 0, "")}
+		if late {
+			marks[0], marks[1] = marks[1], marks[0]
+		}
+		for _, m := range marks {
+			f.now = f.now.Add(time.Second)
+			f.r.MarkShown(context.Background(), m)
+		}
+		if rec := f.rec(); rec.SentKey != "" {
+			t.Fatalf("late %v: record %+v: the OK was seen last", late, rec)
+		}
+		f.later()
+		f.set(1, "firewall rule missing\n")
+		f.run()
+		if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "firewall rule missing") {
+			t.Fatalf("late %v: notices %q", late, n)
+		}
 	}
 }
 
@@ -592,7 +859,7 @@ func TestLinesShowFirstFive(t *testing.T) {
 func TestMessage(t *testing.T) {
 	f := newFx(t, "")
 	f.set(0, "")
-	got := Message(context.Background(), f.r, "config-repo", 3000, func(ctx context.Context, unit string) error {
+	got, _ := Message(context.Background(), f.r, "config-repo", 3000, func(ctx context.Context, unit string) error {
 		if unit != "pullgate-host-check@config-repo.service" {
 			t.Errorf("unit %q", unit)
 		}
@@ -603,21 +870,19 @@ func TestMessage(t *testing.T) {
 		t.Fatalf("message %q", got)
 	}
 	f.set(1, "a problem\n")
-	got = Message(context.Background(), f.r, "config-repo", 3000, func(ctx context.Context, _ string) error {
-		_, err := f.r.AfterApply(ctx, "config-repo")
-		return err
-	})
-	if rec := f.rec(); !strings.Contains(got, "PROBLEMS (1)") || rec.SentKey != rec.Key {
-		t.Fatalf("message %q, record %+v: the shown result must count as seen", got, rec)
+	got, shown := f.message(3000)
+	if rec := f.rec(); !strings.Contains(got, "PROBLEMS (1)") || shown == nil || rec.SentKey == rec.Key {
+		t.Fatalf("message %q, record %+v: not seen before the message is out", got, rec)
+	}
+	shown(context.Background())
+	if rec := f.rec(); rec.SentKey != rec.Key {
+		t.Fatalf("record %+v: the shown result must count as seen", rec)
 	}
 	// No room for the lines: only the first line, and not seen, so the
 	// timer sends the lines.
 	f.set(1, "a problem\nanother problem\n")
-	got = Message(context.Background(), f.r, "config-repo", 20, func(ctx context.Context, _ string) error {
-		_, err := f.r.AfterApply(ctx, "config-repo")
-		return err
-	})
-	if rec := f.rec(); got != "⚠ host check: PROBLEMS (2) (the lines: pullgate status --host)" || rec.SentKey == rec.Key {
+	got, shown = f.message(20)
+	if rec := f.rec(); shown != nil || got != "⚠ host check: PROBLEMS (2) (the lines: pullgate status --host)" || rec.SentKey == rec.Key {
 		t.Fatalf("message %q, record %+v", got, rec)
 	}
 	f.later()
@@ -625,9 +890,93 @@ func TestMessage(t *testing.T) {
 	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "another problem") {
 		t.Fatalf("notices %q", n)
 	}
-	got = Message(context.Background(), f.r, "other", 3000, func(context.Context, string) error { return fmt.Errorf("unit failed") })
-	if !strings.Contains(got, "no result after this apply") {
+	got, shown = Message(context.Background(), f.r, "other", 3000, func(context.Context, string) error { return fmt.Errorf("unit failed") })
+	if !strings.Contains(got, "no result after this apply") || shown != nil {
 		t.Fatalf("message %q", got)
+	}
+}
+
+// message is the hook of an apply of config-repo whose unit runs.
+func (f *fx) message(room int) (string, func(context.Context)) {
+	return Message(context.Background(), f.r, "config-repo", room, func(ctx context.Context, _ string) error {
+		_, err := f.r.AfterApply(ctx, "config-repo")
+		return err
+	})
+}
+
+// TestMessageAfterARunOfAnotherInstance: a run for another instance
+// replaces the shared record before the apply reads its result. The apply
+// still shows its own, and does not mark the other one as seen.
+func TestMessageAfterARunOfAnotherInstance(t *testing.T) {
+	f := newFx(t, "")
+	got, shown := Message(context.Background(), f.r, "config-repo", 3000, func(ctx context.Context, _ string) error {
+		f.set(1, "mine\n")
+		if _, err := f.r.AfterApply(ctx, "config-repo"); err != nil {
+			return err
+		}
+		f.now = f.now.Add(time.Second)
+		f.set(1, "of the other\n")
+		_, err := f.r.AfterApply(ctx, "other")
+		return err
+	})
+	if !strings.Contains(got, "mine") || strings.Contains(got, "of the other") || shown == nil {
+		t.Fatalf("message %q", got)
+	}
+	shown(context.Background())
+	if rec := f.rec(); rec.Trigger != "apply other" || rec.SentKey == rec.Key {
+		t.Fatalf("record %+v: the result of the other run was not shown", rec)
+	}
+	f.later()
+	f.run()
+	if n := f.notices(); len(n) != 1 || !strings.Contains(n[0], "of the other") {
+		t.Fatalf("notices %q", n)
+	}
+}
+
+// TestMessageTakesNoOldResult: the unit does not start, and there is a
+// result of the same instance from this very second; or the unit was still
+// running for an older apply. Neither is the result of this apply.
+func TestMessageTakesNoOldResult(t *testing.T) {
+	f := newFx(t, "")
+	f.set(0, "")
+	if got, _ := f.message(3000); got != "host check: OK" {
+		t.Fatalf("message %q", got)
+	}
+	got, shown := Message(context.Background(), f.r, "config-repo", 3000, func(context.Context, string) error { return errors.New("no unit") })
+	if !strings.Contains(got, "no result after this apply") || shown != nil {
+		t.Fatalf("message %q", got)
+	}
+	got, shown = Message(context.Background(), f.r, "config-repo", 3000, func(context.Context, string) error {
+		return f.r.Dir().SaveHostApply("config-repo", "ID-of-an-older-apply", f.rec())
+	})
+	if !strings.Contains(got, "no result after this apply") || shown != nil {
+		t.Fatalf("message %q", got)
+	}
+	// The apply stops waiting while the check runs: no result file.
+	if _, err := f.r.Dir().AskHostApply("config-repo"); err != nil {
+		t.Fatal(err)
+	}
+	f.write("sleep", "1")
+	before, done := f.runs(), make(chan error, 1)
+	go func() { _, err := f.r.AfterApply(context.Background(), "config-repo"); done <- err }()
+	for until := time.Now().Add(10 * time.Second); f.runs() == before; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatal("the check did not start")
+		}
+	}
+	if err := f.r.Dir().DropHostApply("config-repo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	// A run that no apply waits for writes no result file, and nothing of
+	// the applies above is left.
+	if _, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(f.r.Dir().Path, "apply-*")); len(left) != 0 {
+		t.Fatalf("files left: %q", left)
 	}
 }
 

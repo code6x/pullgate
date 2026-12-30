@@ -1,0 +1,5 @@
+- hosts: all
+  tasks:
+    - name: a hidden failure
+      command: sh -c "echo {{ secret }}; exit 3"
+      no_log: true

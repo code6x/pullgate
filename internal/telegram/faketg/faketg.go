@@ -26,6 +26,9 @@ type Sent struct {
 	NoPreview bool
 }
 
+// BotName is the username that getMe gives.
+const BotName = "example_bot"
+
 // Server is the fake server.
 type Server struct {
 	*httptest.Server
@@ -43,6 +46,8 @@ type Server struct {
 	Refuse int
 	// RefuseChats makes sendMessage fail in one chat with an error code.
 	RefuseChats map[int64]int
+	// RefuseEdits is RefuseChats for editMessageText.
+	RefuseEdits map[int64]int
 	// NoChat makes getChat fail, as for a chat the bot cannot reach.
 	NoChat bool
 	// BotID is the ID that getMe gives; 0 is 1.
@@ -60,6 +65,10 @@ type Server struct {
 	// RefuseMenu makes getMyCommands and setMyCommands fail with this
 	// description (for example "Bad Request: chat not found").
 	RefuseMenu string
+	// RefuseMe makes getMe fail with this description.
+	RefuseMe string
+	// MeCalls counts the getMe calls.
+	MeCalls int
 }
 
 // New starts a fake server for token.
@@ -84,12 +93,17 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	switch method {
 	case "getMe":
 		s.mu.Lock()
-		id := s.BotID
+		id, refuse := s.BotID, s.RefuseMe
+		s.MeCalls++
 		s.mu.Unlock()
+		if refuse != "" {
+			writeJSON(w, map[string]any{"ok": false, "error_code": 500, "description": refuse})
+			return
+		}
 		if id == 0 {
 			id = 1
 		}
-		writeJSON(w, map[string]any{"ok": true, "result": telegram.User{ID: id, IsBot: true, Username: "example_bot"}})
+		writeJSON(w, map[string]any{"ok": true, "result": telegram.User{ID: id, IsBot: true, Username: BotName}})
 	case "getChat":
 		s.mu.Lock()
 		no := s.NoChat
@@ -174,7 +188,11 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		sent := Sent{Method: method, Chat: num("chat_id"), Text: str("text")}
-		if code := s.RefuseChats[sent.Chat]; code != 0 && method == "sendMessage" {
+		refuse := s.RefuseChats
+		if method == "editMessageText" {
+			refuse = s.RefuseEdits
+		}
+		if code := refuse[sent.Chat]; code != 0 {
 			s.mu.Unlock()
 			writeJSON(w, map[string]any{"ok": false, "error_code": code, "description": "refused by the fake for this chat"})
 			return
@@ -281,6 +299,20 @@ func (s *Server) SetRefuseMenu(desc string) {
 	s.mu.Lock()
 	s.RefuseMenu = desc
 	s.mu.Unlock()
+}
+
+// SetRefuseMe makes getMe fail with desc ("" to stop).
+func (s *Server) SetRefuseMe(desc string) {
+	s.mu.Lock()
+	s.RefuseMe = desc
+	s.mu.Unlock()
+}
+
+// Me returns the number of getMe calls so far.
+func (s *Server) Me() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.MeCalls
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

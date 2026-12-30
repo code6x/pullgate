@@ -311,8 +311,7 @@ func TestFluxSummary(t *testing.T) {
 	for _, w := range []string{
 		"WARN: ClusterRole admin2 (new)", "WARN: ClusterRoleBinding admin2 (new)", "WARN: CustomResourceDefinition x.example.com (new)",
 		"WARN: Namespace legacy is removed", "WARN: Secret example/token changed (its values are not shown)",
-		"WARN: Kustomization flux-system/other is a Flux object (new): path ./x, source GitRepository side",
-		"WARN: GitRepository flux-system/side is a Flux object (new): url ssh://git.example.com/config-repo, commit " + sha1, "WARN: Pod example/p uses hostNetwork: true",
+		"WARN: Flux objects (new): url git.example.com/config-repo of GitRepository flux-system/side, path ./x of Kustomization flux-system/other", "WARN: Pod example/p uses hostNetwork: true",
 		"WARN: Pod example/p uses hostPath", "WARN: Pod example/p uses privileged: true",
 		"WARN: GitRepository flux-system/gone-src is a Flux object (removed)",
 		"New (8):", "Deployment example/new", "Removed (3):", "Deployment example/gone", "Changed (2):", "Deployment example/web",
@@ -330,6 +329,17 @@ func TestFluxSummary(t *testing.T) {
 	}
 	if t.Failed() {
 		t.Log(out)
+	}
+	// With at most 10 warnings, each Flux object shows all of where it points.
+	few := f.fluxTree("", newBuilt[strings.Index(newBuilt, "---\napiVersion: kustomize.toolkit"):], nil)
+	out2, code := f.run("summary", map[string]string{"PULLGATE_TREE": few, "PULLGATE_OLD_TREE": few + "-none"})
+	for _, w := range []string{
+		"WARN: Kustomization flux-system/other is a Flux object (new): path ./x, source GitRepository side",
+		"WARN: GitRepository flux-system/side is a Flux object (new): url ssh://git.example.com/config-repo, commit " + sha1,
+	} {
+		if code != 0 || !strings.Contains(out2, w) {
+			t.Errorf("code %d, no %q in:\n%s", code, w, out2)
+		}
 	}
 	// The first apply: no old tree, all new.
 	if out, code := f.run("summary", map[string]string{"PULLGATE_TREE": tree}); code != 0 || !strings.Contains(out, "New (10):") {

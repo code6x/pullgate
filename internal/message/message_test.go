@@ -2,7 +2,9 @@ package message
 
 import (
 	"fmt"
+	"html"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -44,6 +46,44 @@ func TestMatch(t *testing.T) {
 		}
 	}
 	for _, c := range no {
+		if Match(c[0], c[1]) {
+			t.Errorf("%q must not match %q", c[0], c[1])
+		}
+	}
+}
+
+// On a volume that ignores letter case, a watched path in another case is
+// the same file, so it must give the warning.
+func TestMatchIgnoresCaseOnSuchVolumes(t *testing.T) {
+	defer func(v bool) { foldNames = v }(foldNames)
+	yes := [][2]string{
+		{"ansible.cfg", "Ansible.cfg"}, {"ansible.cfg", "a/ANSIBLE.CFG"}, {"gate/**", "Gate/a"}, {"Gate/**", "gate/a"},
+		{"etc/*/conf", "ETC/x/Conf"}, {"[a-c]x.toml", "BX.toml"}, {"[A-Z]*.toml", "Main.toml"}, {"настройки/**", "Настройки/a"},
+		{"[^A-Z]*", "Foo"}, {"[A-z]x", "_X"}, {"[A-_]*", "bx"},
+		// Other letters that a volume takes for the plain ones.
+		{"ansible.cfg", "an\u017fible.cfg"}, {"kernel", "\u212aernel"}, {"config/**", "con\ufb01g/a"}, {"pass", "pa\u00df"}, {"gate/**", "ga\u200cte/a"},
+	}
+	for _, c := range yes {
+		foldNames = true
+		if !Match(c[0], c[1]) || len(Watched([]string{c[0]}, []string{c[1]})) != 1 {
+			t.Errorf("%q must match %q", c[0], c[1])
+		}
+		if c[0] == "[A-Z]*.toml" {
+			continue // it matches as it is written too
+		}
+		foldNames = false
+		if Match(c[0], c[1]) {
+			t.Errorf("%q must not match %q where the letter case counts", c[0], c[1])
+		}
+	}
+	foldNames = true
+	// The path that a pattern names comes before the odd ones.
+	files := []string{"gate/CON\u200cFIG.toml", "gate/CONFIG.toml", "gate/config.toml", "other", "policy/main.toml"}
+	want := []string{"gate/config.toml", "policy/main.toml", "gate/CON\u200cFIG.toml", "gate/CONFIG.toml"}
+	if got := Watched([]string{"gate/config.toml", "policy/**"}, files); !slices.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	for _, c := range [][2]string{{"gate/**", "gates/a"}, {"ansible.cfg", "ansible_cfg"}, {"etc/*/conf", "ETC/x/y/conf"}, {"[", "x"}} {
 		if Match(c[0], c[1]) {
 			t.Errorf("%q must not match %q", c[0], c[1])
 		}
@@ -263,5 +303,65 @@ func TestOutputKeepsTheEnd(t *testing.T) {
 	big := Output(strings.Repeat(strings.Repeat("x", 299)+"\n", 20)+"last", 20)
 	if !strings.HasSuffix(big, "\nlast</pre>") || utf8.RuneCountInString(big) > OutputMax+20 {
 		t.Fatalf("output over OutputMax keeps its last line and stays short: %d", utf8.RuneCountInString(big))
+	}
+}
+
+// A command is shown whole, with the limits between its arguments.
+func TestCommandIsWhole(t *testing.T) {
+	long := strings.Repeat("a", 5*MaxLine)
+	for want, argv := range map[string][]string{
+		"/usr/bin/systemctl reboot": {"/usr/bin/systemctl", "reboot"},
+		"/bin/x " + long + " end":   {"/bin/x", long, "end"},
+		`/bin/x "a b" "" c=1,2`:     {"/bin/x", "a b", "", "c=1,2"},
+		`/bin/x "a\" \"b"`:          {"/bin/x", `a" "b`},
+		`/bin/x "a\nb" "\u200b"`:    {"/bin/x", "a\nb", "\u200b"},
+		`/bin/x "\u0430" "a\\b"`:    {"/bin/x", "\u0430", `a\b`}, // the first looks like an a
+		`/bin/x "$(y)" "<code>&"`:   {"/bin/x", "$(y)", "<code>&"},
+		"":                          nil,
+	} {
+		if got := Argv(argv); got != want {
+			t.Errorf("%q: %s, want %s", argv, got, want)
+		}
+		if got := Command(argv); got != "<code>"+html.EscapeString(want)+"</code>" {
+			t.Errorf("%q: %s", argv, got)
+		}
+	}
+}
+
+// The end of a long error has the reason or the fix, so it stays: a
+// reason is cut in its middle only (code6x/pullgate#25).
+func TestReasonKeepsItsEnd(t *testing.T) {
+	long := "apply <x>:\n" + strings.Repeat("some words ", 100) + "\u202e Fix: do <this>"
+	for name, c := range map[string]struct {
+		got string
+		max int
+	}{
+		"Reason":       {Reason(long), 300},
+		"BrokenReason": {BrokenReason(long), 800},
+	} {
+		in, ok := strings.CutPrefix(c.got, "<code>apply &lt;x&gt;: some words ")
+		if !ok || !strings.HasSuffix(in, "? Fix: do &lt;this&gt;</code>") || strings.Count(in, "…") != 1 || strings.ContainsAny(in, "\n\u202e") {
+			t.Errorf("%s: %q", name, c.got)
+		}
+		plain := html.UnescapeString(strings.TrimSuffix(strings.TrimPrefix(c.got, "<code>"), "</code>"))
+		if n := utf8.RuneCountInString(plain); n != c.max {
+			t.Errorf("%s: %d characters, want %d", name, n, c.max)
+		}
+	}
+	// Escapes make a text longer: it still fits, and keeps its end.
+	for _, bad := range []string{"&", "\"", "\U0001f600"} {
+		got := BrokenReason(strings.Repeat(bad, 5000) + " Fix: do this")
+		if n := Len(got); n > 1000+len("<code></code>") || n < 800 || !strings.HasSuffix(got, " Fix: do this</code>") {
+			t.Errorf("%q: %d units: %.40s", bad, n, got)
+		}
+	}
+	if got := Reason("a short <one>"); got != "<code>a short &lt;one&gt;</code>" {
+		t.Errorf("a short reason: %q", got)
+	}
+}
+
+func TestPlain(t *testing.T) {
+	if got := Plain("⚠ <b>x</b>: <code>a &lt;b&gt; &amp;amp; c</code>\n<a href=\"https://example.com\">d</a>"); got != "⚠ x: a <b> &amp; c\nd" {
+		t.Fatalf("%q", got)
 	}
 }

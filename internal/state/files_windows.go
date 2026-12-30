@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -73,22 +74,22 @@ func (d Dir) PauseReason() string {
 	return line
 }
 
-func (d Dir) TelegramPaused(_ uint32) bool {
+func (d Dir) ChannelPaused(_ uint32) bool {
 	f, err := openStateFile(d.PauseFile())
 	if err != nil {
 		return false
 	}
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
-	return err == nil && telegramPauseFile(f, fi)
+	return err == nil && channelPauseFile(f, fi)
 }
 
-// ResumeTelegram removes the pause file only if it is a /pause one
-// (TelegramPaused). It checks and deletes the file through one handle that
+// ResumeChannel removes the pause file only if it is a /pause one
+// (ChannelPaused). It checks and deletes the file through one handle that
 // does not share write or delete access, so nobody can replace the file
 // between the check and the delete (status --pause takes no lock). It
 // reports whether the pause was lifted.
-func (d Dir) ResumeTelegram(_ uint32) (bool, error) {
+func (d Dir) ResumeChannel(_ uint32) (bool, error) {
 	if err := winsecure.Check(d.Path, true); err != nil {
 		return false, err
 	}
@@ -110,7 +111,7 @@ func (d Dir) ResumeTelegram(_ uint32) (bool, error) {
 		return false, nil
 	}
 	fi, err := f.Stat()
-	if err != nil || !telegramPauseFile(f, fi) {
+	if err != nil || !channelPauseFile(f, fi) {
 		return false, nil
 	}
 	info := fileDispositionInfo{DeleteFile: true}
@@ -190,7 +191,15 @@ func replaceStateFile(tmp, path string) error {
 	if err := winsecure.Check(tmp, false); err != nil {
 		return err
 	}
-	return moveStateFile(tmp, path, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+	// Another part of pullgate can have the old file open to read it, and
+	// Windows then refuses the rename: try again for a short time.
+	for i := 0; ; i++ {
+		err := moveStateFile(tmp, path, windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH)
+		if i >= 40 || (!errors.Is(err, windows.ERROR_ACCESS_DENIED) && !errors.Is(err, windows.ERROR_SHARING_VIOLATION)) {
+			return err
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 }
 
 func moveStateFile(from, to string, flags uint32) error {
@@ -211,6 +220,17 @@ type fileDispositionInfo struct {
 	DeleteFile bool
 }
 
-// readPrivateFile reads a small private file. Windows has no drift
-// report; the state file checks apply.
-func readPrivateFile(path string, _ int64) ([]byte, error) { return readStateFile(path) }
+// readPrivateFile reads a small private file of at most max bytes, with the
+// checks of the state file.
+func readPrivateFile(path string, max int64) ([]byte, error) {
+	f, err := openStateFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	if err == nil && int64(len(b)) > max {
+		return nil, fmt.Errorf("%s is larger than %d bytes. Fix: remove it", path, max)
+	}
+	return b, err
+}

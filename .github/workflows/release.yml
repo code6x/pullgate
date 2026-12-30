@@ -37,7 +37,7 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
       - id: release
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        uses: googleapis/release-please-action@21a2b05a5faf3c5fea4996318c611f7d506ce848 # v5.0.1
         with:
           token: ${{ steps.app-token.outputs.token }}
           config-file: release-please-config.json
@@ -107,13 +107,31 @@ jobs:
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 \
             go build -trimpath -ldflags "-w -X main.version=${VERSION}" \
             -o "${stage}/pullgate.exe" ./cmd/pullgate
-          cp LICENSE README.md install.ps1 "$stage/"
+          cp LICENSE README.md CHANGELOG.md install.ps1 "$stage/"
           tar --owner=0 --group=0 --numeric-owner --mode=go-w --mtime="$mtime" \
-            -C "$stage" -cf - pullgate.exe LICENSE README.md install.ps1 | gzip -9n > "dist/${name}.tar.gz"
+            -C "$stage" -cf - pullgate.exe LICENSE README.md CHANGELOG.md install.ps1 | gzip -9n > "dist/${name}.tar.gz"
           # The recipes that pullgate ships (README "Recipes that pullgate
           # ships"): pullgate_VERSION_recipe_NAME.tar.gz, the same script
           # as in CI.
           sh contrib/recipes/build.sh "$VERSION" dist
+      # Both macOS builds, with the same script as in CI. It stops when a new
+      # Go changed the files that the Intel build patches. That must not hold
+      # back Linux and Windows, for example in a security release: then this
+      # release has no macOS files (docs/releasing.md, "The macOS builds").
+      - name: Build for macOS
+        id: macos
+        continue-on-error: true
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sh contrib/macos/build.sh "$VERSION" "${RUNNER_TEMP}/macos"
+          mv -- "${RUNNER_TEMP}"/macos/*.tar.gz dist/
+      - name: Say that the macOS files are missing
+        if: steps.macos.outcome != 'success'
+        run: echo "::error::This release has no macOS files. See the step before, and docs/releasing.md, \"The macOS builds\"."
+      - name: SHA256SUMS
+        run: |
+          set -euo pipefail
           cd dist
           sha256sum -- *.tar.gz > SHA256SUMS
           cat SHA256SUMS

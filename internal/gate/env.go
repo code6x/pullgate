@@ -3,13 +3,17 @@
 package gate
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -41,9 +45,19 @@ type Env struct {
 	Log         *slog.Logger
 	CmdOut      io.Writer // where the output of apply and health goes (the journal)
 	Now         func() time.Time
+	// viewSHA binds the question of this process, or, in an apply, the
+	// approval of the owner, to the host's config and to the lines that the
+	// question showed. Only for the config instance (DESIGN.md section 38).
+	viewSHA string
+	// RestoreConfig puts the old config back after a failed or killed
+	// apply or health of the config instance. pullgate run and apply set it.
+	RestoreConfig func(ctx context.Context) error
 	// ReceiptWait is how long a run waits for the receipt of a new
 	// question: 0 is DefaultReceiptWait, below 0 is no wait (tests).
 	ReceiptWait time.Duration
+	// Asleep says whether the host slept at a time. A question that
+	// expired then is asked again (DESIGN.md, "macOS"). nil: never.
+	Asleep func(time.Time) bool
 	// Doctor runs the checks of pullgate doctor that need no secret, for
 	// this instance, and returns the redacted text (doctor.RunPublic,
 	// code6x/pullgate#50). nil: /doctor answers that it is not available.
@@ -53,6 +67,11 @@ type Env struct {
 	// listener.toml (DESIGN.md section 30). nil: every decision of a
 	// channel is refused.
 	Approval *config.Approval
+	// NoBot is set when the host has no bot (DESIGN.md section 13): it
+	// says again whether that is still so. The messages go to the journal
+	// (logText). A start is busy when it is no longer so under the lock
+	// (listenerChanged). nil: the host has a bot.
+	NoBot func() error
 	// Channels are the spools of the channels of the host (DESIGN.md
 	// section 30, "More than one channel"); the first is Spool. nil: one
 	// channel, Spool.
@@ -60,6 +79,20 @@ type Env struct {
 	// configured is the number of [[channel]] tables (UseChannels); 0
 	// is one.
 	configured int
+	// listener is the listener.toml of UseChannels, checkPlugins looks at
+	// the plugin of each of its channels, and badChannels is what it found
+	// last: the error of each channel that gets no message and decides
+	// nothing, by name (refuseChannels).
+	listener     *config.Listener
+	checkPlugins func() map[string]error
+	badChannels  map[string]error
+	// privateFirst are the IDs of all approvers of the first channel when
+	// it has private_chats = true: each gets the notices of the host check
+	// in their own chat. nil: one chat (UseChannels).
+	privateFirst []string
+	// unserved is true when listener.toml does not list this instance: no
+	// listener reads its outbox (UseChannels).
+	unserved bool
 	// batch holds the decisions that root read from every inbox in this
 	// apply, in the order it read them; loaded tells it read them.
 	batch  []decision
@@ -74,8 +107,9 @@ type Env struct {
 	// HostCheck runs the host check after an apply or a rollback of this
 	// instance and returns its lines for the message (DESIGN.md section
 	// 32); "" adds nothing. nil: no host check.
-	// room is the most characters the lines may take (message.Len).
-	HostCheck func(ctx context.Context, room int) string
+	// room is the most characters the lines may take (message.Len). shown
+	// marks the result as seen by the owner; nil when it must not count.
+	HostCheck func(ctx context.Context, room int) (lines string, shown func(context.Context))
 	// BootIDFile is where the kernel's boot ID is read; "" is
 	// DefaultBootIDFile. Only tests set it.
 	BootIDFile string
@@ -100,6 +134,7 @@ func (e *Env) emit(name string, d sink.Data) {
 		e.openEvents()
 	}
 	if e.events != nil {
+		d.Summary = e.eventSummary(name, d.Deployment)
 		e.events.Emit(name, d)
 	}
 }
@@ -122,6 +157,62 @@ func (e *Env) emitCutOff(ip *state.InProgress) {
 	e.emit(sink.CutOff, sink.Data{SHA: sha, OldSHA: old, Deployment: deployment(ip), Outcome: sink.OutcomeStopped})
 }
 
+// configChanged reports whether NAME.toml is no longer the file that this
+// process loaded: it changed while the process waited for the lock (a
+// replace by pullgate add, DESIGN.md section 34). The caller holds the
+// lock. It then ends before it takes any file of the spool, and the path
+// unit or the timer starts it again with the config of now.
+//
+// It is also true while the apply of the config instance can still put the
+// old files back (DESIGN.md section 38). That look comes first: such an apply
+// needs the lock of this instance before it changes anything that the
+// instance reads, so what is the same after the look stays the same until the
+// lock is free.
+func (e *Env) configChanged() bool {
+	if e.changeOpen() {
+		return true
+	}
+	if e.Cfg.SHA256 == "" || runtime.GOOS == "windows" {
+		// Not from config.Load (tests). Or the Windows agent: it reads the
+		// config once and keeps it until it restarts, and there is no
+		// pullgate add.
+		return false
+	}
+	b, err := os.ReadFile(e.Cfg.Path)
+	if err == nil {
+		sum := sha256.Sum256(b)
+		if hex.EncodeToString(sum[:]) == e.Cfg.SHA256 {
+			return e.listenerChanged()
+		}
+	}
+	e.Log.Info("busy: the config changed after this start read it; the next start reads it again", "file", e.Cfg.Path)
+	return true
+}
+
+// listenerChanged is configChanged for listener.toml, which says who may
+// approve. Only on Linux: the agent of macOS reads it once.
+func (e *Env) listenerChanged() bool {
+	if e.NoBot != nil {
+		err := e.NoBot()
+		if err == nil {
+			return false
+		}
+		e.Log.Info("busy: this start found no bot, and that changed; the next start looks again", "err", err)
+		return true
+	}
+	if runtime.GOOS != "linux" || e.listener == nil || e.listener.SHA256 == "" {
+		return false
+	}
+	b, err := os.ReadFile(e.listener.Path)
+	if err == nil {
+		if sum := sha256.Sum256(b); hex.EncodeToString(sum[:]) == e.listener.SHA256 {
+			return false
+		}
+	}
+	e.Log.Info("busy: listener.toml changed after this start read it; the next start reads it again", "file", e.listener.Path)
+	return true
+}
+
 func (e *Env) now() time.Time {
 	if e.Now != nil {
 		return e.Now()
@@ -141,7 +232,10 @@ const MaxCmdOutput = message.SummaryMax
 type cmdEnv struct {
 	SHA, OldSHA, Tree, OldTree, Changed, Failed string
 	Report                                      string // PULLGATE_REPORT_FILE; only for apply
+	Summary                                     string // PULLGATE_SUMMARY_FILE; only for apply
 	Instances                                   string // PULLGATE_INSTANCES_FILE; only for a manager
+	Config                                      string // PULLGATE_CONFIG_FILE; only for the config instance
+	ConfigSHA                                   string // PULLGATE_CONFIG_SHA256; only for apply of the config instance
 	Rollback                                    bool
 	Drift                                       bool // PULLGATE_DRIFT=1; only for the drift command
 	Reapply                                     bool // PULLGATE_REAPPLY=1; apply and health of the same commit again
@@ -166,8 +260,17 @@ func (e *Env) environ(c cmdEnv) []string {
 	if c.Report != "" {
 		env = append(env, "PULLGATE_REPORT_FILE="+c.Report)
 	}
+	if c.Summary != "" {
+		env = append(env, "PULLGATE_SUMMARY_FILE="+c.Summary)
+	}
 	if c.Instances != "" {
 		env = append(env, "PULLGATE_INSTANCES_FILE="+c.Instances)
+	}
+	if c.Config != "" {
+		env = append(env, "PULLGATE_CONFIG_FILE="+c.Config)
+	}
+	if c.ConfigSHA != "" {
+		env = append(env, "PULLGATE_CONFIG_SHA256="+c.ConfigSHA)
 	}
 	if c.Drift {
 		env = append(env, "PULLGATE_DRIFT=1")
@@ -260,6 +363,7 @@ type prepared struct {
 	env   cmdEnv
 	files []string
 	tree  *gitx.Tree
+	view  string // the hash of the host's config; only for the config instance
 }
 
 // prepare exports sha (and old, if set) into t under the name tag, and
@@ -297,6 +401,10 @@ func (e *Env) prepare(ctx context.Context, t *trees, tag, sha, old string) (*pre
 	if old != "" {
 		p.env.OldTree = filepath.Join(t.dir, tag+"-old")
 		if _, err := e.Git.Export(ctx, old, p.env.OldTree, e.limits(), e.gid()); err != nil {
+			var h *gitx.HostileError
+			if errors.As(err, &h) {
+				return nil, &gitx.HostileError{Msg: "in the applied commit " + old[:12] + ", not this one: " + h.Msg}
+			}
 			return nil, err
 		}
 	}
@@ -318,5 +426,31 @@ func (e *Env) prepare(ctx context.Context, t *trees, tag, sha, old string) (*pre
 			return nil, err
 		}
 	}
+	if e.Cfg.Config != nil {
+		if p.env.Config, p.view, err = e.writeConfigView(t, tag); err != nil {
+			return nil, fmt.Errorf("the config of this host cannot be compared with the commit: %w", err)
+		}
+	}
 	return p, nil
+}
+
+// capBuf keeps the first MaxCmdOutput bytes of the output of a command.
+type capBuf struct {
+	b     bytes.Buffer
+	extra int // room for what is not output of the command (StartMark)
+	cut   bool
+}
+
+func (c *capBuf) Write(p []byte) (int, error) {
+	if room := MaxCmdOutput + c.extra - c.b.Len(); room > 0 {
+		if len(p) > room {
+			c.b.Write(p[:room])
+			c.cut = true
+		} else {
+			c.b.Write(p)
+		}
+	} else {
+		c.cut = true
+	}
+	return len(p), nil
 }

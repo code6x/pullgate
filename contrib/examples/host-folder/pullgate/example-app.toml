@@ -1,0 +1,19 @@
+# An instance from a recipe (example-app.recipe.toml). The paths of the
+# commands name the same version of the recipe.
+mode = "ask"
+on_failure = "pause"
+host = "example-host"
+
+[repo]
+url = "git@github.com:example-org/example-app-config.git"
+branch = "main"
+deploy_key = "/etc/pullgate/example-app.key"
+known_hosts = "/etc/pullgate/example-app.known_hosts"   # github.com: pullgate knows its key
+
+[commands]
+check = ["/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.3/check.sh"]
+apply = ["/usr/local/lib/pullgate/recipes/example-org/example-recipe/1.2.3/apply.sh"]
+check_user = "pullgate-check-example-app"
+
+[watch]
+paths = ["compose.yaml"]

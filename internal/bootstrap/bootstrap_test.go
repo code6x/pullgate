@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/pairing"
 	"github.com/code6x/pullgate/internal/telegram/faketg"
 	"github.com/code6x/pullgate/internal/testgit"
 )
@@ -172,7 +173,7 @@ func TestPairWrongCode(t *testing.T) {
 	if code == wrong {
 		wrong = "11111111"
 	}
-	for i := 0; i < MaxWrong; i++ {
+	for i := 0; i < pairing.MaxWrong; i++ {
 		f.tg.Say(666, 666, wrong, false)
 	}
 	f.tg.Say(owner, owner, code, false) // too late: the pairing stopped
@@ -255,7 +256,8 @@ func script(t *testing.T, dir, name, body string) string {
 func TestTokenNeverLeaks(t *testing.T) {
 	f := newFx(t)
 	bin := testgit.PrivateDir(t)
-	f.o.TokenStdin = false
+	_, tty := openPty(t)
+	f.o.TokenStdin, f.o.Stdin = false, tty
 	f.o.AskPassword = []string{script(t, bin, "ask", "echo '"+token+"'\n"), "Telegram bot token:"}
 	f.o.SSHKeygen = script(t, bin, "ssh-keygen", `for a; do f=$a; done
 echo private > "$f"; echo "ssh-ed25519 AAAAexample pullgate" > "$f.pub"
@@ -265,7 +267,7 @@ echo private > "$f"; echo "ssh-ed25519 AAAAexample pullgate" > "$f.pub"
 	if err := wait(t, done); err != nil {
 		t.Fatalf("bootstrap: %v\n%s", err, f.out.String())
 	}
-	if err := f.o.deployKey(context.Background(), "config-repo", filepath.Join(f.etc, "config-repo.key")); err != nil {
+	if err := f.o.deployKey(context.Background(), Instance{Name: "config-repo"}, filepath.Join(f.etc, "config-repo.key")); err != nil {
 		t.Fatal(err)
 	}
 	log, err := os.ReadFile(filepath.Join(bin, "log"))
@@ -406,12 +408,23 @@ func TestExistingKeyMustBeRootsFile(t *testing.T) {
 	if err := os.Symlink("/etc/hostname", key); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.o.deployKey(context.Background(), "config-repo", key); err == nil {
+	if err := f.o.deployKey(context.Background(), Instance{Name: "config-repo"}, key); err == nil {
 		t.Fatal("a symlink as the key must be refused")
 	}
 	_ = os.Remove(key)
 	_ = os.WriteFile(key+".pub", []byte("ssh-ed25519 AAAA x\n"), 0o600)
-	if err := f.o.deployKey(context.Background(), "config-repo", key); err == nil || !strings.Contains(err.Error(), ".pub exists") {
+	if err := f.o.deployKey(context.Background(), Instance{Name: "config-repo"}, key); err == nil || !strings.Contains(err.Error(), ".pub exists") {
 		t.Fatalf("a stray .pub: %v", err)
+	}
+}
+
+// TestFingerprintsDoNotQuote: an error of a bad known_hosts names the
+// line, never its text (the file may be a secret named by mistake).
+func TestFingerprintsDoNotQuote(t *testing.T) {
+	for _, text := range []string{"secret-value\n", "host ssh-ed25519 secret-value!\n"} {
+		_, err := Fingerprints(text)
+		if err == nil || strings.Contains(err.Error(), "secret-value") || !strings.Contains(err.Error(), "line 1") {
+			t.Fatalf("%q: %v", text, err)
+		}
 	}
 }

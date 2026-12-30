@@ -146,6 +146,38 @@ func TestHostCheckUnitsHaveTheDriftSandbox(t *testing.T) {
 	}
 }
 
+// TestHostStatusUnits: the units of /host (DESIGN.md section 32). The path
+// unit watches only the request; the service answers from the record, with
+// no network, and can write only the folder and the spool of the host
+// check. The path unit is in Enable.
+func TestHostStatusUnits(t *testing.T) {
+	units := Units()
+	path := unitKeys(units["pullgate-host-status.path"])
+	if !slices.Equal(path["PathExists"], []string{"/var/spool/pullgate/_host/check/request"}) || len(path["DirectoryNotEmpty"]) != 0 ||
+		!slices.Equal(path["Unit"], []string{"pullgate-host-status.service"}) || len(path["TriggerLimitBurst"]) != 1 {
+		t.Errorf("pullgate-host-status.path: %q", path)
+	}
+	svc := unitKeys(units["pullgate-host-status.service"])
+	for k, want := range map[string]string{
+		"ExecStart": "/usr/local/bin/pullgate host-check --answer", "ExecStartPre": "-+/usr/local/bin/pullgate host-check --prepare", "Type": "oneshot",
+		"ProtectSystem": "strict", "ReadWritePaths": "-/var/lib/pullgate/_host -/var/spool/pullgate/_host",
+		"PrivateNetwork": "yes", "NoNewPrivileges": "yes", "RestrictAddressFamilies": "AF_UNIX",
+		"CapabilityBoundingSet": "CAP_CHOWN CAP_FOWNER CAP_DAC_OVERRIDE", "KillMode": "control-group",
+	} {
+		if !slices.Equal(svc[k], []string{want}) {
+			t.Errorf("pullgate-host-status.service: %s=%q, want %q", k, svc[k], want)
+		}
+	}
+	for _, k := range []string{"User", "ExecStartPost", "ExecStopPost", "Environment"} {
+		if len(svc[k]) > 0 {
+			t.Errorf("pullgate-host-status.service: %s is set", k)
+		}
+	}
+	if !slices.Contains(Enable, "pullgate-host-status.path") || slices.Contains(Enable, "pullgate-host-status.service") {
+		t.Error("Enable must have pullgate-host-status.path, and not its service")
+	}
+}
+
 // TestRebootUnits: the units of /reboot (DESIGN.md section 33): the
 // service runs pullgate reboot as root, the path unit watches only the
 // request and the inbox of /reboot, the timer runs after a boot, and both
@@ -178,5 +210,41 @@ func TestRebootUnits(t *testing.T) {
 	}
 	if slices.Contains(Enable, "pullgate-reboot.service") {
 		t.Error("pullgate-reboot.service must not be enabled: its path and timer start it")
+	}
+}
+
+// TestAddUnits: the units of pullgate add (DESIGN.md section 34). The
+// service runs pullgate add as root, the path unit watches the request
+// and the inbox of /add and the folder of the add requests, the timer
+// runs after a boot, and both are in Enable.
+func TestAddUnits(t *testing.T) {
+	units := Units()
+	svc := unitKeys(units["pullgate-add.service"])
+	if !slices.Equal(svc["ExecStart"], []string{"/usr/local/bin/pullgate add"}) || !slices.Equal(svc["Type"], []string{"oneshot"}) {
+		t.Errorf("pullgate-add.service: %q", svc)
+	}
+	for _, k := range []string{"User", "ExecStartPre", "ExecStartPost", "ExecStopPost", "Environment"} {
+		if len(svc[k]) > 0 {
+			t.Errorf("pullgate-add.service: %s is set", k)
+		}
+	}
+	path := unitKeys(units["pullgate-add.path"])
+	if !slices.Equal(path["PathExists"], []string{"/var/spool/pullgate/_add/check/request", "/var/spool/pullgate/_add/check/add-request"}) ||
+		!slices.Equal(path["DirectoryNotEmpty"], []string{"/var/spool/pullgate/_add/inbox"}) ||
+		!slices.Equal(path["PathChanged"], []string{"/etc/pullgate/add"}) ||
+		!slices.Equal(path["Unit"], []string{"pullgate-add.service"}) || len(path["TriggerLimitBurst"]) != 1 {
+		t.Errorf("pullgate-add.path: %q", path)
+	}
+	timer := unitKeys(units["pullgate-add.timer"])
+	if len(timer["OnBootSec"]) != 1 || len(timer["OnUnitInactiveSec"]) != 1 || len(timer["Unit"]) != 0 {
+		t.Errorf("pullgate-add.timer: %q", timer)
+	}
+	for _, u := range []string{"pullgate-add.timer", "pullgate-add.path"} {
+		if !slices.Contains(Enable, u) {
+			t.Errorf("%s is not in Enable, so bootstrap and /update do not enable it", u)
+		}
+	}
+	if slices.Contains(Enable, "pullgate-add.service") {
+		t.Error("pullgate-add.service must not be enabled: its path and timer start it")
 	}
 }

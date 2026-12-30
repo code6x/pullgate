@@ -1,5 +1,3 @@
-//go:build linux
-
 package selfupdate
 
 import (
@@ -8,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"time"
 
@@ -45,24 +42,37 @@ type InProgress struct {
 	Version string    `json:"version"`
 	From    string    `json:"from"`
 	Started time.Time `json:"started"`
+	// Only on Windows and macOS, where a second process ends the update
+	// (install_task.go): the question, the step, and the SHA-256 of
+	// the staged new and old binary.
+	Question  int64  `json:"question,omitempty"`
+	Phase     string `json:"phase,omitempty"`
+	NewSHA256 string `json:"new_sha256,omitempty"`
+	OldSHA256 string `json:"old_sha256,omitempty"`
+	Reason    string `json:"reason,omitempty"` // why the old one comes back
+	Told      bool   `json:"told,omitempty"`   // the owner knows of the problem that keeps it
 }
 
 // State is /var/lib/pullgate/_update/state.json.
 type State struct {
-	Version    int                  `json:"version"`
-	NextID     int64                `json:"next_id"`
-	Question   *Question            `json:"question,omitempty"`
-	Notified   map[string]time.Time `json:"notified,omitempty"` // release → its last notice
-	Warned     map[string]time.Time `json:"warned,omitempty"`   // release → its "failed a check" notice
-	CheckAt    time.Time            `json:"check_at,omitzero"`  // the last /update that was taken
-	CheckNote  time.Time            `json:"check_note,omitzero"`
-	InProgress *InProgress          `json:"in_progress,omitempty"`
+	Version   int                  `json:"version"`
+	NextID    int64                `json:"next_id"`
+	Question  *Question            `json:"question,omitempty"`
+	Notified  map[string]time.Time `json:"notified,omitempty"` // release → its last notice
+	Warned    map[string]time.Time `json:"warned,omitempty"`   // release → its "failed a check" notice
+	CheckAt   time.Time            `json:"check_at,omitzero"`  // the last /update that was taken
+	CheckNote time.Time            `json:"check_note,omitzero"`
+	// The last notice of a wrong proxy setting. Gone when the setting is
+	// right again, so an older pullgate, which does not know the field, can
+	// read the state after an update.
+	ProxyNote  time.Time   `json:"proxy_note,omitzero"`
+	InProgress *InProgress `json:"in_progress,omitempty"`
 }
 
 func (u *Updater) stateFile() string { return filepath.Join(u.StateDir, "state.json") }
 
 func (u *Updater) load() (*State, error) {
-	b, err := os.ReadFile(u.stateFile())
+	b, err := readPrivate(u.stateFile())
 	if errors.Is(err, fs.ErrNotExist) {
 		// IDs from the clock: after the file was removed, a new question
 		// never has the ID of one that the listener still knows.

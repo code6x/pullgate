@@ -163,6 +163,16 @@ func TestConfigRefusesBadSettings(t *testing.T) {
 	if c, err := Config(hc); err != nil || c.HostCheck == nil {
 		t.Fatalf("host_check: %+v, %v", c, err)
 	}
+	// /add with fields is passed to root only when root says the opt-in
+	// is on (DESIGN.md section 34).
+	if c.Add.Telegram {
+		t.Fatal("the opt-in with no add_fields in the serve data")
+	}
+	af := good
+	af.AddFields = true
+	if c, err := Config(af); err != nil || !c.Add.Telegram || len(c.Add.TelegramAllow) != 0 {
+		t.Fatalf("add_fields: %+v, %v", c, err)
+	}
 	for name, settings := range map[string]string{
 		"none":                      ``,
 		"no chat_id":                `{}`,

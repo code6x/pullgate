@@ -1,6 +1,7 @@
 package listener
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -8,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -113,6 +115,250 @@ func TestValidTapWritesOnlyTheCode(t *testing.T) {
 	last := f.tg.Messages()[len(f.tg.Messages())-1]
 	if last.Method != "editMessageText" || !strings.Contains(last.Text, "Apply tapped") || len(last.Buttons) != 0 {
 		t.Fatalf("the question must say so and lose its buttons: %+v", last)
+	}
+}
+
+// A restart in the moment of a tap: the decision is saved, so the question
+// says so and the tap gets its answer.
+func TestAStopDoesNotCutTheAnswerToATap(t *testing.T) {
+	f := newL(t)
+	msg := f.ask(1, code)
+	f.tg.Tap(owner, chat, msg, "a:"+code)
+	ups, err := f.l.TG.GetUpdates(context.Background(), f.l.st.Offset, 0)
+	if err != nil || len(ups) != 1 {
+		t.Fatal(ups, err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	log := &onLine{word: "tap taken", do: stop}
+	f.l.Log = slog.New(slog.NewTextHandler(log, nil))
+	f.l.Update(ctx, ups[0])
+	if ctx.Err() == nil {
+		t.Fatal("the test did not stop the listener")
+	}
+	if es := f.approvals(); len(es) != 1 {
+		t.Fatalf("approvals %+v", es)
+	}
+	last := f.tg.Messages()[len(f.tg.Messages())-1]
+	if last.Method != "editMessageText" || !strings.Contains(last.Text, "Apply tapped") || len(last.Buttons) != 0 {
+		t.Errorf("the question does not say that it was tapped: %+v", last)
+	}
+	if as := f.tg.CallbackAnswers(); len(as) != 1 || as[0] != "Apply tapped." {
+		t.Errorf("answers to the tap: %q", as)
+	}
+	if strings.Contains(log.String(), "level=WARN") {
+		t.Errorf("a normal stop is no warning:\n%s", log)
+	}
+}
+
+// A stop ends a batch after the update in work, so that a server that hangs
+// holds the listener once, not once for each tap. The rest comes again.
+func TestAStopEndsTheBatch(t *testing.T) {
+	f := newL(t)
+	msg := f.ask(1, code)
+	for range 3 {
+		f.tg.Tap(owner, chat, msg, "a:"+code)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	log := &onLine{word: "tap taken", do: stop}
+	f.l.Log = slog.New(slog.NewTextHandler(log, nil))
+	if err := f.l.Run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.l.st.Seen); n != 1 {
+		t.Errorf("%d updates were handled after the stop, want only the one in work", n)
+	}
+	if as := f.tg.CallbackAnswers(); len(as) != 1 || as[0] != "Apply tapped." {
+		t.Errorf("answers: %q", as)
+	}
+	ups, err := f.l.TG.GetUpdates(context.Background(), f.l.st.Offset, 0)
+	if err != nil || len(ups) != 2 {
+		t.Errorf("%d updates come again, want 2: %v", len(ups), err)
+	}
+	if strings.Contains(log.String(), "level=WARN") {
+		t.Errorf("a normal stop is no warning:\n%s", log)
+	}
+}
+
+// An update that waits for the lock when the stop comes does not begin: the
+// 5 seconds count from the stop.
+func TestAStopBeforeTheLock(t *testing.T) {
+	f := newL(t)
+	msg := f.ask(1, code)
+	f.tg.Tap(owner, chat, msg, "a:"+code)
+	ups, err := f.l.TG.GetUpdates(context.Background(), f.l.st.Offset, 0)
+	if err != nil || len(ups) != 1 {
+		t.Fatal(ups, err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	off := f.l.st.Offset
+	done := make(chan struct{})
+	f.l.mu.Lock()
+	go func() { defer close(done); f.l.Update(ctx, ups[0]) }()
+	stop()
+	f.l.mu.Unlock()
+	<-done
+	if es := f.approvals(); len(es) != 0 || f.l.st.Offset != off {
+		t.Fatalf("approvals %+v, offset %d, want none and %d", es, f.l.st.Offset, off)
+	}
+	f.l.Update(context.Background(), ups[0])
+	if es := f.approvals(); len(es) != 1 {
+		t.Fatalf("after the start: approvals %+v", es)
+	}
+}
+
+// onLine is a log that calls do when a line has word.
+type onLine struct {
+	bytes.Buffer
+	word string
+	do   func()
+}
+
+func (o *onLine) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(o.word)) {
+		o.do()
+	}
+	return o.Buffer.Write(p)
+}
+
+// A message that waits when the listener stops stays for the next start, and
+// that is no warning. So does one whose send the stop cuts.
+func TestAStopLeavesTheOutbox(t *testing.T) {
+	f := newL(t)
+	log := &bytes.Buffer{}
+	f.l.Log = slog.New(slog.NewTextHandler(log, nil))
+	if _, err := f.d.Send(os.Getegid(), spool.Message{Kind: spool.KindNotice, Text: "a notice"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	n := len(f.tg.Messages())
+	f.l.Outbox(ctx)
+	cut := &cutCtx{Context: ctx}
+	f.l.Outbox(cut)
+	if len(f.tg.Messages()) != n || strings.Contains(log.String(), "level=WARN") {
+		t.Fatalf("messages %+v, log:\n%s", f.tg.Messages()[n:], log)
+	}
+	if !strings.Contains(log.String(), "the next start sends it") {
+		t.Errorf("the cut send left no line:\n%s", log)
+	}
+	f.l.Outbox(context.Background())
+	if ms := f.tg.Messages(); len(ms) != n+1 || ms[n].Text != "a notice" {
+		t.Fatalf("the next start did not send it: %+v", ms[n:])
+	}
+}
+
+// A stop before the bad files leaves them too: the owner gets their notice
+// after the next start.
+func TestAStopLeavesABadFile(t *testing.T) {
+	f := newL(t)
+	bad := filepath.Join(f.d.Outbox(), "0-b-broken")
+	if err := os.WriteFile(bad, []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	f.l.Outbox(ctx)
+	if _, err := os.Stat(bad); err != nil {
+		t.Fatalf("the file is gone, and nobody was told: %v", err)
+	}
+	f.l.Outbox(context.Background())
+	if ms := f.tg.Messages(); len(ms) != 1 || !strings.Contains(ms[0].Text, "removed") {
+		t.Fatalf("the next start must tell the owner: %+v", ms)
+	}
+}
+
+// A stop during the first calls after a start, or during a send to several
+// chats, is no warning.
+func TestAStopIsNoWarning(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	stop()
+	for name, do := range map[string]func(*lfix){
+		"the name": func(f *lfix) { f.l.askName(ctx) },
+		"the menu": func(f *lfix) { f.l.setMenu(ctx) },
+		"a send":   func(f *lfix) { _, _ = f.l.sendAll(ctx, []int64{1, 2}, "text", nil, nil) },
+		"an edit":  func(f *lfix) { _ = f.l.editAll(ctx, []Copy{{Chat: 1, MsgID: 1}, {Chat: 2, MsgID: 2}}, "text", "") },
+	} {
+		f := newL(t)
+		log := &bytes.Buffer{}
+		f.l.Log = slog.New(slog.NewTextHandler(log, nil))
+		do(f)
+		if strings.Contains(log.String(), "level=WARN") {
+			t.Errorf("%s: a normal stop is no warning:\n%s", name, log)
+		}
+	}
+	// The end of the 5 seconds is one: the approver may not have seen it.
+	late, cancel := context.WithCancelCause(context.Background())
+	cancel(errStopped)
+	for _, tt := range []struct {
+		name string
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{"a stop", ctx, context.Canceled, true},
+		{"a stop, but Telegram refused", ctx, &telegram.APIError{Code: 403}, false},
+		{"the end of the 5 seconds", late, errStopped, false},
+		{"no stop", context.Background(), context.DeadlineExceeded, false},
+	} {
+		if got := cut(tt.ctx, tt.err); got != tt.want {
+			t.Errorf("%s: cut = %v, want %v", tt.name, got, tt.want)
+		}
+	}
+}
+
+// cutCtx is a context that ended, but says so only from its second look: the
+// stop comes between the check and the call.
+type cutCtx struct {
+	context.Context
+	looks atomic.Int32
+}
+
+func (c *cutCtx) Err() error {
+	if c.looks.Add(1) == 1 {
+		return nil
+	}
+	return c.Context.Err()
+}
+
+// The state is saved before the calls to Telegram, so a kill during them
+// does not write the decision twice.
+func TestATapIsSavedBeforeItsAnswer(t *testing.T) {
+	f := newL(t)
+	msg := f.ask(1, code)
+	log := &onLine{word: "tap taken", do: func() {
+		b, err := os.ReadFile(f.l.Cfg.StateFile)
+		if err != nil || bytes.Contains(b, []byte(code)) {
+			t.Errorf("the state still holds the code of the question (read: %v)", err)
+		}
+	}}
+	f.l.Log = slog.New(slog.NewTextHandler(log, nil))
+	f.tap(owner, chat, msg, "a:"+code)
+	if !strings.Contains(log.String(), "tap taken") {
+		t.Fatal("no tap was taken")
+	}
+}
+
+func TestOutlive(t *testing.T) {
+	const d = 50 * time.Millisecond
+	parent, stop := context.WithCancel(context.Background())
+	ctx, cancel := outlive(parent, d)
+	defer cancel()
+	time.Sleep(2 * d)
+	if ctx.Err() != nil {
+		t.Fatal("it ended with no stop")
+	}
+	start := time.Now()
+	stop()
+	select {
+	case <-ctx.Done():
+	case <-time.After(10 * time.Second):
+		t.Fatal("it never ends after the stop, so a server that hangs would hold the listener")
+	}
+	if e := time.Since(start); e < d {
+		t.Fatalf("it ended after %s, want %s", e, d)
 	}
 }
 
@@ -399,7 +645,7 @@ func TestHelp(t *testing.T) {
 	if len(ms) != 1 || ms[0].Chat != chat || ms[0].ReplyTo == 0 {
 		t.Fatalf("want one reply: %+v", ms)
 	}
-	for _, want := range []string{"<code>/check</code>", "<code>/check NAME</code>", "<code>/help</code>", "<b>" + inst + "</b>", "<b>" + inst2 + "</b>", "Apply", "Skip", "--pause", "--resume", "--ask-again", "<code>/status</code>", "<code>/pause NAME</code>", "<code>/resume NAME</code>", "<code>/ask_again NAME</code>"} {
+	for _, want := range []string{"<code>/check</code>", "<code>/check NAME</code>", "<code>/help</code>", "<b>" + inst + "</b>", "<b>" + inst2 + "</b>", "Apply", "Skip", "--pause", "--resume", "--ask-again", "<code>/status</code>", "<code>/pause NAME</code>", "<code>/resume NAME</code>", "<code>/ask_again NAME</code>", "<code>/pause</code> is enough", "<code>/resume</code> is enough", "<code>/ask_again</code> is enough"} {
 		if !strings.Contains(ms[0].Text, want) {
 			t.Errorf("the help must hold %q:\n%s", want, ms[0].Text)
 		}
@@ -675,7 +921,7 @@ func TestResumeAndAskAgainCommands(t *testing.T) {
 	f := newL(t)
 	f.say(owner, chat, "/resume "+inst, false)
 	f.say(owner, chat, "/ask-again "+inst, false)
-	f.say(owner, chat, "/resume", false)               // needs a name
+	f.say(owner, chat, "/resume nope", false)          // a wrong name
 	f.say(owner, chat, "/ask-again "+inst+" x", false) // no more words
 	f.say(999, chat, "/resume "+inst, false)           // not the owner
 	r, bad, err := f.d.TakeRequests(os.Geteuid(), allowAll)
@@ -684,6 +930,181 @@ func TestResumeAndAskAgainCommands(t *testing.T) {
 	}
 	if ms := f.tg.Messages(); len(ms) != 4 {
 		t.Fatalf("want 2 answers and 2 usage replies, got %+v", ms)
+	}
+}
+
+// oneInstance are the commands that need no name when there is only one
+// instance, with what root then finds and how the answer starts
+// (code6x/pullgate#296).
+var oneInstance = []struct {
+	cmd  string
+	want spool.Requests
+	says string
+}{
+	{"/pause", spool.Requests{Pause: 1}, "Pausing"},
+	{"/resume", spool.Requests{Resume: 1}, "Asking to resume"},
+	{"/ask_again", spool.Requests{AskAgain: 1}, "Asking to ask again on"},
+	{"/ask-again", spool.Requests{AskAgain: 1}, "Asking to ask again on"},
+}
+
+func TestOneInstanceNeedsNoName(t *testing.T) {
+	for _, c := range oneInstance {
+		for _, at := range []string{"", "@" + faketg.BotName} {
+			f := newNamed(t)
+			f.say(owner, chat, c.cmd+at, false)
+			r, bad, err := f.d.TakeRequests(os.Geteuid(), func(_, by string) string {
+				if by != strconv.Itoa(owner) {
+					return "not the sender"
+				}
+				return ""
+			})
+			if r != c.want || len(bad) != 0 || err != nil {
+				t.Fatalf("%s%s: requests %+v %v %v", c.cmd, at, r, bad, err)
+			}
+			if ms := f.tg.Messages(); len(ms) != 1 || ms[0].Text != c.says+" <b>"+inst+"</b>…" {
+				t.Fatalf("%s%s: the answer must name the instance: %+v", c.cmd, at, ms)
+			}
+		}
+	}
+}
+
+func TestTwoInstancesNeedAName(t *testing.T) {
+	for _, c := range oneInstance {
+		f, d2 := newL2(t)
+		f.say(owner, chat, c.cmd, false)
+		if len(f.checkFiles()) != 0 || d2.HasCheck() {
+			t.Fatalf("%s: nothing is guessed", c.cmd)
+		}
+		ms := f.tg.Messages()
+		if len(ms) != 1 || !strings.HasPrefix(ms[0].Text, "Use <code>/") || strings.Contains(ms[0].Text, " or ") ||
+			!strings.Contains(ms[0].Text, "NAME is one of: "+inst+", "+inst2+".") {
+			t.Fatalf("%s: the answer must list the names: %+v", c.cmd, ms)
+		}
+	}
+}
+
+func TestOneInstanceKeepsAWrongName(t *testing.T) {
+	for _, c := range oneInstance {
+		for _, rest := range []string{" nope", " because it is late"} {
+			f := newL(t)
+			f.say(owner, chat, c.cmd+rest, false)
+			if len(f.checkFiles()) != 0 {
+				t.Fatalf("%s%s: a wrong name is never replaced", c.cmd, rest)
+			}
+			if ms := f.tg.Messages(); len(ms) != 1 || !strings.Contains(ms[0].Text, "NAME is one of: "+inst+".") {
+				t.Fatalf("%s%s: want the usage text: %+v", c.cmd, rest, ms)
+			}
+		}
+	}
+}
+
+func TestOneInstanceWithoutNameNotForOthers(t *testing.T) {
+	for _, c := range oneInstance {
+		f := newL(t)
+		f.say(999, chat, c.cmd, false)
+		f.say(owner, 999, c.cmd, false)
+		f.say(owner, chat, c.cmd, true)
+		if len(f.checkFiles()) != 0 || len(f.tg.Messages()) != 0 {
+			t.Fatalf("%s: others get no reply and write no request", c.cmd)
+		}
+	}
+}
+
+func TestOneInstanceWithoutNameKeepsTheGap(t *testing.T) {
+	for _, c := range oneInstance {
+		f := newL(t)
+		f.say(owner, chat, c.cmd, false)
+		if _, _, err := f.d.TakeRequests(os.Geteuid(), allowAll); err != nil {
+			t.Fatal(err)
+		}
+		// With and without the name it is the same command for the gap.
+		f.now = f.now.Add(RequestGap - time.Second)
+		f.say(owner, chat, c.cmd, false)
+		f.say(owner, chat, c.cmd+" "+inst, false)
+		if len(f.checkFiles()) != 0 {
+			t.Fatalf("%s: a second one within RequestGap must not write", c.cmd)
+		}
+		if ms := f.tg.Messages(); len(ms) != 3 || !strings.Contains(ms[1].Text, "a few seconds ago") {
+			t.Fatalf("%s: replies %+v", c.cmd, ms)
+		}
+		f.now = f.now.Add(time.Second)
+		f.say(owner, chat, c.cmd, false)
+		if r, _, _ := f.d.TakeRequests(os.Geteuid(), allowAll); r != c.want {
+			t.Fatalf("%s: after the gap it is written again: %+v", c.cmd, r)
+		}
+	}
+}
+
+// TestPauseAfterResumeIsWritten: a /resume ends the gap of /pause, for
+// every sender, so a /pause right after a /resume sent by mistake is not
+// dropped. The gap of a repeated /resume stays.
+func TestPauseAfterResumeIsWritten(t *testing.T) {
+	f := newL(t)
+	take := func() spool.Requests {
+		t.Helper()
+		r, bad, err := f.d.TakeRequests(os.Geteuid(), allowAll)
+		if len(bad) != 0 || err != nil {
+			t.Fatal(bad, err)
+		}
+		return r
+	}
+	for _, from := range []int64{owner, helper} {
+		f.say(from, chat, "/pause", false)
+	}
+	take()
+	f.say(owner, chat, "/resume", false)
+	take()
+	f.say(owner, chat, "/resume", false)
+	if r := take(); r != (spool.Requests{}) {
+		t.Fatalf("a second /resume within RequestGap must not write: %+v", r)
+	}
+	for _, from := range []int64{owner, helper} {
+		f.say(from, chat, "/pause", false)
+		if r := take(); r != (spool.Requests{Pause: 1}) {
+			t.Fatalf("/pause of %d after /resume: %+v", from, r)
+		}
+	}
+}
+
+// TestPauseLimitHoldsAcrossResume: a /resume ends the wait for /pause,
+// not the limit of new /pause files, and only for its own instance.
+func TestPauseLimitHoldsAcrossResume(t *testing.T) {
+	f, d2 := newL2(t)
+	take := func(d spool.Dirs) spool.Requests {
+		t.Helper()
+		r, bad, err := d.TakeRequests(os.Geteuid(), allowAll)
+		if len(bad) != 0 || err != nil {
+			t.Fatal(bad, err)
+		}
+		return r
+	}
+	f.say(owner, chat, "/pause "+inst2, false)
+	take(d2)
+	// Each with another approver: the limits of one sender stay out.
+	for i := range MaxPauseWakesPerMinute + 1 {
+		id := int64(1000 + i)
+		f.l.Cfg.Approvers = append(f.l.Cfg.Approvers, config.Approver{Name: "a" + strconv.Itoa(i), Channel: "telegram", ID: strconv.FormatInt(id, 10)})
+		f.say(id, chat, "/pause "+inst, false)
+		want := spool.Requests{Pause: 1}
+		if i == MaxPauseWakesPerMinute {
+			want = spool.Requests{}
+		}
+		if r := take(f.d); r != want {
+			t.Fatalf("pause %d: %+v", i+1, r)
+		}
+		if i < MaxPauseWakesPerMinute {
+			f.say(id, chat, "/resume "+inst, false)
+			if r := take(f.d); r != (spool.Requests{Resume: 1}) {
+				t.Fatalf("resume %d: %+v", i+1, r)
+			}
+		}
+	}
+	if ms := f.tg.Messages(); !strings.Contains(ms[len(ms)-1].Text, "not sent") {
+		t.Fatalf("the last reply: %q", ms[len(ms)-1].Text)
+	}
+	f.say(owner, chat, "/pause "+inst2, false)
+	if ms := f.tg.Messages(); take(d2) != (spool.Requests{}) || !strings.Contains(ms[len(ms)-1].Text, "a few seconds ago") {
+		t.Fatalf("the other instance keeps its wait: %q", ms[len(ms)-1].Text)
 	}
 }
 

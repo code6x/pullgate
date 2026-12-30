@@ -16,7 +16,7 @@
 #       Check that both blocks are there, and that no install command
 #       (useradd, install -d, cp contrib/systemd, systemctl enable) of a
 #       ```sh block is outside a marked block. Such a command would not
-#       be run by CI.
+#       be run by CI. The macOS section is left out.
 set -eu
 
 blocks="binary doctor"
@@ -67,7 +67,10 @@ if [ "$1" = --check ]; then
 			if (inblock) { inblock = 0; marked = 0 } else { inblock = 1 }
 			next
 		}
-		inblock && !marked && /(^|[[:space:]])(useradd|groupadd|install -[a-zA-Z]|chown|chmod|cp contrib\/systemd|systemctl( --?[A-Za-z-]+)* enable)([[:space:]]|$)/ { print FILENAME ":" NR ": " $0 }
+		# The macOS section: this test runs on Linux. The end-to-end test on
+		# two Macs (cmd/pullgate/agent_darwin_test.go) covers it.
+		/^## / && !inblock { mac = ($0 == "## macOS") }
+		inblock && !marked && !mac && /(^|[[:space:]])(useradd|groupadd|install -[a-zA-Z]|chown|chmod|cp contrib\/systemd|systemctl( --?[A-Za-z-]+)* enable)([[:space:]]|$)/ { print FILENAME ":" NR ": " $0 }
 	' "$readme")"
 	if [ -n "$out" ]; then
 		echo "$out" >&2

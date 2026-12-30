@@ -1,9 +1,10 @@
-//go:build linux
-
 // Package sinkgithub is the plugin sink-github (DESIGN.md section 22): it
 // records each apply, rollback, hold, broken state and cut-off of an
 // instance as a GitHub deployment with deployment statuses. It runs
 // outside the instance lock, as the sink's user, from pullgate deliver.
+//
+// What talks to GitHub builds on all systems. The plugin (Impl), which
+// reads the token from the secret file, is only for Linux.
 package sinkgithub
 
 import (
@@ -17,19 +18,16 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"net"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/plugin"
-	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/sink"
 )
 
@@ -51,7 +49,7 @@ const (
 )
 
 // The descriptions: fixed text of at most 140 characters, never output of
-// a command, never a host name.
+// a command, never a host name. With summary = true, withSummary adds to it.
 const (
 	DescApplyStarted     = "the apply started"
 	DescApplied          = "applied: the apply and the health check passed"
@@ -115,25 +113,6 @@ func parseSettings(raw json.RawMessage) (Settings, error) {
 		return s, errors.New("settings api_url must be an https:// url (or http://127.0.0.1:PORT for a test), with no user info, query or fragment")
 	}
 	return s, nil
-}
-
-// CheckRootSecret is the check of a token file that root reads (the old
-// [github] block, DESIGN.md section 22): owned by uid (root), mode 0600,
-// not a link, and in folders that only root can write, as before.
-func CheckRootSecret(path string, uid uint32) error {
-	if path == "" || !filepath.IsAbs(path) {
-		return errors.New("the token file must be an absolute path. Fix: set secret_file (token_file of [github]) to a path like /etc/pullgate/NAME.github-token")
-	}
-	if err := safedir.CheckParents(filepath.Dir(path), uid); err != nil {
-		return fmt.Errorf("the token file %s: %w. Fix: keep it in a folder that only root can write, like /etc/pullgate", path, err)
-	}
-	if err := safedir.CheckFile(path, uid, true); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return fmt.Errorf("the token file %s is missing. Fix: write the token there, owned by root, mode 0600", path)
-		}
-		return fmt.Errorf("the token file: %w", err)
-	}
-	return nil
 }
 
 // tag names the repo, the API and the environment of a remote id, so an
@@ -230,6 +209,36 @@ func approverOf(d sink.Data) string {
 		return ""
 	}
 	return d.Approver
+}
+
+// MaxDescription is the most characters that GitHub takes in the
+// description of a status.
+const MaxDescription = 140
+
+// markRE keeps the characters of a name that GitHub could turn into a
+// mention or a link to an issue or a page out of a description.
+var markRE = regexp.MustCompile(`[@#]|://`)
+
+// withSummary adds the summary of the apply to the description of its last
+// status: the counts, and of the names only those of the failed steps that
+// fit. It is desc alone when the event has no summary, or not a good one.
+func withSummary(desc string, d sink.Data) string {
+	s := d.Summary
+	if s == nil || s.Check() != nil || (d.Event != sink.Applied && d.Event != sink.Failed && d.Event != sink.Broken) {
+		return desc
+	}
+	out := desc + "; " + s.Counts()
+	if utf8.RuneCountInString(out) > MaxDescription {
+		return desc
+	}
+	if len(s.FailedSteps) == 0 {
+		return out
+	}
+	names := []rune(out + ": " + markRE.ReplaceAllString(strings.Join(s.FailedSteps, ", "), "_"))
+	if len(names) > MaxDescription {
+		names = append(names[:MaxDescription-1], '…')
+	}
+	return string(names)
 }
 
 // Status posts a status on the deployment id.
@@ -381,38 +390,6 @@ func stepOf(d sink.Data) (step, bool) {
 	return step{}, false
 }
 
-// Impl is sink-github.
-type Impl struct {
-	HTTP *http.Client // nil is NewHTTPClient(nil)
-}
-
-var _ sink.Impl = (*Impl)(nil)
-
-// Describe answers describe.
-func (i *Impl) Describe() plugin.Description {
-	return plugin.Description{
-		ID: ID, Version: Version, Contract: sink.Type, ContractVersion: sink.ContractVersion,
-		Operations: []string{plugin.Describe, sink.OpPublish, sink.OpCheck, sink.OpPromotion}, Can: []string{sink.CanDeployment, sink.CanPromotion},
-	}
-}
-
-func (i *Impl) client(raw json.RawMessage, secret string) (*Client, error) {
-	s, err := parseSettings(raw)
-	if err != nil {
-		return nil, err
-	}
-	if os.Geteuid() == 0 {
-		if err := CheckRootSecret(secret, 0); err != nil {
-			return nil, err
-		}
-	}
-	tok, err := sink.ReadSecret(secret)
-	if err != nil {
-		return nil, err
-	}
-	return &Client{S: s, Token: tok, HTTP: i.HTTP}, nil
-}
-
 // The remote id is "ID@TAG" or "ID@TAG/STATE": the deployment id, the
 // tag of the settings, and the state of the last status that GitHub took.
 // So a status that was taken is not posted twice (an event sent again
@@ -434,11 +411,13 @@ func StepOf(d sink.Data) (state, desc string, ok bool) {
 	return st.state, st.desc, ok
 }
 
-// Publish posts what the event needs. A status event whose deployment is
+// publish posts what the event needs. A status event whose deployment is
 // not known yet (its create was lost or refused) creates it first. Within
 // one deployment each state comes once, so the state in the remote id
-// tells a status that GitHub has taken already.
-func (i *Impl) Publish(ctx context.Context, in sink.PublishIn) sink.PublishOut {
+// tells a status that GitHub has taken already. client makes the client
+// from the settings and the secret file; only an event that posts, with
+// good settings, needs it.
+func publish(ctx context.Context, in sink.PublishIn, client func(json.RawMessage, string) (*Client, error)) sink.PublishOut {
 	st, ok := stepOf(in.Event.Data)
 	if !ok {
 		return sink.PublishOut{Result: sink.Accepted, RemoteID: in.RemoteID}
@@ -446,7 +425,7 @@ func (i *Impl) Publish(ctx context.Context, in sink.PublishIn) sink.PublishOut {
 	if _, err := parseSettings(in.Settings); err != nil {
 		return sink.PublishOut{Result: sink.Rejected, Reason: err.Error()}
 	}
-	c, err := i.client(in.Settings, in.SecretFile)
+	c, err := client(in.Settings, in.SecretFile)
 	if err != nil {
 		return sink.PublishOut{Result: sink.Retry, Reason: err.Error(), RemoteID: in.RemoteID}
 	}
@@ -489,7 +468,14 @@ func (i *Impl) Publish(ctx context.Context, in sink.PublishIn) sink.PublishOut {
 	if who := approverOf(d); who != "" {
 		desc += ", approved by " + who
 	}
-	if a := c.Status(ctx, id, st.state, desc); a.Kind != Sent {
+	full := withSummary(desc, d)
+	a := c.Status(ctx, id, st.state, full)
+	if a.Code == http.StatusUnprocessableEntity && full != desc {
+		// GitHub does not take the text: the status counts more than the
+		// summary, so it goes out with the fixed text.
+		a = c.Status(ctx, id, st.state, desc)
+	}
+	if a.Kind != Sent {
 		return fail(a, remoteOf(id, c.S, ""))
 	}
 	return sink.PublishOut{Result: sink.Accepted, RemoteID: remoteOf(id, c.S, st.state)}
@@ -497,10 +483,10 @@ func (i *Impl) Publish(ctx context.Context, in sink.PublishIn) sink.PublishOut {
 
 var shaRE = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 
-// Check reads the repo and one deployment with the token: GET only. It
+// check reads the repo and one deployment with the token: GET only. It
 // writes nothing to GitHub.
-func (i *Impl) Check(ctx context.Context, in sink.CheckIn) sink.CheckOut {
-	c, err := i.client(in.Settings, in.SecretFile)
+func check(ctx context.Context, in sink.CheckIn, client func(json.RawMessage, string) (*Client, error)) sink.CheckOut {
+	c, err := client(in.Settings, in.SecretFile)
 	if err != nil {
 		return sink.CheckOut{Reason: err.Error()}
 	}

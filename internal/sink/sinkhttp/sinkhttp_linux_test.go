@@ -8,11 +8,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/sink"
 	"github.com/code6x/pullgate/internal/sink/sinktest"
 )
@@ -175,5 +177,17 @@ func TestRedirectIsRejected(t *testing.T) {
 	out := (&Impl{}).Publish(context.Background(), sink.PublishIn{Event: sink.Event{ID: "x"}, Settings: json.RawMessage(`{"url":"` + srv.URL + `"}`), SecretFile: secretFile(t, testSecret)})
 	if out.Result != sink.Rejected || !strings.Contains(out.Reason, "redirect") || strings.Contains(out.Reason, testSecret) {
 		t.Fatalf("%+v", out)
+	}
+}
+
+// config leaves sink-http out when it picks the [promotion] sink, so
+// sink-http must not answer promotion (code6x/pullgate#239).
+func TestNoPromotion(t *testing.T) {
+	d := (&Impl{}).Describe()
+	if d.ID != config.HTTPSinkPlugin || slices.Contains(d.Operations, sink.OpPromotion) || slices.Contains(d.Can, sink.CanPromotion) {
+		t.Fatalf("%+v", d)
+	}
+	if _, ok := sink.Impl(&Impl{}).(sink.Promoter); ok {
+		t.Fatal("sink-http must not be a Promoter")
 	}
 }

@@ -32,6 +32,8 @@ ql_load() {
 		*) pg_die "unit_dir and state_dir in $PG_SETTINGS must be absolute paths. Fix: use the defaults." ;;
 		esac
 	done
+	# As systemd shows it in SourcePath: no double slash, none at the end.
+	UNIT_DIR=$(printf '%s\n' "$UNIT_DIR" | sed -e 's://*:/:g' -e 's:\(.\)/$:\1:')
 	QUADLET_DIRS=$(pg_setting_list quadlet_dirs)
 	SYSTEM_DIRS=$(pg_setting_list system_unit_dirs)
 	DEST=$UNIT_DIR/pullgate-$NAME
@@ -45,6 +47,27 @@ ql_load() {
 # ql_py CMD ARGS...: quadlet.py.
 ql_py() {
 	"$PY" -I -B "$RECIPE_DIR/quadlet.py" "$@"
+}
+
+# ql_unknown UNIT: systemd does not know the unit, or refuses its file, and
+# it does not run: "systemctl stop" fails for it, and there is nothing to
+# stop. An apply that stopped before the daemon-reload leaves such a unit.
+# Each other answer, also no answer, is a no.
+ql_unknown() {
+	case $("$SYSTEMCTL" show -p LoadState --value -- "$1" 2>/dev/null || true) in
+	not-found | bad-setting | error) ;;
+	*) return 1 ;;
+	esac
+	[ "$("$SYSTEMCTL" show -p ActiveState --value -- "$1" 2>/dev/null || true)" = inactive ]
+}
+
+# ql_foreign UNIT FILE: systemd loaded the unit from another source than
+# the file FILE of this instance. The owned list can name a file that an
+# apply did not come to write, and the host may have such a unit since.
+ql_foreign() {
+	[ "$("$SYSTEMCTL" show -p LoadState --value -- "$1" 2>/dev/null || true)" = loaded ] || return 1
+	_s=$("$SYSTEMCTL" show -p SourcePath --value -- "$1" 2>/dev/null) || return 1
+	[ "$_s" != "$DEST/$2" ]
 }
 
 # ql_rules TREE: every rule of check on TREE, with the names that others

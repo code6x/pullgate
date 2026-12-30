@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -138,15 +139,15 @@ func TestRebootCommandWithoutDirectory(t *testing.T) {
 // menu, or as a command.
 func TestRebootNotOnWindows(t *testing.T) {
 	f, rb := newReboot(t)
-	f.l.NoUpdate = true
-	if strings.Contains(f.l.helpText(), "/reboot") {
+	f.l.Windows = true
+	if strings.Contains(f.l.helpText(), "<code>/reboot</code>") {
 		t.Fatal("/help must not list /reboot on Windows")
 	}
 	f.say(owner, chat, "/reboot", false)
 	if len(rebootFiles(t, rb)) != 0 {
 		t.Fatal("no request on Windows")
 	}
-	f.l.NoUpdate = false
+	f.l.Windows = false
 	if !strings.Contains(f.l.helpText(), "/reboot") {
 		t.Fatal("/help must list /reboot")
 	}
@@ -287,5 +288,32 @@ func TestRebootNoticeButtonsThatDoNotCount(t *testing.T) {
 	f.tap(second, chat, dmsg, RebootData)
 	if got := rebootFiles(t, rb); len(got) != 0 || len(f.checkFiles()) != 0 {
 		t.Fatalf("no request: %v", got)
+	}
+}
+
+// TestCommandsNotOnMacOS: /help and the menu leave out what macOS lacks,
+// and the answer says it, instead of a key that the config refuses.
+func TestCommandsNotOnMacOS(t *testing.T) {
+	f, rb := newReboot(t)
+	f.l.MacOS = true
+	for _, c := range []string{"reboot", "add", "host"} {
+		if strings.Contains(f.l.helpText(), "<code>/"+c+"</code>") || slices.Contains(MacOSCommands(), "/"+c) {
+			t.Errorf("/help or the menu lists /%s on macOS", c)
+		}
+		f.say(owner, chat, "/"+c, false)
+		// /reboot and /add act, so they are no links.
+		want := "<code>/" + c + "</code>"
+		if c == "host" {
+			want = "/host"
+		}
+		if m := f.tg.Messages(); len(m) == 0 || !strings.Contains(m[len(m)-1].Text, want+" is not supported on macOS") {
+			t.Errorf("/%s: %+v", c, m)
+		}
+	}
+	if len(rebootFiles(t, rb)) != 0 {
+		t.Error("a request on macOS")
+	}
+	if !strings.Contains(f.l.helpText(), "<code>/update</code>") || !slices.Contains(MacOSCommands(), "/update") {
+		t.Error("/help or the menu does not list /update on macOS")
 	}
 }

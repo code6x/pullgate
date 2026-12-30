@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -11,6 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/ghkeep"
+	"github.com/code6x/pullgate/internal/ghkeep/ghkeeptest"
+	"github.com/code6x/pullgate/internal/owned"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/testgit"
 )
@@ -53,44 +58,57 @@ func TestPluginCatalog(t *testing.T) {
 	}
 }
 
+// The line of verify-gh names the gh that a recipe fetch with no --gh
+// uses, and why: the host's gh, or the pinned gh that install.sh keeps.
+// No gh is a note; a kept copy that changed is a problem, and never runs.
 func TestBuiltinVerifierGH(t *testing.T) {
 	f := newFix(t)
-	old := verifierGH
-	t.Cleanup(func() { verifierGH = old })
-	verifierGH = filepath.Join(f.base, "no-gh")
-	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "a recipe fetch cannot use its gh") {
-		t.Fatalf("a missing gh: %d problems:\n%s", n, f.out.String())
-	}
+	old := verifierRule
+	t.Cleanup(func() { verifierRule = old })
 	dir := testgit.PrivateDir(t)
-	verifierGH = filepath.Join(dir, "gh")
-	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\necho 'gh version 2.100.0 (2026-01-01)'\n"), 0o700); err != nil {
+	verifierRule = ghkeeptest.Rule(t, dir)
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "but a recipe fetch cannot use a gh: no gh can check a recipe: there is no "+verifierRule.HostGH+", and there is no kept copy of the pinned gh") || !strings.Contains(f.out.String(), "Fix: send /update in the channel") {
+		t.Fatalf("no gh: %d problems:\n%s", n, f.out.String())
+	}
+	good := ghkeeptest.Script("2.100.0", "")
+	kept := ghkeeptest.Keep(t, verifierRule, good)
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "recipe fetch checks each recipe with it, with the pinned gh "+ghkeep.Version+" that install.sh keeps at "+kept+" (there is no "+verifierRule.HostGH+")") {
+		t.Fatalf("the kept gh: %d problems:\n%s", n, f.out.String())
+	}
+	ghkeeptest.Host(t, verifierRule, good)
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "recipe fetch checks each recipe with it, with the host's gh "+verifierRule.HostGH+", gh 2.100.0") {
+		t.Fatalf("a good host gh: %d problems:\n%s", n, f.out.String())
+	}
+	// A host gh that is too old: the kept gh.
+	ghkeeptest.Host(t, verifierRule, ghkeeptest.Script("2.0.0", ""))
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "with the pinned gh "+ghkeep.Version+" that install.sh keeps at "+kept+" (the host's gh "+verifierRule.HostGH+" is gh 2.0.0, older than 2.93.0)") {
+		t.Fatalf("an old host gh: %d problems:\n%s", n, f.out.String())
+	}
+	// A kept copy that changed is a problem, and does not run.
+	if err := os.Remove(verifierRule.HostGH); err != nil {
 		t.Fatal(err)
-	}
-	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "recipe fetch checks each recipe with it, with gh "+verifierGH) {
-		t.Fatalf("a good gh: %d problems:\n%s", n, f.out.String())
-	}
-	// Too old, or writable by others: a note, and no problem.
-	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\necho 'gh version 2.0.0 (2020-01-01)'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "is not gh 2.93.0 or newer") {
-		t.Fatalf("an old gh: %d problems:\n%s", n, f.out.String())
 	}
 	marker := filepath.Join(dir, "ran")
-	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\ntouch "+marker+"\necho 'gh version 2.100.0 (2026-01-01)'\n"), 0o700); err != nil {
+	if err := os.WriteFile(kept, []byte(ghkeeptest.Script("2.100.0", "")+"touch "+marker+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chmod(verifierGH, 0o777); err != nil {
+	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  verifier code6x.pullgate/verify-gh: ") || !strings.Contains(f.out.String(), "the file changed after it was kept") {
+		t.Fatalf("a changed kept gh: %d problems:\n%s", n, f.out.String())
+	}
+	// A host gh that others can write: a note, and it does not run.
+	ghkeeptest.Keep(t, verifierRule, good)
+	ghkeeptest.Host(t, verifierRule, ghkeeptest.Script("2.100.0", "touch "+marker))
+	if err := os.Chmod(verifierRule.HostGH, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "cannot use its gh: gh: ") {
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "cannot use a gh: the host's gh cannot be used") {
 		t.Fatalf("a gh others can write: %d problems:\n%s", n, f.out.String())
 	}
 	if _, err := os.Stat(marker); err == nil {
-		t.Fatal("a gh that others can write was run")
+		t.Fatal("a gh that fails a check was run")
 	}
 	// The public doctor (/doctor) never runs gh.
-	if err := os.Chmod(verifierGH, 0o700); err != nil {
+	if err := os.Chmod(verifierRule.HostGH, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	_ = RunPublic(context.Background(), f.o)
@@ -102,13 +120,12 @@ func TestBuiltinVerifierGH(t *testing.T) {
 // A gh that hangs does not hold doctor longer than its time limit.
 func TestBuiltinVerifierGHHangs(t *testing.T) {
 	f := newFix(t)
-	oldGH, oldLimit := verifierGH, verifierGHLimit
-	t.Cleanup(func() { verifierGH, verifierGHLimit = oldGH, oldLimit })
-	verifierGH, verifierGHLimit = filepath.Join(testgit.PrivateDir(t), "gh"), 300*time.Millisecond
-	started := filepath.Join(filepath.Dir(verifierGH), "started")
-	if err := os.WriteFile(verifierGH, []byte("#!/bin/sh\ntouch "+started+"\nsleep 30\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	oldRule, oldLimit := verifierRule, verifierGHLimit
+	t.Cleanup(func() { verifierRule, verifierGHLimit = oldRule, oldLimit })
+	dir := testgit.PrivateDir(t)
+	verifierRule, verifierGHLimit = ghkeeptest.Rule(t, dir), 300*time.Millisecond
+	started := filepath.Join(dir, "started")
+	ghkeeptest.Host(t, verifierRule, "#!/bin/sh\ntouch "+started+"\nsleep 30\n")
 	start := time.Now()
 	f.run()
 	if d := time.Since(start); d > 10*time.Second {
@@ -117,7 +134,7 @@ func TestBuiltinVerifierGHHangs(t *testing.T) {
 	if _, err := os.Stat(started); err != nil {
 		t.Fatal("the fake gh did not start: the test does not test the time limit")
 	}
-	if !strings.Contains(f.out.String(), "a recipe fetch cannot use its gh: "+verifierGH+" --version: ") {
+	if !strings.Contains(f.out.String(), "a recipe fetch cannot use a gh: no gh can check a recipe: the host's gh "+verifierRule.HostGH+" prints no version") {
 		t.Fatal(f.out.String())
 	}
 }
@@ -302,13 +319,17 @@ func TestPromotionSinkWithoutTheOperation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.write("etc/"+name+".toml", string(b)+"\n[promotion]\nfrom = \"test-host\"\nsink = \"hooks\"\n\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-one\"\n", 0o600)
-	if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "[promotion] asks this sink, but the plugin example.tools/sink-one has no operation promotion") {
-		t.Fatalf("%d problems:\n%s", n, f.out.String())
-	}
-	f.write("ops", `"describe","publish","promotion"`, 0o600)
-	if n := f.run(); n != 0 {
-		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	// Named, and taken as the only sink that may answer (no sink key).
+	for _, key := range []string{"sink = \"hooks\"\n", ""} {
+		f.write("ops", `"describe","publish"`, 0o600)
+		f.write("etc/"+name+".toml", string(b)+"\n[promotion]\nfrom = \"test-host\"\n"+key+"\n[[sink]]\nname = \"hooks\"\nplugin = \"example.tools/sink-one\"\n", 0o600)
+		if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "[promotion] asks this sink, but the plugin example.tools/sink-one has no operation promotion") {
+			t.Fatalf("%q: %d problems:\n%s", key, n, f.out.String())
+		}
+		f.write("ops", `"describe","publish","promotion"`, 0o600)
+		if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "[promotion] asks this sink: the plugin example.tools/sink-one decides when a commit is asked") {
+			t.Fatalf("%q: %d problems:\n%s", key, n, f.out.String())
+		}
 	}
 	// promotion as another user than publish cannot read the secret.
 	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.tools/sink-one\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "sink-one")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n[plugin.users]\npromotion = \"nobody\"\n", 0o644)
@@ -317,12 +338,146 @@ func TestPromotionSinkWithoutTheOperation(t *testing.T) {
 	}
 }
 
+// roomDescribe is the answer of describe of a channel that is not
+// channel-telegram.
+const roomDescribe = `{"id":"example.chat/channel-room","version":"1.0.0","contract":"channel","contract_version":1,"operations":["describe","serve"],"can":["question","decision","command","notice"]}`
+
+// TestOtherChannelPlugin: doctor has a line for each channel, with any
+// plugin, and checks the owner and the mode of its secret. The checks of
+// a bot and a chat run only for channel-telegram (DESIGN.md section 30).
+func TestOtherChannelPlugin(t *testing.T) {
+	setup := func(t *testing.T, first bool) *fix {
+		f := newFix(t)
+		t.Setenv("CREDENTIALS_DIRECTORY", "")
+		f.o.Telegram = true
+		f.o.LookupUser = func(string) error { return nil }
+		me, err := user.Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\ncat >/dev/null\necho '" + roomDescribe + "'\n"
+		f.write("etc/channel-room", script, 0o755)
+		sum := sha256.Sum256([]byte(script))
+		f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.chat/channel-room\"\ntype = \"channel\"\npath = \""+filepath.Join(f.base, "etc", "channel-room")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n", 0o644)
+		b, err := os.ReadFile(f.o.Listener)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keep []string
+		for _, l := range strings.Split(string(b), "\n") {
+			if k, _, _ := strings.Cut(l, " ="); k == "owner_id" || k == "chat_id" || k == "api_url" || k == "token_file" {
+				continue
+			}
+			keep = append(keep, l)
+		}
+		room := "\n[[channel]]\nname = \"room\"\nplugin = \"example.chat/channel-room\"\nsettings = { server = \"https://chat.example.com\" }\n"
+		tg := fmt.Sprintf("\n[[channel]]\nname = \"telegram\"\nplugin = \"code6x.pullgate/channel-telegram\"\nsecret_file = %q\nsettings = { chat_id = 42, api_url = %q }\n", filepath.Join(f.base, "etc/bot-token"), f.tg.URL)
+		who := "\n[[approver]]\nname = \"owner\"\nchannel = \"room\"\nid = \"@owner:chat.example.com\"\nupdate = true\n"
+		body := strings.Join(keep, "\n") + tg + room + who + strings.NewReplacer("\"room\"", "\"telegram\"", "@owner:chat.example.com", "42").Replace(who)
+		if first {
+			body = strings.Join(keep, "\n") + room + who
+		}
+		f.write("etc/listener.toml", body, 0o600)
+		f.write("etc/channel-room.secret", "room-key-of-the-test\n", 0o600)
+		f.enabled["pullgate-channel@room.service"] = "enabled"
+		return f
+	}
+	t.Run("the only channel", func(t *testing.T) {
+		f := setup(t, true)
+		n := f.run()
+		out := f.out.String()
+		if n != 0 || !strings.Contains(out, "ok       channel room: plugin example.chat/channel-room, ") || !strings.Contains(out, "ok       secret of the channel room: "+filepath.Join(f.base, "etc/bot-token")) {
+			t.Fatalf("%d problems:\n%s", n, out)
+		}
+		if strings.Contains(out, "getMe") || strings.Contains(out, " bot token: ") || len(f.tg.Messages()) != 0 {
+			t.Fatalf("a check of Telegram on a host without Telegram:\n%s", out)
+		}
+		// The secret that others can read, or that is missing.
+		if err := os.Chmod(filepath.Join(f.base, "etc/bot-token"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  secret of the channel room: ") {
+			t.Fatalf("a secret that others can read: %d problems:\n%s", n, f.out.String())
+		}
+		if err := os.Remove(filepath.Join(f.base, "etc/bot-token")); err != nil {
+			t.Fatal(err)
+		}
+		if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  secret of the channel room: ") {
+			t.Fatalf("no secret: %d problems:\n%s", n, f.out.String())
+		}
+	})
+	t.Run("after listener accept", func(t *testing.T) {
+		// The baseline of a paired host, after pullgate listener accept:
+		// it holds listener.toml, and no longer the token of Telegram.
+		f := setup(t, true)
+		h, err := owned.ListenerFileHash(f.o.Listener, f.o.UID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for want, entries := range map[int]map[string]string{0: {"listener.toml": h}, 1: {"listener.toml": h, "bot-token": owned.Hash([]byte("the old token\n"))}} {
+			if err := owned.Save(f.o.StateDir, entries); err != nil {
+				t.Fatal(err)
+			}
+			if n := f.run(); n != want {
+				t.Fatalf("%d problems, want %d:\n%s", n, want, f.out.String())
+			}
+		}
+	})
+	t.Run("two channels with one uid", func(t *testing.T) {
+		f := setup(t, false)
+		f.o.LookupIDs = func(string) (int, int, error) { return 990, 990, nil }
+		if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "PROBLEM  channels: ") || !strings.Contains(f.out.String(), "shares a uid or group with") {
+			t.Fatalf("%d problems:\n%s", n, f.out.String())
+		}
+	})
+	t.Run("a later channel with no user", func(t *testing.T) {
+		f := setup(t, false)
+		f.o.LookupUser = func(n string) error {
+			if n == "pullgate-room" {
+				return errors.New("no such user")
+			}
+			return nil
+		}
+		if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "useradd --system --no-create-home pullgate-room") {
+			t.Fatalf("want one problem with the fix, got %d:\n%s", n, f.out.String())
+		}
+	})
+	t.Run("beside Telegram", func(t *testing.T) {
+		f := setup(t, false)
+		n := f.run()
+		out := f.out.String()
+		for _, want := range []string{
+			"ok       channel telegram: plugin code6x.pullgate/channel-telegram, ",
+			"ok       channel room: plugin example.chat/channel-room, ", "runs it as pullgate-room",
+			"ok       secret of the channel room: " + filepath.Join(f.base, "etc/channel-room.secret"),
+			"ok       telegram: the token works",
+		} {
+			if !strings.Contains(out, want) {
+				t.Fatalf("%d problems, no line %q:\n%s", n, want, out)
+			}
+		}
+		if n != 0 || strings.Contains(out, "room-key-of-the-test") {
+			t.Fatalf("%d problems, or the secret is shown:\n%s", n, out)
+		}
+		// A plugin file that is not the one of the catalog.
+		f.write("etc/channel-room", "#!/bin/sh\necho changed\n", 0o755)
+		if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  channel room: ") || !strings.Contains(f.out.String(), "SHA-256") {
+			t.Fatalf("a changed plugin: %d problems:\n%s", n, f.out.String())
+		}
+		// No catalog entry.
+		f.write("etc/"+plugin.File, "", 0o644)
+		if n := f.run(); n != 1 || !strings.Contains(f.out.String(), "PROBLEM  channel room: ") || !strings.Contains(f.out.String(), "not in the catalog") {
+			t.Fatalf("no catalog entry: %d problems:\n%s", n, f.out.String())
+		}
+	})
+}
+
 // Doctor checks the approval channel of listener.toml like a used
 // plugin: its file, its pin, its user and describe (DESIGN.md section
 // 30).
 func TestChannelPlugin(t *testing.T) {
 	f := newFix(t)
-	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "plugin code6x.pullgate/channel-telegram: ") || !strings.Contains(f.out.String(), "the approval channel: pullgate channel-exec runs it as") {
+	if n := f.run(); n != 0 || !strings.Contains(f.out.String(), "channel telegram: plugin code6x.pullgate/channel-telegram, ") || !strings.Contains(f.out.String(), "pullgate channel-exec runs it as") {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
 	}
 	for name, tc := range map[string]struct{ script, want string }{
@@ -344,7 +499,7 @@ func TestChannelPlugin(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(f.base, "etc", "channel-telegram"), []byte("#!/bin/sh\necho changed\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "plugin code6x.pullgate/channel-telegram: ") || !strings.Contains(f.out.String(), "SHA-256") {
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "PROBLEM  channel telegram: plugin code6x.pullgate/channel-telegram: ") || !strings.Contains(f.out.String(), "SHA-256") {
 		t.Fatalf("a changed channel: %d problems:\n%s", n, f.out.String())
 	}
 	// A channel plugin that is not in the catalog, or of another type.
@@ -359,7 +514,7 @@ func TestChannelPlugin(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.write("etc/"+plugin.File, "[[plugin]]\nid = \"code6x.pullgate/channel-telegram\"\ntype = \"sink\"\npath = \""+filepath.Join(f.base, "etc", "not-a-channel")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n", 0o644)
-	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "its type is \"sink\", not \"channel\"") {
+	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "of the type \"sink\", not \"channel\"") {
 		t.Fatalf("a channel of another type: %d problems:\n%s", n, f.out.String())
 	}
 }

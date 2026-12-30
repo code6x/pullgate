@@ -206,6 +206,34 @@ func TestHeartbeatNoPingWithDeadListener(t *testing.T) {
 	}
 }
 
+// TestHeartbeatNoPingWithAliveFileOfTheLastBoot: after a quick reboot the
+// alive file can be fresh while the new listener never polled Telegram.
+// It does not count until the listener writes it in this boot. With an
+// uptime that cannot be read, nothing counts.
+func TestHeartbeatNoPingWithAliveFileOfTheLastBoot(t *testing.T) {
+	f := newFx(t, "")
+	b := withBeat(t, f, false)
+	f.write("uptime", "180.50 100.00\n") // booted 3 minutes ago
+	f.alive(4 * time.Minute)
+	for _, up := range []string{"180.50 100.00\n", "", "no number\n", "NaN 1\n"} {
+		f.write("uptime", up)
+		if r, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil || r != OK {
+			t.Fatalf("run: %s %v", r, err)
+		}
+		if got, rec := b.paths(), f.rec(); len(got) != 0 || rec.Ping != PingSilent {
+			t.Fatalf("uptime %q: requests %q, ping %q; want none", up, got, rec.Ping)
+		}
+	}
+	f.write("uptime", "180.50 100.00\n")
+	f.alive(2 * time.Minute) // a poll of this boot
+	if _, err := f.r.AfterApply(context.Background(), "config-repo"); err != nil {
+		t.Fatal(err)
+	}
+	if got := b.paths(); len(got) != 1 {
+		t.Fatalf("requests %q, want one", got)
+	}
+}
+
 // TestHeartbeatBadURLFile: a URL file that is not root's private file,
 // a symlink, or holds an http:// URL is never used, and the error does
 // not show the URL.
@@ -287,5 +315,32 @@ func TestHeartbeatNotSet(t *testing.T) {
 	f.run()
 	if rec := f.rec(); rec.Ping != PingNone {
 		t.Fatalf("ping %q", rec.Ping)
+	}
+}
+
+// TestSystemctlPath: the first systemctl that is there. Ubuntu 18.04 has
+// only /bin/systemctl.
+func TestSystemctlPath(t *testing.T) {
+	if len(SystemctlPaths) != 2 || SystemctlPaths[0] != "/usr/bin/systemctl" || SystemctlPaths[1] != "/bin/systemctl" {
+		t.Fatalf("paths %q", SystemctlPaths)
+	}
+	old := SystemctlPaths
+	t.Cleanup(func() { SystemctlPaths = old })
+	d := t.TempDir()
+	usr, bin := filepath.Join(d, "usr-bin"), filepath.Join(d, "bin")
+	SystemctlPaths = []string{usr, bin}
+	if p := Systemctl(); p != bin {
+		t.Fatalf("no systemctl: %s, want the last path, which then fails", p)
+	}
+	for _, p := range []string{bin, usr} { // only /bin, then both
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n[ \"$1\" = is-active ]\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if got := Systemctl(); got != p {
+			t.Fatalf("got %s, want %s", got, p)
+		}
+		if !systemctlActive(context.Background()) {
+			t.Fatalf("%s did not run", p)
+		}
 	}
 }

@@ -2,11 +2,13 @@ package enroll
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -16,8 +18,8 @@ import (
 
 	"github.com/BurntSushi/toml"
 
-	"github.com/code6x/pullgate/internal/bootstrap"
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/pairing"
 	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/telegram"
 )
@@ -100,6 +102,13 @@ type Pair struct {
 	Now    func() time.Time
 	TTL    time.Duration // how long the code works; 0 is 10 minutes
 	Poll   int           // the long poll in seconds; 0 is 25
+	// Record gets the channel and the ID of the person instead of
+	// listener.toml: pullgate host-config pair (DESIGN.md section 38). Name
+	// is then not used, and Command is the command to run again. It runs
+	// under the lock of the updates.
+	Record  func(channel, id string) error
+	Command string
+	Still   Still
 }
 
 // PairTTL is how long a pairing code works.
@@ -111,7 +120,7 @@ func (p *Pair) say(format string, a ...any) { _, _ = fmt.Fprintf(p.Out, format+"
 // any error. The unit of the channel is stopped while the code is read
 // (one bot has one reader), and started again after, also on an error.
 func (p *Pair) Run(ctx context.Context) (err error) {
-	if !config.ValidName(p.Name) {
+	if p.Record == nil && !config.ValidName(p.Name) {
 		return fmt.Errorf("%q is not an approver name. Fix: use [a-z0-9][a-z0-9-]{0,31}, such as second-admin", p.Name)
 	}
 	loaded, l, err := load(p.Path, p.UID)
@@ -130,7 +139,7 @@ func (p *Pair) Run(ctx context.Context) (err error) {
 		return fmt.Errorf("the channel %s of %s is %s, not %s: only a Telegram channel can pair. Fix: give --channel of a Telegram channel", ch.Name, p.Path, ch.Plugin, config.ChannelTelegram)
 	}
 	for _, a := range l.Approvers {
-		if a.Name == p.Name && a.Channel == ch.Name {
+		if p.Record == nil && a.Name == p.Name && a.Channel == ch.Name {
 			return fmt.Errorf("%s has an [[approver]] %s on the channel %s already. Fix: remove it first with pullgate approver remove %s --channel %s", p.Path, p.Name, ch.Name, p.Name, ch.Name)
 		}
 	}
@@ -174,11 +183,14 @@ func (p *Pair) Run(ctx context.Context) (err error) {
 	if poll == 0 {
 		poll = 25
 	}
-	user, _, err := bootstrap.Pair(ctx, tg, bootstrap.PairOptions{Bot: me.Username, TTL: p.ttl(), Poll: poll, Now: now, Say: p.say, Again: "pullgate approver pair " + p.Name})
+	user, _, err := pairing.Pair(ctx, tg, pairing.Options{Bot: me.Username, TTL: p.ttl(), Poll: poll, Now: now, Say: p.say, Again: cmp.Or(p.Command, "pullgate approver pair "+p.Name)})
 	if err != nil {
 		return err
 	}
 	id := strconv.FormatInt(user, 10)
+	if p.Record != nil {
+		return withLock(p.StateDir, p.Still, func() error { return p.Record(ch.Name, id) })
+	}
 	if a, ok := l.ApproverFor(ch.Name, id); ok {
 		return fmt.Errorf("this Telegram user is the approver %s of the channel %s already. Nothing was written. Fix: to rename them, run pullgate approver remove %s --channel %s first; else pair another person", a.Name, ch.Name, a.Name, ch.Name)
 	}
@@ -191,7 +203,7 @@ func (p *Pair) Run(ctx context.Context) (err error) {
 	if text != "" && !strings.HasSuffix(text, "\n") {
 		text += "\n"
 	}
-	if err := withLock(p.StateDir, func() error { return writeChecked(p.Path, p.StateDir, p.UID, loaded, text+block, nil) }); err != nil {
+	if err := withLock(p.StateDir, p.Still, func() error { return writeChecked(p.Path, p.StateDir, p.UID, loaded, text+block, nil) }); err != nil {
 		return err
 	}
 	p.say("Paired %s on the channel %s. Wrote the [[approver]] to %s.", p.Name, ch.Name, p.Path)
@@ -276,6 +288,7 @@ type Remove struct {
 	UID       uint32
 	Out       io.Writer
 	Systemctl Systemctl
+	Still     Still
 }
 
 // The keys that a removed table may hold. A table with any other key is
@@ -361,13 +374,13 @@ func (r *Remove) Run(ctx context.Context) error {
 	// The result must be exactly the old file without the person.
 	var lost []string
 	verify := func(nl *config.Listener) error {
-		if !slices.Equal(nl.Approvers, keepA) || !slices.Equal(nl.Passkeys, keepP) {
+		if !slices.Equal(nl.Approvers, keepA) || !slices.Equal(nl.Passkeys, keepP) || !reflect.DeepEqual(nl.Add, l.Add) {
 			return fmt.Errorf("%s: the file without the tables of %s is not the same file without that person, so nothing was written. Fix: remove the tables by hand, then restart the channel units", r.Path, r.Name)
 		}
 		lost = lostFlags(l, nl)
 		return r.stillApprovable(l, nl)
 	}
-	if err := withLock(r.StateDir, func() error { return writeChecked(r.Path, r.StateDir, r.UID, loaded, text, verify) }); err != nil {
+	if err := withLock(r.StateDir, r.Still, func() error { return writeChecked(r.Path, r.StateDir, r.UID, loaded, text, verify) }); err != nil {
 		// The file may be replaced although a later step failed: then
 		// the channels must still get the new list.
 		if now, rerr := os.ReadFile(r.Path); rerr == nil && !bytes.Equal(now, loaded) {
@@ -381,7 +394,11 @@ func (r *Remove) Run(ctx context.Context) error {
 	// Each running channel got its approvers when it started: a restart
 	// gives it the new list. Root reads the file again at each start.
 	for _, k := range lost {
-		_, _ = fmt.Fprintf(r.Out, "WARNING: no approver has %s = true any more, so nobody can approve /%s. Fix: set %s = true on another [[approver]] in %s, then restart the channel units.\n", k, k, k, r.Path)
+		what := "/" + k
+		if k == "update" {
+			what = "/update or /add" // an add needs the same flag (DESIGN.md section 34)
+		}
+		_, _ = fmt.Fprintf(r.Out, "WARNING: no approver has %s = true any more, so nobody can approve %s. Fix: set %s = true on another [[approver]] in %s, then restart the channel units.\n", k, what, k, r.Path)
 	}
 	if failed := r.restart(ctx, l); len(failed) > 0 {
 		return fmt.Errorf("the tables are removed, but %s did not restart, so it still takes the old approvers until it does. Fix: systemctl restart %s", strings.Join(failed, ", "), strings.Join(failed, " "))
@@ -435,7 +452,8 @@ func (r *Remove) checkInstances() error {
 
 // lostFlags names the flags (update, reboot) that some approver had in l
 // and none has in nl. The removal goes on (a lost phone must be easy to
-// remove), with a warning: nobody can approve /update or /reboot then.
+// remove), with a warning: nobody can approve /update, /add or
+// /reboot then.
 func lostFlags(l, nl *config.Listener) []string {
 	var lost []string
 	count := func(c *config.Listener, f func(config.Approver) bool) int {

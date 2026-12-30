@@ -14,3 +14,13 @@ timeout = "30s"                       # 1s to 10m
 output_limit = 65536                  # 1024 to 1048576 bytes
 user = "pullgate-sink"                # its own system user: useradd --system pullgate-sink
 env = ["EXAMPLE_LEVEL=2"]
+
+# An approval channel that is not Telegram (DESIGN.md section 30, "Another
+# channel plugin"). A [[channel]] of listener.toml names its id.
+# [[plugin]]
+# id = "example.chat/channel-example"
+# type = "channel"
+# path = "/usr/local/lib/pullgate/plugins/channel-example"
+# version = "1.0.0"
+# sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+# user = "pullgate"                   # the listener user; pullgate-NAME for a later channel

@@ -24,6 +24,9 @@ import urllib.parse
 
 import yaml
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+from warnlines import HOST_DIR, OTHER_DIR, ROOT, STRONG, cut, one_line, warn_lines  # noqa: E402
+
 MAX_FILE = 4 << 20
 MAX_FILES = 2000
 MAX_DOCS = 20000
@@ -555,13 +558,29 @@ def walk_keys(o, found, path=()):
             walk_keys(v, found, path)
 
 
+def url_text(url, short=False):
+    """A url for the question. The host is what counts, so a user or a
+    password before it only leaves a mark, and never pushes it out. A short
+    one has the end of a long host."""
+    m = re.match(r"([A-Za-z][A-Za-z0-9+.-]{0,15}://)([^/?#]*)(.*)", str(url), re.S)
+    if not m:
+        return cut(url, 80)
+    _, at, name = m.group(2).rpartition("@")
+    if short:
+        name = one_line(name)
+        return ("…" + name[-29:] if len(name) > 30 else name) + cut(m.group(3), 16)
+    return m.group(1) + cut(name, 80) + cut(m.group(3), max(40, 100 - len(m.group(1) + name))) + (" (with a user)" if at else "")
+
+
 def flux_detail(doc):
     """Where a Flux source or Kustomization points: the owner must judge it,
     as the content behind it is not checked here."""
     s = spec(doc)
     r = s.get("ref") if isinstance(s.get("ref"), dict) else {}
     parts = []
-    for key, val in (("url", s.get("url")), ("commit", r.get("commit")), ("digest", r.get("digest")),
+    if s.get("url"):
+        parts.append("url " + url_text(s["url"]))
+    for key, val in (("commit", r.get("commit")), ("digest", r.get("digest")),
                      ("tag", r.get("tag")), ("branch", r.get("branch")), ("chart", s.get("chart") if isinstance(s.get("chart"), str) else None),
                      ("version", s.get("version")), ("path", s.get("path"))):
         if val:
@@ -590,27 +609,38 @@ def cmd_summary(a):
     removed = sorted(set(old) - set(new))
     changed = sorted(k for k in set(new) & set(old) if new_x[k][1] != old_x[k][1])
     warns = []
+
+    def warn(rank, key, text, kind, detail="", url=None):
+        # In a joined line only the first part of the detail (the url) fits. It
+        # comes first there: a long name must not hide the host.
+        first = "url " + url_text(url, short=True) if url else detail.split(", ")[0].lstrip(": ")
+        warns.append((rank, label(key) + text + detail, kind, (first + " of " if first else "") + label(key)))
     for key in added + changed:
         doc = new[key]
+        what = "new" if key in added else "changed"
         if key[0] in WARN_KINDS:
-            warns.append(f"{label(key)} ({'new' if key in added else 'changed'})")
+            # A role gives rights on the cluster; a definition only a type.
+            # So definitions are joined before the Flux objects.
+            warn(HOST_DIR if key[0] == "CustomResourceDefinition" else ROOT, key, f" ({what})", f"{key[0]} ({what})")
         if key[0] == "Secret" and key in changed:
-            warns.append(f"{label(key)} changed (its values are not shown)")
+            warn(OTHER_DIR, key, " changed (its values are not shown)", "changed Secrets (their values are not shown)")
         if FLUX in str(doc.get("apiVersion", "")):
-            warns.append(f"{label(key)} is a Flux object ({'new' if key in added else 'changed'}){flux_detail(doc)}")
+            warn(STRONG, key, f" is a Flux object ({what})", f"Flux objects ({what})", flux_detail(doc), spec(doc).get("url"))
         found = set()
         walk_keys(doc, found)
         for f in sorted(found):
-            warns.append(f"{label(key)} uses {f}")
+            warn(ROOT, key, f" uses {f}", f"objects with {f}")
     for key in removed:
         if key[0] == "Namespace":
-            warns.append(f"{label(key)} is removed (with prune, Flux deletes all in it)")
+            warn(ROOT, key, " is removed (with prune, Flux deletes all in it)", "removed Namespaces (with prune, Flux deletes all in them)")
         elif FLUX in str(old[key].get("apiVersion", "")):
-            warns.append(f"{label(key)} is a Flux object (removed)")
+            warn(HOST_DIR, key, " is a Flux object (removed)", "Flux objects (removed)")
+        elif key[0] == "CustomResourceDefinition":
+            warn(ROOT, key, " is removed", "removed CustomResourceDefinitions (the cluster deletes all objects of their kind)")
         elif key[0] in WARN_KINDS:
-            warns.append(f"{label(key)} is removed")
-    for w in warns:
-        print("WARN: " + w)
+            warn(OTHER_DIR, key, " is removed", f"removed {key[0]}s")
+    for w in warn_lines(warns):
+        print(w)
     if not (added or removed or changed):
         print("No object changes.")
     for name, keys in (("New", added), ("Removed", removed), ("Changed", changed)):

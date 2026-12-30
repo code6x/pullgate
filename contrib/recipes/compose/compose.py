@@ -14,7 +14,6 @@ recipe says what each rule is for. Run it with python3 -I.
 """
 
 import argparse
-import html
 import json
 import os
 import re
@@ -22,6 +21,9 @@ import stat
 import sys
 
 import yaml
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+from warnlines import LABEL, ROOT, SHOWN, STRONG, TOTAL, cut, host_path, mount_rank, names_line  # noqa: E402
 
 MAX_FILE = 1 << 20
 MAX_NODES = 200000
@@ -257,18 +259,6 @@ def load_old(tree, rel):
     if not os.path.lexists(os.path.join(tree, rel)):
         return {}
     return load(tree, rel)
-
-
-def merged(tree, files):
-    """The services of all files, a later file over an earlier one, key by
-    key. Good enough for health; the rules and the summary use Project."""
-    services = {}
-    for rel in files:
-        doc = load(tree, rel)
-        for name, svc in (doc.get("services") or {}).items():
-            if isinstance(svc, dict):
-                services.setdefault(name, {}).update(svc)
-    return services
 
 
 def base_of(svc):
@@ -639,10 +629,6 @@ def short(img):
     return parse_image(img)[1][:12]
 
 
-def host_path(p):
-    return os.path.normpath("/" + p.lstrip("/"))
-
-
 def named_volume(v):
     """The name of the named volume of a service volume, or None."""
     if isinstance(v, str):
@@ -663,15 +649,44 @@ def truthy(v):
 
 
 def zero(v):
-    """0 in each form that YAML has for a number: 0, 0.0, 0x0, 0e1."""
-    return re.match(r"[-+]?(?:0[xob]?|\.0)[0_.]*(?:[eE][-+]?[0-9]+)?\Z", str(v)) is not None
+    """0 in each form that YAML has for a number: 0, 0.0, 0x0, 0e1. In a
+    hex number an e is a digit: 0x0e1 is not 0."""
+    return re.match(r"[-+]?(?:0[xX][0_]+|(?:0[oObB]?|\.0)[0_.]*(?:[eE][-+]?[0-9]+)?)\Z", str(v)) is not None
 
 
-def cut(v, most=60):
-    """A name or path of the commit for one line of the question: a long one
-    must not push the rest of the line out, or start a line of its own."""
-    v = "".join(c if c.isprintable() else "?" for c in str(v))
-    return v if len(v) <= most else "%s…%s (%d characters)" % (v[: most // 2], v[-(most // 2):], len(v))
+def turned_off(project, name):
+    """True only when compose starts no container for the service. Compose
+    adds up the profiles of every file and base, and an empty one ("") is
+    always on. scale and deploy.replicas each come from the last part that
+    sets them; compose refuses two that differ. An unclear case is False:
+    then health waits."""
+    profiles, counts = [], {}
+    for _, svc in project.parts(name):
+        if isinstance(svc.get("profiles"), list) and all(isinstance(p, str) for p in svc["profiles"]):
+            profiles += svc["profiles"]
+        deploy = svc.get("deploy")
+        for k, v in (("scale", svc.get("scale")), ("replicas", deploy.get("replicas") if isinstance(deploy, dict) else None)):
+            if v is not None:
+                counts[k] = v
+    if profiles and "" not in profiles:
+        return True  # not started without --profile
+    return bool(counts) and all(zero(v) for v in counts.values())
+
+
+def restart_of(project, name):
+    """The restart policy that compose gives the containers: the condition
+    of deploy.restart_policy, else restart. Each comes from the last part
+    that sets it."""
+    restart, condition = "no", None
+    for _, svc in project.parts(name):
+        if svc.get("restart") is not None:
+            restart = svc["restart"]
+        policy = svc["deploy"].get("restart_policy") if isinstance(svc.get("deploy"), dict) else None
+        if isinstance(policy, dict) and policy.get("condition") is not None:
+            condition = policy["condition"]
+    if condition is None:
+        return str(restart or "no").split(":")[0]
+    return {"none": "no", "any": "always"}.get(str(condition), str(condition))
 
 
 def host_networks(project):
@@ -689,33 +704,6 @@ def host_networks(project):
             out[n] = True
     project.host_nets = list(out)
     return project.host_nets
-
-
-# How dangerous a warning is: the question shows only the first ones, so
-# the worst come first, over all services.
-ROOT, STRONG, HOST_DIR, OTHER_DIR, LABEL = range(5)
-
-# Root shows this many WARN: lines and counts the rest (DESIGN.md section 12).
-SHOWN = 10
-
-# Folders of the host in which a container can take over the host.
-HOST_DIRS = ("bin", "boot", "dev", "etc", "home", "lib", "lib64", "proc", "root", "run", "sbin", "sys", "usr", "var/run", "var/spool")
-
-# Whole folders, and the sockets of the runtimes, that are as good as "/".
-AS_ROOT = re.compile(r"^(?:|dev|etc|home|lib|proc|proc/(?:self|thread-self|[0-9]+)(?:/.*)?|root|run|sys|usr|var|var/lib|var/run|(?:etc|var/lib|var/spool)/pullgate[^/]*(?:/.*)?|var/lib/(?:docker|containerd|containers)(?:/.*)?|(?:.*/)?(?:docker|containerd|podman|crio)[^/]*\.sock)$")
-
-
-# The mounts that keep a line of their own when others are joined.
-TOTAL = {"/"} | {d + s for d in ("/run", "/var/run") for s in ("/docker.sock", "/podman/podman.sock", "/containerd/containerd.sock")}
-
-
-def mount_rank(path):
-    p = host_path(str(path)).strip("/")
-    if AS_ROOT.match(p):
-        return ROOT
-    if "/" not in p or any(p == d or p.startswith(d + "/") for d in HOST_DIRS):
-        return HOST_DIR
-    return OTHER_DIR
 
 
 # File systems whose source is a disk, a server or nothing. For any other
@@ -929,17 +917,6 @@ def top_warnings(project):
     return list(dict.fromkeys(out))
 
 
-def names_line(names, most):
-    """The names that fit in one line, and how many do not. Root cuts a
-    line after the escape for HTML, so count that length."""
-    out = []
-    for n in names:
-        if out and len(html.escape(", ".join(out + [n]))) > most:
-            return "%s and %d more" % (", ".join(out), len(names) - len(out))
-        out.append(n)
-    return ", ".join(out)
-
-
 def warn_lines(warn, most):
     """The WARN: lines, the worst first. More than fit in the question are
     joined: one line for each kind, and one for the mounts of a service and
@@ -1110,14 +1087,12 @@ def load_inspect(path):
 
 
 def health(tree, files, inspect, baseline):
-    services = merged(tree, files)
+    project = Project(tree, files)
     want = {}
-    for name, svc in services.items():
-        if svc.get("profiles"):
-            continue  # not started without --profile
-        if zero(svc.get("scale")) or zero((svc.get("deploy") or {}).get("replicas")):
+    for name in project.names():
+        if turned_off(project, name):
             continue
-        want[name] = str(svc.get("restart", "no")).split(":")[0]
+        want[name] = restart_of(project, name)
     containers = load_inspect(inspect)
     base = {}
     first = not os.path.exists(baseline)

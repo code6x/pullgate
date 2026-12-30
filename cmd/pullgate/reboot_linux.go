@@ -18,6 +18,9 @@ import (
 // /reboot (DESIGN.md section 33), with the spool of /reboot of every
 // channel.
 func rebooter(log *slog.Logger, configDir, stateDir, spoolDir string, euid uint32) (*reboot.Rebooter, error) {
+	// Before the lock of the updates: an update may replace this program
+	// while it waits.
+	still := lockSetup("systemctl start pullgate-reboot.service", stateDir, euid).CheckNoUpdate
 	path := filepath.Join(configDir, "listener.toml")
 	cfg, err := config.LoadListenerForUpdate(path, euid)
 	if err != nil {
@@ -48,7 +51,7 @@ func rebooter(log *slog.Logger, configDir, stateDir, spoolDir string, euid uint3
 	}
 	host, _ := os.Hostname()
 	r := &reboot.Rebooter{
-		Cfg: cfg, Reload: reload, StateBase: stateDir, ConfigDir: configDir, UID: euid, Host: host, Log: log,
+		Cfg: cfg, Reload: reload, BadChannels: badChannels(configDir, euid), Still: still, StateBase: stateDir, ConfigDir: configDir, UID: euid, Host: host, Log: log,
 		Channels: []reboot.Channel{{Name: cfg.Channels[0].Name, Spool: spool.Dirs{Base: base, Name: spool.RebootName}, Owners: owners}},
 	}
 	if len(cfg.Channels) > 1 {

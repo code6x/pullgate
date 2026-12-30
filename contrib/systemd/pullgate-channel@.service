@@ -29,8 +29,9 @@ Restart=always
 RestartSec=10s
 UMask=0077
 # The secret of this channel (for channel-telegram, its own bot token): a
-# root-only file, given to the channel as a credential. Root never reads
-# it. The unit does not start without this file. To use secret_file of
+# root-only file, given to the channel as a credential. No unit of root
+# reads it (only pullgate approver pair and doctor --telegram, which root
+# runs by hand). The unit does not start without this file. To use secret_file of
 # the [[channel]] instead, remove this line in a drop-in
 # (systemctl edit pullgate-channel@NAME.service: LoadCredential= alone).
 LoadCredential=bot-token:/etc/pullgate/channel-%i.secret

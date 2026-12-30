@@ -430,6 +430,44 @@ func TestApplyRefusesAsRoot(t *testing.T) {
 	}
 }
 
+// The check user of the new instance would be the user of a channel: a
+// check could write its decisions. Refused, and nothing is written.
+func TestApplyRefusesTheUserOfAChannel(t *testing.T) {
+	f := newFx(t)
+	f.write("listener.toml", `instances = ["manager", "by-hand"]
+
+[[channel]]
+name = "telegram"
+plugin = "`+config.ChannelTelegram+`"
+settings = { chat_id = 4343 }
+
+[[channel]]
+name = "check-example-app"
+plugin = "`+config.ChannelTelegram+`"
+secret_file = "/etc/pullgate/second-token"
+settings = { chat_id = 4344 }
+
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "4242"
+`, 0o640)
+	url, sum := f.publish("1.2.3", false)
+	f.trees("", entry("example-app", url, sum)+"recipe_instance = \"example\"\n")
+	if n := f.cmd.Apply(context.Background()); n != ExitFailed || !strings.Contains(f.out.String(), "is the user of the channel check-example-app") || !strings.Contains(f.out.String(), "Fix: ") {
+		t.Fatalf("apply: %d\n%s", n, f.out.String())
+	}
+	f.nothingAdded("example-app")
+	if f.users["pullgate-check-example-app"] || len(f.calls) != 0 {
+		t.Fatalf("the setup ran: users %v, systemctl %v", f.users, f.calls)
+	}
+	for _, d := range []string{f.cmd.Bootstrap.Fetcher.Dir, filepath.Join(f.cmd.StateDir, "example-app"), filepath.Join(f.cmd.SpoolDir, "example-app")} {
+		if _, err := os.Lstat(d); err == nil {
+			t.Fatalf("%s was made", d)
+		}
+	}
+}
+
 // Apply acts only on the entry that is new since the applied commit, with
 // the host repo, its folder, the manager's key, root's signer workflow
 // and the pinned SHA-256.

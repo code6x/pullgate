@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/recipe"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -94,6 +95,47 @@ func TestAddWaitsForTheUpdateLock(t *testing.T) {
 	l, err := config.LoadListenerForUpdate(lp, uint32(os.Geteuid()))
 	if err != nil || !slices.Equal(l.Instances, []string{"other", "config-repo"}) {
 		t.Fatalf("listener.toml: %+v %v", l, err)
+	}
+}
+
+// An --add restarts the other channels that run: a channel sees only the
+// instances that listener.toml had when it started.
+func TestAddRestartsEveryChannel(t *testing.T) {
+	f := newRecipeFx(t, recipeFiles(), "--add")
+	f.o.TokenStdin, f.o.APIURL = false, DefaultAPI
+	f.paired()
+	lp := filepath.Join(f.etc, "listener.toml")
+	if err := os.WriteFile(lp, []byte(`instances = ["other"]
+[[channel]]
+name = "telegram"
+plugin = "code6x.pullgate/channel-telegram"
+[channel.settings]
+chat_id = 123456789
+[[channel]]
+name = "backup"
+plugin = "code6x.pullgate/channel-telegram"
+secret_file = "/etc/pullgate/channel-backup.secret"
+[channel.settings]
+chat_id = 123456789
+[[approver]]
+name = "owner"
+channel = "telegram"
+id = "123456789"
+update = true
+[[approver]]
+name = "owner"
+channel = "backup"
+id = "123456789"
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(context.Background(), f.o); err != nil {
+		t.Fatalf("bootstrap --add: %v\n%s", err, f.out.String())
+	}
+	if !slices.ContainsFunc(f.calls, func(c []string) bool {
+		return slices.Equal(c, []string{"try-restart", "pullgate-channel@backup.service"})
+	}) {
+		t.Fatalf("the other channel was not restarted: %v", f.calls)
 	}
 }
 
@@ -376,4 +418,109 @@ func TestNoEnableAfterAnUpdateReplacedTheBinary(t *testing.T) {
 	if a.enabled() {
 		t.Fatal("units were enabled")
 	}
+}
+
+// TestAllowedIsAskedUnderTheLock: pullgate add looks again who may approve
+// while bootstrap holds the lock of the updates, so no config apply is in
+// the middle; with an error, no user, unit, config or setup came.
+func TestAllowedIsAskedUnderTheLock(t *testing.T) {
+	no := errors.New("the approver may not add any more")
+	for _, replace := range []bool{false, true} {
+		var f *recipeFx
+		var rep *replaceFx
+		if replace {
+			rep = newReplaceFx(t, recipeFiles())
+			f = rep.recipeFx
+		} else {
+			f = newRecipeFx(t, recipeFiles(), "--add")
+			f.o.TokenStdin, f.o.APIURL, f.o.Stdin = false, DefaultAPI, strings.NewReader("")
+			f.paired()
+		}
+		answer, asked := no, 0
+		f.o.Allowed = func() error {
+			asked++
+			if l, err := (state.Dir{Path: f.o.Setup.UpdateLockDir()}).Lock(false); !errors.Is(err, state.ErrBusy) {
+				_ = l.Close()
+				t.Errorf("replace %v: asked without the lock: %v", replace, err)
+			}
+			return answer
+		}
+		if err := Run(context.Background(), f.o); !errors.Is(err, no) || asked != 1 {
+			t.Fatalf("replace %v: %v, asked %d times", replace, err, asked)
+		}
+		left, _ := os.ReadDir(f.o.Setup.UnitDir)
+		if _, err := os.Lstat(filepath.Join(f.o.Fetcher.Dir, "..", "setup.out")); err == nil || len(left) != 0 || len(f.added) != 0 || len(f.calls) != 0 {
+			t.Fatalf("replace %v: the setup ran (%v), units %v, users %v or systemctl %v", replace, err == nil, left, f.added, f.calls)
+		}
+		if replace {
+			rep.same(rep.old)
+		} else if _, err := os.Lstat(f.o.instanceConfig("config-repo")); err == nil {
+			t.Fatal("the config was written")
+		}
+		answer = nil
+		if err := Run(context.Background(), f.o); err != nil || asked != 2 {
+			t.Fatalf("replace %v: %v, asked %d times\n%s", replace, err, asked, f.out.String())
+		}
+	}
+}
+
+// An update replaces the program while the setup of the recipe runs: the old
+// bootstrap writes no config and no record any more. The setup was the last
+// step of it.
+func TestNoConfigAfterAnUpdateReplacedTheBinary(t *testing.T) {
+	dir := t.TempDir()
+	installed, next := filepath.Join(dir, "pullgate"), filepath.Join(dir, ".next")
+	for _, p := range []string{installed, next} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fi, err := os.Stat(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := recipeFiles()
+	files["setup.sh"] = "#!/bin/sh\nmv '" + next + "' '" + installed + "'\n"
+	f := newRecipeFx(t, files, "--add")
+	f.o.TokenStdin, f.o.APIURL = false, DefaultAPI
+	f.paired()
+	f.o.Setup.Binary, f.o.Setup.Self = installed, fi
+	lp := filepath.Join(f.etc, "listener.toml")
+	before, _ := os.ReadFile(lp)
+	err = Run(context.Background(), f.o)
+	if err == nil || !strings.Contains(err.Error(), "an update replaced") || !strings.Contains(err.Error(), "Fix: ") {
+		t.Errorf("bootstrap: %v\n%s", err, f.out.String())
+	}
+	for _, p := range []string{f.o.instanceConfig("config-repo"), recipe.RecordPath(f.etc, "config-repo")} {
+		if _, err := os.Lstat(p); err == nil {
+			t.Errorf("the old program wrote %s", p)
+		}
+	}
+	if after, _ := os.ReadFile(lp); string(after) != string(before) || f.enabled() {
+		t.Error("listener.toml changed, or the units are enabled")
+	}
+}
+
+// The same with a replace: the old config stays, and nothing has to go back.
+func TestNoReplaceAfterAnUpdateReplacedTheBinary(t *testing.T) {
+	dir := t.TempDir()
+	installed, next := filepath.Join(dir, "pullgate"), filepath.Join(dir, ".next")
+	for _, p := range []string{installed, next} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fi, err := os.Stat(installed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files := recipeFiles()
+	files["setup.sh"] = "#!/bin/sh\nmv '" + next + "' '" + installed + "'\n"
+	f := newReplaceFx(t, files)
+	f.o.Setup.Binary, f.o.Setup.Self = installed, fi
+	err = Run(context.Background(), f.o)
+	if err == nil || !strings.Contains(err.Error(), "an update replaced") || strings.Contains(f.out.String(), "is back") {
+		t.Errorf("bootstrap: %v\n%s", err, f.out.String())
+	}
+	f.same(f.old)
 }

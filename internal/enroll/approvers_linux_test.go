@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -19,6 +21,7 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/passkey/passkeytest"
+	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram/faketg"
 	"github.com/code6x/pullgate/internal/testgit"
 )
@@ -206,6 +209,36 @@ func TestApproverPair(t *testing.T) {
 	}
 }
 
+// TestPairRecord: pullgate host-config pair proves the account, and
+// changes no config.
+func TestPairRecord(t *testing.T) {
+	f := newPairFx(t, "private_chats = true")
+	before := f.read()
+	p := f.pair("", false)
+	var got []string
+	p.Command = "pullgate host-config pair --commit abc"
+	p.Record = func(channel, id string) error { got = append(got, channel+" "+id); return nil }
+	code, done := f.start(p)
+	f.tg.Say(444, 444, code, false)
+	if err := f.wait(done); err != nil {
+		t.Fatalf("pair: %v\n%s", err, f.out.String())
+	}
+	if !slices.Equal(got, []string{"telegram 444"}) || f.read() != before {
+		t.Fatalf("recorded %q, listener.toml:\n%s", got, f.read())
+	}
+	p.Record = func(string, string) error { return errors.New("no disk") }
+	f.out = &syncBuf{}
+	p.Out = f.out
+	code, done = f.start(p)
+	f.tg.Say(444, 444, code, false)
+	if err := f.wait(done); err == nil || !strings.Contains(err.Error(), "no disk") {
+		t.Fatalf("got %v", err)
+	}
+	if err := (&Pair{Path: f.path, ConfigDir: f.dir, UID: uint32(os.Geteuid()), Out: f.out}).Run(context.Background()); err == nil {
+		t.Fatal("no name and no Record")
+	}
+}
+
 // TestApproverPairWritesNothing: a code from a group, wrong codes, a
 // timeout, a person who is an approver already, and a name that is taken
 // write nothing, and the unit starts again.
@@ -347,6 +380,32 @@ func TestApproverRemove(t *testing.T) {
 	}
 	if got := f.u.list(); !slices.Equal(got, []string{"try-restart " + FirstUnit}) {
 		t.Fatalf("systemctl: %v", got)
+	}
+}
+
+// TestRemoveKeepsAdd: remove keeps the [add] table of root as it is,
+// before and after the tables that it cuts.
+func TestRemoveKeepsAdd(t *testing.T) {
+	const add = "\n[add]\ntelegram = true\ntelegram_allow = [{ repo = \"example-org/example-recipe\" }]\n"
+	for _, first := range []bool{true, false} {
+		f := newPairFx(t, "")
+		if first {
+			f.write(f.read() + add)
+		}
+		f.withSecondAdmin()
+		if !first {
+			f.write(f.read() + add)
+		}
+		want := f.load().Add
+		if !want.Telegram || len(want.TelegramAllow) != 1 {
+			t.Fatalf("the test needs the opt-in on: %+v", want)
+		}
+		if err := f.remove("second-admin", ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := f.load().Add; !reflect.DeepEqual(got, want) || !strings.Contains(f.read(), add) {
+			t.Fatalf("[add] changed: %+v\n%s", got, f.read())
+		}
 	}
 }
 
@@ -580,11 +639,60 @@ func TestApproverRemoveWarnsOfTheFlags(t *testing.T) {
 			if err := f.remove("second-admin", ""); err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(f.out.String(), "WARNING: no approver has "+key+" = true") {
+			what := map[string]string{"update": "/update or /add.", "reboot": "/reboot."}[key]
+			if !strings.Contains(f.out.String(), "WARNING: no approver has "+key+" = true any more, so nobody can approve "+what) {
 				t.Fatalf("a warning:\n%s", f.out.String())
 			}
 			if _, ok := f.load().ApproverFor("telegram", "444"); ok {
 				t.Fatal("the approver must be gone")
+			}
+		})
+	}
+}
+
+// An update replaced the program while the person made the passkey or sent the
+// code: the old version writes nothing. It is asked under the lock of the
+// updates, so no update can come after the answer.
+func TestNothingAfterAnUpdate(t *testing.T) {
+	old := errors.New("an update replaced it")
+	for _, what := range []string{"add", "pair", "record", "remove"} {
+		t.Run(what, func(t *testing.T) {
+			f := newPairFx(t, "private_chats = true")
+			st, asked := testgit.PrivateDir(t), 0
+			still := func() error {
+				asked++
+				if l, err := (state.Dir{Path: filepath.Join(st, state.UpdateLock)}).Lock(false); !errors.Is(err, state.ErrBusy) {
+					_ = l.Close()
+					t.Errorf("asked without the lock: %v", err)
+				}
+				return old
+			}
+			before := f.withSecondAdmin()
+			var err error
+			switch what {
+			case "add":
+				pr, pw := io.Pipe()
+				p := &page{t: t, k: passkeytest.NewKey(t, passkey.AlgES256), origin: "https://approve.example.com", flags: passkeytest.UP | passkeytest.UV | passkeytest.AT, pr: pr, pw: pw}
+				err = (&Add{Path: f.path, StateDir: st, Host: "example-host", Name: "owner", Channel: "telegram", ID: "111", UID: uint32(os.Geteuid()), In: pr, Out: p, Still: still}).Run()
+				_ = pw.Close()
+			case "pair", "record":
+				p := f.pair("third-admin", false)
+				p.StateDir, p.Still = st, still
+				if what == "record" {
+					p.Command = "pullgate host-config pair --commit abc"
+					p.Record = func(string, string) error { t.Error("recorded"); return nil }
+				}
+				code, done := f.start(p)
+				f.tg.Say(555, 555, code, false)
+				err = f.wait(done)
+			case "remove":
+				err = (&Remove{Path: f.path, ConfigDir: f.dir, StateDir: st, Name: "second-admin", UID: uint32(os.Geteuid()), Out: f.out, Systemctl: f.u.systemctl, Still: still}).Run(context.Background())
+			}
+			if !errors.Is(err, old) || asked != 1 {
+				t.Errorf("%v, asked %d times", err, asked)
+			}
+			if f.read() != before {
+				t.Errorf("listener.toml changed:\n%s", f.read())
 			}
 		})
 	}

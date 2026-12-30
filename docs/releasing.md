@@ -55,8 +55,10 @@ installed. Use `security:` only for the fix of a security problem.
    builds static binaries for Linux amd64 and arm64 (`CGO_ENABLED=0`,
    `-trimpath`), packs each with `LICENSE`, `README.md` and `CHANGELOG.md` into
    `pullgate_<version>_linux_<arch>.tar.gz`. It also builds Windows amd64
-   and packs `pullgate.exe`, `install.ps1`, `LICENSE` and `README.md` into
-   `pullgate_<version>_windows_amd64.tar.gz`. It packs each recipe of
+   and packs `pullgate.exe`, `install.ps1`, `LICENSE`, `README.md` and `CHANGELOG.md` into
+   `pullgate_<version>_windows_amd64.tar.gz`, and both macOS programs with
+   `contrib/macos/build.sh` into `pullgate_<version>_darwin_<arch>.tar.gz`
+   ("The macOS builds" below). It packs each recipe of
    `contrib/recipes/` with `contrib/recipes/build.sh` into
    `pullgate_<version>_recipe_<name>.tar.gz` (DESIGN.md section 24). It
    writes `SHA256SUMS` for all the archives.
@@ -69,7 +71,8 @@ installed. Use `security:` only for the fix of a security problem.
    (`install-release.yml`): on a fresh runner, it installs the release
    with its own `install.sh --version`, runs the README install commands
    of the tag, and a full loop under the units (`test/units/full-loop.sh`).
-   A failure here does not undo the release: fix it in a `fix:` pull
+   On two fresh Macs (Apple silicon and Intel), it installs the release
+   with its `install-macos.sh`. A failure here does not undo the release: fix it in a `fix:` pull
    request and make a new release. You can also start this workflow by
    hand, with a version from 0.3.0 on. The Release run keeps its
    concurrency group until this job ends (up to 20 minutes): do not merge
@@ -198,6 +201,44 @@ gh attestation verify "pullgate_${VERSION}_linux_${ARCH}.tar.gz" \
 
 Both checks must say OK before you install the binary.
 
+## The macOS builds
+
+`contrib/macos/build.sh` makes both programs on Linux, with the newest Go.
+Go's linker puts an ad-hoc signature on the one for Apple silicon, which
+that Mac needs. There is no signature of an Apple developer account: a file
+that `curl` downloads has no quarantine mark, so macOS does not ask for one.
+
+Officially Go 1.27 needs macOS 13. In fact Go calls one function that macOS
+10.15 and 11 do not have: `SecTrustCopyCertificateChain`, in `crypto/x509`.
+For the Intel build, `internal/macosbuild` replaces this one call, through
+`go build -overlay`. **This is a part of the TLS check.** So:
+
+- The build stops when a file of Go is not one that the patch was made for
+  (a list of SHA-256s for each file). Then compare the new file with the old
+  one, read what Go changed, and only then add its SHA-256, and change the
+  patch when it needs it. CI finds this with each pull request
+  (`macOS builds`), before a release. That check is not a required one.
+- **A release does not wait for macOS.** When the macOS build fails, Linux and
+  Windows go out, and this release has no macOS files: the Release run shows
+  an error, and its `install-test` fails on the two Macs. Macs keep the
+  version that they have. Fix the build in a `fix:` pull request, and make a
+  new release.
+- CI runs Go's own tests of the check by macOS (`TestPlatformVerifier`,
+  `TestHybridPool`) with the patch and the newest Go, on an Intel Mac. It
+  fails when Go skips one of them.
+- The build stops when the program imports a symbol that is not in
+  `internal/macosbuild/symbols-10.15.txt`. Add one only when Apple's
+  documentation says that macOS 10.15 has it.
+- When Go needs more than a small patch, the support of macOS 10.15 and 11
+  ends: remove the overlay, and say so in the README.
+
+## The agent file on Windows and macOS
+
+After `/update` on Windows and macOS, the update task (or job) of the old
+version waits for `agent.json` of the new agent in `state/_update`
+(DESIGN.md, "Windows" and "macOS", "`/update`"). Keep its name and its fields `version`, `pid` and `started`.
+Without it, every PC and every Mac goes back to the old version.
+
 ## New release rules
 
 When the release workflow or the file names change, old hosts would
@@ -222,9 +263,14 @@ binary too (README.md, section "Install").
 
 ## Move the pinned gh
 
-A first install with `install.sh`, without `--gh`, downloads gh and
-checks it against a SHA-256 in the script. Three lines of `install.sh`
-pin it: `gh_version`, `gh_sha256_amd64` and `gh_sha256_arm64`.
+A first install with `install.sh`, without `--gh` and without a good
+host gh, downloads gh, checks it against a SHA-256 in the script, and
+keeps it in `/usr/local/lib/pullgate/gh/VERSION/gh`. pullgate checks
+recipes with that kept copy on a host with no good gh. Three lines of
+`install.sh` pin it: `gh_version`, `gh_sha256_amd64` and
+`gh_sha256_arm64`. One Go constant names the version too:
+`ghkeep.Version` in `internal/ghkeep/ghkeep.go`, the folder that
+pullgate looks in (`TestVersionIsThePin` checks that both agree).
 Dependabot does not see them.
 
 The **gh pin** workflow (`.github/workflows/gh-pin.yml`) watches the pin.
@@ -240,6 +286,12 @@ tarball does not pass, the issue says so at the top and the run fails.
 The run also fails when the advisories cannot be read. The workflow only
 writes the issue; it never changes `install.sh`. Its code is `cmd/gh-pin-check` and `internal/ghpin`, tested
 with a fake GitHub.
+
+`install-macos.sh` pins the same version of gh for a Mac, with the SHA-256s
+of its zip files (`gh_X.Y.Z_macOS_amd64.zip` and `…_arm64.zip`). Move it in the
+same pull request, after the same checks of these two files. `TestPinnedGhMacOS`
+checks that both scripts name the same version, and the same oldest gh for
+`--gh` (`gh_min_version`): change that one in both scripts too.
 
 To move the pin:
 
@@ -260,7 +312,12 @@ To move the pin:
    Both checks must pass for both tarballs.
 2. Read the advisories in the issue, first those that name attestation.
 3. Change the three lines in `install.sh` together, in one pull request:
-   `gh_version` and the SHA-256 for each CPU. Do not change
+   `gh_version` and the SHA-256 for each CPU, and `ghkeep.Version` in
+   `internal/ghkeep/ghkeep.go`. After the update, a host keeps the new
+   pin at its next check of a release by `/update` (when it has no good
+   host gh) and then removes the copy of the old one. Until then, the new
+   pullgate checks recipes with the kept copy of the old pin, after the
+   same checks (`ghkeep.Rule.Kept`). Do not change
    `gh_min_version` unless an advisory says that older versions are not
    safe; then change it in `TestPinnedGh` too. Raise it for every advisory
    about `gh attestation verify` with `--bundle` or `--cert-identity`:

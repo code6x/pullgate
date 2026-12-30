@@ -127,7 +127,7 @@ func TestPrivateTapCountsOnlyInTheTappersOwnChat(t *testing.T) {
 }
 
 // TestPrivateNoticesReachTheApproversOfTheInstance: notices, replies,
-// edits, drift notices, host check, update and reboot messages go to the
+// edits, drift notices, host check, update, add and reboot messages go to the
 // private chats of the approvers that may act on them.
 func TestPrivateNoticesReachTheApproversOfTheInstance(t *testing.T) {
 	f := newPrivate(t)
@@ -135,7 +135,7 @@ func TestPrivateNoticesReachTheApproversOfTheInstance(t *testing.T) {
 	f.l.Cfg.HostCheck = &config.HostCheck{}
 	own := spool.Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}
 	dirs := map[string]spool.Dirs{inst: f.d}
-	for _, n := range []string{spool.HostName, spool.SelfName, spool.RebootName} {
+	for _, n := range []string{spool.HostName, spool.SelfName, spool.AddName, spool.RebootName} {
 		d := spool.Dirs{Base: f.d.Base, Name: n}
 		if err := d.Ensure(uint32(os.Geteuid()), own); err != nil {
 			t.Fatal(err)
@@ -170,6 +170,10 @@ func TestPrivateNoticesReachTheApproversOfTheInstance(t *testing.T) {
 	only("a notice without approvers", chats(inst, spool.Message{Kind: spool.KindNotice, Text: "n"}), owner)
 	only("a host check notice", chats(spool.HostName, spool.Message{Kind: spool.KindNotice, Text: "h"}), owner, helper)
 	only("an update notice", chats(spool.SelfName, spool.Message{Kind: spool.KindNotice, Text: "u"}), owner)
+	only("an add notice", chats(spool.AddName, spool.Message{Kind: spool.KindNotice, Text: "a"}), owner)
+	// Also when a message names an approver without update = true.
+	only("an add notice with IDs", chats(spool.AddName, spool.Message{Kind: spool.KindNotice, Text: "a", Approvers: []string{strconv.Itoa(owner), strconv.Itoa(helper)}}), owner)
+	only("an add question that expired", chats(spool.AddName, spool.Message{Kind: spool.KindAsk, Question: 9, Code: strings.Repeat("e", 22), Expires: f.now.Add(-time.Second), Text: "add?"}), owner)
 	only("a reboot notice", chats(spool.RebootName, spool.Message{Kind: spool.KindNotice, Text: "r"}), helper)
 	d := chats(inst, spool.Message{Kind: spool.KindDrift, Text: "pullgate on <b>example-host</b>\n⚠ Drift", Expires: f.now.Add(time.Hour), Approvers: []string{strconv.Itoa(owner)}})
 	only("a drift notice", d, owner)
@@ -314,6 +318,86 @@ func TestPrivateUpdateQuestionOnlyToUpdateApprovers(t *testing.T) {
 	f.tap(owner, owner, s[0].ID, "a:"+code)
 	if es, _ := self.TakeApprovals(os.Geteuid(), 0); len(es) != 1 {
 		t.Fatalf("the owner's tap counts: %+v", es)
+	}
+}
+
+// TestPrivateAdd: with private_chats, /add counts only in the sender's
+// own private chat, and its question goes only to the approvers with
+// update = true; only their taps count, in their own chat.
+func TestPrivateAdd(t *testing.T) {
+	f := newPrivate(t)
+	ad := spool.Dirs{Base: f.d.Base, Name: spool.AddName}
+	if err := ad.Ensure(uint32(os.Geteuid()), spool.Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
+		t.Fatal(err)
+	}
+	addOptIn(f)
+	for _, text := range []string{"/add", "/add\n" + addBody} {
+		f.say(owner, -100, text, false)    // a group
+		f.say(owner, helper, text, false)  // the chat of another approver
+		f.say(helper, helper, text, false) // no update = true
+		f.say(999, 999, text, false)       // a stranger
+		f.say(owner, owner, text, true)    // edited
+		if got := rebootFiles(t, ad); len(got) != 0 {
+			t.Fatalf("%q must write no request: %v", text, got)
+		}
+	}
+	f.say(owner, owner, "/add", false)
+	if got := rebootFiles(t, ad); len(got) != 1 {
+		t.Fatalf("the owner's /add in the own chat counts: %v", got)
+	}
+	n := len(f.tg.Messages())
+	if _, err := ad.Send(os.Getegid(), spool.Message{Kind: spool.KindAsk, Question: 1, Code: code, Expires: f.now.Add(time.Hour), Text: "pullgate on <b>example-host</b>\nAdd?"}); err != nil {
+		t.Fatal(err)
+	}
+	f.l.Outbox(context.Background())
+	s := f.sentSince(n)
+	if len(s) != 1 || s[0].Chat != owner || len(s[0].Buttons) != 2 {
+		t.Fatalf("only the owner (update = true) gets the question: %+v", s)
+	}
+	f.tap(helper, helper, s[0].ID, "a:"+code)
+	f.tap(helper, owner, s[0].ID, "a:"+code)
+	f.tap(owner, -100, s[0].ID, "a:"+code)
+	if es, _ := ad.TakeApprovals(os.Geteuid(), 0); len(es) != 0 {
+		t.Fatalf("those taps must not count: %+v", es)
+	}
+	f.tap(owner, owner, s[0].ID, "a:"+code)
+	if es, _ := ad.TakeApprovals(os.Geteuid(), 0); len(es) != 1 || es[0].Approval.Action != "apply" {
+		t.Fatalf("the owner's tap counts: %+v", es)
+	}
+}
+
+// TestPrivateResultNotToAFormerApprover: an approver who lost
+// update = true after the question gets no result of the add or the
+// update, and the other one gets it as a reply to the own copy.
+func TestPrivateResultNotToAFormerApprover(t *testing.T) {
+	for _, folder := range []string{spool.AddName, spool.SelfName} {
+		f := newPrivate(t)
+		f.l.Cfg.Approvers[1].Update = true
+		d := spool.Dirs{Base: f.d.Base, Name: folder}
+		if err := d.Ensure(uint32(os.Geteuid()), spool.Owners{ListenerUID: os.Geteuid(), ListenerGID: os.Getegid()}); err != nil {
+			t.Fatal(err)
+		}
+		n := len(f.tg.Messages())
+		if _, err := d.Send(os.Getegid(), spool.Message{Kind: spool.KindAsk, Question: 1, Code: code, Expires: f.now.Add(time.Hour), Text: "?"}); err != nil {
+			t.Fatal(err)
+		}
+		f.l.Outbox(context.Background())
+		ask := map[int64]int64{}
+		for _, s := range f.sentSince(n) {
+			ask[s.Chat] = s.ID
+		}
+		if len(ask) != 2 {
+			t.Fatalf("%s: both approvers get the question: %v", folder, ask)
+		}
+		f.l.Cfg.Approvers[1].Update = false
+		n = len(f.tg.Messages())
+		if _, err := d.Send(os.Getegid(), spool.Message{Kind: spool.KindReply, Question: 1, Text: "done"}); err != nil {
+			t.Fatal(err)
+		}
+		f.l.Outbox(context.Background())
+		if s := f.sentSince(n); len(s) != 1 || s[0].Chat != owner || s[0].ReplyTo != ask[owner] {
+			t.Fatalf("%s: the result goes to the owner only: %+v", folder, s)
+		}
 	}
 }
 

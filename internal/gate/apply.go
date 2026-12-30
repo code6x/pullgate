@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/sink"
@@ -30,6 +31,12 @@ func (e *Env) Apply(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	if e.configChanged() {
+		return Busy, nil
+	}
+	if _, err := e.refuseChannels(); err != nil {
+		return "", err
+	}
 	e.batch, e.loaded = nil, false
 	e.drainUnused()
 	st, err := e.Dir.Load()
@@ -345,9 +352,7 @@ func (e *Env) ignoreWith(st *state.State, why string, res Result) (Result, error
 			if q.Reapply {
 				e.resendDrift() // the next drift run sends the button again
 			}
-			if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-				delete(st.Marks, q.SHA) // ask again after resume
-			}
+			e.unmarkAsked(st, q.SHA) // ask again after resume
 			e.reply(q.ID, "The tap for "+code(q.SHA)+" was ignored: "+why)
 		}
 		e.Log.Info("approval ignored", "reason", string(res))
@@ -360,6 +365,13 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 	i := st.FindCode(a.QuestionID)
 	if i < 0 {
 		e.Log.Warn("approval with an unknown code ignored")
+		return Ignored, false, nil
+	}
+	if a.auto && e.autoEnded() {
+		// The mode counts at the apply, not only when the run queued it.
+		q := st.Remove(i)
+		q.Auto = false // the next run asks
+		_ = e.notStarted(st, q, errors.New(e.Cfg.Name+" is not in mode = \"auto\" any more, so this commit needs a tap"))
 		return Ignored, false, nil
 	}
 	who, why := e.check(st.Questions[i], &a)
@@ -383,9 +395,7 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 	now := e.now()
 	q := st.Remove(i) // the code works once
 	if now.Before(q.Asked) || !now.Before(q.Expires) {
-		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-			st.SetMark(q.SHA, state.MarkExpired, now)
-		}
+		e.markExpired(st, q, now)
 		if q.Reapply {
 			e.resendDrift() // the next drift run sends the button again
 		}
@@ -394,7 +404,10 @@ func (e *Env) handle(ctx context.Context, st *state.State, a decision) (Result, 
 		return Ignored, false, e.Dir.Save(st)
 	}
 	if err := e.Dir.Save(st); err != nil {
-		return "", true, err
+		if a.Action == "skip" {
+			return "", true, err
+		}
+		return "", true, e.notStarted(st, q, err)
 	}
 	// The last decision, for pullgate status and the reply after the
 	// apply: the name of the approver, never an ID of a channel. It is
@@ -473,7 +486,7 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 		if ok {
 			var err error
 			if ok, err = e.Git.IsAncestor(ctx, b.SHA, sha); err != nil {
-				return "", err
+				return "", e.notStarted(st, q, err)
 			}
 		}
 		if !ok {
@@ -486,7 +499,7 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 	if st.Applied != "" && !e.Cfg.Limits.AllowOlder {
 		ok, err := e.Git.IsAncestor(ctx, st.Applied, sha)
 		if err != nil {
-			return "", err
+			return "", e.notStarted(st, q, err)
 		}
 		if !ok {
 			st.SetMark(sha, state.MarkRefused, now)
@@ -495,6 +508,17 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 			return Refused, nil
 		}
 	}
+	// A first apply and allow_older ran no git until here. A git that is
+	// refused must not count as a failed apply (DESIGN.md section 10).
+	if _, err := e.Git.CheckVersion(ctx); err != nil {
+		return "", e.notStarted(st, q, err)
+	}
+	if e.Cfg.Config != nil {
+		if err := e.sameConfig(q.ViewSHA256); err != nil {
+			return "", e.notStarted(st, q, err)
+		}
+		e.viewSHA = q.ViewSHA256
+	}
 	old := st.Applied
 	dep := sink.NewID()
 	st.InProgress = &state.InProgress{Phase: "apply", SHA: sha, OldSHA: old, Started: now, Deployment: dep}
@@ -502,7 +526,7 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 		// The command never runs: the save at the end of Apply must not
 		// write in_progress, or the next start would see a cut-off.
 		st.InProgress = nil
-		return "", err
+		return "", e.notStarted(st, q, err)
 	}
 	// The events are queued after the state save of their step: a crash
 	// before it loses the event, and the next start sends cut_off.
@@ -515,8 +539,9 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 	}
 	defer t.remove()
 
+	e.dropSummary()
 	wasBroken := st.Broken
-	report, err := e.tryApply(ctx, t, "apply", sha, old, failedSHA(st), false, false)
+	report, err := e.tryApply(ctx, t, "apply", sha, old, failedSHA(st), dep, false, false)
 	if stopped(ctx, err) {
 		return "", err // in_progress stays: the next start pauses
 	}
@@ -524,6 +549,72 @@ func (e *Env) applySHA(ctx context.Context, st *state.State, q state.Question) (
 		return e.stage(ctx, st, state.PhaseBoot, q.ID, report, "")
 	}
 	return e.finishApply(ctx, st, t, q.ID, sha, old, report, err, wasBroken, false)
+}
+
+// retries says whether decide asks again about a SHA with m.Tries failed
+// tries, when its mark is "failed". In the broken state the count does not
+// matter: a run asks only a commit on top of the last failed one, always
+// with a tap, and no rollback is tried.
+func (e *Env) retries(st *state.State, m *state.Mark) bool {
+	if m.Tries == 0 {
+		return false
+	}
+	return st.Broken != nil || (e.Cfg.OnFailure == config.OnFailureRollback && m.Tries < e.Cfg.Limits.MaxFailedTries)
+}
+
+// unmarkAsked takes the mark "asked" away from sha, whose question is gone
+// without a decision, so that a later run may ask it again. A commit that
+// failed before, and that decide asks again for that, gets its mark
+// "failed" back: its tries still count for max_failed_tries. Any other
+// commit keeps no mark, or decide would never ask it again (DESIGN.md
+// section 10, "Tries").
+func (e *Env) unmarkAsked(st *state.State, sha string) {
+	m := st.Marks[sha]
+	switch {
+	case m == nil || m.Mark != state.MarkAsked:
+	case e.retries(st, m):
+		m.Mark = state.MarkFailed
+	default:
+		delete(st.Marks, sha)
+	}
+}
+
+// notStarted ends an Apply that failed with err before in_progress was
+// saved: no command ran. The question is gone and its code is used, so
+// the mark "asked" goes (else no later run asks this commit again),
+// and the owner is told. It never applies: that needs a new question and
+// a new tap (in mode = "auto", a new run). It returns err.
+func (e *Env) notStarted(st *state.State, q state.Question, err error) error {
+	e.unmarkAsked(st, q.SHA)
+	next := "The next run asks again, with a new question."
+	switch open := st.Open(); {
+	case q.Reapply:
+		e.resendDrift() // the next drift run sends the button again
+		next = "If the drift stays, the next drift run sends its notice with the button again."
+	case open != nil:
+		next = "The question for " + code(open.SHA) + " is still open."
+	case q.SHA != st.LastTip:
+		// Runs act only on the tip: this commit is not asked again.
+		next = "The branch is at " + code(st.LastTip) + " now, so " + code(q.SHA) + " is not asked again. The next run looks at the branch. If it asks nothing, push a new commit."
+	case q.Auto:
+		next = "The next run tries again."
+	}
+	if refused := new(gitx.Refused); errors.As(err, &refused) && !errors.Is(err, context.Canceled) {
+		next = "Fix git first. " + next
+	}
+	if serr := e.Dir.Save(st); serr != nil {
+		e.Log.Error("save the state after an apply that did not start", "sha", q.SHA, "err", serr)
+		switch {
+		case q.Reapply:
+			next = "A new notice with the button may come only when the drift changes."
+		case q.SHA == st.LastTip:
+			next = "It may not be asked again by itself: then run as root: <code>pullgate status " + e.Cfg.Name + " --ask-again</code>"
+		}
+		next = "The state could not be saved either. Check the free disk space of the host. " + next
+	}
+	e.Log.Error("the apply did not start; nothing was applied", "question", q.ID, "sha", q.SHA, "err", err)
+	e.reply(q.ID, "❌ "+code(q.SHA)+" could not be applied: "+message.Reason(err.Error())+". Nothing was applied. "+next)
+	return err
 }
 
 // finishApply ends an apply whose apply and health ran: right after
@@ -555,10 +646,10 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		e.emit(sink.Applied, ev)
 		e.Log.Info("applied", "sha", sha)
 		if wasBroken != nil {
-			e.reply(qid, e.withHost(ctx, withReport("✅ Applied "+code(sha)+who+"."+booted+" The fix forward worked: the instance is no longer broken.", report)))
+			e.replyHost(ctx, qid, withReport("✅ Applied "+code(sha)+who+"."+booted+" The fix forward worked: the instance is no longer broken.", report))
 			return Applied, nil
 		}
-		e.reply(qid, e.withHost(ctx, withReport("✅ Applied "+code(sha)+who+"."+booted, report)))
+		e.replyHost(ctx, qid, withReport("✅ Applied "+code(sha)+who+"."+booted, report))
 		return Applied, nil
 	}
 
@@ -578,7 +669,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeBroken})
 		e.emit(sink.Broken, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeFixForward})
 		e.Log.Error("the fix forward failed; the instance stays broken", "sha", sha)
-		e.reply(qid, e.withHost(ctx, withReport("❌ The fix forward "+code(sha)+" failed ("+failure+"). No rollback was tried. The instance stays broken.\n"+e.waysOut(), report)))
+		e.replyHost(ctx, qid, withReport("❌ The fix forward "+code(sha)+" failed ("+failure+"). No rollback was tried. The instance stays broken.\n"+e.waysOut(), report))
 		return StillBroken, nil
 	}
 	if e.Cfg.OnFailure == config.OnFailureRollback && old != "" {
@@ -594,7 +685,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		}
 		e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeRollingBack})
 		e.emit(sink.RollbackStarted, sink.Data{SHA: old, OldSHA: sha, Deployment: rdep})
-		_, rerr := e.tryApply(ctx, t, "rb", old, sha, sha, true, false)
+		_, rerr := e.tryApply(ctx, t, "rb", old, sha, sha, rdep, true, false)
 		if stopped(ctx, rerr) {
 			return "", rerr
 		}
@@ -610,7 +701,7 @@ func (e *Env) finishApply(ctx context.Context, st *state.State, t *trees, qid in
 		return "", err
 	}
 	e.emit(sink.Failed, sink.Data{SHA: sha, OldSHA: old, Deployment: dep, Outcome: sink.OutcomeHeld})
-	e.reply(qid, e.withHost(ctx, withReport("❌ The apply of "+code(sha)+" failed ("+failure+"). It is held and not tried again. A newer commit will be asked, so you can fix it forward.", report)))
+	e.replyHost(ctx, qid, withReport("❌ The apply of "+code(sha)+" failed ("+failure+"). It is held and not tried again. A newer commit will be asked, so you can fix it forward.", report))
 	return Held, nil
 }
 
@@ -631,7 +722,7 @@ func (e *Env) finishRollback(ctx context.Context, st *state.State, qid int64, sh
 			return "", err
 		}
 		e.emit(sink.RolledBack, sink.Data{SHA: old, OldSHA: sha, Deployment: rdep})
-		e.reply(qid, e.withHost(ctx, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"). Rolled back to "+code(old)+"."+booted, report)))
+		e.replyHost(ctx, qid, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"). Rolled back to "+code(old)+"."+booted, report))
 		return RolledBack, nil
 	}
 	// The broken state (DESIGN.md section 10). If this save fails,
@@ -655,7 +746,7 @@ func (e *Env) finishRollback(ctx context.Context, st *state.State, qid int64, sh
 	}
 	e.emit(sink.Broken, sink.Data{SHA: old, OldSHA: sha, Deployment: rdep, Outcome: sink.OutcomeRollbackFails})
 	e.Log.Error("the apply and its rollback failed; the instance is broken", "sha", sha, "old", old)
-	e.reply(qid, e.withHost(ctx, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"), and the rollback to "+code(old)+" failed too ("+message.Reason(rerr.Error())+"). The host may be in a half state. The instance is now broken.\n"+e.waysOut(), report)))
+	e.replyHost(ctx, qid, withReport("❌ The apply of "+code(sha)+" failed ("+message.Reason(failure)+"), and the rollback to "+code(old)+" failed too ("+message.Reason(rerr.Error())+"). The host may be in a half state. The instance is now broken.\n"+e.waysOut(), report))
 	return RollbackError, nil
 }
 
@@ -663,9 +754,7 @@ func (e *Env) finishRollback(ctx context.Context, st *state.State, qid int64, sh
 // open one in the chat.
 func (e *Env) dropQuestions(st *state.State, why string) {
 	for _, q := range st.Questions {
-		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-			delete(st.Marks, q.SHA)
-		}
+		e.unmarkAsked(st, q.SHA)
 		if q.Open && !q.Auto {
 			e.edit(q.ID, "This question for "+code(q.SHA)+" is closed: "+why)
 		}
@@ -675,6 +764,9 @@ func (e *Env) dropQuestions(st *state.State, why string) {
 
 // waysOut says how the broken state ends.
 func (e *Env) waysOut() string {
+	if e.NoBot != nil {
+		return "Nobody can approve a fix forward here, as the host has no bot. Check the host and run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>"
+	}
 	return "Two ways out: push a fix forward (a commit on top of the failed one; it is asked with a warning), or check the host and run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>"
 }
 
@@ -684,10 +776,11 @@ func stopped(ctx context.Context, err error) bool {
 }
 
 // tryApply exports fresh trees and runs apply, then health. Outside a
-// rollback, apply gets a report file; report is its text for the
-// message (DESIGN.md section 11), "" when it is empty.
+// rollback, apply gets a report file and a summary file; report is the
+// text of both for the message (DESIGN.md section 11), "" when they are
+// empty. The summary also goes to its record for the deployment dep.
 // With reapply, sha and old are the same applied SHA (DESIGN.md section 25).
-func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed string, rollback, reapply bool) (report string, err error) {
+func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed, dep string, rollback, reapply bool) (report string, err error) {
 	p, err := e.prepare(ctx, t, tag, sha, old)
 	if err != nil {
 		return "", fmt.Errorf("prepare: %w", err)
@@ -695,93 +788,188 @@ func (e *Env) tryApply(ctx context.Context, t *trees, tag, sha, old, failed stri
 	p.env.Failed = failed
 	p.env.Rollback = rollback
 	p.env.Reapply = reapply
+	p.env.Config, p.env.ConfigSHA = "", e.viewSHA // root's commands look at the host itself
+	var madeSummary os.FileInfo
+	summary := ""
 	if !rollback {
 		p.env.Report = filepath.Join(t.dir, tag+"-report")
-		f, err := os.OpenFile(p.env.Report, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		made, err := makeFile(p.env.Report)
 		if err != nil {
 			return "", fmt.Errorf("prepare: make the report file: %w", err)
 		}
-		made, serr := f.Stat()
-		_ = f.Close()
-		if serr != nil {
-			return "", fmt.Errorf("prepare: the report file: %w", serr)
+		defer func() { report = strings.Trim(summary+"\n"+e.readReport(p.env.Report, made), "\n") }()
+		p.env.Summary = filepath.Join(t.dir, tag+"-summary")
+		if madeSummary, err = makeFile(p.env.Summary); err != nil {
+			// The summary never changes the apply.
+			e.Log.Warn("make the summary file of apply; this apply has no summary", "err", err)
+			p.env.Summary = ""
 		}
-		defer func() { report = e.readReport(p.env.Report, made) }()
 	}
-	if err := e.runRoot(ctx, "apply", e.Cfg.Commands.Apply, p.env); err != nil {
-		return "", stagedOr(err, len(e.Cfg.Commands.Reboot) > 0, reapply)
+	err = e.runRoot(ctx, "apply", e.Cfg.Commands.Apply, p.env)
+	if madeSummary != nil && !stopped(ctx, err) {
+		summary = summaryText(e.takeSummary(p.env.Summary, madeSummary, sha, dep))
+	}
+	if err != nil {
+		return "", stagedOr(e.undoConfig(ctx, err), len(e.Cfg.Commands.Reboot) > 0, reapply)
 	}
 	if argv := e.Cfg.Commands.Health; len(argv) > 0 {
 		h := p.env
-		h.Report = "" // the report file is for apply only
+		h.Report, h.Summary = "", "" // both files are for apply only
 		if err := e.runRoot(ctx, "health", argv, h); err != nil {
-			return "", err
+			return "", e.undoConfig(ctx, err)
 		}
 	}
 	return "", nil
 }
 
+// takeSummary reads the summary file of apply, checks it, writes it to its
+// record and returns it. A missing, too large or broken one is nil: it is
+// dropped with one log line that never holds text of the file. It never
+// changes the apply.
+func (e *Env) takeSummary(path string, made os.FileInfo, sha, dep string) *state.Summary {
+	b, _, err := readMade(path, made, state.MaxSummaryFile)
+	if len(b) == 0 && (err == nil || errors.Is(err, fs.ErrNotExist)) {
+		return nil // apply wrote none
+	}
+	var s *state.Summary
+	if err == nil {
+		s, err = state.ParseSummary(b)
+	}
+	if err == nil {
+		err = e.Dir.SaveApplySummary(state.ApplySummary{SHA: sha, Deployment: dep, At: e.now(), Summary: *s})
+	}
+	if err != nil {
+		e.Log.Warn("the summary of apply is dropped; the apply goes on", "sha", sha, "err", err)
+		return nil
+	}
+	return s
+}
+
+// dropSummary removes the summary of the apply before, when a new apply
+// starts. A record that stays names its own commit and deployment.
+func (e *Env) dropSummary() {
+	if err := e.Dir.DropApplySummary(); err != nil {
+		e.Log.Warn("remove the summary of the apply before", "err", err)
+	}
+}
+
+// makeFile makes an empty file for apply (root's, 0600).
+func makeFile(path string) (os.FileInfo, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) //nolint:gosec // in root's own trees directory
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	return f.Stat()
+}
+
+// errNotMade: the file is not the one that root made.
+var errNotMade = errors.New("it is not the file that pullgate made")
+
+// readMade reads a file of makeFile after apply: only the same file that
+// root made (made), not a link and not another file put in its place (a
+// hard link to another file has another inode). more says that it is
+// longer than max; then b is its first max+1 bytes.
+func readMade(path string, made os.FileInfo, max int64) (b []byte, more bool, err error) {
+	f, err := os.OpenFile(path, reportReadFlags, 0) //nolint:gosec // root made this file in its own trees directory
+	if err != nil {
+		return nil, false, err
+	}
+	defer func() { _ = f.Close() }()
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || !os.SameFile(fi, made) {
+		return nil, false, errNotMade
+	}
+	b, err = io.ReadAll(io.LimitReader(f, max+1))
+	return b, int64(len(b)) > max, err
+}
+
 // maxReport is the most bytes of the report file that root reads.
 const maxReport = 64 << 10
 
-// readReport reads the report file of apply: the same file that root
-// made (made), not a link, at most maxReport bytes. A file that cannot be read is logged and
-// shown as a short note; it never stops the report of the apply.
+// readReport reads the report file of apply, at most maxReport bytes. A
+// file that cannot be read is logged and shown as a short note; it never
+// stops the report of the apply.
 func (e *Env) readReport(path string, made os.FileInfo) string {
-	f, err := os.OpenFile(path, reportReadFlags, 0) //nolint:gosec // root made this file in its own trees directory
-	if errors.Is(err, fs.ErrNotExist) {
+	b, truncated, err := readMade(path, made, maxReport)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		return "" // apply removed it: no report
-	}
-	if err != nil {
-		e.Log.Warn("read the report file of apply", "err", err)
-		return "(The report file of apply could not be read. See the journal.)"
-	}
-	defer func() { _ = f.Close() }()
-	// Only the file that root made: not a link, not another file put in
-	// its place (a hard link to another file has another inode).
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() || !os.SameFile(fi, made) {
+	case errors.Is(err, errNotMade):
 		e.Log.Warn("the report file of apply is not the file that root made", "path", path)
 		return "(The report file of apply is not the file that pullgate made, so it is not shown.)"
-	}
-	b, err := io.ReadAll(io.LimitReader(f, maxReport+1))
-	if err != nil {
+	case err != nil:
 		e.Log.Warn("read the report file of apply", "err", err)
-		return "(The report file of apply could not be read. See the journal.)"
+		return "(The report file of apply could not be read. " + seeLog + ")"
 	}
-	truncated := len(b) > maxReport
 	if truncated {
 		b = b[:maxReport]
 	}
 	return message.Report(string(b), truncated)
 }
 
+// replyHost sends the message of an apply or a rollback, with the result of
+// the host check. The result counts as seen only after the message is in
+// the outbox, and only when everyone who gets the notices of the host check
+// gets the message too: else the timer sends the result (DESIGN.md section
+// 32).
+func (e *Env) replyHost(ctx context.Context, q int64, text string) {
+	text, shown := e.withHost(ctx, text)
+	if e.reply(q, text) && shown != nil && e.hostReaders() {
+		shown(ctx)
+	}
+}
+
+// hostReaders is true when a message of this instance on the first channel
+// reaches everyone who gets the notices of the host check there: always
+// with one chat; with private_chats = true, only when every approver of
+// that channel is an approver of this instance. With no approvers loaded it
+// is not known, so false: the timer may send the result once more. False
+// also when listener.toml does not list the instance: no listener reads its
+// outbox.
+func (e *Env) hostReaders() bool {
+	if e.Approval == nil || e.unserved {
+		return false
+	}
+	first := e.allChannels()[0].Name
+	if e.badChannels[first] != nil {
+		return false // it gets no message
+	}
+	ids := e.Approval.IDs(first)
+	return !slices.ContainsFunc(e.privateFirst, func(id string) bool { return !slices.Contains(ids, id) })
+}
+
 // withHost adds the result of the host check to the message of an apply
 // or a rollback (DESIGN.md section 32). It runs after the state of the
 // apply is saved: it never changes the result, and a check that fails or
-// hangs only shows as such in the message.
-func (e *Env) withHost(ctx context.Context, text string) string {
+// hangs only shows as such in the message. shown marks the result as seen;
+// nil when the text does not show it in full.
+func (e *Env) withHost(ctx context.Context, text string) (full string, shown func(context.Context)) {
 	if e.HostCheck == nil {
-		return text
+		return text, nil
 	}
 	// The whole message must stay within one Telegram message
 	// (message.Limit, with the head line): else only the first line of
 	// the host check, which says where the rest is.
 	room := message.Limit - message.Len(e.head()) - message.Len(text) - 2
-	l := e.HostCheck(ctx, room)
+	l, shown := e.HostCheck(ctx, room)
 	if l == "" {
-		return text
+		return text, nil
 	}
 	if message.Len(l) > room {
 		first, _, _ := strings.Cut(l, "\n")
-		l = first + " (the lines: pullgate status --host)"
+		l, shown = first+" (the lines: pullgate status --host)", nil
 	}
-	return text + "\n" + l
+	return text + "\n" + l, shown
 }
 
-// withReport adds the report of apply to a message.
+// withReport adds the summary and the report of apply to a message. When
+// the message would be too long, the names of the summary stay out.
 func withReport(text, report string) string {
 	if report == "" {
 		return text
+	}
+	if message.Len(text)+message.Len(report)+reportHead > message.Limit {
+		report = countsOnly(report)
 	}
 	return text + "\n" + report
 }

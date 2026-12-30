@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/testgit"
@@ -197,14 +198,14 @@ func TestRebootWithATap(t *testing.T) {
 	f := newFix(t)
 	f.write("reboot-required", "*** System restart required ***\n")
 	f.write("reboot-required.pkgs", "linux-image-generic\nlibc6\nlibc6\n")
+	f.r.Cfg.Reboot.Command = []string{"/usr/sbin/shutdown", "-r", "now"}
 	q := f.ask(second)
-	if !has(q, "example-host", "Reboot this host?", "Asked by <b>second-admin</b>", "Reboot needed: yes (linux-image-generic, libc6)", "Instances: all idle", "Uptime: 23 days", "systemctl reboot") {
+	if !has(q, "example-host", "Reboot this host?", "Asked by <b>second-admin</b>", "Reboot needed: yes (linux-image-generic, libc6)", "Instances: all idle", "Uptime: 23 days", "at most until 07:10 UTC, then reboots with <code>/usr/sbin/shutdown -r now</code>") {
 		t.Fatalf("the question: %s", q.Text)
 	}
 	if !q.Expires.Equal(f.now.Add(QuestionTTL)) {
 		t.Fatalf("the question expires in 10 minutes: %v", q.Expires)
 	}
-	f.r.Cfg.Reboot.Command = []string{"/usr/sbin/shutdown", "-r", "now"}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var markerAtRun *Marker
@@ -527,6 +528,203 @@ func TestUnlistedInstanceIsLocked(t *testing.T) {
 	}
 }
 
+// TestFirstRunCannotStartDuringTheReboot: an instance that never ran has
+// no lock file. Root makes it and holds it while the reboot command runs,
+// so the first run of the instance cannot start and be cut.
+func TestFirstRunCannotStartDuringTheReboot(t *testing.T) {
+	for _, how := range []string{"listed", "config", "folder"} {
+		t.Run(how, func(t *testing.T) {
+			f := newFix(t)
+			sd := state.Dir{Path: filepath.Join(f.r.StateBase, "web")}
+			switch how {
+			case "listed":
+				f.r.Cfg.Instances = append(f.r.Cfg.Instances, "web")
+			case "config":
+				f.r.ConfigDir = filepath.Join(f.dir, "etc")
+				if err := os.Mkdir(f.r.ConfigDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(f.r.ConfigDir, "web.toml"), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			case "folder":
+				if err := os.Mkdir(sd.Path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var first error
+			f.runFn = func(context.Context, []string) error {
+				if first = sd.Ensure(); first != nil {
+					return nil
+				}
+				var l *os.File
+				if l, first = sd.Lock(false); first == nil { // its first run
+					_ = l.Close()
+				}
+				return nil
+			}
+			f.tap(f.ask(owner).Code, "apply", owner)
+			f.run(context.Background())
+			if len(f.commands()) != 1 {
+				t.Fatalf("%d reboot commands, want 1", len(f.commands()))
+			}
+			if !errors.Is(first, state.ErrBusy) {
+				t.Fatalf("the first run got its lock during the reboot (%v), want busy", first)
+			}
+		})
+	}
+}
+
+// TestNoRebootWhenALockFileCannotBeMade: without the lock of an instance
+// root cannot keep its first run out, so it reboots nothing.
+func TestNoRebootWhenALockFileCannotBeMade(t *testing.T) {
+	f := newFix(t)
+	f.r.Cfg.Instances = append(f.r.Cfg.Instances, "web")
+	if err := os.WriteFile(filepath.Join(f.r.StateBase, "web"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.tap(f.ask(owner).Code, "apply", owner)
+	if res := f.run(context.Background()); res != ResRefused || len(f.commands()) != 0 {
+		t.Fatalf("got %s, %d commands", res, len(f.commands()))
+	}
+	if ms := f.out(); len(ms) == 0 || !has(ms[len(ms)-1], "the lock of instance web cannot be") {
+		t.Fatalf("the reply: %+v", ms)
+	}
+}
+
+// TestAnInstanceAddedWhileRootWaits: an instance that an add or a
+// bootstrap finished while the reboot waited for its lock is locked too,
+// so an apply of it holds the reboot back.
+func TestAnInstanceAddedWhileRootWaits(t *testing.T) {
+	for _, c := range []struct {
+		dir   string // the lock that root waits for
+		added string // the folder that gets a busy lock meanwhile
+		what  string
+	}{
+		{spool.AddName, "web", "instance web"},
+		{spool.SelfName, "web", "instance web"},
+		{spool.SelfName, spool.AddName, "an add of an instance"},
+	} {
+		dir := c.dir
+		f := newFix(t)
+		f.r.LockWait = 2 * time.Second
+		nd := state.Dir{Path: filepath.Join(f.r.StateBase, c.added)}
+		q := f.ask(owner)
+		f.tap(q.Code, "apply", owner)
+		held := f.holdLater(dir)
+		done := make(chan error, 1)
+		var web *os.File
+		go func() {
+			l := <-held
+			time.Sleep(400 * time.Millisecond)
+			err := os.Mkdir(nd.Path, 0o700)
+			if err == nil {
+				web, err = nd.Lock(false) // its first run
+			}
+			_ = l.Close()
+			done <- err
+		}()
+		res := f.run(context.Background())
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+		_ = web.Close()
+		if res != ResRefused || len(f.commands()) != 0 {
+			t.Fatalf("%s: got %s", dir, res)
+		}
+		if ms := f.out(); len(ms) == 0 || !has(ms[len(ms)-1], c.what+" is still busy") {
+			t.Fatalf("%+v: the reply: %+v", c, ms)
+		}
+	}
+}
+
+// TestANewAddThatWaitsForTheUpdates: an add that starts while root waits
+// for the lock of the updates takes that lock too. Root lets its locks go,
+// so the add ends, and then root reboots.
+func TestANewAddThatWaitsForTheUpdates(t *testing.T) {
+	f := newFix(t)
+	f.r.LockWait = 10 * time.Second
+	up := state.Dir{Path: filepath.Join(f.r.StateBase, spool.SelfName)}
+	add := state.Dir{Path: filepath.Join(f.r.StateBase, spool.AddName)}
+	q := f.ask(owner)
+	f.tap(q.Code, "apply", owner)
+	held := f.holdLater(spool.SelfName)
+	done := make(chan error, 1)
+	go func() {
+		done <- func() error {
+			l := <-held
+			time.Sleep(400 * time.Millisecond)
+			if err := os.Mkdir(add.Path, 0o700); err != nil {
+				return err
+			}
+			al, err := add.Lock(false)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = al.Close() }()
+			_ = l.Close()
+			time.Sleep(300 * time.Millisecond) // root takes the lock of the updates
+			for until := time.Now().Add(5 * time.Second); time.Now().Before(until); time.Sleep(5 * time.Millisecond) {
+				if ul, err := up.Lock(false); err == nil {
+					return ul.Close()
+				}
+			}
+			return errors.New("the add never got the lock of the updates")
+		}()
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.runFn = func(context.Context, []string) error { cancel(); return nil }
+	res := f.run(ctx)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if res != ResRebooting || len(f.commands()) != 1 {
+		t.Fatalf("got %s, commands %v", res, f.commands())
+	}
+}
+
+// TestAConfigApplyThatWaitsForAnInstance: the apply of a config instance
+// holds its own lock and waits for the other instances. Root holds none of
+// them while it waits for the config instance, so the apply ends, and then
+// root reboots.
+func TestAConfigApplyThatWaitsForAnInstance(t *testing.T) {
+	f := newFix(t)
+	f.r.LockWait = 10 * time.Second
+	app := state.Dir{Path: filepath.Join(f.r.StateBase, "app")} // before config-repo
+	if err := os.Mkdir(app.Path, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	q := f.ask(owner)
+	f.tap(q.Code, "apply", owner)
+	own, err := state.Dir{Path: filepath.Join(f.r.StateBase, inst)}.Lock(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer func() { _ = own.Close() }()
+		time.Sleep(300 * time.Millisecond) // root waits for config-repo
+		for until := time.Now().Add(3 * time.Second); time.Now().Before(until); time.Sleep(20 * time.Millisecond) {
+			if l, err := app.Lock(false); err == nil {
+				done <- l.Close()
+				return
+			}
+		}
+		done <- errors.New("the apply never got the lock of the instance app")
+	}()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	f.runFn = func(context.Context, []string) error { cancel(); return nil }
+	res := f.run(ctx)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if res != ResRebooting || len(f.commands()) != 1 {
+		t.Fatalf("got %s, commands %v", res, f.commands())
+	}
+}
+
 // TestManyInstancesFit: a long list of busy instances is cut.
 func TestManyInstancesFit(t *testing.T) {
 	f := newFix(t)
@@ -616,25 +814,24 @@ func TestApplyInProgressIsRefused(t *testing.T) {
 	}
 }
 
-// TestUpdateAndHostCheckLocks: a running update of pullgate or host
-// check holds the reboot back too.
-func TestUpdateAndHostCheckLocks(t *testing.T) {
-	for _, dir := range []string{spool.SelfName, state.HostDirName} {
+// TestUpdateAddAndHostCheckLocks: a running update of pullgate, add of an
+// instance or host check holds the reboot back too.
+func TestUpdateAddAndHostCheckLocks(t *testing.T) {
+	for dir, what := range map[string]string{
+		spool.SelfName: "an update of pullgate", spool.AddName: "an add of an instance", state.HostDirName: "the host check",
+	} {
 		f := newFix(t)
-		sd := state.Dir{Path: filepath.Join(f.r.StateBase, dir)}
-		if err := os.Mkdir(sd.Path, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		l, err := sd.Lock(false)
-		if err != nil {
-			t.Fatal(err)
-		}
+		f.r.LockWait = 2 * time.Second
 		q := f.ask(owner)
 		f.tap(q.Code, "apply", owner)
+		held := f.holdLater(dir)
 		if res := f.run(context.Background()); res != ResRefused || len(f.commands()) != 0 {
 			t.Fatalf("%s: got %s", dir, res)
 		}
-		_ = l.Close()
+		if ms := f.out(); len(ms) != 1 || !has(ms[0], what+" is still busy") {
+			t.Fatalf("%s: the reply: %+v", dir, ms)
+		}
+		_ = (<-held).Close()
 	}
 }
 
@@ -720,7 +917,14 @@ func TestStoppedBeforeTheCommand(t *testing.T) {
 	q := f.ask(owner)
 	f.tap(q.Code, "apply", owner)
 	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
+	defer cancel()
+	looks, cfg := 0, f.r.Cfg
+	f.r.Reload = func() (*config.Listener, string) {
+		if looks++; looks == 2 { // the last look, with every lock
+			cancel()
+		}
+		return cfg, config.LevelChat
+	}
 	if res := f.run(ctx); res != ResRefused {
 		t.Fatalf("got %s", res)
 	}
@@ -991,5 +1195,69 @@ func TestBrokenState(t *testing.T) {
 	}
 	if ms := f.out(); len(ms) != 1 || !has(ms[0], "Error") {
 		t.Fatalf("the owner is told: %+v", ms)
+	}
+}
+
+// refuse makes the plugin of the channels bad, as plugin.BadChannels
+// says it under the lock.
+func (f *fix) refuse(names ...string) {
+	f.r.BadChannels = func(*config.Listener) map[string]error {
+		bad := map[string]error{}
+		for _, n := range names {
+			bad[n] = errors.New("its plugin is not good. Fix: repair the catalog")
+		}
+		return bad
+	}
+}
+
+// TestRebootRefusedChannel: a channel whose plugin is refused reboots
+// nothing, also not later, when the plugin is good again (DESIGN.md
+// section 30). A refused first channel is an error, and its files do not
+// stay to start the unit again and again.
+func TestRebootRefusedChannel(t *testing.T) {
+	f := newFix(t)
+	f.r.Cfg.Channels = append(f.r.Cfg.Channels, config.Channel{Name: "other", Plugin: "example.chat/channel-other"})
+	f.r.Cfg.Approvers = append(f.r.Cfg.Approvers, config.Approver{Name: "other-admin", Channel: "other", ID: "777", Reboot: true})
+	later := spool.Dirs{Base: config.ChannelSpool(f.sp.Base, 1), Name: spool.RebootName}
+	f.r.Channels = append(f.r.Channels, Channel{Name: "other", Spool: later, Owners: f.r.Channels[0].Owners})
+	if err := f.r.ensure(); err != nil {
+		t.Fatal(err)
+	}
+	all := slices.Clone(f.r.Channels)
+	q := f.ask(owner)
+	tap := func(d spool.Dirs, who string) {
+		t.Helper()
+		if err := d.WriteApproval(spool.Approval{QuestionID: q.Code, Action: "apply", Approver: who}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(bad ...string) error {
+		f.refuse(bad...)
+		f.r.Channels = slices.Clone(all)
+		_, err := f.r.Run(context.Background())
+		return err
+	}
+	tap(later, "777")
+	if err := run("other"); err != nil || later.HasInbox() || len(f.commands()) != 0 {
+		t.Fatalf("a refused later channel: %v, its files stay, or it ran %v", err, f.commands())
+	}
+	if q := f.state().Question; q == nil || !slices.Equal(q.Channels, []string{"telegram"}) {
+		t.Fatalf("the question must be closed for the refused channel only: %+v", q)
+	}
+	tap(later, "777")
+	if err := run(); err != nil || len(f.commands()) != 0 {
+		t.Fatalf("a refused channel answered its old question later: %v %v", err, f.commands())
+	}
+	tap(f.sp, owner)
+	var refused *plugin.RefusedError
+	if err := run("telegram"); !errors.As(err, &refused) || !strings.Contains(err.Error(), "Fix: ") {
+		t.Fatalf("a refused first channel: %v", err)
+	}
+	if f.sp.HasInbox() || f.state().Question != nil {
+		t.Fatal("its files and its question must be gone")
+	}
+	tap(f.sp, owner)
+	if err := run(); err != nil || len(f.commands()) != 0 {
+		t.Fatalf("a refused first channel answered its old question later: %v %v", err, f.commands())
 	}
 }

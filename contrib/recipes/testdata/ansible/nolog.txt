@@ -1,0 +1,20 @@
+PLAY [all] *********************************************************************
+
+TASK [Gathering Facts] *********************************************************
+[WARNING]: Host 'example-host' is using the discovered Python interpreter at '/usr/bin/python3.12', but future installation of another Python interpreter could cause a different interpreter to be discovered. See https://docs.ansible.com/ansible-core/2.21/reference_appendices/interpreter_discovery.html for more information.
+ok: [example-host]
+
+TASK [a hidden failure] ********************************************************
+[ERROR]: Task failed: Module failed: The command exited with a non-zero return code.
+Origin: /srv/tree/nolog.yml:3:7
+
+1 - hosts: all
+2   tasks:
+3     - name: a hidden failure
+        ^ column 7
+
+fatal: [example-host]: FAILED! => {"censored": "the output has been hidden due to the fact that 'no_log: true' was specified for this result", "changed": true}
+
+PLAY RECAP *********************************************************************
+example-host               : ok=1    changed=0    unreachable=0    failed=1    skipped=0    rescued=0    ignored=0   
+

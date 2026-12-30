@@ -16,6 +16,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/code6x/pullgate/internal/hostcheck"
 )
 
 // The "systemd" sandbox of check and summary (check_sandbox = "systemd",
@@ -114,7 +116,8 @@ func (e *Env) unitArgs(unit string, argv []string, c cmdEnv) []string {
 	bind(&inner.OldTree, "old")
 	bind(&inner.Changed, "changed")
 	bind(&inner.Instances, "instances.json")
-	inner.Report = ""
+	bind(&inner.Config, "config.json")
+	inner.Report, inner.Summary = "", ""
 
 	a := []string{SystemdRun, "--wait", "--pipe", "--quiet", "--collect", "--unit=" + unit, "--service-type=exec"}
 	p := func(s string) { a = append(a, "--property="+s) }
@@ -216,9 +219,6 @@ func (e *Env) HiddenProgram(path string) string {
 	return ""
 }
 
-// cmdPath is the PATH of every command.
-const cmdPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
-
 // HiddenDirs are the folders that the transient unit cannot see.
 func (e *Env) HiddenDirs() []string { return e.hiddenDirs() }
 
@@ -227,11 +227,13 @@ func (e *Env) HiddenDirs() []string { return e.hiddenDirs() }
 // The settings of the recipes (/etc/pullgate-recipes) stay readable.
 func (e *Env) hiddenDirs() []string {
 	d := []string{"/etc/pullgate", "/var/lib/pullgate", "/var/spool/pullgate", ListenerStateDir}
-	for i, c := range e.Channels {
-		if i > 0 {
-			// The state folder of each other channel (DESIGN.md
-			// section 30).
-			d = append(d, ChannelStateDir(c.Name))
+	if e.listener != nil {
+		for i, c := range e.listener.Channels {
+			if i > 0 {
+				// The state folder of each other channel (DESIGN.md
+				// section 30), also of one that is refused or left out.
+				d = append(d, ChannelStateDir(c.Name))
+			}
 		}
 	}
 	if e.Cfg.Path != "" {
@@ -412,35 +414,34 @@ func runnable(path string) error {
 func (e *Env) stopUnit(unit string) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, Systemctl, "kill", "--signal=KILL", unit) //nolint:gosec // fixed program, our own unit name
+	cmd := exec.CommandContext(ctx, hostcheck.Systemctl(), "kill", "--signal=KILL", unit) //nolint:gosec // fixed program, our own unit name
 	cmd.Env = []string{"PATH=" + cmdPath}
 	cmd.Dir = "/"
 	_ = cmd.Run()
 }
 
-// Systemctl is the systemctl program.
-var Systemctl = "/usr/bin/systemctl"
-
 // SystemdVersion reads the version of the running systemd manager
-// (systemctl show --property=Version: "255.4-1ubuntu8"). The manager, not
-// the systemd-run program, must know every property of the unit.
+// (systemctl show --property=Version: "Version=255.4-1ubuntu8"). The
+// manager, not the systemd-run program, must know every property of the
+// unit. It does not use --value: that came in systemd 230.
 func SystemdVersion(ctx context.Context) (int, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, Systemctl, "show", "--property=Version", "--value")
+	prog := hostcheck.Systemctl()
+	cmd := exec.CommandContext(ctx, prog, "show", "--property=Version") //nolint:gosec // systemctl of the system, fixed arguments
 	cmd.Env = []string{"PATH=" + cmdPath, "LC_ALL=C"}
 	b, err := cmd.Output()
 	if err != nil {
-		return 0, fmt.Errorf("%s show --property=Version: %w", Systemctl, err)
+		return 0, fmt.Errorf("%s show --property=Version: %w", prog, err)
 	}
-	v := strings.TrimSpace(string(b))
+	v := strings.TrimPrefix(strings.TrimSpace(string(b)), "Version=")
 	i := 0
 	for i < len(v) && v[i] >= '0' && v[i] <= '9' {
 		i++
 	}
 	n, err := strconv.Atoi(v[:i])
 	if err != nil || i > 6 {
-		return 0, fmt.Errorf("%s show --property=Version: no version in its output", Systemctl)
+		return 0, fmt.Errorf("%s show --property=Version: no version in its output", prog)
 	}
 	return n, nil
 }

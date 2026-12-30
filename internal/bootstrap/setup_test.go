@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -219,5 +220,70 @@ func TestSetupRefusesADirOfAnotherUser(t *testing.T) {
 	err := Run(context.Background(), f.o)
 	if err == nil || !strings.Contains(err.Error(), "is not owned by uid") {
 		t.Fatalf("bootstrap: %v", err)
+	}
+}
+
+// twoChannels is a paired host whose second channel is called name, so
+// its user is pullgate-NAME.
+func (f *setupFx) twoChannels(name string) string {
+	f.t.Helper()
+	text := "instances = [\"other\"]\n\n[[channel]]\nname = \"telegram\"\nplugin = \"" + config.ChannelTelegram + "\"\nsettings = { chat_id = 4343 }\n\n" +
+		"[[channel]]\nname = \"" + name + "\"\nplugin = \"" + config.ChannelTelegram + "\"\nsecret_file = \"/etc/pullgate/second-token\"\nsettings = { chat_id = 4344 }\n\n" +
+		"[[approver]]\nname = \"owner\"\nchannel = \"telegram\"\nid = \"4242\"\nupdate = true\n"
+	for n, b := range map[string]string{"listener.toml": text, "bot-token": token + "\n"} {
+		if err := os.WriteFile(filepath.Join(f.etc, n), []byte(b), 0o600); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	return text
+}
+
+// The check user of a new instance must not be the user of a channel: a
+// check could write the decisions of that channel (issue 213).
+func TestAddRefusesTheUserOfAChannel(t *testing.T) {
+	for name, tc := range map[string]struct{ channel, kept string }{
+		"a new instance": {"check-config-repo", ""},
+		"a kept config":  {"second", "[repo]\nurl = \"/srv/config-repo.git\"\n[commands]\napply = [\"/bin/true\"]\ncheck_user = \"pullgate-second\"\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newSetupFx(t)
+			f.o.Add, f.o.TokenStdin, f.o.APIURL = true, false, DefaultAPI
+			listener := f.twoChannels(tc.channel)
+			if tc.kept != "" {
+				if err := os.WriteFile(filepath.Join(f.etc, "config-repo.toml"), []byte(tc.kept), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := Run(context.Background(), f.o)
+			if err == nil || !strings.Contains(err.Error(), "is the user of the channel "+tc.channel) || !strings.Contains(err.Error(), "Fix: ") {
+				t.Fatalf("want the channel and the fix, got %v\n%s", err, f.out.String())
+			}
+			if len(f.added) != 0 || len(f.calls) != 0 {
+				t.Fatalf("users made %v, systemctl %v", f.added, f.calls)
+			}
+			if b, err := os.ReadFile(filepath.Join(f.etc, "listener.toml")); err != nil || string(b) != listener {
+				t.Fatalf("listener.toml changed: %v\n%s", err, b)
+			}
+			if tc.kept == "" {
+				if _, err := os.Lstat(filepath.Join(f.etc, "config-repo.toml")); err == nil {
+					t.Fatal("config-repo.toml was written")
+				}
+			}
+			for _, d := range []string{f.o.Setup.StateDir, f.o.Setup.SpoolDir} {
+				if _, err := os.Lstat(d); err == nil {
+					t.Fatalf("%s was made", d)
+				}
+			}
+		})
+	}
+	// Another name on the same host is added.
+	f := newSetupFx(t)
+	f.o.Add, f.o.TokenStdin, f.o.APIURL = true, false, DefaultAPI
+	f.twoChannels("check-x")
+	if err := Run(context.Background(), f.o); err != nil {
+		t.Fatalf("%v\n%s", err, f.out.String())
+	}
+	if !slices.Equal(f.added, []string{"pullgate-check-config-repo"}) {
+		t.Fatalf("users made: %v", f.added)
 	}
 }

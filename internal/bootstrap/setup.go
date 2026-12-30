@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,8 +19,10 @@ import (
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/doctor"
 	"github.com/code6x/pullgate/internal/gate"
+	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -57,9 +60,15 @@ type Setup struct {
 	// section 17).
 	Binary string
 	Self   os.FileInfo
+	// WasInstalled: Self was Binary at the start of this program.
+	// cmd/pullgate sets it before any wait. When it is not Binary any more,
+	// an update ran, and this program writes no config (CheckNoUpdate).
+	WasInstalled bool
 	// LockWait is the most time bootstrap waits for the lock of the
-	// updates; 0 is DefaultLockWait.
+	// updates, and for the recipe locks; 0 is DefaultLockWait, and
+	// DefaultRecipeWait for the recipe lock of recipe update and recipe use.
 	LockWait time.Duration
+	Command  string // the command that the errors name; "" is pullgate bootstrap
 }
 
 // DefaultLockWait is how long bootstrap waits for the lock of the
@@ -78,27 +87,38 @@ func (s *Setup) UpdateLockDir() string { return filepath.Join(s.StateDir, "_upda
 // units at the same time. It takes no instance lock: the apply of an
 // instance may run bootstrap while it holds its own lock. Without Setup
 // (tests of the other steps) there is no lock.
+//
+// It does not run fn when an update replaced this program while it waited:
+// the rules of the old version are not the ones of the host any more.
 func (o *Options) withUpdateLock(ctx context.Context, fn func() error) error {
+	return o.holdUpdateLock(ctx, func() error {
+		if err := o.Setup.CheckNoUpdate(); err != nil {
+			return err
+		}
+		return fn()
+	})
+}
+
+// lockWait is the most time to wait for a lock: LockWait, or def.
+func (o *Options) lockWait(def time.Duration) time.Duration {
+	if o.Setup == nil {
+		return def
+	}
+	return cmp.Or(o.Setup.LockWait, def)
+}
+
+// holdUpdateLock is withUpdateLock also for a program that an update
+// replaced: for a caller that puts back what it wrote before.
+func (o *Options) holdUpdateLock(ctx context.Context, fn func() error) error {
 	s := o.Setup
 	if s == nil {
 		return fn()
 	}
 	d := s.UpdateLockDir()
-	if err := os.Mkdir(d, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("make %s: %w. Fix: check that %s exists and that root can write it", d, err, s.StateDir)
-	}
-	fi, err := os.Lstat(d)
-	if err != nil {
+	if err := rootFolder(d, s.UID); err != nil {
 		return err
 	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !fi.IsDir() || !ok || st.Uid != s.UID || fi.Mode().Perm()&0o022 != 0 {
-		return fmt.Errorf("%s is not a folder of root that only root can write. Nothing more was written. Fix: check what is in it, then chown root %s and chmod 700 %s", d, d, d)
-	}
-	wait := s.LockWait
-	if wait == 0 {
-		wait = DefaultLockWait
-	}
+	wait := o.lockWait(DefaultLockWait)
 	until := time.Now().Add(wait)
 	said := false
 	for {
@@ -111,7 +131,7 @@ func (o *Options) withUpdateLock(ctx context.Context, fn func() error) error {
 			return fmt.Errorf("the lock %s: %w", filepath.Join(d, "lock"), err)
 		}
 		if !time.Now().Before(until) {
-			return fmt.Errorf("pullgate update or another bootstrap held %s for more than %s. Nothing more was written. Fix: wait until it ends (systemctl status pullgate-update.service; ps aux | grep pullgate), then run pullgate bootstrap again", filepath.Join(d, "lock"), wait)
+			return fmt.Errorf("pullgate update or another bootstrap held %s for more than %s. Nothing more was written. Fix: wait until it ends (systemctl status pullgate-update.service; ps aux | grep pullgate), then run %s again", filepath.Join(d, "lock"), wait, cmp.Or(s.Command, "pullgate bootstrap"))
 		}
 		if !said {
 			o.say("Waiting for %s: pullgate update or another bootstrap runs now…", filepath.Join(d, "lock"))
@@ -152,18 +172,42 @@ func (o *Options) checkUser(name string) (string, error) {
 }
 
 // userNames are the listener user and the check user of each instance.
-// It refuses a check user that is the listener user, or a name that is
-// not a user name: bootstrap checks this before it writes anything.
+// It refuses a check user that is the listener user or, with --add, the
+// user of a channel of the host, or a name that is not a user name:
+// bootstrap checks this before it writes anything. Every way to add an
+// instance (--add, a manager, /add) comes through here.
 func (o *Options) userNames() ([]string, error) {
 	s := o.Setup
+	// Without --add, listener.toml is written anew, with the first channel
+	// only: its user is the listener user.
+	host := &config.Listener{}
+	if o.Add {
+		var err error
+		if host, err = o.loadPaired(); err != nil {
+			return nil, err
+		}
+	}
 	names := []string{s.ListenerUser}
-	for _, in := range o.Instances {
+	insts := o.Instances
+	if o.folder != nil {
+		// The folder says the users, and its checks refused a check user
+		// that is the user of a channel or a plugin.
+		names, insts = append(names, o.folderUsers()...), nil
+	}
+	for _, in := range insts {
 		u, err := o.checkUser(in.Name)
 		if err != nil {
 			return nil, err
 		}
 		if u == s.ListenerUser {
 			return nil, fmt.Errorf("--instance %s: check_user is the listener user %s; a check that is taken over could write approvals (THREAT-MODEL.md T2). Fix: set [commands] check_user in %s to its own user", in.Name, u, o.instanceConfig(in.Name))
+		}
+		if ch, ok := host.ChannelOfUser(u); ok {
+			fix := "give the instance another name"
+			if _, err := os.Lstat(o.instanceConfig(in.Name)); err == nil {
+				fix = "set [commands] check_user in " + o.instanceConfig(in.Name) + " to its own user"
+			}
+			return nil, fmt.Errorf("the instance %s cannot be added: its check user %s is the user of the channel %s; a check that is taken over could write approvals (THREAT-MODEL.md T2). Fix: %s", in.Name, u, ch, fix)
 		}
 		if !slices.Contains(names, u) {
 			names = append(names, u)
@@ -208,18 +252,54 @@ func (o *Options) checkSetup() error {
 	if _, err := o.userNames(); err != nil {
 		return err
 	}
-	o.wasInstalled = sameFile(o.Setup.Binary, o.Setup.Self)
 	return o.Setup.checkBinary(o.Setup.unitsDiffer())
 }
 
-// checkNoUpdate stops bootstrap when it ran as the installed pullgate,
-// and an update replaced that file while it waited: its list of units
-// to enable is the list of the old version.
-func (o *Options) checkNoUpdate() error {
-	if o.Setup == nil || o.Setup.Binary == "" || !o.wasInstalled || sameFile(o.Setup.Binary, o.Setup.Self) {
+// systemdVersion is of gate; tests give a fake.
+var systemdVersion = gate.SystemdVersion
+
+// checkHost checks the versions of git and systemd, before bootstrap
+// writes anything (code6x/pullgate#233): a git that pullgate refuses, and
+// a systemd that cannot start the units, because they have no drop-in for
+// it yet. A systemd version that cannot be read stops nothing here: doctor
+// says it before the enable, and then no unit is enabled.
+func (o *Options) checkHost(ctx context.Context) error {
+	if _, err := (&gitx.Git{Home: "/"}).CheckVersion(ctx); err != nil {
+		return fmt.Errorf("%w. Nothing was written", err)
+	}
+	if o.Setup == nil {
 		return nil
 	}
-	return fmt.Errorf("an update replaced %s while bootstrap ran, so this bootstrap is the old version. Its instances may be set up, but no unit was enabled (and with --add, listener.toml was not changed). Fix: run %s bootstrap again with the same options", o.Setup.Binary, o.Setup.Binary)
+	v, err := systemdVersion(ctx)
+	if err != nil || v >= doctor.MinSystemd {
+		return nil
+	}
+	if need := doctor.NeedDropin(o.Setup.UnitDir, o.Setup.Units); len(need) > 0 {
+		return fmt.Errorf("%s. Nothing was written. Run pullgate bootstrap again after that", doctor.OldSystemd(v, need))
+	}
+	return nil
+}
+
+// CheckNoUpdate is an error when this program was the installed pullgate, and
+// an update replaced that file while it ran: the old version knows other keys,
+// rules and units than the pullgate that reads the config from now on. The
+// caller holds the lock of the updates, so no update can come after it.
+func (s *Setup) CheckNoUpdate() error {
+	if s == nil || s.Binary == "" || !s.WasInstalled || s.Installed() {
+		return nil
+	}
+	again := "run pullgate bootstrap again with the same options: it goes on from what is there"
+	if s.Command != "" {
+		again = "run " + s.Command + " again"
+	}
+	return fmt.Errorf("an update replaced %s while this command ran, so this is the old version. Nothing more was written, and no unit was enabled. Fix: %s", s.Binary, again)
+}
+
+// noteInstalled notes that this program is Binary now.
+func (s *Setup) noteInstalled() {
+	if s != nil && s.Installed() {
+		s.WasInstalled = true
+	}
 }
 
 // users makes the listener user and the check user of each instance, as
@@ -323,6 +403,10 @@ func (o *Options) units(ctx context.Context) error {
 	return nil
 }
 
+// Installed reports whether the file that runs now is Binary. When it was
+// and is not any more, an update replaced it.
+func (s *Setup) Installed() bool { return sameFile(s.Binary, s.Self) }
+
 // sameFile reports whether the file at path is self. An error is "no".
 func sameFile(path string, self os.FileInfo) bool {
 	if self == nil {
@@ -373,6 +457,8 @@ func (o *Options) enable(ctx context.Context) error {
 			units = append(units, strings.ReplaceAll(e, "NAME", in.Name))
 		}
 	}
+	more, boot := o.folderUnits()
+	units = append(units, more...)
 	// The listener is enabled, not started here: the restart below starts
 	// it once. A start and then a restart would kill the first listener in
 	// its first request, and it would log an error.
@@ -384,6 +470,7 @@ func (o *Options) enable(ctx context.Context) error {
 			now = append(now, u)
 		}
 	}
+	later, units = append(later, boot...), append(units, boot...)
 	if len(later) > 0 {
 		if _, err := s.Systemctl(ctx, append([]string{"enable"}, later...)...); err != nil {
 			return fmt.Errorf("systemctl enable %s: %w. Fix: see journalctl -xe, fix the unit, then run pullgate bootstrap again", strings.Join(later, " "), err)
@@ -395,6 +482,20 @@ func (o *Options) enable(ctx context.Context) error {
 	// A listener that ran before has the old listener.toml: restart it.
 	if _, err := s.Systemctl(ctx, "restart", "pullgate-listen.service"); err != nil {
 		return fmt.Errorf("systemctl restart pullgate-listen.service: %w. Fix: see journalctl -u pullgate-listen.service", err)
+	}
+	if o.Add || o.folder != nil {
+		// So did every other channel that runs: it sees the folders of
+		// the instances that it read when it started.
+		l, err := config.LoadListenerForUpdate(o.listenerPath(), s.UID)
+		if err != nil {
+			return fmt.Errorf("the instance is added and its units are enabled, but the other channels were not restarted, so they do not ask for it yet: %w. Fix: correct %s, run pullgate doctor, then restart pullgate-channel@NAME.service of each other channel", err, o.listenerPath())
+		}
+		for _, ch := range l.Channels[min(1, len(l.Channels)):] {
+			unit := "pullgate-channel@" + ch.Name + ".service"
+			if _, err := s.Systemctl(ctx, "try-restart", unit); err != nil {
+				return fmt.Errorf("systemctl try-restart %s: %w. Until it restarts, the channel %s does not ask for the new instance. Fix: see journalctl -u %s, then restart it", unit, err, ch.Name, unit)
+			}
+		}
 	}
 	o.say("Enabled and started: %s.", strings.Join(units, ", "))
 	o.say("Checking again, with the units running:")

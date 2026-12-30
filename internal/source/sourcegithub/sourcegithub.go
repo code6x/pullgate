@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"regexp"
@@ -103,8 +104,16 @@ func (i *Impl) client(test bool) *http.Client {
 		proxy = envProxy(os.Getenv)
 	}
 	return &http.Client{
-		Timeout:   10 * time.Minute,
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, Proxy: proxy},
+		Timeout: 10 * time.Minute,
+		Transport: &http.Transport{TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12}, Proxy: proxy,
+			// Else the error is the text that the proxy sent, and a proxy
+			// could put the login of the request there.
+			OnProxyConnectResponse: func(_ context.Context, _ *url.URL, _ *http.Request, res *http.Response) error {
+				if res.StatusCode != http.StatusOK {
+					return fmt.Errorf("the proxy answered HTTP %d", res.StatusCode)
+				}
+				return nil
+			}},
 		CheckRedirect: func(r *http.Request, via []*http.Request) error {
 			local := test && r.URL.Scheme == "http" && r.URL.Hostname() == "127.0.0.1"
 			if len(via) > 5 || (r.URL.Scheme != "https" && !local) {
@@ -115,37 +124,79 @@ func (i *Impl) client(test bool) *http.Client {
 	}
 }
 
+var (
+	// proxyHostRE is a host name, or an IPv4 address.
+	proxyHostRE = regexp.MustCompile(`^[\p{L}\p{M}\p{N}._-]+$`)
+	// curlGuessRE is a host for which curl takes another scheme than http
+	// when the value has none. It does not know that scheme for a proxy.
+	curlGuessRE = regexp.MustCompile(`(?i)^(ftp|dict|ldap|imap|smtp|pop3)\.`)
+)
+
+// ProxyURL is the proxy URL v of the environment, or nil when v is not a
+// scheme, a login, a host and a port with nothing after them, or when curl
+// (in install.sh) would print it or go out with no proxy. Else a login that is not escaped would end
+// up in the host, one of them would go out with no proxy, or curl would
+// print the value in its error.
+func ProxyURL(v string) *url.URL {
+	guess := !strings.Contains(v, "://")
+	if guess {
+		v = "http://" + v
+	}
+	u, err := url.Parse(v)
+	if err != nil || strings.HasSuffix(u.Host, ":") || guess && curlGuessRE.MatchString(u.Host) || (u.Path != "" && u.Path != "/") || u.RawQuery != "" || u.ForceQuery || strings.Contains(v, "#") ||
+		strings.Count(v, "@") > 1 || !slices.Contains([]string{"http", "https", "socks5", "socks5h"}, u.Scheme) {
+		return nil
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		// curl prints a value with a longer zone; Linux has no such name.
+		if a, err := netip.ParseAddr(u.Hostname()); err != nil || len(a.Zone()) > 15 {
+			return nil
+		}
+	} else if !proxyHostRE.MatchString(u.Hostname()) {
+		return nil
+	}
+	if p := u.Port(); p != "" {
+		if n, err := strconv.ParseUint(p, 10, 16); err != nil || n == 0 {
+			return nil
+		}
+	}
+	pass, _ := u.User.Password()
+	if strings.ContainsFunc(u.User.Username()+pass, func(r rune) bool { return r < ' ' }) {
+		return nil
+	}
+	return u
+}
+
+// BadProxy is the error of the variable Name of the environment, when its
+// value is not a plain proxy URL. It does not show the value, which may
+// hold a password.
+type BadProxy struct{ Name string }
+
+func (e BadProxy) Error() string {
+	return e.Name + ` is not a proxy URL. Fix: set it to http://HOST:PORT (or socks5h://HOST:PORT), or remove it. For a login see "Update pullgate" in the README`
+}
+
+// pick is the first of the variables names that is set, and its value.
+func pick(getenv func(string) string, names ...string) (name, value string) {
+	for _, n := range names {
+		if v := getenv(n); v != "" {
+			return n, v
+		}
+	}
+	return "", ""
+}
+
 // envProxy is the proxy of an HTTPS request as curl picks it:
 // https_proxy before HTTPS_PROXY, then all_proxy and ALL_PROXY;
 // no_proxy before NO_PROXY (a list of
 // host names, each also matching its subdomains, or "*"). The loopback
-// address (a test server) never goes through a proxy. A proxy URL that
-// does not parse is an error, as with curl, never a direct connection;
-// the error does not show the URL, which may hold a password.
+// address (a test server) never goes through a proxy. A value that is no
+// plain proxy URL is an error (BadProxy), never a direct connection, and
+// never a lookup of a part of the password as a host.
 func envProxy(getenv func(string) string) func(*http.Request) (*url.URL, error) {
-	pick := func(lower, upper string) string {
-		if v := getenv(lower); v != "" {
-			return v
-		}
-		return getenv(upper)
-	}
-	raw, noProxy := pick("https_proxy", "HTTPS_PROXY"), pick("no_proxy", "NO_PROXY")
-	if raw == "" {
-		raw = pick("all_proxy", "ALL_PROXY")
-	}
-	// Parsed once: the function below only reads these.
-	var proxy *url.URL
-	var perr error
-	if raw != "" {
-		if !strings.Contains(raw, "://") {
-			raw = "http://" + raw
-		}
-		u, err := url.Parse(raw)
-		if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5" && u.Scheme != "socks5h") {
-			perr = errors.New("https_proxy is not a proxy URL. Fix: set it to http://HOST:PORT (or socks5h://HOST:PORT) in the environment of the unit, or remove it")
-		}
-		proxy = u
-	}
+	name, raw := pick(getenv, "https_proxy", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
+	_, noProxy := pick(getenv, "no_proxy", "NO_PROXY")
+	proxy := ProxyURL(raw) // parsed once: the function below only reads it
 	return func(r *http.Request) (*url.URL, error) {
 		host := strings.ToLower(r.URL.Hostname())
 		if raw == "" || r.URL.Scheme != "https" || host == "localhost" || host == "127.0.0.1" || host == "::1" {
@@ -157,8 +208,8 @@ func envProxy(getenv func(string) string) func(*http.Request) (*url.URL, error) 
 				return nil, nil
 			}
 		}
-		if perr != nil {
-			return nil, perr
+		if proxy == nil {
+			return nil, BadProxy{Name: name}
 		}
 		return proxy, nil
 	}

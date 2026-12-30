@@ -40,6 +40,11 @@ const (
 	OK       Result = "ok"
 	Problems Result = "problems"
 	Failed   Result = "failed"
+	// The results of "pullgate host-check --answer" (/host).
+	Answered  Result = "answered"
+	NoRequest Result = "no-request"
+	// Limited: the last answer was less than AnswerGap ago.
+	Limited Result = "limited"
 )
 
 // The triggers of a run, as the record keeps them.
@@ -81,6 +86,14 @@ const MaxOutput = 64 << 10
 // DefaultBootIDFile is the kernel's boot ID: new on each boot.
 const DefaultBootIDFile = "/proc/sys/kernel/random/boot_id"
 
+// DefaultUptimeFile is the kernel's uptime: the seconds since the boot.
+const DefaultUptimeFile = "/proc/uptime"
+
+// MaxCuts is how many cut runs in a row there may be before the timer stops
+// trying at once: then the check counts as failed, and the next run comes
+// when the interval has passed, or after a boot or an apply.
+const MaxCuts = 3
+
 // cmdPath is the PATH of the check command.
 const cmdPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -91,6 +104,13 @@ type Runner struct {
 	// Instances are the instances of listener.toml: a timer run takes
 	// the lock of each, so it never runs during an apply.
 	Instances []string
+	// Approver is the name of the approver id of the first channel, which
+	// gets the notices of the host check. nil refuses every /host.
+	Approver func(id string) (name string, ok bool)
+	// Refused is why the plugin of the first channel is refused
+	// (plugin.BadChannels), or nil. Then nobody can approve, so the
+	// listener counts as not alive, and it gets no notice and no answer.
+	Refused error
 	// AliveFile is the listener's alive file (listener.AliveFile).
 	AliveFile string
 	StateBase string     // /var/lib/pullgate
@@ -102,6 +122,8 @@ type Runner struct {
 	Now       func() time.Time
 	// BootIDFile: "" is DefaultBootIDFile. Only tests set it.
 	BootIDFile string
+	// UptimeFile: "" is DefaultUptimeFile. Only tests set it.
+	UptimeFile string
 	// HTTP is the client of the heartbeat; nil is NewHTTPClient().
 	HTTP *http.Client
 	// ListenerActive says whether the listener unit is active; nil asks
@@ -125,21 +147,36 @@ func (r *Runner) now() time.Time {
 }
 
 // Prepare makes the folders of the host check as root: the state folder
-// (root, 0700) and the outbox. It runs before the sandbox of the unit
-// (ExecStartPre=+), where these paths cannot be made.
+// (root, 0700) and the outbox. It also makes the lock file of each instance
+// that never ran, so a timer run can hold it and the first run of the
+// instance waits. It runs before the sandbox of the unit (ExecStartPre=+),
+// where these paths cannot be made. A lock file that cannot be made is only
+// logged: a timer run then skips the check (instanceLocks), and a run after
+// an apply needs no instance lock.
 func (r *Runner) Prepare() error {
-	d := r.Dir()
-	if err := os.MkdirAll(d.Path, 0o700); err != nil {
-		return fmt.Errorf("make %s: %w", d.Path, err)
-	}
-	if err := os.Chmod(d.Path, 0o700); err != nil {
+	if err := r.makeDir(); err != nil {
 		return err
+	}
+	for _, n := range r.Instances {
+		if err := (state.Dir{Path: filepath.Join(r.StateBase, n)}).EnsureLock(); err != nil {
+			r.Log.Error("make the lock file of an instance; no timer run of the host check until it is there. Fix: run pullgate doctor", "instance", n, "err", err)
+		}
 	}
 	return r.Spool.Ensure(r.UID, r.Owners)
 }
 
+// makeDir makes the state folder of the host check (root, 0700).
+func (r *Runner) makeDir() error {
+	d := r.Dir()
+	if err := os.MkdirAll(d.Path, 0o700); err != nil {
+		return fmt.Errorf("make %s: %w", d.Path, err)
+	}
+	return os.Chmod(d.Path, 0o700)
+}
+
 // Run is one timer run: it runs the check when the interval has passed
-// or a boot happened since the last run, and when no apply or run of any
+// or a boot happened since the last run, or the last run was cut before it
+// had a result, and when no apply or run of any
 // instance holds its lock (it never sees a half-applied host). It sends
 // a notice when the result differs from what the owner saw last.
 func (r *Runner) Run(ctx context.Context) (Result, error) {
@@ -169,20 +206,39 @@ func (r *Runner) Run(ctx context.Context) (Result, error) {
 		trigger = TriggerFirst
 	case boot != "" && rec.BootID != boot:
 		trigger = TriggerBoot
+	case rec.Result == state.HostStarted:
+		// This run holds the lock, so the last run was cut before it had
+		// a result (its unit was stopped, or the host went down). Run it
+		// again, for the same reason; the run after an apply for the
+		// timer, because its apply no longer waits for it.
+		trigger = rec.Trigger
+		if trigger != TriggerBoot && trigger != TriggerFirst {
+			trigger = TriggerTimer
+		}
 	case r.Cfg.Every > 0 && due(now, rec.RunAt, r.Cfg.Every):
 		trigger = TriggerTimer
-	case (strings.HasPrefix(rec.Trigger, TriggerApply+" ") || r.Cfg.Every == 0) && rec.Result != state.HostStarted && rec.Key != rec.SentKey && r.noticeRoom(rec, now):
+	case (strings.HasPrefix(rec.Trigger, TriggerApply+" ") || r.Cfg.Every == 0) && rec.Key != rec.SentKey && r.noticeRoom(rec, now):
 		// The owner has not seen this result: the apply did not show it
 		// in full (it stopped waiting, or cut the lines), or, with
 		// interval = "off", notices_per_day held its notice back. The
 		// next timer run with room for a notice sends it.
 		trigger = TriggerTimer
-	case rec.Result != state.HostStarted && rec.Key != rec.SentKey && !r.noticeRoom(rec, now):
+	case rec.Key != rec.SentKey && !r.noticeRoom(rec, now):
 		r.Log.Info("not due: a result is not sent yet, and notices_per_day is reached; a later run sends it", "last", rec.RunAt, "limit", r.Cfg.NoticesPerDay)
 		return NotDue, nil
 	default:
 		r.Log.Info("not due: the interval has not passed, and there was no boot since the last run", "last", rec.RunAt, "interval", r.Cfg.Interval)
 		return NotDue, nil
+	}
+	if rec.Result == state.HostStarted && rec.Cuts+1 >= MaxCuts {
+		// For example, the check takes all the memory, and systemd stops the
+		// unit, or the host goes down. Without this it would run on every
+		// tick of the timer, or after each boot, and the owner would hear
+		// nothing.
+		if boot != "" {
+			rec.BootID = boot
+		}
+		return r.finish(ctx, d, rec, trigger, "", -1, "the last "+strconv.Itoa(MaxCuts)+" runs were cut before they had a result; see journalctl -u 'pullgate-host-check*'")
 	}
 	locks, why := r.instanceLocks()
 	defer func() {
@@ -222,7 +278,9 @@ func (r *Runner) instanceLocks() ([]*os.File, string) {
 		sd := state.Dir{Path: filepath.Join(r.StateBase, n)}
 		l, err := sd.LockReadOnly()
 		if errors.Is(err, fs.ErrNotExist) {
-			continue // never ran: nothing applied
+			// It never ran, and its first run could start and apply
+			// during the check. Prepare makes the file before each run.
+			return locks, "instance " + n + " has no lock file yet"
 		}
 		if errors.Is(err, state.ErrBusy) {
 			return locks, "a run or an apply of instance " + n + " holds its lock"
@@ -290,15 +348,45 @@ func (r *Runner) AfterApply(ctx context.Context, name string) (Result, error) {
 	if err != nil {
 		return "", err
 	}
-	return r.check(ctx, d, rec, TriggerApply+" "+name, r.bootID())
+	// Read the ID under the lock and before the check: the check then runs
+	// after the apply that waits for this ID.
+	id, err := d.HostApplyID(name)
+	if err != nil {
+		r.Log.Warn("host check: the apply gets no result of this run; the timer sends it", "instance", name, "err", err)
+	}
+	res, err := r.check(ctx, d, rec, TriggerApply+" "+name, r.bootID())
+	if err != nil || id == "" {
+		return res, err
+	}
+	if now, err := d.HostApplyID(name); err != nil || now != id {
+		// The apply stopped waiting, and removed its files.
+		r.Log.Info("host check: no apply waits for this result; the timer sends it", "instance", name)
+		return res, nil
+	}
+	if err := d.SaveHostApply(name, id, rec); err != nil {
+		r.Log.Warn("host check: write the result for the apply; the timer sends it", "instance", name, "err", err)
+	}
+	if now, err := d.HostApplyID(name); err != nil || now != id {
+		// It stopped waiting while the file was written. DropHostApply
+		// removes the ID first, so one of the two removes the file. No
+		// other run writes it now: this one holds the lock.
+		if err := d.DropHostApplyResult(name); err != nil {
+			r.Log.Warn("host check: remove the result that no apply waits for", "instance", name, "err", err)
+		}
+	}
+	return res, nil
 }
 
 // check runs the command, writes the record, sends the notice that the
 // result needs and pings the heartbeat. The record says "started" while
 // the command runs, so a run that is killed never reads as OK.
 func (r *Runner) check(ctx context.Context, d state.Dir, rec *state.HostCheck, trigger, boot string) (Result, error) {
-	now := r.now()
-	rec.RunAt, rec.Trigger, rec.Result, rec.Exit = now, trigger, state.HostStarted, -1
+	if rec.Result == state.HostStarted {
+		rec.Cuts++ // the last run was cut
+	} else {
+		rec.Cuts = 0
+	}
+	rec.RunAt, rec.Trigger, rec.Result, rec.Exit = r.now(), trigger, state.HostStarted, -1
 	if boot != "" {
 		rec.BootID = boot
 	}
@@ -309,12 +397,21 @@ func (r *Runner) check(ctx context.Context, d state.Dir, rec *state.HostCheck, t
 	if ctx.Err() != nil {
 		return "", fmt.Errorf("the host check was stopped: %w", ctx.Err())
 	}
+	return r.finish(ctx, d, rec, trigger, out, exit, why)
+}
+
+// finish writes the result of a run into the record, sends the notice that
+// it needs and pings the heartbeat.
+func (r *Runner) finish(ctx context.Context, d state.Dir, rec *state.HostCheck, trigger, out string, exit int, why string) (Result, error) {
+	now := r.now()
+	rec.Cuts = 0
 	res := r.result(rec, out, exit, why)
 	r.Log.Info("host check", "trigger", trigger, "result", string(res), "exit", exit, "problems", rec.Problems)
 	if strings.HasPrefix(trigger, TriggerApply+" ") {
-		// No notice: the message of the apply shows this result. Message
-		// marks it as seen once it has it (MarkShown); a result that the
-		// apply did not get stays unseen, so the timer sends it.
+		// No notice: the message of the apply shows this result. The
+		// apply marks it as seen once its message is in the outbox
+		// (MarkShown); a result that no message shows stays unseen, so the
+		// timer sends it.
 	} else if rec.Key != rec.SentKey {
 		if r.notice(rec, now, trigger) {
 			rec.SentKey, rec.SentAt = rec.Key, now
@@ -463,6 +560,10 @@ func (r *Runner) noticeRoom(rec *state.HostCheck, now time.Time) bool {
 func (r *Runner) notice(rec *state.HostCheck, now time.Time, trigger string) bool {
 	recent := recentNotices(rec, now)
 	rec.Notices = recent
+	if r.Refused != nil {
+		r.Log.Error("no host check notice: the first channel is refused; a later run sends it", "err", r.Refused)
+		return false
+	}
 	if len(recent) >= r.Cfg.NoticesPerDay {
 		r.Log.Warn("notices_per_day of [host_check] reached; no notice now, a later run sends it", "limit", r.Cfg.NoticesPerDay)
 		return false
@@ -506,6 +607,24 @@ func (r *Runner) bootID() string {
 	return strings.TrimSpace(string(b))
 }
 
+// uptime is the time since the boot; ok is false when it cannot be read.
+func (r *Runner) uptime() (up time.Duration, ok bool) {
+	p := r.UptimeFile
+	if p == "" {
+		p = DefaultUptimeFile
+	}
+	b, err := os.ReadFile(p) //nolint:gosec // the kernel's file, or a test file
+	if err != nil {
+		return 0, false
+	}
+	first, _, _ := strings.Cut(strings.TrimSpace(string(b)), " ")
+	s, err := strconv.ParseFloat(first, 64)
+	if err != nil || !(s >= 0 && s < 1e9) { // also refuses NaN
+		return 0, false
+	}
+	return time.Duration(s * float64(time.Second)), true
+}
+
 // tailBuf keeps the last MaxOutput bytes of the output.
 type tailBuf struct{ b []byte }
 
@@ -521,31 +640,42 @@ func (t *tailBuf) Write(p []byte) (int, error) {
 // the last result, its time and what started it, and the heartbeat. It
 // never shows a heartbeat URL.
 func Status(cfg *config.HostCheck, rec *state.HostCheck) string {
+	head, lines, tail := status(cfg, rec)
+	var b strings.Builder
+	b.WriteString(head)
+	for _, l := range lines {
+		b.WriteString("  " + l + "\n")
+	}
+	b.WriteString(tail)
+	return b.String()
+}
+
+// status is the text of Status in three parts: the result, the lines of the
+// check, and the timer and the heartbeat.
+func status(cfg *config.HostCheck, rec *state.HostCheck) (head string, lines []string, tail string) {
 	if cfg == nil {
-		return "host check: none ([host_check] is not set in listener.toml)\n"
+		return "host check: none ([host_check] is not set in listener.toml)\n", nil, ""
 	}
 	t := func(x time.Time) string { return x.UTC().Format("2006-01-02 15:04 MST") }
-	var b strings.Builder
 	by := ""
 	if rec.Trigger != "" {
 		by = ", " + rec.Trigger
 	}
 	switch rec.Result {
 	case state.HostOK:
-		fmt.Fprintf(&b, "host check: OK (last run %s%s)\n", t(rec.RunAt), by)
+		head = fmt.Sprintf("host check: OK (last run %s%s)\n", t(rec.RunAt), by)
 	case state.HostProblems:
-		fmt.Fprintf(&b, "host check: PROBLEMS (%d) since %s (last run %s%s)\n", rec.Problems, t(rec.Since), t(rec.RunAt), by)
+		head = fmt.Sprintf("host check: PROBLEMS (%d) since %s (last run %s%s)\n", rec.Problems, t(rec.Since), t(rec.RunAt), by)
 	case state.HostFailed:
-		fmt.Fprintf(&b, "host check: failed since %s (%s; last run %s%s)\n", t(rec.Since), exitText(rec.Exit), t(rec.RunAt), by)
+		head = fmt.Sprintf("host check: failed since %s (%s; last run %s%s)\n", t(rec.Since), exitText(rec.Exit), t(rec.RunAt), by)
 	case state.HostStarted:
-		fmt.Fprintf(&b, "host check: a run started %s%s and has no result yet (it still runs, or it was stopped or killed; see journalctl -u 'pullgate-host-check*')\n", t(rec.RunAt), by)
+		head = fmt.Sprintf("host check: a run started %s%s and has no result yet (it still runs, or it was stopped or killed; see journalctl -u 'pullgate-host-check*')\n", t(rec.RunAt), by)
 	default:
-		b.WriteString("host check: not run yet\n")
+		head = "host check: not run yet\n"
 	}
-	if rec.Text != "" {
-		for l := range strings.SplitSeq(rec.Text, "\n") {
-			b.WriteString("  " + l + "\n")
-		}
+	// While a run has no result, the lines are of the run before it.
+	if rec.Text != "" && rec.Result != state.HostStarted {
+		lines = strings.Split(rec.Text, "\n")
 	}
 	interval := cfg.Interval
 	if cfg.Every > 0 {
@@ -553,16 +683,16 @@ func Status(cfg *config.HostCheck, rec *state.HostCheck) string {
 	} else {
 		interval = "off: only after applies and boots"
 	}
-	fmt.Fprintf(&b, "timer: %s\n", interval)
+	tail = "timer: " + interval + "\n"
 	switch {
 	case cfg.HeartbeatURLFile == "":
-		b.WriteString("heartbeat: not set\n")
+		tail += "heartbeat: not set\n"
 	case rec.Ping == "":
-		b.WriteString("heartbeat: no ping yet\n")
+		tail += "heartbeat: no ping yet\n"
 	default:
-		fmt.Fprintf(&b, "heartbeat: %s (%s)\n", pingText(rec.Ping), t(rec.PingAt))
+		tail += fmt.Sprintf("heartbeat: %s (%s)\n", pingText(rec.Ping), t(rec.PingAt))
 	}
-	return b.String()
+	return head, lines, tail
 }
 
 func pingText(p string) string {
@@ -589,38 +719,59 @@ func AfterApplyUnit(name string) string { return "pullgate-host-check@" + name +
 // Message runs the host check after an apply of name, in its unit, and
 // returns its lines for the message of the apply. start starts the unit
 // and waits for its end. It waits at most the timeout of the check plus
-// two minutes. With no fresh result in the record, the line says so: the
-// apply's own result never depends on it.
+// two minutes. The run writes its result under the ID of this apply; with
+// no result under that ID, the line says so: the apply's own result never
+// depends on it. The caller holds the lock of the instance.
+//
+// The caller runs shown once the message with the lines is in the outbox of
+// the channel that gets the notices of the host check. It marks the result
+// as seen. It is nil when the lines do not show the result in full.
 //
 // room is the most characters that the lines may take in the message
 // (message.Len). Longer lines are cut to their first line and a pointer
-// to pullgate status --host; then the result is not marked as seen, so
-// the timer sends it in full.
-func Message(ctx context.Context, r *Runner, name string, room int, start func(ctx context.Context, unit string) error) string {
+// to pullgate status --host; then shown is nil, so the timer sends the
+// result in full.
+func Message(ctx context.Context, r *Runner, name string, room int, start func(ctx context.Context, unit string) error) (lines string, shown func(context.Context)) {
 	unit := AfterApplyUnit(name)
-	begin := r.now()
+	d := r.Dir()
+	id, aerr := "", r.makeDir()
+	if aerr == nil {
+		id, aerr = d.AskHostApply(name)
+	}
+	if aerr != nil {
+		// The check still runs: its record and heartbeat do not need the ID.
+		r.Log.Warn("host check: write the ID of this apply; its message gets no result", "instance", name, "err", aerr)
+		id = ""
+	}
+	defer func() {
+		if err := d.DropHostApply(name); err != nil {
+			r.Log.Warn("host check: remove the files of this apply", "instance", name, "err", err)
+		}
+	}()
 	cctx, cancel := context.WithTimeout(ctx, r.Cfg.Timeout.Duration+2*time.Minute)
 	err := start(cctx, unit)
 	cancel()
-	rec, lerr := r.Dir().LoadHostCheck()
-	if lerr == nil && rec.Trigger == TriggerApply+" "+name && !rec.RunAt.Before(begin.Add(-time.Second)) && rec.Result != state.HostStarted && rec.Result != "" {
+	rec, lerr := d.LoadHostApply(name, id)
+	if lerr == nil && rec.Result != state.HostStarted && rec.Result != "" {
 		l := Lines(rec, MessageLines)
 		if message.Len(l) > room {
 			first, _, _ := strings.Cut(l, "\n")
-			return first + " (the lines: pullgate status --host)"
+			return first + " (the lines: pullgate status --host)", nil
 		}
-		r.MarkShown(ctx, rec)
-		return l
+		return l, func(ctx context.Context) { r.MarkShown(ctx, rec) }
 	}
-	r.Log.Warn("host check: no result after this apply", "unit", unit, "start_failed", err != nil, "record_err", lerr)
-	return "⚠ host check: no result after this apply. Fix: see journalctl -u " + unit
+	r.Log.Warn("host check: no result after this apply", "unit", unit, "start_failed", err != nil, "result_err", lerr)
+	return "⚠ host check: no result after this apply. Fix: see journalctl -u " + unit, nil
 }
 
-// MarkShown records that the message of an apply shows the result of
-// seen, so the timer does not send it again (DESIGN.md section 32). It
-// takes the lock of the host check for at most 10 seconds and changes
-// the record only when it still holds that run; else it does nothing,
-// and the timer may send the same result once more (safe).
+// MarkShown records that the owner saw the result of seen last, in the
+// message of an apply, so the timer does not send it again (DESIGN.md
+// section 32). It takes the lock of the host check for at most 10 seconds;
+// without it the record keeps what the owner saw before. A newer run may
+// have replaced the record meanwhile: its result then stays unseen, also
+// when the owner saw the same problems before this result. The order is
+// that of the runs, not of the marks: SentAt gets the time of the run, and
+// when the owner saw a newer run already, nothing changes.
 func (r *Runner) MarkShown(ctx context.Context, seen *state.HostCheck) {
 	d := r.Dir()
 	until := time.Now().Add(10 * time.Second)
@@ -641,10 +792,10 @@ func (r *Runner) MarkShown(ctx context.Context, seen *state.HostCheck) {
 		}
 	}
 	rec, err := d.LoadHostCheck()
-	if err != nil || !rec.RunAt.Equal(seen.RunAt) || rec.Trigger != seen.Trigger || rec.Key != seen.Key {
+	if err != nil || rec.SentAt.After(seen.RunAt) {
 		return
 	}
-	rec.SentKey, rec.SentAt = rec.Key, r.now()
+	rec.SentKey, rec.SentAt = seen.Key, seen.RunAt
 	if err := d.SaveHostCheck(rec); err != nil {
 		r.Log.Warn("host check: could not mark the result as shown; the timer may send it once more", "err", err)
 	}

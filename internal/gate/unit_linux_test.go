@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/code6x/pullgate/internal/hostcheck"
 )
 
 // fakeSystemdRun is a systemd-run for the tests. It writes its arguments
@@ -387,13 +389,20 @@ func TestCheckUserGroups(t *testing.T) {
 	}
 }
 
+// It asks the systemctl that is there: Ubuntu 18.04 has only
+// /bin/systemctl. It does not use --value, which systemd before 230 does
+// not know.
 func TestSystemdVersion(t *testing.T) {
 	d := t.TempDir()
-	old := Systemctl
-	t.Cleanup(func() { Systemctl = old })
-	for out, want := range map[string]int{"255.4-1ubuntu8.18\n": 255, "248": 248, "nothing": 0, "": 0, "1234567": 0} {
-		Systemctl = filepath.Join(d, "systemctl")
-		if err := os.WriteFile(Systemctl, []byte("#!/bin/sh\n[ \"$*\" = 'show --property=Version --value' ] || exit 1\necho '"+out+"'\n"), 0o700); err != nil {
+	old := hostcheck.SystemctlPaths
+	t.Cleanup(func() { hostcheck.SystemctlPaths = old })
+	prog := filepath.Join(d, "systemctl")
+	hostcheck.SystemctlPaths = []string{filepath.Join(d, "usr", "systemctl"), prog}
+	if _, err := SystemdVersion(context.Background()); err == nil || !strings.Contains(err.Error(), prog) {
+		t.Fatalf("no systemctl: %v", err)
+	}
+	for out, want := range map[string]int{"Version=255.4-1ubuntu8.18": 255, "Version=237": 237, "Version=248~rc1": 248, "248": 248, "Version=": 0, "Version=nothing": 0, "nothing": 0, "": 0, "Version=1234567": 0, "Tainted=255": 0} {
+		if err := os.WriteFile(prog, []byte("#!/bin/sh\n[ \"$*\" = 'show --property=Version' ] || exit 1\necho '"+out+"'\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		v, err := SystemdVersion(context.Background())

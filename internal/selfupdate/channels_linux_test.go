@@ -1,6 +1,8 @@
 package selfupdate
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -9,6 +11,7 @@ import (
 
 	"github.com/code6x/pullgate"
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/spool"
 )
 
@@ -237,5 +240,74 @@ func TestUpdateDrainsUnusedPlaces(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(second.Base, spool.SelfName, "inbox")); err != nil {
 		t.Fatalf("the place of a channel in use must stay: %v", err)
+	}
+}
+
+// refuse makes the plugin of the channels bad, as plugin.BadChannels
+// says it under the lock.
+func (r *rig) refuse(names ...string) {
+	r.u.BadChannels = func(*config.Listener) map[string]error {
+		bad := map[string]error{}
+		for _, n := range names {
+			bad[n] = errors.New("its plugin is not good. Fix: repair the catalog")
+		}
+		return bad
+	}
+}
+
+// TestUpdateRefusedChannel: a channel whose plugin is refused decides
+// nothing about an update, also not later, when the plugin is good again
+// (DESIGN.md section 30). A refused first channel is an error, and its
+// files do not stay to start the unit again and again.
+func TestUpdateRefusedChannel(t *testing.T) {
+	r := newRig(t)
+	second := r.withSecondChannel()
+	first := slices.Clone(r.u.Channels)
+	q := r.ask(release{version: "0.3.0"})
+	takeAll(t, second)
+	apply := func(d spool.Dirs, who string) {
+		t.Helper()
+		if err := d.WriteApproval(spool.Approval{QuestionID: q.Code, Action: "apply", Approver: who}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.WriteCheck(who); err != nil {
+			t.Fatal(err)
+		}
+	}
+	apply(second, testMail)
+	r.refuse("mail")
+	if res := r.run(); res == ResInstalled || second.HasInbox() || second.HasCheck() {
+		t.Fatalf("a refused later channel: %q, or its files stay", res)
+	}
+	// Good again, the old question stays closed for it.
+	r.refuse()
+	r.u.Channels = slices.Clone(first)
+	if err := second.WriteApproval(spool.Approval{QuestionID: q.Code, Action: "apply", Approver: testMail}); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.run(); res == ResInstalled {
+		t.Fatal("a refused channel answered its old question later")
+	}
+
+	apply(r.spool, testOwner)
+	r.refuse("telegram")
+	r.u.Channels = slices.Clone(first)
+	var refused *plugin.RefusedError
+	if _, err := r.u.Run(context.Background()); !errors.As(err, &refused) || !strings.Contains(err.Error(), "Fix: ") {
+		t.Fatalf("a refused first channel: %v", err)
+	}
+	if r.spool.HasInbox() || r.spool.HasCheck() {
+		t.Fatal("the files of a refused first channel stay")
+	}
+	if st, err := r.u.load(); err != nil || st.Question != nil {
+		t.Fatalf("no channel is left, so the question must be closed: %+v %v", st, err)
+	}
+	r.refuse()
+	r.u.Channels = slices.Clone(first)
+	if err := r.spool.WriteApproval(spool.Approval{QuestionID: q.Code, Action: "apply", Approver: testOwner}); err != nil {
+		t.Fatal(err)
+	}
+	if res := r.run(); res == ResInstalled || r.binSays() != "pullgate "+installed {
+		t.Fatal("a refused first channel answered its old question later")
 	}
 }

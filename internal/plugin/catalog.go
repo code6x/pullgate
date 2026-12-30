@@ -182,6 +182,16 @@ func Load(path string, uid uint32, defaults []Entry) (*Catalog, error) {
 	return c.withDefaults(defaults)
 }
 
+// Parse reads and checks the text of a catalog, as Load does, but not the
+// file. path is only for the errors.
+func Parse(path string, b []byte, defaults []Entry) (*Catalog, error) {
+	c := &Catalog{Path: path}
+	if err := config.Decode(path, b, c); err != nil {
+		return nil, err
+	}
+	return c.withDefaults(defaults)
+}
+
 func (c *Catalog) withDefaults(defaults []Entry) (*Catalog, error) {
 	if err := c.validate(); err != nil {
 		return nil, err

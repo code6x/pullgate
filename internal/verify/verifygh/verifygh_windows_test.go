@@ -54,8 +54,12 @@ func TestRefusesAGHInAUserFolder(t *testing.T) {
 // Files.
 func TestDefaultGH(t *testing.T) {
 	s, err := settings(nil)
-	if err != nil || !strings.HasSuffix(s.GH, `\GitHub CLI\gh.exe`) || !filepath.IsAbs(s.GH) {
-		t.Fatalf("the default gh is %q (%v)", s.GH, err)
+	if err != nil || s.GH != "" {
+		t.Fatalf("no settings give the gh %q (%v), want none", s.GH, err)
+	}
+	gh, err := defaultGH(t.Context())
+	if err != nil || !strings.HasSuffix(gh, `\GitHub CLI\gh.exe`) || !filepath.IsAbs(gh) {
+		t.Fatalf("the default gh is %q (%v)", gh, err)
 	}
 }
 

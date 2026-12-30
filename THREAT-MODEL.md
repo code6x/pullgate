@@ -130,8 +130,10 @@ listener cannot name a SHA, cannot approve a commit that root did not ask
 about, cannot pass the time limit, and cannot replay a used code. It can name
 any approver ID of its channel: at the level `chat` root believes the
 listener about who tapped (DESIGN.md section 30); it still refuses an ID
-that is not an approver of the instance, and an update from an approver
-without `update = true`. Root reads
+that is not an approver of the instance, and an update or an add
+(T40) from an approver without `update = true`. It can write an `/add`
+with fields, but root reads it only when root's own `[add] telegram` is
+on, checks it as a request file, and still asks (T40). Root reads
 inbox files with `O_NOFOLLOW`, caps their size, needs the listener as owner,
 and rejects unknown fields. The forward-only rule still holds. The listener
 user can write in the outbox and the inbox. Root never follows a path there:
@@ -222,6 +224,15 @@ With check requests it can make root fetch and ask once a minute, and make
 an `auto` instance apply a new commit sooner than the timer would; never a
 commit that the timer would not apply.
 Run the listener as its own user, with the hardened unit.
+On systemd before 239 the shipped units do not start without a drop-in
+(README, "The versions of git and systemd"). It replaces the list of
+allowed system calls with a short list of blocked ones. So a channel, or a
+`check` (T3), that is taken over reaches more of the kernel there, and a
+bug in the kernel could give it root. An old systemd also ignores the
+sandbox settings that it does not know. pullgate never writes the drop-in
+by itself, and `pullgate doctor` keeps a note while the drop-in is there,
+also after the host has a newer systemd. The fix is a newer systemd, and
+then to remove the drop-in.
 
 ### T3. A hostile commit
 
@@ -297,6 +308,13 @@ or during the review.
   `O_NOFOLLOW`), at most 64 KiB. So `apply` cannot make root show another
   file by a symlink or a hard link. Its lines are cleaned and shown as code, at most
   10 lines and 1500 characters. A rollback and `health` get no report file.
+- **The summary file of `apply`** (DESIGN.md section 11). Root makes and
+  reads it like the report file. It takes only a small JSON object of a
+  fixed form: counts and short names of one line, with no control or
+  invisible character, at most 4 KiB. Anything else is dropped as a whole,
+  with a log line that never quotes the file, and the apply is not
+  changed. The names go to the chat as code, like all text from the repo. *Left:* root cannot tell that a name holds a secret. The recipe
+  must write only names that every reader may see.
 - **Hostile text shown as a link in a trusted message.** A commit picks its
   own file names, subjects and command output. Telegram turns text that
   looks like a domain or a URL (`README.md`, `login.example.com`), an
@@ -306,7 +324,9 @@ or during the review.
   of these, and only through one function (DESIGN.md section 12). Link
   previews are off for every message, so a link that slips through still
   shows no preview. A test feeds hostile values into every field of every
-  message kind.
+  message kind. pullgate's own texts name a command only in `<code>` too:
+  one tap on an old message must not pause, resume or ask again. A test
+  reads the texts of the code for this.
 - **A short SHA that looks right.** Messages show 12 characters of a SHA
   (48 bits). Someone could grind a commit whose short SHA matches one the
   owner expects. This does not change what is applied: root applies the
@@ -347,7 +367,17 @@ it as root.
 git directory, all its contents and all parents before every git command,
 and refuses on any problem. git runs with `core.hooksPath=/dev/null`,
 `core.fsmonitor=false`, no system or global config, and an empty
-environment.
+environment. git 2.32 is the first one that can leave out the global config
+(`GIT_CONFIG_GLOBAL`), and an older one ignores the variable without a
+word. So pullgate checks the version before every git command and refuses
+an older git, one whose version cannot be read, and one that does not run
+(DESIGN.md section 6).
+
+On Linux, root takes git only from `/usr/local/bin`, `/usr/bin` and `/bin`,
+never from another folder in the `PATH` of its own process.
+
+*Left.* The check believes what `git version` says. Whoever can replace the
+git program is root already.
 
 ### T5. An approved apply that changes the gate itself
 
@@ -363,7 +393,10 @@ changed" for them. A `watch` pattern that can match no path (`"gate/"`,
 `"gate/[a"`) would give no warning, so a new config with one is refused,
 and in a config that is there already it is read as the folder that it
 names, with a line in every question and a problem in doctor (DESIGN.md
-section 5). The listener's owner ID and chat ID are in a separate
+section 5). On macOS and Windows a pattern matches in any letter case, as
+the volumes there do. What is left on macOS: some letters have two forms
+that are one name there (`é`, `й`, `が`), so a pattern should have only
+`a-z`, `0-9` and `. _ -`. The listener's owner ID and chat ID are in a separate
 file that `apply` should not touch.
 
 Local doctor compares bootstrap-owned files and instance modes with the
@@ -371,7 +404,10 @@ baseline that bootstrap saves (DESIGN.md sections 17 and 18). It reports
 drift from later config tools. The baseline is root-owned, mode 0600, and
 holds file hashes and instance modes. Doctor never prints the hashes or
 the compared values. Telegram's `/doctor` skips the comparison. A process
-with root can change both the config and the baseline. This check is for
+with root can change both the config and the baseline. `pullgate listener
+accept` records a changed `listener.toml` (DESIGN.md section 17): it needs
+root and a terminal, shows every channel, approver and passkey, and asks,
+so that nobody accepts a planted approver without seeing it. This check is for
 diagnosis and does not change run or apply decisions. The listener hash leaves
 out the `[updates]` table, which the owner edits by hand, so a change of
 `[updates] gh` or `listener_user` is not reported.
@@ -407,10 +443,18 @@ every check of `install.sh` and a way back (T20).
 *Left.* An approved commit can change everything. This is the price of
 having the host manage itself.
 
+*The better way.* A later version has the config instance for this
+(DESIGN.md section 38, T44; switched off in this version): pullgate then
+knows what changes, shows it key by key, refuses what one tap must not do, and
+puts the old files back when doctor fails. An `apply` of another instance that
+writes to `/etc/pullgate` is still as this threat says.
+
 ### T6. A rollback that fails
 
 *Attack or accident.* `apply` fails, and running it again on the old tree
-fails too. The host may be half changed.
+fails too. The host may be half changed. Or `apply` leaves a git on the
+host that pullgate refuses (DESIGN.md section 6), and without git there is
+no old tree to apply.
 
 *Defense.* With `on_failure = "rollback"`, a failed rollback makes the
 instance **broken** (DESIGN.md section 10) and reports it once, with the
@@ -420,7 +464,7 @@ warning. The failed commit and the old commit are never asked again, and
 no rollback is tried against the half state. In `auto` mode the owner is
 asked too. Only a fix forward that passes `health`, or root with
 `pullgate status NAME --resume`, ends it. It never ends by itself, and no
-message from Telegram ends it, so a stolen bot token or a compromised
+message from the channel ends it, so a stolen bot token or a compromised
 listener (T2) cannot lift it: the most they can do is not deliver a tap.
 A pause file still stops everything, also while broken. With `on_failure = "pause"` there is no
 rollback: the failed SHA is held, and the owner can fix it forward. The
@@ -464,7 +508,12 @@ code. A question lost in the outbox is not silent: the listener tells the
 owner when it removes an outbox file that it cannot read, and names the
 instance, but shows no part of the file. A tap on a superseded question that the
 listener took before it handled the close still applies the old SHA
-(rule 2); the forward-only check still holds then.
+(rule 2); the forward-only check still holds then. When git or the state
+fails after a tap and before the apply starts, nothing is applied; root
+tells the owner, and the next run asks again with a new code (DESIGN.md
+section 9). Only when the state cannot be saved at all (a full disk) does
+root's file still hold the question with its old code, for the SHA that the
+owner approved, until it expires.
 
 ### T10. A crash between apply and the state write
 
@@ -547,8 +596,10 @@ file.
 *Attack.* A fake server, or a server that sends huge or broken data.
 
 *Defense.* SSH with `StrictHostKeyChecking=yes` and a pinned known hosts file
-from the host config; a read-only deploy key; no other protocols. git has
-a timeout and an output cap. The tree export has caps.
+from the host config; a read-only deploy key; no other protocols. ssh checks
+the key for the host in the URL, not for its IP address (`CheckHostIP=no`). So
+to revoke a key, name that host or `*` in the `@revoked` line. git has a
+timeout and an output cap. The tree export has caps.
 
 *Downloads of releases* (T17, T20). For `/update`, root also downloads
 from GitHub, with the built-in `install.sh`: HTTPS only, also after a
@@ -607,10 +658,11 @@ That only delays; it never applies.
 ships code to root on every host that installs it.
 
 *Defense.* A release is the merge of the release pull request on `main`
-(docs/releasing.md). Only the release App can create a `v*` tag, nobody can
-move one, releases are immutable, and the `release` environment needs the
-owner's approval. The build job is read-only and checks that the tag is the
-commit of the run. Each tarball has a SHA-256 in `SHA256SUMS` and a build
+(docs/releasing.md); only the owner merges it. Only the release App can
+create a `v*` tag, nobody can move one, releases are immutable, and only
+runs on `main` can use the `release` environment, which holds the key of
+the App. The build job is read-only and checks that the tag is the commit
+of the run. Each tarball has a SHA-256 in `SHA256SUMS` and a build
 provenance attestation tied to `release.yml` on `main`. Check both before
 you install (docs/releasing.md, "Verify a download"), or let `install.sh`
 check them (T17).
@@ -634,7 +686,17 @@ environment of root changes what `tar`, `curl` or `gh` do.
 - **The gh**: a gh that the owner gives with `--gh`; else the host's
   `/usr/bin/gh`, when only root can change it (and the folders above it)
   and it is 2.93.0 or newer; else the pinned gh, gh 2.102.0, checked
-  against a SHA-256 for each CPU that is written in the script. The
+  against a SHA-256 for each CPU that is written in the script, and kept
+  in `/usr/local/lib/pullgate/gh/2.102.0/gh` after a good run (a new
+  folder, renamed in one step; root's, 0755; the SHA-256 of the file in
+  `gh.sha256`). A later run, and pullgate's recipe checks (T35), use the
+  kept copy only when no other user can change it or a folder above it,
+  it and its folder are not links, and its SHA-256 is the recorded one;
+  else it is never run, and the script downloads and checks the pinned
+  gh again and replaces it. The record finds a changed file; it adds no
+  trust beyond the download check, since whoever can change the file as
+  root can change the record too, and such a user owns the host already.
+  The
   host's gh adds no new trust: root already trusts the package source
   that installed it, and recipe fetch already uses it. A `/usr/bin/gh`
   that another user owns or can change stops the script: the script
@@ -686,7 +748,15 @@ is not on it, or one that acts before the first line runs (such as
 root's environment controls root already; to be sure, start the script
 with `env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh install.sh`. The proxy
 variables stay on purpose: TLS and the attestation protect what comes
-through a proxy. The old binary runs once, as root, to print its version; only
+through a proxy. `verify-release` gives them to gh, and nothing else of
+its environment; a proxy can stop the check, and then nothing is
+installed. `pullgate update` refuses a value that is not a plain proxy
+URL, or that curl would refuse and print, or skip: it never goes out with
+no proxy, and it tells the owner which variable is wrong and never its
+value. When a proxy refuses, the error has
+only its status, never its text. What is left: a proxy whose answer Go
+cannot read can put text into the journal, also the login, which it knows
+already. The old binary runs once, as root, to print its version; only
 root can change it, so this gives nothing new to an attacker. The script
 restarts nothing.
 
@@ -745,7 +815,7 @@ until the owner resets it (DESIGN.md section 8). The run unit has no start
 limit, so the timer goes on. This denies; it never approves. A clock jump back of more than
 a minute allows one more run.
 
-### T18b. `/status`, `/pause`, `/resume`, `/ask_again`, `/doctor` from a stolen token or the listener
+### T18b. `/status`, `/pause`, `/resume`, `/ask_again`, `/doctor`, `/host` from a stolen token or the listener
 
 *Attack.* Someone with the bot token, or a compromised listener, sends
 `/status` or `/pause`, or writes the request files directly.
@@ -782,8 +852,9 @@ approver account, not a compromised listener. So the most they can do:
   channel this is still so: the serve data holds the approvers of the
   channel, not of each instance (DESIGN.md section 30, the sixth step). Two of them can keep
   its 6 request writes of a minute in use (3 each), so the other commands
-  for it get "not sent" for as long as they go on; four of them, each
-  with one `/pause` a minute, can do the same to `/pause`. One of them
+  for it get "not sent" for as long as they go on. Two of them can do the
+  same to `/pause`, as a `/resume` ends the wait for `/pause` (they send
+  `/pause` and `/resume` in turns, to use up its 4 new files). One of them
   can also send a refused `/check` each minute: root then fetches (as
   the timer would) and drops an approved `/check` in the same minute with
   "a check ran less than a minute ago". Root still refuses all of theirs.
@@ -792,7 +863,7 @@ approver account, not a compromised listener. So the most they can do:
   approvers that root took can go into the new file once more: their
   command runs a second time, a second later. That is harmless for every
   command but `/resume`: a `/resume` run twice can lift a `/pause` from
-  Telegram that came in between, never a pause by root or pullgate. The
+  the channel that came in between, never a pause by root or pullgate. The
   window is the time between the listener's read and its write of one
   small file.
 
@@ -814,6 +885,42 @@ questions, and a wrong setup is something the owner wants to see. The
 checks only read, but for the test file in the outbox that doctor writes
 and removes; the once-a-minute limit keeps a stream of `/doctor` from
 loading the host, and a `/doctor` never skips the normal run.
+
+*`/host`* (code6x/pullgate#168). A token holder or a compromised listener
+can make root send the last result of the host check, at most once a
+minute, and read it: the result and its time, what started it (also the
+name of the instance of an apply), the first lines of the check, the
+interval, and whether the last heartbeat ping was sent. The notices show
+most of it already. It holds no heartbeat URL (a test checks it): root
+does not read the URL files for it. The request file holds only the fixed
+command and who sent it, so nobody can choose what root reads, run the
+check, or change its record. Any approver of the first channel may send
+it, not only one of every instance: the notices of the host check go to
+all of them too.
+
+*`/pause`, `/resume` and `/ask_again` without a name*
+(code6x/pullgate#296). When the listener serves exactly one instance, these
+mean that instance, so one tap on its menu pauses, resumes or asks again.
+This is no new power: it counts only as a command of an approver, with the
+same checks of the sender, the chat and the edit, and the same limits. The
+request file is the same as with the name, and root's checks do not change.
+A token holder or a compromised listener could name the instance already.
+With two or more instances nothing is guessed, and a wrong name is never
+replaced.
+
+*Left.* An approver can tap a menu entry by mistake; the answer names the
+instance. `/resume` is next to `/pause` in the menu, and in `auto` mode the
+run that lifts the pause can apply a waiting commit with no further tap. A
+`/pause` sent right after it is not dropped, also within the same minute
+(up to the limit of new `/pause` files, and only in the same channel). In a group with
+several pullgate bots, a command without a bot's name can reach more than
+one of them, or only another one than the approver means (Telegram's privacy
+mode gives it to the bot that wrote last). Each host with one instance then
+acts on it: a `/resume` can lift a `/pause` there, and a `/pause` can stop
+the wrong host while the meant one goes on. The answer names the instance,
+not the host, so two instances with the same name look alike. Telegram puts the bot's name into a command from the menu. Type
+the name too (README, "In a group"). A host with one instance already acts
+on `/check` and `/reboot` without a name in the same way.
 
 *`/resume` and `/ask_again`* (code6x/pullgate#33) can undo a stop, so
 they are limited. `/resume` lifts only a pause whose file is exactly what
@@ -842,6 +949,20 @@ text: the owner still sees what is sent, and a command does only what the
 listener allows for it. A failed menu call is logged and never stops the
 listener, so a refused menu cannot be used to stop the questions.
 
+*The bot's name in a command* (code6x/pullgate#261). In a group, a command
+from the menu comes as `/check@my_pullgate_bot`, and a group can have
+several bots, also the pullgate bots of two hosts. A `/pause` or
+`/reboot` for one host must not work on the other. So the listener takes
+only its own name off a command. It gets the name from Telegram (`getMe`),
+never from the message. A command with any other name does nothing. While
+the name is not known, a command with a name writes no request. The
+listener takes the name off before all checks, and changes none of them:
+the approver, the chat, no edit, the exact text. So `/pause@NAME` with its
+own name pauses the only instance of a host (above), and with another name it
+does nothing. A failed `getMe` never stops the listener, and
+each try ends after 10 seconds, at most one try a minute, so it cannot be
+used to stop the taps.
+
 ### T19. What the bot tells
 
 *Attack or accident.* Someone sends the bot messages to learn what it runs,
@@ -849,12 +970,23 @@ or the owner's client sends many messages.
 
 *Defense.* Only an `[[approver]]` of the channel, in the owner's chat,
 gets an answer: `/help`, the usage text of `/check`, or "Not a command". Others get nothing, so the bot
-does not tell strangers that it exists. The `/help` text is fixed: the
+does not tell strangers that it exists. A command with the name of another
+bot gets nothing either, also from an approver, once the listener knows its
+own name (before that, an approver gets the usage text or "Not a
+command"). The `/help` text is fixed: the
 commands, the instance names and the `pullgate status` commands. It holds
 no secret, no path and nothing about the host beyond the instance names,
 which every question shows too (with the `host` value). It never repeats the text of a message.
 The `/help` reply and the "Not a command" reply are each sent at most
-once per minute.
+once per minute. The message of `/add` and `/reboot` that nothing was done,
+because the lock of the updates stayed busy, is a fixed text (a reply to a replace also names
+its instance) with no path, no file name and not the exact reason. Root sends it at
+most once for each question, and for requests at most once until a start gets
+the lock. So a service that starts again and again does not fill the chat, and
+somebody who controls the listener user gets at most two from `/add` and two from
+`/reboot` while the lock stays busy: one for the open question and one for the
+requests
+(`TestAddTellsABusyLockOnce`, `TestRebootTellsABusyLockOnce`).
 
 *Many or long messages from a stranger.* Anyone can write to a Telegram
 bot. These messages get no answer, change nothing and approve nothing.
@@ -895,13 +1027,14 @@ the release source source-github (T37), into a new folder of root;
 `install.sh --from-dir` copies them and checks them as it checks a
 download, so a source cannot skip a check. On Apply it gets the
 files again and does every check of T17 again, and also runs the new
-binary's `pullgate version`. On Apply, the tarball must also have the SHA-256 that the
+binary's `pullgate version` and `pullgate check-configs`. On Apply, the tarball must also have the SHA-256 that the
 question showed (`--sha256`), so Apply installs only that file (rule 2). The
 attestation check is required. There is no setting that skips it.
 `[updates] gh` names the gh that checks, as `install.sh --gh` does; it must
 be gh 2.93.0 or newer and only root may change it. Without it, `install.sh`
-picks the host's gh, or the pinned gh on a host without one, by the rule
-of T17, and `pullgate doctor` shows which one. A release that fails a
+picks the host's gh, or the kept pinned gh (downloaded once when there is
+no good kept copy) on a host without one, by the rule of T17, and
+`pullgate doctor` shows which one. A release that fails a
 check gets a warning notice, never a question and never the "/update" hint.
 
 *Attack: a change of the release rules.* The rules that check the next
@@ -935,7 +1068,7 @@ counts only with the code of the open question, within 12 hours, once. It
 cannot name a version or a file.
 
 *Attack: a published release that is bad* (T16 failed). Forward only:
-root never installs the same or an older version from Telegram (its own
+root never installs the same or an older version from the channel (its own
 check, and `install.sh --forward-only`). The owner taps Apply after reading
 the release notes. The notes in the question and the notice come only
 from `CHANGELOG.md` in the tarball, read after the SHA-256 and the
@@ -947,6 +1080,17 @@ look urgent nor hide that it is. Without notes, a release is not a
 security release. A release is never installed without a tap: the daily
 notice only says "send /update". The owner can install a pinned version by
 hand with `install.sh --version X.Y.Z`.
+
+*Accident: the new version refuses a config of the host.* Its instance
+would stop, and with a bad `listener.toml` also the way to fix it from
+Telegram. So on Apply, after the checks of the SHA-256 and the
+attestation, the new binary reads the configs first (`pullgate
+check-configs`, DESIGN.md section 15). Only the answer `ok` goes on; a
+refusal, an error, a timeout or another answer installs nothing. The report
+shows the error, which can hold a key or a value of the config; a config
+holds no secret, only the paths of files with one. The command gives the
+new binary no new power: it runs as root after the tap anyway. An update
+from a version without the check is not checked.
 
 *Accident: the new binary does not start.* Root keeps the old binary as
 `.pullgate.prev` until the new one works: it runs `pullgate version`, gets
@@ -1014,24 +1158,40 @@ else sends the pairing code first, or guesses it.
   with a chance of 5 in 100 million. The right code counts only from a
   private chat with a person; from a group it stops the pairing, because
   others saw it. A wrong code, a group or a timeout writes nothing.
-- The token is read with `systemd-ask-password` (no echo, no history, no
-  argument) or from stdin. It is checked with `getMe`, stored with mode
-  0600, and never printed. Programs that bootstrap starts get only `PATH`
-  and `LC_ALL`.
-- The deploy key is made on the host; only the public key is printed. The
-  host key of `github.com` comes from the binary, with its fingerprint
+- The token is read with `systemd-ask-password` on the terminal of
+  bootstrap, whose echo bootstrap turns off (no history, no argument), or
+  from stdin. Without a terminal and without `--token-stdin`, bootstrap
+  stops: the question never goes to a password agent of another session.
+  The token is checked with `getMe`, stored with mode 0600, and never
+  printed. Programs that bootstrap starts get only `PATH` and `LC_ALL`.
+- The deploy key is made on the host; only the public key is printed, and
+  only from a regular `.pub` file that holds one public key line. A new
+  one also goes to the owner's chat, so that a phone can copy it. For
+  this, `bootstrap --add` reads the bot token as root, with the checks of
+  `pullgate doctor --telegram` (T36). The message names the repo:
+  `OWNER/REPO`, or the git host and the path, never the user of the URL.
+  Telegram and every member of the chat can see it.
+  The host key of `github.com` comes from the binary, with its fingerprint
   shown; another git host needs a file that the owner checked.
 - The setup is part of bootstrap, so nothing is pasted for it: the users
   are made with fixed `useradd` options and checked names, and a
   `check_user` that is the listener user is refused before anything is
-  written (T2). The units come from the binary itself. The directories
+  written (T2). So is, for every way to add an instance (`bootstrap
+  --add`, the apply of a manager, `/add`), a check user that is the user
+  of a channel: with a channel `check-x`, the name `x` is refused. A check
+  runs code of a commit before the tap, and could write the decisions of
+  that channel. The units come from the binary itself. The directories
   get the owner and the mode that doctor checks, and are read back. No
   unit is enabled unless `pullgate doctor` finds no problem.
 
 *Left.* Someone who sees the console of the host during the pairing can
 send the code first. Check the chat: bootstrap sends "paired" to the chat
 that won. A pasted script can still do anything else as root; bootstrap
-only takes away the quiet way to plant the owner ID. If the failed run
+only takes away the quiet way to plant the owner ID. Someone who has the
+bot token can send a message that looks like the one with the deploy key,
+but with their own key: the owner would then give them read access to the
+repo. So the message says to compare the key with the terminal of the
+host. If the failed run
 leaves an old `listener.toml`, bootstrap says that it did not write it.
 
 ### T22. A hostile or swapped recipe
@@ -1100,12 +1260,22 @@ instance names. The recipe's `setup` runs as root with only `PATH`,
 `LC_ALL`, `PULLGATE_INSTANCE` and `PULLGATE_RECIPE_DIR`: never the token.
 A failed `setup` writes no config and enables no unit.
 
+*Accident: a bootstrap and a recipe update of one instance at the same time.*
+Without a lock, the setup of an older version could run as root over the files
+of the newer one. Both hold the recipe lock of the instance (DESIGN.md section
+17) from their compare to their last write, and bootstrap looks at the record
+again under it, before the setup (`TestUpdateWaitsForTheSetupOfABootstrap`,
+`TestNoOldSetupAfterAnUpdate`, `TestTwoUpdatesAtTheSameTime`). Only root can
+write its folder; a folder that others can write is refused.
+
 An update (`recipe update`, `recipe use`) goes forward only, so an
 attacker cannot bring back an older signed version with a known bug;
 `update` has every check of the first install, and `use` takes only a
 root folder that matches its own record of the unpack, with the same
 template checks. Both keep the repo, folder (`[repo] dir`), key, host
-keys, check user, mode and `[github]` block of `NAME.toml`, and only for a recipe of the same `OWNER/REPO` as the
+keys, check user, mode and `[github]` block of `NAME.toml`, `on_failure =
+"pause"`, `refuse_symlinks = true`, and the limits that the template does
+not set (DESIGN.md section 20 step 3), and only for a recipe of the same `OWNER/REPO` as the
 record. A rollback does not undo a `recipe use` (forward only).
 For an instance that a manager added through another release source
 (its record has `source` and `base`, no URL), both take the source, the
@@ -1120,7 +1290,8 @@ the record; to move the instance to another source, set it up again.
 *Left.* The recipe's `apply`, `check`, `health` and `setup` are its own
 code, and `setup` runs as root once, at the setup. A template may still
 pick the programs, the limits (for example `allow_older`) and the watch
-list. Read the template, or the config it writes, as you would read an
+list. An update names an `allow_older = true` that is new, and each limit
+of the owner that is lost, in its output. Read the template, or the config it writes, as you would read an
 install script.
 
 ### T24. The GitHub token and the deployment reports (`sink-github`)
@@ -1138,6 +1309,20 @@ approver who tapped (DESIGN.md section 22): the `name` of the
 a channel, and only in the form of an approver name. Everyone who can
 read the repo's deployments reads it; for a public repo, everyone. The
 README says to choose names that may be shown.
+
+*The summary of an apply* is on GitHub only when the owner sets `summary =
+true` for the sink. Then the last status of an apply has the counts and
+the names of the failed steps: names that the recipe wrote for its
+readers, checked by root (T3, "The summary file of `apply`") and by the
+plugin again. They are text of the repo or of the recipe, not of the host's
+output, but root cannot know what a recipe puts there: a recipe that
+writes a secret as a name shows it. The names can also say how the host
+is set up, so on a public repo leave it off, unless the names may be
+shown. `@`, `#` and `://` become `_`, so a name has no `@NAME`, no `#NUMBER`
+and no full link. Turning it off also takes the summary out of the events
+that still wait. The text is also in the `deployment_status` event: a workflow that puts the
+description in a shell script would run it (one more reason for no
+deployment workflows, below).
 
 *What the token can do.* It should be a fine-grained token for one repo
 with only Deployments: read and write (GitHub adds Metadata: read). It
@@ -1161,7 +1346,7 @@ the listener, the spool, Telegram, a log line, an error, `pullgate
 status`, or the environment of `check`, `summary`, `apply` and `health`
 (tests use a known fake token and look for it everywhere). A recipe
 template cannot set `[github]` or `[[sink]]`. Every description is fixed
-text. The client takes no proxy, no redirect and no TLS older than 1.2,
+text, but for the name of the approver and the summary (above). The client takes no proxy, no redirect and no TLS older than 1.2,
 reads at most 64 KiB of an answer and only the deployment id from it, and
 never logs or shows GitHub's answer text. The remote id that the delivery
 keeps holds no secret: the deployment id, a hash of the API url, the repo
@@ -1351,6 +1536,9 @@ so no option hides another. A relative or empty `device` of a bind is refused:
 compose makes it a path in the repo, where a symlink can lead anywhere. It compares the text
 of numbers, because YAML readers do not agree on them. When it cannot read
 the applied files, a warning says so and every service counts as new.
+`health` works out in the same way which services are off (`profiles`, no
+replicas) and which may exit; in an unclear case it waits, and then fails,
+so a commit does not hide a service that did not start.
 
 *Left.* After the tap, the containers run what the images hold, as the
 compose file says: a privileged container or a bind mount of `/` is root
@@ -1381,7 +1569,10 @@ Quadlet folder or the host's unit folders use. `apply` runs the same
 rules again as root, where it can read every folder. It retries failed
 units only from this checked tree. The root-owned `pending` file records
 unfinished starts and restarts before install. Only unit names generated
-from the checked tree can be started or restarted on retry. The summary puts
+from the checked tree can be started or restarted on retry. The root-owned
+`owned` list names each file before it is written, so a rollback finds it;
+`apply` stops only a unit that systemd made from a file of the instance.
+The summary puts
 `WARN: ` lines first for `PodmanArgs=`, capabilities, host namespaces,
 `[Service] Exec…=` lines and bind mounts of host paths.
 
@@ -1402,7 +1593,11 @@ run (erring on the side of "may run"), the changed vars keys, and puts
 `WARN: ` lines first for code that Ansible loads from the tree. `apply`
 runs as root only after the tap, with a config of its own (not the
 tree's `ansible.cfg`, unless the host settings say so), and never
-downloads collections.
+downloads collections. The summary of the apply (T3, "The summary file of
+`apply`") holds no text of Ansible's output, because each part of it can
+hold a secret, also the name of a task with a variable in it. It has only
+the counts of the play recap, fixed texts, and task names as the YAML
+files of the commit write them.
 
 *Left.* After the tap, the playbooks run as root: they are code that the
 owner approved. The dry run is also code of the commit, so it runs only
@@ -1531,7 +1726,8 @@ a tool without `--check`. pullgate limits what that mistake can do:
   before and after.
 - Its output goes to Telegram only as code, cut and cleaned like the
   output of `check` (DESIGN.md section 12). The notices are limited
-  (`drift_notices_per_day`), and one drift is sent once.
+  (`drift_notices_per_day`), and one drift is sent once. On a host with no
+  bot (T36) the text goes to the journal instead, on each drift run.
 
 **Root's data in the output.** The drift command runs as root, and its
 output goes to an outbox file that the listener user can read, and to
@@ -1539,7 +1735,12 @@ Telegram. Before the drift report, only the output of `check` and
 `summary` (as `check_user`, which cannot read root's files) went there. A
 drift command that prints a diff of a host file could so send a secret
 that someone wrote into that file by hand. The docs and the examples say:
-print names and short facts, never the content of a host file.
+print names and short facts, never the content of a host file. The
+`drift` of the `ansible` recipe follows T29: no text of Ansible's output,
+only the names of plays and tasks as the YAML files of the applied commit
+write them, and how many tasks a line stands for. What is left there: a
+name that is only a variable, with a value that is also a name in the
+repo, shows as that name.
 
 **What is left.** A read-only file system does not stop a command that
 asks a daemon over its socket (systemd, dockerd, podman) to change
@@ -1623,7 +1824,10 @@ A sink (DESIGN.md section 28) gets the lifecycle events of an instance.
 - **A sink that lies.** A sink can answer `accepted` and drop the event,
   or send it elsewhere. The event holds the instance, the host label, the
   repo url, SHAs and outcomes: no secret, no command output, no path of
-  the host. Add only sinks that you trust with that.
+  the host. Add only sinks that you trust with that. A sink with `summary
+  = true` also gets the counts and the step names of each apply; no other
+  sink does (T24 says what they can show). A test checks the queue of each
+  sink.
 - **A sink's text.** Its reason shows in `pullgate status`, `/status` and
   doctor: one line, printable characters only, at most 200 characters.
 - **A lost event.** Delivery is at least once while the event waits, but
@@ -1707,6 +1911,21 @@ release may be used. The risks:
   which they read and run `install.sh`.
 - **A verifier that hangs or fails.** The catalog's time limit kills it.
   An error, a timeout or a bad answer is a refusal: nothing is used.
+- **The gh of verify-gh, when no gh is given.** `recipe fetch`, `recipe
+  update`, `bootstrap --recipe`, `bootstrap --manager`, the manager's
+  `apply` and verify-gh with no `gh` setting pick gh by the rule of T17:
+  the host's `/usr/bin/gh` when only root can change it and it is 2.93.0
+  or newer; a `/usr/bin/gh` that another user can change, or a link,
+  stops the command and no other gh runs; else the pinned gh that
+  `install.sh` keeps, used only after its checks (no links, only root can
+  change it and its folders, its SHA-256 is the one recorded). A kept
+  copy that fails a check never runs and is never "fixed" by running it:
+  the command stops, doctor shows a problem, and `/update` or
+  `install.sh` replaces it with a new download that passed the SHA-256
+  of the pin. The kept copy is the same file that `install.sh` already
+  trusted for a first install, so it adds no new trust anchor. A config
+  repo cannot choose the gh: `--gh` is root's flag, `[instances] gh` is
+  in root's config, and the kept folder is root's.
 
 - **Where it is used.** `pullgate recipe fetch` checks each recipe
   through a verifier: verify-gh in its own process by default, or
@@ -1776,8 +1995,37 @@ The signing page (`contrib/signing-page`) is a static file; its result
 comes back as a text that the approver sends to the chat, so the chat is
 the relay and the host opens no port. Root refuses evidence on a host
 without `[signing]`, and every `signed` config without a passkey, so a
-host never falls back to `chat` silently.
+host never falls back to `chat` silently. The seventh step is built: a
+`[[channel]]` may name any plugin of the type `channel`, not only
+channel-telegram.
 
+- **A channel plugin that is not from pullgate.** Its code can say
+  "approved" for an approver of its channel, so root's trust in it is the
+  trust in channel-telegram (below), and the owner chooses it in the host
+  config: no commit, recipe or channel can. It is pinned by SHA-256 in the
+  catalog, and channel-exec checks the file that it holds open. Root checks
+  the catalog entry, the type and the file again under the lock of `run`,
+  `apply`, `update`, `reboot` and `add`, before it reads a decision or
+  asks. When the check fails, also for a catalog that cannot be read, a
+  channel that still runs decides nothing: what it wrote is removed, and it
+  is taken out of every open question, so an "approved" that it wrote
+  then does not count after the owner repaired the catalog
+  (`TestChannelPluginRefused`, `TestFirstChannelPluginRefused`,
+  `TestRefusedBeforeTheLockStaysRefused`,
+  `TestUpdateRefusedChannel`, `TestRebootRefusedChannel`,
+  `TestAddRefusedChannel`, `TestAnotherChannelRefused`). It gets no
+  question, and the watcher of the host check gets no OK
+  (`TestRefusedFirstChannel`). A `[[plugin]]` that replaces
+  channel-telegram is checked too (`TestReplacedTelegramPluginRefused`).
+  Rest risk: root sees that a plugin is bad only when a start looks at it
+  in that time, and it checks the file and not the process: after root
+  changed the file and the catalog, an old process counts until its unit
+  starts again. So an owner who no longer trusts a plugin stops its unit,
+  removes it from the catalog, and starts each root unit once (README).
+  Root does not read its settings, and takes only IDs of a small set of
+  characters. It gets the same user, namespace, spool and secret rules as
+  channel-telegram (`test/units/full-loop.sh`, step 14). At the level
+  `signed` it cannot make a decision at all.
 - **A channel says "approved" for a question that the owner did not
   approve.** At the level `chat` root believes the channel, as it believes
   the listener today (T1): the channel is pinned in the catalog, runs as
@@ -1804,6 +2052,22 @@ host never falls back to `chat` silently.
   (`update = true`), not one of an instance subset. A config that cannot
   approve (no channel that can, no approver, `signed` with no passkey) is
   an error, never a fallback to `chat`.
+- **`auto` mode with no `listener.toml`.** Nothing needs an approver there, so
+  `run` and `apply` go on with none (DESIGN.md section 13). It opens no way
+  in: only root can remove `listener.toml`, `auto` is a choice in root's
+  config, and with no approvers every decision and command of a channel is
+  refused. An instance that uses anything that needs the file stops. The
+  risk is a host with a bot that loses only this file: its owner could not
+  pause it any more, a request that waits would be removed, and the messages
+  would go to the journal. So `run` and `apply` stop there while anything of
+  a bot is left: the token, the state folder of the listener, or the record of
+  `bootstrap`; they look again under the lock. *Left.* A listener that never
+  ran from its unit, set up by hand with a token in another place, leaves
+  none of these. `pullgate doctor` calls the missing file a problem while the
+  unit is on. On a host with no bot, everyone who may read the journal reads
+  the messages: the output of a failed check, and the drift text and the
+  report of `apply`, which come from root commands and may show data of the
+  host.
 - **A planted passkey.** A key enrolled through a channel or a page could
   be the attacker's (like a planted owner ID, T21). Enrollment is only
   `pullgate approver add` as root on the host: root makes a fresh
@@ -1881,8 +2145,8 @@ host never falls back to `chat` silently.
 
 - **Approvers have the owner's power.** An approver can approve every
   instance whose `approvers` holds them (by default every instance), and
-  can pause, resume and check them. Only `/update` needs `update = true`
-  and `/reboot` needs `reboot = true`. Each approver is one more phone
+  can pause, resume and check them. Only `/update` and `/add` need
+  `update = true`, and `/reboot` needs `reboot = true`. Each approver is one more phone
   that can approve a change that root applies. Keep the list short, and
   use `approvers` in an instance config to narrow it.
 - **A planted approver.** An `[[approver]]` typed by hand can carry an
@@ -1899,7 +2163,10 @@ host never falls back to `chat` silently.
   and commands on it are lost, and must be sent again. `pullgate doctor
   --telegram` also reads the token of each channel as root: it checks
   the owner (root, or the channel's user for a `secret_file`) and mode
-  0600, follows no link, and only calls `getMe` and `getChat`.
+  0600, follows no link, and only calls `getMe` and `getChat`. `pullgate
+  bootstrap --add` reads the token of the first channel with the same
+  checks, only when it made a new deploy key, and only calls
+  `sendMessage`, once for each new key (T21).
 - **Two channels with one bot.** One bot has one reader, so one channel
   would take the other's taps. `pullgate doctor --telegram` shows it as
   a problem (the same `getMe` ID).
@@ -1908,7 +2175,7 @@ host never falls back to `chat` silently.
   instance could no longer be approved (for example the only passkey of
   a `signed` instance), and names the file. It does not refuse when no
   approver with `update` or `reboot` is left (a lost phone must be easy
-  to remove): it warns that nobody can approve `/update` or `/reboot`
+  to remove): it warns that nobody can approve `/update`, `/add` or `/reboot`
   until one is set.
 - **A removed approver.** `pullgate approver remove` restarts the
   channel units, so the old buttons and commands of the person do
@@ -2021,8 +2288,8 @@ optional heartbeat URL. The risks:
   `state.json` and an inbox: each try fails. As with drift, a command
   that asks a daemon over its socket to change something is not stopped:
   a host check must only read. The fixed `--prepare` step runs outside
-  the sandbox (`ExecStartPre=+`); it makes two folders and runs nothing
-  of the owner.
+  the sandbox (`ExecStartPre=+`); it makes two folders and the missing
+  lock files of the instances, and runs nothing of the owner.
 - **The check blocks, skips or changes an apply.** The apply saves its
   state, events and result first; the host check runs after that, and
   its result is only a line of the message. It never rolls back, holds
@@ -2030,7 +2297,7 @@ optional heartbeat URL. The risks:
   waits at most `timeout` plus 2 minutes for its unit, then sends its
   message with "no result" (and the timer sends the result later). A
   timer run never runs during an apply: it takes each instance lock with
-  no wait and skips the run when one is busy, so an apply waits for a
+  no wait and skips the run when one is busy or has no lock file, so an apply waits for a
   timer run at most `timeout` (at most 25 minutes). A tap that waits so
   past the time limit of its question is refused as expired: the gate
   fails closed. The host lines are cut so
@@ -2051,7 +2318,10 @@ optional heartbeat URL. The risks:
   no proxy from the environment is used. Nothing of the host and nothing
   of the check output is sent.
 - **A false "alive".** The heartbeat is pinged only after exit 0 while
-  the listener unit is active and its alive file is fresh. A listener
+  the listener unit is active and its alive file is fresh and from this
+  boot. The boot is seen by the clock: when a host without a hardware
+  clock starts with a clock that is behind, an alive file from before the
+  boot can count until it is 10 minutes old. A listener
   that was taken over (T2) can keep its alive file fresh and drop the
   notices; it could hide problems from the owner in other ways already.
   The check itself runs as root and does not trust the listener for its
@@ -2063,9 +2333,10 @@ optional heartbeat URL. The risks:
   first channel see the spool folder `_host`, and only when `listener.toml`
   has a `[host_check]` table (the `host_check` field of the serve data).
   A channel after the first never gets it. Root
-  only writes notices there and reads nothing back from it: no inbox, no
-  check request and no receipt of `_host` is ever read. `_host` is not an
-  instance name, so nothing can be approved through it.
+  writes notices and the answers to `/host` there, and reads only the
+  request of `/host` (T18b): no inbox and no receipt of `_host` is ever
+  read. `_host` is not an instance name, so nothing can be approved
+  through it.
 
 **What is left.** An approved apply can change or remove `[host_check]`,
 its program, its URL files or its units (T5). The host check makes
@@ -2083,8 +2354,11 @@ of the host for a while. The risks:
   The flag is off by default; only the owner gets it (the owner of the
   old keys, and the owner that bootstrap pairs).
   The listener drops strangers early, but root checks the flag again for
-  each request and each tap, with `listener.toml` read again under its
-  lock. A tap of anyone else leaves the question open.
+  each request and each tap, with `listener.toml` read again under the
+  lock of the updates, and once more right before the reboot, when it holds
+  every lock. So the flag of a config that the apply of the config instance
+  puts back (DESIGN.md section 38) never counts. A tap of anyone else leaves
+  the question open.
 - **A listener that was taken over** (T2), or a channel plugin user with
   an approver that has the flag, can write a `/reboot` request, read the
   question with its code from the outbox, and write "Reboot now" for
@@ -2107,24 +2381,32 @@ of the host for a while. The risks:
   in root's code: an argv list, no shell, a program that is a gate file,
   with a fixed `PATH`. A commit, a recipe or an instance config cannot
   set it, change it, or turn `/reboot` on (rule 1). An approved apply
-  can change `listener.toml` (T5).
+  can change `listener.toml` (T5); the command of a change that is put back
+  never runs, and root runs only the command that the question showed: when
+  it changed since, or the question is of a version that kept no command, root
+  refuses the reboot. The question shows the whole command, with quotes where
+  an argument could be read as two. When it does not fit, nothing is asked: a
+  command with a harmless start and its end cut off would get a tap that it
+  should not get.
 - **A reboot cuts an apply.** Root takes the lock of every instance of
   the host (of `listener.toml`, of each instance config, and of each
-  state folder), of the updates and of the host check; it waits at most
+  state folder), of the adds, of the updates and of the host check; it waits at most
   5 minutes, then refuses. An apply in progress, cut off, or staged for a
   boot refuses the reboot too. Root keeps the locks until the shutdown
-  stops it. Two gaps remain, and in both the state of the cut apply
-  holds it (T10), as after a power loss: an instance that never ran has
-  no lock file yet, so its first run could start in that window
-  (code6x/pullgate#179); and an apply unit that was already waiting for
-  its lock can get it after the shutdown stopped root, with its context
-  cancelled.
+  stops it. The lock file of an instance that never ran is made first, so
+  its first run waits too. One gap remains, and the state of the cut
+  apply holds it (T10), as after a power loss: an apply unit that was
+  already waiting for its lock can get it after the shutdown stopped
+  root, with its context cancelled.
 - **Reboot loops and old taps.** Root asks at most once in 10 minutes,
   starts at most one reboot in 10 minutes, and at most 3 in 24 hours. The question expires after 10
   minutes, and its code works once: the code is gone before the reboot,
   so a tap that comes after the boot is refused. The notice "A reboot is
   needed" is off by default, comes at most once a day, and its button
   only writes the same request as `/reboot`: root asks again.
+- **An update that goes back.** A start of `pullgate reboot` that waited while
+  its program was replaced takes and writes nothing: the installed version
+  could not read its state, and `/reboot` would not work any more.
 - **A false "Up again", or none.** "Up again" needs a marker that root
   wrote before the command, with a boot ID that differs from the
   current one. A failed command removes the marker and says so; a host
@@ -2148,12 +2430,348 @@ enables the new units: set `reboot = false` for that approver (in the new
 form of `listener.toml`) to turn `/reboot` off. Give the flag only to
 people who may do that.
 
+### T40. An add of an instance from Telegram (`/add`)
+
+`/add` (DESIGN.md section 34) adds an instance from a checked recipe
+after a question and a tap. Its setup and its apply run as root, so an
+add is worth as much as an update of pullgate.
+
+- **Someone who may not add asks or taps.** Only an `[[approver]]` of
+  root's `listener.toml` with `update = true` counts, on its own channel.
+  The listener drops the others early; root checks the flag again for
+  each request and each tap, with `listener.toml` read again under the
+  lock of the updates. A tap of anyone else leaves the question open.
+- **A tap with the rights of a config that goes away again.** The apply of
+  the config instance (T44) writes a new `listener.toml`, looks at the host
+  with doctor, and may put the old file back. It holds the lock of the
+  updates all that time. So root reads who may approve, and `[add]`, only
+  under that lock, and waits for it before it takes a request or a tap. When
+  the lock does not come free, nothing is taken. Right before the first
+  write of an approved add, root reads both once more under the lock: an
+  approver who lost the flag in the meantime adds nothing.
+- **The message names the instance, the recipe or the repo.** With the
+  opt-in `[add] telegram` off (the default), it cannot. The listener
+  writes only `{"command":"add","approvers":[ID]}` in
+  `_add/check/request`; `/add` with words writes nothing. Root takes
+  only that command in that spool, and does not read the spool file of
+  `/add` with fields while its own switch is off. Every field of the add
+  comes from a request file of root in `/etc/pullgate/add`: a regular
+  file of root, not a link, that group and others cannot write, in
+  folders that pass rule 6, at most 4096 bytes, strict TOML with no
+  unknown key. Who can write there is root already.
+- **The opt-in `/add` with fields.** When root turns `[add] telegram` on,
+  the chat can name the fields, so whoever controls the Telegram account
+  of an approver with `update = true` can ask for an add of a recipe of an
+  allowed project, and can also tap Apply. That is root code from a
+  release that matches its pinned SHA-256 and passes verify-gh for a
+  project and signer workflow in root's `telegram_allow`: the same power
+  as a writer of a manager's host repo plus the tap (T26). This is why it
+  is off by default, and why the project list is root's and is exact.
+  What still holds: the switch and the list are only in root's
+  `listener.toml` (no commit changes them, also not one of the config instance:
+  T44); root checks
+  them again when it takes the request and again at Apply; the fields go
+  through the parser, the size limit and the name checks of a request
+  file; a refused one is removed and never kept; the question starts
+  with a fixed `⚠ asked from the chat` line, so the owner sees that the
+  fields did not come from root; and every check before the question
+  (SHA-256, verify-gh, the template) and every limit still runs. A
+  request from the chat may not name `deploy_key`, `known_hosts` or a
+  local repo (`/path`, `file://`): they are paths of root's files, and a
+  chat must never make root read a file or a repo of its choice (an
+  error or a question could show it). Only a request file of root names
+  them. `[add] test_server`, a switch of root for tests only that doctor
+  notes, allows a local repo from the chat. The bot token alone
+  cannot send as an approver (T1): Telegram sets the sender. A listener
+  that was taken over (T2) can write such a request with the switch on,
+  but it cannot do more than with the switch off plus naming an allowed
+  recipe: root still asks, and a question with the chat line still
+  needs the tap.
+- **A listener that was taken over** (T2), or a channel plugin user with
+  an approver that has the flag, can write `/add`, read the question with
+  its code from the outbox, and write Apply for that approver. So such a
+  process can add an instance that root asked about, with no person. It
+  cannot choose what: the request is root's, the recipe must match the
+  pinned SHA-256 and pass verify-gh for its repo and signer workflow, and
+  the code works once. Root asks at most 6 add questions in 24 hours,
+  and checks at most 24 requests (a download and verify-gh each).
+- **The request or the recipe changes after the question.** At Apply,
+  root reads the request again: the SHA-256 of its content must be the
+  one of the question, and the name must still be free. A `known_hosts`
+  file of the request must be a safe file of root, and have the same
+  content as at the question. The recipe is
+  fetched again and must match the pinned SHA-256 and pass verify-gh
+  (section 20). A change adds nothing.
+- **A hostile recipe or a hostile repo.** The same as a recipe of
+  `bootstrap --recipe` (T20, T35) and an instance's own commits (T3, T5):
+  the question shows the recipe, its version, its SHA-256 and what
+  verify-gh checked, and says that its setup and apply run as root. The
+  owner decides. Each commit of the new instance is asked again, as for
+  any instance.
+- **The name or the folder of another instance.** Root refuses a name
+  with a config, a recipe record, an entry in `listener.toml`, or a state
+  or spool folder left from an old instance, and a repo and folder that
+  another instance uses (or holds), with the URL forms of one repo
+  counted as one. It refuses a name whose `NAME.known_hosts` another
+  instance uses (the add writes that file), and one whose check user
+  would be the user of a channel (as every way to add an instance, T21).
+  At Apply the instance must still be new, checked again
+  right before the setup of the recipe runs. Two adds of the same name
+  at the same moment (`/add` and a manager) are not locked against each
+  other: a window remains while the first one runs its setup, before it
+  writes `NAME.toml`.
+- **A replace of an instance that is there** (`replace = true`). It takes
+  away commands and settings that root chose, for example a check, a
+  health command or a watch list, so the tap may make an instance weaker.
+  Only a request file of root can ask for it: a request from the chat with
+  `replace` is refused, whatever `[add]` says. The repo, branch and folder
+  must be exactly those of the instance, so a replace never points an
+  instance at another repo; its key, host keys, check user, approvers and
+  level stay, so it never widens who may approve. The question names every
+  command and setting that goes away, or is not asked. Apply is bound to
+  the SHA-256 of the old config, of its host keys and of the new config
+  that the question showed: a config that changed since is not replaced,
+  and a recipe that makes another one now is refused before its setup. Root holds the lock of the instance, and a run or an apply
+  that read the old config before it got the lock ends and starts again,
+  so no commit is asked with the old check and applied by a mix. It waits
+  for an open question, and removes older codes that have not expired
+  before the setup runs. Any step that fails leaves the old config, or
+  puts it back; after a kill, the next start does. *Left:* the
+  setup of the recipe runs as root before that, and what it did is not
+  undone; and after a kill the new config may count, before doctor
+  looked at it, until that next start. A question it asks in that time
+  keeps it in place. The question sends the old commands with their arguments to
+  the chat. Root hides an argument that looks like a secret, but it cannot
+  know every form, and the journal gets neither config: a secret does not belong in a command.
+- **The deploy key.** Root makes `NAME.key` for the question only when
+  the request names no shared key, shows only its public line, and tells
+  the owner to add it read-only. Skip and expiry remove it only when it
+  is still the same file (its SHA-256) and no `NAME.toml` uses it; a key
+  that was there is never removed. The private key never leaves the host.
+  A `NAME.key.pub` that is a link is refused: bootstrap prints that file
+  in its log, and the link could lead to the private key.
+- **A secret in a URL.** A request with a repo or recipe URL that may
+  hold a password or a token is refused, and no message, log or state
+  shows the URL.
+- **Old taps and loops.** One question at a time, for one hour; its code
+  works once. A skipped or failed request is not asked again by the
+  timer until its file changes; `/add` asks again, at most once a minute.
+- **The level `signed`.** A host at the level `signed` asks nothing: an
+  add with a passkey signature is not built, and a chat tap must not be
+  enough there.
+- **Root's data in the messages.** The question shows the host name, the
+  request path, the recipe URL and file, its SHA-256, the repo URL,
+  branch and folder, and the public deploy key line. A replace also shows
+  the old commands and the settings that change. Nothing else of the
+  host. A failure shows the error of the step, as bootstrap prints it.
+
+**What is left.** An approver with `update = true` (or a stolen Telegram
+account of one, or a listener that was taken over) can add an instance
+that root wrote a request for. With the opt-in on, they can also add one
+from any release of a project in `telegram_allow`: list only projects you
+trust as much as root, and keep the opt-in off when a request file is
+enough. Leave no request in `/etc/pullgate/add`
+that should not be added; the `.done` files are the record of what was.
+
+### T41. The config of a host in git (`pullgate config check`)
+
+*Attack.* The config of the host is copied to a folder of a repo
+(DESIGN.md section 35). A secret goes into git with it. Or the folder has a
+config that the host would refuse, or read in another way than the reviewer.
+
+*Defense.* The folder holds paths of secrets, never a secret: `pullgate
+config check` refuses the forms of well-known tokens and keys anywhere in
+the text, a key with the name of a secret whose value is no path, and a long
+text of mixed letters and digits that looks random. It does so before the
+parser of a config runs, and never prints the value. A long value that it
+lets pass (hex, base64, a URL) is left out of every error, so the log of a
+CI run does not show it either. The other checks are the
+code of the host's loaders, so a config means the same in both places, and
+an unknown file or key is an error. The command only reads the folder.
+An ordinary run of the gate does not read the folder: rule 1 stays as it is.
+Only root, by hand, sets up a host from it (T42). The config instance, which
+changes a host from it with a tap, is switched off in this version (T44).
+
+*Left.* The scan cannot know every form of a secret: a short password under
+a harmless name passes, and so does a token of only hex digits, which looks
+like a hash. A secret that was committed once is in the history:
+make a new one. The folder shows the setup of the gate (who may approve,
+what is watched, which commands run) to everybody who can read the repo:
+use a private repo.
+
+### T42. A new host from a folder that somebody else changed (`bootstrap --from-repo`)
+
+*Attack.* Somebody who can push to the host repo, but not approve, changes
+the folder before the owner sets up a host from it (DESIGN.md section 36):
+their own ID as approver, `mode = "auto"`, a recipe or a plugin of their own,
+a `host_check` that runs their command as root.
+
+*Defense.* The command runs only when root starts it on the host. Before
+anything that the folder names runs, it prints the commit, every setting of
+the folder, and again the ones that matter most: the commands of root, the
+check that runs before a tap and its user, the recipes with their SHA-256,
+the plugins with their environment, and the approvers. A command never runs as
+the account of a person: a user that exists must be a system user. The
+owner confirms with the one-time code, which shows only on the terminal, or
+with `yes` or `--commit SHA` when the host is paired already. The account
+that sends the code must be an approver with `update = true` in the folder,
+and a private `chat_id` must be its chat: a folder where the attacker
+replaced the owner sets up nothing. `mode = "auto"` needs a flag on the
+command line. A recipe passes the checks of a download (section 19 of
+DESIGN.md) and its pinned hash; a plugin has the pinned hash of the catalog.
+On a host that has a config, a folder that differs changes nothing: the
+command cannot be used to weaken a gate.
+
+*Left.* The attacker can add a second approver, a recipe or a command next
+to the good ones. Only the printed list shows it: the owner must read it, or
+read the commit and give `--commit`. The folder does not hold the settings of
+a recipe (`/etc/pullgate-recipes/NAME`): without them its setup writes the
+defaults, which may check less than the old host did. The list has a ⚠ for
+that. Users with the names of the folder are
+made before the confirmation; they have no shell and no password. A copy of
+the key of the host repo is the key of each instance of the same repo: it can
+only read that repo.
+
+### T43. A change of the gate that looks harmless in git (`config diff`)
+
+*Attack.* A pull request to the host repo changes a key that guards the gate,
+hidden in a long diff: a moved table, a new approver between others, a value
+with control characters, or a removed key whose default is weaker.
+
+*Defense.* `pullgate config diff` (DESIGN.md section 37) reads both versions
+with the parser of the host and prints one line per key that differs, old and
+new value whole, with an escape for each character that is not plain ASCII. `⚠ GATE` marks every key
+but those on a short list of harmless ones, so a new or unknown key is marked.
+A removed key has a line too. A higher version of a recipe has no mark only when
+the source, the project and the file name stay the same. A command has its
+own line: it has no mark only when it runs the same files of the recipe with
+the same arguments.
+
+*Left.* It shows, it does not stop: it is a help for the reviewer of the pull
+request, and no host runs it. A new version of a recipe can do anything as
+root: its release notes and its diff need their own review. A key that is not
+set shows no default.
+
+### T44. A commit that changes the gate through the config instance
+
+**Switched off in this version: this part is not finished.** Every host refuses
+an instance config with `[config]`, so no commit has this way to the gate
+(DESIGN.md section 38). The rest says how it is guarded when it is on.
+
+*Attack.* The config instance (DESIGN.md section 38) writes the gate files
+from a folder of the host repo. Somebody who can push there tries to make
+themselves an approver, to turn off a tap or a warning, or to hide such a
+change between others. Or they wait for one tap by mistake.
+
+*Defense.* Nothing changes without a tap of an approver with `update = true`,
+on a question that has one line per changed key, old and new value whole, the
+ones of the gate first and with `⚠ GATE`. A question that cannot show all of
+them is not sent. The commit is compared with the host as it is. The tap is
+bound to that state of the host and to the lines that the question showed: when
+root finds others, it applies nothing.
+
+What the config instance refuses, whatever the question showed (a tap on a
+new command is still root on the host; see *Left*):
+- let a new account or a new chat approve, put another account under the name
+  of an approver, or let an account reboot the host. It needs root on the
+  host, who runs a pairing for this exact commit, and a one-time code from
+  the account. A name with a passkey keeps its account in any case;
+- change what speaks for an approver: a channel, its plugin, its bot, a
+  passkey, or a lower approval level;
+- change what the chat may do on the host: `[add]` (T40) and `[reboot]` (T39);
+- turn an instance to `auto`, or change a key of the gate of an instance that
+  is in `auto` mode;
+- empty a watch list or replace all of it in one commit, or weaken the host
+  check or its heartbeat;
+- add or change a sink that may get a secret, when no sink of the host has the
+  same plugin, secret file and settings. A plugin that pullgate does not ship
+  always counts, because only it knows which files it reads. The same for an
+  `allow` entry of a manager with a release source that pullgate does not ship
+  and another base;
+- name a system user: change `plugins.toml` or a `check_user`. The secret file
+  of a sink stays on the host when the sink and its plugin go, and so does its
+  user. Else one commit could remove them, and a later one give the user to a
+  check, which runs code of a commit before a tap, or to another plugin. The
+  host cannot know who had a user before, so it does not try: only root names
+  users, by hand;
+- change the config instance itself, which has these rules, `[updates]`, or add
+  and remove instances and recipes;
+- change a key that has no decision in pullgate's own table of all keys
+  (DESIGN.md section 38). A new key is refused until somebody decides.
+
+Root's file can allow a change of `auto` mode, of a watch list and of the host
+check: the first two by the name of the instance,
+and the host check with a key of its own. A secret in the
+folder is refused before a parser runs.
+
+The owner reads the reason of a refusal, and it can hold a value of the commit.
+Such a value starts no line, so a line that starts with `Fix: ` is always from
+pullgate; in the middle of a line, a value can still hold that text. A
+`check_user` that is not a plain name is in no command to run.
+
+The check user decides what is asked, but not what is applied: root reads
+the tree and its own files again, with the same code. The check is pullgate's
+own binary, which reads TOML as data, and its user runs no other code. If it
+showed wrong lines all the same, root's own lines are not the ones that the tap
+is bound to, and nothing is applied. The view gives the check user the config of the host; it has
+no secrets, and root scans it before it writes it.
+
+The change is whole or not there: the old files are in a journal before the
+first write, and the journal stays until `pullgate doctor` found no new problem
+and `health` passed. A failure of `apply` or `health`, a
+timeout, a crash or a reboot puts them back before any instance asks, applies
+or looks for a drift again. This holds also for a program that read the new
+config before it went back: root looks for the journal under the lock of the
+instance, and then compares the files. An approval of the `auto` mode counts
+only when the mode is `auto` at the moment of the apply. A command that writes
+a config (`bootstrap`, `recipe update`, `approver` and others) compares it
+under the lock of the updates, so it never undoes a change that was approved
+while it ran. It also writes nothing when an update replaced its program. The
+apply can wait some minutes for a lock. So it
+compares the host with the question again after the wait, and each file once
+more just before it replaces it: a change that root made in the meantime is not
+lost (see *Left* for the last moment). It also stops when
+an update replaced pullgate while it waited. An
+open question of an instance whose config changes is dropped: its code would
+apply a commit that the old config checked. The count of failed tries stays.
+When the host crashes just after `health` passed, the new config stays: it is
+whole and checked, and the instance pauses until a person looked.
+
+*Left.* The tap is still what decides about the rest: a commit can name another
+command that runs as root (which can read each secret of the host),
+another `url` of an instance in `ask` mode, or a wider `allow`. Each has its `⚠ GATE` line; the owner must read
+it. One approver can remove another one, or give them `update = true`, with one
+tap. A line for a key that does not guard the gate starts with `⚠` too; the
+word `GATE` tells them apart. After a new `chat_id`, the message with the result
+may not arrive in the old chat.
+After a commit removed a sink, its secret file is still on the host. No commit
+gives its user another program, but root can by mistake. So remove the file by
+hand too, and the user when no plugin has it.
+Two commits, one after the other, can replace a watch list: the first adds a
+pattern, the second removes the old ones. Each has its tap and its `⚠ GATE`
+line with the old and the new list.
+Between the last look at a file and the rename that replaces it is a moment
+with no lock: an edit of root exactly then is lost. An editor holds no lock of
+pullgate, so do not edit `/etc/pullgate` while an apply of the config instance
+runs.
+Between a crash and the first run after the boot, the listener may run with
+the new `listener.toml`, and the host check and the sinks with their new
+config: the owner approved them, but doctor did not check them.
+The sinks (`pullgate deliver`), the host check and a `recipe fetch` by hand
+take no such lock. They may use a plugin or a setting of a config once that
+goes back a moment later. They approve nothing and write no config.
+A compromised listener can approve such a commit as it can any other
+(T2); the level `signed` stops that, and the config instance must have it when
+any instance has it.
+
 ## 6. Out of scope
 
 - An attacker who is root on the host.
 - A program that a command runs and that pullgate did not check (for
   example a tool that `apply` calls by name). The owner writes `apply`.
-- An attacker who controls the owner's Telegram account.
+- An attacker who controls the owner's Telegram account. (With the
+  opt-in `[add] telegram` on, such an attacker can add an instance from
+  an allowed project: T40.)
 - A bad change that the owner approves on purpose.
 - Signed commits (planned later).
 
@@ -2184,7 +2802,7 @@ folders above them. It trusts the ACLs of the rest of the Git install
 default Program Files ACL lets only administrators write there; an
 administrator who widens it gives SYSTEM code to whoever can write.
 
-The Windows config rejects pre-approval commands and automatic apply.
+The Windows config rejects automatic apply.
 The token reader accepts only a DPAPI blob from a protected file.
 Plaintext tokens are refused.
 
@@ -2200,9 +2818,142 @@ create their own children in ProgramData. The ACL check rejects grants
 that allow them to replace existing protected entries. The system path
 check accepts hard-linked system files because NTFS enforces their ACL
 under every name. Managed gate files still require one link. An apply or
-health script must be under the protected root. The Windows config
-rejects pre-approval commands. The approval still names one full SHA
-from the gate's own state.
+health script must be under the protected root, and also a check or
+summary script. The approval still names one full SHA from the gate's own
+state.
+
+**`apply` and `health` on Windows** run as SYSTEM and get a fixed list of
+variables (DESIGN.md, "Windows", "`apply` and `health`"). The values come
+from Windows, not from the environment of the agent. `PATH` has only folders
+that administrators can change. `TEMP` is a new folder for each run that only
+SYSTEM and Administrators can use: in the open `%SystemRoot%\Temp`, a user of
+the PC could make a folder with a known name first, and SYSTEM would run what
+is in it. Every user can also create folders in `%ProgramData%`, so a script
+must not trust a folder there that it did not make or check.
+
+**`check` and `summary` on Windows** read files that nobody approved yet
+(DESIGN.md, "Windows", "`check` and `summary`"). The commit may be hostile,
+so a script that runs or parses a file of it may be taken over. Then:
+
+- *It has no rights to take.* It runs under a virtual account that exists
+  only for this run, not under SYSTEM. The token has no administrator
+  group, no privilege that helps to become another user (such as
+  `SeImpersonatePrivilege`), and low integrity. Only the groups that
+  every user has (such as Users) and those of the logon itself stay on.
+  Every other group, such as Performance Log Users, only denies. The agent
+  checks the token before it uses it. No account, or a token with more rights: the command
+  does not run, and nothing is asked.
+- *It cannot read the bot token, the deploy key, the configs, the state or
+  the spool.* Their ACL has no entry for it, and pullgate adds none: the
+  account gets copies of the trees and of the script in its own folder.
+- *It cannot change what is applied.* It can only read its copies, and the
+  apply uses its own export.
+- *It cannot stay.* The job ends its processes, and the agent ends every
+  process of its SID after that. It cannot delay the end of a run with an
+  output that stays open: there is a limit, and then the run failed. A
+  scheduled task or another job that it left with a service of Windows would
+  belong to a SID that never logs on again. A process that such a service
+  starts for it only after that is not ended; it has the same few rights.
+- *It has no name in the network.* On a PC in a domain, where it might get
+  the one of the PC, the commands do not run.
+- *It can lie in its own output*, as on Linux: a summary that a commit took
+  over can show wrong lines. The other parts of the question come from the
+  agent.
+- *What stays open.* It can read what every user of the PC can read, use the
+  network, and fill the disk through its `work` folder until the run ends. A bug
+  in the Windows kernel gives it the PC; the wall is the one between two
+  users of Windows, as on Linux.
+
+**`/update` on Windows** (T20; DESIGN.md, "Windows", "`/update`"):
+
+- *A bad binary.* The running version does the checks of T20 before the
+  question and again after the tap (SHA-256, attestation with the policy
+  built into it, the SHA-256 of the question). It uses the bytes that it
+  checked. There is no key to skip a check. No code of the release runs
+  before the tap.
+- *A swap of a checked file.* The files, the staged binaries and the
+  state are in the protected folder, which only SYSTEM and Administrators
+  can change. A download first goes to a new folder with the same ACL in
+  the Temp folder of Windows. The update task checks the SHA-256 of the
+  staged files against the state before it uses them.
+- *The update task* runs as SYSTEM, as the agent does. Its program is the
+  old binary in the protected folder, with fixed arguments. Only an
+  administrator can change the task. It acts only on an update that the
+  agent wrote to its state after a tap and after every check.
+- *A new version that does not work.* The old binary comes back when the
+  new agent does not start, or ends within 10 seconds. A new version that
+  starts but has another fault stays, as on Linux.
+- *A stopped gate.* An update stops the agent for some seconds. It waits
+  for a running apply first. While no agent runs, nothing is applied.
+- *The fake release server of tests* (`[updates] test_server`) can only be
+  on 127.0.0.1 and only an administrator can set it. The attestation check
+  stays.
+
+## macOS
+
+The threats and answers are those of Linux, with these differences
+(DESIGN.md, "macOS"):
+
+- *The listener* (T2) runs as its own user, `_pullgate`, and holds the bot
+  token, as on Linux. It has no systemd sandbox around it: a listener that is
+  taken over can read what every user of the Mac can read, and use the
+  network. It cannot read the token file, the deploy key or the state of
+  root, and it cannot select a commit. It gets the token through a pipe.
+- *A hostile commit in `check` or `summary`* (T3) gets the rights of
+  `_pullgatecheck`, a user that owns nothing. The only wall is the one
+  between two users of macOS. It can use the network, and take memory and
+  processes until its time limit. All its processes are killed at the end. A
+  `cron` or `at` job that it made for its user can start again later, with
+  the same few rights, and could disturb a later check, as with the default
+  sandbox on Linux.
+- *Files that others can change* (T4, T14): an ACL can give rights that the
+  mode does not show, and a volume can ignore owners. Both are refused.
+- *A git that another user can change* would run as root. pullgate takes git
+  only from folders where only root can write, never from Homebrew. It
+  checks the program and the folders above it, and trusts the rest of that
+  install (its libraries and helper programs). For a git that was
+  built from source, this is also each library that it was linked with, in
+  any folder. The README has the build options that use no library of
+  Homebrew.
+- *An apply that leaves something running* (T3): the process group is
+  killed, but macOS has no cgroup. A process that left the group lives on, as
+  root. The owner writes `apply`, so this is a fault and no attack; but a
+  commit that `apply` runs code of can use it, as it can use everything else
+  that root can do.
+- *Another administrator of the Mac* can become root with `sudo`, and is
+  trusted as root is.
+- *The setup* (T21) pairs with the same one-time code as `pullgate
+  bootstrap`. No option sets an owner ID or another server of Telegram.
+- *A swapped release* (T17): `install-macos.sh` makes the checks of
+  `install.sh`: SHA-256, build attestation, version. With `--sha256`, for a
+  Mac where gh does not run, the owner answers for the attestation. The
+  script itself comes over HTTPS from the repo, as on Linux: read it first.
+- *`/update`* (T20; DESIGN.md, "macOS", "`/update`") has the answers of
+  Windows: the old version checks the new one before the question and again
+  after the tap, uses the bytes that it checked, and runs no code of the
+  release before the tap. The staged files, the state and the kept gh are in
+  folders where only root can write. The update job runs as root, as the
+  agent does, from the copy of the old binary, and acts only on an update that
+  the agent wrote to its state after a tap. Only root can change the job. A
+  new version whose agent or listener does not stay up goes back; one with
+  another fault stays.
+- *A new release on a Mac that cannot check it* (macOS 10.15 and 11, or no
+  gh): only its version number is shown, as GitHub gives it over HTTPS. It is
+  never offered or downloaded, and the message says that it was not checked.
+  Somebody who controls that answer could name a version that does not exist;
+  `install-macos.sh` still checks what it installs.
+- *The kept gh* is as old as the last run of `install-macos.sh`. An old one
+  can refuse a good release, but accepts no false one that the release
+  policy in pullgate refuses. pullgate refuses a gh older than 2.93.0.
+- *The patch of Go* in the Intel build touches the TLS check. macOS still
+  decides if a chain is good; the patch only changes how Go gets its
+  certificates for the check of the host name. A build stops when Go changes
+  these files, and CI runs Go's own tests of the check by macOS with the
+  patch, on an Intel Mac. A fault here could let a false server take the bot
+  token, see the code of a question and answer it as the owner. It still could
+  not choose the commit: that needs a push to the repo.
+- *macOS 10.15 and 11* get no security fixes from Apple any more. pullgate
+  cannot protect a Mac whose system has known holes.
 
 ### T32. A hostile Flux repo (the `flux` recipe)
 
@@ -2324,7 +3075,8 @@ tip that is not promoted is not checked, not summarized and not asked. In
 `ask` mode nothing is applied without a tap, as before. In `auto` mode a
 commit is applied only when it is promoted; a faked `success` can make it
 apply sooner than a real test would allow, but never a commit that the
-instance would not apply without the block. GitHub not reachable, a
+instance would not apply without the block. No answer from the sink
+(for sink-github: GitHub not reachable), a
 timeout, a rate limit, a redirect, an answer larger than 64 KiB, an
 answer that pullgate cannot read, or more pages than it reads: the tip
 waits (fail closed). The rule uses the exact full SHA, `task = deploy`
@@ -2370,12 +3122,19 @@ the block.
   cannot see the failure, and the real host may promote the commit; in
   `auto` mode it may apply it. The `from` host's `pullgate status` shows
   lost and dropped events.
-- **The plugin of the sink decides when a commit is asked.** A plugin
-  that lies can answer `ok` for any SHA, as a stolen token can on
-  GitHub. Root installs the plugins and the catalog pins each one
-  (DESIGN.md section 27), so a plugin is as trusted as the owner made
-  it. Name in `[promotion] sink` only a sink whose plugin you trust with
-  that, and use `auto` mode with `[promotion]` only then.
+- **The plugin of the sink decides when a commit is asked**, and in
+  `auto` mode when it is applied. It can never make pullgate ask more
+  than without the block. A plugin that lies can answer `ok` for any SHA,
+  as a stolen token can on GitHub. Root installs the plugins and the
+  catalog pins each one (DESIGN.md section 27), so a plugin is as trusted
+  as the owner made it. It may be a plugin that pullgate does not ship,
+  named in `[promotion] sink`, or, without `sink`, taken as the only one
+  that is not sink-http (DESIGN.md section 26): then a change of the
+  `[[sink]]` blocks can change which plugin decides. Use `[promotion]`
+  only with a sink whose plugin you trust with that, and set `sink` when
+  the instance has a sink that pullgate does not ship. The log lines
+  "promoted" and "waiting for promotion", and `pullgate doctor`, name the
+  sink.
 - **GitHub, or anyone with a token, can hold promotion back** by posting
   a `failure` in `from`, or by being down. That is a denial: the owner
   sees it in `pullgate status` (`promotion: waiting: …`). In an emergency,

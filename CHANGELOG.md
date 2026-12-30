@@ -1,5 +1,147 @@
 # Changelog
 
+## [0.21.1](https://github.com/code6x/pullgate/compare/v0.21.0...v0.21.1) (2026-12-29)
+
+
+### Bug Fixes
+
+* an auto instance runs again on a host with no listener.toml ([#300](https://github.com/code6x/pullgate/issues/300)) ([0e1f021](https://github.com/code6x/pullgate/commit/0e1f021d7156fe748c4c919ddab6424b3e9fe7ad))
+
+## [0.21.0](https://github.com/code6x/pullgate/compare/v0.20.0...v0.21.0) (2026-12-29)
+
+
+### Features
+
+* /add and /reboot say when another change keeps them waiting ([#294](https://github.com/code6x/pullgate/issues/294)) ([d0acd52](https://github.com/code6x/pullgate/commit/d0acd52b276eff81599ae55af66803439df7fdb2))
+* /pause, /resume and /ask_again need no name when the host has one instance ([#298](https://github.com/code6x/pullgate/issues/298)) ([6c83ff1](https://github.com/code6x/pullgate/commit/6c83ff1c2e042738b87093559a85f26cef37e61b))
+
+
+### Bug Fixes
+
+* a question that closes keeps the count of failed tries ([#291](https://github.com/code6x/pullgate/issues/291)) ([aab7b33](https://github.com/code6x/pullgate/commit/aab7b33c274ea7d6f51192cf337a242c03877b3f))
+* one lock for the setup of a recipe and its record ([#293](https://github.com/code6x/pullgate/issues/293)) ([09c7c31](https://github.com/code6x/pullgate/commit/09c7c31cc21b8317a50e6aec69c9e95e11f81b8f))
+
+
+### Documentation
+
+* add a pull request form with a license box ([#295](https://github.com/code6x/pullgate/issues/295)) ([c9f9fca](https://github.com/code6x/pullgate/commit/c9f9fcace3f2af4bfd616d7c96d100e08c5b0f07))
+
+## [0.20.0](https://github.com/code6x/pullgate/compare/v0.19.2...v0.20.0) (2026-12-28)
+
+
+### Features
+
+* an update asks the new version first if it reads the configs of the host ([#283](https://github.com/code6x/pullgate/issues/283)) ([c28532d](https://github.com/code6x/pullgate/commit/c28532d5ff786151f8154e5d2d150fe6f5bacf45))
+* check the config of a host in a folder of its repo ([#263](https://github.com/code6x/pullgate/issues/263)) ([e7e4ee1](https://github.com/code6x/pullgate/commit/e7e4ee1eefa25d3a5ec936f8a30b9b214f4dffc3))
+* compare two folders of a host key by key (pullgate config diff) ([#265](https://github.com/code6x/pullgate/issues/265)) ([d69af03](https://github.com/code6x/pullgate/commit/d69af039c66a39db31ead3969a8feb196c073862))
+* **macos:** the notice of a new release, and /update with a tap ([#282](https://github.com/code6x/pullgate/issues/282)) ([43a0d62](https://github.com/code6x/pullgate/commit/43a0d62241be2ecb68d008f1970a6d7c48f08522))
+* set up a host from a folder of its repo (bootstrap --from-repo) ([#264](https://github.com/code6x/pullgate/issues/264)) ([92a789f](https://github.com/code6x/pullgate/commit/92a789f14dd51ab4a7a4330cce9f244565dac180))
+
+
+### Bug Fixes
+
+* /add and /reboot read who may approve under the lock of the updates ([#287](https://github.com/code6x/pullgate/issues/287)) ([2fce9fa](https://github.com/code6x/pullgate/commit/2fce9fa447fe110f5990b53b37a8ace246bf4b43))
+* an old ssh no longer writes into the known hosts file of an instance ([#278](https://github.com/code6x/pullgate/issues/278)) ([7f49d37](https://github.com/code6x/pullgate/commit/7f49d3707ce5c32f2c7163b42354e614b7a035a0))
+
+
+### Documentation
+
+* AGENTS.md names the update code that Windows and macOS share ([#284](https://github.com/code6x/pullgate/issues/284)) ([6760739](https://github.com/code6x/pullgate/commit/6760739e1407f980098fd2dc59f9556f1578874c))
+* macOS 10.15 is tested, and how to build git there ([#275](https://github.com/code6x/pullgate/issues/275)) ([adf4812](https://github.com/code6x/pullgate/commit/adf481245d20ebe475b70708c6ea991f693a39f4))
+* the host folder in AGENTS.md ([#266](https://github.com/code6x/pullgate/issues/266)) ([8b3ecbb](https://github.com/code6x/pullgate/commit/8b3ecbb7bb2b1e7d5f2bdc4c4ca63aef37dd7fbd))
+
+## [0.19.2](https://github.com/code6x/pullgate/compare/v0.19.1...v0.19.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* a command from the bot's menu works in a group ([#270](https://github.com/code6x/pullgate/issues/270)) ([148f0da](https://github.com/code6x/pullgate/commit/148f0daa60d9fecdacba512f332313b781406fdd))
+* **windows:** apply and health can run programs ([#271](https://github.com/code6x/pullgate/issues/271)) ([1312e1b](https://github.com/code6x/pullgate/commit/1312e1bb7ee1dfc3e0124c18bdb83a4c371f4c40))
+
+## [0.19.1](https://github.com/code6x/pullgate/compare/v0.19.0...v0.19.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **windows:** check and summary work where INTERACTIVE is in a local group ([#267](https://github.com/code6x/pullgate/issues/267)) ([14a8eb4](https://github.com/code6x/pullgate/commit/14a8eb405ee00108756d465ce8205ecfe009ca0f))
+
+## [0.19.0](https://github.com/code6x/pullgate/compare/v0.18.0...v0.19.0) (2026-12-26)
+
+
+### Features
+
+* pullgate runs on macOS, with launchd ([#255](https://github.com/code6x/pullgate/issues/255)) ([a892ede](https://github.com/code6x/pullgate/commit/a892ede5fb7450f303a9e61d987978d367c0af81))
+
+
+### Bug Fixes
+
+* names in another letter case, as the volumes of macOS and Windows take them ([#260](https://github.com/code6x/pullgate/issues/260)) ([e936837](https://github.com/code6x/pullgate/commit/e93683725a578a461548a366b77fb670dd378c21))
+* **recipes:** the ansible drift report has names as the repo writes them, and works with two playbooks ([#258](https://github.com/code6x/pullgate/issues/258)) ([ba81f1b](https://github.com/code6x/pullgate/commit/ba81f1b98c8f7ede1932c18d7c3a3a76812286c4))
+* **update:** a wrong proxy setting is refused at the start, and the owner learns which one ([#259](https://github.com/code6x/pullgate/issues/259)) ([2dc9f8d](https://github.com/code6x/pullgate/commit/2dc9f8db5074871800bceef3ca0f2c9f41ffc7d2))
+
+## [0.18.0](https://github.com/code6x/pullgate/compare/v0.17.0...v0.18.0) (2026-12-26)
+
+
+### Features
+
+* **apply:** a recipe can write a short summary of an apply, and root checks it ([#249](https://github.com/code6x/pullgate/issues/249)) ([d060a71](https://github.com/code6x/pullgate/commit/d060a7171b46992dd1f03a81b02cd313f2a93178))
+* **apply:** the report and pullgate status show the summary of an apply ([#252](https://github.com/code6x/pullgate/issues/252)) ([6ff2fa7](https://github.com/code6x/pullgate/commit/6ff2fa74e315110b82c878f60d518fce5cc3aa0b))
+* **recipes:** the ansible recipe writes a summary with counts and task names, never a value ([#254](https://github.com/code6x/pullgate/issues/254)) ([5ab9dcf](https://github.com/code6x/pullgate/commit/5ab9dcfef048a23d0a89dfb1dd196a6e215c6a03))
+* **sink:** a sink can post the summary of an apply, off by default ([#256](https://github.com/code6x/pullgate/issues/256)) ([8cf9a38](https://github.com/code6x/pullgate/commit/8cf9a382be80ad7acbfb929cebe011661c6f5a88))
+
+## [0.17.0](https://github.com/code6x/pullgate/compare/v0.16.0...v0.17.0) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* need git 2.32 or newer (update git before pullgate), and name a systemd older than 239 ([#245](https://github.com/code6x/pullgate/issues/245))
+
+### Features
+
+* **channel:** a [[channel]] can name any plugin of the type channel ([#246](https://github.com/code6x/pullgate/issues/246)) ([0c5c973](https://github.com/code6x/pullgate/commit/0c5c9736262a8ae360aca5fa9436d71fc2665978))
+* **host-check:** /host on Telegram shows the last result ([#241](https://github.com/code6x/pullgate/issues/241)) ([496559a](https://github.com/code6x/pullgate/commit/496559aef3ec4e15a54e5eaaab588a9a12b0cc4a))
+
+
+### Bug Fixes
+
+* **host-check:** each apply takes only its own result, and seen means sent ([#240](https://github.com/code6x/pullgate/issues/240)) ([ee209a3](https://github.com/code6x/pullgate/commit/ee209a3efd04caf99708776252ca1e63181788c2))
+* **host-check:** run a cut check again, and ping only with an alive file of this boot ([#238](https://github.com/code6x/pullgate/issues/238)) ([0fbdb9d](https://github.com/code6x/pullgate/commit/0fbdb9db3b785535873619c745a38ec9d8d21eef))
+* **host-check:** the first run of a new instance waits for a host check and a reboot ([#236](https://github.com/code6x/pullgate/issues/236)) ([2fb6f0b](https://github.com/code6x/pullgate/commit/2fb6f0ba4fea541140b94f961e9d2dcc1de35b61))
+* **message:** a long error keeps its end, with the reason and the fix ([#247](https://github.com/code6x/pullgate/issues/247)) ([a40cfae](https://github.com/code6x/pullgate/commit/a40cfae57e16a228dd274ff1c2171822db8944f8))
+* need git 2.32 or newer (update git before pullgate), and name a systemd older than 239 ([#245](https://github.com/code6x/pullgate/issues/245)) ([13a1be8](https://github.com/code6x/pullgate/commit/13a1be85b9f623a085b5c89eee32af8d2160f155))
+* **promotion:** any sink can answer promotion, and core texts say "the channel" ([#243](https://github.com/code6x/pullgate/issues/243)) ([6a6f607](https://github.com/code6x/pullgate/commit/6a6f607af70659dee1c6c2a3c837b9c9b3f087be))
+
+## [0.16.0](https://github.com/code6x/pullgate/compare/v0.15.0...v0.16.0) (2026-12-25)
+
+
+### Features
+
+* /add moves an instance with its own scripts to a recipe (replace = true) ([#226](https://github.com/code6x/pullgate/issues/226)) ([683a8d4](https://github.com/code6x/pullgate/commit/683a8d424f045bb07311b3b600d286b165eaaa56))
+* accept a wanted edit of listener.toml by hand (pullgate listener accept) ([#219](https://github.com/code6x/pullgate/issues/219)) ([bba1305](https://github.com/code6x/pullgate/commit/bba13057a8bcc59438534c8edd4acec68d301c35))
+* add an instance from a checked recipe with a tap (/add) ([#191](https://github.com/code6x/pullgate/issues/191)) ([fc8b7f6](https://github.com/code6x/pullgate/commit/fc8b7f6075deaf99f1f2e8a0f776a207e1406052)), closes [#161](https://github.com/code6x/pullgate/issues/161)
+* **bootstrap:** send the new deploy key line to the owner's chat ([#232](https://github.com/code6x/pullgate/issues/232)) ([fc626a2](https://github.com/code6x/pullgate/commit/fc626a2bab52435134b00e4fd40f2f508f423bc3))
+* keep the pinned, checked gh, and check recipes with it on a host with no good gh ([#190](https://github.com/code6x/pullgate/issues/190)) ([ce5a698](https://github.com/code6x/pullgate/commit/ce5a6986a02866092160018140431e4361e5c24b)), closes [#160](https://github.com/code6x/pullgate/issues/160)
+* recipes print the most important warnings of a summary first ([#225](https://github.com/code6x/pullgate/issues/225)) ([d1e8e6f](https://github.com/code6x/pullgate/commit/d1e8e6f855a277a19fd5105fa0a17350da98b911))
+* **windows:** /update with a tap ([#227](https://github.com/code6x/pullgate/issues/227)) ([222d4b8](https://github.com/code6x/pullgate/commit/222d4b80e33a537abc70638a90cb1e63fd10549a))
+* **windows:** check and summary before the question ([#228](https://github.com/code6x/pullgate/issues/228)) ([714e324](https://github.com/code6x/pullgate/commit/714e3244afc5e193ad74af7f429b569fcb1c08eb))
+
+
+### Bug Fixes
+
+* /update works behind a proxy, and a network error of gh does not blame the release alone ([#223](https://github.com/code6x/pullgate/issues/223)) ([2097138](https://github.com/code6x/pullgate/commit/2097138560441fc7c1471334e3a0572d2520ce46))
+* a recipe update keeps on_failure = "pause" and the limits of the owner ([#222](https://github.com/code6x/pullgate/issues/222)) ([93bee37](https://github.com/code6x/pullgate/commit/93bee37b97ebc1e94d937bf1cf927c16041b6e04))
+* **bootstrap:** ask for the bot token on the terminal ([#230](https://github.com/code6x/pullgate/issues/230)) ([b0529bc](https://github.com/code6x/pullgate/commit/b0529bc8e095c79b9c870234e6b6afe7aaf932e6))
+* **bootstrap:** refuse a check user that is the user of a channel ([#231](https://github.com/code6x/pullgate/issues/231)) ([6ebf190](https://github.com/code6x/pullgate/commit/6ebf190729c91514444ccea88080082b2d09d01a))
+* compose recipe: find the services that are off as compose does ([#221](https://github.com/code6x/pullgate/issues/221)) ([f3ac21d](https://github.com/code6x/pullgate/commit/f3ac21d45ca8607acf8ffece88fb4694dcb9ec42)), closes [#208](https://github.com/code6x/pullgate/issues/208)
+* one failing chat or a full disk no longer loses or repeats a message ([#218](https://github.com/code6x/pullgate/issues/218)) ([418989a](https://github.com/code6x/pullgate/commit/418989aef8f5a68fd0500950f232637f29a8d3aa))
+* quadlet recipe: remove a new unit file after an apply that stopped half way ([#220](https://github.com/code6x/pullgate/issues/220)) ([af928d3](https://github.com/code6x/pullgate/commit/af928d37479922b3e98ed2e52d2145e666985f5d))
+* reply and ask again after a git error at the tap ([#217](https://github.com/code6x/pullgate/issues/217)) ([c89cd08](https://github.com/code6x/pullgate/commit/c89cd08be441e36aeb28335c4bb5c66813fd0277))
+
+
+### Documentation
+
+* say how to report a security problem and how to contribute ([#216](https://github.com/code6x/pullgate/issues/216)) ([75df1d4](https://github.com/code6x/pullgate/commit/75df1d4a0d3abf15ef243e6b2ec708fe66df81ed))
+
 ## [0.15.0](https://github.com/code6x/pullgate/compare/v0.14.0...v0.15.0) (2026-12-23)
 
 

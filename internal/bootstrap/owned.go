@@ -29,10 +29,13 @@ func (o *Options) trackLocked(write func(map[string]string) error) error {
 	return owned.Save(o.Setup.StateDir, entries)
 }
 
-// writeInstanceMode records the effective mode written by bootstrap. Recipe
-// updates have no Setup and preserve the mode, including any earlier drift.
+// writeInstanceMode writes the config of a new instance, and records its
+// mode.
 func (o *Options) writeInstanceMode(ctx context.Context, path string, data []byte) error {
 	return o.trackWrite(ctx, func(entries map[string]string) error {
+		if exists(path) {
+			return writtenByOther(path)
+		}
 		if err := state.WriteFileAtomic(path, data, 0o600); err != nil {
 			return err
 		}

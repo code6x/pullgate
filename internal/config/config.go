@@ -4,19 +4,25 @@
 package config
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/BurntSushi/toml"
 
+	"github.com/code6x/pullgate/internal/config/internal/onoff"
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/passkey"
 )
@@ -250,8 +256,11 @@ type ListenerUser struct {
 
 // Instance is one instance config.
 type Instance struct {
-	Name      string       `toml:"-"`
-	Path      string       `toml:"-"`
+	Name string `toml:"-"`
+	Path string `toml:"-"`
+	// SHA256 is the hash of the file that Load read, in hex; "" when the
+	// config did not come from Load.
+	SHA256    string       `toml:"-"`
 	Mode      string       `toml:"mode"`
 	OnFailure string       `toml:"on_failure"`
 	Host      string       `toml:"host"`
@@ -266,13 +275,18 @@ type Instance struct {
 	// (DESIGN.md section 22). nil: no GitHub code runs.
 	GitHub *GitHub `toml:"github"`
 	// Promotion is the optional [promotion] block: ask only for a commit
-	// that has had success in another GitHub deployments environment
-	// (DESIGN.md section 26). nil: no promotion rule. It needs [github].
+	// that has had success in another environment
+	// (DESIGN.md section 26). nil: no promotion rule. It needs a sink that
+	// answers promotion.
 	Promotion *Promotion `toml:"promotion"`
 	// Instances is the optional [instances] block: this instance is a
 	// manager, which adds instances from its folder of the host repo
 	// (DESIGN.md section 23). nil: an ordinary instance.
 	Instances *Instances `toml:"instances"`
+	// Config is the optional [config] block: this instance changes the
+	// config of the host itself, from a folder of the host repo (DESIGN.md
+	// section 38). nil: an ordinary instance.
+	Config *HostConfig `toml:"config"`
 	// Sinks are the optional [[sink]] blocks: the plugins that get the
 	// lifecycle events of this instance (DESIGN.md section 28).
 	Sinks []Sink `toml:"sink"`
@@ -297,6 +311,10 @@ type Sink struct {
 	SecretFile string `toml:"secret_file,omitempty"`
 	// Settings go to the plugin as they are, as JSON.
 	Settings map[string]any `toml:"settings,omitempty"`
+	// Summary adds the summary of an apply (its counts and the names of its
+	// steps) to the events of this sink. Off by default: everyone who reads
+	// what the sink posts reads it (DESIGN.md section 28).
+	Summary bool `toml:"summary,omitempty"`
 	// Legacy marks the sink that an old [github] block maps to.
 	Legacy bool `toml:"-"`
 }
@@ -310,14 +328,87 @@ const MaxSinkSettings = 4096
 // Instances is the [instances] block of a manager instance. Only root's
 // config holds it: the host repo cannot change what may be added.
 type Instances struct {
-	// GH is the gh that checks the attestation of a recipe; default
-	// /usr/bin/gh.
-	GH string `toml:"gh"`
+	// GH is the gh that checks the attestation of a recipe; "" (or
+	// OldManagerGH) is the rule of the host: its gh when it passes, else
+	// the pinned gh that install.sh keeps.
+	GH string `toml:"gh,omitempty"`
 	// Allow lists the projects whose recipes the manager may add.
 	Allow []Allow `toml:"allow"`
 	// TestServer allows recipe URLs on http://127.0.0.1:PORT: only for
 	// tests with a fake release server.
 	TestServer bool `toml:"test_server,omitempty"`
+}
+
+// HostConfig is the [config] block of the config instance: what a commit
+// may do that weakens the gate. Only root changes it.
+type HostConfig struct {
+	// AllowAuto names the instances that a commit may set to
+	// mode = "auto", or point at another repo while they are in it.
+	AllowAuto []string `toml:"allow_auto"`
+	// AllowEmptyWatch names those whose [watch] paths a commit may empty.
+	AllowEmptyWatch []string `toml:"allow_empty_watch"`
+	// AllowHostCheckOff lets a commit turn [host_check] or its heartbeat
+	// off.
+	AllowHostCheckOff bool `toml:"allow_host_check_off"`
+}
+
+// HostConfigCommand is the subcommand of pullgate that the config instance
+// runs: pullgate host-config check|summary|apply|health.
+const HostConfigCommand = "host-config"
+
+// HostConfigOff is an error while the config instance is switched off (package
+// onoff). Everything that takes [config], or runs a command of the config
+// instance, asks it first.
+func HostConfigOff() error {
+	if onoff.ConfigInstance {
+		return nil
+	}
+	return errors.New("the config instance ([config] in NAME.toml) is not in this version of pullgate, so no commit changes the config of this host. Fix: remove the [config] block (and the whole instance, when it was only for this), and change the config by hand as root, or on Linux with pullgate bootstrap")
+}
+
+// validateHostConfig: a config instance has no way to change the gate
+// without a tap on a question that shows everything.
+func (c *Instance) validateHostConfig() error {
+	h := c.Config
+	if h == nil {
+		return nil
+	}
+	const what = "the config instance ([config], DESIGN.md section 38)"
+	cmd := &c.Commands
+	for k, argv := range map[string][]string{"check": cmd.Check, "summary": cmd.Summary, "apply": cmd.Apply, "health": cmd.Health} {
+		if len(argv) != 3 || argv[1] != HostConfigCommand || argv[2] != k {
+			return c.errf("[commands] "+k, "%s runs only pullgate's own commands. Fix: set %s = [\"/usr/local/bin/pullgate\", \"%s\", \"%s\"]", what, k, HostConfigCommand, k)
+		}
+		if argv[0] != cmd.Apply[0] {
+			return c.errf("[commands] "+k, "the four commands of %s must be one program. Fix: use /usr/local/bin/pullgate in each", what)
+		}
+	}
+	switch {
+	case c.Mode != ModeAsk && c.Mode != ModeOff:
+		return c.errf("mode", "%s always asks. Fix: set mode = \"ask\"", what)
+	case c.OnFailure != OnFailurePause:
+		return c.errf("on_failure", "%s puts the old files back itself. Fix: set on_failure = \"pause\"", what)
+	case c.Repo.Dir == "":
+		return c.errf("[repo] dir", "%s needs the folder with listener.toml. Fix: set dir = \"pullgate\"", what)
+	case !cmd.SummaryRequired:
+		return c.errf("[commands] summary_required", "%s shows its changes in the summary. Fix: set summary_required = true", what)
+	case len(cmd.Drift) > 0 || len(cmd.Reboot) > 0:
+		return c.errf("[commands]", "%s has no drift and no reboot command. Fix: remove them", what)
+	case c.Instances != nil:
+		return c.errf("[instances]", "%s cannot be a manager too. Fix: use two instances", what)
+	case c.Promotion != nil:
+		return c.errf("[promotion]", "%s does not wait for another host. Fix: remove it", what)
+	case c.Limits.AllowOlder:
+		return c.errf("[limits] allow_older", "%s goes only forward. Fix: remove it", what)
+	}
+	for k, l := range map[string][]string{"allow_auto": h.AllowAuto, "allow_empty_watch": h.AllowEmptyWatch} {
+		for _, n := range l {
+			if !ValidName(n) || n == c.Name {
+				return c.errf("[config] "+k, "%q is not the name of another instance. Fix: name the instances that a commit may change so", n)
+			}
+		}
+	}
+	return nil
 }
 
 // Allow is one project whose recipes a manager may add.
@@ -389,8 +480,11 @@ func testBase(b string) bool {
 // an allow entry names none.
 const DefaultSignerWorkflow = ".github/workflows/release.yml"
 
-// DefaultManagerGH is the gh of a manager when [instances] gh is not set.
-const DefaultManagerGH = "/usr/bin/gh"
+// OldManagerGH is the gh that bootstrap --manager wrote into
+// [instances] gh before pullgate kept its pinned gh. It is read as no gh:
+// the rule of the host (DESIGN.md section 19), which uses this gh when it
+// passes, and the kept pinned gh when it is missing or too old.
+const OldManagerGH = "/usr/bin/gh"
 
 var (
 	slugPartRE = regexp.MustCompile(`^[A-Za-z0-9_+-][A-Za-z0-9_.+-]*$`)
@@ -409,11 +503,11 @@ func (c *Instance) validateInstances() error {
 	if m == nil {
 		return nil
 	}
-	if m.GH == "" {
-		m.GH = DefaultManagerGH
+	if m.GH == OldManagerGH {
+		m.GH = ""
 	}
-	if !filepath.IsAbs(m.GH) || filepath.Clean(m.GH) != m.GH {
-		return c.errf("[instances] gh", "%q is not a clean absolute path. Fix: give the path of gh 2.93.0 or newer, like %q", m.GH, DefaultManagerGH)
+	if m.GH != "" && (!filepath.IsAbs(m.GH) || filepath.Clean(m.GH) != m.GH) {
+		return c.errf("[instances] gh", "%q is not a clean absolute path. Fix: give the path of gh 2.93.0 or newer, or remove the key: then the manager uses the host's gh, else the pinned gh that install.sh keeps", m.GH)
 	}
 	if c.Repo.Dir == "" {
 		return c.errf("[repo] dir", "a manager instance ([instances]) needs its own folder of the host repo. Fix: set dir = \"%s\", the folder with instances.toml", c.Name)
@@ -458,12 +552,14 @@ type GitHub struct {
 // Promotion is the [promotion] block of an instance (DESIGN.md section
 // 26).
 type Promotion struct {
-	// From is the GitHub deployments environment, of the repo of the
-	// sink, where a commit must have had success first.
+	// From is the environment where a commit must have had success first.
+	// For sink-github it is a GitHub deployments environment of the repo of
+	// the sink.
 	From string `toml:"from"`
 	// Sink is the name of the [[sink]] that answers the promotion rule
 	// (its plugin has the promotion operation). "" is the one sink of
-	// sink-github: a [[sink]], or the old [github] block.
+	// sink-github (a [[sink]], or the old [github] block), else the one
+	// sink that is not sink-http.
 	Sink string `toml:"sink,omitempty"`
 	// MinAgeText is min_age as the owner wrote it ("" when not set), so a
 	// recipe rewrite keeps the block as it is. MinAge is its value.
@@ -482,7 +578,7 @@ func (c *Instance) validatePromotion() error {
 	}
 	switch {
 	case p.From == "":
-		return c.errf("[promotion] from", "it is missing. Fix: set the GitHub deployments environment of the host that applies a commit first, like \"test-host\"")
+		return c.errf("[promotion] from", "it is missing. Fix: set the environment of the host that applies a commit first (for sink-github its GitHub deployments environment), like \"test-host\"")
 	case !ValidName(p.From):
 		return c.errf("[promotion] from", "%q is not a valid name. Fix: use [a-z0-9][a-z0-9-]{0,31}, the environment of another host", p.From)
 	}
@@ -529,20 +625,34 @@ func (c *Instance) promotionSink() (*Sink, error) {
 		}
 		return nil, c.errf("[promotion] sink", "%q is not the name of a [[sink]]. Fix: name the [[sink]] whose plugin answers promotion, like the sink of %s", p.Sink, LegacyGitHubPlugin)
 	}
-	var found *Sink
+	// Without sink: the one sink of sink-github, also next to other sinks.
+	// With none of it, the one sink that may answer: sink-http is known not
+	// to, another plugin is only asked at the call (no answer is a wait).
+	var github, others []*Sink
 	for i := range c.Sinks {
-		if c.Sinks[i].Plugin != LegacyGitHubPlugin {
-			continue
+		switch c.Sinks[i].Plugin {
+		case LegacyGitHubPlugin:
+			github = append(github, &c.Sinks[i])
+		case HTTPSinkPlugin:
+		default:
+			others = append(others, &c.Sinks[i])
 		}
-		if found != nil {
-			return nil, c.errf("[promotion] sink", "it is not set, and there are two sinks of %s (%s and %s). Fix: set sink to the name of the one whose repository and token the rule reads", LegacyGitHubPlugin, found.Name, c.Sinks[i].Name)
+	}
+	switch {
+	case len(github) > 1:
+		return nil, c.errf("[promotion] sink", "it is not set, and there are two sinks of %s (%s and %s). Fix: set sink to the name of the one whose repository and token the rule reads", LegacyGitHubPlugin, github[0].Name, github[1].Name)
+	case len(github) == 1:
+		return github[0], nil
+	case len(others) > 1:
+		names := make([]string, len(others))
+		for i, s := range others {
+			names[i] = s.Name
 		}
-		found = &c.Sinks[i]
+		return nil, c.errf("[promotion] sink", "it is not set, and more than one [[sink]] may answer promotion (%s). Fix: set sink to the name of the one whose plugin answers promotion", strings.Join(names, ", "))
+	case len(others) == 1:
+		return others[0], nil
 	}
-	if found == nil {
-		return nil, c.errf("[promotion]", "it needs a sink that reads the GitHub deployments of the repo: a [[sink]] of %s, or the old [github] block. Fix: add that [[sink]], or remove [promotion]", LegacyGitHubPlugin)
-	}
-	return found, nil
+	return nil, c.errf("[promotion]", "it needs a [[sink]] whose plugin answers promotion, for example %s (or the old [github] block). Fix: add that [[sink]], or remove [promotion]", LegacyGitHubPlugin)
 }
 
 // DefaultGitHubAPI is the GitHub API that [github] api_url defaults to.
@@ -557,6 +667,16 @@ func (g *GitHub) API() string {
 }
 
 var ghRepoRE = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$`)
+
+// DeployKeyURL is the page "Add deploy key" of a repo on github.com, or
+// "" for another url.
+func DeployKeyURL(raw string) string {
+	r := GitHubRepoOf(raw)
+	if !ValidSlug(r) {
+		return ""
+	}
+	return "https://github.com/" + r + "/settings/keys/new"
+}
 
 // GitHubRepoOf returns "owner/repo" of a git url on github.com, or "" for
 // a url that is not on GitHub. It knows git@github.com:owner/repo,
@@ -628,12 +748,15 @@ func (c *Instance) defaults() {
 	}
 	if c.Host == "" {
 		c.Host, _ = os.Hostname()
+		if len(c.Host) > 64 {
+			c.Host = c.Host[:64] // the most that validate allows
+		}
 	}
 	if c.Repo.Branch == "" {
 		c.Repo.Branch = "main"
 	}
 	if c.Commands.CheckUser == "" {
-		c.Commands.CheckUser = "pullgate-check"
+		c.Commands.CheckUser = DefaultCheckUser
 	}
 	if c.Commands.CheckTimeout.Duration == 0 {
 		c.Commands.CheckTimeout.Duration = 5 * time.Minute
@@ -669,7 +792,7 @@ func (c *Instance) defaults() {
 		c.Limits.MaxTreeBytes = 1 << 30
 	}
 	if c.Listener.User == "" {
-		c.Listener.User = "pullgate"
+		c.Listener.User = DefaultListenerUser
 	}
 }
 
@@ -765,6 +888,9 @@ func (c *Instance) validate() error {
 	if err := c.validateInstances(); err != nil {
 		return err
 	}
+	if err := c.validateHostConfig(); err != nil {
+		return err
+	}
 	if err := c.validateSinks(); err != nil {
 		return err
 	}
@@ -801,6 +927,64 @@ func (c *Instance) validateApproval() error {
 	return nil
 }
 
+// NeedsListener says why the instance needs a listener.toml, as the key
+// that needs it, or "". Only a plain instance in auto or off mode needs
+// none: it asks nothing, and it uses nothing that reads who approves or
+// which users the channels have (DESIGN.md section 13).
+func (c *Instance) NeedsListener() string {
+	switch {
+	case c.Mode != ModeAuto && c.Mode != ModeOff:
+		return "mode = " + strconv.Quote(c.Mode)
+	case c.Approvers != nil:
+		return "approvers"
+	case c.ApprovalLevel == LevelSigned:
+		return "approval_level = \"signed\""
+	case c.Config != nil:
+		return "[config]"
+	case c.Instances != nil:
+		return "[instances]"
+	case c.Promotion != nil:
+		return "[promotion]"
+	case slices.ContainsFunc(c.Sinks, func(s Sink) bool { return s.Legacy }):
+		return "[github]"
+	case len(c.Sinks) > 0:
+		return "[[sink]]"
+	case c.Drift.Reapply == ReapplyAsk:
+		return "[drift] reapply = \"ask\""
+	}
+	return ""
+}
+
+// NotThere reports whether nothing is at path. A link to nowhere, a folder
+// that cannot be read and any other error are not that.
+func NotThere(path string) bool {
+	_, err := os.Lstat(path)
+	return errors.Is(err, fs.ErrNotExist)
+}
+
+// NoBot returns nil when the host has no bot and never had one, and the
+// instance needs none (NeedsListener). dir is the config folder and state
+// the state folder of the host. A host whose listener.toml went away has
+// more left: the token, the state of the listener (StateDirectory= of
+// pullgate-listen.service) or the record of bootstrap. Nothing may go on
+// there without its owner.
+func (c *Instance) NoBot(dir, state string) error {
+	if why := c.NeedsListener(); why != "" {
+		return errors.New("the instance " + c.Name + " needs it for " + why)
+	}
+	for _, p := range []string{
+		filepath.Join(dir, "listener.toml"),
+		filepath.Join(dir, "bot-token"),
+		filepath.Clean(state) + "-listener",
+		filepath.Join(state, "bootstrap-owned.json"),
+	} {
+		if !NotThere(p) {
+			return errors.New(p + " is there, so this host has or had a bot")
+		}
+	}
+	return nil
+}
+
 // Load reads the instance config NAME from dir. The file must be owned by
 // uid and not writable by others, with safe parent directories.
 func Load(dir, name string, uid uint32) (*Instance, error) {
@@ -812,9 +996,15 @@ func Load(dir, name string, uid uint32) (*Instance, error) {
 		return nil, err
 	}
 	c := &Instance{Name: name, Path: path}
-	if err := decodeFile(path, c); err != nil {
+	b, err := os.ReadFile(path) //nolint:gosec // checked just above
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if err := c.decode(b); err != nil {
 		return nil, err
 	}
+	sum := sha256.Sum256(b)
+	c.SHA256 = hex.EncodeToString(sum[:])
 	c.defaults()
 	if err := c.validate(); err != nil {
 		return nil, err
@@ -831,7 +1021,7 @@ func Parse(path, name string, b []byte) (*Instance, error) {
 		return nil, fmt.Errorf("%q is not an instance name. Fix: use [a-z0-9][a-z0-9-]{0,31}", name)
 	}
 	c := &Instance{Name: name, Path: path}
-	if err := decodeBytes(path, b, c); err != nil {
+	if err := c.decode(b); err != nil {
 		return nil, err
 	}
 	c.defaults()
@@ -842,6 +1032,21 @@ func Parse(path, name string, b []byte) (*Instance, error) {
 		return nil, err
 	}
 	return c, nil
+}
+
+// decode reads the text of an instance config, for Load and Parse, and
+// checks its keys before the defaults, which would hide what the file sets.
+func (c *Instance) decode(b []byte) error {
+	md, err := decodeBytes(c.Path, b, c)
+	if err != nil {
+		return err
+	}
+	if c.Config != nil {
+		if err := HostConfigOff(); err != nil {
+			return c.errf("[config]", "%v", err)
+		}
+	}
+	return validateKeys(c, md)
 }
 
 // CheckGateFiles checks the deploy key, the known hosts file and the
@@ -875,21 +1080,22 @@ func decodeFile(path string, v any) error {
 	if err != nil {
 		return fmt.Errorf("read %s: %w", path, err)
 	}
-	return decodeBytes(path, b, v)
+	_, err = decodeBytes(path, b, v)
+	return err
 }
 
-func decodeBytes(path string, b []byte, v any) error {
+func decodeBytes(path string, b []byte, v any) (toml.MetaData, error) {
 	md, err := toml.Decode(string(b), v)
 	if err != nil {
-		return fmt.Errorf("%s: %w. Fix: correct the TOML", path, err)
+		return md, fmt.Errorf("%s: %w. Fix: correct the TOML", path, err)
 	}
 	if err := ExactKeys(md); err != nil {
-		return fmt.Errorf("%s: %w", path, err)
+		return md, fmt.Errorf("%s: %w", path, err)
 	}
 	if und := md.Undecoded(); len(und) > 0 {
-		return fmt.Errorf("%s: unknown key %q. Fix: remove it, or check its spelling in DESIGN.md section 5", path, und[0].String())
+		return md, fmt.Errorf("%s: unknown key %q. Fix: remove it, or check its spelling in DESIGN.md section 5", path, und[0].String())
 	}
-	return nil
+	return md, nil
 }
 
 var keyRE = regexp.MustCompile(`^[a-z0-9_]+$`)
@@ -911,7 +1117,10 @@ func ExactKeys(md toml.MetaData) error {
 
 // Listener is the listener config.
 type Listener struct {
-	Path      string   `toml:"-"`
+	Path string `toml:"-"`
+	// SHA256 is the hash of the file that was read, in hex; "" when the
+	// config did not come from a file.
+	SHA256    string   `toml:"-"`
 	TokenFile string   `toml:"token_file"`
 	OwnerID   int64    `toml:"owner_id"`
 	ChatID    int64    `toml:"chat_id"`
@@ -954,6 +1163,78 @@ type Listener struct {
 	// Only root reads it. Who may ask is reboot = true of an
 	// [[approver]].
 	Reboot Reboot `toml:"reboot"`
+	// Add is the optional [add] table of pullgate add (DESIGN.md section
+	// 34). Only root reads it. Who may send /add is update = true of an
+	// [[approver]].
+	Add Add `toml:"add"`
+}
+
+// Add is the [add] table of the listener config (DESIGN.md section 34).
+type Add struct {
+	// TestServer allows recipe URLs on http://127.0.0.1:PORT in add
+	// requests: only for tests with a fake release server.
+	TestServer bool `toml:"test_server"`
+	// Telegram is the opt-in (off by default): /add with key = value
+	// lines is a request too, from an approver with update = true, for a
+	// recipe of a project in TelegramAllow only. Root checks it with the
+	// parser and the rules of a request file.
+	Telegram bool `toml:"telegram"`
+	// TelegramAllow lists the projects whose recipes /add with fields
+	// may ask for. It must not be empty when Telegram is on.
+	TelegramAllow []AddAllow `toml:"telegram_allow"`
+}
+
+// AddAllow is one project of [add] telegram_allow: the GitHub repo of
+// the recipe's release and the workflow that must have signed it.
+type AddAllow struct {
+	Repo           string `toml:"repo"`
+	SignerWorkflow string `toml:"signer_workflow"`
+}
+
+// MaxAddAllow is the most entries of [add] telegram_allow.
+const MaxAddAllow = 32
+
+// ValidSignerWorkflow is true for .github/workflows/NAME.yml (or .yaml).
+func ValidSignerWorkflow(s string) bool { return workflowRE.MatchString(s) }
+
+// TelegramAllows reports whether [add] telegram is on and lists the
+// project slug (OWNER/REPO) with the signer workflow.
+func (a Add) TelegramAllows(slug, workflow string) bool {
+	if !a.Telegram {
+		return false
+	}
+	for _, e := range a.TelegramAllow {
+		if e.Repo == slug && e.SignerWorkflow == workflow {
+			return true
+		}
+	}
+	return false
+}
+
+// validate checks [add], and fills the default signer workflow.
+func (a *Add) validate(path string) error {
+	if len(a.TelegramAllow) > MaxAddAllow {
+		return fmt.Errorf("%s: add.telegram_allow: more than %d entries. Fix: list fewer projects", path, MaxAddAllow)
+	}
+	for i := range a.TelegramAllow {
+		e := &a.TelegramAllow[i]
+		if e.SignerWorkflow == "" {
+			e.SignerWorkflow = DefaultSignerWorkflow
+		}
+		if !ValidSlug(e.Repo) {
+			return fmt.Errorf("%s: add.telegram_allow entry %d: repo %q is not OWNER/REPO of GitHub. Fix: give the repo of the recipe's releases, such as \"example-org/example-recipe\"", path, i+1, e.Repo)
+		}
+		if !ValidSignerWorkflow(e.SignerWorkflow) {
+			return fmt.Errorf("%s: add.telegram_allow entry %d: signer_workflow %q is not a workflow file. Fix: give .github/workflows/NAME.yml, or leave it out for %s", path, i+1, e.SignerWorkflow, DefaultSignerWorkflow)
+		}
+	}
+	if a.Telegram && len(a.TelegramAllow) == 0 {
+		return fmt.Errorf("%s: add.telegram = true, but add.telegram_allow is empty, so no /add with fields could pass. Fix: list the projects, such as telegram_allow = [{ repo = \"example-org/example-recipe\" }], or remove telegram", path)
+	}
+	if a.Telegram && runtime.GOOS == "windows" {
+		return fmt.Errorf("%s: add.telegram: /add is not supported on Windows. Fix: remove the [add] table", path)
+	}
+	return nil
 }
 
 // Reboot is the [reboot] table of the listener config (DESIGN.md section
@@ -1100,7 +1381,7 @@ func (u Updates) Notices() bool { return u.Check == nil || *u.Check }
 
 // LoadListenerForUpdate reads the listener config for pullgate update,
 // which runs as root. The file must be owned by root (uid) and not
-// writable by others. It needs no token: root never reads the token.
+// writable by others. It needs no token.
 func LoadListenerForUpdate(path string, uid uint32) (*Listener, error) {
 	return loadListener(path, uid, false)
 }
@@ -1115,8 +1396,33 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 	if err := checkFile(path, configUID, false); err != nil {
 		return nil, err
 	}
+	b, err := os.ReadFile(path) //nolint:gosec // checked just above
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	c, err := parseListener(path, b, needToken)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(b)
+	c.SHA256 = hex.EncodeToString(sum[:])
+	return c, nil
+}
+
+// ParseListener checks the text of a listener config, as
+// LoadListenerForUpdate does, but not the file. path is only for the
+// errors, and its folder for the default paths on macOS and Windows.
+func ParseListener(path string, b []byte) (*Listener, error) {
+	return parseListener(path, b, false)
+}
+
+func parseListener(path string, b []byte, needToken bool) (*Listener, error) {
 	c := &Listener{Path: path}
-	if err := decodeFile(path, c); err != nil {
+	md, err := decodeBytes(path, b, c)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateListenerKeys(c, md); err != nil {
 		return nil, err
 	}
 	// The old keys are told apart from the new tables before the
@@ -1126,7 +1432,7 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 	}
 	listenerDefaults(c)
 	if c.Updates.ListenerUser == "" {
-		c.Updates.ListenerUser = "pullgate"
+		c.Updates.ListenerUser = DefaultListenerUser
 	}
 	if err := CheckAPIURL(c.APIURL, "https://api.telegram.org"); err != nil {
 		return nil, fmt.Errorf("%s: api_url: %w", path, err)
@@ -1182,6 +1488,9 @@ func loadListener(path string, configUID uint32, needToken bool) (*Listener, err
 			return nil, err
 		}
 	}
+	if err := c.Add.validate(path); err != nil {
+		return nil, err
+	}
 	if t := c.Updates.TestServer; t != "" && (!testServerRE.MatchString(t) || !validPort(strings.TrimPrefix(t, "http://127.0.0.1:"))) {
 		return nil, fmt.Errorf("%s: updates.test_server is not http://127.0.0.1:PORT (port 1-65535). Fix: remove the key; it is only for tests with a fake release server", path)
 	}
@@ -1226,6 +1535,13 @@ func CheckProgram(p string, uid uint32) error { return checkProgram(p, uid) }
 // DecodeFile reads a TOML file into v with the rules of every pullgate
 // config: lower-case keys only, no unknown key.
 func DecodeFile(path string, v any) error { return decodeFile(path, v) }
+
+// Decode reads the text of a TOML file into v, with the rules of
+// DecodeFile. path is only for the errors.
+func Decode(path string, b []byte, v any) error {
+	_, err := decodeBytes(path, b, v)
+	return err
+}
 
 // CheckConfigFile checks a config file and the folders above it: owned
 // by uid, not writable by group or others, not a symlink.
@@ -1274,6 +1590,10 @@ func (c *Instance) validateSinks() error {
 	}
 	return nil
 }
+
+// HTTPSinkPlugin is the shipped sink that only takes events: it does not
+// answer promotion. It is sink.HTTP.
+const HTTPSinkPlugin = "code6x.pullgate/sink-http"
 
 // LegacyGitHubPlugin is the plugin that an old [github] block maps to.
 const LegacyGitHubPlugin = "code6x.pullgate/sink-github"

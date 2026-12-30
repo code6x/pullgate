@@ -63,8 +63,8 @@ type Approval struct {
 	// code).
 	QuestionID string `json:"question_id"`
 	Action     string `json:"action"` // "apply" or "skip"
-	// Approver is the person's ID inside the channel, such as the
-	// Telegram user ID that tapped.
+	// Approver is the ID, inside the channel, of the person who chose
+	// (for Telegram, the user ID).
 	Approver string `json:"approver"`
 	// Evidence is the optional proof of the level "signed": a passkey
 	// signature (passkey.Evidence). Root checks it against its own record
@@ -110,8 +110,8 @@ func (d Dirs) Receipts() string { return filepath.Join(d.inst(), "receipts") }
 
 // Receipt contents. A receipt holds nothing from the message.
 const (
-	ReceiptSent   = "sent\n"   // Telegram took the message
-	ReceiptFailed = "failed\n" // the file was unreadable, or Telegram refused it, and it was removed
+	ReceiptSent   = "sent\n"   // the channel's service took the message
+	ReceiptFailed = "failed\n" // the file was unreadable, or the channel's service refused it, and it was removed
 )
 
 // MaxReceipt is the largest receipt file root reads.
@@ -130,7 +130,8 @@ var ErrNotKept = errors.New("the kernel did not keep the owner or the mode that 
 const SelfName = "_update"
 
 // HostName is the spool name of the host check (DESIGN.md section 32):
-// Base/_host/outbox, for its notices. Like SelfName, no instance can have
+// Base/_host/outbox, for its notices and the answers to /host, and
+// Base/_host/check/request, the request of /host. Like SelfName, no instance can have
 // this name.
 const HostName = "_host"
 
@@ -138,6 +139,12 @@ const HostName = "_host"
 // Base/_reboot/check/request, its inbox and its outbox. Like SelfName, no
 // instance can have it.
 const RebootName = "_reboot"
+
+// AddName is the spool name of /add (DESIGN.md section 34): the check
+// request "add" (look at the add requests now), the inbox of the taps on
+// an add question, and its outbox. Like SelfName, no instance can have
+// it.
+const AddName = "_add"
 
 // CheckFile is the one name a check request has in the check directory.
 const CheckFile = "request"
@@ -408,8 +415,9 @@ func (d Dirs) Requeue(a Approval, o Owners) error {
 }
 
 // WriteCheck writes a check request (the listener) of the approver: the
-// command "check", "update" in the spool of the updates, or "reboot" in
-// the spool of /reboot. It always has the same name, so many requests
+// command "check", "update" in the spool of the updates, "reboot" in the
+// spool of /reboot, "add" in that of /add, or "host" in that of the host
+// check. It always has the same name, so many requests
 // before root reads them are one file.
 func (d Dirs) WriteCheck(approver string) error {
 	return d.writeCommand(CheckFile, checkCommand(d.Name), approver)
@@ -423,6 +431,10 @@ func checkCommand(name string) string {
 		return CommandUpdate
 	case RebootName:
 		return CommandReboot
+	case AddName:
+		return CommandAdd
+	case HostName:
+		return CommandHost
 	}
 	return CommandCheck
 }
@@ -551,6 +563,8 @@ const (
 	CommandDoctor   = "doctor"
 	CommandReapply  = "reapply"
 	CommandReboot   = "reboot" // only in the spool of /reboot (RebootName)
+	CommandAdd      = "add"    // only in the spool of /add (AddName)
+	CommandHost     = "host"   // only in the spool of the host check (HostName)
 )
 
 // Command is the content of one request file: the command, which must
@@ -633,6 +647,10 @@ func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, err
 	}
 	var bad []error
 	for _, name := range names {
+		if d.Name == AddName && name == AddRequestFile {
+			// TakeAddRequest takes it.
+			continue
+		}
 		// Take the file first: rename it to root's one name, then read
 		// and remove that. A request that the channel writes meanwhile
 		// is a new file under the old name, for the next run; it is never
@@ -691,6 +709,161 @@ func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, err
 	return r, bad, nil
 }
 
+// AddRequestFile is the name of a request of /add with fields (the
+// Telegram opt-in of DESIGN.md section 34) in the check directory of
+// AddName. Root reads it only when root's own config has the opt-in on.
+const AddRequestFile = "add-request"
+
+// MaxAddRequestBody is the most bytes of the fields of one /add: the
+// size of a request file.
+const MaxAddRequestBody = 4096
+
+// AddRequest is the content of AddRequestFile: who sent it, and the
+// key = value lines after /add, as they came. Root parses them as a
+// request file.
+type AddRequest struct {
+	Approver string `json:"approver"`
+	Request  string `json:"request"`
+}
+
+// ErrAddWaiting is the error of WriteAddRequest when root has not read
+// the last one yet.
+var ErrAddWaiting = errors.New("an add request from the chat waits for root already")
+
+// WriteAddRequest writes the request of /add with fields (the listener).
+// Only one waits at a time: a second one before root read the first is
+// refused with ErrAddWaiting.
+func (d Dirs) WriteAddRequest(approver, body string) error {
+	if d.Name != AddName {
+		return errors.New("an add request goes only to the spool of /add")
+	}
+	if !validApprover(approver) {
+		return errors.New("bad approver ID: it must be 1 to 128 printable ASCII characters")
+	}
+	if len(body) > MaxAddRequestBody {
+		return fmt.Errorf("the add request is larger than %d bytes", MaxAddRequestBody)
+	}
+	if _, err := os.Lstat(filepath.Join(d.CheckDir(), AddRequestFile)); err == nil {
+		return ErrAddWaiting
+	}
+	b, err := json.Marshal(AddRequest{Approver: approver, Request: body})
+	if err != nil {
+		return err
+	}
+	_, err = writeIn(d.CheckDir(), append(b, '\n'), 0o600, -1, AddRequestFile)
+	return err
+}
+
+// Drop removes, without reading them, every decision and every request
+// that waits (root): the files of a channel whose plugin was refused. It
+// returns how many of each it removed.
+func (d Dirs) Drop() (inbox, checks int, err error) {
+	inbox, ierr := dropFiles(d.Inbox())
+	checks, cerr := dropFiles(d.CheckDir())
+	return inbox, checks, errors.Join(ierr, cerr)
+}
+
+func dropFiles(dir string) (int, error) {
+	root, err := openSpoolRoot(dir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("open %s: %w", dir, err)
+	}
+	defer func() { _ = root.Close() }()
+	names, err := list(root)
+	if err != nil {
+		return 0, fmt.Errorf("read %s: %w", dir, err)
+	}
+	var errs []error
+	n := 0
+	for _, name := range names {
+		if err := root.RemoveAll(name); err != nil {
+			errs = append(errs, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", dir, name, err))
+			continue
+		}
+		n++
+	}
+	return n, errors.Join(errs...)
+}
+
+// RemoveAddRequest removes the request of /add with fields without
+// reading it (root, when its opt-in is off). It reports whether one was
+// there.
+func (d Dirs) RemoveAddRequest() (bool, error) {
+	if d.Name != AddName {
+		return false, nil
+	}
+	root, err := openSpoolRoot(d.CheckDir())
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("open the check directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	if _, err := root.Lstat(AddRequestFile); errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	// A folder by that name goes too, so it never starts the unit again.
+	if err := root.RemoveAll(AddRequestFile); err != nil {
+		return true, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), AddRequestFile, err)
+	}
+	return true, nil
+}
+
+// TakeAddRequest reads and removes the request of /add with fields
+// (root): a regular file of the listener user, at most MaxCheck bytes,
+// one strict AddRequest with a valid approver and at most
+// MaxAddRequestBody bytes of fields. No file is (nil, nil). A bad file is
+// removed and is an error.
+func (d Dirs) TakeAddRequest(listenerUID int) (*AddRequest, error) {
+	if d.Name != AddName {
+		return nil, nil
+	}
+	root, err := openSpoolRoot(d.CheckDir())
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("open the check directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	if _, err := root.Lstat(AddRequestFile); errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err := root.RemoveAll(takenName); err != nil {
+		return nil, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), takenName, err)
+	}
+	if err := root.Rename(AddRequestFile, takenName); err != nil {
+		return nil, fmt.Errorf("the add request: cannot take it: %w. Fix: remove %s/%s as root", err, d.CheckDir(), AddRequestFile)
+	}
+	b, err := readOne(root, takenName, MaxCheck, listenerUID)
+	if rerr := root.RemoveAll(takenName); rerr != nil && err == nil {
+		err = fmt.Errorf("cannot remove it after the take: %w. Fix: remove %s/%s as root", rerr, d.CheckDir(), takenName)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the add request: %w", err)
+	}
+	var r AddRequest
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&r); err != nil {
+		return nil, errors.New("the add request: not one JSON object with the keys approver and request")
+	}
+	if rest := b[dec.InputOffset():]; len(rest) > 0 && string(rest) != "\n" {
+		return nil, errors.New("the add request: data after the object")
+	}
+	if !validApprover(r.Approver) {
+		return nil, errors.New("the add request: a bad approver ID")
+	}
+	if len(r.Request) > MaxAddRequestBody {
+		return nil, fmt.Errorf("the add request: its fields are larger than %d bytes", MaxAddRequestBody)
+	}
+	return &r, nil
+}
+
 // ParseCommand parses the content of a request file strictly: one JSON
 // object with the two fields, in the exact form that the listener writes,
 // and a known command, then at most a newline.
@@ -705,7 +878,7 @@ func ParseCommand(b []byte) (Command, error) {
 	if rest := b[dec.InputOffset():]; len(rest) > 0 && string(rest) != "\n" {
 		return Command{}, errors.New("not the content of a request: data after the object")
 	}
-	known := c.Command == CommandUpdate || c.Command == CommandReboot
+	known := c.Command == CommandUpdate || c.Command == CommandReboot || c.Command == CommandAdd || c.Command == CommandHost
 	for _, v := range commandOf {
 		known = known || c.Command == v
 	}

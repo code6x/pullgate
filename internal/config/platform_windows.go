@@ -8,9 +8,21 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/BurntSushi/toml"
+
 	"github.com/code6x/pullgate/internal/gitx"
 	"github.com/code6x/pullgate/internal/winsecure"
 )
+
+// DefaultListenerUser and DefaultCheckUser have no use on Windows, where
+// the agent holds the listener.
+const (
+	DefaultListenerUser = "pullgate"
+	DefaultCheckUser    = "pullgate-check"
+)
+
+func validateKeys(*Instance, toml.MetaData) error         { return nil }
+func validateListenerKeys(*Listener, toml.MetaData) error { return nil }
 
 func validatePlatform(c *Instance) error {
 	if c.Promotion != nil {
@@ -18,6 +30,9 @@ func validatePlatform(c *Instance) error {
 	}
 	if len(c.Sinks) > 0 {
 		return c.errf("[[sink]]", "sinks work only on Linux. Fix: remove the [[sink]] blocks")
+	}
+	if c.Config != nil {
+		return c.errf("[config]", "a config instance works only on Linux. Fix: remove the [config] block")
 	}
 	if c.GitHub != nil {
 		return c.errf("[github]", "GitHub deployment reports work only on Linux. Fix: remove the [github] block")
@@ -32,12 +47,9 @@ func validatePlatform(c *Instance) error {
 		return c.errf("mode", "Windows needs approval before apply. Fix: set mode to ask or off")
 	}
 	if c.Commands.CheckSandbox != "" || c.Commands.CheckNetwork != nil || c.Commands.CheckMemory != "" || c.Commands.CheckTasks != nil {
-		return c.errf("[commands]", "Windows runs no check or summary, so check_sandbox, check_network, check_memory and check_tasks have no use there. Fix: remove these keys")
+		return c.errf("[commands]", "Windows has one sandbox for check and summary, with fixed limits, so check_sandbox, check_network, check_memory and check_tasks have no use there. Fix: remove these keys")
 	}
-	if len(c.Commands.Check) != 0 || len(c.Commands.Summary) != 0 {
-		return c.errf("[commands]", "Windows cannot run check or summary as a separate user. Fix: remove both commands")
-	}
-	for _, argv := range [][]string{c.Commands.Apply, c.Commands.Health} {
+	for _, argv := range [][]string{c.Commands.Check, c.Commands.Summary, c.Commands.Apply, c.Commands.Health} {
 		if len(argv) > 0 && (!gitx.SafePath(argv[0]) || !strings.EqualFold(filepath.Ext(argv[0]), ".ps1")) {
 			return c.errf("[commands]", "Windows commands must be PowerShell scripts. Fix: give the clean absolute path to a .ps1 script")
 		}

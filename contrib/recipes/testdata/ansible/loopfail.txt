@@ -1,0 +1,21 @@
+PLAY [all] *********************************************************************
+
+TASK [Gathering Facts] *********************************************************
+[WARNING]: Host 'example-host' is using the discovered Python interpreter at '/usr/bin/python3.12', but future installation of another Python interpreter could cause a different interpreter to be discovered. See https://docs.ansible.com/ansible-core/2.21/reference_appendices/interpreter_discovery.html for more information.
+ok: [example-host]
+
+TASK [a loop that fails] *******************************************************
+[ERROR]: Task failed: Module failed: The command exited with a non-zero return code.
+Origin: /srv/tree/loopfail.yml:3:7
+
+1 - hosts: all
+2   tasks:
+3     - name: a loop that fails
+        ^ column 7
+
+failed: [example-host] (item=S3CRET-item1) => {"ansible_loop_var": "item", "changed": true, "cmd": ["sh", "-c", "echo S3CRET-item1; exit 3"], "delta": "0:00:00.006373", "end": "2026-12-26 10:53:28.026915", "item": "S3CRET-item1", "msg": "The command exited with a non-zero return code.", "rc": 3, "start": "2026-12-26 10:53:28.020542", "stderr": "", "stderr_lines": [], "stdout": "S3CRET-item1", "stdout_lines": ["S3CRET-item1"]}
+failed: [example-host] (item=S3CRET-item2) => {"ansible_loop_var": "item", "changed": true, "cmd": ["sh", "-c", "echo S3CRET-item2; exit 3"], "delta": "0:00:00.008512", "end": "2026-12-26 10:53:28.373072", "item": "S3CRET-item2", "msg": "The command exited with a non-zero return code.", "rc": 3, "start": "2026-12-26 10:53:28.364560", "stderr": "", "stderr_lines": [], "stdout": "S3CRET-item2", "stdout_lines": ["S3CRET-item2"]}
+
+PLAY RECAP *********************************************************************
+example-host               : ok=1    changed=0    unreachable=0    failed=1    skipped=0    rescued=0    ignored=0   
+

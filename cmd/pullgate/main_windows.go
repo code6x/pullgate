@@ -3,7 +3,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -20,9 +20,9 @@ import (
 
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
+	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/selfupdate"
-	"github.com/code6x/pullgate/internal/verify"
-	"github.com/code6x/pullgate/internal/verify/verifygh"
 	"github.com/code6x/pullgate/internal/winsecure"
 )
 
@@ -37,7 +37,11 @@ const usage = `usage: pullgate COMMAND
   doctor [NAME]  check the Windows setup
   status NAME [--ask-again] [--pause] [--resume]
   verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]
-                 check a release archive of pullgate (install.ps1)`
+                 check a release archive of pullgate (install.ps1)
+  check-configs --config-dir DIR --files A,B
+                 say if this version refuses one of these configs; an
+                 update asks the new version before it installs it
+  update-install end an approved /update (the agent starts it in its own task)`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -60,6 +64,9 @@ func runWindows(ctx context.Context, args []string, out, errOut io.Writer) error
 	log := slog.New(slog.NewTextHandler(errOut, nil))
 	if args[0] == "verify-release" {
 		return verifyRelease(ctx, args[1:], out)
+	}
+	if args[0] == selfupdate.CheckConfigsCommand {
+		return selfupdate.CheckConfigs(args[1:], selfupdate.ConfigReader{Listener: loadListener}, out)
 	}
 	root, err := winsecure.ProgramRoot()
 	if err != nil {
@@ -84,6 +91,11 @@ func runWindows(ctx context.Context, args []string, out, errOut io.Writer) error
 			return errors.New("unexpected arguments. Fix: run pullgate agent")
 		}
 		return agent(ctx, root, log, errOut)
+	case "update-install":
+		if len(args) != 1 {
+			return errors.New("unexpected arguments. Fix: send /update to the bot; its update task runs this command")
+		}
+		return updateInstall(ctx, root, log, errOut)
 	case "doctor":
 		if len(args) > 2 {
 			return errors.New("unexpected arguments. Fix: run pullgate doctor [NAME]")
@@ -178,10 +190,15 @@ func doctorWindows(root string, names []string, out io.Writer) error {
 		return fmt.Errorf("cannot find the pullgate boot task: %w. Fix: run install.ps1 as an administrator", err)
 	}
 	_, _ = fmt.Fprintln(out, "OK protected data directories and boot task")
-	_, err = gitExecutable()
+	git, err := gitExecutable()
 	if err != nil {
 		return err
 	}
+	v, err := (&gitx.Git{WindowsRoot: root, WindowsGit: git, Home: root}).CheckVersion(context.Background()) // it has its own timeout
+	if err != nil {
+		return err
+	}
+	_, _ = fmt.Fprintf(out, "OK git %s: pullgate needs %s or newer\n", v, gitx.MinVersion)
 	c, err := loadListener(root)
 	if err != nil {
 		return err
@@ -193,40 +210,31 @@ func doctorWindows(root string, names []string, out io.Writer) error {
 		return err
 	}
 	for _, name := range names {
-		if _, err := loadGate(root, name, "", true, slog.New(slog.NewTextHandler(io.Discard, nil)), io.Discard); err != nil {
+		e, err := loadGate(root, name, "", true, slog.New(slog.NewTextHandler(io.Discard, nil)), io.Discard)
+		if err != nil {
 			return err
+		}
+		if len(e.Cfg.Commands.Check) > 0 || len(e.Cfg.Commands.Summary) > 0 {
+			if err := winsecure.NotInDomain(); err != nil {
+				return fmt.Errorf("%s: %w", name, err)
+			}
 		}
 		_, _ = fmt.Fprintln(out, "OK", name, "config and PowerShell script ACL")
 	}
-	_, err = fmt.Fprintln(out, "OK Git for Windows, listener config and protected token")
+	_, _ = fmt.Fprintln(out, "OK Git for Windows, listener config and protected token")
+	u := newUpdater(root, c, slog.New(slog.NewTextHandler(io.Discard, nil)), io.Discard)
+	if err := u.CheckGH(ctx); err != nil {
+		_, _ = fmt.Fprintln(out, "WARN /update cannot check a release:", err)
+	} else {
+		_, _ = fmt.Fprintln(out, "OK GitHub CLI for the check of /update")
+	}
+	if c.Updates.TestServer != "" {
+		_, _ = fmt.Fprintln(out, "WARN /update asks the test server", c.Updates.TestServer, "and not GitHub. Fix: remove [updates] test_server from listener.toml")
+	}
+	// The same lists as /help.
+	_, err = fmt.Fprintf(out, "INFO works on Windows: check and summary scripts before the question, apply and health scripts after a tap, %s\nINFO not on Windows: %s\n",
+		strings.Join(listener.WindowsCommands(), ", "), listener.WindowsMissing)
 	return err
 }
 
 const checkInterval = time.Minute
-
-// verifyRelease is "pullgate verify-release": the check of a release
-// archive of pullgate by the installed pullgate.exe, for install.ps1
-// (DESIGN.md sections 16, 29 and "Windows"). It uses verify-gh in this
-// process, with the policy that is built into the binary. The archive and
-// the bundle must be files that no other user can change.
-func verifyRelease(ctx context.Context, args []string, out io.Writer) error {
-	vf := flag.NewFlagSet("verify-release", flag.ContinueOnError)
-	vf.SetOutput(io.Discard)
-	file := vf.String("file", "", "")
-	bundle := vf.String("bundle", "", "")
-	sum := vf.String("sha256", "", "")
-	gh := vf.String("gh", verifygh.DefaultGH, "")
-	if err := vf.Parse(args); err != nil || vf.NArg() > 0 || *file == "" || *bundle == "" || *sum == "" {
-		return errors.New("invalid verify-release arguments. Fix: give pullgate verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]")
-	}
-	settings, _ := json.Marshal(verifygh.Settings{GH: *gh})
-	ctx, cancel := context.WithTimeout(ctx, verify.BuiltinTimeout)
-	defer cancel()
-	c := verify.Local{ID: verify.GH, Impl: &verifygh.Impl{OwnGroup: true}}
-	claims, err := selfupdate.VerifyRelease(ctx, c, verify.GH, settings, *file, *bundle, *sum, 0)
-	if err != nil {
-		return fmt.Errorf("verify-release: %w", err)
-	}
-	_, err = fmt.Fprintf(out, "verified %s (SHA-256 %s): built by %s on a %s runner\n", claims.SubjectName, claims.SubjectSHA256, claims.Workflow, claims.Runner)
-	return err
-}

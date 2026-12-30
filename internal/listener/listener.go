@@ -16,6 +16,7 @@ import (
 	"html"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -104,7 +105,9 @@ type Listener struct {
 	Now      func() time.Time
 	Poll     time.Duration // how often the outboxes are read
 	LongPoll int           // getUpdates timeout in seconds
-	NoUpdate bool          // this host updates pullgate outside the listener (the Windows agent): no /update and no /reboot
+	NoUpdate bool          // this host updates pullgate outside the listener: no /update, no /reboot and no /add
+	Windows  bool          // the Windows agent: /update works, /reboot and /add do not
+	MacOS    bool          // the macOS agent: as Windows
 
 	mu        sync.Mutex
 	st        State
@@ -113,12 +116,23 @@ type Listener struct {
 	lastHint  map[int64]time.Time    // in memory: the last "Not a command" reply, per chat
 	lastHelp  map[int64]time.Time    // in memory: the last /help reply, per chat
 	aliveAt   time.Time              // in memory: the last write of the alive file
+	botName   string                 // in memory: the bot's own username from getMe, "" while it is not known
+	nameAt    time.Time              // in memory: the last getMe
 	// decidedBy: in memory, the name of the approver whose tap the
 	// listener took, by message ID; a later tap on the message is told
 	// it. Not in the state file: an older pullgate refuses unknown
 	// fields there, so a downgrade still reads it.
 	decidedBy map[string]string
+	// delivered: in memory, the copies that were sent (or edited) of an
+	// outbox file that is still there, by fileKey. A new try skips these
+	// chats, so a chat that failed, a state that cannot be saved or a
+	// file that cannot be removed never sends a message twice (until a
+	// restart, DESIGN.md section 30).
+	delivered map[string][]Copy
 }
+
+// fileKey is the key of an outbox file in delivered.
+func fileKey(inst, file string) string { return inst + "/" + file }
 
 // qkey is the key of a question in decidedBy.
 func qkey(q *Question) string { return q.Instance + "/" + strconv.FormatInt(q.ID, 10) }
@@ -153,26 +167,33 @@ func (l *Listener) Load() error {
 }
 
 func (l *Listener) save() error {
-	// Drop questions a day after they expire.
-	keep := l.st.Questions[:0]
+	// Drop questions a day after they expire. The memory changes only
+	// after a good write: while no save works, Outbox must still know
+	// that a question was sent.
+	st := l.st
+	var keep []Question
 	for _, q := range l.st.Questions {
 		if l.now().Before(q.Expires.Add(24 * time.Hour)) {
 			keep = append(keep, q)
 		}
 	}
-	l.st.Questions = keep
+	st.Questions = keep
 	var drift []DriftNotice
 	for _, d := range l.st.Drift {
 		if l.now().Before(d.Expires.Add(24 * time.Hour)) {
 			drift = append(drift, d)
 		}
 	}
-	l.st.Drift = drift
-	b, err := json.Marshal(&l.st)
+	st.Drift = drift
+	b, err := json.Marshal(&st)
 	if err != nil {
 		return err
 	}
-	return state.WriteFileAtomic(l.Cfg.StateFile, b, 0o600)
+	if err := state.WriteFileAtomic(l.Cfg.StateFile, b, 0o600); err != nil {
+		return err
+	}
+	l.st = st
+	return nil
 }
 
 func (l *Listener) find(inst string, id int64) *Question {
@@ -190,8 +211,32 @@ func (l *Listener) dirs(inst string) spool.Dirs {
 
 // Run sends the outboxes and takes taps until ctx ends.
 func (l *Listener) Run(ctx context.Context) error {
-	if err := l.TG.DeleteWebhook(ctx); err != nil {
-		return fmt.Errorf("%w. Fix: check the bot token and the network", err)
+	for {
+		err := l.TG.DeleteWebhook(ctx)
+		if err == nil {
+			break
+		}
+		err = fmt.Errorf("%w. Fix: check the bot token and the network", err)
+		var refused *telegram.APIError
+		if (!l.Windows && !l.MacOS) || ctx.Err() != nil || (errors.As(err, &refused) && (refused.Code == 401 || refused.Code == 404)) {
+			// Linux: systemd starts the listener again. 401 and 404: the
+			// bot token is wrong, and waiting does not help.
+			return err
+		}
+		if l.MacOS && errors.Is(err, telegram.ErrCertificate) {
+			// A new version that cannot check a certificate on this macOS is
+			// a bad one: install-macos.sh must bring the old one back.
+			return err
+		}
+		// The Windows agent also runs the instances, and starts at boot,
+		// maybe before the network: it must not stop for this. On macOS,
+		// install-macos.sh takes a listener that ends as a bad version.
+		l.Log.Warn("Telegram does not answer; trying again", "err", err)
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(5 * time.Second):
+		}
 	}
 	l.setMenu(ctx)
 	poll := l.Poll
@@ -219,6 +264,7 @@ func (l *Listener) Run(ctx context.Context) error {
 		long = 50
 	}
 	for ctx.Err() == nil {
+		l.askName(ctx)
 		l.mu.Lock()
 		off := l.st.Offset
 		l.mu.Unlock()
@@ -281,8 +327,8 @@ func (l *Listener) Outbox(ctx context.Context) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	names := append(slices.Clone(l.Cfg.Instances), spool.SelfName)
-	if !l.NoUpdate {
-		names = append(names, spool.RebootName)
+	if !l.lacks(doReboot) {
+		names = append(names, spool.RebootName, spool.AddName)
 	}
 	if l.Cfg.HostCheck != nil {
 		names = append(names, spool.HostName)
@@ -297,6 +343,9 @@ instances:
 		}
 		told := false
 		for _, f := range files {
+			if ctx.Err() != nil {
+				return // the files stay, and the next start sends them
+			}
 			if f.Err != nil {
 				if err := d.Done(f.Name); err != nil {
 					// Not removed: say nothing to the owner, or every
@@ -315,7 +364,7 @@ instances:
 				}
 				continue
 			}
-			err := l.send(ctx, inst, f.Message)
+			err := l.send(ctx, inst, f.Name, f.Message)
 			var ae *telegram.APIError
 			sent := err == nil
 			switch {
@@ -323,34 +372,57 @@ instances:
 			case errors.Is(err, errDropped):
 			case errors.As(err, &ae) && ae.Permanent():
 				l.Log.Warn("telegram refused a message, dropped", "instance", inst, "kind", f.Message.Kind, "err", err)
+			case ctx.Err() != nil:
+				l.Log.Info("pullgate stops, so a message was not sent; the next start sends it", "instance", inst, "kind", f.Message.Kind)
+				return
 			case f.Age > 24*time.Hour:
-				l.Log.Warn("a message could not be sent for a day, dropped", "instance", inst, "kind", f.Message.Kind, "err", err)
+				// "failed" is for a message that no chat got. For a
+				// question, delivered holds only its "expired" notice.
+				sent = len(l.delivered[fileKey(inst, f.Name)]) > 0
+				if f.Message.Kind == spool.KindAsk {
+					sent = l.find(inst, f.Message.Question) != nil
+				}
+				l.Log.Warn("a message could not be sent for a day, dropped", "instance", inst, "kind", f.Message.Kind, "sent_to_some", sent, "err", err)
 			default:
 				l.Log.Warn("send failed, will try again", "instance", inst, "kind", f.Message.Kind, "err", err)
 				continue instances // keep the order of this instance: try this one again first
 			}
 			// Save first: a question whose code is not saved could never
-			// be answered. A repeated ask is safe (find skips it).
+			// be answered. A repeated try is safe (find and delivered skip
+			// what was sent). A message that changes no state does not
+			// wait for the save.
 			if err := l.save(); err != nil {
-				l.Log.Error("save the listener state", "err", err)
-				return
+				l.Log.Error("save the listener state. Fix: check the free disk space and the folder of state_file", "err", err)
+				if changesState(f.Message.Kind) {
+					continue instances // the file stays, and the order of this instance
+				}
 			}
 			// The receipt before the removal: root logs "asked" only after
 			// it. A receipt for a file that stays is written again, the
 			// same, next round.
 			l.receipt(d, inst, f.Name, sent)
-			if err := d.Done(f.Name); err != nil {
+			if err := d.Done(f.Name); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				l.Log.Warn("remove an outbox file", "instance", inst, "err", err)
+				continue
 			}
+			delete(l.delivered, fileKey(inst, f.Name))
 		}
 	}
+}
+
+// changesState reports whether a message of the kind changes the
+// listener's state, so that its outbox file must stay until the state is
+// saved: a question, an edit (it closes a question) and a notice with a
+// button.
+func changesState(kind string) bool {
+	return kind != spool.KindNotice && kind != spool.KindReply
 }
 
 // receipt tells root that the outbox file name of inst was sent, or was
 // removed without a send (DESIGN.md section 8). The updates of pullgate
 // itself have no receipts.
 func (l *Listener) receipt(d spool.Dirs, inst, name string, sent bool) {
-	if inst == spool.SelfName || inst == spool.HostName || inst == spool.RebootName {
+	if inst == spool.SelfName || inst == spool.HostName || inst == spool.RebootName || inst == spool.AddName {
 		return
 	}
 	if err := d.WriteReceipt(name, sent); err != nil {
@@ -378,6 +450,13 @@ func (l *Listener) badOutboxNotice(ctx context.Context, inst string) {
 		}
 		return
 	}
+	if inst == spool.AddName {
+		text := "pullgate: a message about an add of an instance could not be read and was removed. It may have been a question or a result. To see what happened, run as root: <code>pullgate status --add</code>. To ask again, send <code>/add</code>."
+		if _, err := l.sendAll(ctx, l.recipients(inst, nil), text, nil, nil); err != nil {
+			l.Log.Warn("send the notice about a bad outbox file", "instance", inst, "err", err)
+		}
+		return
+	}
 	if inst == spool.SelfName {
 		text := "pullgate: a message about an update of pullgate could not be read and was removed. It may have been a question. To ask again, send <code>/update</code>."
 		if _, err := l.sendAll(ctx, l.recipients(inst, nil), text, nil, nil); err != nil {
@@ -395,25 +474,34 @@ func (l *Listener) badOutboxNotice(ctx context.Context, inst string) {
 // its buttons: its receipt says failed.
 var errDropped = errors.New("the question was dropped")
 
-func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error {
+// send sends the message m of the outbox file of inst. An error that is
+// worth another try keeps the file; the next try goes only to the chats
+// that did not get the message (delivered).
+func (l *Listener) send(ctx context.Context, inst, file string, m spool.Message) error {
 	chats := l.recipients(inst, m.Approvers)
-	// once: a text without buttons counts as sent when one chat got it
-	// (a chat that failed is logged); else the outbox file is tried
-	// again, and the others would get it twice.
-	once := func(cs []Copy, err error) error {
-		if len(cs) > 0 {
+	key := fileKey(inst, file)
+	// deliver sends a text without buttons to the chats that did not get
+	// it yet. It counts as sent when one chat got it and no other chat is
+	// worth another try (a chat that refused for good is logged).
+	deliver := func(text string, replyTo func(chat int64) int64) error {
+		missing := without(chats, l.delivered[key])
+		if len(missing) == 0 && len(l.delivered[key]) > 0 {
+			return nil
+		}
+		cs, err := l.sendAll(ctx, missing, text, nil, replyTo)
+		l.got(key, cs...)
+		if l.retryable(err) == nil && len(l.delivered[key]) > 0 {
 			return nil
 		}
 		return err
 	}
-	note := func(text string) error {
-		return once(l.sendAll(ctx, chats, text, nil, nil))
-	}
+	note := func(text string) error { return deliver(text, nil) }
 	switch m.Kind {
 	case spool.KindAsk:
-		if q := l.find(inst, m.Question); q != nil && l.Cfg.PrivateChats && len(q.Copies) > 0 && !l.now().Before(m.Expires) {
-			// private_chats: some copies were sent, and a missing one
-			// never could be: the question was sent (no notice).
+		if q := l.find(inst, m.Question); q != nil && (!l.Cfg.PrivateChats || len(q.Copies) > 0) && !l.now().Before(m.Expires) {
+			// It was sent, and its file stayed: the state could not be
+			// saved, or with private_chats a missing copy never could be
+			// sent. No "expired" notice: it would not be true.
 			return nil
 		}
 		if len(m.Code) != 22 || !l.now().Before(m.Expires) {
@@ -421,6 +509,9 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			l.Log.Warn("a question expired before it could be sent, dropped", "instance", inst, "question", m.Question)
 			if inst == spool.SelfName {
 				return note("pullgate: a question about an update of pullgate expired before it could be sent. Send <code>/update</code> to ask again.")
+			}
+			if inst == spool.AddName {
+				return note("pullgate: a question about an add of an instance expired before it could be sent. Nothing was added. Send <code>/add</code> to ask again.")
 			}
 			if inst == spool.RebootName {
 				return note("pullgate: a question about a reboot of the host expired before it could be sent. Nothing was rebooted. Send <code>/reboot</code> to ask again.")
@@ -496,27 +587,31 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 		// the decision that counted.
 		delete(l.decidedBy, qkey(q))
 		q.Text = m.Text
-		return l.editAll(ctx, l.copies(q.MsgID, q.TextHash, q.Copies), m.Text)
+		return l.editAll(ctx, l.copies(q.MsgID, q.TextHash, q.Copies), m.Text, key)
 	case spool.KindReply:
 		var cs []Copy
 		if q := l.find(inst, m.Question); q != nil {
 			cs = l.copies(q.MsgID, q.TextHash, q.Copies)
 		}
-		if len(cs) > 0 {
-			// The reply goes where the question went.
+		byFlag := inst == spool.AddName || inst == spool.SelfName || inst == spool.RebootName
+		if len(cs) > 0 && !byFlag {
+			// The reply goes where the question went. A result of an add,
+			// an update or a reboot goes to the approvers who have the
+			// flag now: one who lost it, or was removed, after the
+			// question gets no result.
 			chats = nil
 			for _, c := range cs {
 				chats = append(chats, c.Chat)
 			}
 		}
-		return once(l.sendAll(ctx, chats, m.Text, nil, func(chat int64) int64 {
+		return deliver(m.Text, func(chat int64) int64 {
 			for _, c := range cs {
 				if c.Chat == chat {
 					return c.MsgID
 				}
 			}
 			return 0
-		}))
+		})
 	case spool.KindNotice:
 		return note(m.Text)
 	case spool.KindDrift:
@@ -530,10 +625,22 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			// reboot question (DESIGN.md section 33).
 			button = telegram.Button{Text: "Reboot now", CallbackData: RebootData}
 		}
-		cs, err := l.sendAll(ctx, chats, m.Text, []telegram.Button{button}, nil)
+		had := l.delivered[key]
+		missing := without(chats, had)
+		if len(had) > 0 && (len(missing) == 0 || !l.hasDrift(inst, had[0].MsgID)) {
+			// Every chat has it, or its button was tapped already on a
+			// copy: one tap per notice, so no new button.
+			return nil
+		}
+		cs, err := l.sendAll(ctx, missing, m.Text, []telegram.Button{button}, nil)
 		if len(cs) == 0 {
+			if len(had) > 0 && l.retryable(err) == nil {
+				return nil
+			}
 			return err
 		}
+		l.got(key, cs...)
+		cs = slices.Clone(l.delivered[key])
 		d := DriftNotice{Instance: inst, MsgID: cs[0].MsgID, Text: m.Text, TextHash: cs[0].TextHash, Expires: m.Expires, Approvers: m.Approvers}
 		if l.Cfg.PrivateChats {
 			d.Copies = cs
@@ -545,19 +652,63 @@ func (l *Listener) send(ctx context.Context, inst string, m spool.Message) error
 			}
 		}
 		l.st.Drift = append(keep, d)
-		l.Log.Info("drift notice sent", "instance", inst)
+		l.Log.Info("drift notice sent", "instance", inst, "copies", len(cs))
+		// As for a question: the copies that were sent count now, and the
+		// next round sends the missing ones.
+		if err := l.retryable(err); err != nil {
+			if serr := l.save(); serr != nil {
+				l.Log.Error("save the listener state", "err", serr)
+			}
+			return err
+		}
 		return nil
 	default:
 		return &telegram.APIError{Method: "outbox", Code: 400, Desc: "unknown kind"}
 	}
 }
 
+// stopGrace is how long the update in work may go on after a stop signal:
+// less than the 10 seconds that the agent of macOS waits.
+const stopGrace = 5 * time.Second
+
+var errStopped = errors.New("pullgate stopped, and Telegram did not answer in " + stopGrace.String())
+
+// outlive returns a context that ends d after parent ends, not at once.
+func outlive(parent context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancelCause(context.WithoutCancel(parent))
+	stop := context.AfterFunc(parent, func() {
+		t := time.NewTimer(d)
+		defer t.Stop()
+		select {
+		case <-t.C:
+			cancel(errStopped)
+		case <-ctx.Done():
+		}
+	})
+	return ctx, func() { stop(); cancel(nil) }
+}
+
+// cut reports whether a call failed only because pullgate stops, so that it
+// is no problem to log. The end of stopGrace is one, and so is an answer of
+// Telegram that refuses the call.
+func cut(ctx context.Context, err error) bool {
+	var ae *telegram.APIError
+	return ctx.Err() != nil && !errors.Is(context.Cause(ctx), errStopped) && !errors.As(err, &ae)
+}
+
 // Update handles one update: only a valid tap or /check of the owner
 // counts. An update with an ID below the offset was handled before and is
-// ignored.
+// ignored. A stop (a restart) in this moment does not cut it: the decision
+// is written and counts, so the approver must see that it was taken. After
+// a stop no update begins.
 func (l *Listener) Update(ctx context.Context, u telegram.Update) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if ctx.Err() != nil {
+		return // not handled: Telegram gives it again after the start
+	}
+	ctx, cancel := outlive(ctx, stopGrace)
+	defer cancel()
 	if slices.Contains(l.st.Seen, u.UpdateID) {
 		l.Log.Info("update ignored", "reason", "an update that was handled before", "update", u.UpdateID)
 		return
@@ -615,6 +766,11 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 		return
 	}
 	q.Code = "" // a second tap does nothing
+	// Save now: after a kill during the calls below, the same tap must not
+	// write a second decision (root would ignore it).
+	if err := l.save(); err != nil {
+		l.Log.Error("save the listener state", "err", err)
+	}
 	if l.decidedBy == nil {
 		l.decidedBy = map[string]string{}
 	}
@@ -634,9 +790,9 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 		note, answer = "Skipped"+by+".", "Skipped."
 	}
 	l.Log.Info("tap taken", "instance", q.Instance, "question", q.ID, "action", action, "approver", who.Name)
-	q.Text = q.Text + "\n\n<b>" + note + "</b>"
+	text := q.Text + "\n\n<b>" + note + "</b>"
 	// Every copy: the first tap wins, and no copy keeps its buttons.
-	if err := l.editAll(ctx, l.copies(q.MsgID, q.TextHash, q.Copies), q.Text); err != nil {
+	if err := l.editAll(ctx, l.copies(q.MsgID, q.TextHash, q.Copies), text, ""); err != nil {
 		l.Log.Warn("edit the question", "err", err)
 	}
 }
@@ -690,7 +846,7 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 	cs := l.copies(d.MsgID, d.TextHash, d.Copies)
 	l.dropDrift(d)
 	l.Log.Info("re-apply tap taken", "instance", inst)
-	if err := l.editAll(ctx, cs, text); err != nil {
+	if err := l.editAll(ctx, cs, text, ""); err != nil {
 		l.Log.Warn("edit the drift notice", "err", err)
 	}
 	return "Re-apply asked."
@@ -765,9 +921,11 @@ func (l *Listener) check(cq *telegram.CallbackQuery) (*Question, string, string)
 	switch {
 	case q.Instance == spool.SelfName && !l.commander(cq.From.ID):
 		return nil, "", "an update needs an approver with update = true"
+	case q.Instance == spool.AddName && !l.commander(cq.From.ID):
+		return nil, "", "an add needs an approver with update = true"
 	case q.Instance == spool.RebootName && !l.rebooter(cq.From.ID):
 		return nil, "", "a reboot needs an approver with reboot = true"
-	case q.Instance != spool.SelfName && q.Instance != spool.RebootName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
+	case q.Instance != spool.SelfName && q.Instance != spool.RebootName && q.Instance != spool.AddName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
 		return nil, "", "not an approver of this instance"
 	}
 	return q, action, ""
@@ -786,20 +944,22 @@ func firstWord(s string) string {
 
 // request writes a status or pause request. Like /check, the file holds
 // no data from the message but the command and the approver who sent it:
-// root checks the approver, reads its own state and acts.
+// root checks the approver, reads its own state and acts. With only one
+// instance, /pause, /resume and /ask_again without a name mean that one.
+// A name that is wrong is never replaced.
 func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botCommand) {
 	kind := c.Do
 	f := strings.Fields(m.Text)
 	var names []string
 	switch {
-	case (kind == spool.RequestStatus || kind == spool.RequestDoctor) && len(f) == 1:
+	case len(f) == 1 && (kind == spool.RequestStatus || kind == spool.RequestDoctor || len(l.Cfg.Instances) == 1):
 		names = slices.Clone(l.Cfg.Instances)
 	case len(f) >= 2 && slices.Contains(l.Cfg.Instances, f[1]) && (kind == spool.RequestPause || len(f) == 2):
 		names = []string{f[1]}
 	default:
 		l.Log.Info("message ignored", "reason", "bad "+kind+" arguments", "from", fromID(m))
 		use := "<code>/" + c.Name + "</code> or <code>/" + c.Name + " NAME</code>"
-		if kind != spool.RequestStatus && kind != spool.RequestDoctor {
+		if kind != spool.RequestStatus && kind != spool.RequestDoctor && len(l.Cfg.Instances) != 1 {
 			use = "<code>/" + c.Name + " NAME</code>"
 		}
 		l.sendReply(ctx, m, "Use "+use+". NAME is one of: "+html.EscapeString(strings.Join(l.Cfg.Instances, ", "))+".")
@@ -831,6 +991,14 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 			continue
 		}
 		l.lastCheck[key] = now
+		if kind == spool.RequestResume {
+			// A /pause after a /resume is a new one, also within the gap
+			// and from any sender: the safety stop must not be dropped.
+			// Its own count of new files still holds.
+			maps.DeleteFunc(l.lastCheck, func(k string, _ time.Time) bool {
+				return strings.HasPrefix(k, spool.RequestPause+":"+n+":")
+			})
+		}
 		ok = append(ok, n)
 	}
 	l.Log.Info(kind+" request taken", "instances", ok)
@@ -852,7 +1020,7 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 		text = append(text, fullText(full))
 	}
 	if len(failed) > 0 {
-		text = append(text, "Error: the request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check the journal of the listener, and that the host ran pullgate once for it.")
+		text = append(text, "Error: the request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check "+l.logName()+", and that the host ran pullgate once for it.")
 	}
 	l.sendReply(ctx, m, strings.Join(text, "\n"))
 }
@@ -928,6 +1096,22 @@ func (l *Listener) wake(inst string, from int64) bool {
 // stuck client or a long paste cannot make the bot fill the chat.
 const HintGap = time.Minute
 
+// logName names the log of the listener.
+func (l *Listener) logName() string {
+	if l.MacOS {
+		return "/Library/pullgate/log/agent.log"
+	}
+	return "the journal of the listener"
+}
+
+// system names the system for an answer about a command that it lacks.
+func (l *Listener) system() string {
+	if l.MacOS {
+		return "macOS"
+	}
+	return "Windows"
+}
+
 // helpText is the answer to /help. It holds no secret and nothing about
 // the host beyond the instance names, which every question shows too.
 func (l *Listener) helpText() string {
@@ -937,21 +1121,35 @@ func (l *Listener) helpText() string {
 	}
 	lines := []string{"<b>pullgate</b> commands:"}
 	for _, c := range commands {
-		if !l.NoUpdate || (c.Do != doUpdate && c.Do != doReboot) {
+		if !l.lacks(c.Do) {
 			lines = append(lines, c.Help...)
 		}
 	}
-	return strings.Join(append(lines,
+	host := []string{
+		"On the host, as root:",
+		"<code>pullgate status NAME</code>: the mode, the applied commit, the open question, paused or not",
+		"<code>pullgate status NAME --pause</code> and <code>--resume</code>: stop and start the instance",
+		"<code>pullgate status NAME --ask-again</code>: ask again about the newest commit of the branch",
+	}
+	if l.Windows {
+		host[0] = "On the PC, as an administrator, with <code>pullgate.exe</code> in <code>%ProgramData%\\pullgate</code>:"
+		host = append(host, "", "Not on Windows: "+html.EscapeString(WindowsMissing)+".")
+	}
+	if l.MacOS {
+		host[0] = "On the Mac, with <code>sudo /Library/pullgate/bin/pullgate</code> in place of <code>pullgate</code>:"
+		host = append(host, "", "Not on macOS: "+html.EscapeString(MacOSMissing)+".")
+	}
+	text := strings.Join(append(append(lines,
 		"",
 		"Instances: "+strings.Join(names, ", "),
 		"",
 		"A question has two buttons. <b>Apply</b> applies that one commit. <b>Skip</b> skips it; a newer commit is asked again (and the same one once more after <code>reask_after</code>, if the host config sets it).",
 		"",
-		"On the host, as root:",
-		"<code>pullgate status NAME</code>: the mode, the applied commit, the open question, paused or not",
-		"<code>pullgate status NAME --pause</code> and <code>--resume</code>: stop and start the instance",
-		"<code>pullgate status NAME --ask-again</code>: ask again about the newest commit of the branch",
-	), "\n")
+	), host...), "\n")
+	if l.Windows {
+		text = strings.ReplaceAll(text, "needs root", "needs an administrator")
+	}
+	return text
 }
 
 // command handles a message. Only a command of the fixed list from an
@@ -959,6 +1157,14 @@ func (l *Listener) helpText() string {
 // without a name goes to every instance: root leaves out each instance
 // whose approvers do not hold the sender (DESIGN.md section 30). The text of a message is never logged.
 func (l *Listener) command(ctx context.Context, m *telegram.Message) {
+	// First, before every check: all code below sees the text without the
+	// bot's own name.
+	bare, ours := l.withoutName(m.Text)
+	if !ours {
+		l.Log.Info("message ignored", "reason", "a command for another bot", "from", fromID(m))
+		return
+	}
+	m.Text = bare
 	if strings.HasPrefix(m.Text, SignedPrefix) {
 		l.signed(ctx, m)
 		return
@@ -983,9 +1189,9 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 		case !l.commander(m.From.ID):
 			// Root checks it again: an update needs update = true.
 			l.Log.Info("message ignored", "reason", "/update needs an approver with update = true", "from", fromID(m))
-			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> may send /update.")
+			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> may send <code>/update</code>.")
 		case l.NoUpdate:
-			l.sendReply(ctx, m, "Update the Windows agent on the host using the release installer.")
+			l.sendReply(ctx, m, "<code>/update</code> is not supported here. Update pullgate on the host with the release installer.")
 		default:
 			l.update(ctx, m)
 		}
@@ -993,15 +1199,40 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 	}
 	if why == doReboot {
 		switch {
+		case l.lacks(doReboot):
+			l.sendReply(ctx, m, "<code>/reboot</code> is not supported on "+l.system()+".")
 		case !l.rebooter(m.From.ID):
 			// Root checks it again: a reboot needs reboot = true.
 			l.Log.Info("message ignored", "reason", "/reboot needs an approver with reboot = true", "from", fromID(m))
-			l.sendReply(ctx, m, "Only an approver with <code>reboot = true</code> in listener.toml may send /reboot.")
-		case l.NoUpdate:
-			l.sendReply(ctx, m, "/reboot is not supported on Windows.")
+			l.sendReply(ctx, m, "Only an approver with <code>reboot = true</code> in listener.toml may send <code>/reboot</code>.")
 		default:
 			l.reboot(ctx, m)
 		}
+		return
+	}
+	if why == doAdd {
+		switch {
+		case l.lacks(doAdd):
+			l.sendReply(ctx, m, "<code>/add</code> is not supported on "+l.system()+".")
+		case !l.commander(m.From.ID):
+			// Root checks it again: an add needs update = true.
+			l.Log.Info("message ignored", "reason", "/add needs an approver with update = true", "from", fromID(m))
+			l.sendReply(ctx, m, "Only an approver with <code>update = true</code> in listener.toml may send <code>/add</code>.")
+		case m.Text != "/add" && !l.Cfg.Add.Telegram:
+			// With the opt-in off, the fields of an add never come
+			// from a message: root writes the request on the host
+			// (DESIGN.md section 34).
+			l.Log.Info("message ignored", "reason", "/add with words, and [add] telegram is off", "from", fromID(m))
+			l.sendReply(ctx, m, addNoFields)
+		case m.Text != "/add":
+			l.addFields(ctx, m)
+		default:
+			l.add(ctx, m)
+		}
+		return
+	}
+	if why == doHost {
+		l.host(ctx, m)
 		return
 	}
 	if c != nil && why == c.Do && why != doCheck {
@@ -1064,7 +1295,7 @@ func (l *Listener) command(ctx context.Context, m *telegram.Message) {
 		text = append(text, fullText(full))
 	}
 	if len(failed) > 0 {
-		text = append(text, "Error: the check request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check the journal of the listener, and that the host ran pullgate once for it.")
+		text = append(text, "Error: the check request for <b>"+html.EscapeString(strings.Join(failed, ", "))+"</b> was not saved. Check "+l.logName()+", and that the host ran pullgate once for it.")
 	}
 	l.sendReply(ctx, m, strings.Join(text, "\n"))
 }
@@ -1083,7 +1314,8 @@ func (l *Listener) checkNames(m *telegram.Message) ([]string, string, bool, *bot
 	}
 	c := lookup(m.Text)
 	if c == nil && strings.HasPrefix(m.Text, "/check") {
-		// "/check@otherbot", "/checkx": the owner gets the usage text.
+		// "/checkx", and "/check@NAME" while the bot's own name is not
+		// known: the owner gets the usage text.
 		c = lookup("/check")
 	}
 	switch {
@@ -1165,7 +1397,15 @@ func (l *Listener) update(ctx context.Context, m *telegram.Message) {
 	}
 	if err := l.dirs(spool.SelfName).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
 		l.Log.Error("write the update request", "err", err)
-		l.sendReply(ctx, m, "Error: the /update request was not saved. pullgate-update.service makes its directory on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-update.timer pullgate-update.path</code> and <code>systemctl start pullgate-update.service</code>, then send /update again.")
+		if l.Windows {
+			l.sendReply(ctx, m, "Error: the <code>/update</code> request was not saved. Fix: on the PC, as an administrator, run <code>pullgate doctor</code>, restart the task <code>pullgate</code>, then send <code>/update</code> again.")
+			return
+		}
+		if l.MacOS {
+			l.sendReply(ctx, m, "Error: the <code>/update</code> request was not saved. Fix: on the Mac, run <code>sudo /Library/pullgate/bin/pullgate doctor</code>, then send <code>/update</code> again.")
+			return
+		}
+		l.sendReply(ctx, m, "Error: the <code>/update</code> request was not saved. pullgate-update.service makes its directory on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-update.timer pullgate-update.path</code> and <code>systemctl start pullgate-update.service</code>, then send <code>/update</code> again.")
 		return
 	}
 	l.lastCheck[spool.SelfName] = now
@@ -1200,9 +1440,120 @@ func (l *Listener) reboot(ctx context.Context, m *telegram.Message) {
 	l.sendReply(ctx, m, "Asking the host about a reboot…")
 }
 
+// host writes the request of /host (DESIGN.md section 32). Like the others,
+// it holds nothing from the message. Root answers with the last result of
+// the host check, which the listener cannot read. The limits are those of
+// /status.
+func (l *Listener) host(ctx context.Context, m *telegram.Message) {
+	if l.lacks(doHost) {
+		l.sendReply(ctx, m, "/host is not supported on "+l.system()+".")
+		return
+	}
+	if l.Cfg.HostCheck == nil {
+		// Root makes and reads the spool folder _host only then.
+		l.sendReply(ctx, m, "This channel has no host check: listener.toml has no <code>[host_check]</code> table, or this is not the first <code>[[channel]]</code> of that file. After an edit of listener.toml, restart the listener. On the host, as root: <code>pullgate status --host</code>")
+		return
+	}
+	if l.lastCheck == nil {
+		l.lastCheck = map[string]time.Time{}
+	}
+	from := strconv.FormatInt(m.From.ID, 10)
+	now, key := l.now(), spool.HostName+":"+from
+	d := l.dirs(spool.HostName)
+	switch g := now.Sub(l.lastCheck[key]); {
+	case g < RequestGap && g > -RequestGap:
+		l.Log.Info("message ignored", "reason", "a second /host within a minute", "from", fromID(m))
+		l.sendReply(ctx, m, "The host check was asked less than a minute ago. Wait for its answer.")
+		return
+	case !d.Pending(spool.CheckFile) && !l.wake(spool.HostName, m.From.ID):
+		l.sendReply(ctx, m, "Not sent. There were too many requests in the last minute. Send it again in a minute.")
+		return
+	}
+	if err := d.WriteCheck(from); err != nil {
+		l.Log.Error("write the request of /host", "err", err)
+		l.sendReply(ctx, m, "Error: the /host request was not saved. Fix: on the host, as root, run <code>systemctl enable --now pullgate-host-status.path</code> and <code>systemctl restart pullgate-listen.service</code>, then send /host again.")
+		return
+	}
+	l.lastCheck[key] = now
+	l.Log.Info("host request taken", "from", fromID(m))
+	l.sendReply(ctx, m, "Asking for the last result of the host check… (The host answers at most once a minute.)")
+}
+
+// addNoFields is the reply to /add with words after it, when the opt-in
+// [add] telegram is off.
+const addNoFields = "An add takes no fields from a message on this host: <code>[add] telegram</code> is off. Root writes the request on the host, in <code>/etc/pullgate/add/NAME.toml</code>; then send <code>/add</code> alone, and a question shows the checked recipe before anything is added. To allow <code>/add</code> with fields, root sets <code>[add] telegram = true</code> and <code>telegram_allow</code> in listener.toml (DESIGN.md section 34)."
+
+// addFieldsForm is the reply to /add with words that are not key =
+// value lines on the lines after /add.
+const addFieldsForm = "Not sent: put the fields on the lines after <code>/add</code>, one <code>key = value</code> per line, as in a request file: <code>name</code>, <code>recipe</code>, <code>sha256</code>, <code>repo</code>, and the optional <code>recipe_instance</code>, <code>signer_workflow</code>, <code>branch</code> and <code>repo_dir</code>."
+
+// addFields writes the request of /add with fields (the opt-in [add]
+// telegram, DESIGN.md section 34): the lines after /add, as they came,
+// and the approver's ID. The listener checks only the form and the size;
+// root checks the opt-in, the approver, telegram_allow and every field
+// with the parser of a request file.
+func (l *Listener) addFields(ctx context.Context, m *telegram.Message) {
+	body, ok := strings.CutPrefix(m.Text, "/add\n")
+	switch {
+	case !ok || strings.TrimSpace(body) == "":
+		l.Log.Info("message ignored", "reason", "/add with words that are not fields", "from", fromID(m))
+		l.sendReply(ctx, m, addFieldsForm)
+		return
+	case len(body) > spool.MaxAddRequestBody:
+		l.Log.Info("message ignored", "reason", "/add with fields that are too large", "from", fromID(m))
+		l.sendReply(ctx, m, "Not sent: the fields are larger than "+strconv.Itoa(spool.MaxAddRequestBody)+" bytes, the most of a request file.")
+		return
+	}
+	if l.lastCheck == nil {
+		l.lastCheck = map[string]time.Time{}
+	}
+	now := l.now()
+	if d := now.Sub(l.lastCheck[spool.AddName]); d < CheckGap && d > -CheckGap {
+		l.Log.Info("message ignored", "reason", "a second /add within a few seconds", "from", fromID(m))
+		l.sendReply(ctx, m, "An <code>/add</code> was sent a few seconds ago. Wait for its answer.")
+		return
+	}
+	err := l.dirs(spool.AddName).WriteAddRequest(strconv.FormatInt(m.From.ID, 10), body)
+	switch {
+	case errors.Is(err, spool.ErrAddWaiting):
+		l.sendReply(ctx, m, "Not sent: an <code>/add</code> with fields waits for root already. Wait for its answer.")
+		return
+	case err != nil:
+		l.Log.Error("write the add request", "err", err)
+		l.sendReply(ctx, m, "Error: the <code>/add</code> request was not saved. pullgate-add.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-add.timer pullgate-add.path</code> and <code>systemctl start pullgate-add.service</code>, then send <code>/add</code> again.")
+		return
+	}
+	l.lastCheck[spool.AddName] = now
+	l.Log.Info("add request with fields taken", "from", fromID(m), "bytes", len(body))
+	l.sendReply(ctx, m, "Sent to root. Root checks the fields and the recipe; then a question shows what Apply adds.")
+}
+
+// add writes the request of /add (DESIGN.md section 34): the fixed
+// command "add" and the approver's ID, nothing from the message. Root
+// looks at its own request files and asks; the listener adds nothing.
+func (l *Listener) add(ctx context.Context, m *telegram.Message) {
+	if l.lastCheck == nil {
+		l.lastCheck = map[string]time.Time{}
+	}
+	now := l.now()
+	if d := now.Sub(l.lastCheck[spool.AddName]); d < CheckGap && d > -CheckGap {
+		l.Log.Info("message ignored", "reason", "a second /add within a few seconds", "from", fromID(m))
+		l.sendReply(ctx, m, "A look for add requests was asked a few seconds ago. Wait for its answer.")
+		return
+	}
+	if err := l.dirs(spool.AddName).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
+		l.Log.Error("write the add request", "err", err)
+		l.sendReply(ctx, m, "Error: the <code>/add</code> request was not saved. pullgate-add.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-add.timer pullgate-add.path</code> and <code>systemctl start pullgate-add.service</code>, then send <code>/add</code> again.")
+		return
+	}
+	l.lastCheck[spool.AddName] = now
+	l.Log.Info("add request taken", "from", fromID(m))
+	l.sendReply(ctx, m, "Looking for add requests on the host…")
+}
+
 // rebootNotSaved is the reply when the request of /reboot cannot be
 // written.
-const rebootNotSaved = "Error: the /reboot request was not saved. pullgate-reboot.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-reboot.timer pullgate-reboot.path</code> and <code>systemctl start pullgate-reboot.service</code>, then send /reboot again."
+const rebootNotSaved = "Error: the <code>/reboot</code> request was not saved. pullgate-reboot.service makes its folder on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-reboot.timer pullgate-reboot.path</code> and <code>systemctl start pullgate-reboot.service</code>, then send <code>/reboot</code> again."
 
 // rebootTap handles a tap on "Reboot now" of the notice "A reboot is
 // needed". With the checks of a question tap, it writes the same request
@@ -1212,7 +1563,7 @@ func (l *Listener) rebootTap(ctx context.Context, cq *telegram.CallbackQuery) st
 	var d *DriftNotice
 	why := ""
 	switch {
-	case l.NoUpdate:
+	case l.lacks(doReboot):
 		why = "/reboot is not supported here"
 	case !l.rebooter(cq.From.ID):
 		why = "a reboot needs an approver with reboot = true"
@@ -1250,7 +1601,7 @@ func (l *Listener) rebootTap(ctx context.Context, cq *telegram.CallbackQuery) st
 	cs := l.copies(d.MsgID, d.TextHash, d.Copies)
 	l.dropDrift(d)
 	l.Log.Info("reboot request taken", "from", cq.From.ID, "via", "notice")
-	if err := l.editAll(ctx, cs, text); err != nil {
+	if err := l.editAll(ctx, cs, text, ""); err != nil {
 		l.Log.Warn("edit the reboot notice", "err", err)
 	}
 	return "Reboot asked."

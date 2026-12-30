@@ -41,6 +41,11 @@
 #    sink-http receiver on 127.0.0.1 with good signatures, delivered by
 #    pullgate-deliver@ as the user pullgate-sink, who cannot read root's
 #    queue or state.
+#    8e. With --update-to: a host with no /usr/bin/gh. The install.sh of
+#    the binary under test (its pin of gh moved to a fake gh tarball on
+#    the fake GitHub) downloads the pinned gh, checks its SHA-256 and
+#    keeps it in /usr/local/lib/pullgate/gh; then pullgate recipe fetch
+#    with no --gh checks a recipe with the kept gh, and doctor names it.
 #    8d. pullgate-boot@.service passes systemd-analyze verify, can be
 #    enabled, does nothing without a staged apply or without a reboot,
 #    and runs health and ends the apply after a boot (a state with
@@ -51,6 +56,19 @@
 # 11. /doctor from Telegram.
 # 12. A manager instance (bootstrap --manager) adds an instance from a
 #    commit of a host repo and a tap, and the new instance asks.
+# 13. /add (DESIGN.md section 34): a request file of root, the question
+#    with the checked recipe, a tap, and the new instance is enabled and
+#    passes doctor. Then /add with fields from the fake chat: refused
+#    while [add] telegram is off, asked with the Telegram line and added
+#    when it is on. Then a request with replace = true: an instance with
+#    its own apply script moves to the recipe with a tap.
+# 14. Another channel than Telegram (DESIGN.md section 30): only files of
+#    /etc/pullgate change (the catalog, the secret, listener.toml), and
+#    fakeroom.py runs as the first channel under pullgate-listen.service.
+#    The question, the choice and the report go through it; it runs as
+#    the user pullgate and cannot read root's files; a choice of a
+#    stranger, or without the key of the room, applies nothing; and with
+#    a changed plugin file the run fails and nothing is applied.
 # After each loop, every message root wrote must have been read and sent
 # by the listener: the outbox is empty, and the listener logged no error
 # and no warning.
@@ -181,7 +199,11 @@ unit_quiet() {
 	if ! journalctl --no-pager -o cat -u "$1" | grep -q 'level=INFO'; then
 		err "$1: no log line found in the journal, so its errors cannot be checked"
 	fi
-	if journalctl --no-pager -o cat -u "$1" | grep -E 'level=(ERROR|WARN)'; then
+	# 0.21.1 and older log a call that a restart cut as a warning
+	# (code6x/pullgate#302), and --installed starts with such a release.
+	cut='no such line'
+	[ -z "$installed" ] || cut='level=WARN .*: terminated signal received"'
+	if journalctl --no-pager -o cat -u "$1" | grep -E 'level=(ERROR|WARN)' | grep -v "$cut"; then
 		err "$1 logged an error or a warning (above)"
 	fi
 }
@@ -397,6 +419,7 @@ if grep -q '^fail' "\$PULLGATE_TREE/policy.toml"; then
 fi
 install -m 0644 "\$PULLGATE_TREE/policy.toml" /var/lib/pullgate-loop/policy.toml
 printf '%s\n' "\$PULLGATE_SHA" >/var/lib/pullgate-loop/applied-sha
+printf '%s\n' "\$PULLGATE_SHA" >"/var/lib/pullgate-loop/applied-sha.\$PULLGATE_INSTANCE"
 # The split form of a recipe update (DESIGN.md section 21): fetch the new
 # version, then use it. It counts from the next run.
 if [ -f "\$PULLGATE_TREE/recipe-version" ]; then
@@ -438,6 +461,9 @@ cleanup() {
 	rm -rf "$work"
 	if [ -f /usr/bin/curl.full-loop ]; then
 		mv -f /usr/bin/curl.full-loop /usr/bin/curl
+	fi
+	if [ -f /usr/bin/gh.full-loop ]; then
+		mv -f /usr/bin/gh.full-loop /usr/bin/gh
 	fi
 }
 trap cleanup EXIT
@@ -813,6 +839,72 @@ urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % s
 	listener_read_all "after /update"
 fi
 
+if [ -n "$update_to" ]; then
+	step "8e. No /usr/bin/gh: install.sh keeps the pinned gh, and recipe fetch uses it"
+	if [ -e /usr/bin/gh ] || [ -L /usr/bin/gh ]; then
+		mv -f /usr/bin/gh /usr/bin/gh.full-loop
+	fi
+	ghv="$(sed -n 's/^gh_version=//p' "$top/install.sh")"
+	[ -n "$ghv" ] || die "install.sh pins no gh_version"
+	# The pinned gh in its tarball, as the cli/cli release has it: a fake
+	# that checks the recipe as recipe-gh does, and a release of pullgate
+	# as the gh of /update does.
+	ghstage="$(mktemp -d)"
+	install -d -m 0755 "$ghstage/gh_${ghv}_linux_$arch/bin"
+	cat >"$ghstage/gh_${ghv}_linux_$arch/bin/gh" <<FAKE
+#!/bin/sh
+case " \$* " in
+*" --repo example-org/example-recipe "*)
+	echo "pinned \$0 \$*" >>"$out/gh-calls"
+	exec "$rgh" "\$@"
+	;;
+esac
+exec "$lib/gh" "\$@"
+FAKE
+	chmod 0755 "$ghstage/gh_${ghv}_linux_$arch/bin/gh"
+	ghdl="$web/github.com/cli/cli/releases/download/v$ghv"
+	install -d -m 0755 "$ghdl"
+	tar --owner=0 --group=0 --numeric-owner -C "$ghstage" -czf "$ghdl/gh_${ghv}_linux_$arch.tar.gz" "gh_${ghv}_linux_$arch"
+	rm -rf "$ghstage"
+	ghsum="$(sha256sum <"$ghdl/gh_${ghv}_linux_$arch.tar.gz")"
+	ghsum="${ghsum%% *}"
+	# The install.sh of the binary under test, with only its pin of gh
+	# moved to the fake tarball. It installs pullgate (the same build
+	# again, so the running units are not changed) as root, on a host
+	# with no /usr/bin/gh, checked by the installed pullgate.
+	sed "s/^gh_sha256_$arch=.*/gh_sha256_$arch=$ghsum/" "$top/install.sh" >"$work/install-fake-gh.sh"
+	env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh "$work/install-fake-gh.sh" --reinstall --version "$new_v" --verify-with-installed >"$out/install-keep.log" 2>&1 ||
+		{ cat "$out/install-keep.log"; die "install.sh failed on a host with no /usr/bin/gh"; }
+	cmp -s "$update_to" /usr/local/bin/pullgate || err "install.sh did not install the build under test again"
+	kept="/usr/local/lib/pullgate/gh/$ghv/gh"
+	if [ ! -f "$kept" ] || [ -L "$kept" ]; then
+		cat "$out/install-keep.log"
+		die "install.sh did not keep the pinned gh at $kept"
+	fi
+	[ "$(stat -c '%U %a' "$kept")" = "root 755" ] || err "the kept gh is $(stat -c '%U %a' "$kept"), want root 755"
+	[ "$(cat "/usr/local/lib/pullgate/gh/$ghv/gh.sha256")" = "$(sha256sum <"$kept" | cut -d ' ' -f 1)" ] || err "gh.sha256 is not the SHA-256 of the kept gh"
+	# A check, as /update runs it, uses the kept copy, and downloads no gh.
+	env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin sh "$work/install-fake-gh.sh" --check-only --reinstall --version "$new_v" --verify-with-installed >"$out/install-keep2.log" 2>&1 ||
+		{ cat "$out/install-keep2.log"; die "the second install.sh --check-only failed"; }
+	grep -q -F "Using the kept pinned gh" "$out/install-keep2.log" || { cat "$out/install-keep2.log"; err "the second check did not use the kept gh"; }
+	if grep -q -F "Downloading gh" "$out/install-keep2.log"; then
+		err "the second check downloaded gh again"
+	fi
+	# recipe fetch with no --gh: the kept gh checks the recipe.
+	install -d -m 0700 /root/pullgate-nogh-recipes
+	pullgate recipe fetch "$recipe_url" --dir /root/pullgate-nogh-recipes >"$out/fetch-nogh.log" 2>&1 ||
+		{ cat "$out/fetch-nogh.log"; die "pullgate recipe fetch with no --gh failed on a host with no /usr/bin/gh"; }
+	grep -q -F "Checking with the pinned gh $ghv that install.sh keeps at $kept" "$out/fetch-nogh.log" ||
+		{ cat "$out/fetch-nogh.log"; err "recipe fetch did not say that it uses the kept gh"; }
+	grep -q -F "pinned $kept attestation verify" "$out/gh-calls" || err "the kept gh did not check the recipe"
+	pullgate doctor >"$out/doctor-nogh.log" 2>&1 || true
+	grep -q -F "with the pinned gh $ghv that install.sh keeps at $kept" "$out/doctor-nogh.log" ||
+		{ cat "$out/doctor-nogh.log"; err "doctor does not name the kept gh"; }
+	if [ -f /usr/bin/gh.full-loop ]; then
+		mv -f /usr/bin/gh.full-loop /usr/bin/gh
+	fi
+fi
+
 # The drift report needs the binary under test and its units: a published
 # release may be older than pullgate drift. So it runs after /update.
 if [ -n "$installed" ] && [ -z "$update_to" ]; then
@@ -969,6 +1061,15 @@ EOF
 		err "the host check logged an error (above)"
 	fi
 	pullgate status --host
+	# /host from Telegram: the path unit starts the answer (section 32).
+	systemctl is-active --quiet pullgate-host-status.path || err "pullgate-host-status.path is not active"
+	python3 -I -c 'import json, sys, urllib.request
+urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % sys.argv[1], data=json.dumps({"text": sys.argv[2]}).encode(), method="POST"), timeout=5)' "$port" /host
+	if ! wait_text "timer: every 1h" 60; then
+		journalctl --no-pager -o cat -u pullgate-host-status.service -u pullgate-listen.service | tail -n 40 || true
+		err "no answer to /host reached the fake Telegram"
+	fi
+	want /var/lib/pullgate/_host/answered-at "root root 600"
 	cp -p "$out/listener-before-host-check" /etc/pullgate/listener.toml
 	systemctl restart pullgate-listen.service || err "the listener did not restart"
 	listener_read_all "after the host check"
@@ -1004,6 +1105,12 @@ EOF
 	listener_polls
 	systemctl is-enabled --quiet pullgate-reboot.path || err "pullgate-reboot.path is not enabled"
 	systemctl is-enabled --quiet pullgate-reboot.timer || err "pullgate-reboot.timer is not enabled"
+	# The units of /add (DESIGN.md section 34) are new units too. With no
+	# request in /etc/pullgate/add, a run asks nothing and ends well.
+	systemctl is-enabled --quiet pullgate-add.path || err "pullgate-add.path is not enabled"
+	systemctl is-enabled --quiet pullgate-add.timer || err "pullgate-add.timer is not enabled"
+	systemctl start pullgate-add.service || err "pullgate-add.service failed with no request"
+	[ -d /var/lib/pullgate/_add ] || err "pullgate add made no state folder"
 	# One run makes the folders of /reboot, as the timer does after a boot.
 	systemctl start pullgate-reboot.service || err "pullgate-reboot.service failed before /reboot"
 	python3 -I -c 'import json, sys, urllib.request
@@ -1121,10 +1228,14 @@ else
 			err "pullgate-boot@$name.service did not log result=$1: $(journalctl --no-pager -o cat -u "pullgate-boot@$name.service" --since "$since" | tail -n 5)"
 	}
 	# stage BOOT_ID: the phase boot of the applied commit, as apply
-	# writes it after exit 10.
+	# writes it after exit 10. It takes the lock of the instance, as every
+	# pullgate command does: a run of the timer at the same time would
+	# write its own state over this one.
 	stage() {
-		python3 -I -c 'import json, sys
+		timeout 120 python3 -I -c 'import fcntl, json, os, sys
 p, boot = sys.argv[1], sys.argv[2]
+lock = open(os.path.join(os.path.dirname(p), "lock"), "r+")
+fcntl.flock(lock, fcntl.LOCK_EX)
 with open(p) as f:
     st = json.load(f)
 st["in_progress"] = {"phase": "boot", "sha": st["applied"], "old_sha": "", "started": "2026-01-01T00:00:00Z", "boot_id": boot, "staged": "2026-01-01T00:00:00Z"}
@@ -1312,6 +1423,410 @@ done
 pullgate status "$mgr"
 pullgate status "$app"
 rm -rf "$hwork"
+
+# /add needs the binary under test and its units, and the kept pinned gh
+# of 8e: pullgate add checks a recipe with the gh of the host, and the
+# fake recipe passes only the fake gh.
+if [ -z "$update_to" ]; then
+	step "13. /add: skipped, it needs the kept gh of step 8e. Use --update-to"
+else
+	step "13. /add: a request of root, a tap, and the new instance; then /add with fields (the opt-in)"
+	# As in 8e: no /usr/bin/gh, so the kept pinned gh (the fake) checks.
+	if [ -e /usr/bin/gh ] || [ -L /usr/bin/gh ]; then
+		mv -f /usr/bin/gh /usr/bin/gh.full-loop
+	fi
+	gh_before="$(grep -c -F 'attestation verify' "$out/gh-calls" || true)"
+	# say TEXT: the fake owner sends TEXT.
+	say() {
+		python3 -I -c 'import json, sys, urllib.request
+urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:%s/test/say" % sys.argv[1], data=json.dumps({"text": sys.argv[2]}).encode(), method="POST"), timeout=5)' "$port" "$1"
+	}
+	# added APP: wait until /add added APP, then check its units and
+	# that its doctor passes.
+	added() {
+		if ! wait_text "<b>$1</b> is added" 240; then
+			journalctl --no-pager -o cat -u pullgate-add.service | tail -n 60 || true
+			pullgate status --add || true
+			die "/add did not add $1"
+		fi
+		grep -q "^instances = .*\"$1\"" /etc/pullgate/listener.toml || err "listener.toml does not list $1"
+		[ -f "/etc/pullgate/$1.recipe" ] || err "$1 has no recipe record"
+		systemctl is-enabled --quiet "pullgate-run@$1.timer" || err "the units of $1 are not enabled"
+		pullgate doctor "$1" >"$out/doctor-$1" 2>&1 || {
+			cat "$out/doctor-$1"
+			err "pullgate doctor $1 failed after /add"
+		}
+	}
+	rsum="$(cut -d ' ' -f 1 "$rweb/example-org/example-recipe/releases/download/v1.0.0/SHA256SUMS")"
+	add_repo="$src/add.git"
+	git init -q --bare "$add_repo"
+	git -C "$add_repo" symbolic-ref HEAD refs/heads/main
+	awork="$(mktemp -d)"
+	git -C "$awork" init -q
+	git -C "$awork" checkout -q -b main
+	printf 'a = 1\n' >"$awork/policy.toml"
+	git -C "$awork" add -A
+	git -C "$awork" -c user.name=test -c user.email=test@example.com commit -q -m 'the data of the added instances'
+	git -C "$awork" push -q "$add_repo" main
+	# The second add needs a repo of its own: a repo and folder that
+	# another instance uses is taken.
+	add_repo2="$src/add2.git"
+	git init -q --bare "$add_repo2"
+	git -C "$add_repo2" symbolic-ref HEAD refs/heads/main
+	git -C "$awork" push -q "$add_repo2" main
+	rm -rf "$awork"
+	cp -p /etc/pullgate/listener.toml "$out/listener-before-add"
+	# The recipe is on the fake release server on 127.0.0.1: only
+	# test_server allows that.
+	printf '\n[add]\ntest_server = true\n' >>/etc/pullgate/listener.toml
+	# 13a. A request file of root. The path unit starts pullgate add; the
+	# fake owner taps Apply on the question.
+	install -d -m 0700 /etc/pullgate/add
+	# First a request that is not root's: it is not used.
+	printf 'name = "example-other"\nrecipe = "%s"\nsha256 = "%s"\nrepo = "%s"\n' "$recipe_url" "$rsum" "$add_repo" >"$out/example-other.toml"
+	install -o nobody -m 0600 "$out/example-other.toml" /etc/pullgate/add/example-other.toml
+	systemctl start pullgate-add.service || err "pullgate-add.service failed on a request that is not root's"
+	journalctl --sync || true
+	journalctl --no-pager -o cat -u pullgate-add.service | grep -F "example-other.toml" | grep -q -F "is owned by uid" || err "a request that is not root's was not refused"
+	if pullgate status --add | grep -q -F "example-other"; then
+		err "a request that is not root's was looked at"
+	fi
+	rm -f /etc/pullgate/add/example-other.toml
+	cat >/etc/pullgate/add/example-file.toml.new <<EOF
+name = "example-file"
+recipe = "$recipe_url"
+sha256 = "$rsum"
+recipe_instance = "$name"
+repo = "$add_repo"
+EOF
+	chmod 0600 /etc/pullgate/add/example-file.toml.new
+	mv /etc/pullgate/add/example-file.toml.new /etc/pullgate/add/example-file.toml
+	if ! wait_text "add <b>example-file</b>: example-org/example-recipe v1.0.0 (its setup and apply run as root)" 120; then
+		journalctl --no-pager -o cat -u pullgate-add.path -u pullgate-add.service | tail -n 40 || true
+		die "no add question reached the fake Telegram"
+	fi
+	q="$(grep -F "add <b>example-file</b>" "$texts")"
+	printf '%s\n' "$q" | grep -q -F "$rsum" || err "the add question does not show the SHA-256"
+	printf '%s\n' "$q" | grep -q -F "verify-gh passed" || err "the add question does not show the verifier result"
+	[ "$(grep -c -F 'attestation verify' "$out/gh-calls" || true)" -gt "$gh_before" ] || err "the kept gh did not check the recipe of the add"
+	printf '%s\n' "$q" | grep -q -F "A local repo: no deploy key." || err "the add question does not say what key it uses"
+	if printf '%s\n' "$q" | grep -q -F "asked from the chat"; then
+		err "a request of root is shown as from the chat"
+	fi
+	added example-file
+	[ -f /etc/pullgate/add/example-file.toml.done ] || err "the done request was not marked done"
+	pullgate status --add | grep -q "example-file" || err "pullgate status --add does not show the add"
+	# 13b. The opt-in: /add with fields. Off first: refused with the
+	# fixed line, and nothing is asked.
+	listener_polls
+	systemctl restart pullgate-listen.service || err "the listener did not restart with [add]"
+	listener_polls
+	fields="$(printf '/add\nname = "example-chat"\nrecipe = "%s"\nsha256 = "%s"\nrecipe_instance = "%s"\nrepo = "%s"' "$recipe_url" "$rsum" "$name" "$add_repo2")"
+	say "$fields"
+	wait_text "telegram</code> is off" 60 || err "/add with fields was not refused with the opt-in off"
+	if [ -e /etc/pullgate/example-chat.toml ]; then
+		err "/add with fields added an instance with the opt-in off"
+	fi
+	# The add wrote listener.toml again, with [add] before other tables:
+	# the lines go into [add], not at the end.
+	sed -i '/^\[add\]$/a telegram = true' /etc/pullgate/listener.toml
+	sed -i '/^\[add\]$/a telegram_allow = [{ repo = "example-org/example-recipe" }]' /etc/pullgate/listener.toml
+	grep -q '^telegram = true$' /etc/pullgate/listener.toml || die "the opt-in is not in listener.toml"
+	listener_polls
+	systemctl restart pullgate-listen.service || err "the listener did not restart with [add] telegram"
+	listener_polls
+	say "$fields"
+	if ! wait_text "add <b>example-chat</b>: example-org/example-recipe v1.0.0" 120; then
+		journalctl --no-pager -o cat -u pullgate-add.service -u pullgate-listen.service | tail -n 40 || true
+		die "no add question for /add with fields reached the fake Telegram"
+	fi
+	grep -F "add <b>example-chat</b>" "$texts" | grep -q -F "⚠ asked from the chat" || err "the question of /add with fields has no chat line"
+	added example-chat
+	# 13c. replace = true: an instance with its own apply script moves to
+	# the recipe. First the instance, set up by hand, with one applied
+	# commit.
+	# hand_applied SHA: wait until example-hand has applied SHA.
+	hand_applied() {
+		i=0
+		until pullgate status example-hand | grep -q "^applied: *$1"; do
+			systemctl start pullgate-run@example-hand.service || err "pullgate-run@example-hand.service failed"
+			i=$((i + 1))
+			[ "$i" -lt 60 ] || {
+				journalctl --no-pager -o cat -u pullgate-run@example-hand.service -u pullgate-apply@example-hand.service | tail -n 60 || true
+				pullgate status example-hand || true
+				die "example-hand did not apply $1"
+			}
+			sleep 2
+		done
+	}
+	add_repo3="$src/add3.git"
+	git init -q --bare "$add_repo3"
+	git -C "$add_repo3" symbolic-ref HEAD refs/heads/main
+	awork="$(mktemp -d)"
+	git clone -q "$add_repo" "$awork"
+	git -C "$awork" push -q "$add_repo3" main
+	cat >"$lib/hand-apply.sh" <<'EOF'
+#!/bin/sh
+set -eu
+printf '%s\n' "$PULLGATE_SHA" >/var/lib/pullgate-loop/hand-applied
+EOF
+	chmod 0755 "$lib/hand-apply.sh"
+	pullgate bootstrap --add --instance example-hand --repo "$add_repo3" --apply "$lib/hand-apply.sh" || die "bootstrap --add of example-hand failed"
+	hand1="$(git -C "$awork" rev-parse HEAD)"
+	hand_applied "$hand1"
+	[ "$(cat /var/lib/pullgate-loop/hand-applied)" = "$hand1" ] || err "the script of example-hand did not run"
+	cp -p /etc/pullgate/example-hand.toml "$out/example-hand.toml"
+	cat >/etc/pullgate/add/example-hand.toml.new <<EOF
+name = "example-hand"
+recipe = "$recipe_url"
+sha256 = "$rsum"
+recipe_instance = "$name"
+repo = "$add_repo3"
+replace = true
+EOF
+	chmod 0600 /etc/pullgate/add/example-hand.toml.new
+	mv /etc/pullgate/add/example-hand.toml.new /etc/pullgate/add/example-hand.toml
+	if ! wait_text "<b>example-hand</b> is replaced" 300; then
+		journalctl --no-pager -o cat -u pullgate-add.path -u pullgate-add.service | tail -n 60 || true
+		pullgate status --add || true
+		die "/add did not replace example-hand"
+	fi
+	q="$(grep -F "replace <b>example-hand</b>: example-org/example-recipe v1.0.0 (its setup and apply run as root)" "$texts")" || err "the question of the replace is not there"
+	printf '%s\n' "$q" | grep -q -F "$lib/hand-apply.sh" || err "the question of the replace does not show the old apply"
+	grep -q "^ *apply = .*/example-org/example-recipe/1.0.0/apply.sh" /etc/pullgate/example-hand.toml || err "example-hand does not run the apply of the recipe"
+	[ -f /etc/pullgate/example-hand.recipe ] || err "example-hand has no recipe record"
+	cat /etc/pullgate/example-hand.toml.bak-* | cmp - "$out/example-hand.toml" || err "the copy of the old config is not the old config"
+	grep -q '^PULLGATE_INSTANCE=example-hand$' /var/lib/pullgate-loop/setup-env || err "the setup of the recipe did not run for example-hand"
+	[ -f /etc/pullgate/add/example-hand.toml.done ] || err "the request of the replace was not marked done"
+	pullgate status example-hand | grep -q "^applied: *$hand1" || err "the replace lost what example-hand had applied"
+	pullgate doctor example-hand >"$out/doctor-hand" 2>&1 || {
+		cat "$out/doctor-hand"
+		err "pullgate doctor example-hand failed after the replace"
+	}
+	# The next commit goes through the recipe, and not the old script.
+	printf 'b = 2\n' >"$awork/policy.toml"
+	git -C "$awork" -c user.name=test -c user.email=test@example.com commit -q -a -m 'a commit after the replace'
+	git -C "$awork" push -q "$add_repo3" HEAD:main
+	hand2="$(git -C "$awork" rev-parse HEAD)"
+	hand_applied "$hand2"
+	[ "$(cat /var/lib/pullgate-loop/applied-sha.example-hand)" = "$hand2" ] || err "the apply of the recipe did not run for example-hand"
+	[ "$(cat /var/lib/pullgate-loop/hand-applied)" = "$hand1" ] || err "the old script ran after the replace"
+	rm -rf "$awork"
+	journalctl --sync || true
+	if journalctl --no-pager -o cat -u pullgate-add.service | grep -E 'level=ERROR'; then
+		err "pullgate-add.service logged an error (above)"
+	fi
+	listener_read_all "after /add"
+	if [ -f /usr/bin/gh.full-loop ]; then
+		mv -f /usr/bin/gh.full-loop /usr/bin/gh
+	fi
+fi
+
+if [ -n "$installed" ] && [ -z "$update_to" ]; then
+	step "14. Another channel: skipped, it needs the binary under test"
+else
+	step "14. Another channel than Telegram, from the host config alone"
+	room=/var/lib/pullgate-listener/room
+	who=@owner:chat.example.com
+	key="room-key-made-by-the-test"
+	# room_question TEXT SECONDS: the number of the open question with TEXT.
+	room_question() {
+		i=0
+		while [ "$i" -lt "$2" ]; do
+			for post in "$room"/posts/*.txt; do
+				if grep -q -x 'choices: apply skip' "$post" 2>/dev/null && grep -q -F -- "$1" "$post"; then
+					basename "$post" .txt
+					return 0
+				fi
+			done
+			i=$((i + 1))
+			sleep 1
+		done
+		return 1
+	}
+	# room_says KEY FROM NUMBER CHOICE: one line of a person; it waits
+	# until the channel took it.
+	room_says() {
+		printf '%s|%s|%s|%s\n' "$1" "$2" "$3" "$4" >"$room/say.new"
+		chmod 0644 "$room/say.new"
+		mv "$room/say.new" "$room/say"
+		i=0
+		while [ -e "$room/say" ] && [ "$i" -lt 30 ]; do
+			i=$((i + 1))
+			sleep 1
+		done
+		[ ! -e "$room/say" ] || err "the room did not take the choice of $2"
+	}
+	systemctl stop pullgate-listen.service
+	install -m 0755 -o root -g root "$here/fakeroom.py" "$lib/channel-room"
+	cat >>/etc/pullgate/plugins.toml <<EOF
+
+[[plugin]]
+id = "example.chat/channel-room"
+type = "channel"
+path = "$lib/channel-room"
+version = "1.0.0"
+sha256 = "$(sha256sum "$lib/channel-room" | cut -d ' ' -f 1)"
+user = "pullgate"
+EOF
+	chmod 0644 /etc/pullgate/plugins.toml
+	printf '%s\n' "$key" >/etc/pullgate/bot-token
+	# The same instances; the owner is a person of the room now.
+	instances="$(python3 -I -c 'import json, tomllib
+print(json.dumps(tomllib.load(open("/etc/pullgate/listener.toml", "rb"))["instances"]))')" || die "listener.toml cannot be read"
+	cat >/etc/pullgate/listener.toml <<EOF
+instances = $instances
+
+[[channel]]
+name = "room"
+plugin = "example.chat/channel-room"
+[channel.settings]
+folder = "$room"
+
+[[approver]]
+name = "owner"
+channel = "room"
+id = "$who"
+update = true
+
+[updates]
+check = false
+EOF
+	since="$(date '+%Y-%m-%d %H:%M:%S')"
+	before="$(grep -c -x sendMessage "$tglog" || true)"
+	systemctl start pullgate-listen.service || err "pullgate-listen.service did not start with another channel"
+	sha4="$(commit 'a = 4' 'a commit through another channel')"
+	run_until_tip "$sha4"
+	n="$(room_question "$sha4" 60)" || {
+		journalctl --no-pager -o cat -u "pullgate-run@$name.service" -u pullgate-listen.service --since "$since" || true
+		die "the question did not reach the room"
+	}
+	# The channel's process, as in first-run.sh for channel-telegram.
+	journalctl --sync || true
+	journalctl --no-pager -o cat -u pullgate-listen.service --since "$since" | grep -q -E 'msg="the channel passed its checks".* plugin=example.chat/channel-room user=pullgate' ||
+		err "pullgate-listen.service did not run channel-room through pullgate channel-exec"
+	pid="$(systemctl show -p MainPID --value pullgate-listen.service)"
+	[ "$(stat -c %U "/proc/$pid")" = pullgate ] || err "channel-room does not run as the user pullgate"
+	chmod 0644 "/etc/pullgate/$name.toml"
+	for f in "/etc/pullgate/$name.toml" /etc/pullgate/listener.toml "/var/lib/pullgate/$name/state.json"; do
+		if nsenter -t "$pid" -m -S "$(id -u pullgate)" -G "$(id -g pullgate)" -- cat "$f" >/dev/null 2>&1; then
+			err "channel-room can read $f"
+		fi
+	done
+	chmod 0600 "/etc/pullgate/$name.toml"
+	room_says "$key" @stranger:chat.example.com "$n" apply
+	room_says "another key" "$who" "$n" apply
+	# The room logs each refused choice after it looked at it.
+	i=0
+	until [ "$(journalctl --no-pager -o cat -u pullgate-listen.service --since "$since" | grep -c -x 'refused a choice')" = 2 ]; do
+		i=$((i + 1))
+		[ "$i" -lt 30 ] || {
+			err "the room did not refuse both choices"
+			break
+		}
+		sleep 1
+	done
+	[ -z "$(ls -A "$spool/inbox")" ] || err "the room passed on a choice that it must refuse"
+	[ "$(applied_sha)" != "$sha4" ] || err "a refused choice was applied"
+	room_says "$key" "$who" "$n" apply
+	i=0
+	while [ "$i" -lt 60 ] && [ "$(applied_sha)" != "$sha4" ]; do
+		i=$((i + 1))
+		sleep 1
+	done
+	[ "$(applied_sha)" = "$sha4" ] || {
+		journalctl --no-pager -o cat -u "pullgate-apply@$name.service" -u pullgate-listen.service --since "$since" || true
+		die "the choice in the room did not apply $sha4"
+	}
+	[ "$(cat "$out/policy.toml")" = "a = 4" ] || err "the policy of $sha4 is not there"
+	i=0
+	until grep -q -r -F "Applied <code>$(printf %.12s "$sha4")" "$room/posts"; do
+		i=$((i + 1))
+		[ "$i" -lt 30 ] || {
+			err "the report did not reach the room"
+			break
+		}
+		sleep 1
+	done
+	[ "$(grep -c -x sendMessage "$tglog" || true)" = "$before" ] || err "the fake Telegram got a message after the change to another channel"
+	# As the README says: listener accept (it needs a terminal), then
+	# doctor finds no problem. The secret of the room is not the token
+	# that bootstrap recorded.
+	python3 -I -c 'import os, pty, sys
+def say(fd):
+    data = os.read(fd, 4096)
+    if b"Type yes" in data:
+        os.write(fd, b"yes\n")
+    return data
+sys.exit(os.waitstatus_to_exitcode(pty.spawn(["/usr/local/bin/pullgate", "listener", "accept"], say)))' >"$out/accept-room" 2>&1 </dev/null || {
+		cat "$out/accept-room"
+		err "pullgate listener accept failed for another channel"
+	}
+	pullgate doctor "$name" >"$out/doctor-room" 2>&1 || {
+		cat "$out/doctor-room"
+		err "pullgate doctor found a problem after the change to another channel"
+	}
+	for l in "channel room: plugin example.chat/channel-room, " "secret of the channel room: /etc/pullgate/bot-token"; do
+		grep -q "^ok *$l" "$out/doctor-room" || {
+			cat "$out/doctor-room"
+			err "pullgate doctor has no ok line: $l"
+		}
+	done
+	if grep -q -F "$key" "$out/doctor-room"; then
+		err "pullgate doctor printed the key of the room"
+	fi
+	# Another file than the catalog pins: root asks nothing and applies
+	# nothing, also not the choice on a question from before, and the
+	# channel does not start again.
+	sha5="$(commit 'a = 5' 'a commit before the plugin is changed')"
+	run_until_tip "$sha5"
+	n="$(room_question "$sha5" 60)" || die "the question for $sha5 did not reach the room"
+	cp -p "$lib/channel-room" "$out/channel-room.good"
+	printf '# changed\n' >>"$lib/channel-room"
+	room_says "$key" "$who" "$n" apply
+	i=0
+	while [ -n "$(ls -A "$spool/inbox")" ] && [ "$i" -lt 30 ]; do
+		i=$((i + 1))
+		sleep 1
+	done
+	[ -z "$(ls -A "$spool/inbox")" ] || err "the choice of a refused channel stays in the inbox"
+	[ "$(systemctl is-active "pullgate-apply@$name.path")" = active ] || err "the choice of a refused channel stopped pullgate-apply@$name.path"
+	if systemctl start "pullgate-run@$name.service" 2>/dev/null; then
+		err "pullgate run went on with a changed channel plugin"
+	fi
+	journalctl --sync || true
+	journalctl --no-pager -o cat -u "pullgate-run@$name.service" --since "$since" | grep -q 'SHA-256' || err "pullgate run did not name the changed plugin"
+	[ "$(applied_sha)" = "$sha4" ] || err "$sha5 was applied with a changed channel plugin"
+	since2="$(date '+%Y-%m-%d %H:%M:%S')"
+	systemctl restart pullgate-listen.service || true
+	i=0
+	until journalctl --no-pager -o cat -u pullgate-listen.service --since "$since2" | grep -q 'SHA-256'; do
+		i=$((i + 1))
+		[ "$i" -lt 30 ] || {
+			err "pullgate channel-exec did not refuse the changed plugin"
+			break
+		}
+		sleep 1
+	done
+	systemctl stop pullgate-listen.service
+	# The good plugin again: the old choice never counts, and the commit
+	# is asked again.
+	cp -p "$out/channel-room.good" "$lib/channel-room"
+	systemctl reset-failed pullgate-listen.service "pullgate-run@$name.service" "pullgate-apply@$name.service" 2>/dev/null || true
+	systemctl start pullgate-listen.service || err "pullgate-listen.service did not start with the good plugin again"
+	systemctl start "pullgate-run@$name.service" || err "pullgate run failed with the good plugin again"
+	n2="$(room_question "$sha5" 60)" || die "the commit was not asked again after the plugin was good again"
+	[ "$n2" != "$n" ] || err "the old question is still open in the room"
+	[ "$(applied_sha)" = "$sha4" ] || err "$sha5 was applied with no new choice"
+	room_says "$key" "$who" "$n2" apply
+	i=0
+	while [ "$i" -lt 60 ] && [ "$(applied_sha)" != "$sha5" ]; do
+		i=$((i + 1))
+		sleep 1
+	done
+	[ "$(applied_sha)" = "$sha5" ] || err "the choice in the room did not apply $sha5 after the plugin was good again"
+	systemctl stop pullgate-listen.service
+fi
 
 if [ "$fail" -ne 0 ]; then
 	exit 1

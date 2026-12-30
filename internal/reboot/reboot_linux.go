@@ -23,6 +23,7 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/hostcheck"
 	"github.com/code6x/pullgate/internal/message"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/safedir"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
@@ -90,9 +91,18 @@ type Rebooter struct {
 	// the floor of listener.toml (DESIGN.md section 30). At "signed",
 	// /reboot is refused: a reboot with a passkey is not built.
 	Level string
-	// Reload reads Cfg and Level again under the lock. A nil Cfg refuses
-	// every request and decision.
-	Reload    func() (*config.Listener, string)
+	// Reload reads Cfg and Level again under the lock of the updates, at
+	// the start and right before the reboot. A nil Cfg refuses every
+	// request and decision.
+	Reload func() (*config.Listener, string)
+	// BadChannels returns the error of each channel of listener.toml
+	// whose plugin is refused (plugin.BadChannels). It is asked under the
+	// lock, after Reload (tellBusy: with no lock). nil: none is.
+	BadChannels func(*config.Listener) map[string]error
+	// Still is asked first under the lock of the updates. An error: another
+	// pullgate was installed while this one waited, and nothing is taken.
+	// nil: no check.
+	Still     func() error
 	StateBase string // /var/lib/pullgate
 	// ConfigDir is /etc/pullgate: its instance configs count as
 	// instances too, also those that listener.toml does not list.
@@ -263,11 +273,8 @@ func (r *Rebooter) Run(ctx context.Context) (Result, error) {
 		return "", fmt.Errorf("the lock of /reboot: %w. Fix: run pullgate doctor", err)
 	}
 	defer func() { _ = lock.Close() }()
-	if r.Reload != nil {
-		lc, level := r.Reload()
-		r.Level = level
-		r.Cfg = lc
-		r.noConfig = lc == nil
+	if err := r.rights(ctx); err != nil {
+		return "", err
 	}
 	st, err := r.load()
 	if err != nil {
@@ -318,6 +325,133 @@ func (r *Rebooter) Run(ctx context.Context) (Result, error) {
 		return nres, err
 	}
 	return res, nil
+}
+
+// rights reads who may ask and approve, and the reboot command, under the
+// lock of the updates. The apply of a config instance (DESIGN.md section
+// 38) holds that lock until it keeps the files that it wrote or puts the
+// old ones back, so rights or a command that go away again never count. The
+// lock is free again at the end: lockAll takes it after the locks of the
+// instances.
+func (r *Rebooter) rights(ctx context.Context) error {
+	wait := durOr(r.LockWait, DefaultLockWait)
+	lock, err := state.LockUpdates(ctx, r.StateBase, r.UID, wait, func(err error) {
+		r.Log.Warn("waiting for the lock of the updates", "why", err)
+	})
+	if err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		r.tellBusy()
+		return fmt.Errorf("waited %s for the lock of the updates, so who may approve is not read. This start did nothing, and nothing was rebooted; the requests and taps are kept for the next start of pullgate-reboot.service: %w", durText(wait), err)
+	}
+	defer func() { _ = lock.Close() }()
+	if err := (state.Dir{Path: r.Dir()}).ForgetLock(); err != nil {
+		r.Log.Error("the record of a busy lock", "err", err)
+	}
+	if r.Still != nil {
+		if err := r.Still(); err != nil {
+			return err
+		}
+	}
+	r.reload()
+	return r.refuseChannels()
+}
+
+// tellBusy tells the owner that this start did nothing, when a tap or a
+// request waits: at most once for each question (state.TellLock). It takes
+// nothing. The message goes by the config of now, read without the lock: it
+// decides nothing. A refused channel gets nothing.
+func (r *Rebooter) tellBusy() {
+	now := *r
+	now.reload()
+	if r.BadChannels != nil && now.Cfg != nil {
+		bad := r.BadChannels(now.Cfg)
+		now.Channels = slices.DeleteFunc(slices.Clone(r.Channels), func(c Channel) bool { return bad[c.Name] != nil })
+	}
+	if len(now.outChans()) == 0 {
+		return
+	}
+	var q *Question
+	key := ""
+	if slices.ContainsFunc(now.Channels, func(c Channel) bool { return c.Spool.HasInbox() }) {
+		if st, err := r.load(); err != nil {
+			r.Log.Error("the open question is not known", "err", err)
+		} else if q = st.Question; q != nil {
+			key = state.QuestionKey(q.ID, q.Asked)
+		}
+	}
+	request := slices.ContainsFunc(now.Channels, func(c Channel) bool { return c.Spool.HasCheck() })
+	if err := (state.Dir{Path: r.Dir()}).TellLock(key, request, func(aboutQuestion bool) bool {
+		m := spool.Message{Kind: spool.KindNotice, Text: state.LockBusyText("Nothing was done, and the host was not rebooted.")}
+		if aboutQuestion {
+			m.Kind, m.Question = spool.KindReply, q.ID
+		}
+		_, ok := now.send(m)
+		return ok
+	}); err != nil {
+		r.Log.Error("the owner is not told that the lock is busy", "err", err)
+	}
+}
+
+// reload reads Cfg and Level again. The caller holds the lock of the
+// updates, or decides nothing with them (tellBusy, on a copy).
+func (r *Rebooter) reload() {
+	if r.Reload != nil {
+		r.Cfg, r.Level = r.Reload()
+		r.noConfig = r.Cfg == nil
+	}
+}
+
+// lastLook reads the config again when every lock is held, right before
+// the reboot: it may have changed since the question, or since the start of
+// this run. It returns the reboot command, or why nothing may be rebooted:
+// the approver of p may not reboot any more, or the command is not the one
+// that the question showed.
+func (r *Rebooter) lastLook(q *Question, p pending) (argv []string, why string) {
+	now := *r // Cfg of r stays: the reply about a refusal goes out with it
+	now.reload()
+	argv = Argv(now.Cfg)
+	why = now.refused(q, p)
+	switch {
+	case why != "":
+	case now.BadChannels != nil && now.BadChannels(now.Cfg)[p.ch] != nil:
+		why = "the plugin of the channel " + p.ch + " is refused"
+	case !slices.Equal(argv, q.Command):
+		return nil, "the reboot command is not the one that the question showed: reboot.command of listener.toml changed. Fix: check it; the next question shows the new one"
+	default:
+		return argv, ""
+	}
+	return nil, "the config of the host changed while root took the locks: " + why + ". Fix: look at listener.toml, and run pullgate doctor as root"
+}
+
+// refuseChannels looks at the plugin of every channel, under the lock
+// (DESIGN.md section 30): a refused one is taken out of Channels and out
+// of the open question, and what it wrote is removed, so that it never
+// counts later. A refused first channel is an error.
+func (r *Rebooter) refuseChannels() error {
+	if r.BadChannels == nil || r.noConfig || r.Cfg == nil || len(r.Channels) == 0 {
+		return nil // with no listener.toml every decision is refused
+	}
+	bad := r.BadChannels(r.Cfg)
+	if len(bad) == 0 {
+		return nil
+	}
+	plugin.DropRefused(r.Log, r.Channels[0].Spool.Base, spool.RebootName, r.Cfg, bad)
+	r.Channels = slices.DeleteFunc(slices.Clone(r.Channels), func(c Channel) bool { return bad[c.Name] != nil })
+	if st, err := r.load(); err != nil {
+		r.Log.Error("the question of a refused channel cannot be closed", "err", err)
+	} else if q := st.Question; q != nil {
+		q.Channels = plugin.StillAsked(q.Channels, r.Cfg, bad)
+		if len(q.Channels) == 0 {
+			r.Log.Warn("the reboot question is closed: every channel that got it is refused", "question", q.ID)
+			st.Question = nil
+		}
+		if err := r.save(st); err != nil {
+			return err
+		}
+	}
+	return plugin.FirstRefused(r.Cfg, bad)
 }
 
 // requests are the valid /reboot requests of one start.
@@ -384,7 +518,7 @@ func (r *Rebooter) request(st *State, names []string) (Result, error) {
 	r.Log.Info("reboot request", "approvers", by)
 	if r.Level == config.LevelSigned {
 		r.Log.Warn("refused: the host is at the level signed, and a reboot with a passkey is not built", "approvers", by)
-		r.notice("/reboot is refused: this host is at the level <b>signed</b>, and a reboot with a passkey signature is not built yet. Nothing was rebooted. Fix: reboot by hand as root.")
+		r.notice("<code>/reboot</code> is refused: this host is at the level <b>signed</b>, and a reboot with a passkey signature is not built yet. Nothing was rebooted. Fix: reboot by hand as root.")
 		return ResRefused, nil
 	}
 	if q := st.Question; q != nil {
@@ -399,26 +533,33 @@ func (r *Rebooter) request(st *State, names []string) (Result, error) {
 		r.Log.Info("a /reboot less than 10 minutes after the last question, dropped", "last", st.AskedAt)
 		if d := now.Sub(st.AskNote); d >= time.Minute || d <= -time.Minute {
 			st.AskNote = now
-			r.notice("A reboot was asked at " + clock(st.AskedAt) + ". pullgate asks at most once in 10 minutes. Send /reboot again after " + clock(st.AskedAt.Add(AskGap)) + ".")
+			r.notice("A reboot was asked at " + clock(st.AskedAt) + ". pullgate asks at most once in 10 minutes. Send <code>/reboot</code> again after " + clock(st.AskedAt.Add(AskGap)) + ".")
 		}
 		return ResNothing, r.save(st)
 	}
 	return r.ask(st, names)
 }
 
-// ask records the question in the state, then writes it to the outbox.
+// ask records the question in the state, then writes it to the outbox. It
+// asks nothing when the question cannot show the whole reboot command.
 func (r *Rebooter) ask(st *State, names []string) (Result, error) {
 	c, err := state.NewCode()
 	if err != nil {
 		return "", err
 	}
 	now := r.now()
-	q := &Question{ID: st.NextID, Code: c, Asked: now, Expires: now.Add(QuestionTTL), By: names}
+	q := &Question{ID: st.NextID, Code: c, Asked: now, Expires: now.Add(QuestionTTL), By: names, Command: Argv(r.Cfg)}
 	for _, ch := range r.outChans() {
 		q.Channels = append(q.Channels, ch.Name)
 	}
 	if len(q.Channels) == 0 {
 		return ResNothing, errors.New("no channel has an approver with reboot = true. Fix: set reboot = true for an [[approver]] in listener.toml")
+	}
+	text := r.questionText(q)
+	if n := message.Len(text); n > maxText {
+		r.Log.Warn("refused: the question does not fit in one message with the whole reboot command", "approvers", strings.Join(names, ", "), "length", n)
+		r.notice("<code>/reboot</code> is not asked: the reboot command does not fit in one message, and a question never shows a part of it. Nothing was rebooted. Fix: as root, put the command into a script that only root can change, and name the script in reboot.command of listener.toml. Then send <code>/reboot</code> again.")
+		return ResRefused, nil
 	}
 	before := st.AskedAt
 	st.NextID++
@@ -427,7 +568,7 @@ func (r *Rebooter) ask(st *State, names []string) (Result, error) {
 	if err := r.save(st); err != nil {
 		return "", err
 	}
-	m := spool.Message{Kind: spool.KindAsk, Question: q.ID, Code: q.Code, Expires: q.Expires, Text: r.questionText(q)}
+	m := spool.Message{Kind: spool.KindAsk, Question: q.ID, Code: q.Code, Expires: q.Expires, Text: text}
 	if _, ok := r.send(m); !ok {
 		// Not asked: the next /reboot may ask at once.
 		st.Question, st.AskedAt = nil, before
@@ -446,7 +587,8 @@ func (r *Rebooter) questionText(q *Question) string {
 		r.instancesText(),
 		"Uptime: " + r.uptimeText(),
 		"",
-		"Reboot now waits up to " + durText(durOr(r.LockWait, DefaultLockWait)) + " for a running apply, then reboots with " + message.Code(strings.Join(Argv(r.Cfg), " ")) + ". A message says when the host is up again. The question expires at " + clock(q.Expires) + ".",
+		// A tap counts until the question expires, then root waits for the locks.
+		"Reboot now waits for a running apply or update, at most until " + clock(q.Expires.Add(durOr(r.LockWait, DefaultLockWait))) + ", then reboots with " + message.Command(q.Command) + ". A message says when the host is up again. The question expires at " + clock(q.Expires) + ".",
 	}
 	return strings.Join(lines, "\n")
 }
@@ -457,7 +599,7 @@ func (r *Rebooter) expire(st *State) bool {
 	if q == nil || r.now().Before(q.Expires) {
 		return false
 	}
-	r.edit(q.ID, "Expired: the reboot question was not answered in 10 minutes. Nothing was rebooted. Send /reboot to ask again.")
+	r.edit(q.ID, "Expired: the reboot question was not answered in 10 minutes. Nothing was rebooted. Send <code>/reboot</code> to ask again.")
 	r.Log.Info("the reboot question expired", "question", q.ID)
 	st.Question = nil
 	return true
@@ -513,7 +655,7 @@ func (r *Rebooter) decide(ctx context.Context, st *State, ps []pending) (Result,
 	}
 	if closed && skip == nil && apply == nil {
 		r.Log.Info("a decision for no open reboot question, ignored")
-		r.notice("A tap came for a reboot question that is closed. Nothing was rebooted. Send /reboot to ask again.")
+		r.notice("A tap came for a reboot question that is closed. Nothing was rebooted. Send <code>/reboot</code> to ask again.")
 	}
 	p := skip
 	if p == nil {
@@ -531,36 +673,42 @@ func (r *Rebooter) decide(ctx context.Context, st *State, ps []pending) (Result,
 	}
 	r.Log.Info("decision", "question", q.ID, "action", p.Approval.Action, "approver", who.Name, "channel", p.ch)
 	if now.Before(q.Asked) || !now.Before(q.Expires) {
-		r.reply(q.ID, "Expired: nothing was rebooted. Send /reboot to ask again.")
+		r.reply(q.ID, "Expired: nothing was rebooted. Send <code>/reboot</code> to ask again.")
 		return ResNothing, nil
 	}
 	if p.Approval.Action == "skip" {
 		r.reply(q.ID, "Cancelled by <b>"+html.EscapeString(who.Name)+"</b>. Nothing was rebooted.")
 		return ResCancelled, nil
 	}
-	return r.reboot(ctx, st, q, who.Name, p.ch)
+	return r.reboot(ctx, st, q, who.Name, *p)
 }
 
-// reboot takes the lock of every instance, writes the marker, sends
-// "Rebooting now", and runs the reboot command (DESIGN.md section 33).
-func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who, ch string) (Result, error) {
+// reboot takes the lock of every instance, looks at the config again,
+// writes the marker, sends "Rebooting now", and runs the reboot command
+// (DESIGN.md section 33).
+func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who string, p pending) (Result, error) {
 	asked := html.EscapeString(strings.Join(q.By, ", "))
 	tapped := html.EscapeString(who)
 	now := r.now()
+	if len(q.Command) == 0 {
+		r.Log.Warn("refused: the question is of an older pullgate, and does not say which command it showed", "question", q.ID)
+		r.reply(q.ID, "Not rebooted: an older pullgate asked this question, before an update. pullgate cannot check that the reboot command is still the one that the question showed. Send <code>/reboot</code> again after "+clock(st.AskedAt.Add(AskGap))+": the new question shows the command.")
+		return ResRefused, nil
+	}
 	if d := now.Sub(st.RebootAt); d < RebootGap && d > -RebootGap {
 		r.Log.Warn("refused: a reboot started less than 10 minutes ago", "last", st.RebootAt)
-		r.reply(q.ID, "Not rebooted: a reboot started at "+clock(st.RebootAt)+", less than 10 minutes ago. Send /reboot again after "+clock(st.RebootAt.Add(RebootGap))+".")
+		r.reply(q.ID, "Not rebooted: a reboot started at "+clock(st.RebootAt)+", less than 10 minutes ago. Send <code>/reboot</code> again after "+clock(st.RebootAt.Add(RebootGap))+".")
 		return ResRefused, nil
 	}
 	if recent := recentReboots(st, now); len(recent) >= MaxRebootsPerDay {
 		next := recent[0].Add(24 * time.Hour)
 		r.Log.Warn("refused: the most reboots in 24 hours", "limit", MaxRebootsPerDay, "next", next)
-		r.reply(q.ID, "Not rebooted: pullgate starts at most "+strconv.Itoa(MaxRebootsPerDay)+" reboots in 24 hours. Send /reboot again after "+next.UTC().Format("2006-01-02 15:04")+" UTC, or reboot by hand as root.")
+		r.reply(q.ID, "Not rebooted: pullgate starts at most "+strconv.Itoa(MaxRebootsPerDay)+" reboots in 24 hours. Send <code>/reboot</code> again after "+next.UTC().Format("2006-01-02 15:04")+" UTC, or reboot by hand as root.")
 		return ResRefused, nil
 	}
 	boot := r.bootID()
 	if boot == "" {
-		r.reply(q.ID, "Not rebooted: the boot ID cannot be read, so pullgate could not tell that the host came back. Fix: check "+message.Code(orDefault(r.BootIDFile, DefaultBootIDFile))+", then send /reboot again.")
+		r.reply(q.ID, "Not rebooted: the boot ID cannot be read, so pullgate could not tell that the host came back. Fix: check "+message.Code(orDefault(r.BootIDFile, DefaultBootIDFile))+", then send <code>/reboot</code> again.")
 		return ResRefused, nil
 	}
 	locks, why := r.lockAll(ctx)
@@ -569,14 +717,18 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who, ch s
 			_ = l.Close()
 		}
 	}()
+	var argv []string
+	if why == "" {
+		argv, why = r.lastLook(q, p)
+	}
 	if why != "" {
 		r.Log.Warn("refused: "+why, "question", q.ID)
-		r.reply(q.ID, "Not rebooted: "+html.EscapeString(why)+". Send /reboot again later.")
+		r.reply(q.ID, "Not rebooted: "+html.EscapeString(why)+". Send <code>/reboot</code> again later.")
 		return ResRefused, nil
 	}
 	now = r.now()
 	prevAt, prevReboots, prevLast := st.RebootAt, st.Reboots, st.Last
-	st.Marker = &Marker{BootID: boot, At: now, By: strings.Join(q.By, ", "), Tapped: who, Channel: ch}
+	st.Marker = &Marker{BootID: boot, At: now, By: strings.Join(q.By, ", "), Tapped: who, Channel: p.ch}
 	st.RebootAt = now
 	st.Reboots = append(recentReboots(st, now), now)
 	st.Last = &Last{By: st.Marker.By, Tapped: who, At: now}
@@ -585,7 +737,6 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who, ch s
 	}
 	name, _ := r.send(spool.Message{Kind: spool.KindReply, Question: q.ID, Text: "Rebooting now. Asked by <b>" + asked + "</b>, Reboot now tapped by <b>" + tapped + "</b>. A message says when the host is up again."})
 	r.waitSent(ctx, name)
-	argv := Argv(r.Cfg)
 	if ctx.Err() != nil {
 		// Stopped before the command: fail closed, no reboot.
 		r.Log.Warn("stopped before the reboot command; nothing was rebooted")
@@ -594,10 +745,10 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who, ch s
 		if err := r.save(st); err != nil {
 			return "", err
 		}
-		r.reply(q.ID, "Not rebooted: pullgate-reboot.service was stopped before the reboot command. Send /reboot again.")
+		r.reply(q.ID, "Not rebooted: pullgate-reboot.service was stopped before the reboot command. Send <code>/reboot</code> again.")
 		return ResRefused, nil
 	}
-	r.Log.Info("rebooting", "approver", who, "asked_by", st.Marker.By, "command", strings.Join(argv, " "), "boot_id", boot)
+	r.Log.Info("rebooting", "approver", who, "asked_by", st.Marker.By, "command", message.Argv(argv), "boot_id", boot)
 	err := r.run(ctx, argv)
 	if err != nil && ctx.Err() == nil && killedBySignal(err) {
 		// The shutdown may have stopped the command a moment before it
@@ -619,7 +770,7 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who, ch s
 		if serr := r.save(st); serr != nil {
 			return "", serr
 		}
-		r.reply(q.ID, "⚠ The reboot command failed: "+message.Reason(err.Error())+". Nothing was rebooted. Fix: check reboot.command in listener.toml, and run "+message.Code(strings.Join(argv, " "))+" as root to see why.")
+		r.reply(q.ID, "⚠ The reboot command failed: "+message.Reason(err.Error())+". Nothing was rebooted. Fix: check reboot.command in listener.toml, and run it as root to see why. Its words, quoted (do not paste them into a shell): "+shownCommand(argv))
 		return ResFailed, nil
 	}
 	// The host goes down: systemd stops this unit (ctx ends). Keep the
@@ -635,8 +786,17 @@ func (r *Rebooter) reboot(ctx context.Context, st *State, q *Question, who, ch s
 	if err := r.save(st); err != nil {
 		return "", err
 	}
-	r.notice("⚠ The reboot command " + message.Code(strings.Join(argv, " ")) + " ran, but the host is still up after " + durText(durOr(r.DownWait, DefaultDownWait)) + ". Fix: see " + message.Code("journalctl -u pullgate-reboot.service") + ", and check reboot.command in listener.toml.")
+	r.notice("⚠ The reboot command " + shownCommand(argv) + " ran, but the host is still up after " + durText(durOr(r.DownWait, DefaultDownWait)) + ". Fix: see " + message.Code("journalctl -u pullgate-reboot.service") + ", and check reboot.command in listener.toml.")
 	return ResFailed, nil
+}
+
+// shownCommand is the reboot command in a message about a failure, whole. A
+// long one has no room beside the reason: the file has it.
+func shownCommand(argv []string) string {
+	if s := message.Command(argv); message.Len(s) <= 1000 {
+		return s
+	}
+	return "(it is long: see listener.toml)"
 }
 
 // killedBySignal is true when the command was ended by a signal.
@@ -716,59 +876,128 @@ func (c *capBuf) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// lockAll takes the lock of every instance, of the updates of pullgate
-// and of the host check. It waits for a busy lock at most LockWait in
+// lockAll takes the lock of every instance, of the adds of instances
+// (an add runs a recipe's setup as root), of the updates of pullgate and
+// of the host check. It waits for a busy lock at most LockWait in
 // all. why is "" when it holds them all and no apply is in progress; else
-// the caller closes the locks and reboots nothing. An instance that never
-// ran has no lock file yet, and nothing applied: it is skipped.
+// the caller closes the locks and reboots nothing. It makes the lock file
+// of an instance that never ran, so the first run of it waits too.
+// The lock of the adds comes first. When it holds the lock of the
+// updates, it tries the lock of the adds again when it had no file, and
+// lists the instances again: an add that started, or an instance that an add or
+// a bootstrap finished while root waited, is locked too. It never waits
+// for an instance or an add while it holds another lock: it lets every lock
+// go, and starts again. The apply of a config instance holds its own lock
+// and waits for the other instances, and an add waits for the lock of the
+// updates, so each could wait for the other.
 func (r *Rebooter) lockAll(ctx context.Context) ([]*os.File, string) {
 	until := time.Now().Add(durOr(r.LockWait, DefaultLockWait))
-	var locks []*os.File
-	type part struct{ dir, what string }
-	var parts []part
-	seen := map[string]bool{}
-	for _, n := range r.instances() {
-		seen[n] = true
-		parts = append(parts, part{n, "instance " + n})
+	for {
+		locks, why, again := r.lockOnce(ctx, until)
+		if !again {
+			return locks, why
+		}
+		for _, l := range locks {
+			_ = l.Close()
+		}
+		select {
+		case <-ctx.Done():
+			return nil, "stopped while waiting for an add or an instance"
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
-	parts = append(parts, part{spool.SelfName, "an update of pullgate"}, part{state.HostDirName, "the host check"})
-	for _, p := range parts {
+}
+
+// lockOnce is one try of lockAll. again is true when an instance or an add
+// is busy while it holds another lock, and there is time left.
+func (r *Rebooter) lockOnce(ctx context.Context, until time.Time) (locks []*os.File, why string, again bool) {
+	type part struct{ dir, what string }
+	held := map[string]bool{} // the folders whose lock it holds
+	lock := func(p part, instance bool) string {
+		if held[p.dir] {
+			return ""
+		}
 		sd := state.Dir{Path: filepath.Join(r.StateBase, p.dir)}
-		got := false
+		take := sd.LockReadOnly
+		if p.dir == state.UpdateLock {
+			// It makes the file, and refuses while a config change that
+			// was cut off is not put back. Lock asks if the config instance
+			// is alive with its lock. When root holds that one here, it is not.
+			take = func() (*os.File, error) {
+				if n, err := state.ConfigJournal(r.StateBase); err == nil && held[n] {
+					return nil, state.ConfigCutOff(n)
+				}
+				return sd.Lock(false)
+			}
+		}
 		for {
-			l, err := sd.LockReadOnly()
+			l, err := take()
 			if err == nil {
 				locks = append(locks, l)
-				got = true
+				held[p.dir] = true
 				break
 			}
-			if errors.Is(err, fs.ErrNotExist) {
-				break
+			if errors.Is(err, fs.ErrNotExist) && p.dir != state.UpdateLock {
+				if !instance {
+					break
+				}
+				// It never ran. Without a lock its first run could start,
+				// and the reboot would cut it: make the file and take it.
+				if err := sd.EnsureLock(); err != nil {
+					return "the lock of " + p.what + " cannot be made (" + err.Error() + ")"
+				}
+				continue
 			}
 			if !errors.Is(err, state.ErrBusy) {
-				return locks, "the lock of " + p.what + " cannot be taken (" + err.Error() + ")"
+				return "the lock of " + p.what + " cannot be taken (" + err.Error() + ")"
 			}
 			if time.Now().After(until) {
-				return locks, p.what + " is still busy after " + durText(durOr(r.LockWait, DefaultLockWait)) + " (a run, an apply, an update or a host check holds its lock)"
+				return p.what + " is still busy after " + durText(durOr(r.LockWait, DefaultLockWait)) + " (a run, an apply, an add, an update or a host check holds its lock)"
+			}
+			if len(locks) > 0 && p.dir != state.UpdateLock && p.dir != state.HostDirName {
+				again = true
+				return p.what + " is busy"
 			}
 			select {
 			case <-ctx.Done():
-				return locks, "stopped while waiting for " + p.what
+				return "stopped while waiting for " + p.what
 			case <-time.After(200 * time.Millisecond):
 			}
 		}
-		if !got || !seen[p.dir] {
-			continue // no lock file, or not an instance
+		if !held[p.dir] || !instance {
+			return "" // not an instance
 		}
 		st, err := sd.Load()
 		if err != nil {
-			return locks, "the state of " + p.what + " cannot be read (" + err.Error() + ")"
+			return "the state of " + p.what + " cannot be read (" + err.Error() + ")"
 		}
 		if st.InProgress != nil {
-			return locks, "an apply of " + p.what + " is in progress, or was cut off (phase " + st.InProgress.Phase + "). Fix: see pullgate status " + p.dir + "; if that instance is gone, move " + sd.Path + " out of " + r.StateBase
+			return "an apply of " + p.what + " is in progress, or was cut off (phase " + st.InProgress.Phase + "). Fix: see pullgate status " + p.dir + "; if that instance is gone, move " + sd.Path + " out of " + r.StateBase
+		}
+		return ""
+	}
+	instances := func() string {
+		for _, n := range r.instances() {
+			if why := lock(part{n, "instance " + n}, true); why != "" {
+				return why
+			}
+		}
+		return ""
+	}
+	adds := func() string { return lock(part{spool.AddName, "an add of an instance"}, false) }
+	for _, step := range []func() string{
+		adds,
+		instances,
+		func() string { return lock(part{spool.SelfName, "an update of pullgate"}, false) },
+		adds,
+		instances,
+		func() string { return lock(part{state.HostDirName, "the host check"}, false) },
+	} {
+		if why := step(); why != "" {
+			return locks, why, again
 		}
 	}
-	return locks, ""
+	return locks, "", false
 }
 
 // instances are every instance of the host, sorted: those of
@@ -827,7 +1056,7 @@ func (r *Rebooter) afterBoot(st *State) (Result, error) {
 		}
 		r.Log.Error("a reboot did not happen: the host runs the same boot", "asked_by", m.By, "at", m.At)
 		st.Marker = nil
-		r.notice("⚠ The reboot asked by <b>" + html.EscapeString(m.By) + "</b> at " + clock(m.At) + " did not happen: the host still runs the same boot. Fix: see " + message.Code("journalctl -u pullgate-reboot.service") + ", then send /reboot again.")
+		r.notice("⚠ The reboot asked by <b>" + html.EscapeString(m.By) + "</b> at " + clock(m.At) + " did not happen: the host still runs the same boot. Fix: see " + message.Code("journalctl -u pullgate-reboot.service") + ", then send <code>/reboot</code> again.")
 		return ResFailed, r.save(st)
 	}
 	up, upOK := r.uptime()
@@ -901,7 +1130,7 @@ func (r *Rebooter) needed(st *State) (Result, error) {
 	if d := now.Sub(st.NoticeAt); d < NoticeGap && d > -NoticeGap {
 		return ResNothing, nil
 	}
-	text := "A reboot is needed: " + r.neededText() + ".\nUptime: " + r.uptimeText() + "\n" + r.instancesText() + "\nTap <b>Reboot now</b> for the question (or send /reboot). This notice comes again in a day while the reboot is needed."
+	text := "A reboot is needed: " + r.neededText() + ".\nUptime: " + r.uptimeText() + "\n" + r.instancesText() + "\nTap <b>Reboot now</b> for the question (or send <code>/reboot</code>). This notice comes again in a day while the reboot is needed."
 	if _, ok := r.send(spool.Message{Kind: spool.KindDrift, Expires: now.Add(NoticeGap), Text: text}); !ok {
 		return ResNothing, nil
 	}
@@ -1088,6 +1317,9 @@ type Question struct {
 	Expires  time.Time `json:"expires"`
 	By       []string  `json:"by"`       // the approvers who asked, by name
 	Channels []string  `json:"channels"` // the channels that got it
+	// Command is the reboot command that the question shows. A question of
+	// 0.19.2 has none, so its tap is refused. 0.19.2 refuses a state with it.
+	Command []string `json:"command,omitempty"`
 }
 
 // Marker is a reboot that root started: the boot ID before it.
@@ -1184,7 +1416,7 @@ func (r *Rebooter) Status(st *State) string {
 		}
 	}
 	fmt.Fprintf(&b, "reboot: /reboot allowed for: %s\n", orDefault(strings.Join(who, ", "), "nobody (no [[approver]] has reboot = true)"))
-	fmt.Fprintf(&b, "command: %s\n", strings.Join(Argv(r.Cfg), " "))
+	fmt.Fprintf(&b, "command: %s\n", message.Argv(Argv(r.Cfg)))
 	notice := "off"
 	if r.Cfg != nil && r.Cfg.Reboot.Notice {
 		notice = "on"

@@ -1,4 +1,4 @@
-// Command pullgate pulls a git repo, asks the owner on Telegram to apply one
+// Command pullgate pulls a git repo, asks the owner in a chat (like Telegram) to apply one
 // exact commit, and applies it as root. See DESIGN.md.
 package main
 
@@ -26,6 +26,8 @@ import (
 	"github.com/code6x/pullgate/internal/doctor"
 	"github.com/code6x/pullgate/internal/enroll"
 	"github.com/code6x/pullgate/internal/gate"
+	"github.com/code6x/pullgate/internal/hostcheck"
+	"github.com/code6x/pullgate/internal/hostconfig"
 	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/manager"
 	"github.com/code6x/pullgate/internal/passkey"
@@ -36,9 +38,12 @@ import (
 	"github.com/code6x/pullgate/internal/sink/firstparty"
 	"github.com/code6x/pullgate/internal/source"
 	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/telegram"
 	"github.com/code6x/pullgate/internal/verify"
 	"github.com/code6x/pullgate/internal/verify/verifygh"
+
+	"golang.org/x/sys/unix"
 )
 
 // version is set at build time with -ldflags "-X main.version=...".
@@ -67,9 +72,16 @@ commands:
   reboot         as root: /reboot, its question and the reboot after a tap,
                  and "Up again" after the boot (pullgate-reboot.service
                  runs it)
+  status --add   who may send /add, the open add question, and the
+                 requests that were skipped, failed or added
+  add            as root: add an instance from a request in
+                 /etc/pullgate/add after a tap (pullgate-add.service
+                 runs it)
   host-check [--after-apply NAME]   run the host check of [host_check]
                  in listener.toml, and report a change once; it changes
                  nothing (its timer and the apply start it, as root)
+  host-check --answer   as root: answer /host with the last result
+                 (pullgate-host-status.path starts it)
   channel-wake             as root, from its timer: start the units that
                            take the files of the channels after the first
   channel-exec [NAME]      as root, from its unit: check the approval
@@ -90,10 +102,17 @@ commands:
   approver remove NAME [--channel CHANNEL] [--config FILE]
                  as root: remove the [[approver]] and [[passkey]] tables
                  of a person, and restart the running channel units
+  listener accept
+                 as root, in a terminal: after an edit of listener.toml by
+                 hand, show its settings, ask, and record the file as it is
+                 now, so doctor, bootstrap --add and /add accept it
   verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]
                  check a Linux tarball of a pullgate release with its
                  bundle, through verify-gh, against the release workflow
                  of pullgate (install.sh --verify-with-installed runs it)
+  check-configs --config-dir DIR --files A,B
+                 say if this version refuses one of these configs; an
+                 update asks the new version before it installs it
   recipe fetch URL [--gh PATH] [--bundle NAME] [--signer-workflow PATH]
                  [--dir DIR] [--verifier ID] [--source ID]   download a recipe
                  from a GitHub release, check its SHA-256 and build
@@ -121,10 +140,22 @@ commands:
                  deploy key and the host key of each instance. --recipe
                  sets the instances up from a checked recipe; --add adds
                  them to a paired host, with no token and no pairing
+  bootstrap --from-repo URL [--repo-dir DIR] [--branch B] [--commit SHA]
+            [--deploy-key FILE] [--known-hosts FILE] [--allow-auto NAME ...]
+            [--token-stdin] [--gh PATH]
+                 set up a new host, with every instance, from the folder DIR
+                 (pullgate) of a git repo; a second run changes nothing
   bootstrap --manager [--add] [--token-stdin] --instance NAME --repo URL
                  [--repo-dir DIR] [--gh PATH] [--allow OWNER/REPO ...]
                  set up a manager instance: it adds instances from
                  DIR/instances.toml of the host repo, by a commit and a tap
+  config check DIR
+                 check a folder that holds the config of a host
+                 (listener.toml, NAME.toml, NAME.recipe.toml …) with the
+                 parsers of the host. It changes nothing and needs no root
+  config diff OLD NEW
+                 compare two such folders: each key as old → new, with
+                 "⚠ GATE" at each key that guards the gate
   instances check|summary|apply|health
                  the commands of a manager instance; pullgate run and
                  pullgate apply start them
@@ -149,6 +180,19 @@ func sinkCaller(cfg *config.Instance, configDir string, euid uint32) (*plugin.Ca
 	others = append(others, cfg.Commands.CheckUser)
 	return &plugin.Caller{Catalog: cat, UID: euid, Version: version,
 		Rules: plugin.Rules{ListenerUser: cfg.Listener.User, Others: others, SameUserOK: euid != 0}}, nil
+}
+
+// lateCaller loads the catalog at the call. pullgate run calls under the
+// lock of its instance: a catalog from before the lock may have gone away
+// (DESIGN.md section 38).
+type lateCaller func() (*plugin.Caller, error)
+
+func (l lateCaller) Call(ctx context.Context, id, op string, in, out any) error {
+	c, err := l()
+	if err != nil {
+		return fmt.Errorf("the plugin catalog: %w", err)
+	}
+	return c.Call(ctx, id, op, in, out)
 }
 
 // deliverCmd is pullgate deliver NAME: it hands the queued events to the
@@ -184,15 +228,14 @@ func verifyRelease(ctx context.Context, log *slog.Logger, args []string, euid ui
 	file := vf.String("file", "", "")
 	bundle := vf.String("bundle", "", "")
 	sum := vf.String("sha256", "", "")
-	gh := vf.String("gh", "/usr/bin/gh", "")
+	gh := vf.String("gh", "", "")
 	if err := vf.Parse(args); err != nil || vf.NArg() > 0 || *file == "" || *bundle == "" || *sum == "" {
 		return usageErr(stderr, "give pullgate verify-release --file FILE --bundle FILE --sha256 HEX [--gh PATH]")
 	}
 	settings, _ := json.Marshal(verifygh.Settings{GH: *gh})
 	ctx, cancel := context.WithTimeout(ctx, verify.BuiltinTimeout)
 	defer cancel()
-	c := verify.Local{ID: verify.GH, Impl: &verifygh.Impl{OwnGroup: true}}
-	claims, err := selfupdate.VerifyRelease(ctx, c, verify.GH, settings, *file, *bundle, *sum, euid)
+	claims, err := selfupdate.VerifyRelease(ctx, selfupdate.ReleaseVerifier(), verify.GH, settings, *file, *bundle, *sum, euid)
 	if err != nil {
 		log.Error("verify-release", "err", err)
 		return 1
@@ -225,7 +268,7 @@ func main() {
 // hostBootstrap fills the options of a bootstrap on this host: the
 // folders, and the users, units, systemd and doctor of step 1 and 5.
 func hostBootstrap(o *bootstrap.Options, configDir, stateDir, spoolDir string, stdout, stderr io.Writer) {
-	o.EtcDir, o.Out, o.Err = configDir, stdout, stderr
+	o.EtcDir, o.Out, o.Err, o.Version = configDir, stdout, stderr, version
 	o.Fetcher.UID = 0
 	o.Setup = &bootstrap.Setup{
 		StateDir: stateDir, SpoolDir: spoolDir, UnitDir: "/etc/systemd/system", UID: 0,
@@ -241,6 +284,15 @@ func hostBootstrap(o *bootstrap.Options, configDir, stateDir, spoolDir string, s
 			})
 		},
 	}
+	o.Setup.WasInstalled = o.Setup.Installed()
+}
+
+// lockSetup is what the command needs for the lock of the updates: also to
+// see there that an update replaced this program since now.
+func lockSetup(command, stateDir string, euid uint32) *bootstrap.Setup {
+	s := &bootstrap.Setup{StateDir: stateDir, UID: euid, Command: command, Binary: bootstrap.DefaultBin, Self: self()}
+	s.WasInstalled = s.Installed()
+	return s
 }
 
 // instancesCmd is "pullgate instances check|summary|apply|health", the
@@ -325,7 +377,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		return usageErr(stderr, "give a command: run, apply, drift, host-check, reboot, status, listen, update, units, bootstrap, doctor or version")
+		return usageErr(stderr, "give a command: run, apply, drift, host-check, reboot, add, status, listen, update, units, bootstrap, doctor or version")
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -342,6 +394,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// A plugin that pullgate ships, started by root through the
 		// catalog as the plugin's own user (DESIGN.md section 27).
 		return firstparty.Main(ctx, rest[1:], os.Stdin, stdout, stderr)
+	case selfupdate.CheckConfigsCommand:
+		// The installed pullgate asks the new one, before an update
+		// installs it (DESIGN.md section 15).
+		if err := selfupdate.CheckConfigs(rest[1:], selfupdate.ConfigReader{UID: euid}, stdout); err != nil {
+			return usageErr(stderr, err.Error())
+		}
+		return 0
 	case "verify-release":
 		return verifyRelease(ctx, log, rest[1:], euid, stdout, stderr)
 	case "deliver":
@@ -350,15 +409,20 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		return deliverCmd(ctx, log.With("instance", rest[1], "step", "deliver"), rest[1], *configDir, *stateDir, euid)
 	case "host-check":
-		return hostCheckCmd(ctx, log, rest[1:], *configDir, *stateDir, euid, stderr)
+		return hostCheckCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stderr)
 	case "reboot":
 		return rebootCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stderr)
+	case "add":
+		return addCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
 	case "run", "apply", "status", "drift":
 		if cmd == "status" && len(rest) == 2 && rest[1] == "--host" {
 			return hostStatus(log.With("step", "status"), *configDir, *stateDir, euid, stdout)
 		}
 		if cmd == "status" && len(rest) == 2 && rest[1] == "--reboot" {
 			return rebootStatus(log.With("step", "status"), *configDir, *stateDir, *spoolDir, euid, stdout)
+		}
+		if cmd == "status" && len(rest) == 2 && rest[1] == "--add" {
+			return addStatus(log.With("step", "status"), *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
 		}
 		sf := flag.NewFlagSet(cmd, flag.ContinueOnError)
 		sf.SetOutput(io.Discard)
@@ -380,6 +444,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return usageErr(stderr, "unknown arguments after pullgate "+cmd+" "+name)
 		}
 		log = log.With("instance", name, "step", cmd)
+		if cmd != "status" {
+			// Before any config is read (DESIGN.md section 38).
+			if err := endConfigChange(ctx, log, cmd, name, *configDir, *stateDir, euid, startUnit); err != nil {
+				log.Error("a change of the config of this host was cut off, and its old files are not back; nothing runs before that", "err", err)
+				return 1
+			}
+		}
 		cfg, err := config.Load(*configDir, name, euid)
 		if err != nil {
 			log.Error("config", "err", err)
@@ -394,10 +465,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// section 30). A config that cannot approve is an error for run
 		// and apply, which ask and decide. status (the pause, the
 		// resume), drift and the apply after a boot do not need it: they
-		// go on with no approvers, so every decision stays refused.
-		lc, err := config.LoadListenerForUpdate(filepath.Join(*configDir, "listener.toml"), euid)
-		if err == nil {
+		// go on with no approvers, so every decision stays refused. So
+		// does a plain instance in auto mode on a host that never had a
+		// bot (config.NoBot): it asks nothing. A listener.toml that is
+		// there must be good.
+		listener := filepath.Join(*configDir, "listener.toml")
+		lc, err := config.LoadListenerForUpdate(listener, euid)
+		switch {
+		case err == nil:
 			env.Approval, err = config.ApprovalFor(cfg, lc)
+		case errors.Is(err, os.ErrNotExist) && config.NotThere(listener):
+			noBot := func() error { return cfg.NoBot(*configDir, *stateDir) }
+			if bot := noBot(); bot != nil {
+				err = fmt.Errorf("%w; %w. Fix: put listener.toml back, or run pullgate bootstrap. A host with no bot: see the README", err, bot)
+				break
+			}
+			log.Info("this host has no listener.toml, so no bot: going on without approvers", "mode", cfg.Mode)
+			env.NoBot = noBot
+			lc, err = nil, nil
 		}
 		if err == nil {
 			// The spool and the user of each channel.
@@ -413,11 +498,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		if cmd == "run" || cmd == "apply" {
 			// After each apply and rollback (DESIGN.md section 32).
+			env.RestoreConfig = func(ctx context.Context) error {
+				return hostconfig.Restore(ctx, configHost(*configDir, *stateDir, euid), hostconfig.Systemctl(doctor.Systemctl), sayTo(stderr))
+			}
 			env.HostCheck = hostCheckHook(log, *configDir, *stateDir, name, euid)
 		}
 		switch cmd {
 		case "run":
-			// /doctor from Telegram: root runs the checks that need no
+			// /doctor from the channel: root runs the checks that need no
 			// secret, after it reads the request (code6x/pullgate#50).
 			env.Doctor = func(ctx context.Context) string {
 				return doctor.RunPublic(ctx, &doctor.Options{
@@ -430,12 +518,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			// The promotion rule asks a sink (DESIGN.md section 26). A
 			// catalog that cannot be loaded is no stop: the rule waits.
 			if cfg.Promotion != nil {
-				c, err := sinkCaller(cfg, *configDir, euid)
-				if err != nil {
-					log.Error("promotion: the plugin catalog; the promotion rule waits", "err", err)
-				} else {
-					env.Plugins = c
-				}
+				env.Plugins = lateCaller(func() (*plugin.Caller, error) { return sinkCaller(cfg, *configDir, euid) })
 			}
 			res, err := env.Run(ctx)
 			return done(log, string(res), err)
@@ -477,6 +560,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		return 0
+	case "config":
+		return configCmd(rest[1:], stdout, stderr)
+	case config.HostConfigCommand:
+		return hostConfigCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
 	case "instances":
 		return instancesCmd(ctx, log, rest[1:], *configDir, *stateDir, *spoolDir, euid, stdout, stderr)
 	case "channel-wake":
@@ -528,6 +615,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 			log.Error("config", "err", err)
 			return 78
 		}
+		if ch := cfg.Channels[0]; ch.Plugin != config.ChannelTelegram {
+			log.Error("config: pullgate listen is the Telegram listener of older units, but the first [[channel]] is another plugin. Fix: use the pullgate-listen.service of this version, which runs pullgate channel-exec", "channel", ch.Name, "plugin", ch.Plugin)
+			return 78
+		}
 		if euid == 0 {
 			log.Error("the listener must not run as root (rule 4). Fix: run it as its own user, like the example unit")
 			return 78
@@ -559,7 +650,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 0
 	case "recipe":
 		if len(rest) >= 3 && (rest[1] == "update" || rest[1] == "use") {
-			return recipeUpdate(ctx, log, rest[1:], *configDir, euid, stdout, stderr)
+			if n, err := state.ConfigJournal(*stateDir); euid == 0 && (err != nil || n != "") {
+				if err == nil {
+					err = fmt.Errorf("a change of the config of this host is not done. Nothing was written. Fix: run systemctl start pullgate-apply@%s.service, then run this again", n)
+				}
+				_, _ = fmt.Fprintf(stderr, "pullgate recipe %s: %v\n", rest[1], err)
+				return 1
+			}
+			return recipeUpdate(ctx, log, rest[1:], *configDir, *stateDir, euid, stdout, stderr)
 		}
 		if len(rest) < 3 || rest[1] != "fetch" {
 			return usageErr(stderr, "give pullgate recipe fetch URL, recipe update NAME --version X.Y.Z, or recipe use NAME X.Y.Z")
@@ -567,7 +665,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		rf := flag.NewFlagSet("recipe", flag.ContinueOnError)
 		rf.SetOutput(io.Discard)
 		f := &recipe.Fetcher{Dir: recipe.DefaultDir, UID: 0, Out: stdout}
-		rf.StringVar(&f.GH, "gh", "/usr/bin/gh", "")
+		rf.StringVar(&f.GH, "gh", "", "")
 		rf.StringVar(&f.Bundle, "bundle", "", "")
 		rf.StringVar(&f.Workflow, "signer-workflow", "", "")
 		rf.StringVar(&f.Dir, "dir", f.Dir, "")
@@ -683,6 +781,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		_, _ = fmt.Fprintln(stdout, string(b))
 		return 0
+	case "listener":
+		if len(rest) != 2 || rest[1] != "accept" {
+			return usageErr(stderr, "give: pullgate listener accept")
+		}
+		if euid != 0 {
+			_, _ = fmt.Fprintln(stderr, "pullgate listener accept: run it as root: it writes the baseline of bootstrap (exit 77)")
+			return 77
+		}
+		a := &bootstrap.Accept{EtcDir: *configDir, StateDir: *stateDir, UID: euid, Terminal: isTerminal(os.Stdin) && isTerminal(os.Stdout), In: os.Stdin, Out: stdout,
+			Binary: bootstrap.DefaultBin, Self: self()}
+		if err := a.Run(ctx); err != nil {
+			_, _ = fmt.Fprintln(stderr, "pullgate listener accept:", err)
+			return 1
+		}
+		return 0
 	case "approver":
 		return approverCmd(rest[1:], *configDir, *stateDir, euid, stdout, stderr)
 	case "update":
@@ -702,9 +815,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 // recipeUpdate is "pullgate recipe update NAME ..." and "pullgate recipe
 // use NAME X.Y.Z" (DESIGN.md section 21).
-func recipeUpdate(ctx context.Context, log *slog.Logger, args []string, configDir string, euid uint32, stdout, stderr io.Writer) int {
+func recipeUpdate(ctx context.Context, log *slog.Logger, args []string, configDir, stateDir string, euid uint32, stdout, stderr io.Writer) int {
 	u := &bootstrap.Update{EtcDir: configDir, Name: args[1], Use: args[0] == "use", Out: stdout, Now: time.Now,
-		Fetcher: &recipe.Fetcher{Dir: recipe.DefaultDir, UID: 0, Out: stdout}}
+		Fetcher: &recipe.Fetcher{Dir: recipe.DefaultDir, UID: 0, Out: stdout},
+		Setup:   lockSetup("pullgate recipe "+args[0], stateDir, euid)}
 	// A recipe of another release source than a GitHub URL goes through
 	// that source of the catalog, after its checks (DESIGN.md sections
 	// 21 and 31). source-github of the binary runs in this process.
@@ -735,7 +849,7 @@ func recipeUpdate(ctx context.Context, log *slog.Logger, args []string, configDi
 		rf.StringVar(&u.Version, "version", "", "")
 		rf.StringVar(&u.URL, "url", "", "")
 		rf.BoolVar(&u.Reinstall, "reinstall", false, "")
-		rf.StringVar(&u.Fetcher.GH, "gh", "/usr/bin/gh", "")
+		rf.StringVar(&u.Fetcher.GH, "gh", "", "")
 	}
 	if err := rf.Parse(flags); err != nil || rf.NArg() > 0 || (!u.Use && (u.Version == "") == (u.URL == "")) {
 		return usageErr(stderr, "usage: "+strings.ReplaceAll(bootstrap.UpdateUsage, "\n", " or "))
@@ -751,9 +865,17 @@ func recipeUpdate(ctx context.Context, log *slog.Logger, args []string, configDi
 	return 0
 }
 
+// badChannels is plugin.BadChannels for the files of this host.
+func badChannels(configDir string, euid uint32) func(*config.Listener) map[string]error {
+	return func(l *config.Listener) map[string]error { return plugin.BadChannels(configDir, euid, l) }
+}
+
 func done(log *slog.Logger, res string, err error) int {
 	if err != nil {
 		log.Error("failed", "result", res, "err", err)
+		if refused := (*plugin.RefusedError)(nil); errors.As(err, &refused) {
+			return 78 // the config of the host, as in the checks before
+		}
 		return 1
 	}
 	log.Info("done", "result", res)
@@ -778,6 +900,9 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 		return 78
 	}
 	host, _ := os.Hostname()
+	still := lockSetup("pullgate update", stateDir, euid)
+	still.Binary = bin
+	still.WasInstalled = still.Installed()
 	reload := func() (*config.Listener, string) {
 		// listener.toml and every instance config, read again: the
 		// approvers, the passkeys, and the level of an update, the
@@ -798,6 +923,8 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 	u := &selfupdate.Updater{
 		Level:        level,
 		Reload:       reload,
+		Still:        still.CheckNoUpdate,
+		BadChannels:  badChannels(filepath.Dir(path), euid),
 		Counts:       passkey.Counts{Dir: stateDir},
 		Base:         cfg.Updates.TestServer,
 		Cfg:          cfg,
@@ -871,15 +998,16 @@ func approverPairRemove(args []string, configDir, stateDir string, euid uint32, 
 	}
 	log := slog.New(slog.NewTextHandler(stderr, nil))
 	sc := enroll.Systemctl(systemctl(log))
+	still := lockSetup("pullgate approver "+op, stateDir, euid).CheckNoUpdate
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	var err error
 	if op == "pair" {
 		p := &enroll.Pair{Path: *path, ConfigDir: configDir, StateDir: stateDir, Name: args[1], Channel: *ch, Update: *upd, UID: euid, Out: stdout, Systemctl: sc,
-			Active: unitRunning}
+			Active: unitRunning, Still: still}
 		err = p.Run(ctx)
 	} else {
-		r := &enroll.Remove{Path: *path, ConfigDir: configDir, StateDir: stateDir, Name: args[1], Channel: *ch, UID: euid, Out: stdout, Systemctl: sc}
+		r := &enroll.Remove{Path: *path, ConfigDir: configDir, StateDir: stateDir, Name: args[1], Channel: *ch, UID: euid, Out: stdout, Systemctl: sc, Still: still}
 		err = r.Run(ctx)
 	}
 	if err != nil {
@@ -895,11 +1023,7 @@ func approverPairRemove(args []string, configDir, stateDir string, euid uint32, 
 func unitRunning(parent context.Context, unit string) bool {
 	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
 	defer cancel()
-	prog := "/usr/bin/systemctl"
-	if _, err := os.Stat(prog); err != nil {
-		prog = "/bin/systemctl"
-	}
-	cmd := exec.CommandContext(ctx, prog, "show", "--property=ActiveState", "--value", unit) //nolint:gosec // systemctl of the system, with a unit name from pullgate
+	cmd := exec.CommandContext(ctx, hostcheck.Systemctl(), "show", "--property=ActiveState", unit) //nolint:gosec // systemctl of the system, with a unit name from pullgate
 	cmd.Env = []string{"PATH=" + selfupdate.RootPath, "LC_ALL=C"}
 	out, err := cmd.Output()
 	if err != nil {
@@ -908,9 +1032,10 @@ func unitRunning(parent context.Context, unit string) bool {
 	return runningState(string(out))
 }
 
-// runningState is false only for the ActiveState inactive or failed.
+// runningState reads "ActiveState=…". It is false only for inactive or
+// failed.
 func runningState(out string) bool {
-	switch strings.TrimSpace(out) {
+	switch strings.TrimPrefix(strings.TrimSpace(out), "ActiveState=") {
 	case "inactive", "failed":
 		return false
 	}
@@ -922,11 +1047,7 @@ func systemctl(log *slog.Logger) selfupdate.Systemctl {
 	return func(parent context.Context, args ...string) error {
 		ctx, cancel := context.WithTimeout(parent, 2*time.Minute)
 		defer cancel()
-		prog := "/usr/bin/systemctl"
-		if _, err := os.Stat(prog); err != nil {
-			prog = "/bin/systemctl"
-		}
-		cmd := exec.CommandContext(ctx, prog, args...) //nolint:gosec // systemctl of the system, with fixed arguments from pullgate
+		cmd := exec.CommandContext(ctx, hostcheck.Systemctl(), args...) //nolint:gosec // systemctl of the system, with fixed arguments from pullgate
 		cmd.Env = []string{"PATH=" + selfupdate.RootPath, "LC_ALL=C"}
 		out, err := cmd.CombinedOutput()
 		if err != nil && len(args) > 0 && args[0] != "is-enabled" && args[0] != "is-active" {
@@ -934,6 +1055,12 @@ func systemctl(log *slog.Logger) selfupdate.Systemctl {
 		}
 		return err
 	}
+}
+
+// isTerminal reports whether f is a terminal.
+func isTerminal(f *os.File) bool {
+	_, err := unix.IoctlGetTermios(int(f.Fd()), unix.TCGETS)
+	return err == nil
 }
 
 // approverCmd is "pullgate approver add NAME --channel CHANNEL --id ID"
@@ -960,7 +1087,8 @@ func approverCmd(args []string, configDir, stateDir string, euid uint32, stdout,
 		return 77
 	}
 	host, _ := os.Hostname()
-	a := &enroll.Add{Path: *path, StateDir: stateDir, Host: host, Name: args[1], Channel: *ch, ID: *id, UID: euid, In: os.Stdin, Out: stdout}
+	a := &enroll.Add{Path: *path, StateDir: stateDir, Host: host, Name: args[1], Channel: *ch, ID: *id, UID: euid, In: os.Stdin, Out: stdout,
+		Still: lockSetup("pullgate approver add", stateDir, euid).CheckNoUpdate}
 	if err := a.Run(); err != nil {
 		_, _ = fmt.Fprintln(stderr, "pullgate approver add:", err)
 		return 1

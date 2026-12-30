@@ -26,7 +26,9 @@ import (
 	"github.com/code6x/pullgate/internal/channel"
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/gate"
+	"github.com/code6x/pullgate/internal/ghkeep"
 	"github.com/code6x/pullgate/internal/gitx"
+	"github.com/code6x/pullgate/internal/hostcheck"
 	"github.com/code6x/pullgate/internal/instances"
 	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/plugin"
@@ -72,6 +74,9 @@ type Options struct {
 	ReadAs func(ctx context.Context, uid int, gids []int, path string) error
 	// LookupUser finds a user of a channel; nil is os/user.Lookup.
 	LookupUser func(name string) error
+	// LookupIDs finds the uid and the gid of a user, for the check that no
+	// two channels share one. nil is the host's users, and only root looks.
+	LookupIDs func(name string) (uid, gid int, err error)
 	// Remote checks that git can read the branch of an instance; nil is
 	// git ls-remote with the deploy key and the pinned host key.
 	Remote func(ctx context.Context, cfg *config.Instance, uid uint32) error
@@ -82,6 +87,11 @@ type Options struct {
 	// that the listener runs: pullgate bootstrap runs doctor so before it
 	// enables them, and enables nothing when doctor finds a problem.
 	BeforeEnable bool
+
+	// Baseline is what the files are compared with, instead of the saved
+	// baseline: the config instance runs doctor before it saves the new
+	// one (DESIGN.md section 38). nil is the saved one.
+	Baseline map[string]string
 
 	// Public leaves out every check that reads a secret: the bot token,
 	// Telegram, and git with the deploy key. /doctor from Telegram uses it
@@ -104,20 +114,32 @@ func (o *Options) now() time.Time {
 	return time.Now()
 }
 
+const (
+	listenUnit = "pullgate-listen.service"
+	noAnswer   = "no answer" // of systemctl (Systemctl)
+)
+
+// plain are the units of Enable that work on a host with no bot. The others
+// need listener.toml.
+var plain = map[string]bool{"pullgate-apply@NAME.path": true, "pullgate-run@NAME.timer": true}
+
 // The units that must be enabled. The others of Enable are optional.
 var required = map[string]bool{
-	"pullgate-listen.service":  true,
+	listenUnit:                 true,
 	"pullgate-apply@NAME.path": true,
 	"pullgate-run@NAME.timer":  true,
 }
 
 type doc struct {
+	noBot    bool // no listener.toml, and nothing needs one (noListener)
 	owned    map[string]string
 	o        *Options
 	problems int
 	keys     map[string][]string // deploy key path -> the instances that use it
 	managers []string            // the manager instances ([instances]) checked
+	configs  []string            // the config instances ([config]) checked
 	lc       *config.Listener    // the listener config, when it is valid
+	noGit    bool                // git is missing or too old: no other check runs it
 }
 
 func (d *doc) ok(what, text string) { _, _ = fmt.Fprintf(d.o.Out, "ok       %s: %s\n", what, text) }
@@ -140,6 +162,9 @@ func Run(ctx context.Context, o *Options) int {
 	} else {
 		d.ok("version", "pullgate "+o.Version)
 	}
+	d.updateLock()
+	d.systemd(ctx)
+	d.noGit = !d.git(ctx)
 	// token_file may be empty: the example unit gives the token as a
 	// systemd credential, which a root shell does not have. token checks it.
 	lc, err := config.LoadListenerForUpdate(o.Listener, o.UID)
@@ -148,6 +173,8 @@ func Run(ctx context.Context, o *Options) int {
 		// The error may quote a value of the config (api_url): from
 		// Telegram, only where it is.
 		d.problem("listener config", o.Listener+" is not valid or not safe. Fix: run pullgate doctor as root to see why")
+	case errors.Is(err, fs.ErrNotExist) && config.NotThere(o.Listener):
+		d.noListener(ctx)
 	case err != nil:
 		d.problem("listener config", err.Error())
 	default:
@@ -155,7 +182,7 @@ func Run(ctx context.Context, o *Options) int {
 		d.lc = lc
 		d.legacyListener(lc)
 		if !slices.ContainsFunc(lc.Approvers, func(a config.Approver) bool { return a.Update }) {
-			d.note("listener config", "no [[approver]] has update = true, so nobody can send /update or approve an update of pullgate (the other commands work for every approver). Fix: to update from the chat, set update = true for the owner's [[approver]]")
+			d.note("listener config", "no [[approver]] has update = true, so nobody can send /update or /add, or approve an update of pullgate or an add of an instance (/reboot needs reboot = true; the other commands work for every approver). Fix: to update or add from the chat, set update = true for the owner's [[approver]]")
 		}
 		d.passkeys(lc)
 	}
@@ -174,6 +201,10 @@ func Run(ctx context.Context, o *Options) int {
 		}
 	case lc != nil:
 		names = lc.Instances
+	case d.noBot:
+		// No list says which ones run here: every config of the host. An
+		// error was a problem above.
+		names, _ = config.InstanceNames(o.ConfigDir)
 	}
 	d.units(ctx, names)
 	var owners *spool.Owners
@@ -188,6 +219,16 @@ func Run(ctx context.Context, o *Options) int {
 	}
 	if lc != nil && lc.Updates.TestServer != "" {
 		d.note("updates", "[updates] test_server is set: pullgate update asks "+lc.Updates.TestServer+" for releases, and whoever can listen on that port can hide new releases. Use it only for tests. Fix: remove test_server from "+o.Listener)
+	}
+	if lc != nil && lc.Add.TestServer {
+		d.note("add", "[add] test_server is on: /add may add recipes from http://127.0.0.1. Use it only for tests. Fix: remove test_server from the [add] table of "+o.Listener)
+	}
+	if lc != nil && lc.Add.Telegram {
+		var ps []string
+		for _, e := range lc.Add.TelegramAllow {
+			ps = append(ps, e.Repo+" ("+e.SignerWorkflow+")")
+		}
+		d.note("add", "[add] telegram is on: an approver with update = true may send the fields of an add from the chat, for recipes of "+strings.Join(ps, ", ")+". Whoever controls that Telegram account can add an instance of these projects after a tap (THREAT-MODEL.md T40). To turn it off, remove telegram from the [add] table of "+o.Listener)
 	}
 	if lc != nil && !o.Public {
 		d.updatesGH(ctx, lc)
@@ -213,6 +254,54 @@ func Run(ctx context.Context, o *Options) int {
 	return d.problems
 }
 
+// noListener looks at a host with no listener.toml. It has no bot (d.noBot)
+// only when nothing of a bot is there, and no instance needs one
+// (config.NeedsListener); else the missing file is a problem.
+func (d *doc) noListener(ctx context.Context) {
+	o := d.o
+	bot := func(why string) {
+		d.problem("listener config", "there is no "+o.Listener+", but "+why+". So nobody can approve. Fix: put the file back, or run pullgate bootstrap. A host with no bot: see the README")
+	}
+	if filepath.Clean(o.Listener) != filepath.Join(o.ConfigDir, "listener.toml") {
+		d.problem("listener config", "there is no "+o.Listener+". Fix: give the path of listener.toml with --config")
+		return
+	}
+	// Only a state that says "off" is off. For a unit that is not there, an
+	// old systemctl has no answer to is-enabled, but show has one.
+	en, _ := o.Systemctl(ctx, "is-enabled", listenUnit)
+	if en == noAnswer {
+		en, _ = o.Systemctl(ctx, "show", "--property=LoadState", listenUnit)
+	}
+	act, _ := o.Systemctl(ctx, "is-active", listenUnit)
+	off := slices.Contains([]string{"disabled", "masked", "not-found", "LoadState=not-found"}, en)
+	if !off || (act != "inactive" && act != "unknown") {
+		bot(listenUnit + " is not off (systemctl says " + strconv.Quote(en) + " and " + strconv.Quote(act) + ")")
+		return
+	}
+	names, err := config.InstanceNames(o.ConfigDir)
+	if err != nil {
+		d.problem("listener config", err.Error())
+		return
+	}
+	if len(names) == 0 {
+		d.problem("listener config", "there is no "+o.Listener+" and no instance in "+o.ConfigDir+": pullgate is not set up here. Fix: run pullgate bootstrap")
+		return
+	}
+	for _, n := range names {
+		c, err := config.Load(o.ConfigDir, n, o.UID)
+		if err != nil {
+			// instance says it. What a bot leaves counts all the same.
+			c = &config.Instance{Name: n, Mode: config.ModeOff}
+		}
+		if err := c.NoBot(o.ConfigDir, o.StateDir); err != nil {
+			bot(err.Error())
+			return
+		}
+	}
+	d.noBot = true
+	d.note("listener config", "there is no "+o.Listener+", so this host has no bot: nothing is asked. An instance in auto mode works, and its messages go to the journal")
+}
+
 // units checks that the units of this version are installed, enabled
 // where the README says so, and that the listener runs.
 func (d *doc) units(ctx context.Context, names []string) {
@@ -221,6 +310,8 @@ func (d *doc) units(ctx context.Context, names []string) {
 	for _, n := range slices.Sorted(maps.Keys(o.Units)) {
 		b, err := os.ReadFile(filepath.Join(o.UnitDir, n)) //nolint:gosec // a unit file, read only to compare
 		switch {
+		case errors.Is(err, fs.ErrNotExist) && d.noBot && n == listenUnit:
+			d.ok("unit "+n, "not installed; this host has no bot")
 		case errors.Is(err, fs.ErrNotExist):
 			d.problem("unit "+n, "it is not installed in "+o.UnitDir+". Fix: "+fix)
 		case err != nil:
@@ -246,6 +337,10 @@ func (d *doc) units(ctx context.Context, names []string) {
 		for _, u := range list {
 			out, _ := o.Systemctl(ctx, "is-enabled", u)
 			switch {
+			case d.noBot && !plain[e]:
+				if strings.HasPrefix(out, "enabled") {
+					d.note("unit "+u, "enabled, but it has no use on a host with no bot, and it may fail. To turn it off: systemctl disable --now "+u)
+				}
 			case out == "enabled":
 				d.ok("unit "+u, "enabled")
 			case required[e]:
@@ -255,7 +350,10 @@ func (d *doc) units(ctx context.Context, names []string) {
 			}
 		}
 	}
-	out, _ := o.Systemctl(ctx, "is-active", "pullgate-listen.service")
+	if d.noBot {
+		return
+	}
+	out, _ := o.Systemctl(ctx, "is-active", listenUnit)
 	if out == "active" {
 		d.ok("unit pullgate-listen.service", "active")
 	} else {
@@ -274,11 +372,7 @@ func (d *doc) otherChannels(ctx context.Context) {
 	for i, ch := range d.lc.Channels[1:] {
 		unit := "pullgate-channel@" + ch.Name + ".service"
 		u := d.lc.ChannelUser(i + 1)
-		lookup := d.o.LookupUser
-		if lookup == nil {
-			lookup = func(n string) error { _, err := user.Lookup(n); return err }
-		}
-		if err := lookup(u); err != nil {
+		if err := d.lookupUser(u); err != nil {
 			d.problem("channel "+ch.Name, "its user "+u+" does not exist, so pullgate channel-exec does not start it. Fix: useradd --system --no-create-home "+u)
 			continue
 		}
@@ -290,6 +384,14 @@ func (d *doc) otherChannels(ctx context.Context) {
 		}
 		d.ok("unit "+unit, "enabled and active: the channel "+ch.Name+" runs as "+u)
 	}
+}
+
+func (d *doc) lookupUser(name string) error {
+	if d.o.LookupUser != nil {
+		return d.o.LookupUser(name)
+	}
+	_, err := user.Lookup(name)
+	return err
 }
 
 // listenerReads checks that the listener user can read listener.toml
@@ -333,8 +435,12 @@ func (d *doc) tokenFile(lc *config.Listener) (string, bool) {
 // also the token and the chat, with Telegram. The token is never printed.
 // It returns the ID of the bot when Telegram knew the token, else 0.
 func (d *doc) token(ctx context.Context, lc *config.Listener, ow spool.Owners) int64 {
+	if ch := lc.Channels[0]; ch.Plugin != config.ChannelTelegram {
+		d.firstSecret(lc, ow)
+		return 0
+	}
 	if d.o.Public {
-		d.note("bot token", "not checked from Telegram (it reads the token). Run pullgate doctor as root to check it")
+		d.note("bot token", "not checked from the chat (it reads the token). Run pullgate doctor as root to check it")
 		return 0
 	}
 	p, credential := d.tokenFile(lc)
@@ -365,6 +471,33 @@ func (d *doc) token(ctx context.Context, lc *config.Listener, ow spool.Owners) i
 	d.ok("telegram", "the token works (bot @"+me.Username+")")
 	d.chats(ctx, tg, lc, lc.Channels[0].Name, lc.ChatID, lc.PrivateChats, "telegram")
 	return me.ID
+}
+
+// firstSecret checks the secret of a first channel that is not
+// channel-telegram: only the owner and the mode. Root never reads it, and
+// only the plugin knows what it holds.
+func (d *doc) firstSecret(lc *config.Listener, ow spool.Owners) {
+	what := "secret of the channel " + lc.Channels[0].Name
+	if d.o.Public {
+		d.note(what, "not checked from the chat. Run pullgate doctor as root to check it")
+		return
+	}
+	p, credential := d.tokenFile(lc)
+	owner, fix := uint32(ow.ListenerUID), "secret_file is read by the channel: it must be owned by the listener user, with mode 0600" //nolint:gosec // a uid fits in uint32
+	if credential {
+		owner, fix = d.o.UID, "pullgate-listen.service gives "+p+" to the channel as the systemd credential bot-token, and does not start without the file: it must be owned by root, with mode 0600 (an empty file when the plugin needs no secret)"
+	}
+	d.secretFile(what, p, owner, fix)
+}
+
+// secretFile checks the owner and the mode of a channel's secret, without
+// reading it.
+func (d *doc) secretFile(what, p string, owner uint32, fix string) {
+	if err := safedir.CheckFile(p, owner, true); err != nil {
+		d.problem(what, err.Error()+". Fix: "+fix)
+		return
+	}
+	d.ok(what, p+": the owner and the mode are right")
 }
 
 // chats checks the chat of a Telegram channel: its chat_id, or with
@@ -404,11 +537,11 @@ func (d *doc) chats(ctx context.Context, tg *telegram.Client, lc *config.Listene
 	}
 }
 
-// otherBots checks the token file of each Telegram channel after the
-// first, and with --telegram its bot and its chats. Two channels with one
-// bot is a problem: one bot has one reader, so taps get lost. firstBot is
-// the bot of the first channel, 0 when it is not known. No token is
-// printed.
+// otherBots checks the secret of each channel after the first: its owner
+// and mode. For a Telegram channel it checks with --telegram also the bot
+// and its chats. Two channels with one bot is a problem: one bot has one
+// reader, so taps get lost. firstBot is the bot of the first channel, 0
+// when it is not known. No secret is printed.
 func (d *doc) otherBots(ctx context.Context, lc *config.Listener, firstBot int64) {
 	if d.o.Public || len(lc.Channels) < 2 {
 		return
@@ -416,15 +549,16 @@ func (d *doc) otherBots(ctx context.Context, lc *config.Listener, firstBot int64
 	bots := map[int64]string{}
 	if firstBot != 0 {
 		bots[firstBot] = lc.Channels[0].Name
-	} else if d.o.Telegram {
+	} else if d.o.Telegram && lc.Channels[0].Plugin == config.ChannelTelegram {
 		d.note("telegram", "the bot of the channel "+lc.Channels[0].Name+" is not known (see above), so the other channels are not compared with it")
 	}
 	for i := 1; i < len(lc.Channels); i++ {
 		ch := lc.Channels[i]
-		if ch.Plugin != config.ChannelTelegram {
-			continue
+		isTelegram := ch.Plugin == config.ChannelTelegram
+		what := "secret of the channel " + ch.Name
+		if isTelegram {
+			what = "telegram " + ch.Name
 		}
-		what := "telegram " + ch.Name
 		c := *lc
 		c.TokenFile = ch.SecretFile
 		owner := d.o.UID // the systemd credential of pullgate-channel@NAME.service
@@ -447,6 +581,10 @@ func (d *doc) otherBots(ctx context.Context, lc *config.Listener, firstBot int64
 			}
 			owner = uint32(uid)
 			fix = "secret_file is read by the channel's user " + u.Username + ": it must be owned by that user, with mode 0600"
+		}
+		if !isTelegram {
+			d.secretFile(what, c.TokenFile, owner, fix)
+			continue
 		}
 		if !d.o.Telegram {
 			// Only the owner and the mode: the token is read only for
@@ -570,6 +708,13 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 	if cfg.Repo.Dir != "" {
 		d.ok(what, "it acts only on the folder "+cfg.Repo.Dir+" of the repo ([repo] dir); pullgate status "+name+" shows the commit it acted on")
 	}
+	if cfg.Config != nil {
+		d.ok(what, "the config instance: it changes the config of this host from "+cfg.Repo.Dir+" of its repo, after a tap of an approver with update = true")
+		d.configs = append(d.configs, name)
+		if len(d.configs) == 2 {
+			d.problem(what, "the instances "+strings.Join(d.configs, " and ")+" are both config instances ([config]); a host has one, and until then neither asks. Fix: remove [config] from all but one")
+		}
+	}
 	if m := cfg.Instances; m != nil {
 		d.manager(ctx, what, cfg)
 		d.managers = append(d.managers, name)
@@ -629,7 +774,11 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 	d.drift(ctx, what, cfg, env, sd)
 	d.boot(ctx, what, cfg)
 	if o.Public {
-		d.note(what, "git and the deploy key not checked from Telegram. Run pullgate doctor as root to check them")
+		d.note(what, "git and the deploy key not checked from the chat. Run pullgate doctor as root to check them")
+		return
+	}
+	if d.noGit {
+		d.note(what, "git and the deploy key not checked: see the problem of git above")
 		return
 	}
 	remote := o.Remote
@@ -732,11 +881,11 @@ func lsRemote(ctx context.Context, cfg *config.Instance, uid uint32) error {
 	return nil
 }
 
-// Systemctl runs systemctl with a fixed path and returns its first line.
+// Systemctl runs the systemctl of the system and returns its first line.
 func Systemctl(ctx context.Context, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "/usr/bin/systemctl", args...) //nolint:gosec // fixed program
+	cmd := exec.CommandContext(ctx, hostcheck.Systemctl(), args...) //nolint:gosec // systemctl of the system
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "LC_ALL=C", "SYSTEMD_PAGER=", "SYSTEMD_COLORS=0"}
 	out, err := cmd.Output()
 	s := strings.TrimSpace(string(out))
@@ -744,7 +893,7 @@ func Systemctl(ctx context.Context, args ...string) (string, error) {
 		s = s[:i]
 	}
 	if s == "" && err != nil {
-		s = "no answer"
+		s = noAnswer
 	}
 	return s, err
 }
@@ -949,11 +1098,15 @@ func (d *doc) manager(ctx context.Context, what string, cfg *config.Instance) {
 	} else {
 		d.ok(what, "a manager: it adds instances from "+cfg.Repo.Dir+"/instances.toml of the host repo, in ask mode with on_failure = \"pause\"")
 	}
-	f := &recipe.Fetcher{GH: m.GH, UID: d.o.UID}
+	f := &recipe.Fetcher{GH: m.GH, UID: d.o.UID, GHRule: verifierRule}
 	if err := f.CheckGH(ctx); err != nil {
-		d.problem(what, "the manager checks each recipe with gh: "+err.Error()+". Fix: install gh "+recipe.GHMinVersion+" or newer as a file of root, and set [instances] gh to its path")
+		fix := ". Fix: install gh " + recipe.GHMinVersion + " or newer as a file of root, and set [instances] gh to its path"
+		if m.GH == "" {
+			fix = ""
+		}
+		d.problem(what, "the manager checks each recipe with gh: "+err.Error()+fix)
 	} else {
-		d.ok(what, "gh "+m.GH+" can check the recipes, through the verifier "+verify.GH+" "+verifygh.Version)
+		d.ok(what, "gh "+f.GHPath()+" can check the recipes, through the verifier "+verify.GH+" "+verifygh.Version)
 	}
 	var allowed []string
 	for _, a := range m.Allow {
@@ -1164,15 +1317,24 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 	}
 	// channel-exec runs a builtin channel from the running binary.
 	channel.UseRunningBinary(cat)
-	// The channel of listener.toml must be a channel plugin of the
+	// Each channel of listener.toml must be a channel plugin of the
 	// catalog, or pullgate channel-exec refuses to start it.
+	inUse := map[string]bool{}
 	if lc != nil {
-		for _, ch := range lc.Channels {
-			switch e := cat.Find(ch.Plugin); {
-			case e == nil:
-				d.problem("plugin "+ch.Plugin, "the channel "+ch.Name+" of "+lc.Path+" names it, but it is not in the catalog "+path+", so pullgate channel-exec does not start it. Fix: add a [[plugin]] with this id and type = \"channel\", or name "+config.ChannelTelegram)
-			case e.Type != channel.Type:
-				d.problem("plugin "+ch.Plugin, "the channel "+ch.Name+" of "+lc.Path+" names it, but its type is "+strconv.Quote(e.Type)+", not \"channel\", so pullgate channel-exec does not start it. Fix: name a channel plugin in listener.toml")
+		if d.o.UID == 0 || d.o.LookupIDs != nil {
+			// As channel-exec: root tells the channels apart by the
+			// owner of their files.
+			if err := plugin.DistinctChannels(lc, checks, d.o.LookupIDs); err != nil {
+				d.problem("channels", err.Error())
+			}
+		}
+		for i, ch := range lc.Channels {
+			inUse[ch.Plugin] = true
+			if i > 0 && d.lookupUser(lc.ChannelUser(i)) != nil {
+				continue // otherChannels has a line for it
+			}
+			if err := d.channelPlugin(ctx, lc, i, cat, others, checks, known); err != nil {
+				d.problem("channel "+ch.Name, err.Error()+" (so pullgate channel-exec does not start it)")
 			}
 		}
 	}
@@ -1194,6 +1356,13 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 		if p.Builtin && (!used[p.ID] || !usedNew[p.ID]) {
 			continue
 		}
+		if p.Type == channel.Type && inUse[p.ID] {
+			continue // shown above, for each channel that uses it
+		}
+		if d.noBot {
+			d.note("plugin "+p.ID, "not run: a host with no bot runs no plugin")
+			continue
+		}
 		if !known {
 			d.problem("plugin "+p.ID, "not run: the listener config or the config of an instance cannot be read, so the users that no plugin may run as are not known. Fix: the problems above, then run pullgate doctor again")
 			bad[p.ID] = true
@@ -1209,6 +1378,77 @@ func (d *doc) plugins(ctx context.Context, lc *config.Listener, names []string) 
 			d.sink(ctx, c, cfg, s, rules, bad[s.Plugin], known)
 		}
 	}
+}
+
+// channelPlugin checks the plugin of the channel with the index i of
+// listener.toml as pullgate channel-exec does before it starts it: the
+// catalog entry, the file and its pin, the channel's user, and what
+// describe says it can do (DESIGN.md section 30). It prints one line for
+// the channel, with any plugin.
+func (d *doc) channelPlugin(ctx context.Context, lc *config.Listener, i int, all *plugin.Catalog, others, checks []string, known bool) error {
+	ch := lc.Channels[i]
+	if err := plugin.ChannelEntry(all, ch); err != nil {
+		return err
+	}
+	if !known {
+		return errors.New("plugin " + ch.Plugin + ": not run: the config of an instance cannot be read, so the users that no channel may run as are not known. Fix: the problems above, then run pullgate doctor again")
+	}
+	// Two channels may use one plugin, each as its own user: the entry is
+	// a copy, with the user that channel-exec gives it.
+	cat := *all
+	cat.Plugins = slices.Clone(all.Plugins)
+	p := cat.Find(ch.Plugin)
+	if i > 0 {
+		p.User, p.Users = lc.ChannelUser(i), nil
+	}
+	rules := plugin.Rules{ListenerUser: lc.ChannelUser(i), Others: append(slices.Clone(others), lc.Updates.ListenerUser), CheckUsers: checks, Channel: ch.Plugin, SameUserOK: d.o.UID != 0}
+	if look := d.o.LookupUser; look != nil && d.o.UID != 0 && i > 0 {
+		// Tests: the users of the channels after the first are the test
+		// user.
+		rules.Lookup = func(n string) (int, int, error) { return os.Geteuid(), os.Getegid(), look(n) }
+	}
+	c := &plugin.Caller{Catalog: &cat, UID: d.o.UID, Rules: rules, Version: d.o.Version}
+	if _, err := c.Check(ch.Plugin); err != nil {
+		return err
+	}
+	if _, err := p.UserFor(channel.OpServe, rules); err != nil {
+		return err
+	}
+	where := "plugin " + p.ID + ", " + p.Path
+	if p.Builtin {
+		where += " (builtin)"
+	}
+	if d.o.Public {
+		d.ok("channel "+ch.Name, "plugin "+p.ID+": the file passes its checks")
+		return nil
+	}
+	describe := c.DescribeCheck
+	if d.o.UID == 0 {
+		// The channel's user never runs outside a namespace that hides
+		// root's files and the state of the other channels (DESIGN.md
+		// section 30), also for describe.
+		hidden := []string{d.o.ConfigDir, d.o.StateDir, d.o.SpoolDir}
+		for j := range lc.Channels {
+			if j != i {
+				hidden = append(hidden, filepath.Dir(lc.ChannelStateFile(j)))
+			}
+		}
+		describe = func(ctx context.Context, id string) (*plugin.Description, error) {
+			return channel.DescribeHidden(ctx, c, id, hidden)
+		}
+	}
+	desc, err := describe(ctx, p.ID)
+	if err != nil {
+		return err
+	}
+	if err := channel.CheckCan(desc); err != nil {
+		return err
+	}
+	if !channel.CanApprove(desc) {
+		return fmt.Errorf("plugin %s: describe says it cannot show a question and bring back a decision, so nobody can approve through it. Fix: name a channel plugin that can approve in listener.toml", p.ID)
+	}
+	d.ok("channel "+ch.Name, fmt.Sprintf("%s, version %s, %s contract %d: pullgate channel-exec runs it as %s", where, desc.Version, desc.Contract, desc.ContractVersion, p.UserOf(channel.OpServe)))
+	return nil
 }
 
 // builtinVerifier shows a verifier that pullgate ships (DESIGN.md
@@ -1255,18 +1495,30 @@ func (d *doc) verifierSigstore(what, text string) {
 // give another.
 var verifierSigstoreRoot = verifysigstore.DefaultTrustedRoot
 
-// verifierGH checks the gh of verify-gh, as a fetch checks it, within
-// 30 seconds (25 for gh, and at most 5 for its pipes to close). A gh that
-// is missing or too old is a note, not a problem: only a recipe fetch
-// needs it.
+// verifierGH says which gh a recipe fetch with no --gh uses, and why:
+// the host's gh, or the pinned gh that install.sh keeps (DESIGN.md
+// section 19). It checks that gh as a fetch does, within 30 seconds (25
+// for gh, and at most 5 for its pipes to close). No gh is a note, not a
+// problem: only a recipe fetch needs one. A kept copy that is there but
+// fails a check (a link, another user can change it, or its file
+// changed) is a problem.
 func (d *doc) verifierGH(ctx context.Context, what, text string) {
 	ctx, cancel := context.WithTimeout(ctx, verifierGHLimit)
 	defer cancel()
-	if err := verifygh.CheckGH(ctx, verifierGH); err != nil {
-		d.note(what, text+", but a recipe fetch cannot use its gh: "+err.Error()+". Fix: install it as a file of root at "+verifierGH+", or give recipe fetch --gh PATH")
-		return
+	r := verifierRule
+	r.UID = d.o.UID
+	c, err := r.Pick(ctx)
+	if err == nil {
+		err = verifygh.CheckGH(ctx, c.Path)
 	}
-	d.ok(what, text+", with gh "+verifierGH)
+	switch {
+	case errors.Is(err, ghkeep.ErrBadCopy):
+		d.problem(what, text+", but a recipe fetch cannot use a gh: "+err.Error())
+	case err != nil:
+		d.note(what, text+", but a recipe fetch cannot use a gh: "+err.Error())
+	default:
+		d.ok(what, text+", with "+c.Why)
+	}
 }
 
 // updatesGH says which gh /update gives install.sh (DESIGN.md section
@@ -1280,8 +1532,16 @@ func (d *doc) updatesGH(ctx context.Context, lc *config.Listener) {
 	ctx, cancel := context.WithTimeout(ctx, verifierGHLimit)
 	defer cancel()
 	if g := lc.Updates.GH; g != "" {
+		// A gh in the folder of the kept gh is checked as a kept copy, by
+		// the path as it is written, before any link is resolved.
+		r := verifierRule
+		r.UID = d.o.UID
+		err := r.CheckIfKept(g)
 		// install.sh resolves the folders of --gh (real_dir); so does this.
-		if err := verifygh.CheckGH(ctx, realFolder(g)); err != nil {
+		if err == nil {
+			err = verifygh.CheckGH(ctx, realFolder(g))
+		}
+		if err != nil {
 			d.problem(what, "/update checks each release with [updates] gh "+g+", but it cannot use it: "+err.Error()+". Fix: install gh "+verifygh.MinGH+" or newer there as a file of root, or remove gh from [updates] in "+d.o.Listener)
 			return
 		}
@@ -1290,7 +1550,7 @@ func (d *doc) updatesGH(ctx context.Context, lc *config.Listener) {
 	}
 	host := updatesHostGH
 	if _, err := os.Lstat(host); errors.Is(err, fs.ErrNotExist) {
-		d.ok(what, "/update checks each release with the pinned gh of install.sh, downloaded on each check (there is no "+host+")")
+		d.ok(what, "/update checks each release with "+d.pinnedGH()+" (there is no "+host+")")
 		return
 	}
 	host = realFolder(host)
@@ -1306,10 +1566,22 @@ func (d *doc) updatesGH(ctx context.Context, lc *config.Listener) {
 		return
 	}
 	if err := verifygh.CheckGH(ctx, host); err != nil {
-		d.note(what, "/update checks each release with the pinned gh of install.sh, downloaded on each check, because the host's gh cannot be used: "+err.Error()+". Fix: install gh "+verifygh.MinGH+" or newer from GitHub's package repository, or leave it as it is")
+		d.note(what, "/update checks each release with "+d.pinnedGH()+", because the host's gh cannot be used: "+err.Error()+". Fix: install gh "+verifygh.MinGH+" or newer from GitHub's package repository, or leave it as it is")
 		return
 	}
 	d.ok(what, "/update checks each release with the host's gh "+host)
+}
+
+// pinnedGH says how install.sh gets the pinned gh for /update: the copy
+// that it keeps, when that copy passes its checks; else a download, which
+// it then keeps.
+func (d *doc) pinnedGH() string {
+	r := verifierRule
+	r.UID = d.o.UID
+	if kept, err := r.Kept(); err == nil && kept == r.KeptPath() {
+		return "the pinned gh that install.sh keeps at " + kept + " (no download)"
+	}
+	return "the pinned gh of install.sh, downloaded on the next check and then kept"
 }
 
 // realFolder returns path with the links in its folder resolved, as
@@ -1327,10 +1599,11 @@ func realFolder(path string) string {
 // [updates] gh is not set (host_gh in install.sh); tests give a fake.
 var updatesHostGH = verifygh.DefaultGH
 
-// verifierGH is the gh of verify-gh, and verifierGHLimit the time limit
-// of its check; tests give a fake and a short limit.
+// verifierRule is where the gh of the host and the kept pinned gh are,
+// and verifierGHLimit the time limit of the check; tests give fakes and a
+// short limit.
 var (
-	verifierGH      = verifygh.DefaultGH
+	verifierRule    ghkeep.Rule
 	verifierGHLimit = 25 * time.Second
 )
 
@@ -1353,27 +1626,9 @@ func (d *doc) plugin(ctx context.Context, c *plugin.Caller, p plugin.Entry, rule
 		d.ok("plugin "+p.ID, "the file passes its checks")
 		return nil
 	}
-	describe := c.DescribeCheck
-	if p.Type == channel.Type && d.o.UID == 0 {
-		// The channel's user never runs outside a namespace that hides
-		// root's files (DESIGN.md section 30), also for describe.
-		describe = func(ctx context.Context, id string) (*plugin.Description, error) {
-			return channel.DescribeHidden(ctx, c, id, []string{d.o.ConfigDir, d.o.StateDir, d.o.SpoolDir})
-		}
-	}
-	desc, err := describe(ctx, p.ID)
+	desc, err := c.DescribeCheck(ctx, p.ID)
 	if err != nil {
 		return err
-	}
-	if p.Type == channel.Type {
-		if err := channel.CheckCan(desc); err != nil {
-			return err
-		}
-		if !channel.CanApprove(desc) {
-			return fmt.Errorf("plugin %s: describe says it cannot show a question and bring back a decision, so nobody can approve through it. Fix: name a channel plugin that can approve in listener.toml", p.ID)
-		}
-		d.ok("plugin "+p.ID, fmt.Sprintf("%s, version %s, %s contract %d, the approval channel: pullgate channel-exec runs it as %s", where, desc.Version, desc.Contract, desc.ContractVersion, p.UserOf(channel.OpServe)))
-		return nil
 	}
 	d.ok("plugin "+p.ID, fmt.Sprintf("%s, version %s, %s contract %d", where, desc.Version, desc.Contract, desc.ContractVersion))
 	return nil
@@ -1474,6 +1729,7 @@ func (d *doc) sink(ctx context.Context, c *plugin.Caller, cfg *config.Instance, 
 			d.problem(what, "[promotion] asks this sink, but the catalog sets another user for promotion than for publish, so it cannot read the secret_file and every commit waits. Fix: set the same user for both in "+plugin.File)
 			return
 		}
+		d.ok(what, "[promotion] asks this sink: the plugin "+s.Plugin+" decides when a commit is asked")
 	}
 	if !d.o.Public && s.Plugin != sink.GitHub {
 		// The plugin checks its settings and its secret, as its own user;

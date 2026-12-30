@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"github.com/code6x/pullgate/internal/gate"
 	"github.com/code6x/pullgate/internal/hostcheck"
 	"github.com/code6x/pullgate/internal/listener"
+	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -33,25 +35,45 @@ func hostRunner(log *slog.Logger, configDir, stateDir string, euid uint32) (*hos
 	}
 	host, _ := os.Hostname()
 	return &hostcheck.Runner{
-		Cfg: lc.HostCheck, Instances: lc.Instances, AliveFile: listener.AliveFile(lc.StateFile),
+		Refused: plugin.FirstRefused(lc, plugin.BadChannels(configDir, euid, lc)),
+		Cfg:     lc.HostCheck, Instances: lc.Instances, AliveFile: listener.AliveFile(lc.StateFile),
 		StateBase: stateDir, Spool: spool.Dirs{Base: lc.SpoolDir, Name: spool.HostName},
 		Owners: owners, UID: euid, Host: host, Log: log,
+		Approver: func(id string) (string, bool) {
+			if len(lc.Channels) == 0 {
+				return "", false
+			}
+			a, ok := lc.ApproverFor(lc.Channels[0].Name, id)
+			return a.Name, ok
+		},
 	}, nil
 }
 
-// hostCheckCmd is "pullgate host-check [--after-apply NAME | --prepare]".
-func hostCheckCmd(ctx context.Context, log *slog.Logger, args []string, configDir, stateDir string, euid uint32, stderr io.Writer) int {
+// hostCheckCmd is "pullgate host-check [--after-apply NAME | --prepare |
+// --answer]".
+func hostCheckCmd(ctx context.Context, log *slog.Logger, args []string, configDir, stateDir, spoolDir string, euid uint32, stderr io.Writer) int {
 	sf := flag.NewFlagSet("host-check", flag.ContinueOnError)
 	sf.SetOutput(io.Discard)
 	after := sf.String("after-apply", "", "")
 	prepare := sf.Bool("prepare", false, "")
-	if err := sf.Parse(args); err != nil || sf.NArg() > 0 || (*prepare && *after != "") {
-		return usageErr(stderr, "use: pullgate host-check [--after-apply NAME | --prepare]")
+	answer := sf.Bool("answer", false, "")
+	if err := sf.Parse(args); err != nil || sf.NArg() > 0 || (*prepare && *after != "") || (*answer && (*prepare || *after != "")) {
+		return usageErr(stderr, "use: pullgate host-check [--after-apply NAME | --prepare | --answer]")
 	}
 	log = log.With("step", "host-check")
 	r, err := hostRunner(log, configDir, stateDir, euid)
+	if err == nil && *answer && filepath.Clean(r.Spool.Base) != filepath.Clean(spoolDir) {
+		err = fmt.Errorf("spool_dir of listener.toml is %s, but root and pullgate-host-status.path use %s. Fix: remove spool_dir, then restart the listener", r.Spool.Base, spoolDir)
+	}
 	if err != nil {
 		log.Error("config", "err", err)
+		if *answer {
+			// Nobody can be checked, or the request is not in the spool of
+			// listener.toml, so every request is refused. It must not stay: pullgate-host-status.path would start this again
+			// and again, until systemd stops the path unit for good.
+			_, bad, terr := spool.Dirs{Base: spoolDir, Name: spool.HostName}.TakeRequests(-1, nil)
+			log.Warn("the requests of /host are removed with no answer. Fix: repair listener.toml, then send /host again", "removed", len(bad), "err", terr)
+		}
 		return 78
 	}
 	if *prepare {
@@ -63,6 +85,10 @@ func hostCheckCmd(ctx context.Context, log *slog.Logger, args []string, configDi
 			return 1
 		}
 		return 0
+	}
+	if *answer {
+		res, err := r.Answer() // it never runs the check
+		return done(log, string(res), err)
 	}
 	// As root, the check runs only in its read-only unit: a run by hand
 	// would have no sandbox.
@@ -101,18 +127,18 @@ func hostStatus(log *slog.Logger, configDir, stateDir string, euid uint32, stdou
 // rollback it starts pullgate-host-check@NAME.service, waits for it, and
 // returns the lines of its result for the message. It never fails the
 // apply: a missing result is a line that says so.
-func hostCheckHook(log *slog.Logger, configDir, stateDir, name string, euid uint32) func(ctx context.Context, room int) string {
-	return func(ctx context.Context, room int) string {
+func hostCheckHook(log *slog.Logger, configDir, stateDir, name string, euid uint32) func(ctx context.Context, room int) (string, func(context.Context)) {
+	return func(ctx context.Context, room int) (string, func(context.Context)) {
 		r, err := hostRunner(log, configDir, stateDir, euid)
 		if errors.Is(err, fs.ErrNotExist) {
-			return ""
+			return "", nil
 		}
 		if err != nil {
 			log.Warn("host check: listener.toml cannot be read; no host check after this apply", "err", err)
-			return "⚠ host check: listener.toml cannot be read. Fix: run pullgate doctor"
+			return "⚠ host check: listener.toml cannot be read. Fix: run pullgate doctor", nil
 		}
 		if r.Cfg == nil {
-			return ""
+			return "", nil
 		}
 		return hostcheck.Message(ctx, r, name, room, startUnit)
 	}

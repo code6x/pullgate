@@ -19,7 +19,7 @@ import (
 // TESTBACKUP_BUG makes it go wrong on purpose: create-fail, verify-fail,
 // receipt-password (the password of the URL in the receipt), receipt-token
 // (a signed URL in the receipt), create-noeol (more than 64 KiB on stderr,
-// with no newline at the end).
+// with no newline at the end), preview-warn (a warning in the preview).
 const testBackup = `#!/usr/bin/python3 -I
 import json, os, sys, time, urllib.parse
 C = "pullgate-migrate-backup/1"
@@ -41,7 +41,7 @@ if op == "describe":
     out({"name": "test-remote", "version": "0.1.0", "tool_tested": "none", "settings": {"dir": {"type": "string", "default": ""}},
          "backup": {"kind": "remote", "scope": "the test database", "point": "one point in time"}})
 if op == "preview":
-    out({"question": ["backup: a test-remote snapshot, before the migration"]})
+    out({"question": ["backup: a test-remote snapshot, before the migration"] + (["WARN: the backup leaves out one schema"] if BUG == "preview-warn" else [])})
 d = req["settings"]["dir"]
 u = urllib.parse.urlsplit(os.environ["PULLGATE_DB_URL"])
 covers = "database %s" % u.path.lstrip("/")

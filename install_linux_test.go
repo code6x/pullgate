@@ -247,6 +247,7 @@ type installer struct {
 	fakes  string   // the fake curl and uname, first in PATH
 	gh     string   // the fake gh, for --gh
 	hostGh string   // the gh of the host in the copy of the script; missing at first
+	keep   string   // gh_keep_dir in the copy of the script; missing at first
 	binArg string   // the value of --bin-dir, if it is not bin
 	env    []string // more environment for the script
 }
@@ -269,11 +270,13 @@ func newInstaller(t *testing.T) *installer {
 	// counts. It is missing until a test makes it.
 	hostGh := filepath.Join(dir, "host", "gh")
 	script := filepath.Join(dir, "install.sh")
-	writeFile(t, script, hostGhScript(t, hostGh), 0o600)
+	keep := filepath.Join(dir, "lib", "pullgate", "gh")
+	writeFile(t, script, hostGhScript(t, hostGh, keep), 0o600)
 	in := &installer{
 		t:      t,
 		dir:    dir,
 		hostGh: hostGh,
+		keep:   keep,
 		script: script,
 		web:    filepath.Join(dir, "web"),
 		bin:    filepath.Join(dir, "bin"),
@@ -282,7 +285,7 @@ func newInstaller(t *testing.T) *installer {
 		fakes:  filepath.Join(dir, "fakes"),
 		gh:     filepath.Join(dir, "gh"),
 	}
-	for _, d := range []string{in.web, in.bin, in.tmp, in.logs, in.fakes, filepath.Dir(hostGh)} {
+	for _, d := range []string{in.web, in.bin, in.tmp, in.logs, in.fakes, filepath.Dir(hostGh), filepath.Join(dir, "lib")} {
 		mkdir(t, d, 0o700)
 	}
 	writeFile(t, filepath.Join(in.fakes, "curl"), []byte(fakeCurl), 0o700)
@@ -294,10 +297,16 @@ func newInstaller(t *testing.T) *installer {
 	return in
 }
 
-// hostGhScript returns install.sh with the gh of the host at path.
-func hostGhScript(t *testing.T, path string) []byte {
+// hostGhScript returns install.sh with the gh of the host at path, and
+// the kept gh in the folder keep.
+func hostGhScript(t *testing.T, path, keep string) []byte {
 	t.Helper()
 	script := readFile(t, "install.sh")
+	keepLine := regexp.MustCompile(`(?m)^gh_keep_dir=/usr/local/lib/pullgate/gh$`)
+	if n := len(keepLine.FindAll(script, -1)); n != 1 {
+		t.Fatalf("install.sh has %d lines gh_keep_dir=/usr/local/lib/pullgate/gh, want 1", n)
+	}
+	script = keepLine.ReplaceAll(script, []byte("gh_keep_dir="+keep))
 	line := regexp.MustCompile(`(?m)^host_gh=/usr/bin/gh$`)
 	if n := len(line.FindAll(script, -1)); n != 1 {
 		t.Fatalf("install.sh has %d lines host_gh=/usr/bin/gh, want 1", n)
@@ -1166,6 +1175,15 @@ func TestInstallUsage(t *testing.T) {
 		{[]string{"--check-only", "--version", "0.2.0", "--sha256", strings.Repeat("a", 64)}, "--check-only and --sha256 do not go together"},
 		{[]string{"--forward-only", "--reinstall"}, "--forward-only and --reinstall do not go together"},
 		{[]string{"--from-dir"}, "--from-dir needs a directory"},
+		{[]string{"--config-dir"}, "--config-dir needs a directory"},
+		{[]string{"--files"}, "--files needs the names of the configs"},
+		{[]string{"--config-dir", "/etc/pullgate"}, "--config-dir needs --files"},
+		{[]string{"--files", "listener.toml"}, "--config-dir must be an absolute path"},
+		{[]string{"--config-dir", "etc", "--files", "listener.toml"}, "--config-dir must be an absolute path"},
+		{[]string{"--config-dir", "/etc/pullgate", "--files", ""}, "--files must be names such as"},
+		{[]string{"--config-dir", "/etc/pullgate", "--files", "../x.toml"}, "--files must be names such as"},
+		{[]string{"--config-dir", "/etc/pullgate", "--files", "a.toml;id"}, "--files must be names such as"},
+		{[]string{"--config-dir", "/etc/pullgate", "--files", "a.toml", "--check-only"}, "does not go with --check-only"},
 		{[]string{"--from-dir", "", "--version", "0.2.0", "--verify-with-installed"}, "not an empty word"},
 		{[]string{"--from-dir", "rel", "--version", "0.2.0", "--verify-with-installed"}, "--from-dir must be an absolute path"},
 		{[]string{"--from-dir", "/rel", "--verify-with-installed"}, "--from-dir needs --version and --verify-with-installed"},
@@ -1438,6 +1456,67 @@ func TestInstallChecksTheUserID(t *testing.T) {
 		if want := "pullgate: " + strings.ReplaceAll(tt.want, "ROOT", fakes) + "; nothing was installed (exit 1)\n"; r.code != 1 || lastLine(r.stderr) != want || r.stdout != "" {
 			t.Errorf("id that runs %q: exit code %d, stdout %q, stderr %q; want 1 and %q", tt.id, r.code, r.stdout, r.stderr, want)
 		}
+	}
+}
+
+// TestPinnedGhMacOS: install-macos.sh pins the same gh as install.sh, with
+// its own SHA-256 for each CPU.
+func TestPinnedGhMacOS(t *testing.T) {
+	pin := func(file string) []string {
+		m := regexp.MustCompile(`(?m)^gh_version=(.+)\ngh_sha256_amd64=([0-9a-f]{64})\ngh_sha256_arm64=([0-9a-f]{64})$`).FindStringSubmatch(string(readFile(t, file)))
+		if m == nil {
+			t.Fatalf("%s has no gh_version with a SHA-256 for each CPU", file)
+		}
+		return m[1:]
+	}
+	linux, mac := pin("install.sh"), pin("install-macos.sh")
+	if linux[0] != mac[0] {
+		t.Errorf("install.sh pins gh %s, and install-macos.sh pins %s. Fix: move both (docs/releasing.md, \"Move the pinned gh\")", linux[0], mac[0])
+	}
+	oldest := func(file string) string {
+		return regexp.MustCompile(`(?m)^gh_min_version=.*$`).FindString(string(readFile(t, file)))
+	}
+	if a, b := oldest("install.sh"), oldest("install-macos.sh"); a == "" || a != b {
+		t.Errorf("install.sh has %q, and install-macos.sh has %q. Fix: change both together", a, b)
+	}
+	seen := map[string]bool{}
+	for _, sum := range append(linux[1:], mac[1:]...) {
+		if seen[sum] {
+			t.Errorf("the SHA-256 %s is there twice", sum)
+		}
+		seen[sum] = true
+	}
+}
+
+// TestLimitMacOS runs two functions of install-macos.sh: the time limit
+// ends a program that hangs, and versions compare by number.
+func TestLimitMacOS(t *testing.T) {
+	script := string(readFile(t, "install-macos.sh"))
+	text := "set -eu\n"
+	for _, name := range []string{"at_least", "limit"} {
+		f := regexp.MustCompile(`(?ms)^` + name + `\(\) \{\n.*?^\}\n`).FindString(script)
+		if f == "" {
+			t.Fatalf("install-macos.sh has no function %s", name)
+		}
+		text += strings.ReplaceAll(f, "/usr/bin/awk", "awk")
+	}
+	text += `
+[ "$(limit 20 echo hi)" = hi ] || echo "the output is lost"
+x=0; limit 20 sh -c 'exit 7' || x=$?; [ "$x" = 7 ] || echo "the exit code is $x"
+x=0; y=$(limit 1 sleep 30) || x=$?; [ "$x" = 137 ] || echo "a program that hangs: $x$y"
+at_least 2.93.0 2.93.0 || echo same
+at_least 0.18.0 0.9.0 || echo newer
+at_least 3.0.0 2.93.5 || echo major
+! at_least 2.92.9 2.93.0 || echo older
+! at_least 0.18.1 0.18.10 || echo patch
+`
+	start := time.Now()
+	out, err := exec.Command("/bin/sh", "-c", text).Output()
+	if err != nil || len(out) != 0 {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if d := time.Since(start); d > 20*time.Second {
+		t.Errorf("the limit of 1 second took %s", d)
 	}
 }
 
@@ -1995,7 +2074,7 @@ func TestInstallHostGhInALinkedFolder(t *testing.T) {
 	if err := os.Symlink(filepath.Dir(in.hostGh), link); err != nil {
 		t.Fatal(err)
 	}
-	writeFile(t, in.script, hostGhScript(t, filepath.Join(link, "gh")), 0o600)
+	writeFile(t, in.script, hostGhScript(t, filepath.Join(link, "gh"), in.keep), 0o600)
 	in.env = append(in.env, "FAKE_HOST_GH_VERSION=2.106.1")
 	r := in.run()
 	if r.code != 0 {
@@ -2161,5 +2240,337 @@ func TestInstallJobToken(t *testing.T) {
 	}
 	if got := in.log("curl-auth"); !slices.Equal(got, want) {
 		t.Errorf("curl got the headers\n%q\nwant only the API call with the whole token", got)
+	}
+}
+
+// keptFiles returns the files of the kept gh folder, as files does, by
+// path in it.
+func (in *installer) keptFiles() map[string]string {
+	in.t.Helper()
+	out := map[string]string{}
+	if _, err := os.Lstat(in.keep); errors.Is(err, fs.ErrNotExist) {
+		return out
+	}
+	err := filepath.WalkDir(in.keep, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(in.keep, p)
+		v := fi.Mode().String()
+		if fi.Mode().IsRegular() {
+			v += " " + string(readFile(in.t, p))
+		}
+		out[rel] = v
+		return nil
+	})
+	if err != nil {
+		in.t.Fatal(err)
+	}
+	return out
+}
+
+// TestInstallKeepsGh: a good run that downloaded the pinned gh keeps it
+// at gh_keep_dir/VERSION/gh with its SHA-256, in folders of mode 0755, and
+// removes the copies of other versions. The next run, and the check of
+// /update (--check-only --verify-with-installed), use the kept copy and
+// download no gh.
+func TestInstallKeepsGh(t *testing.T) {
+	ghURL := "https://" + ghPath + "2.102.0/gh_2.102.0_linux_amd64.tar.gz"
+	in := newInstaller(t)
+	in.latest("v0.2.0")
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	in.pinFakeGh()
+	// Copies of an older pin, and a folder of a run that stopped.
+	mkdir(t, filepath.Dir(in.keep), 0o755)
+	mkdir(t, in.keep, 0o755)
+	mkdir(t, filepath.Join(in.keep, "2.93.0"), 0o755)
+	writeFile(t, filepath.Join(in.keep, "2.93.0", "gh"), []byte("old"), 0o755)
+	mkdir(t, filepath.Join(in.keep, ".new.abcdefgh"), 0o700)
+	r := in.run()
+	if r.code != 0 {
+		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	}
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte(fakeGh)))
+	want := map[string]string{
+		".":                 "drwxr-xr-x",
+		"2.102.0":           "drwxr-xr-x",
+		"2.102.0/gh":        "-rwxr-xr-x " + fakeGh,
+		"2.102.0/gh.sha256": "-rw-r--r-- " + sum + "\n",
+	}
+	if got := in.keptFiles(); !maps.Equal(got, want) {
+		t.Errorf("the kept folder holds\n%q\nwant\n%q", got, want)
+	}
+	if fi, err := os.Stat(filepath.Dir(in.keep)); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Errorf("the folder of the kept gh: %v, %v", fi, err)
+	}
+	if !strings.Contains(r.stdout, "Kept the pinned gh 2.102.0 as "+in.keep+"/2.102.0/gh (SHA-256 "+sum+").") {
+		t.Errorf("the output does not say that gh is kept:\n%s", r.stdout)
+	}
+	kept := filepath.Join(in.keep, "2.102.0", "gh")
+
+	// The next run uses the kept copy: no download of gh.
+	in.latest("v0.3.0")
+	in.release("0.3.0", says("pullgate 0.3.0"))
+	_ = os.Remove(filepath.Join(in.logs, "curl"))
+	r = in.run()
+	if r.code != 0 {
+		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	}
+	if slices.Contains(in.urls(), ghURL) {
+		t.Errorf("gh was downloaded again: %q", in.urls())
+	}
+	if got := in.log("gh-path"); len(got) != 1 || got[0] != kept {
+		t.Errorf("the gh that checked is %q, want the kept %s", got, kept)
+	}
+	if !strings.Contains(r.stdout, "Using the kept pinned gh to check the attestation: "+kept+", gh 2.102.0.") {
+		t.Errorf("the output does not name the kept gh:\n%s", r.stdout)
+	}
+
+	// The check of /update: the installed pullgate checks with the kept
+	// gh, and no gh is downloaded.
+	in.latest("v0.4.0")
+	in.release("0.4.0", says("pullgate 0.4.0"))
+	in.installed([]byte(verifierPullgate))
+	_ = os.Remove(filepath.Join(in.logs, "curl"))
+	r = in.run("--check-only", "--verify-with-installed")
+	if r.code != 0 {
+		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	}
+	if slices.Contains(in.urls(), ghURL) {
+		t.Errorf("the check of /update downloaded gh: %q", in.urls())
+	}
+	if got := in.log("verify-args"); len(got) != 9 || got[7] != "--gh" || got[8] != kept {
+		t.Errorf("verify-release got %q, want --gh %s", got, kept)
+	}
+	if got := in.keptFiles(); !maps.Equal(got, want) {
+		t.Errorf("the kept folder holds\n%q\nwant\n%q", got, want)
+	}
+	in.checkTmpGone()
+}
+
+// TestInstallKeptGhDenies: a kept copy that changed, that another user
+// can change, that is a link, or whose record is bad is not used and
+// never runs: the script downloads the pinned gh, checks it, and replaces
+// the copy. A wrong SHA-256 of the download keeps nothing, and a failed
+// run removes no older copy.
+func TestInstallKeptGhDenies(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		spoil func(t *testing.T, in *installer, dir, marker string)
+	}{
+		{"changed", func(t *testing.T, _ *installer, dir, marker string) {
+			writeFile(t, filepath.Join(dir, "gh"), []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)
+		}},
+		{"others can write the file", func(t *testing.T, _ *installer, dir, marker string) {
+			gh := filepath.Join(dir, "gh")
+			writeFile(t, gh, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)
+			writeFile(t, filepath.Join(dir, "gh.sha256"), fmt.Appendf(nil, "%x\n", sha256.Sum256(readFile(t, gh))), 0o644)
+			chmod(t, gh, 0o777)
+		}},
+		{"others can write the folder", func(t *testing.T, _ *installer, dir, marker string) {
+			gh := filepath.Join(dir, "gh")
+			writeFile(t, gh, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)
+			writeFile(t, filepath.Join(dir, "gh.sha256"), fmt.Appendf(nil, "%x\n", sha256.Sum256(readFile(t, gh))), 0o644)
+			chmod(t, dir, 0o777)
+		}},
+		{"a link", func(t *testing.T, in *installer, dir, marker string) {
+			other := filepath.Join(in.dir, "other-gh")
+			writeFile(t, other, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)
+			writeFile(t, filepath.Join(dir, "gh.sha256"), fmt.Appendf(nil, "%x\n", sha256.Sum256(readFile(t, other))), 0o644)
+			if err := os.Remove(filepath.Join(dir, "gh")); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(other, filepath.Join(dir, "gh")); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"not a program", func(t *testing.T, _ *installer, dir, marker string) {
+			gh := filepath.Join(dir, "gh")
+			writeFile(t, gh, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o644)
+			writeFile(t, filepath.Join(dir, "gh.sha256"), fmt.Appendf(nil, "%x\n", sha256.Sum256(readFile(t, gh))), 0o644)
+		}},
+		{"a record with more lines", func(t *testing.T, _ *installer, dir, marker string) {
+			gh := filepath.Join(dir, "gh")
+			writeFile(t, gh, []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)
+			writeFile(t, filepath.Join(dir, "gh.sha256"), fmt.Appendf(nil, "%x\nmore\n", sha256.Sum256(readFile(t, gh))), 0o644)
+		}},
+		{"a bad record", func(t *testing.T, _ *installer, dir, marker string) {
+			writeFile(t, filepath.Join(dir, "gh"), []byte("#!/bin/sh\ntouch "+marker+"\n"), 0o755)
+			writeFile(t, filepath.Join(dir, "gh.sha256"), []byte("none\n"), 0o644)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := newInstaller(t)
+			in.latest("v0.2.0")
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.pinFakeGh()
+			if r := in.run(); r.code != 0 {
+				t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+			}
+			good := in.keptFiles()
+			dir := filepath.Join(in.keep, "2.102.0")
+			marker := filepath.Join(in.dir, "ran")
+			tt.spoil(t, in, dir, marker)
+			_ = os.Remove(filepath.Join(in.logs, "curl"))
+			r := in.run("--reinstall")
+			if r.code != 0 {
+				t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+			}
+			if _, err := os.Stat(marker); err == nil {
+				t.Fatal("a kept gh that fails a check ran")
+			}
+			if !slices.Contains(in.urls(), "https://"+ghPath+"2.102.0/gh_2.102.0_linux_amd64.tar.gz") {
+				t.Errorf("the pinned gh was not downloaded: %q", in.urls())
+			}
+			if !strings.Contains(r.stdout, "Not using the kept gh: ") || !strings.Contains(r.stdout, "Replacing the kept gh in "+dir) {
+				t.Errorf("the output does not say why the kept gh is not used:\n%s", r.stdout)
+			}
+			if got := in.keptFiles(); !maps.Equal(got, good) {
+				t.Errorf("the kept folder holds\n%q\nwant\n%q", got, good)
+			}
+		})
+	}
+
+	// A wrong SHA-256 of the download stops the run and keeps nothing; a
+	// failed run removes no older copy.
+	in := newInstaller(t)
+	in.latest("v0.2.0")
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	in.ghRelease() // the pin of the script is the real one, so it does not match
+	mkdir(t, filepath.Dir(in.keep), 0o755)
+	mkdir(t, in.keep, 0o755)
+	mkdir(t, filepath.Join(in.keep, "2.93.0"), 0o755)
+	r := in.run()
+	if r.code != 1 || !strings.Contains(r.stderr, "is not the one in this script") {
+		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	}
+	if got, want := in.keptFiles(), map[string]string{".": "drwxr-xr-x", "2.93.0": "drwxr-xr-x"}; !maps.Equal(got, want) {
+		t.Errorf("after a wrong SHA-256 the kept folder holds %q, want %q", got, want)
+	}
+	in.checkTmpGone()
+}
+
+// TestInstallKeptGhInALinkedFolder: when the keep folder is a link, its
+// copy is not used and nothing is kept there; pullgate refuses such a
+// path too (internal/ghkeep), so both agree.
+func TestInstallKeptGhInALinkedFolder(t *testing.T) {
+	in := newInstaller(t)
+	in.latest("v0.2.0")
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	in.pinFakeGh()
+	real := filepath.Join(in.dir, "real-keep")
+	mkdir(t, real, 0o755)
+	mkdir(t, filepath.Join(real, "2.102.0"), 0o755)
+	marker := filepath.Join(in.dir, "ran")
+	gh := []byte("#!/bin/sh\ntouch " + marker + "\n")
+	writeFile(t, filepath.Join(real, "2.102.0", "gh"), gh, 0o755)
+	writeFile(t, filepath.Join(real, "2.102.0", "gh.sha256"), fmt.Appendf(nil, "%x\n", sha256.Sum256(gh)), 0o644)
+	mkdir(t, filepath.Dir(in.keep), 0o755)
+	if err := os.Symlink(real, in.keep); err != nil {
+		t.Fatal(err)
+	}
+	r := in.run()
+	if r.code != 0 {
+		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	}
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("the gh in a linked keep folder ran")
+	}
+	if !strings.Contains(r.stdout, "Warning: the pinned gh is not kept: "+in.keep+" is a link") {
+		t.Errorf("the output does not warn about the link:\n%s", r.stdout)
+	}
+	if got := files(t, filepath.Join(real, "2.102.0")); got["gh"] != "-rwxr-xr-x "+string(gh) {
+		t.Errorf("the linked folder was changed: %q", got)
+	}
+}
+
+// TestInstallGhInTheKeptFolder: a --gh in the folder of the kept gh is
+// checked as a kept copy, so a changed copy does not run when it is
+// named either.
+func TestInstallGhInTheKeptFolder(t *testing.T) {
+	in := newInstaller(t)
+	in.latest("v0.2.0")
+	in.release("0.2.0", says("pullgate 0.2.0"))
+	in.pinFakeGh()
+	if r := in.run(); r.code != 0 {
+		t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	}
+	kept := filepath.Join(in.keep, "2.102.0", "gh")
+	if r := in.run("--reinstall", "--gh", kept); r.code != 0 {
+		t.Fatalf("a good kept copy as --gh: exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+	}
+	// A version folder that is a link to a folder with a good-looking
+	// copy: refused, also though --gh resolves the link.
+	marker := filepath.Join(in.dir, "ran")
+	other := filepath.Join(in.dir, "other")
+	mkdir(t, other, 0o755)
+	bad := []byte("#!/bin/sh\ntouch " + marker + "\n")
+	writeFile(t, filepath.Join(other, "gh"), bad, 0o755)
+	writeFile(t, filepath.Join(other, "gh.sha256"), fmt.Appendf(nil, "%x\n", sha256.Sum256(bad)), 0o644)
+	if err := os.Symlink(other, filepath.Join(in.keep, "2.102.1")); err != nil {
+		t.Fatal(err)
+	}
+	before := files(t, in.bin)
+	r := in.run("--reinstall", "--gh", filepath.Join(in.keep, "2.102.1", "gh"))
+	in.checkFailed(r, 1, "is in the folder of the kept pinned gh, but it is not a kept copy that passes its checks", before)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a gh behind a linked version folder ran")
+	}
+	writeFile(t, kept, bad, 0o755)
+	r = in.run("--reinstall", "--gh", kept)
+	in.checkFailed(r, 1, "--gh "+kept+" is in the folder of the kept pinned gh, but it is not a kept copy that passes its checks", before)
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatal("a changed kept copy named by --gh ran")
+	}
+}
+
+// TestInstallAsksAboutTheConfigs: with --config-dir and --files (pullgate
+// update), the new pullgate reads the configs of the host before it is in
+// the bin directory. Every answer but "ok" installs nothing.
+func TestInstallAsksAboutTheConfigs(t *testing.T) {
+	for _, tt := range []struct{ name, script, want string }{
+		{"ok", "echo ok", ""},
+		{"refused", "echo 'refused: a.toml: [watch] paths. Fix: use gate/**'", "pullgate 0.2.0 refuses a config of this host: a.toml: [watch] paths. Fix: use gate/**"},
+		{"an error", "echo ok; exit 1", "could not check the configs of this host"},
+		{"no answer", ":", "no clear answer about the configs"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			in := newInstaller(t)
+			in.release("0.2.0", func(string) []byte {
+				return []byte("#!/bin/sh\ncase $1 in\nversion) echo pullgate 0.2.0 ;;\ncheck-configs) echo \"$*\" >>\"$FAKE_LOGS/configs\"; " + tt.script + " ;;\nesac\n")
+			})
+			in.installed([]byte(verifierPullgate))
+			dir := in.fromDir("0.2.0")
+			before := files(t, in.bin)
+			args := []string{"--gh", in.gh, "--verify-with-installed", "--from-dir", dir, "--version", "0.2.0", "--config-dir", "/etc/pullgate", "--files", "listener.toml,a.toml"}
+			r := in.run(args...)
+			if got := in.log("configs"); !slices.Equal(got, []string{"check-configs --config-dir /etc/pullgate --files listener.toml,a.toml"}) {
+				t.Errorf("the new pullgate got %q", got)
+			}
+			if tt.want != "" {
+				in.checkFailed(r, 1, tt.want, before)
+				return
+			}
+			if r.code != 0 || !strings.Contains(r.stdout, "@pullgate installed 0.2.0 ") {
+				t.Fatalf("exit code %d\nstdout:\n%s\nstderr:\n%s", r.code, r.stdout, r.stderr)
+			}
+
+			// An attestation that fails: no code of the release runs.
+			in = newInstaller(t)
+			in.release("0.2.0", says("pullgate 0.2.0"))
+			in.installed([]byte(verifierPullgate))
+			args[1], args[4] = in.gh, in.fromDir("0.2.0")
+			cmd := in.command(args...)
+			cmd.Env = append(cmd.Env, "FAKE_VERIFY_EXIT=1")
+			before = files(t, in.bin)
+			in.checkFailed(runCmd(t, cmd), 1, "refused", before)
+			if got := in.log("pullgate-runs"); slices.Contains(got, "amd64") {
+				t.Errorf("the new pullgate ran: %q", got)
+			}
+		})
 	}
 }

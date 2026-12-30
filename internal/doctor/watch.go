@@ -61,7 +61,7 @@ func watchHint(p, dir string, folders, patterns []string) string {
 		return ""
 	}
 	for _, f := range folders {
-		if f != p && (strings.Contains(p, "/") || path.Base(f) != p) {
+		if !message.Match(p, f) {
 			continue
 		}
 		covered := false

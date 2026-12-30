@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os/exec"
 	"slices"
 	"strings"
 	"time"
@@ -56,8 +55,8 @@ func (e *Env) notice(text string) {
 	e.send(e.outChannels(), spool.Message{Kind: spool.KindNotice, Text: e.head() + "\n" + text}, "a notice")
 }
 
-func (e *Env) reply(q int64, text string) {
-	e.send(e.outChannels(), spool.Message{Kind: spool.KindReply, Question: q, Text: e.head() + "\n" + text}, "a reply")
+func (e *Env) reply(q int64, text string) (first bool) {
+	return e.send(e.outChannels(), spool.Message{Kind: spool.KindReply, Question: q, Text: e.head() + "\n" + text}, "a reply")
 }
 
 func (e *Env) edit(q int64, text string) {
@@ -94,10 +93,10 @@ func (e *Env) expire(st *state.State) {
 			keep = append(keep, q)
 			continue
 		}
-		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-			st.SetMark(q.SHA, state.MarkExpired, now)
-		}
+		again := e.markExpired(st, q, now)
 		switch {
+		case q.Open && again && !q.Auto:
+			e.edit(q.ID, "This question for "+code(q.SHA)+" expired while the host slept. If the commit is still the newest one, it is asked again with a new code.")
 		case q.Open && q.Reapply:
 			e.edit(q.ID, "This question to apply "+code(q.SHA)+" again expired. If the drift stays, the next drift run sends its notice with the button again.")
 			e.resendDrift()
@@ -109,12 +108,33 @@ func (e *Env) expire(st *state.State) {
 	st.Questions = keep
 }
 
+// markExpired marks the SHA of the question q, which expired. When q
+// expired while the host slept, nobody could answer it: then there is no
+// mark, so the next run asks again, and it returns true.
+func (e *Env) markExpired(st *state.State, q state.Question, now time.Time) bool {
+	again := e.Asleep != nil && !now.Before(q.Expires) && !q.Reapply && e.Asleep(q.Expires)
+	if askedAnew(st, q) {
+		return again // the mark is of the newer question
+	}
+	if again {
+		e.unmarkAsked(st, q.SHA)
+	} else if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
+		st.SetMark(q.SHA, state.MarkExpired, now)
+	}
+	return again
+}
+
+// askedAnew says whether a newer question for the SHA of q is open: the
+// mark "asked" is of that one.
+func askedAnew(st *state.State, q state.Question) bool {
+	o := st.Open()
+	return o != nil && o.ID != q.ID && o.SHA == q.SHA
+}
+
 func (e *Env) closeOpen(st *state.State, why string) {
 	if q := st.Open(); q != nil {
 		q.Open = false
-		if m := st.Marks[q.SHA]; m != nil && m.Mark == state.MarkAsked {
-			delete(st.Marks, q.SHA) // a closed question does not block a later ask
-		}
+		e.unmarkAsked(st, q.SHA) // a closed question does not block a later ask
 		if !q.Auto {
 			e.edit(q.ID, "This question for "+code(q.SHA)+" is closed: "+why)
 		}
@@ -148,6 +168,14 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		return "", err
 	}
 	defer func() { _ = lock.Close() }()
+	if e.configChanged() {
+		return Busy, nil
+	}
+	// Also when paused, as drainUnused.
+	dropped, err := e.refuseChannels()
+	if err != nil {
+		return "", err
+	}
 	e.drainUnused()   // also when paused: its files would start the run again and again
 	e.promoSeen = nil // the promotion rule asks GitHub again in each run
 	e.sinkAlerts()
@@ -168,6 +196,7 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	}
 	// Bad or refused files are removed and logged, and are no request.
 	requests, refused, terr := e.takeChecks()
+	refused += dropped
 	st, err := e.Dir.Load()
 	if err != nil {
 		if requests.Pause > 0 {
@@ -210,8 +239,13 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 			return "", err
 		}
 	}
-	// Resume before pause: when both came, the pause wins (fail closed).
-	if requests.Resume > 0 {
+	// When both came, the pause wins (fail closed): the resume is not done,
+	// so a pause that is there is never lifted and made again. The one
+	// answer is the answer to /pause, also right after an earlier one.
+	switch {
+	case requests.Resume > 0 && requests.Pause > 0:
+		st.PauseNote = time.Time{}
+	case requests.Resume > 0:
 		e.resumeRequest(st)
 		paused = e.Dir.Paused()
 	}
@@ -290,7 +324,9 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	}
 	limitNote := st.LimitNote
 	res, err := e.fetchAndDecide(ctx, st)
-	if requested {
+	if refused := new(gitx.Refused); errors.As(err, &refused) && !stopped(ctx, err) {
+		e.gitRefused(refused, requested)
+	} else if requested {
 		e.checkReply(st, res, err, !st.LimitNote.Equal(limitNote))
 	}
 	// A tap on the re-apply button of a drift notice: after the normal
@@ -310,6 +346,20 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		err = serr
 	}
 	return res, err
+}
+
+// gitRefusedFile keeps the time of the last notice of gitRefused.
+const gitRefusedFile = "git-refused"
+
+// gitRefused tells the owner that no run looks for commits, because of
+// the git of the host: at most once a day, and for each check request. A
+// host stops asking when an update of pullgate needs a newer git, and
+// without this only the journal says so (code6x/pullgate#233).
+func (e *Env) gitRefused(err error, requested bool) {
+	if !e.onceADay(gitRefusedFile, err.Error()) && !requested {
+		return
+	}
+	e.notice("⚠ pullgate does not look for new commits here: " + message.Reason(err.Error()) + ". When git is good, the next run goes on by itself.")
 }
 
 func (e *Env) fetchAndDecide(ctx context.Context, st *state.State) (Result, error) {
@@ -448,8 +498,9 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	// In the broken state the owner is always asked, also in auto mode.
 	ask := e.Cfg.Mode == config.ModeAsk || st.Broken != nil
 	if m := st.Marks[tip]; m != nil {
-		// No retry in the broken state: a rollback is never tried there.
-		retry := st.Broken == nil && m.Mark == state.MarkFailed && e.Cfg.OnFailure == config.OnFailureRollback && m.Tries < e.Cfg.Limits.MaxFailedTries
+		// In the broken state the last failed commit never gets here: this
+		// one failed before the instance broke, and may be the fix forward.
+		retry := m.Mark == state.MarkFailed && e.retries(st, m)
 		reask := e.reaskOn() && e.reaskDue(m, now)
 		if !retry && !reask {
 			e.Log.Info("the tip was handled before; waiting for a new commit", "sha", tip, "mark", m.Mark)
@@ -487,7 +538,11 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 		if !ok {
 			st.SetMark(tip, state.MarkRefused, now)
 			e.Log.Warn("broken: refused, the tip does not descend from the failed commit", "tip", tip, "failed", b.SHA)
-			e.notice("⚠ Refused " + code(tip) + ": the instance is broken, and only a fix forward is asked: a commit on top of the failed commit " + code(b.SHA) + ". Nothing was asked.\nPush a fix on top of it, or check the host and run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>")
+			out := "Push a fix on top of it, or check the host and run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>"
+			if e.NoBot != nil {
+				out = e.waysOut()
+			}
+			e.notice("⚠ Refused " + code(tip) + ": the instance is broken, and only a fix forward is asked: a commit on top of the failed commit " + code(b.SHA) + ". Nothing was asked.\n" + out)
 			return Refused, nil
 		}
 	}
@@ -549,6 +604,11 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	p.env.Failed = failedSHA(st)
 	if argv := e.Cfg.Commands.Check; len(argv) > 0 {
 		out, _, err := e.runSandboxed(ctx, argv, p.env)
+		if err != nil && ctx.Err() != nil {
+			// pullgate stops: the commit is not judged, and the next run
+			// looks at it again.
+			return "", fmt.Errorf("the check of %s stopped: %w", tip, ErrStopped)
+		}
 		if exitCode(err) == CheckExitNothing && st.Broken == nil {
 			// The check says this commit changes nothing on this host.
 			// No message, and the applied SHA stays, so that the next
@@ -581,6 +641,11 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 	}
 	if argv := e.Cfg.Commands.Summary; len(argv) > 0 {
 		out, cut, err := e.runSandboxed(ctx, argv, p.env)
+		if err != nil && ctx.Err() != nil {
+			// pullgate stops: the commit is not judged, and the next run
+			// looks at it again.
+			return "", fmt.Errorf("the summary of %s stopped: %w", tip, ErrStopped)
+		}
 		if err == nil && cut && e.Cfg.Commands.SummaryRequired {
 			// A line that the owner must see may be in the lost part.
 			err = fmt.Errorf("its output is longer than %d KiB, so its end is lost. Fix: make the summary print less, its WARN: lines first", MaxCmdOutput>>10)
@@ -599,7 +664,19 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 			q.Summary, q.SummaryCut = out, cut
 		}
 	}
-	return e.askQuestion(ctx, st, tip, q.Text(), ask, false)
+	text := q.Text()
+	if e.Cfg.Config != nil {
+		// The owner must see every change of the gate, whole: root looks
+		// itself, also when the check said that it fits.
+		if !q.WarningsWhole(text) {
+			st.SetMark(tip, state.MarkCheckFailed, now)
+			e.Log.Warn("the question cannot show every change whole; not asking", "sha", tip)
+			e.notice("⚠ " + code(tip) + " is not asked: one question cannot show all of its changes whole. Fix: make smaller commits, and apply them one after the other.")
+			return CheckFailed, nil
+		}
+		e.viewSHA = e.configToken(p.view, q.Summary)
+	}
+	return e.askQuestion(ctx, st, tip, text, ask, false)
 }
 
 // askQuestion records a question for tip and writes it to the outbox, or,
@@ -622,9 +699,15 @@ func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, 
 	if ask {
 		if e.Approval == nil {
 			// Nobody could approve it: never ask (DESIGN.md section 30).
+			if e.NoBot != nil {
+				return "", errors.New("the instance is broken, and this host has no bot, so nobody can approve the fix. Fix: look at the host, then run pullgate status " + e.Cfg.Name + " --resume")
+			}
 			return "", errors.New("no approvers are loaded for this instance, so it does not ask. Fix: run pullgate doctor, and check listener.toml and approvers")
 		}
 		nq.Channels = slices.Clone(e.Approval.Channels)
+	}
+	if !reapply {
+		nq.ViewSHA256 = e.viewSHA
 	}
 	if ask {
 		// Saved with the question before the file exists, so a receipt
@@ -646,7 +729,7 @@ func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, 
 			st.Remove(i)
 		}
 		if !reapply {
-			delete(st.Marks, tip)
+			e.unmarkAsked(st, tip)
 		}
 		return "", err
 	}
@@ -721,7 +804,8 @@ const CheckExitNothing = 3
 // exitCode is the exit status of a command that ran to its end and
 // failed, else -1 (no error, a timeout, a signal, or no start).
 func exitCode(err error) int {
-	var ee *exec.ExitError
+	// *exec.ExitError, or on Windows the exit status from the job.
+	var ee interface{ ExitCode() int }
 	if err == nil || !errors.As(err, &ee) {
 		return -1
 	}

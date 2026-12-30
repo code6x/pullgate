@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"golang.org/x/sys/windows"
 
@@ -73,7 +74,7 @@ func (g *Git) sshCommand() string {
 	return shellQuote(filepath.ToSlash(g.sshExecutable())) + " -F /dev/null -i " + shellQuote(filepath.ToSlash(g.Key)) +
 		" -o IdentitiesOnly=yes -o IdentityAgent=none" +
 		" -o " + shellQuote("UserKnownHostsFile="+strconv.Quote(filepath.ToSlash(g.KnownHosts))) +
-		" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o BatchMode=yes"
+		" -o GlobalKnownHostsFile=/dev/null -o StrictHostKeyChecking=yes -o CheckHostIP=no -o BatchMode=yes" // CheckHostIP: see platform_unix.go
 }
 
 func shellQuote(s string) string {
@@ -87,8 +88,9 @@ func (g *Git) fetchURL(url, local string) string {
 	return url
 }
 
-func (g *Git) command(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, g.WindowsGit, append(g.baseArgs(), args...)...) //nolint:gosec // path comes from protected host config
+// program is git with exactly args.
+func (g *Git) program(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, g.WindowsGit, args...) //nolint:gosec // path comes from protected host config
 	cmd.Env = []string{
 		"PATH=" + filepath.Dir(g.WindowsGit),
 		"HOME=" + g.Home,
@@ -136,6 +138,9 @@ func checkExportPath(path, mode string) error {
 		return fmt.Errorf("the commit contains a symlink at %q. Fix: replace the symlink with a regular file", path)
 	}
 	for _, part := range strings.Split(path, "/") {
+		if len(utf16.Encode([]rune(part))) > 255 {
+			return fmt.Errorf("a name is too long for Windows. Fix: make it shorter in the repo: %q", path)
+		}
 		if !winsecure.ValidPathPart(part) || strings.ContainsRune(part, '~') {
 			return fmt.Errorf("the commit contains a path Windows cannot safely export: %q. Fix: rename the path", path)
 		}

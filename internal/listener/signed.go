@@ -110,9 +110,11 @@ func (l *Listener) signed(ctx context.Context, m *telegram.Message) {
 		why = "expired"
 	case q.Instance == spool.SelfName && !l.commander(m.From.ID):
 		why = "an update needs an approver with update = true"
+	case q.Instance == spool.AddName && !l.commander(m.From.ID):
+		why = "an add needs an approver with update = true"
 	case q.Instance == spool.RebootName && !l.rebooter(m.From.ID):
 		why = "a reboot needs an approver with reboot = true"
-	case q.Instance != spool.SelfName && q.Instance != spool.RebootName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
+	case q.Instance != spool.SelfName && q.Instance != spool.AddName && q.Instance != spool.RebootName && len(q.Approvers) > 0 && !slices.Contains(q.Approvers, from):
 		why = "not an approver of this instance"
 	}
 	if why != "" {
@@ -130,6 +132,9 @@ func (l *Listener) signed(ctx context.Context, m *telegram.Message) {
 	// still count. Root uses a decision once, so a second good text does
 	// nothing there. At most MaxSigned texts for one question.
 	q.SignedTexts++
+	if err := l.save(); err != nil { // now, as for a tap
+		l.Log.Error("save the listener state", "err", err)
+	}
 	note := "Signed Apply sent. Waiting for the host."
 	if s.Action == "skip" {
 		note = "Signed Skip sent."

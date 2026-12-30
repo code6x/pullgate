@@ -236,3 +236,10 @@ func (o *Options) otherManager(name string) string {
 	}
 	return ""
 }
+
+// RequestInstance is the instance of an add request of pullgate add
+// (DESIGN.md section 34): its own repo, branch and folder, and a shared
+// deploy key or NAME.key. The branch counts as given.
+func RequestInstance(name, url, branch, from, dir, deployKey, knownHosts string) Instance {
+	return Instance{Name: name, URL: url, Branch: branch, branchSet: true, From: from, Dir: dir, DeployKey: deployKey, KnownHosts: knownHosts}
+}

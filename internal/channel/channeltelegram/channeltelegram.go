@@ -79,6 +79,8 @@ func Config(in channel.ServeIn) (*config.Listener, error) {
 		// of the spool folder _host. Root alone reads the real table.
 		c.HostCheck = &config.HostCheck{}
 	}
+	// Only the switch: root checks the opt-in and telegram_allow itself.
+	c.Add.Telegram = in.AddFields
 	for _, a := range in.Approvers {
 		c.Approvers = append(c.Approvers, config.Approver{Name: a.Name, Channel: in.Channel, ID: a.ID, Update: a.Update, Reboot: a.Reboot})
 	}

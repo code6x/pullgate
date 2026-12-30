@@ -9,12 +9,15 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/config/configtest"
+	"github.com/code6x/pullgate/internal/ghkeep/ghkeeptest"
 	"github.com/code6x/pullgate/internal/passkey"
 	"github.com/code6x/pullgate/internal/passkey/passkeytest"
 	"github.com/code6x/pullgate/internal/plugin"
@@ -42,7 +45,9 @@ type fix struct {
 	tg      *faketg.Server
 	enabled map[string]string // systemctl is-enabled answers
 	active  string
-	readErr error
+	// loadState answers systemctl show --property=LoadState.
+	loadState string
+	readErr   error
 	// channelScript replaces the fake channel-telegram; noChannel
 	// leaves it out of the catalog.
 	channelScript string
@@ -69,6 +74,14 @@ func newFix(t *testing.T) *fix {
 	// the gh of the machine that runs the tests never counts.
 	updatesHostGH = filepath.Join(f.base, "host-gh")
 	t.Cleanup(func() { updatesHostGH = verifygh.DefaultGH })
+	// No gh of the machine that runs the tests counts.
+	oldRule := verifierRule
+	verifierRule = ghkeeptest.Rule(t, testgit.PrivateDir(t))
+	t.Cleanup(func() { verifierRule = oldRule })
+	// Nor its systemd: it may be old, or not there.
+	oldSystemd := systemdVersion
+	systemdVersion = func(context.Context) (int, error) { return 255, nil }
+	t.Cleanup(func() { systemdVersion = oldSystemd })
 	r := testgit.New(t)
 	f.remote = r
 	r.Commit("first", map[string]string{"value": "1\n"})
@@ -149,6 +162,10 @@ user = %q
 				return "disabled", errors.New("exit status 1")
 			case "is-active":
 				return f.active, nil
+			case "show":
+				if f.loadState != "" && args[1] == "--property=LoadState" {
+					return f.loadState, nil
+				}
 			}
 			return "", errors.New("unknown")
 		},
@@ -331,6 +348,26 @@ func TestNotesAreNotProblems(t *testing.T) {
 	}
 }
 
+// [add] telegram and test_server are notes, not problems: root turned
+// them on by hand (DESIGN.md section 34).
+func TestAddOptInIsANote(t *testing.T) {
+	f := newFix(t)
+	b, err := os.ReadFile(f.o.Listener)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write("etc/listener.toml", string(b)+"\n[add]\ntest_server = true\ntelegram = true\ntelegram_allow = [{ repo = \"example-org/example-recipe\" }]\n", 0o600)
+	if n := f.run(); n != 0 {
+		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+	out := f.out.String()
+	for _, w := range []string{"[add] test_server is on", "[add] telegram is on", "example-org/example-recipe (.github/workflows/release.yml)"} {
+		if !strings.Contains(out, w) {
+			t.Fatalf("no %q:\n%s", w, out)
+		}
+	}
+}
+
 // [updates] test_server is a note, not a problem: it is for tests only.
 func TestUpdatesTestServerIsANote(t *testing.T) {
 	f := newFix(t)
@@ -389,7 +426,7 @@ func TestNamesChecksOnlyThoseInstances(t *testing.T) {
 	f.o.Names = []string{name}
 	// The channel is the host's: with an instance of listener.toml that
 	// cannot be read, it cannot run (its check users are not known).
-	if n := f.run(); n != 1 || strings.Contains(f.out.String(), "instance broken") || !strings.Contains(f.out.String(), "plugin code6x.pullgate/channel-telegram: not run") {
+	if n := f.run(); n != 1 || strings.Contains(f.out.String(), "instance broken") || !strings.Contains(f.out.String(), "channel telegram: plugin code6x.pullgate/channel-telegram: not run") {
 		t.Fatalf("Names: %d problems:\n%s", n, f.out.String())
 	}
 	f.o.Names = []string{name, "missing"}
@@ -458,6 +495,50 @@ func TestTwoManagersAreAProblem(t *testing.T) {
 	f.write("etc/listener.toml", strings.Replace(string(l), fmt.Sprintf("instances = [%q]", name), fmt.Sprintf("instances = [%q, \"second\"]", name), 1), 0o600)
 	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "are both managers") {
 		t.Fatalf("%d problems:\n%s", n, f.out.String())
+	}
+}
+
+// Two config instances on one host are a problem, one is fine.
+func TestConfigInstances(t *testing.T) {
+	f := newFix(t)
+	b, err := os.ReadFile("../config/testdata/host-config.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The repo, the program and the users of the fixture.
+	own, err := os.ReadFile(filepath.Join(f.base, "etc", name+".toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := func(key string) string { return regexp.MustCompile(`(?m)^` + key + ` = .*$`).FindString(string(own)) }
+	c := regexp.MustCompile(`(?m)^(deploy_key|known_hosts) = .*$`).ReplaceAllString(string(b), "")
+	c = regexp.MustCompile(`(?m)^url = .*$`).ReplaceAllLiteralString(c, line("url"))
+	c = regexp.MustCompile(`(?m)^check_user = .*$`).ReplaceAllLiteralString(c, line("check_user"))
+	c = strings.Replace(c, "\n[config]\n", "\n[listener]\n"+line("user")+"\n[config]\n", 1)
+	b = []byte(strings.ReplaceAll(c, "/usr/local/bin/pullgate", filepath.Join(f.base, "bin/apply.sh")))
+	l, err := os.ReadFile(filepath.Join(f.base, "etc/listener.toml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	add := func(names string) {
+		f.write("etc/listener.toml", strings.Replace(string(l), fmt.Sprintf("instances = [%q]", name), fmt.Sprintf("instances = [%q, %s]", name, names), 1), 0o600)
+		f.out.Reset()
+		f.run()
+	}
+	f.write("etc/host-config.toml", string(b), 0o600)
+	add(`"host-config"`)
+	if s := f.out.String(); !strings.Contains(s, "PROBLEM  instance host-config") || !strings.Contains(s, "is not in this version of pullgate") || strings.Contains(s, "the config instance: it changes") {
+		t.Fatalf("switched off:\n%s", s)
+	}
+	t.Cleanup(configtest.ConfigInstance())
+	add(`"host-config"`)
+	if s := f.out.String(); !strings.Contains(s, "the config instance: it changes the config of this host from pullgate") || strings.Contains(s, "are both config instances") || strings.Contains(s, "PROBLEM  instance host-config") {
+		t.Fatalf("one:\n%s", s)
+	}
+	f.write("etc/second.toml", string(b), 0o600)
+	add(`"host-config", "second"`)
+	if s := f.out.String(); !strings.Contains(s, "host-config and second are both config instances") {
+		t.Fatalf("two:\n%s", s)
 	}
 }
 
@@ -559,8 +640,16 @@ func TestUpdatesGH(t *testing.T) {
 	}
 	// Too old: a note, the pinned gh.
 	f.write("host-gh", "#!/bin/sh\necho 'gh version 2.45.0 (2024-01-01)'\n", 0o755)
-	if n := f.run(); n != 0 || !strings.Contains(line(), "the pinned gh of install.sh, downloaded on each check, because the host's gh cannot be used") {
+	if n := f.run(); n != 0 || !strings.Contains(line(), "the pinned gh of install.sh, downloaded on the next check and then kept, because the host's gh cannot be used") {
 		t.Fatalf("an old gh: %d problems, line %q", n, line())
+	}
+	// With a kept copy of the pinned gh: no download.
+	kept := ghkeeptest.Keep(t, verifierRule, "#!/bin/sh\necho 'gh version 2.102.0 (2026-09-30)'\n")
+	if n := f.run(); n != 0 || !strings.Contains(line(), "the pinned gh that install.sh keeps at "+kept+" (no download), because the host's gh cannot be used") {
+		t.Fatalf("a kept gh: %d problems, line %q", n, line())
+	}
+	if err := os.RemoveAll(verifierRule.Dir); err != nil {
+		t.Fatal(err)
 	}
 	// Others can change it: a problem, as install.sh stops.
 	f.write("host-gh", "#!/bin/sh\necho 'gh version 2.106.1 (2026-12-04)'\n", 0o755)
@@ -921,5 +1010,110 @@ id = "42"
 	f.out.Reset()
 	if n := f.run(); n == 0 || !strings.Contains(f.out.String(), "the bot can reach the chat of the channel backup") || !strings.Contains(f.out.String(), "not compared with it") {
 		t.Fatalf("the other channels are checked when the first fails:\n%s", f.out.String())
+	}
+}
+
+// TestNoBot: a host with no listener.toml has no bot, and doctor finds no
+// problem there. When something of a bot is left, or an instance needs the
+// file, the missing file is a problem, also when no name is given.
+func TestNoBot(t *testing.T) {
+	const auto, note = "mode = \"auto\"\n", "so this host has no bot"
+	set := func(t *testing.T, top string) *fix {
+		f := newFix(t)
+		b, err := os.ReadFile(filepath.Join(f.base, "etc", name+".toml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		f.write("etc/"+name+".toml", top+string(b), 0o600)
+		for _, p := range []string{"etc/listener.toml", "etc/bot-token", "units/pullgate-listen.service"} {
+			if err := os.Remove(filepath.Join(f.base, p)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		delete(f.enabled, "pullgate-listen.service")
+		f.active = "inactive"
+		return f
+	}
+	t.Run("good", func(t *testing.T) {
+		f := set(t, auto)
+		// An old systemctl has no answer for a unit that is not there.
+		f.enabled["pullgate-listen.service"], f.loadState = "no answer", "LoadState=not-found"
+		for _, names := range [][]string{nil, {name}} {
+			f.o.Names = names
+			n := f.run()
+			out := f.out.String()
+			if strings.Contains(out, "To use it: systemctl enable") {
+				t.Errorf("names %v: doctor advises a unit that needs a bot:\n%s", names, out)
+			}
+			if n != 0 || !strings.Contains(out, note) || !strings.Contains(out, "All checks passed") {
+				t.Errorf("names %v: %d problems:\n%s", names, n, out)
+			}
+			if !strings.Contains(out, name+".toml is valid") {
+				t.Errorf("names %v: the instance was not checked:\n%s", names, out)
+			}
+		}
+	})
+	t.Run("a plugin of the catalog does not run", func(t *testing.T) {
+		f := set(t, auto)
+		ran := filepath.Join(f.base, "plugin-ran")
+		body := "#!/bin/sh\necho x > '" + ran + "'\necho '{\"id\":\"example.tools/doctor-one\",\"version\":\"1.0.0\",\"contract\":\"doctortest\",\"contract_version\":1,\"operations\":[\"describe\",\"send\"]}'\n"
+		f.write("etc/doctor-one", body, 0o755)
+		me, err := user.Current()
+		if err != nil {
+			t.Fatal(err)
+		}
+		sum := sha256.Sum256([]byte(body))
+		f.write("etc/"+plugin.File, "[[plugin]]\nid = \"example.tools/doctor-one\"\ntype = \"doctortest\"\npath = \""+filepath.Join(f.base, "etc", "doctor-one")+"\"\nversion = \"1.0.0\"\nuser = \""+me.Username+"\"\nsha256 = \""+hex.EncodeToString(sum[:])+"\"\n", 0o644)
+		n := f.run()
+		if out := f.out.String(); n != 0 || !strings.Contains(out, "plugin example.tools/doctor-one: not run") {
+			t.Errorf("%d problems:\n%s", n, out)
+		}
+		if _, err := os.Lstat(ran); err == nil {
+			t.Error("the plugin ran, but doctor does not know which users it may not run as")
+		}
+	})
+	for _, c := range []struct {
+		name, top string
+		change    func(f *fix)
+		want      string
+	}{
+		{"ask", "", nil, `needs it for mode = "ask"`},
+		{"approvers", auto + "approvers = [\"owner\"]\n", nil, "needs it for approvers"},
+		{"another instance asks", auto, func(f *fix) {
+			b, _ := os.ReadFile(filepath.Join(f.base, "etc", name+".toml"))
+			f.write("etc/other.toml", strings.TrimPrefix(string(b), auto), 0o600)
+		}, "the instance other needs it"},
+		{"the token is there", auto, func(f *fix) { f.write("etc/bot-token", token+"\n", 0o600) }, "bot-token is there"},
+		{"the token is there, and the instance is broken", auto, func(f *fix) {
+			f.write("etc/bot-token", token+"\n", 0o600)
+			f.write("etc/"+name+".toml", "mode", 0o600)
+		}, "bot-token is there"},
+		{"the listener runs", auto, func(f *fix) { f.active = "active" }, "is not off"},
+		{"the listener starts", auto, func(f *fix) { f.active = "activating" }, "is not off"},
+		{"the listener is enabled", auto, func(f *fix) { f.enabled["pullgate-listen.service"] = "enabled" }, "is not off"},
+		{"the listener is enabled until the next boot", auto, func(f *fix) { f.enabled["pullgate-listen.service"] = "enabled-runtime" }, "is not off"},
+		{"systemctl gives no answer", auto, func(f *fix) {
+			f.enabled["pullgate-listen.service"] = "no answer"
+			f.loadState = "LoadState=loaded"
+		}, "is not off"},
+		{"the state of the listener is left", auto, func(f *fix) { _ = os.Mkdir(f.o.StateDir+"-listener", 0o700) }, "-listener is there"},
+		{"no instance", auto, func(f *fix) { _ = os.Remove(filepath.Join(f.base, "etc", name+".toml")) }, "pullgate is not set up here"},
+		{"a wrong --config", auto, func(f *fix) { f.o.Listener += ".typo" }, "with --config"},
+		{"a broken file", auto, func(f *fix) { f.write("etc/listener.toml", "owner_id", 0o600) }, "correct the TOML"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := set(t, c.top)
+			if c.change != nil {
+				c.change(f)
+			}
+			n := f.run()
+			out := f.out.String()
+			if n == 0 || strings.Contains(out, note) || !strings.Contains(out, c.want) {
+				t.Errorf("%d problems, want %q and not %q:\n%s", n, c.want, note, out)
+			}
+			if strings.Contains(out, token) {
+				t.Error("the token is in the output")
+			}
+		})
 	}
 }

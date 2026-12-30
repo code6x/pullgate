@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,7 +32,23 @@ func installBinary(root string) error {
 	if err != nil {
 		return err
 	}
-	return state.WriteFileAtomic(filepath.Join(root, "pullgate.exe"), b, 0o700)
+	// The lock of the agent, which the update task of /update also takes:
+	// so no agent runs, and only one of them writes.
+	var lock *os.File
+	for end := time.Now().Add(time.Minute); ; time.Sleep(200 * time.Millisecond) {
+		lock, err = (state.Dir{Path: root}).Lock(false)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, state.ErrBusy) || time.Now().After(end) {
+			return fmt.Errorf("install lock: %w. Fix: stop the pullgate task, then run install.ps1 again", err)
+		}
+	}
+	defer func() { _ = lock.Close() }()
+	if err := state.WriteFileAtomic(filepath.Join(root, "pullgate.exe"), b, 0o700); err != nil {
+		return err
+	}
+	return newUpdater(root, nil, slog.New(slog.NewTextHandler(os.Stderr, nil)), io.Discard).Forget()
 }
 
 func setupWindows(ctx context.Context, root string, args []string, out io.Writer) error {
@@ -89,7 +106,6 @@ func setupWindows(ctx context.Context, root string, args []string, out io.Writer
 	}
 	listenerCfg, err := encodeWindowsConfig(map[string]any{
 		"owner_id": *owner, "chat_id": *chat, "instances": []string{*name},
-		"updates": map[string]any{"check": false},
 	})
 	if err != nil {
 		return err

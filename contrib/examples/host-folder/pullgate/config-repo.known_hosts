@@ -1,0 +1,4 @@
+# The host keys of the git host of config-repo: ssh-keyscan HOST, after you
+# compared the fingerprints with the ones that the git host publishes.
+# github.com needs no such file: pullgate knows its key.
+github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl

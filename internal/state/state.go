@@ -83,6 +83,10 @@ type Question struct {
 	// Channels are the channels that root sent the question to. Empty
 	// in a state of an older pullgate: then the one channel of the host.
 	Channels []string `json:"channels,omitempty"`
+	// ViewSHA256 is only for the config instance: the hash of the host's
+	// config that the question compared the commit with (DESIGN.md
+	// section 38).
+	ViewSHA256 string `json:"view_sha256,omitempty"`
 }
 
 // QuestionActions are the actions of a commit question and of a re-apply
@@ -215,7 +219,7 @@ type Promotion struct {
 	Status string    `json:"status"`
 	Since  time.Time `json:"since,omitzero"`   // the first success of SHA in from
 	At     time.Time `json:"at,omitzero"`      // the failure after Since, or when SHA was found promoted
-	Reason string    `json:"reason,omitempty"` // why GitHub could not be read: a fixed text with the HTTP code
+	Reason string    `json:"reason,omitempty"` // why the sink gave no verdict, cleaned
 }
 
 // The statuses of a Promotion.
@@ -223,7 +227,7 @@ const (
 	PromoWaitSuccess = "waiting-success" // no success of SHA in from yet
 	PromoWaitAge     = "waiting-age"     // a success, younger than min_age
 	PromoWaitFailure = "waiting-failure" // a failure or an error in from after the success
-	PromoWaitGitHub  = "waiting-github"  // GitHub could not be read
+	PromoWaitSink    = "waiting-github"  // no verdict from the sink; the value of older versions
 	PromoPromoted    = "promoted"
 )
 
@@ -304,7 +308,10 @@ func NewCode() (string, error) {
 
 // Dir is the state directory of one instance.
 type Dir struct {
-	Path string
+	// Restore takes the lock of the updates also when a change of the
+	// config was cut off: only for the one that ends it.
+	Restore bool
+	Path    string
 }
 
 func (d Dir) file(n string) string { return filepath.Join(d.Path, n) }
@@ -372,14 +379,19 @@ func (d Dir) Pause(reason string) error {
 	return WriteFileAtomic(d.PauseFile(), []byte(reason+"\n"), 0o644)
 }
 
-// TelegramPause starts the reason of a pause that came from /pause
+// ChannelPause starts the reason of a pause that came from /pause
 // (code6x/pullgate#32). No other reason starts with it.
+const ChannelPause = "paused from the channel at "
+
+// TelegramPause is the start that older versions wrote for /pause. Only
+// /resume and the check of the reason still read it (code6x/pullgate#239).
 const TelegramPause = "paused from Telegram at "
 
-// telegramPauseRE is the whole first line of a pause from /pause.
-var telegramPauseRE = regexp.MustCompile(`^` + regexp.QuoteMeta(TelegramPause) + `[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC$`)
+// channelPauseRE is the whole first line of a pause from /pause, of this
+// version or an older one.
+var channelPauseRE = regexp.MustCompile(`^(?:` + regexp.QuoteMeta(ChannelPause) + `|` + regexp.QuoteMeta(TelegramPause) + `)[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2} UTC$`)
 
-func telegramPauseFile(f *os.File, fi os.FileInfo) bool {
+func channelPauseFile(f *os.File, fi os.FileInfo) bool {
 	if !fi.Mode().IsRegular() || fi.Size() > 100 {
 		return false
 	}
@@ -387,7 +399,7 @@ func telegramPauseFile(f *os.File, fi os.FileInfo) bool {
 	if err != nil {
 		return false
 	}
-	return telegramPauseRE.MatchString(strings.TrimSuffix(string(b), "\n")) && strings.Count(string(b), "\n") == 1
+	return channelPauseRE.MatchString(strings.TrimSuffix(string(b), "\n")) && strings.Count(string(b), "\n") == 1
 }
 
 // Resume removes the pause file.

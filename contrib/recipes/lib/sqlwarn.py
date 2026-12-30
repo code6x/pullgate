@@ -4,9 +4,13 @@ never connects to a database. It knows no migration tool.
 
   lines(name, sql) -> (warn, summary): the WARN: lines for one migration,
   and its one summary line ("+ NAME: KIND N, ...").
+  warning(line) -> (rank, line, kind, item): a WARN: line of an adapter, for
+  warn_lines of lib/warnlines.py.
 """
 
 import re
+
+from warnlines import ROOT, STRONG
 
 CONTRACT = re.compile(r"^\s*--\s*pullgate:\s*contract\s*$", re.I)
 
@@ -125,3 +129,22 @@ def lines(name, sql):
         warn.append("WARN: %s: %s" % (name, r))
     summary = "+ %s: %s" % (name, ", ".join("%s %d" % (k, counts[k]) for k in sorted(counts)) or "no statements")
     return warn, summary
+
+
+CONTRACT_LINE = re.compile(r"(.*) is a contract step: it removes what the old app may still use\Z", re.S)
+KNOWN = sorted({name for _, name in TEXT_RISKS} | {"DROP", "TRUNCATE", "RENAME", "ALTER ... TYPE", "DELETE with no WHERE", "UPDATE with no WHERE"})
+LESS_BAD = {"RENAME": STRONG, "ALTER ... TYPE": STRONG, "PRAGMA": STRONG}
+
+
+def warning(line):
+    """The rank and the kind of a line "NAME: TEXT" of an adapter (without
+    "WARN: "). What deletes data or reaches the host comes first, and so
+    does a text that is not one of ours: nothing here can judge it."""
+    m = CONTRACT_LINE.match(line)
+    if m:
+        return (STRONG, line, "contract steps, which remove what the old app may still use", m.group(1))
+    # A name can hold ": ", so look for our texts at the end.
+    for text in KNOWN:
+        if line.endswith(": " + text):
+            return (LESS_BAD.get(text, ROOT), line, text, line[: -len(text) - 2])
+    return (ROOT, line, "other warnings of the adapter", line)

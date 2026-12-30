@@ -34,6 +34,10 @@ type Update struct {
 	// whose recipe came from another source than a GitHub URL. nil: such
 	// an instance is refused.
 	SourceFor func(id string) (source.Caller, error)
+	// Setup is for the locks only, the recipe lock and, on a host with a config
+	// instance, the lock of the updates: StateDir, UID, Command, and the program (Binary, Self,
+	// WasInstalled). nil: no lock (tests).
+	Setup *Setup
 }
 
 // UpdateUsage is the help text of the two commands.
@@ -47,6 +51,21 @@ pullgate recipe use NAME X.Y.Z [--dir DIR]`
 func (u *Update) Run(ctx context.Context) error {
 	if !config.ValidName(u.Name) {
 		return fmt.Errorf("%q is not an instance name", u.Name)
+	}
+	u.Setup.noteInstalled()
+	free := func() {}
+	defer func() { free() }()
+	lock := func() (err error) {
+		o := &Options{Setup: u.Setup, Out: u.Out}
+		free, err = o.lockRecipes(ctx, o.lockWait(DefaultRecipeWait), u.Name)
+		return err
+	}
+	if u.Use {
+		// It downloads nothing, so it can hold the lock from its first look:
+		// after a wait it goes on from what the other program wrote.
+		if err := lock(); err != nil {
+			return err
+		}
 	}
 	rp := recipe.RecordPath(u.EtcDir, u.Name)
 	rec, err := recipe.ReadInstanceRecord(rp)
@@ -103,7 +122,7 @@ func (u *Update) Run(ctx context.Context) error {
 	}
 	o := &Options{
 		EtcDir: u.EtcDir, Out: u.Out, Now: u.Now, Fetcher: &f, Host: rec.Host, Recipe: newURL,
-		ReplaceConfig: true, keepMode: true, ManagedBy: rec.ManagedBy,
+		ReplaceConfig: true, keepMode: true, ManagedBy: rec.ManagedBy, Setup: u.Setup,
 		Instances: []Instance{{Name: u.Name, URL: c.Repo.URL, Branch: c.Repo.Branch, From: rec.Instance}},
 	}
 	if src.URL == "" {
@@ -121,19 +140,44 @@ func (u *Update) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	old, err := os.ReadFile(c.Path)
-	if err != nil {
-		return err
+	if !u.Use {
+		if err := lock(); err != nil {
+			return err
+		}
 	}
-	if _, err := o.recipeConfig(ctx, u.Name, rr); err != nil {
+	write := func() error { return u.write(o, c.Path, rp, rec, src, rr) }
+	if config.HostConfigOff() != nil {
+		// No config instance writes these files. So it does not take the lock
+		// of the updates: pullgate update holds that lock while it waits for the network, and the apply
+		// that calls this has a time limit.
+		return write()
+	}
+	return o.withUpdateLock(ctx, write)
+}
+
+// write writes the new config and the new record, over those that Run read. A
+// config that somebody else changed in the meantime, for example the apply of
+// the config instance after a tap, is not touched. The
+// caller holds the recipe lock of the instance, and with a config instance the
+// lock of the updates too.
+func (u *Update) write(o *Options, path, rp string, rec *recipe.InstanceRecord, src recipe.Source, rr *recipeRun) error {
+	if now, err := recipe.ReadInstanceRecord(rp); err != nil || *now != *rec {
+		return changedMeanwhile(rp)
+	}
+	old, err := os.ReadFile(path) //nolint:gosec // root's own config folder; recipeConfig compares it
+	if err != nil {
+		return changedMeanwhile(path)
+	}
+	// The baseline keeps the mode, including any earlier drift.
+	if _, err := o.recipeConfig(u.Name, rr, map[string]string{}); err != nil {
 		return err
 	}
 	if err := o.writeRecord(u.Name, rr); err != nil {
 		// The config and the record must name the same version.
-		if rerr := state.WriteFileAtomic(c.Path, old, 0o600); rerr != nil {
-			return fmt.Errorf("%w; and %s could not be put back: %w. Fix: copy the newest %s.bak-* back to %s, then run this again", err, c.Path, rerr, c.Path, c.Path)
+		if rerr := state.WriteFileAtomic(path, old, 0o600); rerr != nil {
+			return fmt.Errorf("%w; and %s could not be put back: %w. Fix: copy the newest %s.bak-* back to %s, then run this again", err, path, rerr, path, path)
 		}
-		return fmt.Errorf("%w. %s was put back. Fix: check the disk, then run this again", err, c.Path)
+		return fmt.Errorf("%w. %s was put back. Fix: check the disk, then run this again", err, path)
 	}
 	say(u.Out, "Instance %s: now on version %s of %s (it counts from the next run). The folder of %s is kept.", u.Name, src.Version, rec.Repo, rec.Version)
 	u.prune(src, rec.Version)

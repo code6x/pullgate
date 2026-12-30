@@ -79,8 +79,9 @@ exit 3. When unsure, it does not exit 3.
 
 **summary** shows:
 
-- `WARN: ` lines first, for code that Ansible loads from the repo at
-  apply time, when it changed: `ansible.cfg` (with `use_tree_config =
+- `WARN: ` lines first, the most important at the top (with more than 10,
+  those of one kind are joined in one line), for code that Ansible loads
+  from the repo at apply time, when it changed: `ansible.cfg` (with `use_tree_config =
   true`), `library/`, `module_utils/`, every `*_plugins/` folder (also in
   roles), `collections/`, `requirements.yml`; and an inventory file that
   is a program.
@@ -123,7 +124,47 @@ exit 3. When unsure, it does not exit 3.
    LIMIT [--vault-password-file FILE] -- PLAYBOOK…`, in the repo. Never
    `ansible-galaxy install`: collections must be on the host or in the
    repo (a download at apply time is not pinned).
-5. The end of the play recap goes to the report of the message.
+5. The host lines of the last play recap (at most 10) go to the report of
+   the message, and no other line of the output.
+6. **The summary** goes to `PULLGATE_SUMMARY_FILE` (pullgate shows it in
+   the report and in `pullgate status`, and posts it with a sink that has
+   `summary = true`): the counts of the play recap
+   (`ok` includes the changed tasks, as Ansible counts; `failed` includes
+   unreachable), and the names of the changed and the failed tasks, at
+   most 20 each.
+
+### What the summary never holds
+
+Everything that Ansible prints can hold a secret: a diff, a message, the
+arguments or the output of a command, the item of a loop. Also the
+**name** of a task, because Ansible fills in its variables (`set the
+password {{ pw }}`). So `apply` takes no text from the output:
+
+- It reads the names from the YAML files of the commit, before a playbook
+  runs, and writes a name only as it stands there: `set the password {{ pw
+  }}`, with the braces. It reads them only from plays, from files in a
+  `tasks/` or `handlers/` folder, and from task files that are included by
+  a plain name: another list in the repo is data.
+- The output of Ansible only says **which** of these names changed or
+  failed. When that is not clear (the name is only a variable, the task is
+  in a collection or a role of the host, two names fit), the summary says
+  "(a task with no plain name in the repo)".
+- One limit: when a name is only a variable, and its value is the same
+  text as another name or module in the repo, the summary shows that text.
+- A task with no name shows its module, such as `web : command`.
+- A `no_log` task is there by its name only.
+- A failure has its name and no reason. The reason is in the journal of
+  the host. A rescued or ignored failure is not a failed task.
+- After a failed dry run, `ok`, `changed` and `skipped` are 0, and the name
+  of the failed task starts with "dry run: ".
+- When Ansible stops with no recap (a syntax error, also in the second
+  playbook), the counts are those of the results before it, `failed` is
+  1, and the failed name is "(ansible-playbook stopped before its end)".
+- With cowsay on the host, a task has no header that `apply` can read, so
+  there may be no names, or no summary. `ANSIBLE_NOCOWS` stops it.
+
+When `apply` cannot make the summary, it prints one line and goes on: the
+summary never changes the result.
 
 ## Where a root dry run fits
 
@@ -151,17 +192,32 @@ tree of the **applied** commit only, in the read-only drift unit:
    PLAYBOOK…`), in the same private temporary folder and with the config
    of `apply`. Never `ansible-galaxy`.
 3. Its output: one line `PLAY / TASK` per task that reported `changed`,
-   with the names as Ansible prints them, sorted, with no duplicates. No
-   times, no counts, no values and no diff text, so the same drift gives
-   the same text, and no secret of `--diff` reaches Telegram.
+   sorted, with no duplicates. No times, no values and no diff text, so
+   the same drift gives the same text, and no secret of `--diff` reaches
+   Telegram.
 
-The names of plays and tasks go to Telegram, after Ansible filled in
-their variables: never put a secret variable in a `name:`.
+The names of plays and tasks go to Telegram **as the repo writes them**,
+as in the summary of an apply (above): `set the password {{ secret }}`
+stays so, with no value. A name that is not in the repo, or that fits two
+names of the repo, shows as `(a task with no plain name in the repo)`; a
+play in the same way. So a task in a collection or in a role of the host
+has no name in the report: run the dry run by hand to see it. A line that
+stands for more than one task of a host says how many, for example `web /
+install {{ pkg }} (2 tasks)`. When one of them is fixed and another one
+changes at the same time, the text stays the same, and no new notice
+comes. With `strategy: free` or `host_pinned`, more than one host and a
+loop, the number can differ from run to run, and then the same drift gives
+a new notice; there, the report of a drift may also miss a task that failed,
+was ignored and reports `changed`.
+
+Still, never put a secret variable in a `name:`: Ansible writes the filled
+in name to its output, and `apply` writes that to the journal.
 
 Exit 0: no changed task. Exit 1: drift (the lines above). Exit 2: an
 error (the rules fail, a setting is wrong, `ansible-playbook` fails or is
-cut off, or its output cannot be read); the last line says what and how
-to fix it. A task that always reports `changed` (for example a `command`
+cut off, or its output cannot be read or does not name each changed task,
+for example an ignored failure that reports `changed`); the last line says
+what and how to fix it. A task that always reports `changed` (for example a `command`
 task without `changed_when`) is drift on every run: give it
 a `changed_when:` that is true only on a real change. Never `check_mode: false`: that task would then run for real in the drift run.
 
