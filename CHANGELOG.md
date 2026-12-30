@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.21.2](https://github.com/code6x/pullgate/compare/v0.21.1...v0.21.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* a restart of the listener no longer cuts its answer to a tap ([#303](https://github.com/code6x/pullgate/issues/303)) ([eef9524](https://github.com/code6x/pullgate/commit/eef9524bc8490203457faa69f970d2bc8126692b))
+* reject NONE tests when Compose health checks are required ([#210](https://github.com/code6x/pullgate/issues/210)) ([5adf914](https://github.com/code6x/pullgate/commit/5adf9147a28481fa2d08d16417e1e00cd847ecc0))
+
 ## [0.21.1](https://github.com/code6x/pullgate/compare/v0.21.0...v0.21.1) (2026-12-29)
 
 
