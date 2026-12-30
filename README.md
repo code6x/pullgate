@@ -451,13 +451,22 @@ the first release that has this. A release that fixes
 a security problem says so first, and its notice comes again each day
 until it is installed. A notice never installs anything.
 
+The notice has one button, **Update…**. A tap on it is the same as
+`/update`: root looks for the newest release again, checks it, and sends the
+question below. The button works once, for 7 days, and only for an approver
+with `update = true`. Another approver is told why nothing was asked. After
+that time, send `/update`. The installed version makes the notice, so you
+see the button from the first release after the update that brings it. A
+warning about a release that failed a check has no button.
+
 The first look runs within an hour after the timer starts, and makes the
 directories that `/update` needs. To have it at once, run
 `systemctl start pullgate-update.service`.
 
-To install it, send the bot `/update`:
+To install it, tap **Update…** on the notice, or send the bot `/update`:
 
-1. The listener answers "Looking for a new release of pullgate…".
+1. The listener answers "Looking for a new release of pullgate…" (to a tap:
+   "Update asked.").
 2. Root checks the newest release again and sends a question with the
    version, what changed, the link to the release notes, the tarball for this CPU, and
    its SHA-256, with **Apply** and **Skip**.
@@ -1448,8 +1457,8 @@ Add an `[[approver]]` for each other person who may tap Apply or Skip,
 or send commands (`/check`, `/status`, `/pause`, …), in that chat. Each
 command names who sent it, and an instance takes it only from one of its
 `approvers` (below). Only an approver with `update = true` may send
-`/update` and approve an update of pullgate, and only one with
-`reboot = true` may send `/reboot` (see "Reboot with a tap"). Both are
+`/update`, tap **Update…** and approve an update of pullgate, and only one
+with `reboot = true` may send `/reboot` (see "Reboot with a tap"). Both are
 off by default; the owner of the old keys (`owner_id`) has both.
 `update = true` also allows `/add` (see "Add an instance with a tap").
 
@@ -2676,7 +2685,8 @@ for a running apply. When the new version refuses a config of the Mac,
 nothing is installed, and the bot says which file and key to fix. When the
 new version or its listener does not stay up, the old one comes back, also
 after a reboot in the middle. pullgate also looks
-once a day and sends a notice; `[updates] check = false` in `listener.toml`
+once a day and sends a notice with the button **Update…**, which does the
+same as `/update`; `[updates] check = false` in `listener.toml`
 stops the daily look.
 
 - Only an approver with `update = true` can send `/update`. `pullgate setup`
@@ -2692,8 +2702,8 @@ stops the daily look.
   `gh = "/path/to/gh"` in `[updates]` names another one. A gh of Homebrew is
   refused: another user can change it.
 - **macOS 10.15 and 11:** GitHub CLI does not run there. You still get the
-  notice of a new release, but `/update` only tells you to use the script with
-  `--sha256` ([An old macOS](#install-on-a-mac)).
+  notice of a new release, with no button, but `/update` only tells you to use
+  the script with `--sha256` ([An old macOS](#install-on-a-mac)).
 
 The first version with `/update` on macOS needs the install script. It is
 always the way by hand too:
@@ -2882,7 +2892,8 @@ installed version starts the check of the configs, and 0.19.2 and older do
 not have it. In an update from one of them, a new version that refuses a
 config does not start, and the old one comes back. An older
 version is never installed. Once a day the PC also looks for a new release
-and sends a notice; `[updates] check = false` in `listener.toml` stops
+and sends a notice with the button **Update…**, which does the same as
+`/update`; `[updates] check = false` in `listener.toml` stops
 that (an older `setup` wrote this line). `pullgate doctor` says if
 GitHub CLI is ready for `/update`. The first version that has `/update`
 must be installed on the PC, as below.

@@ -605,7 +605,11 @@ name order and skips names that start with `.`. Kinds:
   approvers that root accepts for it, section 30);
 - `edit`: `question`, `text`: replace the text of that question and remove
   its buttons. The listener forgets the code of the question;
-- `notice`: `text`: a new message;
+- `notice`: `text`: a new message. In the spool of the updates
+  (`_update`) it can also have `expires`: it is then the notice of a new
+  release, with the button "Update…" until that time (section 15). The
+  listener keeps it as a `drift` notice, below. Anywhere else, and after
+  `expires`, it is sent with no button;
 - `reply`: `question`, `text`: a reply to that question, or a new message
   when the listener does not know the question;
 - `drift`: `text`, `expires`: a drift notice with the button "Apply the
@@ -861,6 +865,25 @@ message (root checks the approver, as for `/check`), edits the notice
 ("Re-apply asked …", no button), and forgets it, so a second tap does
 nothing. Any other tap gets "This question is closed." and writes
 nothing.
+
+**A tap on the notice of a new release** (section 15). The data of the
+button is the fixed `update`. The checks of the chat, the message ID, the
+edit, the text and `expires` (7 days) are those of a drift notice. The
+person must be an approver with `update = true`, as for `/update`. Then the
+listener writes the request of `/update`, and nothing from the message,
+edits the notice ("Update asked …", no button), and forgets it. These taps
+write nothing:
+
+- of somebody who is no approver, or in another chat: "This question is
+  closed.";
+- of an approver without `update = true`: the answer says why, and the
+  button stays for the others;
+- a second tap, a tap after `expires`, on an older notice, or on a message
+  that was changed: "This button does not work any more. Send /update.";
+- within 10 seconds of the last `/update` or tap: "Wait for its answer".
+  The limit is one for both, and the button stays;
+- when the request cannot be saved: the answer says so, and the button
+  stays.
 
 **`/status` and `/pause`** (code6x/pullgate#32). The same checks of the
 sender, the chat and the edit hold, as for `/check`. The text is `/status`
@@ -2004,16 +2027,17 @@ Then:
   (after "Installed: …"), the link to the release notes and "send /update
   to install it". A security
   release says so on the first line, and its notice comes again each day
-  (23 hours) until it is installed. A notice has no buttons and needs no
-  tap. `[updates] check = false` in `listener.toml` stops the daily look
-  and its notices; `/update` still works.
+  (23 hours) until it is installed. The notice has one button, "Update…"
+  (below), and needs no tap. `[updates] check = false` in `listener.toml`
+  stops the daily look and its notices; `/update` still works.
 - **A release that failed a check** (after its files were downloaded):
   one warning notice per release ("failed a check, so it is not
   offered"), with the reason from `install.sh`. It never gets a question
-  or the "/update to install it" hint. When the check of the attestation
-  failed (`attestation-failed`), the notice says that it can be a network
-  error of this host or a release that is not genuine: gh needs the
-  network for it, and its errors have no stable form. For `/update`, the warning comes each time.
+  or the "/update to install it" hint, and has no button. When the check
+  of the attestation failed (`attestation-failed`), the notice says that it
+  can be a network error of this host or a release that is not genuine: gh
+  needs the network for it, and its errors have no stable form. For
+  `/update`, the warning comes each time.
 - **No answer from GitHub** (before the download): a log line; for
   `/update`, a notice. **A proxy setting that is not a proxy URL**: a
   notice that names the variable, for each `/update`, and also from the
@@ -2022,6 +2046,33 @@ Then:
   nothing and says so: it cannot know which release is newer.
 
 At most one `/update` per minute is acted on (`check_at` in root's state).
+
+**The button "Update…"** (code6x/pullgate#307) is on the notice of a newer
+release that passed every check, and on no other notice. A tap is a
+request, not an approval. It does what `/update` of the same person does,
+through the same code: the listener writes the same request file (section
+9), so root cannot tell the two apart. Root then checks the approver, keeps
+its limit of one per minute, looks for the **newest** release, checks it,
+and asks the question below. The button names no version. So a tap on an old
+notice does no harm: root asks about the release that is the newest then,
+or says that there is none.
+
+- The button works once, for 7 days. That is longer than for a drift notice
+  (24 hours), because the notice of a normal release comes only once.
+  `/update` always works, and the text of the notice still says so.
+- Root gives the button (`expires`) only when it could take the request: a
+  channel that gets the notice has an approver with `update = true`, and
+  `listener.toml` can be read. A Mac that cannot check a release gets
+  another notice, with no button ("macOS", "`/update`"). A listener on a
+  host that does not support `/update` shows the text alone.
+- An update swaps the binary, so for a moment a listener of one version can
+  read a file of another. The notice is therefore no new kind and has no new
+  field: it is a `notice` with the field `expires`, which the listeners
+  before it know and do not use for a notice. They show the text. A notice
+  of an older root has no `expires`, so a new listener shows no button. The
+  state of the listener has no new field either: the notice is in the list
+  of the drift notices, with the instance `_update`. So an older pullgate
+  can still read it when an update goes back.
 
 **The question.** Root makes a new code, writes the question to its state
 (synced), then to the outbox, as in section 7:
@@ -5316,6 +5367,12 @@ What a channel plugin must do, next to "What a channel does" above:
 - The state file may hold the state of the plugin that ran there before.
   channel-telegram refuses a state that it does not know, and says to
   remove the file. So remove it when you change the plugin.
+- A `notice` in the spool of the updates can have `expires` (section 8):
+  the notice of a new release. The channel must show its text. It may also
+  show one button until that time. A choice on it follows section 9: only an
+  approver with `update = true`, once, and it writes the request of `update`,
+  never a decision. A channel without the button changes nothing: the text
+  names `/update`.
 - It passes the conformance suite, `internal/channel/channeltest`: that
   suite starts the plugin as a program, so the plugin may be in any
   language. The suite is a Go package of this repo, so it runs from a
@@ -5360,7 +5417,7 @@ private_chats = true          # instead of chat_id
   only to those with `reboot = true`, and a notice of the host check to
   every approver of the channel.
 - **Copies.** The channel keeps every copy of a question (and of a
-  drift notice): the chat, the message ID and the SHA-256 of the text
+  notice with a button): the chat, the message ID and the SHA-256 of the text
   that Telegram gave back (`copies` in its state). A reply goes to each
   chat of the question, as a reply to the copy there; an edit changes
   every copy. A result of an update, a reboot or an add goes only to the
@@ -7297,10 +7354,11 @@ level, approvers and texts. What is different on Windows:
 
 - **The parts.** The agent runs the update code beside its instances. It
   takes `/update` and the taps, and looks for a new release once a day
-  (first 10 minutes after its start). `[updates] check = false` stops only
-  the daily look. State and spool are `state\_update` and `spool\_update`
-  in the protected folder. The agent has no journal, so a message holds
-  the full reason of a failure.
+  (first 10 minutes after its start). The notice of a new release has the
+  button "Update…", with the rules of section 15. `[updates] check = false`
+  stops only the daily look. State and spool are `state\_update` and
+  `spool\_update` in the protected folder. The agent has no journal, so a
+  message holds the full reason of a failure.
 - **The checks.** There is no script. The agent gets the archive
   `pullgate_X.Y.Z_windows_amd64.tar.gz`, `SHA256SUMS` and the bundle into
   its protected folder with source-github (section 31), and does the
@@ -7620,7 +7678,8 @@ checks, and a second process swaps the binary. Section "Windows",
   for the newest version, and downloads nothing. The owner gets one notice
   for a new release, and the same answer to `/update`: that the release was
   not checked, and the call of `install-macos.sh` that installs it (on 10.15
-  and 11 with `--sha256`). No question is asked, and nothing is installed.
+  and 11 with `--sha256`). It has no button, because `/update` cannot install
+  there. No question is asked, and nothing is installed.
 - `pullgate doctor` warns when no gh can check a release, when no approver
   has `update = true`, and when `[updates] test_server` is set. `/doctor`
   leaves these out: a message of the chat starts no gh.
