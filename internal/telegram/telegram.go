@@ -162,7 +162,7 @@ func (c *Client) call(ctx context.Context, method string, req, resp any) error {
 		if code == 0 {
 			code = res.StatusCode
 		}
-		return &APIError{Method: method, Code: code, Desc: c.hide(Clip(a.Description))}
+		return &APIError{Method: method, Code: code, Desc: Clip(c.hide(a.Description))}
 	}
 	if resp != nil {
 		if err := json.Unmarshal(a.Result, resp); err != nil {
@@ -179,7 +179,8 @@ func (c *Client) hide(s string) string {
 	return strings.ReplaceAll(s, c.token, "<token>")
 }
 
-// Clip cuts a text from Telegram for a log line.
+// Clip cuts a text from Telegram for a log line. Hide the token before: a
+// cut token is not found any more.
 func Clip(s string) string {
 	if len(s) > 200 {
 		return s[:200]

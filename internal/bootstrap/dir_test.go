@@ -174,6 +174,12 @@ func TestBootstrapKeptConfigKeepsItsDirAndKey(t *testing.T) {
 	if err := Run(context.Background(), o); err == nil || !strings.Contains(err.Error(), "keeps its folder") {
 		t.Fatalf("another --repo-dir for a kept config: %v", err)
 	}
+	// The key of the config may be a pasted key: it is not in the text.
+	c := &config.Instance{Path: "/etc/pullgate/app-b.toml"}
+	c.Repo.DeployKey = "QQQQ-made-up"
+	if err := keptMatches(Instance{Name: "app-b", DeployKey: key}, c); err == nil || !strings.Contains(err.Error(), "another deploy key") || strings.Contains(err.Error(), "QQQQ") {
+		t.Fatalf("another --deploy-key for a kept config: %v", err)
+	}
 }
 
 func TestParseRepoDirAndDeployKey(t *testing.T) {

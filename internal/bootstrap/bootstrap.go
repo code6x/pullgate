@@ -959,7 +959,7 @@ func (o *Options) minimalConfig(ctx context.Context, in Instance, key, kh string
 // anyway; here the error comes before anything is written.
 func checkSharedKey(key string) error {
 	if !filepath.IsAbs(key) || !keyPathRE.MatchString(key) {
-		return fmt.Errorf("%q is not an absolute path of A-Za-z0-9._/- only. Fix: give the full path of the key file of the other instance, like /etc/pullgate/example-app.key", key)
+		return errors.New("the deploy key: it is not an absolute path of A-Za-z0-9._/- only (the key itself here is a mistake). Fix: give the full path of the key file of the other instance, like /etc/pullgate/example-app.key")
 	}
 	fi, err := os.Lstat(key)
 	if err != nil {
@@ -987,7 +987,7 @@ func keptMatches(in Instance, c *config.Instance) error {
 		return fmt.Errorf("--instance %s: %s has [repo] dir %q, not the --repo-dir %q of this run. A kept config keeps its folder. Fix: give the same --repo-dir, or move %s away", in.Name, c.Path, c.Repo.Dir, in.Dir, c.Path)
 	}
 	if in.DeployKey != "" && in.DeployKey != c.Repo.DeployKey {
-		return fmt.Errorf("--instance %s: %s has the deploy key %q, not the --deploy-key %q of this run. A kept config keeps its key. Fix: give the same --deploy-key, or move %s away", in.Name, c.Path, c.Repo.DeployKey, in.DeployKey, c.Path)
+		return fmt.Errorf("--instance %s: %s has another deploy key than the --deploy-key %q of this run. A kept config keeps its key. Fix: give the same --deploy-key, or move %s away", in.Name, c.Path, in.DeployKey, c.Path)
 	}
 	return nil
 }

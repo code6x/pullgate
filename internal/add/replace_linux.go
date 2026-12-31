@@ -125,6 +125,9 @@ func (a *Adder) oldInstance(r *Request) (*config.Instance, []byte, string) {
 		if x.path == "" {
 			continue
 		}
+		if !filepath.IsAbs(x.path) {
+			return no("the " + x.what + " of the instance: " + config.NotASecretPath + ". Fix: correct " + p)
+		}
 		err := safedir.CheckParents(filepath.Dir(x.path), a.UID)
 		if err == nil {
 			err = safedir.CheckFile(x.path, a.UID, x.private)

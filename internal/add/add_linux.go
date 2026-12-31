@@ -824,7 +824,7 @@ func (a *Adder) taken(r *Request) string {
 			} `toml:"repo"`
 		}
 		if _, err := toml.DecodeFile(filepath.Join(a.ConfigDir, other+".toml"), &c); err != nil {
-			return "the config of " + other + " cannot be read, so the add cannot check its folder: " + err.Error()
+			return "the config of " + other + " cannot be read, so the add cannot check its folder: " + config.TOMLError(err).Error()
 		}
 		if kh := c.Repo.KnownHosts; kh != "" && sameFile(kh, hosts) {
 			// The add writes this file.

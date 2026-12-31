@@ -337,10 +337,17 @@ func TestReplaceNotAsked(t *testing.T) {
 			_ = os.Symlink(p+".x", p)
 		}, "the deploy_key"},
 		"host keys that others can write": {func(f *fix) { _ = os.Chmod(filepath.Join(f.etc, "config-repo.known_hosts"), 0o622) }, "the known_hosts"},
-		"another listener user":           {func(f *fix) { f.a.Bootstrap.ListenerGroup = "other" }, "another listener user"},
-		"a manager":                       {cfg("[limits]", "[instances]\nallow = []\n\n[limits]"), "manager instance"},
-		"of a manager":                    {record("hosts"), "the manager hosts owns"},
-		"a broken record":                 {func(f *fix) { f.write(recipe.RecordPath(f.etc, name), "x") }, "cannot be read"},
+		"a pasted deploy key, local repo": {func(f *fix) {
+			f.req(name+".toml", strings.Replace(replaceReq, "git@github.com:example-org/example-app-config.git", "/srv/git/x.git", 1))
+			f.write(f.cfgPath(), strings.NewReplacer(f.etc+"/config-repo.key", "QQQQ-made-up", "git@github.com:example-org/example-app-config.git", "/srv/git/x.git").Replace(f.old()))
+		}, "the deploy_key of the instance: it is not a clean absolute path"},
+		"the deploy key itself, pasted": {func(f *fix) {
+			f.write(f.cfgPath(), strings.Replace(f.old(), f.etc+"/config-repo.key", "QQQQ-made-up", 1))
+		}, "is not valid or not safe"},
+		"another listener user": {func(f *fix) { f.a.Bootstrap.ListenerGroup = "other" }, "another listener user"},
+		"a manager":             {cfg("[limits]", "[instances]\nallow = []\n\n[limits]"), "manager instance"},
+		"of a manager":          {record("hosts"), "the manager hosts owns"},
+		"a broken record":       {func(f *fix) { f.write(recipe.RecordPath(f.etc, name), "x") }, "cannot be read"},
 	} {
 		t.Run(what, func(t *testing.T) {
 			f := newReplaceFix(t)
@@ -352,6 +359,9 @@ func TestReplaceNotAsked(t *testing.T) {
 			ms := f.out()
 			if len(ms) != 1 || ms[0].Kind != spool.KindNotice || !has(ms[0], "❌ Not asked: replace of", c.want, "Nothing was changed") {
 				t.Fatalf("want the reason %q: %+v", c.want, ms)
+			}
+			if has(ms[0], "QQQQ") {
+				t.Fatalf("the message shows a pasted key: %+v", ms)
 			}
 			if after, _ := os.ReadFile(f.cfgPath()); string(before) != string(after) || f.preflight != 0 || len(f.runs) != 0 {
 				t.Fatal("something was done")

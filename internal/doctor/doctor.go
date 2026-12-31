@@ -764,7 +764,7 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 			d.problem(what, "the instances "+strings.Join(d.managers, " and ")+" are both managers ([instances]); a host has one manager, else both may add the same name. Fix: remove [instances] from all but one")
 		}
 	}
-	if k := cfg.Repo.DeployKey; k != "" {
+	if k := cfg.Repo.DeployKey; filepath.IsAbs(k) { // else no path: maybe a pasted key
 		if d.keys == nil {
 			d.keys = map[string][]string{}
 		}

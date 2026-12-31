@@ -725,7 +725,7 @@ func (c *Instance) validateGitHub() error {
 	case g.TokenFile == "":
 		return c.errf("[github] token_file", "it is missing. Fix: set the path of the token file, like \"/etc/pullgate/%s.github-token\"", c.Name)
 	case !filepath.IsAbs(g.TokenFile) || filepath.Clean(g.TokenFile) != g.TokenFile:
-		return c.errf("[github] token_file", "%q is not a clean absolute path. Fix: use a path like \"/etc/pullgate/%s.github-token\"", g.TokenFile, c.Name)
+		return c.errf("[github] token_file", NotASecretPath+". Fix: use a path like \"/etc/pullgate/%s.github-token\"", c.Name)
 	}
 	if err := CheckAPIURL(g.API(), DefaultGitHubAPI); err != nil {
 		return c.errf("[github] api_url", "%v", err)
@@ -814,8 +814,15 @@ func (c *Instance) validate() error {
 	if strings.ContainsAny(c.Host, "<>&\n\r") || len(c.Host) > 64 {
 		return c.errf("host", "the name must be at most 64 characters, without <, >, & or line breaks")
 	}
-	if _, err := gitx.LocalPath(c.Repo.URL); err != nil {
+	local, err := gitx.LocalPath(c.Repo.URL)
+	if err != nil {
 		return c.errf("[repo] url", "%v", err)
+	}
+	if k := c.Repo.DeployKey; local == "" && k != "" && !filepath.IsAbs(k) {
+		// Here and not in CheckGateFiles, so that nothing after Load can
+		// show the value. A local repo uses no key: its config still loads,
+		// and the few places that name its key check it themselves.
+		return c.errf("[repo] deploy_key", NotASecretPath+". Fix: use a path like \"/etc/pullgate/%s.key\"", c.Name)
 	}
 	if !gitx.ValidBranch(c.Repo.Branch) {
 		return c.errf("[repo] branch", "%q is not a plain branch name. Fix: use a name like \"main\"", c.Repo.Branch)
@@ -1087,7 +1094,7 @@ func decodeFile(path string, v any) error {
 func decodeBytes(path string, b []byte, v any) (toml.MetaData, error) {
 	md, err := toml.Decode(string(b), v)
 	if err != nil {
-		return md, fmt.Errorf("%s: %w. Fix: correct the TOML", path, err)
+		return md, fmt.Errorf("%s: %w. Fix: correct the TOML (a text needs quotes)", path, TOMLError(err))
 	}
 	if err := ExactKeys(md); err != nil {
 		return md, fmt.Errorf("%s: %w", path, err)
@@ -1573,7 +1580,7 @@ func (c *Instance) validateSinks() error {
 			return c.errf(key+", plugin", "%q is not a full plugin ID. Fix: write the id of a sink in plugins.toml, such as code6x.pullgate/sink-http", s.Plugin)
 		}
 		if s.SecretFile != "" && (!filepath.IsAbs(s.SecretFile) || filepath.Clean(s.SecretFile) != s.SecretFile) {
-			return c.errf(key+", secret_file", "%q is not a clean absolute path", s.SecretFile)
+			return c.errf(key+", secret_file", NotASecretPath+". Fix: use a path like \"/etc/pullgate/%s.%s-secret\"", c.Name, s.Name)
 		}
 		b, err := json.Marshal(s.Settings)
 		if err != nil {
