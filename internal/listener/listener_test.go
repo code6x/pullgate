@@ -1012,6 +1012,9 @@ func TestOneInstanceWithoutNameNotForOthers(t *testing.T) {
 
 func TestOneInstanceWithoutNameKeepsTheGap(t *testing.T) {
 	for _, c := range oneInstance {
+		if c.want.Pause > 0 {
+			continue // the safety stop has no gap: TestPauseNeverWaits
+		}
 		f := newL(t)
 		f.say(owner, chat, c.cmd, false)
 		if _, _, err := f.d.TakeRequests(os.Geteuid(), allowAll); err != nil {
@@ -1035,9 +1038,72 @@ func TestOneInstanceWithoutNameKeepsTheGap(t *testing.T) {
 	}
 }
 
-// TestPauseAfterResumeIsWritten: a /resume ends the gap of /pause, for
-// every sender, so a /pause right after a /resume sent by mistake is not
-// dropped. The gap of a repeated /resume stays.
+// TestPauseNeverWaits: a second /pause of the same sender is written at once,
+// up to the limit of new files a minute. A /resume may have come in between on
+// another channel, whose listener is another program: this one cannot know it
+// (code6x/pullgate#297). One sender never uses up the limit of the others.
+func TestPauseNeverWaits(t *testing.T) {
+	f := newL(t)
+	for i := range MaxSenderWakesPerMinute + 1 {
+		f.now = f.now.Add(time.Second)
+		f.say(owner, chat, "/pause "+inst, false)
+		want, says := spool.Requests{Pause: 1}, "Pausing"
+		if i == MaxSenderWakesPerMinute {
+			want, says = spool.Requests{}, "not sent"
+		} else {
+			// Again before root took it: it is there already, and counts once.
+			f.say(owner, chat, "/pause "+inst, false)
+		}
+		ms := f.tg.Messages()
+		r, bad, err := f.d.TakeRequests(os.Geteuid(), allowAll)
+		if err != nil || len(bad) != 0 || r != want || !strings.Contains(ms[len(ms)-1].Text, says) {
+			t.Fatalf("/pause %d: %+v %v %v, the reply %q", i+1, r, bad, err, ms[len(ms)-1].Text)
+		}
+	}
+	f.say(helper, chat, "/pause "+inst, false)
+	if r, _, _ := f.d.TakeRequests(os.Geteuid(), allowAll); r != (spool.Requests{Pause: 1}) {
+		t.Fatalf("another sender must still pause: %+v", r)
+	}
+}
+
+// TestResumeIsSavedBeforeItIsWritten: after a crash, Telegram gives a message
+// again when it is not saved as handled. A second /resume could lift a /pause that
+// came in between. So with no save there is no /resume; a /pause is written.
+func TestResumeIsSavedBeforeItIsWritten(t *testing.T) {
+	f := newL(t)
+	if err := os.Mkdir(f.l.Cfg.StateFile, 0o700); err != nil { // no save works
+		t.Fatal(err)
+	}
+	f.say(owner, chat, "/resume "+inst, false)
+	ms := f.tg.Messages()
+	if f.d.HasCheck() || !strings.Contains(ms[len(ms)-1].Text, "was not saved") {
+		t.Fatalf("a /resume that can come twice: %+v", ms[len(ms)-1])
+	}
+	f.say(owner, chat, "/pause "+inst, false)
+	if !f.d.Pending(spool.RequestPause) {
+		t.Fatal("the safety stop must not need the save")
+	}
+}
+
+// TestPauseOnTwoChannels: /pause on one channel, /resume on another, and
+// /pause on the first one again, all within a minute. Each channel has its own
+// listener.
+func TestPauseOnTwoChannels(t *testing.T) {
+	a, b := newL(t), newL(t)
+	for _, c := range []struct {
+		f    *lfix
+		text string
+		want spool.Requests
+	}{{a, "/pause", spool.Requests{Pause: 1}}, {b, "/resume", spool.Requests{Resume: 1}}, {a, "/pause", spool.Requests{Pause: 1}}} {
+		c.f.say(owner, chat, c.text, false)
+		if r, bad, err := c.f.d.TakeRequests(os.Geteuid(), allowAll); err != nil || len(bad) != 0 || r != c.want {
+			t.Fatalf("%s: %+v %v %v", c.text, r, bad, err)
+		}
+	}
+}
+
+// TestPauseAfterResumeIsWritten: a /pause right after a /resume sent by
+// mistake is not dropped, for every sender. The gap of a repeated /resume stays.
 func TestPauseAfterResumeIsWritten(t *testing.T) {
 	f := newL(t)
 	take := func() spool.Requests {
@@ -1066,8 +1132,8 @@ func TestPauseAfterResumeIsWritten(t *testing.T) {
 	}
 }
 
-// TestPauseLimitHoldsAcrossResume: a /resume ends the wait for /pause,
-// not the limit of new /pause files, and only for its own instance.
+// TestPauseLimitHoldsAcrossResume: a /resume does not end the limit of new
+// /pause files, and each instance has its own.
 func TestPauseLimitHoldsAcrossResume(t *testing.T) {
 	f, d2 := newL2(t)
 	take := func(d spool.Dirs) spool.Requests {
@@ -1103,8 +1169,8 @@ func TestPauseLimitHoldsAcrossResume(t *testing.T) {
 		t.Fatalf("the last reply: %q", ms[len(ms)-1].Text)
 	}
 	f.say(owner, chat, "/pause "+inst2, false)
-	if ms := f.tg.Messages(); take(d2) != (spool.Requests{}) || !strings.Contains(ms[len(ms)-1].Text, "a few seconds ago") {
-		t.Fatalf("the other instance keeps its wait: %q", ms[len(ms)-1].Text)
+	if ms := f.tg.Messages(); take(d2) != (spool.Requests{Pause: 1}) {
+		t.Fatalf("the other instance has its own limit: %q", ms[len(ms)-1].Text)
 	}
 }
 
@@ -1325,12 +1391,13 @@ func TestOthersDoNotHoldBackTheApprovers(t *testing.T) {
 		t.Fatalf("the owner's requests must be written too: %v", got)
 	}
 	// The same sender is still limited.
-	if err := os.Remove(filepath.Join(f.d.CheckDir(), spool.RequestPause)); err != nil {
+	f.say(owner, chat, "/status "+inst, false)
+	if err := os.Remove(filepath.Join(f.d.CheckDir(), spool.RequestStatus)); err != nil {
 		t.Fatal(err)
 	}
-	f.say(owner, chat, "/pause "+inst, false)
-	if _, ok := f.checkFiles()[spool.RequestPause]; ok {
-		t.Fatal("a second /pause of the same sender within a minute writes nothing")
+	f.say(owner, chat, "/status "+inst, false)
+	if _, ok := f.checkFiles()[spool.RequestStatus]; ok {
+		t.Fatal("a second /status of the same sender within a minute writes nothing")
 	}
 }
 
@@ -1467,11 +1534,12 @@ func TestWakesStayBelowTheTriggerLimit(t *testing.T) {
 }
 
 // TestPauseHasItsOwnCount: /pause has its own count of new files a
-// minute per instance, so all writes together stay at the trigger limit
-// of the path unit (TriggerLimitBurst=10).
+// minute per instance, so all writes together stay below the trigger limit
+// of the path unit (TriggerLimitBurst=10). One is left for a request that is
+// added to a file in the moment when root takes it: a new file, not counted.
 func TestPauseHasItsOwnCount(t *testing.T) {
-	if MaxWakesPerMinute+MaxPauseWakesPerMinute > 10 {
-		t.Fatal("the counts must stay at the trigger limit of the path unit")
+	if MaxWakesPerMinute+MaxPauseWakesPerMinute+1 > 10 {
+		t.Fatal("the counts must stay below the trigger limit of the path unit")
 	}
 	f := newL(t)
 	for i := range MaxPauseWakesPerMinute {

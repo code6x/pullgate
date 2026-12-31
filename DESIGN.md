@@ -740,7 +740,8 @@ refuses cannot hide one that it takes. It holds nothing else from the message: n
 text, not a SHA, not a code. Root takes a request only from an
 `[[approver]]` of the channel in the instance's `approvers`; it removes
 and logs any other. A check request can only start a normal run. It is
-not an approval, and `pullgate apply` never reads this directory.
+not an approval. `pullgate apply` takes nothing from this directory: it only
+looks if a `/pause` waits, and then applies nothing (section 9).
 
 `pullgate-check@NAME.path` watches the files `check/request`,
 `check/status`, `check/pause`, `check/doctor` and `check/reapply` (the tap
@@ -759,10 +760,12 @@ no request, stops: another run took the request):
    (section 30).
    Root takes each file before it acts: it renames it to `.taken`, then
    reads and removes that, so a request that the listener writes
-   meanwhile stays for the next run. A file that cannot be taken, a bad
-   file, and each refused approver of a file are logged; the file is
-   removed and is not a request. An error of the directory stops the run
-   before it fetches; a `/pause` taken before the error still pauses. A
+   meanwhile stays for the next run. `/pause` is last, and its file stays
+   until the pause is in place (section 9, "The last command wins"). A bad
+   file and each refused approver of a file are logged; the file is
+   removed and is not a request. A file that cannot be taken is logged and
+   stays. An error of the directory, or a `/pause` that cannot be taken, stops
+   the run before it fetches; a `/pause` that was taken still pauses. A
    run that finds only bad or refused files goes on as a normal (timer)
    run, with no reply, and counts against the limit of step 2: when a
    check ran less than a minute ago, it stops (`check-limited`). So a
@@ -802,10 +805,14 @@ pullgate-check@NAME.path` and starts it again. The run unit has no start
 limit (`StartLimitIntervalSec=0`), so many requests never stop the timer.
 So that commands never hit the limit, the listener writes at most one
 `/check` per instance and sender in 10 seconds (`CheckGap`), and at most
-6 request files per instance in a minute, 3 of them from one sender,
-and `/pause`, the safety stop, has its own 4 new files a minute (kept in
-memory), so together they stay at the trigger limit. A request added to
-a file that root has not read yet starts nothing new and does not count.
+5 request files per instance in a minute, 3 of them from one sender,
+and `/pause`, the safety stop, has its own 4 new files a minute, also 3 of
+them from one sender (kept in memory), so together they stay one below the trigger limit. A request added to
+a file that root has not read yet starts nothing new and does not count. The
+one that is left is for the moment when root takes the file just then: the
+listener makes a new file and did not count it. (This is rare, and no hard
+limit.) When the file has the sender already, the listener writes nothing (only
+a `resume` of this sender alone gets a new time).
 So one approver cannot use up the minute of the others. Root does not trust this: its own limit is the one above.
 
 ## 9. Questions and approvals
@@ -944,21 +951,19 @@ the command and the approver's ID in it (as `check/request`), and nothing
 else from the message. The
 same command for the same instance from the same sender within a minute
 writes nothing, and gets "this was asked a few seconds ago". A request over
-the limit of section 8 gets "not sent". One exception to the wait: a
-`/resume` that is written ends it for `/pause` of that instance, so a
-`/pause` right after a mistaken `/resume` is not dropped. It does so for
-every sender of the same channel only: the wait is in the memory of each
-listener. It does not end the limit: a fifth new `pause` file in a minute
-gets "not sent", also after a `/resume`. Root
+the limit of section 8 gets "not sent". `/pause` never waits: a `/resume`
+may have come in between, also on another channel, and a listener cannot know
+that. Only its own limit holds (section 8): one new `pause` file more in the
+minute gets "not sent". Root
 takes the requests in its run, as check requests (owned by the listener,
 a regular file, the exact form, an approver of the instance; any other
 file is removed and does nothing):
 
 - `pause`: if there is no pause file, root writes one with the reason
   `paused from the channel at TIME` (the prefix `state.ChannelPause`; no
-  other reason starts with it). A pause file that is there is never
-  changed, so that a pause that pullgate or root set keeps its reason. The
-  pause is never rate-limited; its reply goes out at most once a minute.
+  other reason starts with it). The text of a pause file that is there is never
+  changed, so that a pause that pullgate or root set keeps its reason. It only
+  gets the new time (see "The last command wins" below). The pause is never rate-limited; its reply goes out at most once a minute.
   A resume that lifts the pause (`/resume` or `status --resume`) ends that
   wait, so the next `/pause` is answered.
   The file is made with a hard link, which fails when the name exists, so
@@ -997,7 +1002,7 @@ limit holds then too. The normal run goes on after it, as after `/status`.
 **`/resume NAME` and `/ask_again NAME`** (code6x/pullgate#33) go the same
 way, with request files `resume` and `ask-again`. With exactly one instance,
 they work without NAME, as `/pause`. They are limited, so
-that they cannot undo a safety stop:
+that they cannot undo a safety stop (and see "The last command wins" below):
 
 - `resume`: root lifts the pause only if the pause file is one that
   `/pause` wrote: a regular file of root, with one link, of exactly one
@@ -1013,9 +1018,45 @@ that they cannot undo a safety stop:
   refuses every other case: a tip that is skipped, failed, held, refused,
   failed its check, the failed commit of the broken state, or an instance
   that is paused or off. When `resume` and `pause` come in one run, the
-  pause wins: root does not act on the `resume`, so a pause that is there is never
+  pause wins, also when the `resume` was the later one: root does not act on the
+  `resume`, so a pause that is there is never
   lifted and made again, and it answers once, that it is paused. Root's `pullgate status
   NAME --ask-again` still clears every mark.
+
+**The last command wins, and in doubt `/pause`** (code6x/pullgate#297). The
+listener and root work at the same time, and each channel has its own files, so
+the order in which root reads them says little. Three rules:
+
+- **An old `/resume` does nothing.** A `resume` counts only when its file is newer
+  than the pause file. Else root removes and logs it, with no answer. So a
+  `resume` that root could not take before, or that is on a channel that was left
+  out for a run, never lifts a later pause. The file of a `resume` has the time
+  when the listener got the message (not when it was sent: a listener that was off
+  gets an older message late). A second `/pause` gives the pause file the new
+  time. When the listener adds an approver to a `resume` that
+  waits, the file keeps the time of the first one: root may take that one in the
+  same moment, and then it is in the new file once more. A second `/resume` of the
+  same person alone gives the file the new time. The rule needs the clock and the
+  file times: after the clock was set back, or on a file system that keeps only
+  whole seconds, a left `/resume` can still win. When the time of the pause file is
+  still to come, the times are not compared.
+- **Root reads `pause` last**, after the other files of all channels. So a
+  `/pause` that comes while it reads a `resume` wins in the same run. `pullgate
+  apply` looks too, and removes nothing: when a `pause` of an approver of the
+  instance waits, a tap gets "ignored", and an auto approval is dropped.
+- **A `/pause` is on the disk until the pause is in place.** Root renames `pause`
+  to `.pause`, reads it there, writes the pause file, brings it to the disk, and
+  only then removes `.pause`. When root stops in between (a crash, a power cut),
+  the next run finds it. A new `pause` next to a `.pause` says nothing more and is
+  removed. When the pause file cannot be written, or a `pause` cannot be taken or
+  read because of the disk or the memory, the file stays, and the run stops before
+  it fetches. `.pause` starts no run by itself: the timer does. Drop (a channel
+  whose plugin was refused) removes it. An older pullgate does not know the name
+  and leaves it there.
+
+Telegram gives a message again after a crash of the listener, when it is not
+saved as handled. So the listener saves its state before it writes a `resume`;
+when it cannot, it writes none and says so.
 
 **`/check`.** The listener writes a check request (section 8) only when all
 of these hold, else it writes nothing:

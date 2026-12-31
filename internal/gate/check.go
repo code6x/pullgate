@@ -22,21 +22,37 @@ const CheckInterval = time.Minute
 // takeChecks reads and removes the files in the check directory, and
 // returns the valid requests and the number of bad or refused files. A
 // bad or refused file is logged and removed. An error of the directory
-// is returned with the requests taken before it.
+// is returned with the requests taken before it. A /pause that was taken stays
+// on the disk until pauseRequest did it.
 func (e *Env) takeChecks() (spool.Requests, int, error) {
 	// The requests of every channel, each checked against the
-	// approvers of its own channel.
+	// approvers of its own channel. /pause is the last one, on all of them:
+	// so one that comes while root reads a /resume still wins (spool.TakePause).
 	var r spool.Requests
 	var bad []error
 	var err error
-	for _, c := range e.channels() {
-		ch := c.Name
-		got, b, terr := c.Spool.TakeRequests(c.Owners.ListenerUID, func(cmd, approver string) string { return e.allowCommandOn(ch, cmd, approver) })
-		r = r.Add(got)
+	keep := func(b []error, terr error) {
 		bad = append(bad, b...)
 		if terr != nil && err == nil {
 			err = terr
 		}
+	}
+	paused, terr := e.Dir.PauseTime()
+	keep(nil, terr)
+	allow := func(ch string) spool.Allow {
+		return func(cmd, approver string) string { return e.allowCommandOn(ch, cmd, approver) }
+	}
+	for _, c := range e.channels() {
+		got, b, terr := c.Spool.TakeOthers(c.Owners.ListenerUID, allow(c.Name), paused)
+		r = r.Add(got)
+		keep(b, terr)
+	}
+	for _, c := range e.channels() {
+		ok, b, terr := c.Spool.TakePause(c.Owners.ListenerUID, allow(c.Name))
+		if ok {
+			r.Pause++
+		}
+		keep(b, terr)
 	}
 	for _, b := range bad {
 		e.Log.Warn("bad check request, removed", "err", b)
@@ -82,17 +98,25 @@ func (e *Env) resumeHint() string {
 }
 
 // pauseRequest acts on /pause: it writes the pause file, unless there is
-// one. A pause that is there already is never changed, so that a later
-// /resume (code6x/pullgate#33) cannot lift it. The pause itself is never
-// rate-limited; its reply is, once a minute.
-func (e *Env) pauseRequest(st *state.State) {
+// one. The text of a pause that is there already is never changed, so that a
+// later /resume (code6x/pullgate#33) cannot lift it; it only gets the new time.
+// The pause itself is never
+// rate-limited; its reply is, once a minute. With an error there is no pause:
+// the request stays for the next run, and this run must not go on.
+func (e *Env) pauseRequest(st *state.State) error {
 	now := e.now()
 	var text string
 	wrote, err := e.Dir.PauseIfNone(state.ChannelPause + now.UTC().Format("2006-01-02 15:04 MST"))
-	switch {
-	case err != nil:
+	if err == nil && !wrote {
+		// A /resume from before this /pause may be left somewhere.
+		err = e.Dir.TouchPause()
+	}
+	if err != nil {
 		e.Log.Error("write the pause file", "err", err)
-		text = "Error: " + e.Cfg.Name + " could not be paused. " + seeLog
+	}
+	switch {
+	case err != nil && !e.Dir.Paused():
+		text = "Error: " + e.Cfg.Name + " could not be paused. Each run tries it again, and does nothing else. " + seeLog
 	case !wrote:
 		text = "⏸ " + e.Cfg.Name + " was paused already: " + message.Code(e.Dir.PauseReason())
 	default:
@@ -104,6 +128,37 @@ func (e *Env) pauseRequest(st *state.State) {
 		st.PauseNote = now
 		e.notice(text)
 	}
+	if err != nil {
+		return fmt.Errorf("write the pause file %s for /pause: %w. This run does nothing else. Fix: make it possible to write there, or stop the timer pullgate-run@%s.timer", e.Dir.PauseFile(), err, e.Cfg.Name)
+	}
+	e.pauseDone()
+	return nil
+}
+
+// pauseDone removes the requests of /pause that this run took: the pause is in
+// place. It must be on the disk first: a power cut must not lose both.
+func (e *Env) pauseDone() {
+	if err := e.Dir.SyncPause(); err != nil {
+		e.Log.Error("bring the pause file to the disk. The request of /pause stays, and the next run does it again. Fix: check the disk", "file", e.Dir.PauseFile(), "err", err)
+		return
+	}
+	for _, c := range e.channels() {
+		if err := c.Spool.PauseDone(); err != nil {
+			e.Log.Warn("the request of /pause is done and still there", "err", err)
+		}
+	}
+}
+
+// pauseWaits reports whether a /pause of an approver is there that no run did
+// yet: it came just now, or a run was stopped before its end.
+func (e *Env) pauseWaits() (bool, error) {
+	for _, c := range e.channels() {
+		ok, err := c.Spool.PauseWaits(c.Owners.ListenerUID, func(cmd, approver string) string { return e.allowCommandOn(c.Name, cmd, approver) })
+		if ok || err != nil {
+			return ok, err
+		}
+	}
+	return false, nil
 }
 
 // resumeRequest acts on /resume: it lifts only a pause that /pause wrote

@@ -594,7 +594,9 @@ listener as owner, a regular file through `O_NOFOLLOW`, at most 32 KiB,
 the name `request` and the command `check` with an approver of the
 instance. Root removes every file in
 the directory before it acts, and a bad file is not a request.
-`pullgate apply` never reads this directory, and a check request put in
+`pullgate apply` takes nothing from this directory. It only looks if a `/pause`
+of an approver of the instance waits, and then it applies nothing; a name alone,
+or a request that root refuses, does not stop it. A check request put in
 the inbox is a bad approval. A run that finds only bad files removes them
 and goes on as a normal run, without a reply, at most once a minute. The limit of T18 holds for
 every valid request; the trigger limit of the path unit holds for every
@@ -813,7 +815,7 @@ pass the limit. Many `/check` messages before root reads them are one
 file (a fixed name). The path unit starts the same run unit as the timer,
 and systemd never starts it twice at once; the lock keeps a run and an
 apply apart. A run that sees a request while the lock is held waits for
-it, instead of starting again and again. The listener writes at most 6
+it, instead of starting again and again. The listener writes at most 5
 request files per instance in a minute, 3 of them from one sender, and 4
 new `/pause` files, so a
 burst of commands from the approvers does not reach the trigger limit of
@@ -845,8 +847,9 @@ approver account, not a compromised listener. So the most they can do:
   normal run, so a stream of them cannot stop the fetches.
 - **Pause an instance.** This only stops work: it never applies or
   approves anything. A thief can deny work in other ways already (not
-  deliver a tap). Root never changes a pause file that is there (it makes
-  the file with a hard link, which fails if the name exists), so a
+  deliver a tap). Root never changes the text of a pause file that is there (it
+  makes the file with a hard link, which fails if the name exists, and a second
+  `/pause` only gives it a new time), so a
   `/pause` cannot replace the reason of a safety pause, and a later
   limited `/resume` (code6x/pullgate#33) cannot use it to lift one.
 - **Commands of other approvers.** Any approver of an instance may send
@@ -862,10 +865,9 @@ approver account, not a compromised listener. So the most they can do:
   an instance's subset count toward its limits too. With more than one
   channel this is still so: the serve data holds the approvers of the
   channel, not of each instance (DESIGN.md section 30, the sixth step). Two of them can keep
-  its 6 request writes of a minute in use (3 each), so the other commands
+  its 5 request writes of a minute in use (at most 3 each), so the other commands
   for it get "not sent" for as long as they go on. Two of them can do the
-  same to `/pause`, as a `/resume` ends the wait for `/pause` (they send
-  `/pause` and `/resume` in turns, to use up its 4 new files). One of them
+  same to `/pause` (4 new files a minute, at most 3 of one sender). One of them
   can also send a refused `/check` each minute: root then fetches (as
   the timer would) and drops an approved `/check` in the same minute with
   "a check ran less than a minute ago". Root still refuses all of theirs.
@@ -873,10 +875,11 @@ approver account, not a compromised listener. So the most they can do:
   takes a request file while the listener adds an approver to it, the
   approvers that root took can go into the new file once more: their
   command runs a second time, a second later. That is harmless for every
-  command but `/resume`: a `/resume` run twice can lift a `/pause` from
-  the channel that came in between, never a pause by root or pullgate. The
-  window is the time between the listener's read and its write of one
-  small file.
+  command but `/resume`: run twice, it could lift a `/pause` that came in
+  between. So the new file keeps the time of the first `/resume`, and root acts on
+  none that is older than the pause (DESIGN.md section 9). The listener user can
+  give its file any time. That is no new power: a compromised listener can send a
+  `/resume` at any moment.
 
 *`/doctor`* (code6x/pullgate#50). A token holder or a compromised
 listener can make root run the checks of `pullgate doctor` that need no
@@ -922,8 +925,11 @@ replaced.
 *Left.* An approver can tap a menu entry by mistake; the answer names the
 instance. `/resume` is next to `/pause` in the menu, and in `auto` mode the
 run that lifts the pause can apply a waiting commit with no further tap. A
-`/pause` sent right after it is not dropped, also within the same minute
-(up to the limit of new `/pause` files, and only in the same channel). In a group with
+`/pause` sent right after it is not dropped, also within the same minute and
+from another channel (up to the limit of new `/pause` files), and it wins over
+each older `/resume`, also one that root reads later (DESIGN.md section 9; not
+always when the clock of the host was set back in between, or when the listener
+of another channel was off and got the older `/resume` only later). In a group with
 several pullgate bots, a command without a bot's name can reach more than
 one of them, or only another one than the approver means (Telegram's privacy
 mode gives it to the bot that wrote last). Each host with one instance then

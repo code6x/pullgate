@@ -82,6 +82,9 @@ func (d Dir) PauseIfNone(reason string) (bool, error) {
 	if cerr := f.Close(); werr == nil {
 		werr = cerr
 	}
+	if werr == nil {
+		werr = stampPause(tmp)
+	}
 	if werr != nil {
 		return false, werr
 	}
@@ -92,6 +95,35 @@ func (d Dir) PauseIfNone(reason string) (bool, error) {
 		return false, err
 	}
 	return true, nil
+}
+
+// SyncPause brings the pause file, its time and its folder to the disk.
+func (d Dir) SyncPause() error {
+	if f, err := os.OpenFile(d.PauseFile(), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0); err == nil {
+		err = syncFile(f)
+		_ = f.Close()
+		if err != nil {
+			return err
+		}
+	}
+	return syncDir(filepath.Dir(d.PauseFile()))
+}
+
+func syncDir(dir string) error {
+	df, err := os.Open(dir) //nolint:gosec // root's own state directory
+	if err != nil {
+		return err
+	}
+	defer func() { _ = df.Close() }()
+	return syncFile(df)
+}
+
+// syncFile brings a file or a folder to the disk, on a file system that can do it.
+func syncFile(f *os.File) error {
+	if err := f.Sync(); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOTSUP) {
+		return err
+	}
+	return nil
 }
 
 // PauseReason is the first line of the pause file, at most 200 bytes, or
@@ -298,10 +330,7 @@ func replaceStateFile(tmp, path string) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
-	if df, err := os.Open(filepath.Dir(path)); err == nil {
-		_ = df.Sync()
-		_ = df.Close()
-	}
+	_ = syncDir(filepath.Dir(path))
 	return nil
 }
 

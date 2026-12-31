@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -176,11 +177,12 @@ func seqName() string {
 // The owner and the mode are read back before the rename. It returns the
 // final name.
 func writeIn(dir string, data []byte, mode os.FileMode, gid int, final string) (string, error) {
-	return writeInAs(dir, data, mode, -1, gid, final)
+	return writeInAs(dir, data, mode, -1, gid, final, time.Time{})
 }
 
-// writeInAs is writeIn with the owner uid (-1: this process's).
-func writeInAs(dir string, data []byte, mode os.FileMode, uid, gid int, final string) (string, error) {
+// writeInAs is writeIn with the owner uid (-1: this process's), and with the
+// time at of the file (zero: now, as the system sets it).
+func writeInAs(dir string, data []byte, mode os.FileMode, uid, gid int, final string, at time.Time) (string, error) {
 	owner := uid
 	if owner < 0 {
 		owner = ownerUID()
@@ -207,6 +209,9 @@ func writeInAs(dir string, data []byte, mode os.FileMode, uid, gid int, final st
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
+	}
+	if err == nil && !at.IsZero() {
+		err = root.Chtimes(tmp, at, at)
 	}
 	if final == "" {
 		final = seqName()
@@ -415,7 +420,7 @@ func (d Dirs) Requeue(a Approval, o Owners) error {
 	if len(b) > MaxApproval {
 		return fmt.Errorf("the decision is %d bytes, at most %d", len(b), MaxApproval)
 	}
-	_, err = writeInAs(d.Inbox(), b, 0o600, o.ListenerUID, -1, "")
+	_, err = writeInAs(d.Inbox(), b, 0o600, o.ListenerUID, -1, "", time.Time{})
 	return err
 }
 
@@ -425,7 +430,7 @@ func (d Dirs) Requeue(a Approval, o Owners) error {
 // check. It always has the same name, so many requests
 // before root reads them are one file.
 func (d Dirs) WriteCheck(approver string) error {
-	return d.writeCommand(CheckFile, checkCommand(d.Name), approver)
+	return d.writeCommand(CheckFile, checkCommand(d.Name), approver, time.Now())
 }
 
 // checkCommand is the one command that the check request of the spool
@@ -447,30 +452,54 @@ func checkCommand(name string) string {
 // writeCommand writes the request file of one command with the approver
 // in it. When the file is there still (root has not read it), the
 // approvers in it stay and this one is added: a later request of another
-// approver never replaces an earlier one. Only the channel writes here.
-func (d Dirs) writeCommand(file, cmd, approver string) error {
+// approver never replaces an earlier one. Only the channel writes here. now is
+// when the command came.
+func (d Dirs) writeCommand(file, cmd, approver string, now time.Time) error {
 	if !validApprover(approver) {
 		return errors.New("bad approver ID: it must be 1 to 128 printable ASCII characters")
 	}
 	c := Command{Command: cmd}
+	var at time.Time
 	if root, err := openSpoolRoot(d.CheckDir()); err == nil {
-		if b, err := readOne(root, file, MaxCheck, os.Geteuid()); err == nil {
-			if old, err := ParseCommand(b); err == nil && old.Command == cmd {
-				c.Approvers = old.Approvers
-			}
-		}
+		c.Approvers, at, err = waitingRequest(root, file, cmd)
 		_ = root.Close()
+		if err != nil {
+			return fmt.Errorf("read the request %s/%s that waits: %w. Fix: check the disk and the memory of this host", d.CheckDir(), file, err)
+		}
 	}
-	if !slices.Contains(c.Approvers, approver) {
-		c.Approvers = append(c.Approvers, approver)
+	switch {
+	case file == RequestResume && slices.Equal(c.Approvers, []string{approver}):
+		// The same person again: only the new one says when it was sent. A
+		// pause can be newer than the first one.
+		c.Approvers = nil
+	case slices.Contains(c.Approvers, approver):
+		// The file says it already, and root has not taken it yet. A new file
+		// could only come after root took this one, and then the command would
+		// run twice.
+		return nil
 	}
+	switch {
+	case file != RequestResume:
+		at = time.Time{}
+	case len(c.Approvers) == 0:
+		at = now
+	default:
+		// The file keeps the time of the first /resume. Root may take that one
+		// just now, and then its approvers come again in the new file: this
+		// must not count after a /pause that came in between.
+	}
+	c.Approvers = append(c.Approvers, approver)
 	for {
 		b, err := json.Marshal(c)
 		if err != nil {
 			return err
 		}
 		if len(c.Approvers) <= MaxCommandApprovers && len(b)+1 <= MaxCheck {
-			_, err = writeIn(d.CheckDir(), append(b, '\n'), 0o600, -1, file)
+			_, err = writeInAs(d.CheckDir(), append(b, '\n'), 0o600, -1, -1, file, at)
+			if err == nil {
+				// A power cut must not lose a /pause and keep an older /resume.
+				d.syncChecks()
+			}
 			return err
 		}
 		if len(c.Approvers) == 1 {
@@ -480,6 +509,29 @@ func (d Dirs) writeCommand(file, cmd, approver string) error {
 	}
 }
 
+// waitingRequest is a request file that root has not taken: the approvers in it,
+// and its time. A file that may be good is an error: it must not be replaced.
+func waitingRequest(root *os.Root, file, cmd string) ([]string, time.Time, error) {
+	b, at, err := readRequestFile(root, file, MaxCheck, os.Geteuid())
+	if later(err) {
+		return nil, time.Time{}, err
+	}
+	if err != nil {
+		return nil, time.Time{}, nil
+	}
+	c, err := ParseCommand(b)
+	if err != nil || c.Command != cmd {
+		return nil, time.Time{}, nil
+	}
+	return c.Approvers, at, nil
+}
+
+// later reports whether a file could not be read now, and may be good: the disk
+// or the memory of the host has a problem.
+func later(err error) bool {
+	return errors.Is(err, syscall.EIO) || errors.Is(err, syscall.EMFILE) || errors.Is(err, syscall.ENFILE) || errors.Is(err, syscall.ENOMEM)
+}
+
 // MaxCommandApprovers is the most approvers one request file holds: as
 // many as a host may have (config.MaxApprovers).
 const MaxCommandApprovers = 32
@@ -487,6 +539,145 @@ const MaxCommandApprovers = 32
 // takenName is the name of a request file that root took, while it reads
 // it. It starts with ".", so it is never a request.
 const takenName = ".taken"
+
+// heldPause is the name of a request "pause" that root took, until the pause
+// is in place (TakePause, PauseDone). So a stop of root in between loses
+// nothing: the next run finds it here.
+const heldPause = ".pause"
+
+// HoldsPause reports whether a /pause that root took is still to be done: a
+// run stopped before its end.
+func (d Dirs) HoldsPause() bool {
+	root, err := openSpoolRoot(d.CheckDir())
+	if err != nil {
+		return false
+	}
+	defer func() { _ = root.Close() }()
+	_, err = root.Lstat(heldPause)
+	return err == nil
+}
+
+// TakePause takes the request "pause" (root), and reports whether there was a
+// valid one. The file stays on the disk until PauseDone.
+//
+// The last command must win, and in doubt /pause. So root calls this after
+// TakeOthers, for each channel, and a "resume" of the same run does nothing next
+// to a "pause". A "resume" that is left from before the pause is refused by its
+// time, by TakeOthers of a later run. With an error, a "pause" may be there still,
+// and root must not go on.
+func (d Dirs) TakePause(listenerUID int, allow Allow) (bool, []error, error) {
+	root, err := openSpoolRoot(d.CheckDir())
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil, nil
+		}
+		return false, nil, fmt.Errorf("open the check directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	var bad []error
+	_, err = root.Lstat(heldPause)
+	if err := d.readAgain(err); err != nil {
+		return false, nil, err
+	}
+	if err == nil {
+		// Of a run that did not end well. With it, a new "pause" says nothing
+		// more. It must go too, or the path unit starts the run again and
+		// again for it.
+		ok, b := d.readRequest(root, heldPause, RequestPause, listenerUID, allow, time.Time{})
+		if err := d.readAgain(b...); err != nil {
+			return false, nil, err
+		}
+		if bad = b; ok {
+			if err := root.RemoveAll(RequestPause); err != nil {
+				bad = append(bad, fmt.Errorf("check file %s: cannot remove it: %w. Fix: remove it as root", RequestPause, err))
+			}
+			return true, bad, nil
+		}
+		if err := root.RemoveAll(heldPause); err != nil {
+			return false, bad, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), heldPause, err)
+		}
+	}
+	if err := root.Rename(RequestPause, heldPause); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, bad, nil
+		}
+		return false, bad, fmt.Errorf("take the request %s/%s: %w. Fix: remove it as root", d.CheckDir(), RequestPause, err)
+	}
+	ok, b := d.readRequest(root, heldPause, RequestPause, listenerUID, allow, time.Time{})
+	if err := d.readAgain(b...); err != nil {
+		return false, bad, err
+	}
+	bad = append(bad, b...)
+	if !ok {
+		if err := root.RemoveAll(heldPause); err != nil {
+			bad = append(bad, fmt.Errorf("check file %s: cannot remove it after the take: %w. Fix: remove %s/%s as root", RequestPause, err, d.CheckDir(), heldPause))
+		}
+	}
+	return ok, bad, nil
+}
+
+// readAgain is the error of a /pause that could not be read now. It stays.
+func (d Dirs) readAgain(errs ...error) error {
+	if i := slices.IndexFunc(errs, later); i >= 0 {
+		return fmt.Errorf("read a /pause in %s: %w. It stays for the next run. Fix: check the disk and the memory of this host", d.CheckDir(), errs[i])
+	}
+	return nil
+}
+
+// PauseWaits reports whether a valid /pause is there that is not done yet, also
+// one that root has not taken. It removes nothing.
+func (d Dirs) PauseWaits(listenerUID int, allow Allow) (bool, error) {
+	root, err := openSpoolRoot(d.CheckDir())
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("open the check directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	for _, file := range []string{heldPause, RequestPause} {
+		if _, err := root.Lstat(file); err != nil {
+			if err := d.readAgain(err); err != nil {
+				return false, err
+			}
+			continue
+		}
+		ok, bad := d.readRequest(root, file, RequestPause, listenerUID, allow, time.Time{})
+		if err := d.readAgain(bad...); err != nil || ok {
+			return ok, err
+		}
+	}
+	return false, nil
+}
+
+// syncChecks brings the check directory to the disk.
+func (d Dirs) syncChecks() {
+	root, err := openSpoolRoot(d.CheckDir())
+	if err != nil {
+		return
+	}
+	defer func() { _ = root.Close() }()
+	if f, err := root.Open("."); err == nil {
+		_ = f.Sync() // some systems cannot do it for a folder
+		_ = f.Close()
+	}
+}
+
+// PauseDone removes the request that TakePause holds: its pause is in place.
+func (d Dirs) PauseDone() error {
+	root, err := openSpoolRoot(d.CheckDir())
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("open the check directory: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	if err := root.RemoveAll(heldPause); err != nil {
+		return fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.CheckDir(), heldPause, err)
+	}
+	return nil
+}
 
 // Pending reports whether the request file of the kind (CheckFile for a
 // check) is there still: root has not taken it yet, so the path unit
@@ -595,11 +786,17 @@ var commandOf = map[string]string{
 // WriteRequest writes a request of one of the kinds above (the listener),
 // with the approver who sent it.
 func (d Dirs) WriteRequest(kind, approver string) error {
+	return d.WriteRequestAt(kind, approver, time.Now())
+}
+
+// WriteRequestAt is WriteRequest for a command that came at the time now. Only
+// a /resume keeps it: root compares it with the time of the pause.
+func (d Dirs) WriteRequestAt(kind, approver string, now time.Time) error {
 	cmd, ok := commandOf[kind]
 	if !ok || kind == CheckFile {
 		return fmt.Errorf("unknown request kind %q", kind)
 	}
-	return d.writeCommand(kind, cmd, approver)
+	return d.writeCommand(kind, cmd, approver, now)
 }
 
 // Requests counts the valid requests that TakeRequests took.
@@ -633,6 +830,18 @@ func (d Dirs) TakeChecks(listenerUID int, allow Allow) (int, []error, error) {
 // that name ("update" for CheckFile in the spool of the updates) whose
 // approver allow accepts. A nil allow refuses every request.
 func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, error) {
+	return d.take(listenerUID, allow, "", time.Time{})
+}
+
+// TakeOthers is TakeRequests without "pause", which is for TakePause. It
+// refuses a "resume" that is not newer than paused, the time of the pause that is
+// there (zero: there is none).
+func (d Dirs) TakeOthers(listenerUID int, allow Allow, paused time.Time) (Requests, []error, error) {
+	return d.take(listenerUID, allow, RequestPause, paused)
+}
+
+// take takes every file but the one with the name not.
+func (d Dirs) take(listenerUID int, allow Allow, not string, paused time.Time) (Requests, []error, error) {
 	var r Requests
 	root, err := openSpoolRoot(d.CheckDir())
 	if err != nil {
@@ -656,6 +865,9 @@ func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, err
 			// TakeAddRequest takes it.
 			continue
 		}
+		if name == not {
+			continue
+		}
 		// Take the file first: rename it to root's one name, then read
 		// and remove that. A request that the channel writes meanwhile
 		// is a new file under the old name, for the next run; it is never
@@ -668,50 +880,59 @@ func (d Dirs) TakeRequests(listenerUID int, allow Allow) (Requests, []error, err
 			bad = append(bad, fmt.Errorf("check file %s: cannot take it: %w. Fix: remove it as root", name, rerr))
 			continue
 		}
-		b, err := readOne(root, takenName, MaxCheck, listenerUID)
+		ok, b := d.readRequest(root, takenName, name, listenerUID, allow, paused)
+		bad = append(bad, b...)
 		if rerr := root.RemoveAll(takenName); rerr != nil {
 			bad = append(bad, fmt.Errorf("check file %s: cannot remove it after the take: %w. Fix: remove %s/%s as root", name, rerr, d.CheckDir(), takenName))
 		}
-		count, want := counts[name], commandOf[name]
-		if name == CheckFile {
-			want = checkCommand(d.Name)
+		if ok {
+			*counts[name]++ // readRequest knows only these names
 		}
-		var c Command
-		switch {
-		case err != nil:
-		case count == nil:
-			err = errors.New("not the name of a request")
-		default:
-			c, err = ParseCommand(b)
-		}
-		switch {
-		case err != nil:
-		case c.Command != want:
-			err = fmt.Errorf("the command %q is not the one of this file name (%q)", c.Command, want)
-		case allow == nil:
-			err = errors.New("refused: root has no approvers to check it against")
-		default:
-			// Every approver is checked, so each refused one is logged,
-			// also next to one that root takes.
-			taken := false
-			for i, a := range c.Approvers {
-				if why := allow(c.Command, a); why != "" {
-					bad = append(bad, fmt.Errorf("check file %s: refused for its approver %d of %d: %s", name, i+1, len(c.Approvers), why))
-				} else {
-					taken = true
-				}
-			}
-			if !taken {
-				continue
-			}
-		}
-		if err != nil {
-			bad = append(bad, fmt.Errorf("check file %s: %w", name, err))
-			continue
-		}
-		*count++
 	}
 	return r, bad, nil
+}
+
+// readRequest reads the request name from file, the name that root gave it, and
+// reports whether it counts: it is valid, and allow accepts one of its approvers.
+// A "resume" must be newer than paused.
+func (d Dirs) readRequest(root *os.Root, file, name string, listenerUID int, allow Allow, paused time.Time) (bool, []error) {
+	want, known := commandOf[name]
+	if name == CheckFile {
+		want = checkCommand(d.Name)
+	}
+	b, at, err := readRequestFile(root, file, MaxCheck, listenerUID)
+	var c Command
+	switch {
+	case err != nil:
+	case !known:
+		err = errors.New("not the name of a request")
+	default:
+		c, err = ParseCommand(b)
+	}
+	switch {
+	case err != nil:
+	case c.Command != want:
+		err = fmt.Errorf("the command %q is not the one of this file name (%q)", c.Command, want)
+	case name == RequestResume && !paused.IsZero() && !at.After(paused):
+		err = errors.New("a /resume from before the pause does nothing")
+	case allow == nil:
+		err = errors.New("refused: root has no approvers to check it against")
+	}
+	if err != nil {
+		return false, []error{fmt.Errorf("check file %s: %w", name, err)}
+	}
+	// Every approver is checked, so each refused one is logged, also next to
+	// one that root takes.
+	var bad []error
+	taken := false
+	for i, a := range c.Approvers {
+		if why := allow(c.Command, a); why != "" {
+			bad = append(bad, fmt.Errorf("check file %s: refused for its approver %d of %d: %s", name, i+1, len(c.Approvers), why))
+		} else {
+			taken = true
+		}
+	}
+	return taken, bad
 }
 
 // AddRequestFile is the name of a request of /add with fields (the
@@ -765,7 +986,7 @@ func (d Dirs) WriteAddRequest(approver, body string) error {
 func (d Dirs) Drop() (inbox, checks int, err error) {
 	inbox, ierr := dropFiles(d.Inbox())
 	checks, cerr := dropFiles(d.CheckDir())
-	return inbox, checks, errors.Join(ierr, cerr)
+	return inbox, checks, errors.Join(ierr, cerr, d.PauseDone())
 }
 
 // Dropped is what DropOutbox shows of a message that it removed: never its
@@ -1011,25 +1232,35 @@ func list(root *os.Root) ([]string, error) {
 // readOne reads a regular file of at most max bytes through root, with
 // O_NOFOLLOW. With uid >= 0 the file must be owned by uid.
 func readOne(root *os.Root, name string, max int64, uid int) ([]byte, error) {
+	b, _, err := readOneAt(root, name, max, uid)
+	return b, err
+}
+
+// readRequestFile reads a request file; a test can make it fail.
+var readRequestFile = readOneAt
+
+// readOneAt is readOne, with the time of the file.
+func readOneAt(root *os.Root, name string, max int64, uid int) ([]byte, time.Time, error) {
 	f, err := root.OpenFile(name, os.O_RDONLY|safeReadFlags, 0)
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	defer func() { _ = f.Close() }()
 	fi, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, errors.New("not a regular file")
+		return nil, time.Time{}, errors.New("not a regular file")
 	}
 	if err := checkReadFile(f, fi, uid); err != nil {
-		return nil, err
+		return nil, time.Time{}, err
 	}
 	if fi.Size() > max {
-		return nil, fmt.Errorf("larger than %d bytes", max)
+		return nil, time.Time{}, fmt.Errorf("larger than %d bytes", max)
 	}
-	return io.ReadAll(io.LimitReader(f, max+1))
+	b, err := io.ReadAll(io.LimitReader(f, max+1))
+	return b, fi.ModTime(), err
 }
 
 // Entry is one approval read from the inbox, or the error of a bad file.

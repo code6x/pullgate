@@ -16,7 +16,6 @@ import (
 	"html"
 	"io/fs"
 	"log/slog"
-	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -934,8 +933,8 @@ func (l *Listener) check(cq *telegram.CallbackQuery) (*Question, string, string)
 	return q, action, ""
 }
 
-// RequestGap is the least time between two /status or two /pause for the
-// same instance: root answers each at most once a minute.
+// RequestGap is the least time between two /status, or two of another command
+// but /pause, for the same instance: root answers each at most once a minute.
 const RequestGap = time.Minute
 
 func firstWord(s string) string {
@@ -971,14 +970,16 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 	if l.lastCheck == nil {
 		l.lastCheck = map[string]time.Time{}
 	}
-	now := l.now()
+	now, came := l.now(), time.Now() // came: root compares it with the time of a file
 	var ok, soon, full, failed []string
 	for _, n := range names {
 		// Root answers each at most once a minute; so does the listener,
 		// for each sender: an approver whom root refuses for an instance
-		// must not hold back the approvers whom it takes.
+		// must not hold back the approvers whom it takes. /pause, the
+		// safety stop, never waits: a /resume may have come in between, also
+		// on another channel, and this listener cannot know that.
 		key := kind + ":" + n + ":" + strconv.FormatInt(m.From.ID, 10)
-		if d := now.Sub(l.lastCheck[key]); d < RequestGap && d > -RequestGap {
+		if d := now.Sub(l.lastCheck[key]); kind != spool.RequestPause && d < RequestGap && d > -RequestGap {
 			soon = append(soon, n)
 			continue
 		}
@@ -988,20 +989,23 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 			full = append(full, n)
 			continue
 		}
-		if err := l.dirs(n).WriteRequest(kind, strconv.FormatInt(m.From.ID, 10)); err != nil {
+		if kind == spool.RequestResume {
+			// After a crash, Telegram gives a message again when it is not
+			// saved as handled. A second /resume could lift a /pause that
+			// came in between, so this one is saved first. The save can be
+			// slow: the request says when the message came.
+			if err := l.save(); err != nil {
+				l.Log.Error("save the listener state before a resume request", "instance", n, "err", err)
+				failed = append(failed, n)
+				continue
+			}
+		}
+		if err := l.dirs(n).WriteRequestAt(kind, strconv.FormatInt(m.From.ID, 10), came); err != nil {
 			l.Log.Error("write the "+kind+" request", "instance", n, "err", err)
 			failed = append(failed, n)
 			continue
 		}
 		l.lastCheck[key] = now
-		if kind == spool.RequestResume {
-			// A /pause after a /resume is a new one, also within the gap
-			// and from any sender: the safety stop must not be dropped.
-			// Its own count of new files still holds.
-			maps.DeleteFunc(l.lastCheck, func(k string, _ time.Time) bool {
-				return strings.HasPrefix(k, spool.RequestPause+":"+n+":")
-			})
-		}
 		ok = append(ok, n)
 	}
 	l.Log.Info(kind+" request taken", "instances", ok)
@@ -1032,10 +1036,12 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 // sender on it, and the most new /pause files a minute for an instance.
 // Each write can start pullgate-check@NAME.path, which stops after
 // TriggerLimitBurst=10 starts in 60 seconds; so all of them together
-// stay at it (6 + 4), one sender can use only half of the 6, and /pause,
-// the safety stop, has its own 4.
+// stay one below it (5 + 4), one sender cannot use all of the 5 or of the 4,
+// and /pause, the safety stop, has its own 4. The one that is left is for a
+// request that is added to a file in the moment when root takes that file:
+// then it is a new file, and this listener did not count it.
 const (
-	MaxWakesPerMinute       = 6
+	MaxWakesPerMinute       = 5
 	MaxSenderWakesPerMinute = 3
 	MaxPauseWakesPerMinute  = 4
 )
@@ -1048,30 +1054,21 @@ func fullText(names []string) string {
 
 // wakeFor is wake, with the own count of /pause.
 func (l *Listener) wakeFor(kind, inst string, from int64) bool {
-	if kind != spool.RequestPause {
-		return l.wake(inst, from)
+	if kind == spool.RequestPause {
+		return l.count("pause:"+inst, from, MaxPauseWakesPerMinute)
 	}
-	if l.wakes == nil {
-		l.wakes = map[string][]time.Time{}
-	}
-	now, key := l.now(), "pause:"+inst
-	var keep []time.Time
-	for _, t := range l.wakes[key] {
-		if d := now.Sub(t); d < time.Minute && d > -time.Minute {
-			keep = append(keep, t)
-		}
-	}
-	if len(keep) >= MaxPauseWakesPerMinute {
-		l.wakes[key] = keep
-		return false
-	}
-	l.wakes[key] = append(keep, now)
-	return true
+	return l.wake(inst, from)
 }
 
 // wake reports whether a request for the instance from the sender may be
 // written now, and counts it when it may.
 func (l *Listener) wake(inst string, from int64) bool {
+	return l.count(inst, from, MaxWakesPerMinute)
+}
+
+// count allows most new files a minute under the key, and
+// MaxSenderWakesPerMinute of them from one sender.
+func (l *Listener) count(key string, from int64, most int) bool {
 	if l.wakes == nil {
 		l.wakes = map[string][]time.Time{}
 	}
@@ -1086,11 +1083,11 @@ func (l *Listener) wake(inst string, from int64) bool {
 		l.wakes[key] = keep
 		return keep
 	}
-	sender := inst + ":" + strconv.FormatInt(from, 10)
-	if len(recent(inst)) >= MaxWakesPerMinute || len(recent(sender)) >= MaxSenderWakesPerMinute {
+	sender := key + ":" + strconv.FormatInt(from, 10)
+	if len(recent(key)) >= most || len(recent(sender)) >= MaxSenderWakesPerMinute {
 		return false
 	}
-	l.wakes[inst] = append(l.wakes[inst], now)
+	l.wakes[key] = append(l.wakes[key], now)
 	l.wakes[sender] = append(l.wakes[sender], now)
 	return true
 }

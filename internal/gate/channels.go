@@ -282,9 +282,9 @@ func (e *Env) drainUnused() {
 
 // hasCheck is true when a channel wrote a request that root has not
 // taken yet. A refused channel counts: its files must go, or they start
-// the run again and again.
+// the run again and again. So does a /pause that a run took and did not end.
 func (e *Env) hasCheck() bool {
-	return slices.ContainsFunc(e.allChannels(), func(c ChannelSpool) bool { return c.Spool.HasCheck() })
+	return slices.ContainsFunc(e.allChannels(), func(c ChannelSpool) bool { return c.Spool.HasCheck() || c.Spool.HoldsPause() })
 }
 
 // ensureSpools makes the folders of every channel. Only the first
