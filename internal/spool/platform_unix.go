@@ -20,6 +20,9 @@ func ownerUID() int { return os.Geteuid() }
 
 func openSpoolRoot(path string) (*os.Root, error) { return os.OpenRoot(path) }
 
+// checkParents checks that only root (uid) can write dir and the folders above.
+func checkParents(dir string, uid uint32) error { return safedir.CheckParents(dir, uid) }
+
 func checkReadFile(_ *os.File, fi os.FileInfo, uid int) error {
 	if st, ok := fi.Sys().(*syscall.Stat_t); uid >= 0 && (!ok || int(st.Uid) != uid) {
 		return errors.New("not owned by the listener user")

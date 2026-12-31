@@ -636,6 +636,41 @@ and the removal. The listener keeps in memory what it sent of a file that
 is still there, so no round sends it again, and one instance never holds
 back the messages of the others.
 
+**An instance that `listener.toml` does not list** in `instances`
+(code6x/pullgate#311). No channel reads its outbox, so root writes no message
+there: the text goes to the journal (section 13). What waits there already
+must not come in one burst when the instance is added to the list. So each
+`run` and `apply` of such an instance, also when it is paused, does this under
+its lock, in this order:
+
+1. It closes each question that was asked, and saves the state. So a late tap
+   finds no question. The commit is asked again when the instance is in the
+   list. When the state cannot be read or saved, the start stops here, and the
+   outbox stays: a question whose message is gone must not stay open.
+2. It removes the files of the outbox of each channel, also of a channel that
+   is left out because its user cannot be looked up (section 30). A file whose
+   name starts with `.` stays, as no channel reads it: a new file has such a
+   name until it is complete. Only an old temporary file goes. The text of each
+   message that root wrote goes to the journal, never its code or its signing
+   link; another file is removed unread. Root removes nothing when another user
+   can write a folder above the outbox, or when the outbox is not a real folder
+   in the folder of the instance (a link): then the journal has the error.
+
+Root does the removal, not the listener: the listener cannot tell an old
+message of such an instance from one that waited while the network was down, and
+that one must still be sent.
+
+- A notice of a drift that was removed, and a closed question about a drift, do
+  not count as sent: the next drift run sends the notice again when the instance
+  is in the list. The removed notice still counts in `drift_notices_per_day`.
+- *The list changes while a start runs.* A start looks again under the lock
+  that `listener.toml` is the file that it read; else it is busy, and removes
+  and applies nothing. When the list changes after that look, the start ends as
+  it began. Added: its last messages are in the journal. Taken off: they wait
+  in the outbox, and the next start moves them to the journal.
+- Only a good `listener.toml` can say that an instance is not in the list. One
+  that is missing or broken stops the instance as before.
+
 **Receipts** (the listener writes, root reads and removes). For each
 outbox file it handled, the listener writes `receipts/NAME`, where NAME
 is the name of the outbox file: `sent\n` when the service of the channel took the message,
@@ -1706,6 +1741,17 @@ the summary" line, so that the message still fits.
   In the broken state (section 10) a fix forward always needs a tap, so there
   it waits until root looks at the host and runs `pullgate status NAME
   --resume`. `mode = "off"` works with no file too.
+  **An instance that is not in `instances`** of a good `listener.toml`
+  (Linux). The host has a bot, but no channel serves this instance. It is as on
+  a host with no bot: `run` and `apply` go on with no approvers, every decision
+  and command of a channel is refused, the messages go to the journal, and a
+  fix forward waits for root. What waits in its outbox is removed (section 8).
+  With `mode = "ask"` nobody can answer: each `run` stops with an error, before
+  the fetch, and `apply` finds no question. The error names the two ways out:
+  add the instance to the list, or set `mode = "off"`. What
+  `listener.toml` says is still checked: with `approvers` that name nobody,
+  `run` and `apply` stop (exit 78). On macOS and Windows the agent runs only the
+  instances in the list, so there nothing writes such messages.
   **`/check` on an `auto` instance** starts the run as the timer does, so a
   new commit is applied at once, without a tap. This is a choice: an auto
   instance applies every new commit within one timer period anyway, so
@@ -2707,7 +2753,12 @@ instance, else every instance of `listener.toml`. It changes nothing, but
 for one test file in each outbox, which it removes. A host with no
 `listener.toml` has no bot when section 13 says so and systemctl says that
 `pullgate-listen.service` is off. That is a `note`, and there doctor checks
-every config of the host. Else the missing file is a problem.
+every config of the host. Else the missing file is a problem. An instance
+config that a good `listener.toml` does not list gets a `note`: no channel
+serves it, and its messages go to the journal (section 13). With NAME and
+`mode = "ask"` that is a problem, as nobody can approve. Without NAME, doctor
+does not check such an instance. One in `auto` mode applies as root all the
+same, so the last line names it as not checked, with the command that does.
 
 `/doctor` from Telegram runs these checks too, without the ones that read
 a secret, and redacted (section 9).
@@ -4769,7 +4820,8 @@ channel and in the subset, and the level. Root puts the IDs of the
 instance's approvers into the question in the outbox, so the listener
 leaves a question open when someone else taps it. `run` and `apply` refuse
 an instance that nobody can approve (exit 78), except a plain one in `auto`
-or `off` mode on a host with no bot (section 13); `status` (so `--pause` and
+or `off` mode on a host with no bot, or one that `listener.toml` does not list
+(section 13); `status` (so `--pause` and
 `--resume`), `drift` and the apply after a boot go on, with every
 decision refused. A `listener.toml` that moved from the old keys to the
 form that doctor prints still matches the baseline of bootstrap.
@@ -5858,8 +5910,10 @@ As the drift command (section 25):
 
 **Never during an apply.** A timer or boot run takes the lock of the host
 check (`/var/lib/pullgate/_host/lock`) with no wait, then the lock of
-each instance of `listener.toml` with no wait (opened read-only, as the
-drift run, section 25), and holds them all while the check runs. When one
+each instance with no wait (opened read-only, as the
+drift run, section 25), and holds them all while the check runs. It takes the
+instances of `listener.toml` and every instance config in `/etc/pullgate`, as
+one that is not in the list may apply too (section 13). When one
 is busy, or an instance has `in_progress` in its state, it logs "busy:
 …" and does nothing; the next timer run tries again. An instance that
 never ran has no lock file, and its first run could apply during the
@@ -5867,13 +5921,14 @@ check. So the first step of the unit (`--prepare`, below) makes the
 missing lock files, and a timer run that still finds none also logs
 "busy" and does nothing. So it never sees a
 half-applied host, and an apply that comes during a run waits for it (at
-most `timeout`). One limit: an instance that is added to `listener.toml`
+most `timeout`). One limit: an instance whose config is added
 while the check already runs is not in its list, so its first run does
 not wait for that one check. As with a drift run (section 25), a tap near the end of
 the time limit of its question may so come too late and be refused as
 expired (fail closed); keep `timeout` short (the default is 2 minutes).
 An apply that was cut off keeps `in_progress` until the owner resolves it
-(section 10): until then, timer and boot runs skip with a warning in the
+(section 10; the log line says how, also for an instance that is off,
+paused or gone): until then, timer and boot runs skip with a warning in the
 journal, the heartbeat stops (so the outside watcher alerts), and doctor
 reports the old last run. The run after an apply holds no instance lock (its own
 apply holds the lock of its instance); it waits for the lock of the host
@@ -5993,7 +6048,7 @@ and alerts on silence.
   --prepare`, makes `/var/lib/pullgate/_host` (root, 0700) and the spool
   `_host` outside the sandbox, only when `[host_check]` is set. It also
   makes the lock file (and the state folders, as a run does) of each
-  instance of `listener.toml` that never ran. A lock file that cannot be
+  instance that never ran. A lock file that cannot be
   made is an error in the journal, and stops only the timer and boot runs.
   It runs no command of the owner.
 - `TimeoutStartSec=60min`: a run after an apply may wait for the lock of

@@ -157,6 +157,10 @@ func (e *Env) reapplySHA(ctx context.Context, st *state.State, q state.Question)
 	return Held, nil
 }
 
+// driftFound starts the notice of a drift. Without the button
+// ([drift] reapply = "ask") its kind is only "notice".
+const driftFound = "⚠ Drift: the host differs from the applied commit "
+
 // resendDrift makes the next drift run send the drift notice (with its
 // button) again when the drift is still there: a re-apply that was not
 // asked, or a question that ended without an apply, must not leave the

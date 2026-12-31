@@ -101,8 +101,9 @@ const cmdPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 // production default.
 type Runner struct {
 	Cfg *config.HostCheck // nil: no host check
-	// Instances are the instances of listener.toml: a timer run takes
-	// the lock of each, so it never runs during an apply.
+	// Instances are every instance config of the host and the instances
+	// of listener.toml, also twice: a timer run takes the lock of each, so
+	// it never runs during an apply.
 	Instances []string
 	// Approver is the name of the approver id of the first channel, which
 	// gets the notices of the host check. nil refuses every /host.
@@ -272,7 +273,7 @@ func (r *Runner) instanceLocks() ([]*os.File, string) {
 	seen := map[string]bool{}
 	for _, n := range r.Instances {
 		if seen[n] {
-			continue // listed twice in listener.toml: its lock is held already
+			continue // its lock is held already
 		}
 		seen[n] = true
 		sd := state.Dir{Path: filepath.Join(r.StateBase, n)}
@@ -291,13 +292,15 @@ func (r *Runner) instanceLocks() ([]*os.File, string) {
 		locks = append(locks, l)
 		st, err := sd.Load()
 		if err != nil {
-			return locks, "the state of instance " + n + " cannot be read (" + err.Error() + ")"
+			return locks, "the state of instance " + n + " cannot be read (" + err.Error() + "). If the instance is gone, remove the config " + n + ".toml"
 		}
 		if st.InProgress != nil {
 			// Also an apply that was cut off: then the timer runs stop
 			// until the owner resolves it (pullgate status NAME), the
 			// heartbeat stops, and doctor reports the old last run.
-			r.Log.Warn("busy: an apply of instance "+n+" is in progress, or was cut off; no host check run until it ends", "instance", n, "phase", st.InProgress.Phase)
+			// Nothing clears it by itself when the instance does not run
+			// any more: off, paused, or no timer.
+			r.Log.Warn("busy: an apply of instance "+n+" is in progress, or was cut off; no host check run until it ends. Fix: if none runs, look at the host, then run as root pullgate status "+n+" --resume, or remove the config "+n+".toml if the instance is gone", "instance", n, "phase", st.InProgress.Phase)
 			return locks, "an apply of instance " + n + " is in progress (phase " + st.InProgress.Phase + ")"
 		}
 	}

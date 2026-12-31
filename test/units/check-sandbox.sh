@@ -13,7 +13,8 @@
 # notice shows it. A blocked try fails too, and its notice holds no LEAK.
 #
 # It changes the system: it adds instances, a repo in /srv, and programs
-# in /usr/local/lib. Run it only as root, on a machine you throw away.
+# in /usr/local/lib. It needs the listener.toml of first-run.sh, and puts
+# it back at its end. Run it only as root, on a machine you throw away.
 #
 # Usage: sudo sh test/units/check-sandbox.sh
 set -eu
@@ -136,6 +137,26 @@ commit() {
 	git -C "$work" push -q "$src" main
 }
 
+# An instance with mode = "ask" that listener.toml does not list asks
+# nothing (DESIGN.md section 13): the three are in the list while this
+# script runs. No listener runs now, so the questions stay in the outbox.
+listener=/etc/pullgate/listener.toml
+saved_listener="$(mktemp)"
+cp -p "$listener" "$saved_listener"
+srvpid=
+cleanup() {
+	[ -z "$srvpid" ] || kill "$srvpid" 2>/dev/null || true
+	rm -rf "$work"
+	cp -p "$saved_listener" "$listener"
+	rm -f "$saved_listener"
+}
+trap cleanup EXIT
+sed -i 's/^instances = \[/&"sandbox-sys", "sandbox-def", "sandbox-net", /' "$listener"
+if ! grep -q '^instances = \["sandbox-sys", "sandbox-def", "sandbox-net", "' "$listener"; then
+	echo "FAIL: the instances of this script are not in $listener: it has no line instances = [\"NAME\"]" >&2
+	exit 1
+fi
+
 for n in sandbox-sys sandbox-def sandbox-net; do
 	case "$n" in
 	sandbox-sys) extra='check_sandbox = "systemd"
@@ -179,7 +200,6 @@ done
 # A local server for check_network = true.
 python3 -I -m http.server "$port" --bind 127.0.0.1 --directory "$lib" >/dev/null 2>&1 &
 srvpid=$!
-trap 'kill "$srvpid" 2>/dev/null || true; rm -rf "$work"' EXIT
 i=0
 until python3 -I -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), 1)' "$port" 2>/dev/null; do
 	i=$((i + 1))

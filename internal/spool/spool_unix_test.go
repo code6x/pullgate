@@ -773,3 +773,94 @@ func TestRemoveAddRequest(t *testing.T) {
 		t.Fatal("the folder was not removed")
 	}
 }
+
+// DropOutbox empties the outbox. It gives back only the texts of root's
+// messages: the listener user can write there too, and a link leads nowhere.
+func TestDropOutbox(t *testing.T) {
+	d := dirs(t)
+	uid := uint32(os.Geteuid())
+	want := []Dropped{{KindNotice, "one"}, {KindDrift, "two"}}
+	for _, m := range want {
+		if _, err := d.Send(os.Getegid(), Message{Kind: m.Kind, Text: m.Text, Code: "secret-code"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A good message, but one byte too large.
+	big := `{"kind":"notice","text":""}`
+	big = strings.Replace(big, `""`, `"`+strings.Repeat("x", MaxMessage+1-len(big))+`"`, 1)
+	secret := filepath.Join(d.Base, "secret")
+	if err := errors.Join(
+		os.WriteFile(secret, []byte(`{"kind":"notice","text":"secret"}`), 0o600),
+		os.Symlink(secret, filepath.Join(d.Outbox(), "3-link.json")),
+		os.WriteFile(filepath.Join(d.Outbox(), "4-bad.json"), []byte("not a message"), 0o600),
+		os.WriteFile(filepath.Join(d.Outbox(), "4-other.json"), []byte(`{"text":"x","applied":"y"}`), 0o600),
+		os.WriteFile(filepath.Join(d.Outbox(), "5-big.json"), []byte(big), 0o600),
+		os.WriteFile(filepath.Join(d.Outbox(), ".tmp-new"), nil, 0o600), // a write that has not ended
+		os.MkdirAll(filepath.Join(d.Outbox(), "6-dir", "in"), 0o700),
+		syscall.Mkfifo(filepath.Join(d.Outbox(), "7-fifo.json"), 0o600),
+	); err != nil {
+		t.Fatal(err)
+	}
+	msgs, bad, err := d.DropOutbox(uid)
+	if err != nil || !slices.Equal(msgs, want) || bad != 6 {
+		t.Fatalf("%.200q, %d bad: %v", msgs, bad, err)
+	}
+	if left, _ := os.ReadDir(d.Outbox()); len(left) != 1 || left[0].Name() != ".tmp-new" {
+		t.Fatalf("left: %v", left)
+	}
+	if _, err := os.Stat(secret); err != nil {
+		t.Fatalf("the target of the link: %v", err)
+	}
+	// A file of another user goes unread.
+	if _, err := d.Send(os.Getegid(), Message{Kind: KindNotice, Text: "one"}); err != nil {
+		t.Fatal(err)
+	}
+	root, err := d.openOutbox(uid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = root.Close() }()
+	if msgs, bad, err := d.emptyOutbox(root, int(uid)+1); err != nil || len(msgs) != 0 || bad != 1 {
+		t.Fatalf("a file that root did not write: %q, %d bad: %v", msgs, bad, err)
+	}
+	// No outbox yet: nothing to do.
+	if _, _, err := (Dirs{Base: d.Base, Name: "none"}).DropOutbox(uid); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// DropOutbox removes nothing when the outbox is not the folder that root made.
+func TestDropOutboxOnlyTheRealFolder(t *testing.T) {
+	link := func(to string) func(Dirs) (string, error) {
+		return func(d Dirs) (string, error) {
+			return filepath.Join(d.inst(), to), errors.Join(
+				os.RemoveAll(d.Outbox()),
+				os.MkdirAll(filepath.Join(d.inst(), to), 0o700),
+				os.Symlink(to, d.Outbox()))
+		}
+	}
+	for name, set := range map[string]func(Dirs) (dir string, err error){
+		"a link to another folder":      link("../other"),
+		"a link inside the instance":    link("inbox"),
+		"others can write the parent":   func(d Dirs) (string, error) { return d.Outbox(), os.Chmod(d.inst(), 0o775) },
+		"others can write one above it": func(d Dirs) (string, error) { return d.Outbox(), os.Chmod(d.Base, 0o775) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := dirs(t)
+			dir, err := set(d)
+			if err != nil {
+				t.Fatal(err)
+			}
+			file := filepath.Join(dir, "1.json")
+			if err := os.WriteFile(file, []byte(`{"kind":"notice","text":"x"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if msgs, bad, err := d.DropOutbox(uint32(os.Geteuid())); err == nil || !strings.Contains(err.Error(), "Fix: ") || len(msgs)+bad != 0 {
+				t.Errorf("%v, %d bad: %v", msgs, bad, err)
+			}
+			if _, err := os.Stat(file); err != nil {
+				t.Errorf("a file was removed: %v", err)
+			}
+		})
+	}
+}

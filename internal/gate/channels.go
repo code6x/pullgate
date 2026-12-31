@@ -6,7 +6,9 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 
+	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/plugin"
 	"github.com/code6x/pullgate/internal/spool"
@@ -96,9 +98,9 @@ func (e *Env) outChannels() []ChannelSpool {
 // the IDs of the instance's approvers on that channel: a channel with
 // private_chats sends it only to them (DESIGN.md section 30). first is
 // true when the message is in the outbox of the first channel of the host.
-// On a host with no bot the text goes to the journal.
+// When no channel serves the instance the text goes to the journal.
 func (e *Env) send(chs []ChannelSpool, m spool.Message, what string) (first bool) {
-	if e.NoBot != nil {
+	if e.noChannel() {
 		e.logText(m.Text)
 		return false
 	}
@@ -115,11 +117,91 @@ func (e *Env) send(chs []ChannelSpool, m spool.Message, what string) (first bool
 	return first
 }
 
-// logText writes the text of a message to the journal, on a host with no bot
-// (NoBot): nobody would read or remove a file in the outbox, and some
-// reasons are only in the message.
+// noChannel is true when no channel serves this instance: the host has no bot
+// (NoBot), or listener.toml does not list the instance (unserved).
+func (e *Env) noChannel() bool { return e.NoBot != nil || e.unserved }
+
+// logText writes the text of a message to the journal, when no channel serves
+// the instance (noChannel): nobody would read or remove a file in the outbox,
+// and some reasons are only in the message.
 func (e *Env) logText(text string) {
-	e.Log.Info("no bot sends this message", "text", message.Plain(text))
+	why := "no bot sends this message"
+	if e.unserved {
+		why = "no channel sends this message, as listener.toml does not list this instance"
+	}
+	e.Log.Info(why, "text", message.Plain(text))
+}
+
+// notListed says why nobody can approve an unserved instance, and the fix.
+func (e *Env) notListed() string {
+	return e.listener.Path + " does not list " + e.Cfg.Name + " in instances, so no channel serves it and nobody can approve. Fix: add it there, run pullgate listener accept, then systemctl restart pullgate-listen.service (and pullgate-channel@NAME.service of each other channel)"
+}
+
+// leaveChannels ends what an unserved instance still has in a channel, at
+// each run and apply (DESIGN.md section 8). The caller holds the lock and saw
+// that listener.toml is still the same (configChanged).
+//
+// It closes every question that was asked, so that no tap on it counts; its
+// commit is asked again when the instance is in the list. Then it empties the
+// outboxes, so that a channel never sends old messages when the instance is
+// added to the list; their texts go to the journal. The state is saved first:
+// a question whose message is gone must not stay open.
+func (e *Env) leaveChannels() error {
+	if !e.unserved {
+		return nil
+	}
+	st, err := e.Dir.Load()
+	if err != nil {
+		return err
+	}
+	n, reapply := len(st.Questions), false
+	st.Questions = slices.DeleteFunc(st.Questions, func(q state.Question) bool {
+		if q.Auto {
+			return false // it went to no channel
+		}
+		e.Log.Warn("a question is closed: "+e.notListed(), "question", q.ID, "sha", q.SHA)
+		e.unmarkAsked(st, q.SHA)
+		reapply = reapply || q.Reapply
+		return true
+	})
+	if reapply {
+		e.resendDrift()
+	}
+	if len(st.Questions) != n {
+		if err := e.Dir.Save(st); err != nil {
+			return err
+		}
+	}
+	drift := false
+	for _, c := range e.places() {
+		msgs, bad, err := c.Spool.DropOutbox(e.UID)
+		for _, m := range msgs {
+			drift = drift || m.Kind == spool.KindDrift || strings.Contains(m.Text, driftFound)
+			e.Log.Warn("removed a message from the outbox that no channel took, as listener.toml does not list this instance", "channel", c.Name, "text", message.Plain(m.Text))
+		}
+		if bad > 0 {
+			e.Log.Warn("removed files from the outbox that are no message of root; they were not read", "channel", c.Name, "files", bad)
+		}
+		if err != nil {
+			e.Log.Error("the outbox cannot be emptied: a channel would send its old messages when listener.toml lists this instance", "channel", c.Name, "err", err)
+		}
+	}
+	if drift {
+		e.resendDrift()
+	}
+	return nil
+}
+
+// places are the spools of every channel of listener.toml, also of one that
+// UseChannels left out, as its user cannot be looked up. They have no Owners.
+func (e *Env) places() []ChannelSpool {
+	out := []ChannelSpool{{Name: e.allChannels()[0].Name, Spool: e.Spool}}
+	for i, c := range e.listener.Channels {
+		if i > 0 {
+			out = append(out, ChannelSpool{Name: c.Name, Spool: spool.Dirs{Base: config.ChannelSpool(e.Spool.Base, i), Name: e.Cfg.Name}})
+		}
+	}
+	return out
 }
 
 // refuseChannels looks at the plugin of every channel again, under the

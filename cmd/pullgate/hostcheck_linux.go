@@ -33,10 +33,15 @@ func hostRunner(log *slog.Logger, configDir, stateDir string, euid uint32) (*hos
 	if err != nil {
 		return nil, err
 	}
+	// A config that listener.toml does not list may run too, as in /reboot.
+	names, err := config.InstanceNames(configDir)
+	if err != nil {
+		return nil, fmt.Errorf("the instances of the host cannot be listed: %w. Fix: check %s", err, configDir)
+	}
 	host, _ := os.Hostname()
 	return &hostcheck.Runner{
 		Refused: plugin.FirstRefused(lc, plugin.BadChannels(configDir, euid, lc)),
-		Cfg:     lc.HostCheck, Instances: lc.Instances, AliveFile: listener.AliveFile(lc.StateFile),
+		Cfg:     lc.HostCheck, Instances: append(names, lc.Instances...), AliveFile: listener.AliveFile(lc.StateFile),
 		StateBase: stateDir, Spool: spool.Dirs{Base: lc.SpoolDir, Name: spool.HostName},
 		Owners: owners, UID: euid, Host: host, Log: log,
 		Approver: func(id string) (string, bool) {

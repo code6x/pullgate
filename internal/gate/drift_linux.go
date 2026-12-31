@@ -208,8 +208,8 @@ func (e *Env) driftResult(rec *state.Drift, prev, applied, out string, exit int,
 	case 0:
 		rec.Result, rec.Hash, rec.Text, rec.FoundAt = state.DriftNone, "", "", time.Time{}
 		e.Log.Info("no drift: the host matches the applied commit", "sha", applied)
-		// With no bot now, the notice of an earlier bot is over too.
-		if rec.SentHash != "" && (e.driftNotice(rec, now, "✅ Drift is gone: the host matches the applied commit "+code(applied)+" again.", false) || e.NoBot != nil) {
+		// With no channel now, the notice of an earlier one is over too.
+		if rec.SentHash != "" && (e.driftNotice(rec, now, "✅ Drift is gone: the host matches the applied commit "+code(applied)+" again.", false) || e.noChannel()) {
 			rec.SentHash, rec.SentApplied = "", ""
 		}
 		return DriftNone
@@ -222,11 +222,11 @@ func (e *Env) driftResult(rec *state.Drift, prev, applied, out string, exit int,
 		}
 		rec.Result, rec.Hash, rec.Text = state.DriftFound, hash, text
 		e.Log.Warn("drift: the host differs from the applied commit", "sha", applied)
-		if e.NoBot == nil && rec.SentHash == hash && rec.SentApplied == applied {
+		if !e.noChannel() && rec.SentHash == hash && rec.SentApplied == applied {
 			e.Log.Info("the same drift as the last notice; no new notice")
 			return DriftFound
 		}
-		body := "⚠ Drift: the host differs from the applied commit " + code(applied) + ".\n"
+		body := driftFound + code(applied) + ".\n"
 		if o := message.Output(text, DriftLines); o != "" {
 			body += o + "\n"
 		}
@@ -244,7 +244,7 @@ func (e *Env) driftResult(rec *state.Drift, prev, applied, out string, exit int,
 		rec.Hash, rec.Text, rec.FoundAt = "", "", time.Time{}
 	}
 	e.Log.Warn("the drift command failed", "sha", applied, "exit", exit, "err", err)
-	if d := now.Sub(rec.FailNote); e.NoBot == nil && !rec.FailNote.IsZero() && d < 24*time.Hour && d > -24*time.Hour {
+	if d := now.Sub(rec.FailNote); !e.noChannel() && !rec.FailNote.IsZero() && d < 24*time.Hour && d > -24*time.Hour {
 		e.Log.Info("a notice of a failed drift command went out less than a day ago; no new notice")
 		return DriftFailed
 	}
@@ -267,9 +267,10 @@ func (e *Env) driftResult(rec *state.Drift, prev, applied, out string, exit int,
 // drift_notices_per_day. It reports whether it went to the outbox.
 // With button ([drift] reapply = "ask"), it is a drift notice with the
 // button "Apply the same commit again", which works for ReapplyMaxAge.
-// On a host with no bot the text goes to the journal, on each drift run.
+// When no channel serves the instance the text goes to the journal, on each
+// drift run.
 func (e *Env) driftNotice(rec *state.Drift, now time.Time, text string, button bool) bool {
-	if e.NoBot != nil {
+	if e.noChannel() {
 		e.logText(text)
 		return false
 	}
@@ -330,7 +331,7 @@ func (e *Env) DriftLine() string {
 		if rec.SentHash == rec.Hash && rec.SentApplied == rec.Applied {
 			return s + ", notice sent " + t(rec.SentAt) + " (last checked " + t(rec.RunAt) + ")"
 		}
-		return s + ", no notice sent yet (no bot, drift_notices_per_day, or the outbox failed; see the journal)"
+		return s + ", no notice sent yet (no bot, not in instances of listener.toml, drift_notices_per_day, or the outbox failed; see the journal)"
 	case state.DriftStarted:
 		return "a drift run started " + t(rec.RunAt) + on + " and has no result yet (it still runs, or it was stopped or killed; see journalctl -u pullgate-drift@" + e.Cfg.Name + ".service)"
 	case state.DriftFailed:

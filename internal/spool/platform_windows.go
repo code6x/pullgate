@@ -23,6 +23,9 @@ func openSpoolRoot(path string) (*os.Root, error) {
 	return os.OpenRoot(path)
 }
 
+// checkParents checks nothing: openSpoolRoot checks the ACL of what it opens.
+func checkParents(string, uint32) error { return nil }
+
 func checkReadFile(f *os.File, _ os.FileInfo, _ int) error {
 	return winsecure.CheckFileHandle(f)
 }

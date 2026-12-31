@@ -1743,7 +1743,8 @@ a tool without `--check`. pullgate limits what that mistake can do:
 - Its output goes to Telegram only as code, cut and cleaned like the
   output of `check` (DESIGN.md section 12). The notices are limited
   (`drift_notices_per_day`), and one drift is sent once. On a host with no
-  bot (T36) the text goes to the journal instead, on each drift run.
+  bot, or when `listener.toml` does not list the instance (T36), the text goes
+  to the journal instead, on each drift run.
 
 **Root's data in the output.** The drift command runs as root, and its
 output goes to an outbox file that the listener user can read, and to
@@ -2084,6 +2085,19 @@ channel-telegram.
   the messages: the output of a failed check, and the drift text and the
   report of `apply`, which come from root commands and may show data of the
   host.
+- **An instance that `listener.toml` does not list.** No channel serves it, so
+  root takes no approver for it: a decision or a command in its inbox, also
+  from a listener that still runs with the old list, is refused, and its open
+  questions are closed. With `mode = "ask"` it applies nothing. Only a good
+  `listener.toml` can say this; a missing or broken one stops `run` and `apply`
+  as before, and they look again under the lock. Everyone who may read the
+  journal reads its messages, as above. Root also moves what waits in its
+  outbox to the journal. The listener user can write in that folder, so root
+  shows only the text of files that root owns, reads them with `O_NOFOLLOW` and
+  a limit of 64 KiB, and removes all others unread. It opens the outbox inside
+  the folder of the instance, which only root can write, and removes nothing
+  when a link is in its place. The code of a question and the signing link are
+  never shown.
 - **A planted passkey.** A key enrolled through a channel or a page could
   be the attacker's (like a planted owner ID, T21). Enrollment is only
   `pullgate approver add` as root on the host: root makes a fresh

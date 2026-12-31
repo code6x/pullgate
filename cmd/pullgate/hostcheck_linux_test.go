@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"os"
 	"os/user"
@@ -10,7 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/code6x/pullgate/internal/hostcheck"
 	"github.com/code6x/pullgate/internal/spool"
+	"github.com/code6x/pullgate/internal/state"
 	"github.com/code6x/pullgate/internal/testgit"
 )
 
@@ -74,5 +77,46 @@ func TestHostAnswerWithABrokenConfig(t *testing.T) {
 		if code := hostCheckCmd(context.Background(), log, args, etc, st, sp, euid, &errOut); code != 64 {
 			t.Errorf("%v: exit %d, want a usage error", args, code)
 		}
+	}
+}
+
+// A timer run holds the lock of every instance config of the host, also of one
+// that listener.toml does not list: that one may apply too.
+func TestHostCheckLocksEveryConfig(t *testing.T) {
+	u, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := testgit.PrivateDir(t)
+	etc, st, sp := filepath.Join(base, "etc"), filepath.Join(base, "state"), filepath.Join(base, "spool")
+	ran := filepath.Join(base, "ran")
+	list := "owner_id = 111\nchat_id = 111\ninstances = [\"config-repo\"]\nspool_dir = \"" + sp + "\"\nstate_file = \"" + st + "/listener.json\"\n[updates]\nlistener_user = \"" + u.Username + "\"\n[host_check]\ncommand = [\"" + base + "/check\"]\n"
+	if err := errors.Join(os.Mkdir(etc, 0o700), os.Mkdir(st, 0o700), os.Mkdir(sp, 0o700),
+		os.WriteFile(filepath.Join(base, "check"), []byte("#!/bin/sh\ntouch "+ran+"\n"), 0o700),
+		os.WriteFile(filepath.Join(etc, "listener.toml"), []byte(list), 0o600),
+		os.WriteFile(filepath.Join(etc, "web.toml"), nil, 0o600)); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(hostcheck.UnitEnv, "1")
+	var logs bytes.Buffer
+	hostCheck := func(args ...string) {
+		t.Helper()
+		if code := hostCheckCmd(context.Background(), slog.New(slog.NewTextHandler(&logs, nil)), args, etc, st, sp, uint32(os.Geteuid()), &logs); code != 0 {
+			t.Fatalf("exit %d: %s", code, &logs)
+		}
+	}
+	hostCheck("--prepare")
+	lock, err := (state.Dir{Path: filepath.Join(st, "web")}).LockReadOnly()
+	if err != nil {
+		t.Fatalf("the first step of the unit made no lock file: %v", err)
+	}
+	hostCheck()
+	if _, err := os.Stat(ran); err == nil || !strings.Contains(logs.String(), "a run or an apply of instance web holds its lock") {
+		t.Fatalf("the host check ran during an apply of web: %s", &logs)
+	}
+	_ = lock.Close()
+	hostCheck()
+	if _, err := os.Stat(ran); err != nil {
+		t.Fatalf("the host check did not run: %s", &logs)
 	}
 }

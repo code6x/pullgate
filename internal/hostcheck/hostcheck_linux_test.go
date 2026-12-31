@@ -606,6 +606,12 @@ func TestTimerSkipsABusyInstance(t *testing.T) {
 	if r := f.run(); r != Busy || f.runs() != 0 {
 		t.Fatalf("run before the health after a boot: %s, %d runs", r, f.runs())
 	}
+	// It may wait for ever, so the log says how to end it.
+	for _, want := range []string{"pullgate status config-repo --resume", "remove the config config-repo.toml"} {
+		if !strings.Contains(f.logs.String(), want) {
+			t.Errorf("the log does not say %q:\n%s", want, f.logs.String())
+		}
+	}
 	if err := sd.Save(&state.State{Version: 1}); err != nil {
 		t.Fatal(err)
 	}

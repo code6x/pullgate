@@ -1013,6 +1013,59 @@ id = "42"
 	}
 }
 
+// TestNotInInstances: doctor says where the messages of an instance go that
+// listener.toml does not list. One that asks can never apply: a problem when
+// doctor is asked about it.
+func TestNotInInstances(t *testing.T) {
+	const journal = "does not list the instance other, so no channel serves it. Its messages go to the journal"
+	for _, c := range []struct {
+		name, top     string
+		named, broken bool
+		problems      int
+		want          string
+	}{
+		{"auto", "mode = \"auto\"\n", false, false, 0, "It is in auto mode, so it works without a channel"},
+		{"auto, named", "mode = \"auto\"\n", true, false, 0, "It is in auto mode, so it works without a channel"},
+		{"off", "mode = \"off\"\n", false, false, 0, "It is off"},
+		{"ask", "", false, false, 0, "nobody can approve, so it applies nothing. If it should run: add it to instances"},
+		{"ask, named", "", true, false, 1, "nobody can approve, so it applies nothing. Fix: add it to instances"},
+		{"broken", "", false, true, 1, "Its config is not valid: pullgate doctor other says why"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFix(t)
+			b, err := os.ReadFile(filepath.Join(f.base, "etc", name+".toml"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.broken {
+				b = []byte("mode")
+			}
+			f.write("etc/other.toml", c.top+string(b), 0o600)
+			f.enabled["pullgate-run@other.timer"] = "enabled"
+			if c.named {
+				f.o.Name = "other"
+			}
+			n := f.run()
+			out := f.out.String()
+			if n != c.problems || !strings.Contains(out, journal) || !strings.Contains(out, c.want) {
+				t.Errorf("%d problems, want %d and %q:\n%s", n, c.problems, c.want, out)
+			}
+			if strings.Contains(out, "instance other: approvals") {
+				t.Errorf("doctor names channels for it:\n%s", out)
+			}
+			// It applies as root, so the last line says that it was not checked.
+			end := "Not checked: other, in auto mode and not in " + f.o.Listener + ". To check them: pullgate doctor other.\n"
+			if skipped := strings.HasSuffix(out, end); skipped != (c.name == "auto") {
+				t.Errorf("the last line says that other was not checked: %v\n%s", skipped, out)
+			}
+		})
+	}
+	f := newFix(t)
+	if f.run(); strings.Contains(f.out.String(), "no channel serves it") {
+		t.Errorf("every instance is in the list:\n%s", f.out.String())
+	}
+}
+
 // TestNoBot: a host with no listener.toml has no bot, and doctor finds no
 // problem there. When something of a bot is left, or an instance needs the
 // file, the missing file is a problem, also when no name is given.
