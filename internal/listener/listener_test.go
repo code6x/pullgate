@@ -1181,6 +1181,10 @@ func TestReapplyTapsThatDoNotCount(t *testing.T) {
 			f.driftNotice(f.now.Add(24 * time.Hour)) // replaces it
 			f.tap(owner, chat, msg, ReapplyData)
 		},
+		"an instance that is not in the config any more": func(f *lfix, msg int64) {
+			f.l.Cfg.Instances = []string{"another"}
+			f.tap(owner, chat, msg, ReapplyData)
+		},
 	}
 	for n, c := range cases {
 		t.Run(n, func(t *testing.T) {

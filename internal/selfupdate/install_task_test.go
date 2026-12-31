@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -424,7 +425,10 @@ func TestNoticeButtonAsks(t *testing.T) {
 	if q := c.shown(); len(q.Buttons) != 2 || !strings.Contains(q.Text, "Update pullgate to <code>0.3.0</code>?") {
 		t.Fatalf("the question: %+v", q)
 	}
-	if a := c.press(m, mayUpdate); a == "Update asked." || r.u.HasWork() {
+	// After the limit of the listener, which would hide a button that works
+	// twice.
+	r.u.Now = func() time.Time { return time.Now().Add(listener.CheckGap) }
+	if a := c.again(m, mayUpdate); a == "Update asked." || r.u.HasWork() {
 		t.Fatalf("a second tap: %q", a)
 	}
 }

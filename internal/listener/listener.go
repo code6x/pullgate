@@ -395,7 +395,7 @@ instances:
 			// wait for the save.
 			if err := l.save(); err != nil {
 				l.Log.Error("save the listener state. Fix: check the free disk space and the folder of state_file", "err", err)
-				if changesState(f.Message) {
+				if l.changesState(inst, f.Message) {
 					continue instances // the file stays, and the order of this instance
 				}
 			}
@@ -412,11 +412,21 @@ instances:
 	}
 }
 
-// changesState reports whether the message changes the listener's state,
-// so that its outbox file must stay until the state is saved: a question,
-// an edit (it closes a question) and a notice with a button.
-func changesState(m spool.Message) bool {
-	return (m.Kind != spool.KindNotice && m.Kind != spool.KindReply) || !m.Expires.IsZero()
+// changesState reports whether the message m of the spool folder inst
+// changes the listener's state, so that its outbox file must stay until
+// the state is saved: a question, an edit (it closes a question) and a
+// notice with a button. A notice that goes out as text (too old for its
+// button, or no /update here) changes nothing: it must not hold back the
+// messages after it.
+func (l *Listener) changesState(inst string, m spool.Message) bool {
+	switch m.Kind {
+	case spool.KindReply:
+		return false
+	case spool.KindNotice, spool.KindDrift:
+		_, button := l.noticeButton(inst, m)
+		return button
+	}
+	return true
 }
 
 // receipt tells root that the outbox file name of inst was sent, or was
@@ -1386,11 +1396,12 @@ var errSoon = errors.New("a second request for an update within a few seconds")
 // 15) for the approver from. Like that of /check, it holds nothing from the
 // message. Root looks for the release, checks it, and asks; the listener
 // only asks root to look. It is the one way of /update and of the button on
-// the notice of a new release, so both have one limit.
-func (l *Listener) requestUpdate(from int64) error {
+// the notice of a new release, so both have one limit. via is only for the
+// log: "command" or "notice".
+func (l *Listener) requestUpdate(from int64, via string) error {
 	now := l.now()
 	if d := now.Sub(l.lastCheck[spool.SelfName]); d < CheckGap && d > -CheckGap {
-		l.Log.Info("update request ignored", "reason", errSoon, "from", from)
+		l.Log.Info("update request ignored", "reason", errSoon, "from", from, "via", via)
 		return errSoon
 	}
 	if err := l.dirs(spool.SelfName).WriteCheck(strconv.FormatInt(from, 10)); err != nil {
@@ -1401,13 +1412,13 @@ func (l *Listener) requestUpdate(from int64) error {
 		l.lastCheck = map[string]time.Time{}
 	}
 	l.lastCheck[spool.SelfName] = now
-	l.Log.Info("update request taken")
+	l.Log.Info("update request taken", "from", from, "via", via)
 	return nil
 }
 
 // update handles /update.
 func (l *Listener) update(ctx context.Context, m *telegram.Message) {
-	err := l.requestUpdate(m.From.ID)
+	err := l.requestUpdate(m.From.ID, "command")
 	if errors.Is(err, errSoon) {
 		l.sendReply(ctx, m, updateSoon)
 		return
@@ -1456,13 +1467,15 @@ func (l *Listener) updateTap(ctx context.Context, cq *telegram.CallbackQuery) st
 	if d == nil {
 		return ignored(why, "This button does not work any more. Send /update.")
 	}
-	switch err := l.requestUpdate(cq.From.ID); {
+	switch err := l.requestUpdate(cq.From.ID, "notice"); {
 	case errors.Is(err, errSoon):
 		return updateSoon // the button stays
 	case err != nil:
 		return "The request was not saved. Send /update: its answer says how to fix it."
 	}
-	text := d.Text + "\n\n<b>Update asked. The host looks for the newest release, checks it, then sends the question.</b>"
+	// Root drops a request within a minute of the last one, and says so at
+	// most once a minute. The button is used up then.
+	text := d.Text + "\n\n<b>Update asked. The host looks for the newest release, checks it, then sends the question.</b> If no question comes, send <code>/update</code>."
 	cs := l.copies(d.MsgID, d.TextHash, d.Copies)
 	l.dropDrift(d)
 	if err := l.editAll(ctx, cs, text, ""); err != nil {

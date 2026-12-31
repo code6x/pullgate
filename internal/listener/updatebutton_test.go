@@ -1,7 +1,10 @@
 package listener
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -66,6 +69,8 @@ func TestUpdateButton(t *testing.T) {
 		t.Run(system, func(t *testing.T) {
 			f, up := newUpdates(t)
 			f.l.Windows, f.l.MacOS = system == "Windows", system == "macOS"
+			var log bytes.Buffer
+			f.l.Log = slog.New(slog.NewTextHandler(&log, nil))
 			m := f.releaseNotice(up, f.now.Add(time.Hour))
 			if m.Method != "sendMessage" || m.Text != noticeText || len(m.Buttons) != 1 || m.Buttons[0].Text != "Update…" || m.Buttons[0].CallbackData != UpdateData {
 				t.Fatalf("the notice has the one button: %+v", m)
@@ -74,6 +79,9 @@ func TestUpdateButton(t *testing.T) {
 			want := requests(up)
 			if want[spool.CheckFile] != `{"command":"update","approvers":["111"]}`+"\n" {
 				t.Fatalf("the request of /update: %v", want)
+			}
+			if !strings.Contains(log.String(), `msg="update request taken" from=111 via=command`) {
+				t.Fatalf("the log must name the approver and the command:\n%s", &log)
 			}
 			if err := os.Remove(filepath.Join(up.CheckDir(), spool.CheckFile)); err != nil {
 				t.Fatal(err)
@@ -89,14 +97,21 @@ func TestUpdateButton(t *testing.T) {
 			if a := lastAnswer(f); a != "Update asked." {
 				t.Fatalf("the answer: %q", a)
 			}
+			if !strings.Contains(log.String(), `msg="update request taken" from=111 via=notice`) {
+				t.Fatalf("the log must name the approver and the notice:\n%s", &log)
+			}
 			last := f.tg.Messages()[len(f.tg.Messages())-1]
 			if last.Method != "editMessageText" || last.ID != m.ID || !strings.HasPrefix(last.Text, noticeText) || !strings.Contains(last.Text, "Update asked") || len(last.Buttons) != 0 {
 				t.Fatalf("the notice says so and loses its button: %+v", last)
 			}
-			// A second tap, on the message as it was sent: only the state
-			// of the listener can refuse it.
+			// Root can drop the request, and the button is used up.
+			if !strings.HasSuffix(last.Text, "If no question comes, send <code>/update</code>.") {
+				t.Fatalf("the notice must say what to do when no question comes: %q", last.Text)
+			}
+			// A second tap after the limit of requests, on the message as
+			// it was sent: only the state of the listener can refuse it.
 			_ = os.Remove(filepath.Join(up.CheckDir(), spool.CheckFile))
-			f.now = f.now.Add(time.Minute)
+			f.now = f.now.Add(CheckGap)
 			f.replay(owner, chat, m, UpdateData)
 			if got := requests(up); len(got) != 0 || lastAnswer(f) != deadButton {
 				t.Fatalf("a second tap writes nothing: %v, %q", got, lastAnswer(f))
@@ -297,9 +312,113 @@ func TestNoticesWithoutTheUpdateButton(t *testing.T) {
 	}
 }
 
+// TestNoticeWithoutAButtonDoesNotWait: a notice that goes out as text
+// changes no state. So with a state file that cannot be saved, its file
+// goes, and the next message of the updates is sent.
+func TestNoticeWithoutAButtonDoesNotWait(t *testing.T) {
+	for name, c := range map[string]struct {
+		kind     string
+		expires  time.Duration
+		noUpdate bool
+	}{
+		"too old when it is sent": {kind: spool.KindNotice, expires: -time.Minute},
+		"no /update on this host": {kind: spool.KindNotice, expires: time.Hour, noUpdate: true},
+		"an old drift notice":     {kind: spool.KindDrift, expires: -time.Minute},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, up := newUpdates(t)
+			f.noSave()
+			f.l.NoUpdate = c.noUpdate
+			first := f.put(up, spool.Message{Kind: c.kind, Expires: f.now.Add(c.expires), Text: noticeText})
+			next := f.put(up, spool.Message{Kind: spool.KindNotice, Text: "the next message"})
+			for range 3 {
+				f.l.Outbox(context.Background())
+			}
+			ms := f.tg.Messages()
+			if len(ms) != 2 || ms[0].Text != noticeText || ms[1].Text != "the next message" {
+				t.Fatalf("want both messages, once: %+v", ms)
+			}
+			if up.OutboxHas(first) || up.OutboxHas(next) {
+				t.Fatal("both files must go")
+			}
+		})
+	}
+	// The same for a notice that was sent with its button, when its time
+	// is over and the state was never saved.
+	f, up := newUpdates(t)
+	f.noSave()
+	f.put(up, spool.Message{Kind: spool.KindNotice, Expires: f.now.Add(time.Hour), Text: noticeText})
+	f.put(up, spool.Message{Kind: spool.KindNotice, Text: "the next message"})
+	f.l.Outbox(context.Background())
+	if n := len(f.tg.Messages()); n != 1 {
+		t.Fatalf("the order stays: %d messages", n)
+	}
+	f.now = f.now.Add(time.Hour)
+	f.l.Outbox(context.Background())
+	if ms := f.tg.Messages(); len(ms) != 2 || ms[1].Text != "the next message" {
+		t.Fatalf("after its time the next message goes out: %+v", ms)
+	}
+}
+
+// oldState is a frozen copy of the state file of the listener of pullgate
+// 0.21.2, which refuses a field that it does not know. Do not change it
+// with the code: an update that goes back starts that listener on the
+// state that this one saved.
+type oldState struct {
+	Offset    int64   `json:"offset"`
+	Seen      []int64 `json:"seen,omitempty"`
+	Questions []struct {
+		Instance    string    `json:"instance"`
+		ID          int64     `json:"id"`
+		Code        string    `json:"code,omitempty"`
+		MsgID       int64     `json:"msg_id"`
+		Text        string    `json:"text"`
+		TextHash    string    `json:"text_hash"`
+		Expires     time.Time `json:"expires"`
+		Approvers   []string  `json:"approvers,omitempty"`
+		Signed      bool      `json:"signed,omitempty"`
+		SignedTexts int       `json:"signed_texts,omitempty"`
+		Copies      []oldCopy `json:"copies,omitempty"`
+	} `json:"questions"`
+	Drift []struct {
+		Instance  string    `json:"instance"`
+		MsgID     int64     `json:"msg_id"`
+		Text      string    `json:"text"`
+		TextHash  string    `json:"text_hash"`
+		Expires   time.Time `json:"expires"`
+		Approvers []string  `json:"approvers,omitempty"`
+		Copies    []oldCopy `json:"copies,omitempty"`
+	} `json:"drift,omitempty"`
+}
+
+type oldCopy struct {
+	Chat     int64  `json:"chat"`
+	MsgID    int64  `json:"msg_id"`
+	TextHash string `json:"text_hash"`
+}
+
+// oldListenerReads checks that the listener of 0.21.2 can read the saved
+// state, and finds the one notice of a new release with n copies in it.
+func (f *lfix) oldListenerReads(n int) {
+	f.t.Helper()
+	b, err := os.ReadFile(f.l.Cfg.StateFile)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var st oldState
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&st); err != nil {
+		f.t.Fatalf("pullgate 0.21.2 cannot read the state: %v\n%s", err, b)
+	}
+	if len(st.Drift) != 1 || st.Drift[0].Instance != spool.SelfName || st.Drift[0].Text != noticeText || st.Drift[0].MsgID == 0 || len(st.Drift[0].Copies) != n {
+		f.t.Fatalf("the state must hold the notice with %d copies: %s", n, b)
+	}
+}
+
 // TestUpdateButtonAfterARestart: the button works after a restart, also
-// when the state could not be saved at first; and the state has no field
-// that an older pullgate refuses.
+// when the state could not be saved at first; and an older pullgate can
+// read the state.
 func TestUpdateButtonAfterARestart(t *testing.T) {
 	f, up := newUpdates(t)
 	end := f.noSave()
@@ -315,10 +434,7 @@ func TestUpdateButtonAfterARestart(t *testing.T) {
 	if up.OutboxHas(file) || len(f.tg.Messages()) != 1 {
 		t.Fatal("after a good save the file goes, with no second message")
 	}
-	b, err := os.ReadFile(f.l.Cfg.StateFile)
-	if err != nil || !strings.Contains(string(b), `"drift":[{"instance":"_update","msg_id":`) {
-		t.Fatalf("the state: %s, %v", b, err)
-	}
+	f.oldListenerReads(0)
 	f.l = &Listener{Cfg: f.l.Cfg, TG: f.l.TG, Log: f.l.Log, Now: f.l.Now}
 	if err := f.l.Load(); err != nil {
 		t.Fatal(err)
@@ -350,6 +466,7 @@ func TestPrivateUpdateButton(t *testing.T) {
 	if len(copies) != 2 || copies[owner].ID == 0 || copies[third].ID == 0 {
 		t.Fatalf("a copy for each approver with update = true, also for a chat that failed at first: %+v", copies)
 	}
+	f.oldListenerReads(2)
 	f.replay(owner, third, copies[third], UpdateData)
 	f.replay(owner, owner, copies[third], UpdateData)
 	f.replay(helper, helper, copies[owner], UpdateData)
@@ -363,5 +480,17 @@ func TestPrivateUpdateButton(t *testing.T) {
 	}
 	if e := f.sentSince(n); len(e) != 2 || e[0].Method != "editMessageText" || len(e[0].Buttons)+len(e[1].Buttons) != 0 {
 		t.Fatalf("every copy loses its button: %+v", e)
+	}
+	// One tap per notice, on any copy: the copies as they were sent do not
+	// count any more, also after the limit of requests.
+	if err := os.Remove(filepath.Join(up.CheckDir(), spool.CheckFile)); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{owner, third} {
+		f.now = f.now.Add(CheckGap)
+		f.replay(id, id, copies[id], UpdateData)
+		if got := requests(up); len(got) != 0 || lastAnswer(f) != deadButton {
+			t.Fatalf("a second tap in the chat %d: %v, %q", id, got, lastAnswer(f))
+		}
 	}
 }

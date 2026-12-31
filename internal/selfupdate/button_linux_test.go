@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/telegram/faketg"
 )
@@ -48,6 +49,10 @@ func TestNoticeButtonAsks(t *testing.T) {
 	byButton := one(t, r.outbox(), spool.KindAsk, "Update pullgate to <code>0.3.0</code>?")
 	if r.binSays() != "pullgate "+installed {
 		t.Fatal("the button installed something")
+	}
+	r.now = r.now.Add(listener.CheckGap)
+	if a := c.again(m, testOwner); a == "Update asked." || r.spool.HasCheck() {
+		t.Fatalf("a second tap after the limit of the listener: %q", a)
 	}
 	// Root keeps the limit of /update itself: a listener that was taken
 	// over makes root look no more often with it.

@@ -454,6 +454,9 @@ func (s *suite) release(t *testing.T) {
 		if d := s.decisions(t, spool.SelfName); len(d) != 0 {
 			t.Fatalf("the button of a notice wrote a decision: %+v", d)
 		}
+		// After the limit of requests, which would hide a button that
+		// works twice.
+		time.Sleep(time.Until(s.updated.Add(updateGap)))
 		nothing(t, ref, "a second choice on the notice", s.h.Approver)
 	})
 	t.Run("the notice of a new release past its time", func(t *testing.T) {
@@ -466,8 +469,6 @@ func (s *suite) release(t *testing.T) {
 			return
 		}
 		time.Sleep(time.Until(expires) + 500*time.Millisecond)
-		// Not only because of the limit of requests.
-		time.Sleep(time.Until(s.updated.Add(updateGap)))
 		nothing(t, ref, "a notice past its time", s.h.Approver)
 	})
 }

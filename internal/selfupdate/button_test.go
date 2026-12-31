@@ -57,6 +57,24 @@ func (c *chatRig) press(m faketg.Sent, id string) string {
 		c.t.Fatal(err)
 	}
 	c.tg.Tap(from, testChat, m.ID, m.Buttons[0].CallbackData)
+	return c.answer()
+}
+
+// again taps the button of m as it was first sent, also when the message
+// has none any more: only the state of the listener can refuse it.
+func (c *chatRig) again(m faketg.Sent, id string) string {
+	c.t.Helper()
+	from, err := strconv.ParseInt(id, 10, 64)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	c.tg.Replay(from, testChat, m.ID, m.Text, m.Buttons[0].CallbackData)
+	return c.answer()
+}
+
+// answer lets the listener handle the taps, and returns its last answer.
+func (c *chatRig) answer() string {
+	c.t.Helper()
 	ups, err := c.l.TG.GetUpdates(context.Background(), 0, 0)
 	if err != nil {
 		c.t.Fatal(err)
