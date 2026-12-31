@@ -79,8 +79,23 @@ var pathRE = regexp.MustCompile(`^/[A-Za-z0-9._/-]*$`)
 // so it can be given to the shell that runs GIT_SSH_COMMAND.
 func SafePath(p string) bool { return pathRE.MatchString(p) && !strings.Contains(p, "..") }
 
+// sshURLRE is ssh://[USER@]HOST[:PORT]/PATH, as git reads it: also an IPv6
+// address without [ ], and [USER@HOST:PORT]. A URL with a password is not
+// one: ssh takes no password from it, and an error of git would show it.
+var sshURLRE = regexp.MustCompile(`^ssh://(?:[^:/]+@)?(?:\[(?:[^:@/\]]+@)?[^@/\]]+\]|[^:/@\[\]]+|[0-9A-Fa-f]*:[0-9A-Fa-f]*:[0-9A-Fa-f:.]*)(?::[0-9]*)?/`)
+
+// scpPasswordRE is USER:PASSWORD@HOST:PATH. git would read USER as the host.
+var scpPasswordRE = regexp.MustCompile(`^[^/\s@:]*:\S*@[^\s@:/]+:`)
+
+// sshURL says whether url is an SSH URL that holds no password.
+func sshURL(url string) bool {
+	host, _, _ := strings.Cut(strings.TrimPrefix(url, "ssh://"), "/")
+	return sshURLRE.MatchString(url) && !strings.Contains(strings.ToLower(host), "%3a") // git decodes it to ":"
+}
+
 // LocalPath returns the directory of a local repo URL ("/path" or
-// "file:///path"), or "" for an SSH URL. Other URLs are an error.
+// "file:///path"), or "" for an SSH URL. Other URLs are an error, which
+// never shows the URL: it may hold a password or a token.
 func LocalPath(url string) (string, error) {
 	switch {
 	case url == "" || strings.HasPrefix(url, "-"):
@@ -88,19 +103,23 @@ func LocalPath(url string) (string, error) {
 	case strings.HasPrefix(url, "file://"):
 		p := strings.TrimPrefix(url, "file://")
 		if !strings.HasPrefix(p, "/") {
-			return "", fmt.Errorf("the repo url %q is not an absolute file:// url. Fix: use file:///path", url)
+			return "", errors.New("the repo url is not an absolute file:// url. Fix: use file:///path")
 		}
 		return filepath.Clean(p), nil
 	case strings.HasPrefix(url, "/"):
 		return filepath.Clean(url), nil
-	case strings.HasPrefix(url, "ssh://"):
+	case sshURL(url):
 		return "", nil
+	case strings.HasPrefix(url, "ssh://"):
+		return "", errors.New("the repo url (not shown: it may hold a password) is not ssh://USER@HOST/PATH or ssh://USER@HOST:PORT/PATH. Fix: write it like that (an IPv6 address in [ ]), with no password: pullgate uses only the deploy key")
 	case strings.Contains(url, "://"):
-		return "", fmt.Errorf("the repo url %q uses a protocol that pullgate does not allow. Fix: use an ssh:// url or user@host:path", url)
+		return "", errors.New("the repo url (not shown: it may hold a password) uses a protocol that pullgate does not allow. Fix: use an ssh:// url or user@host:path")
+	case scpPasswordRE.MatchString(url):
+		return "", errors.New("the repo url (not shown) holds a password. Fix: write USER@HOST:PATH: pullgate uses only the deploy key")
 	case strings.Contains(url, ":") && !strings.Contains(strings.SplitN(url, ":", 2)[0], "/"):
 		return "", nil // user@host:path
 	default:
-		return "", fmt.Errorf("the repo url %q is not an ssh url or an absolute path. Fix: use an ssh:// url, user@host:path, or /path", url)
+		return "", errors.New("the repo url (not shown: it may hold a password) is not an ssh url or an absolute path. Fix: use an ssh:// url, user@host:path, or /path")
 	}
 }
 

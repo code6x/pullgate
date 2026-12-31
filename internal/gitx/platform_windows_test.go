@@ -217,7 +217,7 @@ func TestWindowsSSHConfig(t *testing.T) {
 	if _, err := LocalPath("ssh://example@example-host/config-repo.git"); err != nil {
 		t.Fatal(err)
 	}
-	for _, url := range []string{"ssh://example:placeholder@example-host/config-repo.git", "ssh://example-host/config-repo.git?q=example"} {
+	for _, url := range []string{"ssh://example:placeholder@example-host/config-repo.git", "ssh://example%3Aplaceholder@example-host/config-repo.git", "ssh://example-host/config-repo.git?q=example"} {
 		if _, err := LocalPath(url); err == nil {
 			t.Fatal("accepted credentials or a query in the repo URL")
 		}

@@ -118,9 +118,10 @@ func TestRunPublicHidesConfigErrors(t *testing.T) {
 	if !strings.Contains(out, name+".toml is not valid or not safe") || strings.Contains(out, "git.example.com") {
 		t.Fatalf("want the file only, no url:\n%s", out)
 	}
-	// As root, pullgate doctor still says why.
+	// As root, pullgate doctor still says why, but it does not show the url:
+	// it may hold a password.
 	f.run()
-	if !strings.Contains(f.out.String(), "git.example.com") {
+	if s := f.out.String(); !strings.Contains(s, "[repo] url: the repo url (not shown") || strings.Contains(s, "git.example.com") {
 		t.Fatalf("pullgate doctor must still show the error:\n%s", f.out.String())
 	}
 }

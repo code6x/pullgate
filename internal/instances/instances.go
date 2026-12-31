@@ -79,7 +79,7 @@ func Parse(b []byte) (*File, error) {
 	var f File
 	md, err := toml.Decode(string(b), &f)
 	if err != nil {
-		return nil, fmt.Errorf("%s does not parse: %w. Fix: correct the TOML", FileName, err)
+		return nil, fmt.Errorf("%s does not parse: %w. Fix: correct the TOML", FileName, config.TOMLError(err))
 	}
 	if err := config.ExactKeys(md); err != nil {
 		return nil, fmt.Errorf("%s: %w", FileName, err)

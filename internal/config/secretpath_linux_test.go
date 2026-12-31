@@ -47,13 +47,13 @@ func TestAPastedDeployKeyIsNotInTheError(t *testing.T) {
 
 // A secret without its quotes: the TOML decoder would repeat it.
 func TestNoValueInATOMLError(t *testing.T) {
-	for _, v := range []string{"Qorrecthorse", "Qorrect'horse", "Qorrect\"horse", "0Q12", "+Q", "12Q", "1234567:Qxx", "'Q\n", "\"Q\n", "\"\\uQQQQ\"", "1e", "0b1Q", "-0x1Q", "1_Q", "tQue", "1979-05-27Q", "2979-15-37", "01234", "1__2", "1.", "99999999999999999999", "123e45678", "\"\\UQQQQQQQQ\"", "[\nQQQQ=\n]", "1\nQQQQQQQQ=\n"} {
+	for _, v := range []string{"Qorrecthorse", "Qorrect'horse", "Qorrect\"horse", "0Q12", "+Q", "12Q", "1234567:Qxx", "'Q\n", "\"Q\n", "\"\\uQQQQ\"", "1e", "0b1Q", "-0x1Q", "1_Q", "tQue", "1979-05-27Q", "2979-15-37", "01234", "1__2", "1.", "99999999999999999999", "123e45678", "\"\\UQQQQQQQQ\"", "[\nQQQQ=\n]", "1\nQQQQQQQQ=\n", "1\n" + strings.Repeat("a1", 16) + "=\n"} {
 		for _, key := range []string{"token_file", "owner_id"} {
 			_, err := loadL(t, "instances = [\"a\"]\n"+key+" = "+v+"\n")
 			if err == nil || !strings.Contains(err.Error(), "listener.toml: toml: line ") || !strings.Contains(err.Error(), "Fix: ") {
 				t.Fatalf("%s = %s: %v, want the line", key, v, err)
 			}
-			if len(v) > 3 && strings.Contains(err.Error(), v) || strings.Contains(err.Error(), "Qorrect") || strings.Contains(err.Error(), "QQ") || strings.Contains(err.Error(), "horse") {
+			if len(v) > 3 && strings.Contains(err.Error(), v) || strings.Contains(err.Error(), "Qorrect") || strings.Contains(err.Error(), "QQ") || strings.Contains(err.Error(), "a1a1") || strings.Contains(err.Error(), "horse") {
 				t.Errorf("the error shows the value %s: %v", v, err)
 			}
 		}

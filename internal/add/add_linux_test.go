@@ -696,7 +696,7 @@ func TestParse(t *testing.T) {
 		"a repo with -":           strings.Replace(goodReq, "git@github.com:", "-oProxyCommand=x:", 1),
 		"a bad branch":            goodReq + "branch = \"-x\"\n",
 		"a repo_dir with ..":      strings.Replace(goodReq, "hosts/example-host", "../x", 1),
-		"a relative key":          goodReq + "deploy_key = \"x.key\"\n",
+		"a relative key":          goodReq + "deploy_key = \"hunter2.key\"\n",
 		"a known_hosts not clean": goodReq + "known_hosts = \"/etc/../x\"\n",
 		"a bad recipe instance":   strings.Replace(goodReq, `recipe_instance = "app"`, `recipe_instance = "A B"`, 1),
 		"a repo with a password":  strings.Replace(goodReq, "git@github.com:example-org/example-app-config.git", "ssh://git:hunter2@git.example.com/x.git", 1),

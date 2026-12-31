@@ -355,15 +355,24 @@ func TestLocalPathAndLocalRepoCheck(t *testing.T) {
 	for url, want := range map[string]string{
 		"/srv/x.git": "/srv/x.git", "file:///srv/x.git": "/srv/x.git",
 		"ssh://git@git.example.com/x.git": "", "git@git.example.com:x.git": "",
+		"ssh://git.example.com/x.git": "", "ssh://git@git.example.com:2222/x.git": "", "ssh://git@[2001:db8::1]:22/x.git": "",
+		"ssh://git@git.example.com:/x.git": "", "ssh://a@b@git.example.com/~a/x.git": "",
+		"ssh://git@2001:db8::1/x.git": "", "ssh://[git@git.example.com:2222]/x.git": "", "ssh://git@[fe80::1%eth0]/x.git": "", "git.example.com:x@y.git": "",
 	} {
 		got, err := LocalPath(url)
 		if err != nil || got != want {
 			t.Errorf("%q: %q %v", url, got, err)
 		}
 	}
-	for _, url := range []string{"https://git.example.com/x.git", "git://x/y", "rel/path", "file://rel", "-oProxy", ""} {
-		if _, err := LocalPath(url); err == nil {
-			t.Errorf("%q must be refused", url)
+	for _, url := range []string{
+		"https://git.example.com/x.git", "git://x/y", "rel/path", "file://rel", "-oProxy", "",
+		"https://git:hunter2@git.example.com/x.git", "https://hunter2@git.example.com/x.git", "hunter2", "file://hunter2", "-hunter2",
+		"ssh://git:hunter2@git.example.com/x.git", "ssh://git:hunter2/x@git.example.com/x.git", "ssh://:hunter2@git.example.com/x.git", "ssh://git.example.com",
+		"git:hunter2@git.example.com:x.git", "git:hunter2/x@git.example.com:x.git", "ssh://git%3Ahunter2@git.example.com/x.git", "ssh://git%3ahunter2@git.example.com/x.git",
+		"ssh://[git:hunter2@git.example.com]/x.git", "ssh://[git%3Ahunter2@git.example.com]/x.git", ":hunter2@git.example.com:x.git", "git:hunt@er2@git.example.com:x.git",
+	} {
+		if _, err := LocalPath(url); err == nil || !strings.Contains(err.Error(), "Fix: ") || strings.Contains(err.Error(), "hunter2") {
+			t.Errorf("%q must be refused, and not shown: %v", url, err)
 		}
 	}
 	r := testgit.New(t)

@@ -95,7 +95,7 @@ func TestNewDeployKeyIsSent(t *testing.T) {
 // Another git host has no link, and the user of the URL (it may hold a
 // password) is not in the message.
 func TestNewDeployKeyOfAnotherHost(t *testing.T) {
-	f := newKeyFx(t, "ssh://git:not-shown@git.example.com:2222/example/config-repo.git")
+	f := newKeyFx(t, "ssh://git@git.example.com:2222/example/config-repo.git")
 	kh := filepath.Join(f.etc, "hosts")
 	if err := os.WriteFile(kh, []byte(GitHubKnownHosts), 0o600); err != nil {
 		t.Fatal(err)
@@ -105,8 +105,17 @@ func TestNewDeployKeyOfAnotherHost(t *testing.T) {
 		t.Fatalf("%v\n%s", err, f.out.String())
 	}
 	f.wantKeyMessage(owner, "<code>git.example.com:2222/example/config-repo.git</code>")
-	if m := f.keyMessages()[0].Text; strings.Contains(m, "github.com") || strings.Contains(m, "not-shown") {
+	if m := f.keyMessages()[0].Text; strings.Contains(m, "github.com") {
 		t.Fatalf("the message:\n%s", m)
+	}
+}
+
+// ssh takes no password from the url, so it never worked; and it must not
+// be shown.
+func TestRepoURLWithAPassword(t *testing.T) {
+	f := newKeyFx(t, "ssh://git:hunter2@git.example.com:2222/example/config-repo.git")
+	if err := f.o.check(); err == nil || !strings.Contains(err.Error(), "--repo: the repo url (not shown") || strings.Contains(err.Error(), "hunter2") {
+		t.Fatalf("%v", err)
 	}
 }
 
