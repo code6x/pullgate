@@ -453,11 +453,13 @@ until it is installed. A notice never installs anything.
 
 The notice has one button, **Update…**. A tap on it is the same as
 `/update`: root looks for the newest release again, checks it, and sends the
-question below. The button works once, for 7 days, and only for an approver
-with `update = true`. Another approver is told why nothing was asked. After
-that time, send `/update`. The installed version makes the notice, so you
-see the button from the first release after the update that brings it. A
-warning about a release that failed a check has no button.
+question below. If no question comes, send `/update`. The button works once
+on each channel, for 7 days, and only for an approver with `update = true`.
+Another approver is told why nothing was asked. A newer notice, for example
+the daily one of a security release, ends the button of the older one. After
+7 days, send `/update`. The installed version makes the notice, so you see
+the button from the first release after the update that brings it. A warning
+about a release that failed a check has no button.
 
 The first look runs within an hour after the timer starts, and makes the
 directories that `/update` needs. To have it at once, run

@@ -871,11 +871,16 @@ button is the fixed `update`. The checks of the chat, the message ID, the
 edit, the text and `expires` (7 days) are those of a drift notice. The
 person must be an approver with `update = true`, as for `/update`. Then the
 listener writes the request of `/update`, and nothing from the message,
-edits the notice ("Update asked …", no button), and forgets it. These taps
-write nothing:
+edits the notice ("Update asked …", no button), and forgets it. The edited
+notice ends with "If no question comes, send /update.": root can drop the
+request because of its limit (section 15), and the button is used up then.
+These taps write nothing:
 
 - of somebody who is no approver, or in another chat: "This question is
   closed.";
+- on a host that updates pullgate outside the listener (`no_update`, section
+  30), where the button can be from before: "/update is not supported here.
+  Update pullgate on the host with the release installer.";
 - of an approver without `update = true`: the answer says why, and the
   button stays for the others;
 - a second tap, a tap after `expires`, on an older notice, or on a message
@@ -2057,8 +2062,10 @@ and asks the question below. The button names no version. So a tap on an old
 notice does no harm: root asks about the release that is the newest then,
 or says that there is none.
 
-- The button works once, for 7 days. That is longer than for a drift notice
-  (24 hours), because the notice of a normal release comes only once.
+- The button works once on each channel, for 7 days. That is longer than for
+  a drift notice (24 hours), because the notice of a normal release comes
+  only once. A newer notice of a release ends the button of the older one:
+  so the button of a security release works until its next daily notice.
   `/update` always works, and the text of the notice still says so.
 - Root gives the button (`expires`) only when it could take the request: a
   channel that gets the notice has an approver with `update = true`, and
@@ -5445,12 +5452,15 @@ private_chats = true          # instead of chat_id
   these, the listener keeps in memory who got the file, not in its state.
   So after a restart in that time, a chat can get a notice, a reply or a
   drift notice (with a new button) a second time: a second copy is better
-  than a lost one, and the button only makes a request, which root checks
-  by its own drift record. Without a restart, a drift notice that was
-  tapped in one chat before another chat got its copy is not sent there
-  (one tap per notice). The later messages of that instance wait in this
-  time, for every approver, so that their order stays; the messages of
-  other instances do not wait.
+  than a lost one, and the button only makes a request, which root checks:
+  a re-apply by its own drift record (section 25); a reboot and an update by
+  the approver and the limits of `/reboot` (section 33) and `/update`
+  (section 15). Then root asks the normal question. For an update it first
+  looks for the newest release and checks it. Without a restart, a notice
+  with a button that was tapped in one chat before another chat got its copy
+  is not sent there (one tap per notice). The later messages of that instance
+  wait in this time, for every approver, so that their order stays; the
+  messages of other instances do not wait.
 - **A switch from `chat_id`.** A question or a drift notice that was
   sent to the old chat has no copies: it can no longer be tapped or
   edited (fail closed). Ask again with `pullgate status NAME
