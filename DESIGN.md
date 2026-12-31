@@ -1846,7 +1846,12 @@ Several instances share one listener when they share one bot: two
 
 All processes log with `log/slog` to stderr; the units set
 `SyslogIdentifier=pullgate`, so each step is in the journal. The bot token,
-the deploy key and the code never appear in a log line or an error.
+the deploy key and the code never appear in a log line or an error. An owner
+may paste a secret into a config by mistake: an error for `token_file`,
+`secret_file` or `deploy_key` that is no full path never shows the value,
+and an error of the TOML decoder shows the line and the key name, not a
+quoted value or a long number. pullgate cannot see that a text that starts
+with `/` is a secret.
 
 ## 14. Tests
 

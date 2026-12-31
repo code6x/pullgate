@@ -96,7 +96,7 @@ func (o *Options) writeAddedInstances(gid int, entries map[string]string) error 
 	}
 	var t map[string]any
 	if _, err := toml.Decode(string(b), &t); err != nil {
-		return fmt.Errorf("%s: %w", p, err)
+		return fmt.Errorf("%s: %w", p, config.TOMLError(err))
 	}
 	names := slices.Clone(l.Instances)
 	for _, in := range o.Instances {

@@ -163,7 +163,7 @@ func (o *Options) checkUser(name string) (string, error) {
 		} `toml:"commands"`
 	}
 	if err := toml.Unmarshal(b, &c); err != nil {
-		return "", fmt.Errorf("%s: %w. Fix: correct the TOML, or move the file away so bootstrap writes a new one", o.instanceConfig(name), err)
+		return "", fmt.Errorf("%s: %w. Fix: correct the TOML, or move the file away so bootstrap writes a new one", o.instanceConfig(name), config.TOMLError(err))
 	}
 	if c.Commands.CheckUser == "" {
 		return "pullgate-check", nil // the default of the config

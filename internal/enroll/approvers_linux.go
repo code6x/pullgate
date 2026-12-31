@@ -441,7 +441,7 @@ func (r *Remove) checkInstances() error {
 			Approvers []string `toml:"approvers"`
 		}
 		if _, err := toml.DecodeFile(p, &c); err != nil {
-			return fmt.Errorf("read the approvers of the instance %s in %s: %w. Nothing was written. Fix: check the file, then run this again", n, p, err)
+			return fmt.Errorf("read the approvers of the instance %s in %s: %w. Nothing was written. Fix: check the file, then run this again", n, p, config.TOMLError(err))
 		}
 		if slices.Contains(c.Approvers, r.Name) {
 			return fmt.Errorf("the instance %s names %s in approvers (%s). Nothing was written. Fix: remove %q from approvers in %s first", n, r.Name, p, r.Name, p)
@@ -533,7 +533,7 @@ func cut(text string, drop func(header string, t map[string]any) (bool, error)) 
 		if header == "[[approver]]" || header == "[[passkey]]" {
 			var doc map[string][]map[string]any
 			if _, err := toml.Decode(strings.Join(lines[i:end], ""), &doc); err != nil {
-				return "", 0, fmt.Errorf("read the table at line %d: %w", i+1, err)
+				return "", 0, fmt.Errorf("read the table at line %d: %w", i+1, config.TOMLError(err))
 			}
 			key := strings.Trim(header, "[]")
 			if len(doc[key]) != 1 || len(doc) != 1 {

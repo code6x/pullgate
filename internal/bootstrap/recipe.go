@@ -403,7 +403,7 @@ func limitsOf(path string) (map[string]any, string, error) {
 		Limits map[string]any `toml:"limits"`
 	}
 	if err := toml.Unmarshal(b, &c); err != nil {
-		return nil, "", err
+		return nil, "", config.TOMLError(err)
 	}
 	return c.Limits, owned.Hash(b), nil
 }

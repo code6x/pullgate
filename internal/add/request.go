@@ -146,6 +146,9 @@ func Parse(what string, b []byte) (*Request, error) {
 	}
 	for key, p := range map[string]string{"deploy_key": r.DeployKey, "known_hosts": r.KnownHosts} {
 		if p != "" && (!filepath.IsAbs(p) || filepath.Clean(p) != p) {
+			if key == "deploy_key" {
+				return bad(key, config.NotASecretPath+". Fix: give the full path of a file of root")
+			}
 			return bad(key, "%q is not a clean absolute path. Fix: give the full path of a file of root", p)
 		}
 	}

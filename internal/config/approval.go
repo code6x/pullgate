@@ -226,7 +226,7 @@ func (c *Listener) normalizeChannels() error {
 			return fmt.Errorf("%s, plugin: %q does not run on Windows: the agent has only the Telegram channel built in. Fix: use %q", key, ch.Plugin, ChannelTelegram)
 		}
 		if s := ch.SecretFile; s != "" && (!filepath.IsAbs(s) || filepath.Clean(s) != s) {
-			return fmt.Errorf("%s, secret_file: %q is not a clean absolute path", key, s)
+			return fmt.Errorf("%s, secret_file: %s. Fix: give the full path of a file of the channel's user, or remove the key", key, NotASecretPath)
 		}
 		b, err := json.Marshal(ch.Settings)
 		if err != nil {

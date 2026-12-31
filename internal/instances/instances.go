@@ -237,7 +237,7 @@ func HostView(h Host, cfg *config.Instance, uid uint32) (*View, error) {
 				} `toml:"repo"`
 			}
 			if _, err := toml.DecodeFile(filepath.Join(etcDir, n), &c); err != nil {
-				return nil, fmt.Errorf("%s cannot be read: %w. Fix: correct it or move it away; until then the manager adds nothing", filepath.Join(etcDir, n), err)
+				return nil, fmt.Errorf("%s cannot be read: %w. Fix: correct it or move it away; until then the manager adds nothing", filepath.Join(etcDir, n), config.TOMLError(err))
 			}
 			if c.Repo.Dir != "" {
 				v.Folders[base] = c.Repo.Dir
