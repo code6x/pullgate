@@ -32,7 +32,7 @@ func DistinctChannels(l *config.Listener, checks []string, lookup func(string) (
 		for _, c := range checks {
 			cuid, cgid, err := r.lookup(c)
 			if err != nil {
-				return fmt.Errorf("the check user %s cannot be looked up: %w. Fix: make the user, or fix check_user", c, err)
+				return fmt.Errorf("the check user %s cannot be looked up: %w. %s", c, err, fixUser(err, "make the user, or fix check_user"))
 			}
 			if cuid == uid || cgid == gid {
 				return fmt.Errorf("%s: the user of the channel %s is, or shares a uid or group with, the check user %s: a check runs code of a commit before the tap, and could write decisions. Fix: give the check its own user", l.Path, ch.Name, c)

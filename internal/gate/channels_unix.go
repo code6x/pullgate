@@ -89,7 +89,7 @@ func (e *Env) UseChannels(l *config.Listener) error {
 				for _, c := range checks {
 					co, err := resolveOwners(c)
 					if err != nil {
-						return fmt.Errorf("the check user %s cannot be looked up: %w. Fix: make the user, or fix check_user", c, err)
+						return fmt.Errorf("the check user %s cannot be looked up: %w", c, err)
 					}
 					for _, b := range chs {
 						if b.Owners.ListenerUID == co.ListenerUID || b.Owners.ListenerGID == co.ListenerGID {
