@@ -384,6 +384,11 @@ func one(t *testing.T, ms []spool.Message, kind string, want ...string) spool.Me
 	if len(ms) != 1 || ms[0].Kind != kind {
 		t.Fatalf("want one %s message, got %+v", kind, ms)
 	}
+	// Of all notices, only that of a release that can be installed has a
+	// button (code6x/pullgate#307).
+	if button := !ms[0].Expires.IsZero(); kind == spool.KindNotice && button != strings.Contains(ms[0].Text, "Send <code>/update</code> to install it.") {
+		t.Fatalf("a button: %v, on the notice:\n%s", button, ms[0].Text)
+	}
 	for _, w := range want {
 		if !strings.Contains(ms[0].Text, w) {
 			t.Fatalf("the %s must hold %q:\n%s", kind, w, ms[0].Text)

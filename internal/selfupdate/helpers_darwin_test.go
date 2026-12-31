@@ -127,7 +127,8 @@ func TestNoGH(t *testing.T) {
 					t.Fatalf("%d messages, %v; want %d", len(files), err, messages)
 				}
 				for _, f := range files {
-					if m := f.Message; m.Kind != spool.KindNotice || !strings.Contains(m.Text, tc.want) || !strings.Contains(m.Text, "<code>0.3.0</code> is out") ||
+					// No button: /update does not install here.
+					if m := f.Message; m.Kind != spool.KindNotice || !m.Expires.IsZero() || !strings.Contains(m.Text, tc.want) || !strings.Contains(m.Text, "<code>0.3.0</code> is out") ||
 						(tc.not != "" && strings.Contains(m.Text, tc.not)) {
 						t.Fatalf("the notice: %s", m.Text)
 					}
