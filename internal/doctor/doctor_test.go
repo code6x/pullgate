@@ -1053,6 +1053,11 @@ func TestNotInInstances(t *testing.T) {
 			if strings.Contains(out, "instance other: approvals") {
 				t.Errorf("doctor names channels for it:\n%s", out)
 			}
+			// It applies as root, so the last line says that it was not checked.
+			end := "Not checked: other, in auto mode and not in " + f.o.Listener + ". To check them: pullgate doctor other.\n"
+			if skipped := strings.HasSuffix(out, end); skipped != (c.name == "auto") {
+				t.Errorf("the last line says that other was not checked: %v\n%s", skipped, out)
+			}
 		})
 	}
 	f := newFix(t)

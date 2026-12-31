@@ -38,6 +38,13 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 	if err != nil {
 		return err
 	}
+	// What --resume and --ask-again say. A run of an instance that asks, and
+	// that no channel serves, stops before it asks (Run).
+	resumed, again := "A new commit, or --ask-again, asks again.", "The next run asks again."
+	if e.unserved && e.Cfg.Mode == config.ModeAsk {
+		again = "It is not asked again now: " + e.notListed() + "."
+		resumed = "Nothing is asked now: " + e.notListed() + "."
+	}
 	changed := false
 	var closed *state.Question
 	var cut *state.InProgress
@@ -62,7 +69,7 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 			if e.Cfg.Mode == config.ModeAuto {
 				_, _ = fmt.Fprintln(w, "The broken state is ended. The instance is in auto mode, so a new commit is applied with no question.")
 			} else {
-				_, _ = fmt.Fprintln(w, "The broken state is ended. A new commit, or --ask-again, asks again.")
+				_, _ = fmt.Fprintln(w, "The broken state is ended. "+resumed)
 			}
 		}
 	}
@@ -88,8 +95,8 @@ func (e *Env) Status(w io.Writer, f StatusFlags) error {
 	if closed != nil && !closed.Auto {
 		// After the save: the listener forgets the code only when root
 		// has forgotten it too.
-		e.edit(closed.ID, "This question for "+code(closed.SHA)+" is closed: the owner ran --ask-again. The next run asks again.")
-		_, _ = fmt.Fprintf(w, "The open question %d for %s is closed. The next run asks again.\n", closed.ID, closed.SHA)
+		e.edit(closed.ID, "This question for "+code(closed.SHA)+" is closed: the owner ran --ask-again. "+again)
+		_, _ = fmt.Fprintf(w, "The open question %d for %s is closed. %s\n", closed.ID, closed.SHA, again)
 	}
 	summarySteps(w, e.statusText(w, st))
 	return nil

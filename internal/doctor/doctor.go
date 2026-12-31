@@ -186,7 +186,7 @@ func Run(ctx context.Context, o *Options) int {
 		}
 		d.passkeys(lc)
 	}
-	names := []string{}
+	names, unchecked := []string{}, []string{}
 	only := o.Names
 	if o.Name != "" {
 		only = []string{o.Name}
@@ -207,8 +207,8 @@ func Run(ctx context.Context, o *Options) int {
 			d.problem("listener config", "the instances of the host cannot be listed: "+err.Error()+". Fix: check "+o.ConfigDir)
 		}
 		for _, n := range all {
-			if !slices.Contains(names, n) {
-				d.unlisted(n, false)
+			if !slices.Contains(names, n) && d.unlisted(n, false) {
+				unchecked = append(unchecked, n)
 			}
 		}
 	case d.noBot:
@@ -256,11 +256,14 @@ func Run(ctx context.Context, o *Options) int {
 			d.note("deploy key", k+" is shared by the instances "+strings.Join(users, ", ")+". A new key for one of them breaks all of them at once: change the key in each config and on the git host together")
 		}
 	}
-	if d.problems == 0 {
-		_, _ = fmt.Fprintln(o.Out, "All checks passed.")
-	} else {
-		_, _ = fmt.Fprintf(o.Out, "%d problem(s). Fix them as each line says, then run pullgate doctor again.\n", d.problems)
+	end := "All checks passed"
+	if d.problems > 0 {
+		end = fmt.Sprintf("%d problem(s). Fix them as each line says, then run pullgate doctor again", d.problems)
 	}
+	if len(unchecked) > 0 {
+		end += ". Not checked: " + strings.Join(unchecked, ", ") + ", in auto mode and not in " + o.Listener + ". To check them: pullgate doctor " + strings.Join(unchecked, ", pullgate doctor ")
+	}
+	_, _ = fmt.Fprintln(o.Out, end+".")
 	return d.problems
 }
 
@@ -315,8 +318,9 @@ func (d *doc) noListener(ctx context.Context) {
 // unlisted says what holds for the instance name, which listener.toml does
 // not list: no channel serves it (DESIGN.md section 13). One that asks can
 // never apply; that is a problem only when doctor was asked about it (named),
-// as its config may be a file that nothing runs.
-func (d *doc) unlisted(name string, named bool) {
+// as its config may be a file that nothing runs. auto is true for one that may
+// apply all the same.
+func (d *doc) unlisted(name string, named bool) (auto bool) {
 	o := d.o
 	text := o.Listener + " does not list the instance " + name + ", so no channel serves it. Its messages go to the journal (journalctl -t pullgate shows them)"
 	fix := "add it to instances, run pullgate listener accept, then restart the channel units"
@@ -324,6 +328,7 @@ func (d *doc) unlisted(name string, named bool) {
 	switch {
 	case err == nil && c.Mode == config.ModeAuto:
 		d.note("listener config", text+". It is in auto mode, so it works without a channel. To get its messages: "+fix)
+		return true
 	case err == nil && c.Mode == config.ModeOff:
 		d.note("listener config", text+". It is off")
 	case named:
@@ -333,6 +338,7 @@ func (d *doc) unlisted(name string, named bool) {
 	default:
 		d.note("listener config", text+", and nobody can approve, so it applies nothing. If it should run: "+fix)
 	}
+	return false
 }
 
 // units checks that the units of this version are installed, enabled

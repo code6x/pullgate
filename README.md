@@ -1586,11 +1586,17 @@ an instance that nobody hears of: leave it out of `instances` in
 - in `mode = "auto"` it works. Its messages go to the journal, where everyone
   who may read the journal reads them (`journalctl -t pullgate`);
 - in `mode = "ask"` nobody can approve. It applies nothing, and each run fails
-  with an error that says how to fix it;
+  with an error that says how to fix it: add it to `instances`, or set `mode =
+  "off"`;
 - no tap and no command counts for it. To pause it: `sudo pullgate status NAME
   --pause`. After a failed rollback, look at the host, then run `sudo pullgate
   status NAME --resume`;
-- `pullgate doctor` has a note for it.
+- `pullgate doctor` has a note for it, but does not check it. `sudo pullgate
+  doctor NAME` does.
+
+A folder with the config of a host (`pullgate config check`, `bootstrap
+--from-repo` and the config instance) cannot have such an instance: each
+`NAME.toml` there must be in `instances`.
 
 You can add it later: put it in `instances`, run `sudo pullgate listener
 accept`, and restart the channel units (above). You get the messages from then

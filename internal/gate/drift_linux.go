@@ -226,7 +226,7 @@ func (e *Env) driftResult(rec *state.Drift, prev, applied, out string, exit int,
 			e.Log.Info("the same drift as the last notice; no new notice")
 			return DriftFound
 		}
-		body := "⚠ Drift: the host differs from the applied commit " + code(applied) + ".\n"
+		body := driftFound + code(applied) + ".\n"
 		if o := message.Output(text, DriftLines); o != "" {
 			body += o + "\n"
 		}

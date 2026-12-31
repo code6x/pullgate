@@ -101,8 +101,9 @@ const cmdPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 // production default.
 type Runner struct {
 	Cfg *config.HostCheck // nil: no host check
-	// Instances are the instances of listener.toml: a timer run takes
-	// the lock of each, so it never runs during an apply.
+	// Instances are every instance config of the host and the instances
+	// of listener.toml, also twice: a timer run takes the lock of each, so
+	// it never runs during an apply.
 	Instances []string
 	// Approver is the name of the approver id of the first channel, which
 	// gets the notices of the host check. nil refuses every /host.
@@ -272,7 +273,7 @@ func (r *Runner) instanceLocks() ([]*os.File, string) {
 	seen := map[string]bool{}
 	for _, n := range r.Instances {
 		if seen[n] {
-			continue // listed twice in listener.toml: its lock is held already
+			continue // its lock is held already
 		}
 		seen[n] = true
 		sd := state.Dir{Path: filepath.Join(r.StateBase, n)}

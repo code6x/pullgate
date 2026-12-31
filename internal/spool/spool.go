@@ -763,12 +763,19 @@ func (d Dirs) Drop() (inbox, checks int, err error) {
 	return inbox, checks, errors.Join(ierr, cerr)
 }
 
-// DropOutbox removes every file of the outbox (root): of an instance that no
-// channel serves, so nobody reads them. texts are the texts of the messages
-// that root (uid) wrote, in name order. The listener user can write in this
-// folder too: other files are removed unread, and bad counts them.
-func (d Dirs) DropOutbox(uid int) (texts []string, bad int, err error) {
-	root, err := openSpoolRoot(d.Outbox())
+// Dropped is what DropOutbox shows of a message that it removed: never its
+// code or its signing link.
+type Dropped struct{ Kind, Text string }
+
+// DropOutbox removes the files of the outbox (root) that a channel would read:
+// of an instance that no channel serves. So a name that starts with "." stays,
+// as no channel reads it. It gives back the messages that root (uid) wrote, in
+// name order. The listener user can write in this folder too: other files are
+// removed unread, and bad counts them.
+// Nothing is removed when another user can write a folder above the outbox, or
+// when the outbox is not a real folder in the folder of the instance.
+func (d Dirs) DropOutbox(uid uint32) (msgs []Dropped, bad int, err error) {
+	root, err := d.openOutbox(uid)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, 0, nil
@@ -776,6 +783,29 @@ func (d Dirs) DropOutbox(uid int) (texts []string, bad int, err error) {
 		return nil, 0, fmt.Errorf("open %s: %w", d.Outbox(), err)
 	}
 	defer func() { _ = root.Close() }()
+	return d.emptyOutbox(root, int(uid))
+}
+
+// openOutbox opens the outbox through the folder of the instance, which only
+// root can write, so nobody can put a link in its place after the look.
+func (d Dirs) openOutbox(uid uint32) (*os.Root, error) {
+	if err := checkParents(d.inst(), uid); err != nil {
+		return nil, err
+	}
+	inst, err := openSpoolRoot(d.inst())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = inst.Close() }()
+	if fi, err := inst.Lstat("outbox"); err != nil {
+		return nil, err
+	} else if !fi.IsDir() {
+		return nil, errors.New("it is not a folder, but a link or a file. Fix: look at it, then remove it as root")
+	}
+	return inst.OpenRoot("outbox")
+}
+
+func (d Dirs) emptyOutbox(root *os.Root, uid int) (msgs []Dropped, bad int, err error) {
 	names, err := list(root)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read %s: %w", d.Outbox(), err)
@@ -797,9 +827,9 @@ func (d Dirs) DropOutbox(uid int) (texts []string, bad int, err error) {
 			bad++
 			continue
 		}
-		texts = append(texts, m.Text)
+		msgs = append(msgs, Dropped{m.Kind, m.Text})
 	}
-	return texts, bad, errors.Join(errs...)
+	return msgs, bad, errors.Join(errs...)
 }
 
 func dropFiles(dir string) (int, error) {

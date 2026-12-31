@@ -318,7 +318,7 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	}
 	if e.unserved && e.Cfg.Mode == config.ModeAsk {
 		// Nobody could answer: it stops before the fetch and the check.
-		return "", errors.New(e.notListed())
+		return "", errors.New(e.notListed() + ". If the instance should not run, set mode = \"off\" in " + e.Cfg.Path)
 	}
 	if e.Cfg.Promotion == nil {
 		st.Promotion = nil // the block was removed: an older pullgate can read the state

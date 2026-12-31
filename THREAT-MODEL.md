@@ -2078,8 +2078,10 @@ channel-telegram.
   journal reads its messages, as above. Root also moves what waits in its
   outbox to the journal. The listener user can write in that folder, so root
   shows only the text of files that root owns, reads them with `O_NOFOLLOW` and
-  a limit of 64 KiB, and removes all others unread. The code of a question and
-  the signing link are never shown.
+  a limit of 64 KiB, and removes all others unread. It opens the outbox inside
+  the folder of the instance, which only root can write, and removes nothing
+  when a link is in its place. The code of a question and the signing link are
+  never shown.
 - **A planted passkey.** A key enrolled through a channel or a page could
   be the attacker's (like a planted owner ID, T21). Enrollment is only
   `pullgate approver add` as root on the host: root makes a fresh
