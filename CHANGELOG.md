@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.22.1](https://github.com/code6x/pullgate/compare/v0.22.0...v0.22.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* a repo url with a password is refused and never shown ([#318](https://github.com/code6x/pullgate/issues/318)) ([5a6190e](https://github.com/code6x/pullgate/commit/5a6190e7ebec4d716fde9454d7cf9cf64ec25be1))
+* no error shows a secret that was pasted into a config ([#316](https://github.com/code6x/pullgate/issues/316)) ([426b811](https://github.com/code6x/pullgate/commit/426b8110c18ef755772917c9cc79effaf355fee5))
+* refuse a user or group ID that is out of range ([#315](https://github.com/code6x/pullgate/issues/315)) ([915902f](https://github.com/code6x/pullgate/commit/915902f9cecc3c7d170effc44c73cb6265e3699f))
+
 ## [0.22.0](https://github.com/code6x/pullgate/compare/v0.21.2...v0.22.0) (2026-12-31)
 
 
