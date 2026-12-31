@@ -404,6 +404,28 @@ func (o *Options) checkNew(name string) error {
 	return nil
 }
 
+// checkKept checks each NAME.toml that is there already, before anything is
+// asked or written: it is kept, so it must be good and fit this run, and the
+// files that it names for git must be there.
+func (o *Options) checkKept() error {
+	for _, in := range o.Instances {
+		if _, err := os.Lstat(o.instanceConfig(in.Name)); errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		c, err := config.Load(o.EtcDir, in.Name, uint32(os.Geteuid())) //nolint:gosec // a uid fits in uint32
+		if err != nil {
+			return fmt.Errorf("--instance %s: %w. Nothing was written", in.Name, err)
+		}
+		if err := keptMatches(in, c); err != nil {
+			return err
+		}
+		if err := o.keptFiles(in, c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Run is one "pullgate bootstrap". With ReplaceSHA256, a failure after
 // the new config was written puts the old one back.
 func Run(ctx context.Context, o *Options) error {
@@ -431,6 +453,9 @@ func (o *Options) run(ctx context.Context) error {
 		}
 	}
 	if err := o.check(); err != nil {
+		return err
+	}
+	if err := o.checkKept(); err != nil {
 		return err
 	}
 	if err := o.checkHost(ctx); err != nil {
@@ -990,6 +1015,22 @@ func keptMatches(in Instance, c *config.Instance) error {
 		return fmt.Errorf("--instance %s: %s has another deploy key than the --deploy-key %q of this run. A kept config keeps its key. Fix: give the same --deploy-key, or move %s away", in.Name, c.Path, in.DeployKey, c.Path)
 	}
 	return nil
+}
+
+// keptFiles refuses a kept config whose deploy key or known hosts file git
+// cannot use. Bootstrap makes neither for a config that is there, so git could
+// never read the repo, and the wait for the owner to add the key would have no
+// key to show (code6x/pullgate#321).
+func (o *Options) keptFiles(in Instance, c *config.Instance) error {
+	err := c.CheckGitFiles(uint32(os.Geteuid())) //nolint:gosec // a uid fits in uint32
+	if err == nil {
+		return nil
+	}
+	flags := ""
+	if in.Apply == "" && o.Recipe == "" && !o.Manager {
+		flags = " with --apply PROGRAM"
+	}
+	return fmt.Errorf("--instance %s: %w. Bootstrap makes no deploy key and no known hosts file for a config that is there. Nothing was written. Fix: move %s away and run bootstrap again%s: it makes both files and a new config, and then you put your settings into that config. Or make the two files by hand, for root only", in.Name, err, c.Path, flags)
 }
 
 // waitRemote waits until git ls-remote can read the branch: the owner

@@ -1056,20 +1056,39 @@ func (c *Instance) decode(b []byte) error {
 	return validateKeys(c, md)
 }
 
+// CheckGitFiles checks the deploy key and the known hosts file of an ssh
+// repo. A local repo needs none, and what its config says there is not used.
+func (c *Instance) CheckGitFiles(uid uint32) error {
+	if local, _ := gitx.LocalPath(c.Repo.URL); local != "" {
+		return nil
+	}
+	if c.Repo.DeployKey == "" || c.Repo.KnownHosts == "" {
+		return c.errf("[repo]", "an ssh url needs deploy_key and known_hosts. Fix: set both")
+	}
+	for _, f := range []struct {
+		key, path, end string
+		private        bool
+	}{
+		{"deploy_key", c.Repo.DeployKey, "key", true},
+		{"known_hosts", c.Repo.KnownHosts, "known_hosts", false},
+	} {
+		// The rule of the fetch, so it stops nothing that works. The error
+		// never has the value: an owner may paste the secret itself there.
+		if !gitx.SafePath(f.path) {
+			return c.errf("[repo] "+f.key, "it is not an absolute path that git can use (the content of the file here is a mistake). Fix: use a path like \"/etc/pullgate/%s.%s\", with no space and no special character", c.Name, f.end)
+		}
+		if err := checkFile(f.path, uid, f.private); err != nil {
+			return c.errf("[repo] "+f.key, "%v", err)
+		}
+	}
+	return nil
+}
+
 // CheckGateFiles checks the deploy key, the known hosts file and the
 // program of each command (DESIGN.md section 4).
 func (c *Instance) CheckGateFiles(uid uint32) error {
-	local, _ := gitx.LocalPath(c.Repo.URL)
-	if local == "" {
-		if c.Repo.DeployKey == "" || c.Repo.KnownHosts == "" {
-			return c.errf("[repo]", "an ssh url needs deploy_key and known_hosts. Fix: set both")
-		}
-		if err := checkFile(c.Repo.DeployKey, uid, true); err != nil {
-			return c.errf("[repo] deploy_key", "%v", err)
-		}
-		if err := checkFile(c.Repo.KnownHosts, uid, false); err != nil {
-			return c.errf("[repo] known_hosts", "%v", err)
-		}
+	if err := c.CheckGitFiles(uid); err != nil {
+		return err
 	}
 	for key, argv := range map[string][]string{"check": c.Commands.Check, "summary": c.Commands.Summary, "apply": c.Commands.Apply, "health": c.Commands.Health, "drift": c.Commands.Drift, "reboot": c.Commands.Reboot} {
 		if len(argv) == 0 {
