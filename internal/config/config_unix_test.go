@@ -170,6 +170,47 @@ func TestGateFiles(t *testing.T) {
 	}
 }
 
+// The paths of the two files for git: the rule of the fetch, and no more. A
+// path that worked must not stop a gate after an update.
+func TestGitFilePaths(t *testing.T) {
+	d := testgit.PrivateDir(t)
+	for _, n := range []string{"k", "kh", "a b"} {
+		if err := os.WriteFile(filepath.Join(d, n), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k, kh := d+"/k", d+"/kh"
+	for _, c := range []struct {
+		name, url, key, hosts string
+		want                  string // in the error; "" is no error
+	}{
+		{"good", "ssh://h/x", k, kh, ""},
+		{"two slashes", "ssh://h/x", d + "//k", d + "/./kh", ""},
+		{"a local repo uses neither", "/srv/x.git", "pasted-secret", "pasted-secret", ""},
+		{"no key", "ssh://h/x", "", kh, "needs deploy_key and known_hosts"},
+		{"no known hosts", "ssh://h/x", k, "", "needs deploy_key and known_hosts"},
+		{"a secret for the key", "ssh://h/x", "pasted-secret", kh, "[repo] deploy_key"},
+		{"a secret for the known hosts", "ssh://h/x", k, "pasted-secret", "[repo] known_hosts"},
+		{"a key with a space", "ssh://h/x", d + "/a b", kh, "no space"},
+		{"known hosts with a space", "ssh://h/x", k, d + "/a b", "no space"},
+		{"a key that is not there", "ssh://h/x", d + "/none", kh, "no such file"},
+		{"known hosts that are not there", "ssh://h/x", k, d + "/none", "no such file"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			in := &Instance{Name: "x", Path: "x.toml", Repo: Repo{URL: c.url, DeployKey: c.key, KnownHosts: c.hosts}}
+			err := in.CheckGitFiles(uid())
+			switch {
+			case c.want == "" && err != nil:
+				t.Fatal(err)
+			case c.want != "" && (err == nil || !strings.Contains(err.Error(), c.want)):
+				t.Fatalf("got %v, want %q", err, c.want)
+			case err != nil && strings.Contains(err.Error(), "pasted-secret"):
+				t.Fatal("the error shows the value")
+			}
+		})
+	}
+}
+
 func TestListener(t *testing.T) {
 	d := testgit.PrivateDir(t)
 	tok := filepath.Join(d, "token")

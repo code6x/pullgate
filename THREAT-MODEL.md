@@ -627,7 +627,9 @@ regular file is refused. Root never runs anything else from the tarball.
 *Attack.* A local user can write the config, the deploy key, the known
 hosts file, the program of a command, or a directory above one of them.
 
-*Defense.* pullgate refuses to start then (DESIGN.md section 4). A local
+*Defense.* pullgate refuses to start then (DESIGN.md section 4).
+`pullgate bootstrap` makes the same check of the two files for git of a
+config that is there already, before it asks for the token (section 17). A local
 repo URL must pass the same check as the clone, because root runs
 `git-upload-pack` in it. The listener checks its own config and token file.
 `pullgate doctor` runs the same checks on demand, and also reads back the

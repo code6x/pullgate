@@ -175,7 +175,10 @@ word) of a command is a symlink, is not owned by root, or can be written by
 group or others; or when a directory above one of them fails the check of
 section 6. A symlink on the way to a program (such as `/bin -> usr/bin`)
 is allowed only when it is owned by root and the directory that holds it
-passes the check too. The deploy key must also not be readable by group or others. The
+passes the check too. The deploy key must also not be readable by group or others.
+For an ssh URL, the path of the deploy key and of the known hosts file must
+be an absolute path that git can use (on Linux and macOS with only
+`A-Za-z0-9._/-` and no `..`); the error does not show it. The
 listener checks `listener.toml` and its token file the same way (the token
 file must be owned by the listener user). In tests, "root" means the user
 that runs the test.
@@ -1850,7 +1853,7 @@ All processes log with `log/slog` to stderr; the units set
 `SyslogIdentifier=pullgate`, so each step is in the journal. The bot token,
 the deploy key and the code never appear in a log line or an error. An owner
 may paste a secret into a config by mistake: an error for `token_file`,
-`secret_file` or `deploy_key` that is no full path never shows the value,
+`secret_file`, `deploy_key` or `known_hosts` that is no full path never shows the value,
 nor does the error for a `[repo] url` that is not allowed (also an ssh URL
 with a password), and an error of the TOML decoder shows the line and the
 key name, not a quoted value or a long number. pullgate cannot see that a
@@ -2562,6 +2565,11 @@ of `--apply` (section 20).
    18, "git and systemd"). A systemd version that cannot be read does
    not stop it here: doctor calls it a problem in step 5, and then no unit
    is enabled. `pullgate add` makes these checks before its question.
+   A `NAME.toml` that is there is read here too: it must be good and fit
+   the flags of this run, and for an ssh URL the files of its `deploy_key`
+   and `known_hosts` must pass the checks of section 4. Bootstrap makes
+   neither for a kept config (step 4), so without them it would wait for a
+   key that nobody can add (code6x/pullgate#321).
    **Then the setup:** the base directories (below), then the listener
    user `pullgate` and the check user of
    each instance (`check_user` of an existing `NAME.toml`, else

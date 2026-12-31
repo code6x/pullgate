@@ -201,7 +201,10 @@ pullgate bootstrap --instance config-repo --repo git@github.com:example/config-r
    (make it with `ssh-keyscan`, and compare the fingerprints). If
    `/etc/pullgate/NAME.toml` does not exist, it writes a minimal one with
    `--apply PROGRAM` (owner root, mode 0600); add `check`, `health` and
-   `watch` as the examples below show. Then it waits until `git ls-remote`
+   `watch` as the examples below show. **Do not write `NAME.toml` before
+   the first bootstrap:** a config that is there is kept, and then bootstrap
+   makes no key and no known hosts file. If one of them is not there, it stops
+   before it asks for anything, and says how to fix it. Then it waits until `git ls-remote`
    can read the branch; the line that says so shows the public key again.
    It also makes the state and the spool of each instance, as a run does.
 5. **Doctor, then the units.** It runs `pullgate doctor` (below). Only when
