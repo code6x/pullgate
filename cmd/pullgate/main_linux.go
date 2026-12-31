@@ -468,7 +468,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		// go on with no approvers, so every decision stays refused. So
 		// does a plain instance in auto mode on a host that never had a
 		// bot (config.NoBot): it asks nothing. A listener.toml that is
-		// there must be good.
+		// there must be good. When it does not list the instance, no channel
+		// serves it, and UseChannels takes its approvers away.
 		listener := filepath.Join(*configDir, "listener.toml")
 		lc, err := config.LoadListenerForUpdate(listener, euid)
 		switch {
@@ -484,9 +485,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 			env.NoBot = noBot
 			lc, err = nil, nil
 		}
-		if err == nil {
-			// The spool and the user of each channel.
-			err = env.UseChannels(lc)
+		if err == nil || lc != nil {
+			// The spool and the user of each channel, and whether one serves
+			// this instance: also with bad approvers, for the messages of
+			// drift and of the apply after a boot.
+			if cerr := env.UseChannels(lc); err == nil {
+				err = cerr
+			}
 		}
 		if err != nil {
 			env.Approval = nil

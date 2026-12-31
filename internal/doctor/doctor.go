@@ -196,11 +196,21 @@ func Run(ctx context.Context, o *Options) int {
 		names = append(names, only...)
 		for _, n := range only {
 			if lc != nil && !slices.Contains(lc.Instances, n) {
-				d.problem("listener config", o.Listener+" does not list the instance "+n+", so the listener sends none of its questions. Fix: add it to instances, or run pullgate bootstrap with every instance of the host")
+				d.unlisted(n, true)
 			}
 		}
 	case lc != nil:
 		names = lc.Instances
+		// A config that listener.toml does not list may run all the same.
+		all, err := config.InstanceNames(o.ConfigDir)
+		if err != nil {
+			d.problem("listener config", "the instances of the host cannot be listed: "+err.Error()+". Fix: check "+o.ConfigDir)
+		}
+		for _, n := range all {
+			if !slices.Contains(names, n) {
+				d.unlisted(n, false)
+			}
+		}
 	case d.noBot:
 		// No list says which ones run here: every config of the host. An
 		// error was a problem above.
@@ -300,6 +310,29 @@ func (d *doc) noListener(ctx context.Context) {
 	}
 	d.noBot = true
 	d.note("listener config", "there is no "+o.Listener+", so this host has no bot: nothing is asked. An instance in auto mode works, and its messages go to the journal")
+}
+
+// unlisted says what holds for the instance name, which listener.toml does
+// not list: no channel serves it (DESIGN.md section 13). One that asks can
+// never apply; that is a problem only when doctor was asked about it (named),
+// as its config may be a file that nothing runs.
+func (d *doc) unlisted(name string, named bool) {
+	o := d.o
+	text := o.Listener + " does not list the instance " + name + ", so no channel serves it. Its messages go to the journal (journalctl -t pullgate shows them)"
+	fix := "add it to instances, run pullgate listener accept, then restart the channel units"
+	c, err := config.Load(o.ConfigDir, name, o.UID)
+	switch {
+	case err == nil && c.Mode == config.ModeAuto:
+		d.note("listener config", text+". It is in auto mode, so it works without a channel. To get its messages: "+fix)
+	case err == nil && c.Mode == config.ModeOff:
+		d.note("listener config", text+". It is off")
+	case named:
+		d.problem("listener config", text+", and nobody can approve, so it applies nothing. Fix: "+fix+". Or run pullgate bootstrap with every instance of the host")
+	case err != nil:
+		d.note("listener config", text+". Its config is not valid: pullgate doctor "+name+" says why")
+	default:
+		d.note("listener config", text+", and nobody can approve, so it applies nothing. If it should run: "+fix)
+	}
 }
 
 // units checks that the units of this version are installed, enabled
@@ -701,7 +734,9 @@ func (d *doc) instance(ctx context.Context, name string, ow *spool.Owners) {
 			d.problem(what, err.Error())
 			return
 		}
-		d.ok(what, "approvals: level "+a.Level+", on the channels "+strings.Join(a.Channels, ", "))
+		if slices.Contains(d.lc.Instances, name) {
+			d.ok(what, "approvals: level "+a.Level+", on the channels "+strings.Join(a.Channels, ", "))
+		}
 	}
 	d.ok(what, cfg.Path+" is valid; its files, its programs and check_user "+cfg.Commands.CheckUser+" pass the checks")
 	d.checkSandbox(ctx, cfg, env)

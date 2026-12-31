@@ -90,8 +90,10 @@ type Env struct {
 	// it has private_chats = true: each gets the notices of the host check
 	// in their own chat. nil: one chat (UseChannels).
 	privateFirst []string
-	// unserved is true when listener.toml does not list this instance: no
-	// listener reads its outbox (UseChannels).
+	// unserved is true when a good listener.toml does not list this instance
+	// (UseChannels): no channel serves it. As with NoBot, its messages go to
+	// the journal and nobody can approve; leaveChannels cleans up. A
+	// listener.toml that cannot be read never sets it.
 	unserved bool
 	// batch holds the decisions that root read from every inbox in this
 	// apply, in the order it read them; loaded tells it read them.

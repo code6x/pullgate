@@ -75,7 +75,7 @@ func (e *Env) allowCommandOn(ch, cmd, approver string) string {
 // resumeHint says how to go on after a pause: /resume for a /pause, else
 // root.
 func (e *Env) resumeHint() string {
-	if e.Dir.ChannelPaused(e.UID) {
+	if !e.noChannel() && e.Dir.ChannelPaused(e.UID) {
 		return "Send <code>/resume " + e.Cfg.Name + "</code>"
 	}
 	return "Run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>"

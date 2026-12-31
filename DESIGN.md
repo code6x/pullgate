@@ -632,6 +632,28 @@ and the removal. The listener keeps in memory what it sent of a file that
 is still there, so no round sends it again, and one instance never holds
 back the messages of the others.
 
+**An instance that `listener.toml` does not list** in `instances`
+(code6x/pullgate#311). No channel reads its outbox, so root writes no message
+there: the text goes to the journal (section 13). What waits there already
+must not come in one burst when the instance is added to the list. So each
+`run` and `apply` of such an instance, also when it is paused, removes every
+file of its outboxes, under its lock. The text of each message that root wrote
+goes to the journal, never its code or its signing link; another file is
+removed unread. Root does the removal, not the listener: the listener cannot
+tell an old message of such an instance from one that waited while the network
+was down, and that one must still be sent.
+
+- Each question that was asked is closed, so a late tap finds no question. Its
+  commit is asked again when the instance is in the list. A drift notice that
+  was removed does not count as sent.
+- *The list changes while a start runs.* A start looks again under the lock
+  that `listener.toml` is the file that it read; else it is busy, and removes
+  and applies nothing. When the list changes after that look, the start ends as
+  it began. Added: its last messages are in the journal. Taken off: they wait
+  in the outbox, and the next start moves them to the journal.
+- Only a good `listener.toml` can say that an instance is not in the list. One
+  that is missing or broken stops the instance as before.
+
 **Receipts** (the listener writes, root reads and removes). For each
 outbox file it handled, the listener writes `receipts/NAME`, where NAME
 is the name of the outbox file: `sent\n` when the service of the channel took the message,
@@ -1678,6 +1700,16 @@ the summary" line, so that the message still fits.
   In the broken state (section 10) a fix forward always needs a tap, so there
   it waits until root looks at the host and runs `pullgate status NAME
   --resume`. `mode = "off"` works with no file too.
+  **An instance that is not in `instances`** of a good `listener.toml`
+  (Linux). The host has a bot, but no channel serves this instance. It is as on
+  a host with no bot: `run` and `apply` go on with no approvers, every decision
+  and command of a channel is refused, the messages go to the journal, and a
+  fix forward waits for root. What waits in its outbox is removed (section 8).
+  With `mode = "ask"` nobody can answer: each `run` stops with an error that
+  says how to fix it, before the fetch, and `apply` finds no question. What
+  `listener.toml` says is still checked: with `approvers` that name nobody,
+  `run` and `apply` stop (exit 78). On macOS and Windows the agent runs only the
+  instances in the list, so there nothing writes such messages.
   **`/check` on an `auto` instance** starts the run as the timer does, so a
   new commit is applied at once, without a tap. This is a choice: an auto
   instance applies every new commit within one timer period anyway, so
@@ -2649,7 +2681,10 @@ instance, else every instance of `listener.toml`. It changes nothing, but
 for one test file in each outbox, which it removes. A host with no
 `listener.toml` has no bot when section 13 says so and systemctl says that
 `pullgate-listen.service` is off. That is a `note`, and there doctor checks
-every config of the host. Else the missing file is a problem.
+every config of the host. Else the missing file is a problem. An instance
+config that a good `listener.toml` does not list gets a `note`: no channel
+serves it, and its messages go to the journal (section 13). With NAME and
+`mode = "ask"` that is a problem, as nobody can approve.
 
 `/doctor` from Telegram runs these checks too, without the ones that read
 a secret, and redacted (section 9).
@@ -4711,7 +4746,8 @@ channel and in the subset, and the level. Root puts the IDs of the
 instance's approvers into the question in the outbox, so the listener
 leaves a question open when someone else taps it. `run` and `apply` refuse
 an instance that nobody can approve (exit 78), except a plain one in `auto`
-or `off` mode on a host with no bot (section 13); `status` (so `--pause` and
+or `off` mode on a host with no bot, or one that `listener.toml` does not list
+(section 13); `status` (so `--pause` and
 `--resume`), `drift` and the apply after a boot go on, with every
 decision refused. A `listener.toml` that moved from the old keys to the
 form that doctor prints still matches the baseline of bootstrap.

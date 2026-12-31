@@ -96,9 +96,9 @@ func (e *Env) outChannels() []ChannelSpool {
 // the IDs of the instance's approvers on that channel: a channel with
 // private_chats sends it only to them (DESIGN.md section 30). first is
 // true when the message is in the outbox of the first channel of the host.
-// On a host with no bot the text goes to the journal.
+// When no channel serves the instance the text goes to the journal.
 func (e *Env) send(chs []ChannelSpool, m spool.Message, what string) (first bool) {
-	if e.NoBot != nil {
+	if e.noChannel() {
 		e.logText(m.Text)
 		return false
 	}
@@ -115,11 +115,73 @@ func (e *Env) send(chs []ChannelSpool, m spool.Message, what string) (first bool
 	return first
 }
 
-// logText writes the text of a message to the journal, on a host with no bot
-// (NoBot): nobody would read or remove a file in the outbox, and some
-// reasons are only in the message.
+// noChannel is true when no channel serves this instance: the host has no bot
+// (NoBot), or listener.toml does not list the instance (unserved).
+func (e *Env) noChannel() bool { return e.NoBot != nil || e.unserved }
+
+// logText writes the text of a message to the journal, when no channel serves
+// the instance (noChannel): nobody would read or remove a file in the outbox,
+// and some reasons are only in the message.
 func (e *Env) logText(text string) {
-	e.Log.Info("no bot sends this message", "text", message.Plain(text))
+	why := "no bot sends this message"
+	if e.unserved {
+		why = "no channel sends this message, as listener.toml does not list this instance"
+	}
+	e.Log.Info(why, "text", message.Plain(text))
+}
+
+// notListed says why nobody can approve an unserved instance, and the fix.
+func (e *Env) notListed() string {
+	return e.listener.Path + " does not list " + e.Cfg.Name + " in instances, so no channel serves it and nobody can approve. Fix: add it there, run pullgate listener accept, then systemctl restart pullgate-listen.service (and pullgate-channel@NAME.service of each other channel)"
+}
+
+// leaveChannels ends what an unserved instance still has in a channel, at
+// each run and apply (DESIGN.md section 8). The caller holds the lock and saw
+// that listener.toml is still the same (configChanged).
+//
+// It empties the outboxes, so that a channel never sends old messages when
+// the instance is added to the list; their texts go to the journal. It closes
+// every question that was asked, so that no tap on it counts; its commit is
+// asked again when the instance is in the list.
+func (e *Env) leaveChannels() error {
+	if !e.unserved {
+		return nil
+	}
+	resend := false
+	for _, c := range e.allChannels() {
+		texts, bad, err := c.Spool.DropOutbox(int(e.UID))
+		for _, t := range texts {
+			resend = true // it may be a drift notice
+			e.Log.Warn("removed a message from the outbox that no channel took, as listener.toml does not list this instance", "channel", c.Name, "text", message.Plain(t))
+		}
+		if bad > 0 {
+			e.Log.Warn("removed files from the outbox that are no message of root; they were not read", "channel", c.Name, "files", bad)
+		}
+		if err != nil {
+			e.Log.Error("the outbox cannot be emptied: a channel would send its old messages when listener.toml lists this instance", "channel", c.Name, "err", err)
+		}
+	}
+	st, err := e.Dir.Load()
+	if err != nil {
+		return err
+	}
+	n := len(st.Questions)
+	st.Questions = slices.DeleteFunc(st.Questions, func(q state.Question) bool {
+		if q.Auto {
+			return false // it went to no channel
+		}
+		e.Log.Warn("a question is closed: "+e.notListed(), "question", q.ID, "sha", q.SHA)
+		e.unmarkAsked(st, q.SHA)
+		resend = resend || q.Reapply
+		return true
+	})
+	if resend {
+		e.resendDrift()
+	}
+	if len(st.Questions) == n {
+		return nil
+	}
+	return e.Dir.Save(st)
 }
 
 // refuseChannels looks at the plugin of every channel again, under the

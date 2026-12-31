@@ -27,10 +27,15 @@ var resolveOwners = ResolveOwners
 // config of the host that cannot be read stops run and apply. A channel
 // whose plugin does not pass its checks (plugin.BadChannels) keeps its
 // place here, but it gets no message and decides nothing: run and apply
-// look again under the lock (refuseChannels).
+// look again under the lock (refuseChannels). An instance that l does not
+// list has no approvers: no channel serves it, so no decision and no command
+// of one counts.
 func (e *Env) UseChannels(l *config.Listener) error {
 	e.privateFirst = nil
 	e.unserved = l != nil && !slices.Contains(l.Instances, e.Cfg.Name)
+	if e.unserved {
+		e.Approval = nil
+	}
 	if l != nil && l.PrivateChats && len(l.Channels) > 0 {
 		for _, a := range l.Approvers {
 			if a.Channel == l.Channels[0].Name {

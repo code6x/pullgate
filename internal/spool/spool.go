@@ -763,6 +763,45 @@ func (d Dirs) Drop() (inbox, checks int, err error) {
 	return inbox, checks, errors.Join(ierr, cerr)
 }
 
+// DropOutbox removes every file of the outbox (root): of an instance that no
+// channel serves, so nobody reads them. texts are the texts of the messages
+// that root (uid) wrote, in name order. The listener user can write in this
+// folder too: other files are removed unread, and bad counts them.
+func (d Dirs) DropOutbox(uid int) (texts []string, bad int, err error) {
+	root, err := openSpoolRoot(d.Outbox())
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, 0, nil
+		}
+		return nil, 0, fmt.Errorf("open %s: %w", d.Outbox(), err)
+	}
+	defer func() { _ = root.Close() }()
+	names, err := list(root)
+	if err != nil {
+		return nil, 0, fmt.Errorf("read %s: %w", d.Outbox(), err)
+	}
+	var errs []error
+	for _, name := range names {
+		var m Message
+		b, rerr := readOne(root, name, MaxMessage, uid)
+		if rerr == nil {
+			dec := json.NewDecoder(bytes.NewReader(b))
+			dec.DisallowUnknownFields()
+			rerr = dec.Decode(&m)
+		}
+		if err := root.RemoveAll(name); err != nil {
+			errs = append(errs, fmt.Errorf("remove %s/%s: %w. Fix: remove it as root", d.Outbox(), name, err))
+			continue
+		}
+		if rerr != nil {
+			bad++
+			continue
+		}
+		texts = append(texts, m.Text)
+	}
+	return texts, bad, errors.Join(errs...)
+}
+
 func dropFiles(dir string) (int, error) {
 	root, err := openSpoolRoot(dir)
 	if err != nil {

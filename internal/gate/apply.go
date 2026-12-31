@@ -34,6 +34,9 @@ func (e *Env) Apply(ctx context.Context) (Result, error) {
 	if e.configChanged() {
 		return Busy, nil
 	}
+	if err := e.leaveChannels(); err != nil {
+		return "", err
+	}
 	if _, err := e.refuseChannels(); err != nil {
 		return "", err
 	}
@@ -764,8 +767,12 @@ func (e *Env) dropQuestions(st *state.State, why string) {
 
 // waysOut says how the broken state ends.
 func (e *Env) waysOut() string {
-	if e.NoBot != nil {
-		return "Nobody can approve a fix forward here, as the host has no bot. Check the host and run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>"
+	if e.noChannel() {
+		why := "the host has no bot"
+		if e.unserved {
+			why = "listener.toml does not list this instance"
+		}
+		return "Nobody can approve a fix forward here, as " + why + ". Check the host and run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>"
 	}
 	return "Two ways out: push a fix forward (a commit on top of the failed one; it is asked with a warning), or check the host and run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>"
 }

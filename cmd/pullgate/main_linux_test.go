@@ -369,6 +369,112 @@ func TestAutoWithoutListener(t *testing.T) {
 	}
 }
 
+// TestNotInInstances: no channel serves an instance that a good listener.toml
+// does not list (DESIGN.md section 13). In auto mode it works, and its
+// messages are in the journal; an instance that asks stops with the fix. A
+// listener.toml that is broken or away is never read as "not in the list".
+func TestNotInInstances(t *testing.T) {
+	u, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	syscall.Umask(0o022) // as run does; git makes the remote before it
+	base := testgit.PrivateDir(t)
+	etc, st, sp := filepath.Join(base, "etc"), filepath.Join(base, "state"), filepath.Join(base, "spool")
+	for d, m := range map[string]os.FileMode{etc: 0o755, st: 0o711, sp: 0o755} {
+		if err := errors.Join(os.Mkdir(d, 0o700), os.Chmod(d, m)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := testgit.New(t)
+	applied, script, drift := filepath.Join(base, "applied"), filepath.Join(base, "apply.sh"), filepath.Join(base, "drift.sh")
+	write := func(p, text string, mode os.FileMode) {
+		t.Helper()
+		if err := errors.Join(os.WriteFile(p, []byte(text), mode), os.Chmod(p, mode)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(script, "#!/bin/sh\necho \"$PULLGATE_SHA\" >> \""+applied+"\"\n", 0o700)
+	write(drift, "#!/bin/sh\necho 'PLAY a / TASK b'\nexit 1\n", 0o700)
+	instance := func(top string) {
+		t.Helper()
+		write(filepath.Join(etc, "x.toml"), top+"[repo]\nurl = \""+r.Bare+"\"\n\n[commands]\napply = [\""+script+"\"]\ndrift = [\""+drift+"\"]\ncheck_user = \""+u.Username+"\"\n\n[listener]\nuser = \""+u.Username+"\"\n", 0o600)
+	}
+	listener := func(text string) { t.Helper(); write(filepath.Join(etc, "listener.toml"), text, 0o600) }
+	pullgate := func(cmd string, want int, words ...string) {
+		t.Helper()
+		code, _, errOut := runArgs(t, "--config-dir", etc, "--state-dir", st, "--spool-dir", sp, cmd, "x")
+		if code != want {
+			t.Fatalf("%s: exit %d, want %d\n%s", cmd, code, want, errOut)
+		}
+		for _, w := range words {
+			if !strings.Contains(errOut, w) {
+				t.Errorf("%s: no %q in\n%s", cmd, w, errOut)
+			}
+		}
+	}
+	waiting := func() int {
+		t.Helper()
+		files, err := (spool.Dirs{Base: sp, Name: "x"}).ReadOutbox()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(files)
+	}
+	const auto, unlisted = "mode = \"auto\"\n", "owner_id = 1\nchat_id = 1\ninstances = [\"other\"]\n"
+	instance(auto)
+	listener(unlisted)
+	sha := r.Commit("first", map[string]string{"value": "1"})
+	pullgate("run", 0)
+	pullgate("apply", 0, "listener.toml does not list this instance", "Applied "+sha[:7])
+	// Drift goes on also with bad approvers, and leaves no message there.
+	instance(auto + "approvers = [\"nobody\"]\n")
+	pullgate("drift", 0, "nobody can approve", "listener.toml does not list this instance", "PLAY a / TASK b")
+	if b, err := os.ReadFile(applied); err != nil || string(b) != sha+"\n" {
+		t.Fatalf("applied %q: %v", b, err)
+	}
+	if n := waiting(); n != 0 {
+		t.Fatalf("%d files in the outbox", n)
+	}
+
+	// An old message waits, and a commit that nobody applied.
+	if _, err := (spool.Dirs{Base: sp, Name: "x"}).Send(os.Getegid(), spool.Message{Kind: spool.KindNotice, Text: "old"}); err != nil {
+		t.Fatal(err)
+	}
+	r.Commit("second", map[string]string{"value": "2"})
+	for name, c := range map[string]struct{ instance, listener, want string }{
+		"a broken file":  {auto, "owner_id", "TOML"},
+		"an empty list":  {auto, "owner_id = 1\nchat_id = 1\ninstances = []\n", "the list is empty"},
+		"bad approvers":  {auto + "approvers = [\"nobody\"]\n", unlisted, "nobody can approve"},
+		"no file, a bot": {auto, "", "bot-token is there"},
+	} {
+		instance(c.instance)
+		listener(c.listener)
+		if c.listener == "" {
+			write(filepath.Join(etc, "bot-token"), "", 0o600)
+			if err := os.Remove(filepath.Join(etc, "listener.toml")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pullgate("run", 78, c.want)
+		pullgate("apply", 78, c.want)
+		if n := waiting(); n != 1 {
+			t.Fatalf("%s: %d files in the outbox, want the old one", name, n)
+		}
+	}
+
+	instance("")
+	listener(unlisted)
+	pullgate("run", 1, "does not list x in instances", "Fix: add it there")
+	pullgate("apply", 0)
+	if b, _ := os.ReadFile(applied); string(b) != sha+"\n" {
+		t.Fatalf("an instance that asks applied with no tap: %q", b)
+	}
+	if n := waiting(); n != 0 {
+		t.Fatalf("%d files in the outbox", n)
+	}
+}
+
 // TestRunningState: pullgate approver pair starts a unit again unless it
 // was inactive or failed, so also a unit that waits to restart.
 func TestRunningState(t *testing.T) {

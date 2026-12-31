@@ -172,6 +172,9 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		return Busy, nil
 	}
 	// Also when paused, as drainUnused.
+	if err := e.leaveChannels(); err != nil {
+		return "", err
+	}
 	dropped, err := e.refuseChannels()
 	if err != nil {
 		return "", err
@@ -312,6 +315,10 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 			e.resendDrift()
 		}
 		return CutOff, e.cutOff(st)
+	}
+	if e.unserved && e.Cfg.Mode == config.ModeAsk {
+		// Nobody could answer: it stops before the fetch and the check.
+		return "", errors.New(e.notListed())
 	}
 	if e.Cfg.Promotion == nil {
 		st.Promotion = nil // the block was removed: an older pullgate can read the state
@@ -539,7 +546,7 @@ func (e *Env) decide(ctx context.Context, st *state.State, tip string) (Result, 
 			st.SetMark(tip, state.MarkRefused, now)
 			e.Log.Warn("broken: refused, the tip does not descend from the failed commit", "tip", tip, "failed", b.SHA)
 			out := "Push a fix on top of it, or check the host and run as root: <code>pullgate status " + e.Cfg.Name + " --resume</code>"
-			if e.NoBot != nil {
+			if e.noChannel() {
 				out = e.waysOut()
 			}
 			e.notice("⚠ Refused " + code(tip) + ": the instance is broken, and only a fix forward is asked: a commit on top of the failed commit " + code(b.SHA) + ". Nothing was asked.\n" + out)
@@ -701,6 +708,9 @@ func (e *Env) askQuestion(_ context.Context, st *state.State, tip, text string, 
 			// Nobody could approve it: never ask (DESIGN.md section 30).
 			if e.NoBot != nil {
 				return "", errors.New("the instance is broken, and this host has no bot, so nobody can approve the fix. Fix: look at the host, then run pullgate status " + e.Cfg.Name + " --resume")
+			}
+			if e.unserved {
+				return "", errors.New("the instance is broken, and the fix needs a tap, but " + e.notListed() + ". Or look at the host, then run pullgate status " + e.Cfg.Name + " --resume")
 			}
 			return "", errors.New("no approvers are loaded for this instance, so it does not ask. Fix: run pullgate doctor, and check listener.toml and approvers")
 		}
