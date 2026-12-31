@@ -11,6 +11,7 @@ import (
 
 	"github.com/code6x/pullgate/internal/channel"
 	"github.com/code6x/pullgate/internal/channel/channeltest"
+	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/telegram/faketg"
 	"github.com/code6x/pullgate/internal/testgit"
 )
@@ -34,7 +35,8 @@ const (
 )
 
 // tgChat is the fake chat of the suite on a fake Telegram. A ref is
-// "MSGID CODE"; a choice replays the question message as it was sent,
+// "MSGID CODE" ("MSGID" for a notice with the button "Update…"); a choice
+// replays the message as it was sent,
 // so only the channel's own state can refuse a tap on a closed or
 // decided question.
 type tgChat struct{ tg *faketg.Server }
@@ -47,6 +49,9 @@ func (c tgChat) Question(text string, actions []string) (string, bool) {
 		if len(actions) == 2 && actions[0] == "apply" && actions[1] == "skip" &&
 			strings.HasPrefix(m.Buttons[0].CallbackData, "a:") && m.Buttons[1].CallbackData == "s:"+m.Buttons[0].CallbackData[2:] {
 			return strconv.FormatInt(m.ID, 10) + " " + m.Buttons[0].CallbackData[2:], true
+		}
+		if len(actions) == 1 && actions[0] == "update" && m.Buttons[0].CallbackData == listener.UpdateData {
+			return strconv.FormatInt(m.ID, 10), true
 		}
 	}
 	return "", false
@@ -66,7 +71,11 @@ func (c tgChat) tap(ref, action, approverID string, chatID int64) {
 	msg, code, _ := strings.Cut(ref, " ")
 	id, _ := strconv.ParseInt(msg, 10, 64)
 	from, _ := strconv.ParseInt(approverID, 10, 64)
-	c.tg.Replay(from, chatID, id, c.sent(id), action[:1]+":"+code)
+	data := action[:1] + ":" + code
+	if action == "update" {
+		data = listener.UpdateData
+	}
+	c.tg.Replay(from, chatID, id, c.sent(id), data)
 }
 
 func (c tgChat) Choose(ref, action, approverID string) { c.tap(ref, action, approverID, chat) }

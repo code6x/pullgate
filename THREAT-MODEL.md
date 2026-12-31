@@ -208,6 +208,14 @@ before, never new code. Nothing is applied again by itself, also not in
 `auto` mode. A failed apply of it is not rolled back; the SHA is held. With
 `reapply = "off"` (the default) root takes no such request.
 
+*The button "Update…"* on the notice of a new release (DESIGN.md section
+15) writes the check request of `/update`, and no other file: the command
+`update` and the approver who tapped. Root takes it only from an approver
+with `update = true`, at most once a minute, and cannot tell it from
+`/update`. It names no version. So the button gives a stolen bot token, or a
+listener that was taken over, no new power: with it, they can at most make
+root look for the newest release and **ask**.
+
 *Receipts.* The listener writes a receipt for each outbox file it handled
 (DESIGN.md section 8). Root reads them with the checks of an approval
 (`O_NOFOLLOW`, regular file, owned by the listener, at most 16 bytes, one
@@ -1035,7 +1043,8 @@ be gh 2.93.0 or newer and only root may change it. Without it, `install.sh`
 picks the host's gh, or the kept pinned gh (downloaded once when there is
 no good kept copy) on a host without one, by the rule of T17, and
 `pullgate doctor` shows which one. A release that fails a
-check gets a warning notice, never a question and never the "/update" hint.
+check gets a warning notice, never a question, and never the "/update" hint
+or the button "Update…".
 
 *Attack: a change of the release rules.* The rules that check the next
 release are built into the running binary as a list of rule sets
@@ -1059,13 +1068,19 @@ but only an approver with `update = true`, in the owner's chat, counts
 command `update` and the approver's ID, and root checks that approver
 again. A
 forged request only makes root look for a release and ask. The thief
-cannot tap as the owner (T1). Root takes the version and the SHA-256 from
-its own state, never from the approval.
+cannot tap as the owner (T1). This holds for the button "Update…" on the
+notice of a new release too: a tap counts only from an approver with
+`update = true`, on the notice as the listener sent it, once. When the thief
+edits the notice or sends a copy of it, a tap on it writes nothing. Root
+takes the version and the SHA-256 from its own state, never from the
+approval.
 
 *Attack: a compromised listener.* It can write requests and approvals in
 `/var/spool/pullgate/_update/`, as for an instance (T2, T12). An approval
 counts only with the code of the open question, within 12 hours, once. It
-cannot name a version or a file.
+cannot name a version or a file. The button "Update…" is no way around the
+limit of `/update`: it writes the same request, and root acts on one per
+minute.
 
 *Attack: a published release that is bad* (T16 failed). Forward only:
 root never installs the same or an older version from the channel (its own
@@ -1077,8 +1092,9 @@ shown. So whoever can only edit the release page cannot put text into the
 question. The "Security release" flag comes from that signed text too,
 never from the release body: an edited body can neither make a release
 look urgent nor hide that it is. Without notes, a release is not a
-security release. A release is never installed without a tap: the daily
-notice only says "send /update". The owner can install a pinned version by
+security release. A release is never installed without a tap on Apply: the
+daily notice only says "send /update", and its button "Update…" only asks
+for the question. The owner can install a pinned version by
 hand with `install.sh --version X.Y.Z`.
 
 *Accident: the new version refuses a config of the host.* Its instance
@@ -2138,8 +2154,9 @@ channel-telegram.
   channel, at `signed` it can only drop a decision.
 - **Notices.** A notice is not a decision. A button on a notice (a
   drift re-apply, an update) is only a request: root then asks a normal
-  question with every rule of today, and only its decision acts (T2). A
-  sink never approves (T33).
+  question with every rule of today, and only its decision acts (T2). The
+  button of an update writes the request of `/update`, with its approver and
+  its limits (T20). A sink never approves (T33).
 - **Another plugin writes a question.** Each channel's spool folders have
   their own group with only that channel's user in it, and no other
   plugin may run as that user or in that group. So a sink or a verifier

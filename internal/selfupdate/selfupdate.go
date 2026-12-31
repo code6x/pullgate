@@ -57,6 +57,12 @@ const CheckInterval = time.Minute
 // again, until it is installed, and that of a wrong proxy setting.
 const RepeatSecurity = 23 * time.Hour
 
+// ButtonTTL is how long the button on the notice of a new release works.
+// The notice of a release comes once, so the button lasts longer than that
+// of a drift notice. An old one does no harm: root always looks for the
+// newest release again.
+const ButtonTTL = 7 * 24 * time.Hour
+
 // recent says if a notice of the time last is younger than RepeatSecurity.
 // A time after now is not: the clock was ahead then, and the notice would
 // stay away until it is there again.
@@ -220,11 +226,17 @@ func (u *Updater) outChans() []Channel {
 	}
 	var out []Channel
 	for _, c := range all {
-		if slices.ContainsFunc(u.Cfg.Approvers, func(a config.Approver) bool { return a.Channel == c.Name && a.Update }) {
+		if u.mayUpdate(c) {
 			out = append(out, c)
 		}
 	}
 	return out
+}
+
+// mayUpdate reports whether the channel has an approver with update =
+// true.
+func (u *Updater) mayUpdate(c Channel) bool {
+	return u.Cfg != nil && slices.ContainsFunc(u.Cfg.Approvers, func(a config.Approver) bool { return a.Channel == c.Name && a.Update })
 }
 
 func (u *Updater) send(m spool.Message) {
@@ -278,6 +290,19 @@ type pending struct {
 }
 
 func (u *Updater) notice(text string) { u.send(spool.Message{Kind: spool.KindNotice, Text: text}) }
+
+// releaseNotice is the notice of a new release that passed every check, and
+// the only one with a button (expires): a tap asks for the update as
+// /update does, and root looks, checks and asks again (DESIGN.md section
+// 15). It has none when root would refuse every such request: no approver
+// with update = true, or a listener.toml that cannot be read.
+func (u *Updater) releaseNotice(text string) {
+	m := spool.Message{Kind: spool.KindNotice, Text: text}
+	if !u.noConfig && slices.ContainsFunc(u.outChans(), u.mayUpdate) {
+		m.Expires = u.now().Add(ButtonTTL)
+	}
+	u.send(m)
+}
 
 func (u *Updater) reply(q int64, text string) {
 	u.send(spool.Message{Kind: spool.KindReply, Question: q, Text: text})
@@ -553,7 +578,7 @@ func (u *Updater) Run(ctx context.Context) (Result, error) {
 			u.Log.Info("an /update request less than a minute after the last one, dropped")
 			if d := now.Sub(st.CheckNote); d >= CheckInterval || d <= -CheckInterval {
 				st.CheckNote = now
-				u.notice("A look for a new release ran less than a minute ago, so this <code>/update</code> was dropped.")
+				u.notice("A look for a new release ran less than a minute ago, so this <code>/update</code> was dropped. Send it again in a minute.")
 			}
 			return ResNothing, u.save(st)
 		}
@@ -805,7 +830,12 @@ func (u *Updater) look(ctx context.Context, st *State, requested bool) (Result, 
 		u.Log.Info("the daily look for a new release is off ([updates] check = false)")
 		return ResNothing, nil
 	}
-	f := u.checkRelease(ctx)
+	return u.tell(st, u.checkRelease(ctx), requested)
+}
+
+// tell acts on what the look found: a question, a notice, or only a log
+// line.
+func (u *Updater) tell(st *State, f found, requested bool) (Result, error) {
 	now := u.now()
 	badProxy := errors.As(f.Err, &sourcegithub.BadProxy{})
 	if !badProxy && !st.ProxyNote.IsZero() {
@@ -926,7 +956,7 @@ func (u *Updater) look(ctx context.Context, st *State, requested bool) (Result, 
 	lines = append(lines,
 		"Release notes: "+releaseURL(f.Version),
 		"Send <code>/update</code> to install it.")
-	u.notice(strings.Join(lines, "\n"))
+	u.releaseNotice(strings.Join(lines, "\n"))
 	u.Log.Info("notice of a new release sent", "version", f.Version, "security", f.Security)
 	return ResNoticed, u.save(st)
 }

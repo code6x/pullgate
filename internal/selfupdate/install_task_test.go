@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/code6x/pullgate/internal/config"
+	"github.com/code6x/pullgate/internal/listener"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/state"
 )
@@ -378,6 +379,58 @@ func (r *swapRig) lock(name string) *os.File {
 		r.t.Fatal(err)
 	}
 	return l
+}
+
+// TestNoticeButtonAsks: a tap on the notice of a new release makes the
+// request of /update, and the agent asks the same question
+// (code6x/pullgate#307). What the look found is made up: a real check needs
+// the GitHub CLI.
+func TestNoticeButtonAsks(t *testing.T) {
+	r := newSwapRig(t, "")
+	const mayUpdate, helper = "4242", "4243"
+	r.u.Cfg.Channels = []config.Channel{{Name: "telegram"}}
+	r.u.Cfg.Approvers = []config.Approver{{Name: "owner", Channel: "telegram", ID: mayUpdate, Update: true}, {Name: "helper", Channel: "telegram", ID: helper}}
+	st, err := r.u.load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.InProgress = nil
+	good := found{Version: "0.3.0", Checked: true, SHA256: strings.Repeat("a", 64)}
+	tell := func(f found, requested bool, want Result) {
+		t.Helper()
+		if res, err := r.u.tell(st, f, requested); err != nil || res != want {
+			t.Fatalf("tell: %q, %v; want %q", res, err, want)
+		}
+	}
+	c := newChat(t, r.u, filepath.Join(r.u.Root, "listener-state.json"))
+
+	// A release that failed a check: a warning, with no button.
+	tell(found{Version: "0.3.0", Fetched: true, Err: errAttestation, Reason: "x"}, false, ResNoticed)
+	if m := c.shown(); len(m.Buttons) != 0 || !strings.Contains(m.Text, "failed a check") {
+		t.Fatalf("the warning: %+v", m)
+	}
+	tell(good, false, ResNoticed)
+	m := c.shown()
+	if a := c.press(m, helper); !strings.Contains(a, "update = true") || r.u.HasWork() {
+		t.Fatalf("an approver without update = true: %q", a)
+	}
+	if a := c.press(m, mayUpdate); a != "Update asked." || !r.u.HasWork() {
+		t.Fatalf("the tap made no request: %q", a)
+	}
+	n, bad, err := r.u.takeChecks()
+	if n != 1 || len(bad) != 0 || err != nil {
+		t.Fatalf("the request: %d, %v, %v", n, bad, err)
+	}
+	tell(good, true, ResAsked)
+	if q := c.shown(); len(q.Buttons) != 2 || !strings.Contains(q.Text, "Update pullgate to <code>0.3.0</code>?") {
+		t.Fatalf("the question: %+v", q)
+	}
+	// After the limit of the listener, which would hide a button that works
+	// twice.
+	r.u.Now = func() time.Time { return time.Now().Add(listener.CheckGap) }
+	if a := c.again(m, mayUpdate); a == "Update asked." || r.u.HasWork() {
+		t.Fatalf("a second tap: %q", a)
+	}
 }
 
 // TestSwapNeedsReady: the update task does nothing for an update that the

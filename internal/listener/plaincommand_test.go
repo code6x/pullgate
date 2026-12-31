@@ -27,6 +27,7 @@ var notInHTML = []string{
 	"is a request of /add", "is a request of /reboot", "is a request of the updates", "not /check or /check NAME",
 	// The answer to a tap: plain text, with no links.
 	"/reboot is not supported here", "Send /reboot.",
+	"/update is not supported here", "This button does not work any more. Send /update.", "The request was not saved. Send /update: ",
 	// Shown to the chat only in <code> (message.Reason and the like).
 	"the /add message", "changes right now. Fix: send /add again", "another /add with fields came", "the command and the notice of /reboot",
 }

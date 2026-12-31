@@ -58,9 +58,11 @@ type Question struct {
 	Copies []Copy `json:"copies,omitempty"`
 }
 
-// DriftNotice is a drift notice with the re-apply button that the
-// listener sent (DESIGN.md section 25). It holds no code: a tap only
-// writes the fixed request file spool.RequestReapply.
+// DriftNotice is a notice with one button that the listener sent: a drift
+// notice with the re-apply button (DESIGN.md section 25), or, by its
+// Instance, "A reboot is needed" (spool.RebootName) or the notice of a new
+// release (spool.SelfName). It holds no code: a tap only writes a fixed
+// request file.
 type DriftNotice struct {
 	Instance string    `json:"instance"`
 	MsgID    int64     `json:"msg_id"`
@@ -82,8 +84,8 @@ type State struct {
 	Offset    int64      `json:"offset"`
 	Seen      []int64    `json:"seen,omitempty"` // the last update IDs handled, at most MaxSeen
 	Questions []Question `json:"questions"`
-	// Drift holds at most one drift notice with a button per instance:
-	// a newer one replaces it.
+	// Drift holds at most one notice with a button per instance (and per
+	// spool folder of pullgate): a newer one replaces it.
 	Drift []DriftNotice `json:"drift,omitempty"`
 }
 
@@ -393,7 +395,7 @@ instances:
 			// wait for the save.
 			if err := l.save(); err != nil {
 				l.Log.Error("save the listener state. Fix: check the free disk space and the folder of state_file", "err", err)
-				if changesState(f.Message.Kind) {
+				if l.changesState(inst, f.Message) {
 					continue instances // the file stays, and the order of this instance
 				}
 			}
@@ -410,12 +412,21 @@ instances:
 	}
 }
 
-// changesState reports whether a message of the kind changes the
-// listener's state, so that its outbox file must stay until the state is
-// saved: a question, an edit (it closes a question) and a notice with a
-// button.
-func changesState(kind string) bool {
-	return kind != spool.KindNotice && kind != spool.KindReply
+// changesState reports whether the message m of the spool folder inst
+// changes the listener's state, so that its outbox file must stay until
+// the state is saved: a question, an edit (it closes a question) and a
+// notice with a button. A notice that goes out as text (too old for its
+// button, or no /update here) changes nothing: it must not hold back the
+// messages after it.
+func (l *Listener) changesState(inst string, m spool.Message) bool {
+	switch m.Kind {
+	case spool.KindReply:
+		return false
+	case spool.KindNotice, spool.KindDrift:
+		_, button := l.noticeButton(inst, m)
+		return button
+	}
+	return true
 }
 
 // receipt tells root that the outbox file name of inst was sent, or was
@@ -612,18 +623,10 @@ func (l *Listener) send(ctx context.Context, inst, file string, m spool.Message)
 			}
 			return 0
 		})
-	case spool.KindNotice:
-		return note(m.Text)
-	case spool.KindDrift:
-		if !l.now().Before(m.Expires) {
-			// Too old for its button: the text still goes out.
+	case spool.KindNotice, spool.KindDrift:
+		button, ok := l.noticeButton(inst, m)
+		if !ok {
 			return note(m.Text)
-		}
-		button := telegram.Button{Text: "Apply the same commit again", CallbackData: ReapplyData}
-		if inst == spool.RebootName {
-			// The notice "A reboot is needed": its button asks the
-			// reboot question (DESIGN.md section 33).
-			button = telegram.Button{Text: "Reboot now", CallbackData: RebootData}
 		}
 		had := l.delivered[key]
 		missing := without(chats, had)
@@ -652,7 +655,7 @@ func (l *Listener) send(ctx context.Context, inst, file string, m spool.Message)
 			}
 		}
 		l.st.Drift = append(keep, d)
-		l.Log.Info("drift notice sent", "instance", inst, "copies", len(cs))
+		l.Log.Info("notice with a button sent", "instance", inst, "button", button.CallbackData, "copies", len(cs))
 		// As for a question: the copies that were sent count now, and the
 		// next round sends the missing ones.
 		if err := l.retryable(err); err != nil {
@@ -751,6 +754,10 @@ func (l *Listener) tap(ctx context.Context, cq *telegram.CallbackQuery) {
 		answer = l.rebootTap(ctx, cq)
 		return
 	}
+	if cq.Data == UpdateData {
+		answer = l.updateTap(ctx, cq)
+		return
+	}
 	q, action, why := l.check(cq)
 	if q == nil {
 		l.Log.Info("tap ignored", "reason", why, "from", cq.From.ID)
@@ -810,15 +817,11 @@ func (l *Listener) reapplyTap(ctx context.Context, cq *telegram.CallbackQuery) s
 	case cq.Message == nil || !l.chatOK(cq.Message.Chat.ID, cq.From.ID):
 		why = "not the configured chat"
 	default:
-		var cp *Copy
-		d, cp = l.driftAt(cq.Message.Chat.ID, cq.Message.MessageID, false)
+		d, why = l.tapped(cq, "")
 		switch {
-		case d == nil || !slices.Contains(l.Cfg.Instances, d.Instance) || d.Instance == spool.RebootName:
-			why, d = "no drift notice with a button in this message", nil
-		case cq.Message.EditDate != 0 || subtle.ConstantTimeCompare([]byte(hash(cq.Message.Text)), []byte(cp.TextHash)) != 1:
-			why, d = "the message text was changed", nil
-		case !l.now().Before(d.Expires):
-			why, d = "the drift notice is too old", nil
+		case d == nil:
+		case !slices.Contains(l.Cfg.Instances, d.Instance):
+			why, d = "a drift notice of an instance that is not in the config", nil
 		case len(d.Approvers) > 0 && !slices.Contains(d.Approvers, strconv.FormatInt(cq.From.ID, 10)):
 			// Root would refuse it: the button stays for the others.
 			why, d = "not an approver of this instance", nil
@@ -1382,21 +1385,45 @@ func (l *Listener) sendReply(ctx context.Context, m *telegram.Message, text stri
 	}
 }
 
-// update writes the check request of the updates (DESIGN.md section 15).
-// Like /check, the request holds nothing from the message. Root looks for
-// the release, checks it, and asks; the listener only asks root to look.
-func (l *Listener) update(ctx context.Context, m *telegram.Message) {
+// updateSoon is the answer to a request for an update within CheckGap of
+// the last one.
+const updateSoon = "A look for a new release was asked a few seconds ago. Wait for its answer."
+
+// errSoon is the error of requestUpdate for a request within CheckGap.
+var errSoon = errors.New("a second request for an update within a few seconds")
+
+// requestUpdate writes the check request of the updates (DESIGN.md section
+// 15) for the approver from. Like that of /check, it holds nothing from the
+// message. Root looks for the release, checks it, and asks; the listener
+// only asks root to look. It is the one way of /update and of the button on
+// the notice of a new release, so both have one limit. via is only for the
+// log: "command" or "notice".
+func (l *Listener) requestUpdate(from int64, via string) error {
+	now := l.now()
+	if d := now.Sub(l.lastCheck[spool.SelfName]); d < CheckGap && d > -CheckGap {
+		l.Log.Info("update request ignored", "reason", errSoon, "from", from, "via", via)
+		return errSoon
+	}
+	if err := l.dirs(spool.SelfName).WriteCheck(strconv.FormatInt(from, 10)); err != nil {
+		l.Log.Error("write the update request", "err", err)
+		return err
+	}
 	if l.lastCheck == nil {
 		l.lastCheck = map[string]time.Time{}
 	}
-	now := l.now()
-	if d := now.Sub(l.lastCheck[spool.SelfName]); d < CheckGap && d > -CheckGap {
-		l.Log.Info("message ignored", "reason", "a second /update within a few seconds", "from", fromID(m))
-		l.sendReply(ctx, m, "A look for a new release was asked a few seconds ago. Wait for its answer.")
+	l.lastCheck[spool.SelfName] = now
+	l.Log.Info("update request taken", "from", from, "via", via)
+	return nil
+}
+
+// update handles /update.
+func (l *Listener) update(ctx context.Context, m *telegram.Message) {
+	err := l.requestUpdate(m.From.ID, "command")
+	if errors.Is(err, errSoon) {
+		l.sendReply(ctx, m, updateSoon)
 		return
 	}
-	if err := l.dirs(spool.SelfName).WriteCheck(strconv.FormatInt(m.From.ID, 10)); err != nil {
-		l.Log.Error("write the update request", "err", err)
+	if err != nil {
 		if l.Windows {
 			l.sendReply(ctx, m, "Error: the <code>/update</code> request was not saved. Fix: on the PC, as an administrator, run <code>pullgate doctor</code>, restart the task <code>pullgate</code>, then send <code>/update</code> again.")
 			return
@@ -1408,9 +1435,53 @@ func (l *Listener) update(ctx context.Context, m *telegram.Message) {
 		l.sendReply(ctx, m, "Error: the <code>/update</code> request was not saved. pullgate-update.service makes its directory on its first run. Fix: on the host, as root, run <code>systemctl enable --now pullgate-update.timer pullgate-update.path</code> and <code>systemctl start pullgate-update.service</code>, then send <code>/update</code> again.")
 		return
 	}
-	l.lastCheck[spool.SelfName] = now
-	l.Log.Info("update request taken")
 	l.sendReply(ctx, m, "Looking for a new release of pullgate…")
+}
+
+// UpdateData is the callback data of the button on the notice of a new
+// release (DESIGN.md section 15).
+const UpdateData = "update"
+
+// updateTap handles a tap on "Update…" of the notice of a new release. With
+// the checks of a question tap, it writes the request of /update, with the
+// approver who tapped: root then looks for the newest release again, checks
+// it, and asks. The tap approves nothing. A tap that does not count names
+// /update, which always works.
+func (l *Listener) updateTap(ctx context.Context, cq *telegram.CallbackQuery) string {
+	ignored := func(why, answer string) string {
+		l.Log.Info("tap ignored", "reason", why, "from", cq.From.ID)
+		return answer
+	}
+	switch {
+	case !l.approver(cq.From.ID):
+		return ignored("not an approver of the channel", Closed)
+	case cq.Message == nil || !l.chatOK(cq.Message.Chat.ID, cq.From.ID):
+		return ignored("not the configured chat", Closed)
+	case l.lacks(doUpdate):
+		return ignored("/update is not supported here", "/update is not supported here. Update pullgate on the host with the release installer.")
+	case !l.commander(cq.From.ID):
+		// Root checks it again. The button stays for the others.
+		return ignored("an update needs an approver with update = true", "Nothing was asked. Only an approver with update = true in listener.toml may ask for an update.")
+	}
+	d, why := l.tapped(cq, spool.SelfName)
+	if d == nil {
+		return ignored(why, "This button does not work any more. Send /update.")
+	}
+	switch err := l.requestUpdate(cq.From.ID, "notice"); {
+	case errors.Is(err, errSoon):
+		return updateSoon // the button stays
+	case err != nil:
+		return "The request was not saved. Send /update: its answer says how to fix it."
+	}
+	// Root drops a request within a minute of the last one, and says so at
+	// most once a minute. The button is used up then.
+	text := d.Text + "\n\n<b>Update asked. The host looks for the newest release, checks it, then sends the question.</b> If no question comes, send <code>/update</code>."
+	cs := l.copies(d.MsgID, d.TextHash, d.Copies)
+	l.dropDrift(d)
+	if err := l.editAll(ctx, cs, text, ""); err != nil {
+		l.Log.Warn("edit the notice of a new release", "err", err)
+	}
+	return "Update asked."
 }
 
 // RebootData is the callback data of the button "Reboot now" on the
@@ -1570,16 +1641,7 @@ func (l *Listener) rebootTap(ctx context.Context, cq *telegram.CallbackQuery) st
 	case cq.Message == nil || !l.chatOK(cq.Message.Chat.ID, cq.From.ID):
 		why = "not the configured chat"
 	default:
-		var cp *Copy
-		d, cp = l.driftAt(cq.Message.Chat.ID, cq.Message.MessageID, true)
-		switch {
-		case d == nil:
-			why = "no reboot notice with a button in this message"
-		case cq.Message.EditDate != 0 || subtle.ConstantTimeCompare([]byte(hash(cq.Message.Text)), []byte(cp.TextHash)) != 1:
-			why, d = "the message text was changed", nil
-		case !l.now().Before(d.Expires):
-			why, d = "the reboot notice is too old", nil
-		}
+		d, why = l.tapped(cq, spool.RebootName)
 	}
 	if d == nil {
 		l.Log.Info("tap ignored", "reason", why, "from", cq.From.ID)
