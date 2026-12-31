@@ -5860,7 +5860,8 @@ not wait for that one check. As with a drift run (section 25), a tap near the en
 the time limit of its question may so come too late and be refused as
 expired (fail closed); keep `timeout` short (the default is 2 minutes).
 An apply that was cut off keeps `in_progress` until the owner resolves it
-(section 10): until then, timer and boot runs skip with a warning in the
+(section 10; the log line says how, also for an instance that is off,
+paused or gone): until then, timer and boot runs skip with a warning in the
 journal, the heartbeat stops (so the outside watcher alerts), and doctor
 reports the old last run. The run after an apply holds no instance lock (its own
 apply holds the lock of its instance); it waits for the lock of the host

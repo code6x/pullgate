@@ -292,13 +292,15 @@ func (r *Runner) instanceLocks() ([]*os.File, string) {
 		locks = append(locks, l)
 		st, err := sd.Load()
 		if err != nil {
-			return locks, "the state of instance " + n + " cannot be read (" + err.Error() + ")"
+			return locks, "the state of instance " + n + " cannot be read (" + err.Error() + "). If the instance is gone, remove the config " + n + ".toml"
 		}
 		if st.InProgress != nil {
 			// Also an apply that was cut off: then the timer runs stop
 			// until the owner resolves it (pullgate status NAME), the
 			// heartbeat stops, and doctor reports the old last run.
-			r.Log.Warn("busy: an apply of instance "+n+" is in progress, or was cut off; no host check run until it ends", "instance", n, "phase", st.InProgress.Phase)
+			// Nothing clears it by itself when the instance does not run
+			// any more: off, paused, or no timer.
+			r.Log.Warn("busy: an apply of instance "+n+" is in progress, or was cut off; no host check run until it ends. Fix: if none runs, look at the host, then run as root pullgate status "+n+" --resume, or remove the config "+n+".toml if the instance is gone", "instance", n, "phase", st.InProgress.Phase)
 			return locks, "an apply of instance " + n + " is in progress (phase " + st.InProgress.Phase + ")"
 		}
 	}
