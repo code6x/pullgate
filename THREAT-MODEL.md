@@ -254,7 +254,8 @@ or during the review.
   A process of `check_user` that leaves its process group to fake a later
   check or summary is stopped with `kill -KILL -1` as `check_user` after
   each command, and by systemd when the run unit ends. Use one `check_user`
-  per instance.
+  per instance. An ID that the kernel would cut to 32 bits, and so could be
+  root's, is refused.
 - **The stronger sandbox (`check_sandbox = "systemd"`).** In the default
   sandbox, a parser bug in `check` or `summary` can still read every file
   that others may read (also of other services), send it over the network,

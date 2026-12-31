@@ -451,7 +451,8 @@ func listenerGroups(l spool.Owners) []int {
 	if lu, err := user.LookupId(strconv.Itoa(l.ListenerUID)); err == nil {
 		if ids, err := lu.GroupIds(); err == nil {
 			for _, s := range ids {
-				if g, err := strconv.Atoi(s); err == nil && g != l.ListenerGID {
+				// A number that the kernel would cut could be root's group.
+				if g, err := config.ParseID(s); err == nil && g != l.ListenerGID {
 					gids = append(gids, g)
 				}
 			}
@@ -613,12 +614,12 @@ func (d *doc) otherBots(ctx context.Context, lc *config.Listener, firstBot int64
 				d.problem(what, "the user "+lc.ChannelUser(i)+" of the channel does not exist, so its secret_file cannot be checked. Fix: useradd --system --no-create-home "+lc.ChannelUser(i))
 				continue
 			}
-			uid, err := strconv.ParseUint(u.Uid, 10, 32)
+			uid, err := config.ParseID(u.Uid)
 			if err != nil {
 				d.problem(what, "the user "+u.Username+" has the uid "+u.Uid+", which is not a number that pullgate can use. Fix: give the channel a user with a normal uid")
 				continue
 			}
-			owner = uint32(uid)
+			owner = uint32(uid) //nolint:gosec // ParseID checked the range
 			fix = "secret_file is read by the channel's user " + u.Username + ": it must be owned by that user, with mode 0600"
 		}
 		if !isTelegram {

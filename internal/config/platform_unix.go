@@ -91,7 +91,7 @@ func checkFile(path string, uid uint32, private bool) error {
 // the check cannot make root read another file or hang.
 // With owner >= 0 the open file must also be owned by owner and be
 // readable by nobody else, checked on the file that is read.
-func readSmall(path string, max int64, owner int) ([]byte, error) {
+func readSmall(path string, max int64, owner int64) ([]byte, error) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0) //nolint:gosec // the checked token file
 	if err != nil {
 		return nil, err
@@ -106,7 +106,7 @@ func readSmall(path string, max int64, owner int) ([]byte, error) {
 	}
 	if owner >= 0 {
 		st, ok := fi.Sys().(*syscall.Stat_t)
-		if !ok || int(st.Uid) != owner || fi.Mode().Perm()&0o077 != 0 {
+		if !ok || int64(st.Uid) != owner || fi.Mode().Perm()&0o077 != 0 {
 			return nil, fmt.Errorf("the file changed after its check: it is not owned by uid %d with mode 0600", owner)
 		}
 	}
@@ -119,7 +119,7 @@ func readSmall(path string, max int64, owner int) ([]byte, error) {
 // ReadToken reads the bot token. The file must be owned by uid (the
 // listener user) and readable by nobody else. The token is never printed.
 func (c *Listener) ReadToken(uid uint32) (string, error) {
-	owner := int(uid)
+	owner := int64(uid)
 	if err := safedir.CheckFile(c.TokenFile, uid, true); err != nil {
 		owner = -1 // a systemd credential: its directory is safe, its owner may differ
 		if runtime.GOOS != "linux" || !strings.HasPrefix(c.TokenFile, os.Getenv("CREDENTIALS_DIRECTORY")+"/") || os.Getenv("CREDENTIALS_DIRECTORY") == "" {
@@ -174,7 +174,7 @@ func ReadHeartbeatURL(path string, uid uint32) (*url.URL, error) {
 	if err := checkFile(path, uid, true); err != nil {
 		return nil, err
 	}
-	b, err := readSmall(path, MaxHeartbeatURL, int(uid))
+	b, err := readSmall(path, MaxHeartbeatURL, int64(uid))
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)
 	}

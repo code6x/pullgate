@@ -14,7 +14,6 @@ import (
 	"os/user"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -36,18 +35,32 @@ func (e *Env) runApplyCommand(ctx context.Context, argv []string, c cmdEnv, w io
 	return err
 }
 
+// lookupUser finds a user. Only a test changes it.
+var lookupUser = user.Lookup
+
+// idsOf are the uid and the gid of u, checked: a number that the kernel
+// would cut to 32 bits could be root's.
+func idsOf(u *user.User) (uid, gid int, err error) {
+	if uid, err = config.ParseID(u.Uid); err != nil {
+		return 0, 0, fmt.Errorf("uid: %w. %s", err, config.FixID)
+	}
+	if gid, err = config.ParseID(u.Gid); err != nil {
+		return 0, 0, fmt.Errorf("gid: %w. %s", err, config.FixID)
+	}
+	return uid, gid, nil
+}
+
 // ResolveSandbox finds check_user. As root (euid 0), the user must not be
 // root, and the commands switch to it. Not as root, pullgate cannot switch
 // user, so check_user must be the user that runs pullgate.
 func ResolveSandbox(euid int, name string) (Sandbox, error) {
-	u, err := user.Lookup(name)
+	u, err := lookupUser(name)
 	if err != nil {
 		return Sandbox{}, fmt.Errorf("check_user %q: %w. Fix: make the user (%s), or set [commands] check_user", name, err, makeUser(name))
 	}
-	uid, err1 := strconv.Atoi(u.Uid)
-	gid, err2 := strconv.Atoi(u.Gid)
-	if err1 != nil || err2 != nil {
-		return Sandbox{}, fmt.Errorf("check_user %q has no numeric uid or gid", name)
+	uid, gid, err := idsOf(u)
+	if err != nil {
+		return Sandbox{}, fmt.Errorf("check_user %q: %w", name, err)
 	}
 	if uid == 0 || gid == 0 {
 		return Sandbox{}, fmt.Errorf("check_user %q is root (uid or gid 0); check and summary must never run as root (rule 3). Fix: set [commands] check_user to an unprivileged user", name)
@@ -63,14 +76,13 @@ func ResolveSandbox(euid int, name string) (Sandbox, error) {
 
 // ResolveOwners finds the listener user, for the spool.
 func ResolveOwners(name string) (spool.Owners, error) {
-	u, err := user.Lookup(name)
+	u, err := lookupUser(name)
 	if err != nil {
 		return spool.Owners{}, fmt.Errorf("listener user %q: %w. Fix: make the user (%s), or set [listener] user", name, err, makeUser(name))
 	}
-	uid, err1 := strconv.Atoi(u.Uid)
-	gid, err2 := strconv.Atoi(u.Gid)
-	if err1 != nil || err2 != nil {
-		return spool.Owners{}, fmt.Errorf("listener user %q has no numeric uid or gid", name)
+	uid, gid, err := idsOf(u)
+	if err != nil {
+		return spool.Owners{}, fmt.Errorf("listener user %q: %w", name, err)
 	}
 	if uid == 0 && os.Geteuid() == 0 {
 		return spool.Owners{}, fmt.Errorf("the listener user %q is root; the listener must run as its own user (rule 4). Fix: set [listener] user", name)

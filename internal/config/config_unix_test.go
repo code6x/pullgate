@@ -341,13 +341,13 @@ func TestReadSmallRefusesLinksAndFIFOs(t *testing.T) {
 	if _, err := readSmall(ok, 3, -1); err == nil {
 		t.Fatal("readSmall read a file larger than max")
 	}
-	if _, err := readSmall(ok, 4096, os.Geteuid()+1); err == nil {
+	if _, err := readSmall(ok, 4096, int64(os.Geteuid()+1)); err == nil {
 		t.Fatal("readSmall read a file of another owner")
 	}
 	if err := os.Chmod(ok, 0o640); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readSmall(ok, 4096, os.Geteuid()); err == nil {
+	if _, err := readSmall(ok, 4096, int64(os.Geteuid())); err == nil {
 		t.Fatal("readSmall read a file that others can read")
 	}
 }

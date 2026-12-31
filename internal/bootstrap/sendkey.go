@@ -111,11 +111,11 @@ func (o *Options) pairedChat() (*ownerChat, error) {
 		if err != nil {
 			return nil, err
 		}
-		id, err := strconv.ParseUint(u.Uid, 10, 32)
+		id, err := config.ParseID(u.Uid)
 		if err != nil {
-			return nil, fmt.Errorf("the uid of %s is not a number", u.Username)
+			return nil, fmt.Errorf("the user %s: %w. %s", u.Username, err, config.FixID)
 		}
-		owner = uint32(id)
+		owner = uint32(id) //nolint:gosec // ParseID checked the range
 	}
 	token, err := secret.ReadToken(owner)
 	if err != nil {
