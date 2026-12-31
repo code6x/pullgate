@@ -59,6 +59,11 @@ func (e *Env) Apply(ctx context.Context) (Result, error) {
 	if paused || off {
 		return e.ignoreAll(st, paused)
 	}
+	if waits, err := e.pauseWaits(); err != nil {
+		return "", err
+	} else if waits {
+		return e.ignoreWith(st, "there is a <code>/pause</code> too. The next run pauses "+e.Cfg.Name+".", Paused)
+	}
 	res := Nothing
 	for {
 		a, err := e.next()

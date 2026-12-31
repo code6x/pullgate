@@ -374,6 +374,41 @@ func (d Dir) Paused() bool {
 	return err == nil
 }
 
+// PauseTime is the time of the pause file: a /resume that is not newer does
+// nothing. It is zero when there is no pause, and when its time is still to come:
+// then the clock was set back, and the times say nothing.
+func (d Dir) PauseTime() (time.Time, error) {
+	fi, err := os.Lstat(d.PauseFile())
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && fi.ModTime().After(time.Now())) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("look at the pause file: %w. Fix: check the disk", err)
+	}
+	return fi.ModTime(), nil
+}
+
+// TouchPause makes a pause that is there as new as now: each /resume from before
+// is older. Its text stays. A pause that is not a file (root can make a link) also
+// stays: no /resume lifts it.
+func (d Dir) TouchPause() error {
+	fi, err := os.Lstat(d.PauseFile())
+	if errors.Is(err, fs.ErrNotExist) || (err == nil && !fi.Mode().IsRegular()) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return stampPause(d.PauseFile())
+}
+
+// stampPause gives the file the exact time: the one that the system sets can be
+// some milliseconds old, so older than a /resume from before.
+func stampPause(path string) error {
+	now := time.Now()
+	return os.Chtimes(path, now, now)
+}
+
 // Pause writes the pause file with a reason.
 func (d Dir) Pause(reason string) error {
 	return WriteFileAtomic(d.PauseFile(), []byte(reason+"\n"), 0o644)

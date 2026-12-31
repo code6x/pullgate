@@ -204,7 +204,7 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 	if err != nil {
 		if requests.Pause > 0 {
 			// A /pause that was taken still pauses.
-			e.pauseRequest(&state.State{})
+			err = errors.Join(err, e.pauseRequest(&state.State{}))
 		}
 		return "", err
 	}
@@ -212,7 +212,7 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		// The run stops before it fetches (fail closed), but a /pause
 		// that was taken already still pauses.
 		if requests.Pause > 0 {
-			e.pauseRequest(st)
+			terr = errors.Join(terr, e.pauseRequest(st))
 			_ = e.Dir.Save(st)
 		}
 		return "", terr
@@ -253,7 +253,9 @@ func (e *Env) Run(ctx context.Context) (Result, error) {
 		paused = e.Dir.Paused()
 	}
 	if requests.Pause > 0 {
-		e.pauseRequest(st)
+		if err := e.pauseRequest(st); err != nil {
+			return "", errors.Join(err, e.Dir.Save(st))
+		}
 		paused = e.Dir.Paused()
 	}
 	if requests.AskAgain > 0 {

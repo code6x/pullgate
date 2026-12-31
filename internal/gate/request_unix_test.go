@@ -551,12 +551,12 @@ func TestRefusedRequestIsATimerRun(t *testing.T) {
 }
 
 // TestTakeErrorStopsTheRun: when root cannot take the requests, the run
-// stops before it fetches (fail closed), and a /pause it did not take
-// stays for the next run.
+// stops before it fetches (fail closed), and a /pause still pauses.
 func TestTakeErrorStopsTheRun(t *testing.T) {
 	f := newFixture(t, ``, "")
 	f.applyNew("one")
 	f.requestKind(spool.RequestPause)
+	f.requestKind(spool.RequestResume)
 	// The leftover name of a take is a folder root cannot remove: a
 	// file in it that the test makes read-only by its folder.
 	stuck := filepath.Join(f.env.Spool.CheckDir(), ".taken", "x")
@@ -580,7 +580,22 @@ func TestTakeErrorStopsTheRun(t *testing.T) {
 	if f.state().LastTip == b {
 		t.Fatal("the run must stop before it fetches")
 	}
-	if !f.env.Spool.Pending(spool.RequestPause) {
-		t.Fatal("the /pause must stay for the next run")
+	if !f.env.Dir.Paused() || f.env.Spool.HoldsPause() {
+		t.Fatal("the /pause was taken before the error: it must pause")
+	}
+	// The older /resume was not taken before. Now it is, and it must not win.
+	if err := os.Chmod(stuck, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f.now = f.now.Add(5 * time.Minute)
+	if r := f.run(); r != Paused || !f.env.Dir.Paused() {
+		t.Fatalf("the older /resume won: %s", r)
+	}
+	if f.env.hasCheck() {
+		t.Fatal("the requests are done")
+	}
+	f.requestKind(spool.RequestResume)
+	if r := f.run(); r == Paused {
+		t.Fatal("a new /resume must lift it")
 	}
 }

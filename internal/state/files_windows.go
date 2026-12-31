@@ -55,12 +55,19 @@ func (d Dir) PauseIfNone(reason string) (bool, error) {
 	if err := winsecure.Check(f.Name(), false); err != nil {
 		return false, err
 	}
+	if err := stampPause(f.Name()); err != nil {
+		return false, err
+	}
 	err = moveStateFile(f.Name(), d.PauseFile(), windows.MOVEFILE_WRITE_THROUGH)
 	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_FILE_EXISTS) {
 		return false, nil
 	}
 	return err == nil, err
 }
+
+// SyncPause has nothing to do: PauseIfNone writes the file through to the disk.
+// Only the new time of TouchPause can be lost in a power cut.
+func (d Dir) SyncPause() error { return nil }
 
 func (d Dir) PauseReason() string {
 	f, err := openStateFile(d.PauseFile())

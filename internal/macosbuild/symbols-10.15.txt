@@ -1,10 +1,13 @@
 # The symbols of macOS 10.15 that the Intel build may import
-# (internal/macosbuild). Two sources, 2026-12-26:
-#   - what a program with net/http, os/exec and os/user imports with Go
+# (internal/macosbuild). Three sources:
+#   - (2026-12-26) what a program with net/http, os/exec and os/user imports with Go
 #     1.26.0 and 1.27.2; it ran on macOS 10.15.8 on 2026-12-23 (issue #214);
-#   - POSIX calls that pullgate itself uses, which macOS has since 10.10 or
+#   - (2026-12-26) POSIX calls that pullgate itself uses, which macOS has since 10.10 or
 #     earlier, and SecTrustGetCertificateCount and
 #     SecTrustGetCertificateAtIndex (macOS 10.7).
+#   - utimes (as old as BSD) and utimensat (macOS 10.13), for the exact time of
+#     a file (os.Chtimes): bsd/sys/time.h and bsd/sys/stat.h of xnu-6153, the
+#     kernel of macOS 10.15, looked up on 2026-12-31.
 _CFArrayAppendValue
 _CFArrayCreateMutable
 _CFArrayGetCount
@@ -132,6 +135,8 @@ _umask
 _unlink
 _unlinkat
 _usleep
+_utimensat
+_utimes
 _wait4
 _write
 _xpc_date_create_from_current
