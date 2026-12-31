@@ -12,7 +12,7 @@ func TestParseID(t *testing.T) {
 			t.Errorf("%q: %d %v", s, n, err)
 		}
 	}
-	for _, s := range []string{"", "x", "-1", "-2", "4294967295", "4294967296", "4294968296", "8589934592", "99999999999999999999", "1000 ", "0x10"} {
+	for _, s := range []string{"", "x", "-1", "-2", "4294967295", "4294967296", "4294968296", "8589934592", "+1000", "1_000", "99999999999999999999", "1000 ", "0x10"} {
 		if n, err := ParseID(s); err == nil || n != 0 || !errors.Is(err, ErrID) {
 			t.Errorf("%q: %d %v, want a refusal", s, n, err)
 		}

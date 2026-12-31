@@ -19,9 +19,9 @@ const FixID = "Fix: give the account another ID, from 1 to 4294967294"
 // another ID: 4294967296 is 0, root. 4294967295 is no ID: chown takes it as
 // "leave the owner as it is".
 func ParseID(s string) (int, error) {
-	n, err := strconv.Atoi(s)
-	if err != nil || n < 0 || int64(n) >= math.MaxUint32 {
+	n, err := strconv.ParseUint(s, 10, 32)
+	if err != nil || n == math.MaxUint32 || n > math.MaxInt { // MaxInt: a 32-bit system
 		return 0, fmt.Errorf("%w: %q", ErrID, s)
 	}
-	return n, nil
+	return int(n), nil
 }
