@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.22.0](https://github.com/code6x/pullgate/compare/v0.21.2...v0.22.0) (2026-12-31)
+
+
+### Features
+
+* a button "Update…" on the notice of a new release ([#312](https://github.com/code6x/pullgate/issues/312)) ([eb9c083](https://github.com/code6x/pullgate/commit/eb9c0834ab74ce687bfe4553c454292d7bcce84d))
+
+
+### Bug Fixes
+
+* messages of an instance that no channel serves go to the journal ([#313](https://github.com/code6x/pullgate/issues/313)) ([ecee15f](https://github.com/code6x/pullgate/commit/ecee15f081918351a23df9fd9052ec5dd3d1f66b))
+
 ## [0.21.2](https://github.com/code6x/pullgate/compare/v0.21.1...v0.21.2) (2026-12-30)
 
 
