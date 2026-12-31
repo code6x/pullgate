@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.22.2](https://github.com/code6x/pullgate/compare/v0.22.1...v0.22.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* bootstrap refuses a kept config whose key file is not there ([#322](https://github.com/code6x/pullgate/issues/322)) ([cb93574](https://github.com/code6x/pullgate/commit/cb9357478446dbf329e1c16c36c6dfb61a665ae0))
+* the last /pause wins, also next to a /resume of the same moment ([#324](https://github.com/code6x/pullgate/issues/324)) ([fa7cdde](https://github.com/code6x/pullgate/commit/fa7cdde63fb849ee50cb1971a08496b4c02412d0))
+
 ## [0.22.1](https://github.com/code6x/pullgate/compare/v0.22.0...v0.22.1) (2026-12-31)
 
 
