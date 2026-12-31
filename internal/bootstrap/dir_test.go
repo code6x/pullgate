@@ -143,7 +143,7 @@ func TestBootstrapDeployKeyChecks(t *testing.T) {
 	link := filepath.Join(f.etc, "link.key")
 	_ = os.Symlink(good, link)
 	for _, c := range []struct{ url, dir, key, want string }{
-		{sharedURL, "", "relative.key", "not an absolute path"},
+		{sharedURL, "", "hunter2.key", "not an absolute path"},
 		{sharedURL, "", filepath.Join(f.etc, "missing.key"), "no such file"},
 		{sharedURL, "", open, "chmod 600"},
 		{sharedURL, "", link, "a symlink is refused"},
@@ -153,7 +153,7 @@ func TestBootstrapDeployKeyChecks(t *testing.T) {
 		{sharedURL, "a/.git", good, "--repo-dir"},
 	} {
 		f.o.Instances = []Instance{{Name: "app-b", URL: c.url, Branch: "main", Dir: c.dir, DeployKey: c.key, Apply: "/usr/local/lib/example-apply"}}
-		if err := f.o.check(); err == nil || !strings.Contains(err.Error(), c.want) {
+		if err := f.o.check(); err == nil || !strings.Contains(err.Error(), c.want) || strings.Contains(err.Error(), "hunter2") {
 			t.Errorf("%+v: err = %v", c, err)
 		}
 	}

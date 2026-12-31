@@ -122,7 +122,7 @@ func LocalPath(repoURL string) (string, error) {
 	if strings.HasPrefix(repoURL, "ssh://") {
 		u, err := url.Parse(repoURL)
 		if err == nil && u.Hostname() != "" && u.Path != "" && u.RawQuery == "" && u.Fragment == "" {
-			if _, password := u.User.Password(); !password {
+			if _, password := u.User.Password(); !password && !strings.Contains(u.User.Username(), ":") {
 				return "", nil
 			}
 		}

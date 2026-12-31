@@ -19,8 +19,9 @@ const NotASecretPath = "it is not a clean absolute path (the secret itself here 
 // they stay.
 var valueRE = regexp.MustCompile(`Key '[^']*'|'(?:[^'\\]|\\.[0-9a-fA-F]*)'|'[^']*'|"(?:[^"\\]|\\.)*"|[0-9+-][0-9a-zA-Z_.+-]{9,}|\S+ is out of `)
 
-// lastKeyRE is a key as pullgate writes it.
-var lastKeyRE = regexp.MustCompile(`^[a-z0-9_.]*$`)
+// lastKeyRE is a key as pullgate writes it. No part of one is that long, but
+// a line of a token can be.
+var lastKeyRE = regexp.MustCompile(`^(?:[a-z0-9_]{1,30}(?:\.[a-z0-9_]{1,30})*)?$`)
 
 // TOMLError is err of the TOML decoder with no value of the file in it: a
 // secret that lost its quotes would go to the journal. The line, and mostly the

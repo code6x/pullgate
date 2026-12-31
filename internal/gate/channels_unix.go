@@ -3,9 +3,11 @@
 package gate
 
 import (
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
+	"os/user"
 	"path/filepath"
 	"slices"
 
@@ -89,7 +91,7 @@ func (e *Env) UseChannels(l *config.Listener) error {
 				for _, c := range checks {
 					co, err := resolveOwners(c)
 					if err != nil {
-						return fmt.Errorf("the check user %s cannot be looked up: %w", c, err)
+						return checkUserErr(c, err)
 					}
 					for _, b := range chs {
 						if b.Owners.ListenerUID == co.ListenerUID || b.Owners.ListenerGID == co.ListenerGID {
@@ -132,4 +134,18 @@ func DrainUnused(base, name string, configured int, uid uint32, log *slog.Logger
 		}
 		log.Warn("removed the spool of a place that no channel uses; its files were refused", "dir", dir)
 	}
+}
+
+// checkUserErr is err of resolveOwners for a check user: its own text says
+// how to fix the listener user.
+func checkUserErr(name string, err error) error {
+	switch {
+	case errors.As(err, new(user.UnknownUserError)):
+		return fmt.Errorf("the check user %q is not there. Fix: make the user (%s), or set [commands] check_user of its instance", name, makeUser(name))
+	case errors.Is(err, errRoot):
+		return fmt.Errorf("the check user %q %w. Fix: set [commands] check_user of its instance to a user of its own", name, errRoot)
+	case errors.Is(err, config.ErrID):
+		return fmt.Errorf("the check user %q: %w. %s", name, config.ErrID, config.FixID)
+	}
+	return fmt.Errorf("the check user %q cannot be used (%w)", name, err)
 }

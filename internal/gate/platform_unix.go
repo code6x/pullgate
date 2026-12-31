@@ -74,6 +74,9 @@ func ResolveSandbox(euid int, name string) (Sandbox, error) {
 	return Sandbox{UID: uid, GID: gid}, nil
 }
 
+// errRoot is a user that must not be root and is it.
+var errRoot = errors.New("is root")
+
 // ResolveOwners finds the listener user, for the spool.
 func ResolveOwners(name string) (spool.Owners, error) {
 	u, err := lookupUser(name)
@@ -85,7 +88,7 @@ func ResolveOwners(name string) (spool.Owners, error) {
 		return spool.Owners{}, fmt.Errorf("listener user %q: %w", name, err)
 	}
 	if uid == 0 && os.Geteuid() == 0 {
-		return spool.Owners{}, fmt.Errorf("the listener user %q is root; the listener must run as its own user (rule 4). Fix: set [listener] user", name)
+		return spool.Owners{}, fmt.Errorf("the listener user %q %w; the listener must run as its own user (rule 4). Fix: set [listener] user", name, errRoot)
 	}
 	return spool.Owners{ListenerUID: uid, ListenerGID: gid}, nil
 }

@@ -891,3 +891,17 @@ func TestNoDriftNoticeToARefusedChannel(t *testing.T) {
 		t.Fatalf("the notice must come when the plugin is good again: %s", r)
 	}
 }
+
+// The text of a missing user is about the check user: ResolveOwners, which
+// looks it up, speaks of the listener user.
+func TestCheckUserErr(t *testing.T) {
+	for _, err := range []error{user.UnknownUserError("x"), config.ErrID, errRoot, errors.New("the user database is broken")} {
+		got := checkUserErr("pullgate-check-x", fmt.Errorf("listener user \"x\": %w. Fix: set [listener] user", err)).Error()
+		if !strings.Contains(got, "the check user \"pullgate-check-x\"") || !strings.Contains(got, "Fix: ") {
+			t.Errorf("%v: %s", err, got)
+		}
+		if err.Error() != "the user database is broken" && (strings.Contains(got, "[listener]") || strings.Count(got, "Fix: ") != 1) {
+			t.Errorf("%v: the fix is not about the check user: %s", err, got)
+		}
+	}
+}
