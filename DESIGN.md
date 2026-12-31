@@ -1474,18 +1474,20 @@ fail. `apply` exits 10 for "staged; a reboot finishes it", only with
 and of `summary` goes into Telegram messages, after the cleaning of
 section 12.
 
-**check and summary (rule 3)** run as `check_user`, with its own group and
-no other groups. When pullgate runs as root, `check_user` must not be root
-(uid 0), and must not be the listener user or share its group, because a
-check that is taken over could then write approvals: pullgate refuses such
-a config. When pullgate does not run as root
-(tests, a trial), it cannot change user, so `check_user` must be the user
-that runs it. A process of `check_user` could leave its process group and
-live on. So after each `check` and `summary`, root runs `kill -KILL -1` as
-`check_user`, which stops every process of that user; and when the run unit
-ends, systemd stops everything left in its cgroup. Use one `check_user` per
-instance. The run unit's sandbox (read-only system, private `/tmp`, no new
-privileges) also applies to them.
+**check and summary (rule 3)** run as `check_user`, with its own group and no
+other groups. When pullgate runs as root, `check_user` must not be root (uid
+or gid 0), and must not be the listener user or share its group, because a
+check that is taken over could then write approvals: pullgate refuses such a
+config. When pullgate does not run as root (tests, a trial), it cannot change
+user, so `check_user` must be the user that runs it. pullgate takes only an ID
+up to 4294967294, for the check user, the listener user and the users of
+plugins: the kernel cuts a bigger number to 32 bits, so 4294967296 would be 0,
+root, and 4294967295 is no ID. A process of `check_user` could leave its
+process group and live on. So after each `check` and `summary`, root runs
+`kill -KILL -1` as `check_user`, which stops every process of that user; and
+when the run unit ends, systemd stops everything left in its cgroup. Use one
+`check_user` per instance. The run unit's sandbox (read-only system, private
+`/tmp`, no new privileges) also applies to them.
 
 **The systemd sandbox (`check_sandbox = "systemd"`, code6x/pullgate#86).**
 The default sandbox above leaves `check_user` the whole file system to

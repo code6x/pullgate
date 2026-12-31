@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -196,5 +197,18 @@ func TestAddRefusesALinkedStateFolder(t *testing.T) {
 	}
 	if es, err := os.ReadDir(target); err != nil || len(es) != 0 {
 		t.Fatalf("something was written behind the link: %v %v", es, err)
+	}
+}
+
+// The group owns listener.toml: 4294967296 would be root's group.
+func TestTheListenerGroupIsInRange(t *testing.T) {
+	old := lookupGroup
+	t.Cleanup(func() { lookupGroup = old })
+	for gid, good := range map[string]bool{"1000": true, "4294967296": false, "4294967295": false, "-1": false} {
+		lookupGroup = func(name string) (*user.Group, error) { return &user.Group{Name: name, Gid: gid}, nil }
+		o := &Options{ListenerGroup: "pullgate"}
+		if n, err := o.listenerGID(); (err == nil) != good || (!good && (n != 0 || !strings.Contains(err.Error(), config.FixID))) {
+			t.Errorf("gid %s: %d %v", gid, n, err)
+		}
 	}
 }

@@ -585,12 +585,19 @@ func (o *Options) pairAndWrite(ctx context.Context, gid int) error {
 	return nil
 }
 
+// lookupGroup finds a group. Only a test changes it.
+var lookupGroup = user.LookupGroup
+
 func (o *Options) listenerGID() (int, error) {
-	g, err := user.LookupGroup(o.ListenerGroup)
+	g, err := lookupGroup(o.ListenerGroup)
 	if err != nil {
 		return 0, fmt.Errorf("the group %q: %w. Fix: make the users first, as the README says", o.ListenerGroup, err)
 	}
-	return strconv.Atoi(g.Gid)
+	gid, err := config.ParseID(g.Gid)
+	if err != nil {
+		return 0, fmt.Errorf("the group %q: %w. %s", o.ListenerGroup, err, config.FixID)
+	}
+	return gid, nil
 }
 
 var tokenRE = regexp.MustCompile(`^[0-9]{1,20}:[A-Za-z0-9_-]{20,100}$`)

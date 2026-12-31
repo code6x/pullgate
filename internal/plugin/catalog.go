@@ -19,7 +19,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -148,18 +147,33 @@ type Rules struct {
 	Lookup func(name string) (uid, gid int, err error)
 }
 
+// lookupUser finds a user. Only a test changes it.
+var lookupUser = user.Lookup
+
+// fixUser is how to fix an error of lookup: fix, or another ID when the user
+// is there with a number that pullgate does not take.
+func fixUser(err error, fix string) string {
+	if errors.Is(err, config.ErrID) {
+		return config.FixID
+	}
+	return "Fix: " + fix
+}
+
 func (r Rules) lookup(name string) (int, int, error) {
 	if r.Lookup != nil {
 		return r.Lookup(name)
 	}
-	u, err := user.Lookup(name)
+	u, err := lookupUser(name)
 	if err != nil {
 		return 0, 0, err
 	}
-	uid, err1 := strconv.Atoi(u.Uid)
-	gid, err2 := strconv.Atoi(u.Gid)
-	if err1 != nil || err2 != nil {
-		return 0, 0, fmt.Errorf("the user %q has no numeric uid or gid", name)
+	uid, err := config.ParseID(u.Uid)
+	if err != nil {
+		return 0, 0, fmt.Errorf("uid: %w", err)
+	}
+	gid, err := config.ParseID(u.Gid)
+	if err != nil {
+		return 0, 0, fmt.Errorf("gid: %w", err)
 	}
 	return uid, gid, nil
 }
@@ -344,7 +358,7 @@ func (p *Entry) UserFor(op string, r Rules) (Cred, error) {
 	name := p.UserOf(op)
 	uid, gid, err := r.lookup(name)
 	if err != nil {
-		return Cred{}, fmt.Errorf("plugin %s, operation %s: the user %q: %w. Fix: make the user (useradd --system %s), or change user in the catalog", p.ID, op, name, err, name)
+		return Cred{}, fmt.Errorf("plugin %s, operation %s: the user %q: %w. %s", p.ID, op, name, err, fixUser(err, fmt.Sprintf("make the user (useradd --system %s), or change user in the catalog", name)))
 	}
 	if p.Type == ChannelType {
 		if err := channelUser(p, op, name, uid, gid, r); err != nil {
@@ -361,7 +375,7 @@ func (p *Entry) UserFor(op string, r Rules) (Cred, error) {
 			if err != nil {
 				// Fail closed: a user that cannot be looked up could be
 				// the plugin's user.
-				return Cred{}, fmt.Errorf("plugin %s, operation %s: the user %q cannot be looked up, so pullgate cannot check that the plugin's user %q is another user: %w. Fix: make the user, or fix its name in the config", p.ID, op, other, name, err)
+				return Cred{}, fmt.Errorf("plugin %s, operation %s: the user %q cannot be looked up, so pullgate cannot check that the plugin's user %q is another user: %w. %s", p.ID, op, other, name, err, fixUser(err, "make the user, or fix its name in the config"))
 			}
 			if ouid == uid || ogid == gid {
 				why := "the listener user, which holds the bot token (rule 4)"
@@ -403,7 +417,7 @@ func channelUser(p *Entry, op, name string, uid, gid int, r Rules) error {
 	}
 	luid, lgid, err := r.lookup(r.ListenerUser)
 	if err != nil {
-		return fmt.Errorf("plugin %s, operation %s: the listener user %q cannot be looked up: %w. Fix: make the user, or fix updates.listener_user in listener.toml", p.ID, op, r.ListenerUser, err)
+		return fmt.Errorf("plugin %s, operation %s: the listener user %q cannot be looked up: %w. %s", p.ID, op, r.ListenerUser, err, fixUser(err, "make the user, or fix updates.listener_user in listener.toml"))
 	}
 	if luid != uid || lgid != gid {
 		return fmt.Errorf("plugin %s, operation %s: a channel runs as the listener user %q of listener.toml (root takes decisions only from inbox files of that user), but the catalog says %q. Fix: set user = %q in its [[plugin]], or updates.listener_user", p.ID, op, r.ListenerUser, name, r.ListenerUser)
@@ -417,7 +431,7 @@ func channelUser(p *Entry, op, name string, uid, gid int, r Rules) error {
 		}
 		ouid, ogid, err := r.lookup(other)
 		if err != nil {
-			return fmt.Errorf("plugin %s, operation %s: the user %q cannot be looked up, so pullgate cannot check that the channel's user %q is another user: %w. Fix: make the user, or fix its name in the config", p.ID, op, other, name, err)
+			return fmt.Errorf("plugin %s, operation %s: the user %q cannot be looked up, so pullgate cannot check that the channel's user %q is another user: %w. %s", p.ID, op, other, name, err, fixUser(err, "make the user, or fix its name in the config"))
 		}
 		if i >= len(r.CheckUsers) && ouid == uid && ogid == gid {
 			continue // another name of the listener user, such as [listener] user of an instance

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -492,6 +493,35 @@ func TestCheckAndSummaryRunAsCheckUser(t *testing.T) {
 	}
 	if f.read("check-uid") == "0" {
 		t.Fatal("check ran as root")
+	}
+}
+
+// 4294967296 is not 0, but it is root for the kernel, which takes 32 bits.
+func TestResolveRefusesAnIDOutOfRange(t *testing.T) {
+	old := lookupUser
+	t.Cleanup(func() { lookupUser = old })
+	for _, c := range []struct {
+		uid, gid string
+		good     bool
+	}{
+		{"4294967296", "1000", false},
+		{"1000", "4294967296", false},
+		{"4294968296", "1000", false},
+		{"4294967295", "1000", false},
+		{"-1", "1000", false},
+		{"1000", "", false},
+		{"4294967294", "4294967294", true},
+		{"1000", "1000", true},
+	} {
+		lookupUser = func(name string) (*user.User, error) {
+			return &user.User{Username: name, Uid: c.uid, Gid: c.gid}, nil
+		}
+		if _, err := ResolveSandbox(0, "pullgate-check"); (err == nil) != c.good || (err != nil && !strings.Contains(err.Error(), "Fix: ")) {
+			t.Errorf("check_user %s:%s: %v", c.uid, c.gid, err)
+		}
+		if _, err := ResolveOwners("pullgate"); (err == nil) != c.good || (err != nil && !strings.Contains(err.Error(), "Fix: ")) {
+			t.Errorf("listener user %s:%s: %v", c.uid, c.gid, err)
+		}
 	}
 }
 
