@@ -2,8 +2,11 @@ package listener
 
 import (
 	"context"
-	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -14,7 +17,6 @@ import (
 	"github.com/code6x/pullgate/internal/config"
 	"github.com/code6x/pullgate/internal/spool"
 	"github.com/code6x/pullgate/internal/telegram"
-	"github.com/code6x/pullgate/internal/telegram/faketg"
 )
 
 // TestHostCheckOutbox: the notices of the host check (spool _host) are
@@ -65,10 +67,8 @@ func TestAliveFileNeverIsTheStateFile(t *testing.T) {
 func TestAliveFile(t *testing.T) {
 	f := newL(t)
 	f.l.LongPoll = 1
-	ctx, cancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
-	defer cancel()
-	_ = f.l.Run(ctx)
 	p := AliveFile(f.l.Cfg.StateFile)
+	runUntil(t, f.l, "the alive file", func() bool { _, err := os.Lstat(p); return err == nil })
 	if p != filepath.Join(filepath.Dir(f.l.Cfg.StateFile), "alive") {
 		t.Fatalf("alive file %s", p)
 	}
@@ -89,15 +89,44 @@ func TestAliveFile(t *testing.T) {
 		t.Fatal("not written again after a minute")
 	}
 
-	// A token that Telegram refuses: no good poll, no alive file.
+	// Telegram answers all but the poll: no good poll, no alive file.
 	g := newL(t)
-	g.l.TG = telegram.New(faketg.New(t, "other-token").URL, token)
-	g.l.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
-	ctx2, cancel2 := context.WithTimeout(context.Background(), 300*time.Millisecond)
-	defer cancel2()
-	_ = g.l.Run(ctx2)
+	up, err := url.Parse(g.tg.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest := httputil.NewSingleHostReverseProxy(up)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/getUpdates") {
+			http.Error(w, `{"ok":false,"error_code":500,"description":"no"}`, http.StatusInternalServerError)
+			return
+		}
+		rest.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	g.l.TG = telegram.New(srv.URL, token)
+	log := &syncBuf{}
+	g.l.Log = slog.New(slog.NewTextHandler(log, nil))
+	runUntil(t, g.l, "a failed poll", func() bool { return strings.Contains(log.String(), "getUpdates failed") })
 	if _, err := os.Lstat(AliveFile(g.l.Cfg.StateFile)); !os.IsNotExist(err) {
 		t.Fatalf("an alive file after failed polls: %v", err)
+	}
+}
+
+// runUntil runs the listener until done, and waits until it ended. The limit is
+// long: it is only for a listener that never gets there (code6x/pullgate#327).
+func runUntil(t *testing.T, l *Listener, what string, done func() bool) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	go func() { ended <- l.Run(ctx) }()
+	ok := false
+	for end := time.Now().Add(time.Minute); !ok && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		ok = done()
+	}
+	cancel()
+	if err := <-ended; !ok {
+		t.Fatalf("no sign of %s in a minute: %v", what, err)
 	}
 }
 
