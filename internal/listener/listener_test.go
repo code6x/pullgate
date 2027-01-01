@@ -56,6 +56,7 @@ func newL(t *testing.T) *lfix {
 	cfg := &config.Listener{ChatID: chat, Instances: []string{inst}, SpoolDir: f.d.Base, StateFile: filepath.Join(base, "listener.json"),
 		Channels:  []config.Channel{{Name: "telegram", Plugin: config.ChannelTelegram}},
 		Approvers: []config.Approver{{Name: "owner", Channel: "telegram", ID: strconv.Itoa(owner), Update: true}, {Name: "helper", Channel: "telegram", ID: strconv.Itoa(helper)}}}
+	f.tg.Now = func() time.Time { return f.now }
 	f.l = &Listener{Cfg: cfg, TG: telegram.New(f.tg.URL, token), Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Now: func() time.Time { return f.now }}
 	return f
 }
@@ -1082,6 +1083,85 @@ func TestResumeIsSavedBeforeItIsWritten(t *testing.T) {
 	f.say(owner, chat, "/pause "+inst, false)
 	if !f.d.Pending(spool.RequestPause) {
 		t.Fatal("the safety stop must not need the save")
+	}
+}
+
+// TestLateResume: a listener that was off gets an old /resume late, and a /pause
+// on another channel may be newer (code6x/pullgate#325). An old one writes
+// nothing, and so does one from the future: then the clock of the host is behind,
+// and hides how old it is. A clock that is some seconds off does no harm, and a
+// /pause always counts.
+func TestLateResume(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		age  time.Duration
+		ok   bool
+	}{
+		{"now", 0, true},
+		{"the clock of the host is ahead", 20 * time.Second, true},
+		{"the clock of the host is behind", -20 * time.Second, true},
+		{"a minute", MaxResumeAge, true},
+		{"a bit more", MaxResumeAge + time.Second, false},
+		{"from yesterday", 20 * time.Hour, false},
+		{"a minute ahead", -MaxResumeAge, true},
+		{"a bit more ahead", -MaxResumeAge - time.Second, false},
+		{"two hours old, and the clock of the host is three behind", -time.Hour, false},
+	} {
+		f := newL(t)
+		sent := f.now.Add(-c.age)
+		f.tg.Now = func() time.Time { return sent }
+		f.say(owner, chat, "/resume", false)
+		ms := f.tg.Messages()
+		if f.d.Pending(spool.RequestResume) != c.ok || len(ms) != 1 || strings.Contains(ms[0].Text, "does not count") == c.ok {
+			t.Fatalf("%s: written %v, the answers %+v", c.name, f.d.Pending(spool.RequestResume), ms)
+		}
+		if !c.ok {
+			if !strings.Contains(ms[0].Text, "sent at "+sent.Format("2006-01-02 15:04")+" UTC; the clock of the host says 2026-11-11 12:00 UTC") {
+				t.Fatalf("%s: the answer must show both times: %s", c.name, ms[0].Text)
+			}
+			// Sent again, it counts at once: the old one starts no gap.
+			f.tg.Now = func() time.Time { return f.now }
+			f.say(owner, chat, "/resume "+inst, false)
+			if !f.d.Pending(spool.RequestResume) {
+				t.Fatalf("%s: a new /resume must count", c.name)
+			}
+		}
+		f.tg.Now = func() time.Time { return sent }
+		f.say(owner, chat, "/pause", false)
+		if !f.d.Pending(spool.RequestPause) {
+			t.Fatalf("%s: the safety stop always counts", c.name)
+		}
+	}
+}
+
+// TestResumeWithNoTime: one that has no time does not count.
+func TestResumeWithNoTime(t *testing.T) {
+	for _, date := range []int64{0, -5} {
+		f := newL(t)
+		f.now = time.Unix(10, 0) // a host that has no clock starts in 1970
+		f.l.Update(context.Background(), telegram.Update{UpdateID: 1, Message: &telegram.Message{MessageID: 1,
+			From: &telegram.User{ID: owner}, Chat: telegram.Chat{ID: chat}, Text: "/resume", Date: date}})
+		ms := f.tg.Messages()
+		if f.d.HasCheck() || len(ms) != 1 || !strings.Contains(ms[0].Text, "does not count") || strings.Contains(ms[0].Text, "sent at") {
+			t.Fatalf("date %d: %+v", date, ms)
+		}
+	}
+}
+
+// TestLateResumeSaysHowOnEachSystem: the answer has the command of the host.
+func TestLateResumeSaysHowOnEachSystem(t *testing.T) {
+	for _, c := range []struct {
+		win, mac bool
+		want     string
+	}{
+		{want: "run there <code>pullgate status NAME --resume</code> as root."},
+		{win: true, want: `<code>pullgate.exe status NAME --resume</code> in <code>%ProgramData%\pullgate</code> as an administrator.`},
+		{mac: true, want: "<code>sudo /Library/pullgate/bin/pullgate status NAME --resume</code>."},
+	} {
+		l := &Listener{Windows: c.win, MacOS: c.mac}
+		if got := l.lateResume(&telegram.Message{Date: 1}); !strings.HasSuffix(got, c.want) {
+			t.Errorf("want %q at the end of %q", c.want, got)
+		}
 	}
 }
 

@@ -937,6 +937,36 @@ func (l *Listener) check(cq *telegram.CallbackQuery) (*Question, string, string)
 // but /pause, for the same instance: root answers each at most once a minute.
 const RequestGap = time.Minute
 
+// MaxResumeAge is the most that the time of a /resume may differ from the clock
+// of the host. A listener that was off gets an old one late, and somebody may
+// have sent a /pause since, also on another channel (code6x/pullgate#325). It is
+// a minute, because the clock of the host can be some seconds off.
+const MaxResumeAge = time.Minute
+
+// lateResume is the answer to a /resume that was not sent just now, or "". When
+// its time is still to come, the clock of the host is behind, and nobody knows how
+// old it is. One with no time counts as old.
+func (l *Listener) lateResume(m *telegram.Message) string {
+	now, sent := l.now(), time.Unix(m.Date, 0)
+	if m.Date > 0 && now.Sub(sent) <= MaxResumeAge && sent.Sub(now) <= MaxResumeAge {
+		return ""
+	}
+	const layout = "2006-01-02 15:04"
+	when := ""
+	if m.Date > 0 {
+		when = " It was sent at " + sent.UTC().Format(layout) + " UTC; the clock of the host says " + now.UTC().Format(layout) + " UTC."
+	}
+	root := "<code>pullgate status NAME --resume</code> as root"
+	switch {
+	case l.Windows:
+		root = "<code>pullgate.exe status NAME --resume</code> in <code>%ProgramData%\\pullgate</code> as an administrator"
+	case l.MacOS:
+		root = "<code>sudo /Library/pullgate/bin/pullgate status NAME --resume</code>"
+	}
+	return "This <code>/resume</code> does not count: only one that was sent just now does, because somebody may have sent a <code>/pause</code> after it." + when +
+		" To resume, send it again. When you get this answer again at once, the clock of the host is wrong: correct it, or run there " + root + "."
+}
+
 func firstWord(s string) string {
 	if f := strings.Fields(s); len(f) > 0 {
 		return f[0]
@@ -966,6 +996,13 @@ func (l *Listener) request(ctx context.Context, m *telegram.Message, c *botComma
 		}
 		l.sendReply(ctx, m, "Use "+use+". NAME is one of: "+html.EscapeString(strings.Join(l.Cfg.Instances, ", "))+".")
 		return
+	}
+	if kind == spool.RequestResume {
+		if late := l.lateResume(m); late != "" {
+			l.Log.Info("resume ignored", "reason", "not sent just now", "sent", m.Date, "from", fromID(m))
+			l.sendReply(ctx, m, late)
+			return
+		}
 	}
 	if l.lastCheck == nil {
 		l.lastCheck = map[string]time.Time{}

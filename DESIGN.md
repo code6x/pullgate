@@ -1025,14 +1025,14 @@ that they cannot undo a safety stop (and see "The last command wins" below):
 
 **The last command wins, and in doubt `/pause`** (code6x/pullgate#297). The
 listener and root work at the same time, and each channel has its own files, so
-the order in which root reads them says little. Three rules:
+the order in which root reads them says little. Four rules:
 
 - **An old `/resume` does nothing.** A `resume` counts only when its file is newer
   than the pause file. Else root removes and logs it, with no answer. So a
   `resume` that root could not take before, or that is on a channel that was left
   out for a run, never lifts a later pause. The file of a `resume` has the time
-  when the listener got the message (not when it was sent: a listener that was off
-  gets an older message late). A second `/pause` gives the pause file the new
+  when the listener got the message (not when it was sent: see the next rule). A
+  second `/pause` gives the pause file the new
   time. When the listener adds an approver to a `resume` that
   waits, the file keeps the time of the first one: root may take that one in the
   same moment, and then it is in the new file once more. A second `/resume` of the
@@ -1040,6 +1040,18 @@ the order in which root reads them says little. Three rules:
   file times: after the clock was set back, or on a file system that keeps only
   whole seconds, a left `/resume` can still win. When the time of the pause file is
   still to come, the times are not compared.
+- **Only a `/resume` that was sent just now counts** (code6x/pullgate#325). A
+  listener that was off gets an older message only when it starts again. So it
+  writes no `resume` when the time of the message and the clock of the host differ
+  by more than a minute, in both directions, or when the message has no time. It
+  answers with both times and says to send it again. Telegram dates the message by
+  its own clock, and the clock of the host can be some seconds off: that is why it
+  is a minute. With a clock that is more than a minute off, each `/resume` gets
+  this answer until the clock is right; `pullgate status NAME --resume` as root
+  always works. A `/pause` always counts. Left: a `/resume` that comes less than a
+  minute late can still lift a `/pause` that another channel got in that time. So
+  can one that is late by as much as the clock is behind. And one that was written
+  on a phone with no network gets its time when Telegram receives it.
 - **Root reads `pause` last**, after the other files of all channels. So a
   `/pause` that comes while it reads a `resume` wins in the same run. `pullgate
   apply` looks too, and removes nothing: when a `pause` of an approver of the
@@ -5175,7 +5187,8 @@ channel reads, and an inbox that the channel writes and root reads.
 - **A command** in the inbox is one of a fixed list: `check`, `status`,
   `pause`, `resume`, `ask_again`, `update`, `doctor`, with at most one
   instance name, checked with the rules of instance names, and the
-  `approver` who sent it. Root checks that the approver is an
+  `approver` who sent it. The channel writes a `resume` only for a message that
+  was sent just now (section 9): root does not know when it was sent. Root checks that the approver is an
   `[[approver]]` of that channel, in the instance's subset for a command
   of one instance, and with `update = true` for `update`. A command
   without a name (`/check`, `/status`, `/doctor`) means each instance

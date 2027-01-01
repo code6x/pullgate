@@ -410,7 +410,9 @@ late` does not pause.
   token can do that too: if you suspect the token, pause as root. **In `auto`
   mode, `/resume` can apply a waiting commit at once, without a tap.** If you
   tapped it by mistake, send `/pause NAME` (NAME is optional only when the
-  host has one instance). Any other pause (one
+  host has one instance). It counts only when it was sent just now: one that
+  waited in Telegram while the host was off does nothing, and the answer says so.
+  Any other pause (one
   that pullgate set itself after a cut-off apply, or one that root set)
   stays: run `pullgate status NAME --resume` as root.
 - `/ask_again NAME`: asks again about the newest commit, but only when its
