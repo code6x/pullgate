@@ -97,6 +97,7 @@ jobs:
           }
           # Show that it is clean: the names only, never a value.
           names="$(run_installer sh -c 'env | cut -d= -f1 | sort' | tr '\n' ' ')"
+          # shellcheck disable=SC2086 # not quoted, so that no space is left at the end
           echo "The environment of install.sh:" $names
           for n in $names; do
             case "$n" in
@@ -126,7 +127,7 @@ jobs:
           dir="$(mktemp -d)"
           curl -fsSL --proto '=https' -o "$dir/p.tar.gz" \
             "https://github.com/code6x/pullgate/releases/download/v${VERSION}/pullgate_${VERSION}_linux_amd64.tar.gz"
-          tar -tzf "$dir/p.tar.gz" | grep -qx CHANGELOG.md || { echo "::error::the tarball has no CHANGELOG.md"; exit 1; }
+          tar -tzf "$dir/p.tar.gz" | grep -x CHANGELOG.md > /dev/null || { echo "::error::the tarball has no CHANGELOG.md"; exit 1; }
           tar -xzf "$dir/p.tar.gz" -C "$dir" CHANGELOG.md
           grep -q "^## \[${VERSION}\]" "$dir/CHANGELOG.md" || { echo "::error::CHANGELOG.md in the tarball has no section for ${VERSION}"; exit 1; }
           if [ -e /usr/local/bin/CHANGELOG.md ]; then
