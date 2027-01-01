@@ -42,6 +42,8 @@ type Server struct {
 	Sent    []Sent
 	Answers []string
 	wake    chan struct{}
+	// Now is the clock that Say dates a message with; nil is time.Now.
+	Now func() time.Time
 	// Refuse makes sendMessage fail with this error code (400: for good).
 	Refuse int
 	// RefuseChats makes sendMessage fail in one chat with an error code.
@@ -369,7 +371,11 @@ func (s *Server) Say(from, chat int64, text string, edited bool) {
 	if chat != from {
 		typ = "supergroup"
 	}
-	m := &telegram.Message{MessageID: s.nextID, From: &telegram.User{ID: from}, Chat: telegram.Chat{ID: chat, Type: typ}, Text: text}
+	now := time.Now
+	if s.Now != nil {
+		now = s.Now
+	}
+	m := &telegram.Message{MessageID: s.nextID, From: &telegram.User{ID: from}, Chat: telegram.Chat{ID: chat, Type: typ}, Text: text, Date: now().Unix()}
 	u := telegram.Update{UpdateID: s.nextUp, Message: m}
 	if edited {
 		m.EditDate = 3

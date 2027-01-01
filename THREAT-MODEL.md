@@ -565,7 +565,9 @@ A test stops the update at each step and checks this
 it recorded itself: an approval counts only when `asked <= now < expires`.
 A clock that goes back before `asked` denies. A clock that jumps forward
 expires questions early: this denies too. The listener checks expiry with its
-own clock as well. Timeouts of commands use the monotonic clock.
+own clock as well. Timeouts of commands use the monotonic clock. The listener takes a
+`/resume` only when the time that Telegram gave it is at most a minute away from
+the clock of the host: with a wrong clock, nobody knows if a `/pause` is newer.
 
 `settle` counts from the time root first saw the tip; a clock that goes
 back before that time starts the wait again. A clock that is wrong and then
@@ -928,8 +930,9 @@ run that lifts the pause can apply a waiting commit with no further tap. A
 `/pause` sent right after it is not dropped, also within the same minute and
 from another channel (up to the limit of new `/pause` files), and it wins over
 each older `/resume`, also one that root reads later (DESIGN.md section 9; not
-always when the clock of the host was set back in between, or when the listener
-of another channel was off and got the older `/resume` only later). In a group with
+always when the clock of the host is wrong or was set back in between, or when the
+listener of another channel was off and got the older `/resume` less than a minute
+late: else it is not written). In a group with
 several pullgate bots, a command without a bot's name can reach more than
 one of them, or only another one than the approver means (Telegram's privacy
 mode gives it to the bot that wrote last). Each host with one instance then

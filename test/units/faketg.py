@@ -72,6 +72,7 @@ class Handler(BaseHTTPRequestHandler):
                             "from": {"id": OWNER},
                             "chat": {"id": CHAT, "type": "private"},
                             "text": str(req.get("text", "")),
+                            "date": int(time.time()),
                         },
                     },
                 })

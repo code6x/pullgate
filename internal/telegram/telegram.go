@@ -53,6 +53,7 @@ type Message struct {
 	From      *User  `json:"from,omitempty"`
 	Chat      Chat   `json:"chat"`
 	Text      string `json:"text"`
+	Date      int64  `json:"date,omitempty"` // when it was sent, in Unix seconds of Telegram's clock
 	EditDate  int64  `json:"edit_date,omitempty"`
 }
 
