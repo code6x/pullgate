@@ -85,8 +85,14 @@ jobs:
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go vet $PACKAGES
-      - run: go test $PACKAGES
+      - name: go vet
+        run: |
+          # shellcheck disable=SC2086 # a list: one argument for each package
+          go vet $PACKAGES
+      - name: go test
+        run: |
+          # shellcheck disable=SC2086 # a list: one argument for each package
+          go test $PACKAGES
 
   macos-build:
     name: macOS builds
@@ -313,7 +319,7 @@ jobs:
           if echo "$out" \
             | grep -v "Command /usr/local/bin/pullgate is not executable" \
             | grep -v -E "^(/usr/lib/systemd/|/etc/systemd/)" \
-            | grep -q .; then
+            | grep . > /dev/null; then
             exit 1
           fi
 
@@ -436,6 +442,7 @@ jobs:
           fi
           # Show that it is clean: the names only, never a value.
           names="$(run_installer sh -c 'env | cut -d= -f1 | sort' | tr '\n' ' ')"
+          # shellcheck disable=SC2086 # not quoted, so that no space is left at the end
           echo "The environment of install.sh:" $names
           for n in $names; do
             case "$n" in
