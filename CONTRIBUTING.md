@@ -37,6 +37,30 @@ users may do, so as root some tests skip or fail.
 CI runs all of this again. It also tests on Windows, checks the shell
 scripts with ShellCheck, and runs the install commands of the README.
 
+### Fuzz tests
+
+The tests with a name that starts with `Fuzz` check a rule with made-up
+input, for example that a recipe archive writes nothing outside of its
+folder. `go test` runs them only with their start inputs, which is fast. To
+look for new inputs, run one test for some minutes:
+
+```sh
+go test -run '^$' -fuzz '^FuzzQuestion$' -fuzztime 10m -parallel 4 ./internal/message
+```
+
+`grep -rn '^func Fuzz' internal` lists all of them. When you change what a
+test checks, run that test for 10 minutes. Say in the pull request how long
+it ran, and the plain bugs that it found.
+
+When an input breaks the rule, Go writes it to `testdata/fuzz/` next to the
+test, and `go test` runs it from then on. First find out what it breaks:
+
+- **It can be a security problem**, or you are not sure: do not commit the
+  input, and do not write about it in an issue or a pull request. Report it
+  in private, as [SECURITY.md](SECURITY.md) says.
+- **It is a plain bug:** commit the input together with the fix.
+- **The test is wrong:** correct the test, and delete the input.
+
 ## Send a pull request
 
 - One change in each pull request, on its own branch. Keep it small. If it

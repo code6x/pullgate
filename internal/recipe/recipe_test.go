@@ -46,7 +46,7 @@ type entry struct {
 	link string
 }
 
-func tarball(t *testing.T, es []entry) []byte {
+func tarball(t testing.TB, es []entry) []byte {
 	t.Helper()
 	var b bytes.Buffer
 	zw := gzip.NewWriter(&b)
