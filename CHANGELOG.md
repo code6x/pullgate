@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.22.3](https://github.com/code6x/pullgate/compare/v0.22.2...v0.22.3) (2027-01-02)
+
+
+### Bug Fixes
+
+* a /resume that comes late does not lift a pause ([#328](https://github.com/code6x/pullgate/issues/328)) ([7124cda](https://github.com/code6x/pullgate/commit/7124cda2272024ac2eb4e002761620b53bcaa9dd))
+* a program that an update replaced right after its start goes no further ([#331](https://github.com/code6x/pullgate/issues/331)) ([356d5ab](https://github.com/code6x/pullgate/commit/356d5abd7c800fe59cdce315818120ca5973d7ee))
+* stricter limits for the data that comes from outside ([#332](https://github.com/code6x/pullgate/issues/332)) ([e109f56](https://github.com/code6x/pullgate/commit/e109f56857b70af94cd30f1a2c1f2f83124e3f9b))
+
 ## [0.22.2](https://github.com/code6x/pullgate/compare/v0.22.1...v0.22.2) (2026-12-31)
 
 
