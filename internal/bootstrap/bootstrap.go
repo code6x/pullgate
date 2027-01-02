@@ -432,7 +432,7 @@ func Run(ctx context.Context, o *Options) error {
 	o.undo, o.Backup, o.BackupRecord = nil, "", ""
 	o.freeRecipes = func() {}
 	defer func() { o.freeRecipes() }() // after putBack, which writes the record too
-	o.Setup.noteInstalled()
+	o.Setup.NoteInstalled()
 	err := o.run(ctx)
 	if err == nil || o.undo == nil {
 		return err

@@ -52,7 +52,7 @@ func (u *Update) Run(ctx context.Context) error {
 	if !config.ValidName(u.Name) {
 		return fmt.Errorf("%q is not an instance name", u.Name)
 	}
-	u.Setup.noteInstalled()
+	u.Setup.NoteInstalled()
 	free := func() {}
 	defer func() { free() }()
 	lock := func() (err error) {

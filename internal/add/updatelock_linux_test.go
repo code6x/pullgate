@@ -324,6 +324,36 @@ func TestAddAfterAnUpdate(t *testing.T) {
 			t.Fatalf("the tap was lost: %s", res)
 		}
 	})
+	// Another file took its name before it looked at itself for the first
+	// time (code6x/pullgate#290).
+	t.Run("at the start", func(t *testing.T) {
+		f := newFix(t)
+		f.req(name+".toml", goodReq)
+		q := f.ask()
+		update := bin(f)
+		update()
+		f.a.Bootstrap.Setup.NoteStart(f.a.Bootstrap.Setup.Binary, "")
+		f.tap(q.Code, "apply", owner)
+		if res := f.run(); res != ResOld || len(f.runs) != 0 || f.state().Question == nil || !f.sp.HasInbox() {
+			t.Fatalf("the old version took the tap: %s, %d runs", res, len(f.runs))
+		}
+		bin(f)
+		if res := f.run(); res != ResAdded {
+			t.Fatalf("the tap was lost: %s", res)
+		}
+	})
+	t.Run("it cannot tell which program it is", func(t *testing.T) {
+		f := newFix(t)
+		f.req(name+".toml", goodReq)
+		q := f.ask()
+		bin(f)
+		f.a.Bootstrap.Setup.Self = nil
+		f.tap(q.Code, "apply", owner)
+		res, err := f.a.Run(context.Background())
+		if res != "" || err == nil || !strings.Contains(err.Error(), "Fix: ") || len(f.runs) != 0 || f.state().Question == nil || !f.sp.HasInbox() {
+			t.Fatalf("it took the tap: %q, %v, %d runs", res, err, len(f.runs))
+		}
+	})
 	t.Run("after the tap was read", func(t *testing.T) {
 		f := newFix(t)
 		f.req(name+".toml", goodReq)

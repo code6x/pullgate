@@ -113,8 +113,6 @@ type Adder struct {
 	ChannelLeftOut bool
 
 	noConfig bool
-	// installed: this program was the installed pullgate at the start.
-	installed bool
 }
 
 // Result is what one start did, for the log.
@@ -258,7 +256,7 @@ func (a *Adder) Run(ctx context.Context) (Result, error) {
 	if err := a.ensure(); err != nil {
 		return "", err
 	}
-	a.installed = !a.replaced(true) // before any wait
+	a.Bootstrap.Setup.NoteInstalled() // before any wait
 	lock, err := state.Dir{Path: a.Dir()}.Lock(true)
 	if err != nil {
 		return "", fmt.Errorf("the lock of pullgate add: %w. Fix: run pullgate doctor", err)
@@ -381,18 +379,23 @@ func (a *Adder) rights(ctx context.Context) (dropped int, err error) {
 	if err := (state.Dir{Path: a.Dir()}).ForgetLock(); err != nil {
 		a.Log.Error("the record of a busy lock", "err", err)
 	}
-	if a.replaced(a.installed) {
-		return 0, errOld
+	if err := a.checkNoUpdate(); err != nil {
+		return 0, err
 	}
 	a.reload()
 	return a.refuseChannels()
 }
 
-// replaced reports whether this program was the installed pullgate and is
-// not any more: an update ran.
-func (a *Adder) replaced(was bool) bool {
+// checkNoUpdate is errOld when this program was the installed pullgate and is
+// not any more: an update ran. Another error: it cannot tell which program it
+// is.
+func (a *Adder) checkNoUpdate() error {
 	s := a.Bootstrap.Setup
-	return was && s != nil && s.Binary != "" && !s.Installed()
+	err := s.CheckNoUpdate()
+	if err != nil && s.Self != nil {
+		return errOld
+	}
+	return err
 }
 
 // reload reads Cfg and Level again. The caller holds the lock of the
@@ -1267,8 +1270,8 @@ func (a *Adder) refused(q *Question, p pending) string {
 // chat may still ask for its recipe. The config may have changed since the
 // tap was read.
 func (a *Adder) stillAllowed(q *Question, p pending, r *Request) error {
-	if a.replaced(a.installed) {
-		return &notAllowedError{"nothing was written: " + errOld.Error() + ". Fix: ask again"}
+	if err := a.checkNoUpdate(); err != nil {
+		return &notAllowedError{"nothing was written: " + err.Error() + ". Fix: ask again"}
 	}
 	now := *a // Cfg of a stays: the reply about a refusal goes out with it
 	now.reload()

@@ -284,15 +284,25 @@ func hostBootstrap(o *bootstrap.Options, configDir, stateDir, spoolDir string, s
 			})
 		},
 	}
-	o.Setup.WasInstalled = o.Setup.Installed()
+	noteStart(o.Setup)
 }
 
 // lockSetup is what the command needs for the lock of the updates: also to
 // see there that an update replaced this program since now.
 func lockSetup(command, stateDir string, euid uint32) *bootstrap.Setup {
 	s := &bootstrap.Setup{StateDir: stateDir, UID: euid, Command: command, Binary: bootstrap.DefaultBin, Self: self()}
-	s.WasInstalled = s.Installed()
+	noteStart(s)
 	return s
+}
+
+// noteStart notes in s if this process was started as s.Binary, also when
+// that file was replaced since.
+func noteStart(s *bootstrap.Setup) {
+	exe, err := os.Readlink("/proc/self/exe")
+	if err != nil {
+		exe = ""
+	}
+	s.NoteStart(os.Args[0], exe)
 }
 
 // instancesCmd is "pullgate instances check|summary|apply|health", the
@@ -794,8 +804,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			_, _ = fmt.Fprintln(stderr, "pullgate listener accept: run it as root: it writes the baseline of bootstrap (exit 77)")
 			return 77
 		}
+		s := lockSetup(bootstrap.AcceptCommand, *stateDir, euid)
 		a := &bootstrap.Accept{EtcDir: *configDir, StateDir: *stateDir, UID: euid, Terminal: isTerminal(os.Stdin) && isTerminal(os.Stdout), In: os.Stdin, Out: stdout,
-			Binary: bootstrap.DefaultBin, Self: self()}
+			Binary: s.Binary, Self: s.Self, WasInstalled: s.WasInstalled}
 		if err := a.Run(ctx); err != nil {
 			_, _ = fmt.Fprintln(stderr, "pullgate listener accept:", err)
 			return 1
@@ -907,7 +918,7 @@ func update(ctx context.Context, log *slog.Logger, stderr io.Writer, path, unitD
 	host, _ := os.Hostname()
 	still := lockSetup("pullgate update", stateDir, euid)
 	still.Binary = bin
-	still.WasInstalled = still.Installed()
+	noteStart(still)
 	reload := func() (*config.Listener, string) {
 		// listener.toml and every instance config, read again: the
 		// approvers, the passkeys, and the level of an update, the
