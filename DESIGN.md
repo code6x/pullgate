@@ -454,8 +454,9 @@ reads `git ls-tree -r -l -z --full-tree SHA` and then each blob with
   than 4096 bytes, always stops it. A command that reads the tree must not follow symlinks blindly.
 - Submodules (mode 160000) are skipped and listed in the question as a
   warning.
-- The export stops when the tree has more than `max_files` entries or more
-  than `max_tree_bytes` bytes.
+- The export stops when the tree has more than `max_files` entries, more
+  folders than that (but 10000 are always fine), a path of more than 4096
+  bytes, or more than `max_tree_bytes` bytes.
 - The export goes to `trees/.tmp-RANDOM`. Only when it is complete does it
   get its final name. Then each directory gets mode 0555, and the top
   directory gets 0750 with group `check_user`.
@@ -840,6 +841,8 @@ until it expires, so that a tap that the listener took before the close
 still counts (rule 2). The listener forgets a code when it handles the
 `edit` that closes the question, so it cannot take a tap for it after that.
 Every list entry is removed when it is answered or expires.
+
+The client of the Bot API follows no redirect: the token is a part of each URL.
 
 **The listener** calls `deleteWebhook` at start and then `getUpdates` with
 `allowed_updates = ["callback_query", "message"]` and `limit = 20`. Anyone
@@ -1719,7 +1722,8 @@ file named `README.md` or `login.example.com` stays plain text. The escape
 function is not exported, so other code cannot put repo text into a message
 another way; a test also checks the gate code for its own HTML. Before that,
 the text is cleaned: control and invisible characters (also right-to-left
-marks) become `?` (newlines stay only in the summary output), each line is
+marks, and all that Unicode calls "default ignorable") become `?` (newlines
+stay only in the summary output), each line is
 cut to 200 characters, and then it is HTML-escaped. The reason of an error
 (`message.Reason`) is cleaned and escaped the same way, but cut in its
 middle, because its end says why it failed or how to fix it: to 300
@@ -3133,7 +3137,8 @@ as root:
    A pax global header (as `git archive` writes) is skipped. Only regular files and folders, with
    clean relative names of `A-Za-z0-9_.+-` and `/`; no `..`, no absolute
    path, no setuid, setgid or sticky bit, no entry named like the record;
-   one file at most 16 MiB, all at most 64 MiB, at most 1000 entries. A
+   one file at most 16 MiB, all at most 64 MiB, at most 1000 entries
+   in at most 1000 folders. A
    file gets 0755 when it has an execute bit, else 0644. Then the
    manifest is read (unknown keys refused); its `version` must be the X.Y.Z
    of the URL (the attestation names the file, not the tag, so a signed

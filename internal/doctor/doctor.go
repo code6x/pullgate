@@ -170,8 +170,8 @@ func Run(ctx context.Context, o *Options) int {
 	lc, err := config.LoadListenerForUpdate(o.Listener, o.UID)
 	switch {
 	case err != nil && o.Public:
-		// The error may quote a value of the config (api_url): from
-		// Telegram, only where it is.
+		// The error may quote a value of the config: from Telegram, only
+		// where it is.
 		d.problem("listener config", o.Listener+" is not valid or not safe. Fix: run pullgate doctor as root to see why")
 	case errors.Is(err, fs.ErrNotExist) && config.NotThere(o.Listener):
 		d.noListener(ctx)

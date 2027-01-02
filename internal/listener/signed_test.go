@@ -83,6 +83,11 @@ func TestSignedTextsThatDoNotCount(t *testing.T) {
 	good, _ := signedTextFor(t, code, "apply")
 	other, _ := signedTextFor(t, strings.Repeat("B", 22), "apply")
 	bad, _ := signedTextFor(t, code, "reapply")
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(good, SignedPrefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	more := SignedPrefix + base64.RawURLEncoding.EncodeToString(append(b, "} x"...))
 	cases := map[string]func(f *lfix){
 		"a stranger":          func(f *lfix) { f.say(owner+1, chat, good, false) },
 		"another chat":        func(f *lfix) { f.say(owner, chat+1, good, false) },
@@ -92,6 +97,7 @@ func TestSignedTextsThatDoNotCount(t *testing.T) {
 		"an unknown action":   func(f *lfix) { f.say(owner, chat, bad, false) },
 		"not base64":          func(f *lfix) { f.say(owner, chat, SignedPrefix+"***", false) },
 		"cut short":           func(f *lfix) { f.say(owner, chat, good[:len(good)-10], false) },
+		"more after the end":  func(f *lfix) { f.say(owner, chat, more, false) },
 		"expired": func(f *lfix) {
 			f.now = f.now.Add(2 * time.Hour)
 			f.say(owner, chat, good, false)

@@ -1314,7 +1314,7 @@ func ParseApproval(b []byte) (Approval, error) {
 	if err := dec.Decode(&a); err != nil {
 		return Approval{}, fmt.Errorf("bad approval: %w", err)
 	}
-	if dec.More() {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Approval{}, errors.New("bad approval: data after the object")
 	}
 	if a.Action != "apply" && a.Action != "skip" {

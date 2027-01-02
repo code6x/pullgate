@@ -76,6 +76,12 @@ func TestBadApprovals(t *testing.T) {
 		"two objects": func(t *testing.T, d Dirs) {
 			put(t, d, `{"question_id":"abcdefghijklmnopqrstuv","action":"apply","approver":"111"}{}`)
 		},
+		"a brace more": func(t *testing.T, d Dirs) {
+			put(t, d, `{"question_id":"abcdefghijklmnopqrstuv","action":"apply","approver":"111"}} x`)
+		},
+		"a list ends": func(t *testing.T, d Dirs) {
+			put(t, d, `{"question_id":"abcdefghijklmnopqrstuv","action":"apply","approver":"111"}]`)
+		},
 		"symlink": func(t *testing.T, d Dirs) {
 			if err := os.Symlink("/etc/hostname", filepath.Join(d.Inbox(), "1.json")); err != nil {
 				t.Fatal(err)

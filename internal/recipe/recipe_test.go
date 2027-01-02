@@ -273,6 +273,7 @@ func TestDeny(t *testing.T) {
 		{"absolute path", append(good(), entry{name: "/etc/evil", body: "x"}), nil, "an absolute path"},
 		{"setuid", append(good(), entry{name: "suid", body: "x", mode: 0o4755}), nil, "setuid"},
 		{"too large", append(good(), entry{name: "big", body: big}), nil, "a file over"},
+		{"too many folders", append(good(), entry{name: strings.Repeat("d/", MaxFiles+1) + "x", body: "x"}), nil, "more than 1000 folders"},
 		{"unknown manifest key", []entry{{name: ManifestName, body: manifest + "evil = 1\n"}, {name: "example.toml.in", body: ""}}, nil, "unknown key"},
 		{"a tarball of another version", []entry{{name: ManifestName, body: strings.Replace(manifest, "1.2.3", "1.0.0", 1)}, {name: "example.toml.in", body: ""}}, nil, "a tarball of another release"},
 		{"no manifest", []entry{{name: "example.toml.in", body: ""}}, nil, "has no " + ManifestName},

@@ -286,7 +286,8 @@ func (o *Options) check() error {
 		return fmt.Errorf("--api-url: %w", err)
 	}
 	if o.APIURL != DefaultAPI && !strings.HasPrefix(o.APIURL, "http://127.0.0.1:") {
-		return fmt.Errorf("--api-url %q: bootstrap talks only to %s, or to a test server on http://127.0.0.1:PORT. Another server would see the token and could plant the owner ID", o.APIURL, DefaultAPI)
+		// Not quoted: it may hold the token.
+		return fmt.Errorf("--api-url: bootstrap talks only to %s, or to a test server on http://127.0.0.1:PORT. Another server would see the token and could plant the owner ID", DefaultAPI)
 	}
 	if o.Add && (o.TokenStdin || o.APIURL != DefaultAPI) {
 		return errors.New("--add keeps the token and the Bot API of listener.toml: it takes no --token-stdin and no --api-url. Fix: leave them out, or run bootstrap without --add to pair again")

@@ -1549,7 +1549,8 @@ func CheckAPIURL(s, def string) error {
 	case u.Scheme == "http" && u.Hostname() == "127.0.0.1" && u.Port() != "":
 		return nil
 	}
-	return fmt.Errorf("%q: it must be an https:// url. Fix: use %s", s, def)
+	// Not quoted: a person may have put the token here.
+	return fmt.Errorf("it is not an https:// url with a host. Fix: use %s", def)
 }
 
 // CheckProgram checks a program file like a gate file: not a symlink

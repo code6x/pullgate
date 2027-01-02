@@ -5,6 +5,7 @@ package gitx
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -306,6 +307,50 @@ func TestExportOfABadSymlink(t *testing.T) {
 		if !errors.As(err, &h) || !strings.Contains(h.Msg, what+". Fix: ") || !strings.HasSuffix(h.Msg, `"link"`) {
 			t.Errorf("%s: %v", what, err)
 		}
+	}
+}
+
+// A tree of few files can have very many folders.
+func TestExportStopsAtManyFolders(t *testing.T) {
+	ctx := context.Background()
+	r := testgit.New(t)
+	r.Commit("one", map[string]string{"a": "12345"})
+	oid, args := r.Git("rev-parse", "HEAD:a"), []string{"update-index", "--add"}
+	for i := range 101 {
+		args = append(args, "--cacheinfo", fmt.Sprintf("100644,%s,%d/%sx", oid, i, strings.Repeat("d/", 99)))
+	}
+	r.Git(args...)
+	r.Git("commit", "--quiet", "-m", "folders")
+	r.Push("HEAD")
+	g, d := newGit(t)
+	if _, err := g.Fetch(ctx, r.Bare, "main"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := g.Export(ctx, r.Git("rev-parse", "HEAD"), filepath.Join(d, "t"), Limits{MaxFiles: 200}, -1)
+	var he *HostileError
+	if !errors.As(err, &he) || !strings.Contains(err.Error(), "more than 10000 folders") {
+		t.Fatalf("want a refused commit, got %v", err)
+	}
+	left, _ := filepath.Glob(filepath.Join(d, "t*"))
+	tmps, _ := filepath.Glob(filepath.Join(d, ".tmp-*"))
+	if len(left)+len(tmps) != 0 {
+		t.Fatalf("a refused commit must leave no tree: %v %v", left, tmps)
+	}
+	// A path that no Linux can write is refused before the folders are counted.
+	r.Git("update-index", "--add", "--cacheinfo", "100644,"+oid+","+strings.Repeat("d", 200)+strings.Repeat("/"+strings.Repeat("d", 200), 20))
+	r.Git("commit", "--quiet", "-m", "a long path")
+	r.Push("HEAD")
+	if _, err := g.Fetch(ctx, r.Bare, "main"); err != nil {
+		t.Fatal(err)
+	}
+	_, err = g.Export(ctx, r.Git("rev-parse", "HEAD"), filepath.Join(d, "t"), Limits{MaxFiles: 200}, -1)
+	if !errors.As(err, &he) || !strings.Contains(err.Error(), "has 4220 bytes") || len(err.Error()) > 400 {
+		t.Fatalf("want a refused commit, got %v", err)
+	}
+	// Few files below each other have more folders than files: fine.
+	es := []entry{{path: "a/b/c/d"}, {path: "a/b/e/f"}, {path: "x"}}
+	if moreFoldersThan(es, 4) || !moreFoldersThan(es, 3) {
+		t.Fatal("these are four folders")
 	}
 }
 

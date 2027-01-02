@@ -840,6 +840,7 @@ func extract(tarball []byte, dir string, files map[string]string) error {
 	tr := tar.NewReader(zr)
 	var total int64
 	n := 0
+	folders := map[string]bool{} // those that a name brings with it
 	for {
 		h, err := tr.Next()
 		if errors.Is(err, io.EOF) {
@@ -875,6 +876,12 @@ func extract(tarball []byte, dir string, files map[string]string) error {
 			return bad("the name of pullgate's record")
 		case h.Mode&(04000|02000|01000) != 0:
 			return bad("a setuid, setgid or sticky bit")
+		}
+		for d := path.Dir(name); d != "." && !folders[d]; d = path.Dir(d) {
+			if len(folders) == MaxFiles {
+				return bad(fmt.Sprintf("more than %d folders", MaxFiles))
+			}
+			folders[d] = true
 		}
 		p := filepath.Join(dir, name)
 		switch h.Typeflag {

@@ -3,10 +3,12 @@ package message
 import (
 	"fmt"
 	"html"
+	"path"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -18,6 +20,12 @@ func TestClean(t *testing.T) {
 		"zero\u200bwidth":         "zero?width",
 		"tab\there":               "tab?here",
 		"esc\x1b[31m":             "esc?[31m",
+		"joiner\u034fhidden":      "joiner?hidden",
+		"filler\u3164hidden":      "filler?hidden",
+		"vowel\u17b4hidden":       "vowel?hidden",
+		"cell\u2800hidden":        "cell?hidden",
+		"tag\U000e0041hidden":     "tag?hidden",
+		"free\U000e0fffhidden":    "free?hidden",
 		string([]byte{0xff, 'x'}): "?x",
 		strings.Repeat("x", 300):  strings.Repeat("x", 200) + "…",
 	} {
@@ -35,10 +43,12 @@ func TestMatch(t *testing.T) {
 		{"policy/**", "policy/a.toml"}, {"policy/**", "policy/x/y"}, {"*.toml", "a/b.toml"},
 		{"*.toml", "c.toml"}, {"etc/*/conf", "etc/x/conf"}, {"**/units/*.service", "a/b/units/x.service"},
 		{"**", "anything/at/all"}, {"README.md", "README.md"},
+		{"a/**/b", "a/b"}, {"a/**/b", "a/b/x/b"}, {"**/a/**/b", "a/x/a/y/b"}, {"a/**/**", "a"}, {"**/x/*/b", "x/x/c/b"},
 	}
 	no := [][2]string{
 		{"policy/**", "other/a"}, {"*.toml", "a/b.yaml"}, {"etc/*/conf", "etc/x/y/conf"},
 		{"a/b", "a/b/c"}, {"[", "x"},
+		{"a/**/b", "a"}, {"a/**/b", "a/b/x"}, {"**/a/**/b", "b/a"}, {"**/[/b", "a/b"},
 	}
 	for _, c := range yes {
 		if !Match(c[0], c[1]) {
@@ -49,6 +59,72 @@ func TestMatch(t *testing.T) {
 		if Match(c[0], c[1]) {
 			t.Errorf("%q must not match %q", c[0], c[1])
 		}
+	}
+}
+
+// slowMatch says what a pattern means: "**" tries every number of parts. It is
+// right and easy to read, but each "**" multiplies its time.
+func slowMatch(pat, parts []string) bool {
+	if len(pat) == 0 {
+		return len(parts) == 0
+	}
+	if pat[0] == "**" {
+		for i := range len(parts) + 1 {
+			if slowMatch(pat[1:], parts[i:]) {
+				return true
+			}
+		}
+		return false
+	}
+	if len(parts) == 0 {
+		return false
+	}
+	ok, err := path.Match(pat[0], parts[0])
+	return err == nil && ok && slowMatch(pat[1:], parts[1:])
+}
+
+// Every pattern of up to five parts, with every path of up to five.
+func TestMatchPartsIsTheSlowOne(t *testing.T) {
+	all := func(of []string) [][]string {
+		out := [][]string{{}}
+		for from, n := 0, 0; n < 5; n++ {
+			to := len(out)
+			for _, l := range out[from:to] {
+				for _, w := range of {
+					out = append(out, append(slices.Clone(l), w))
+				}
+			}
+			from = to
+		}
+		return out
+	}
+	paths, both := all([]string{"a", "b"}), [2]int{}
+	for _, pat := range all([]string{"a", "*", "**", "["}) {
+		for _, parts := range paths {
+			want := slowMatch(pat, parts)
+			if got := matchParts(pat, parts); got != want {
+				t.Fatalf("%q and %q: got %v, want %v", pat, parts, got, want)
+			}
+			if want {
+				both[1]++
+			} else {
+				both[0]++
+			}
+		}
+	}
+	if both[0] < 1000 || both[1] < 1000 {
+		t.Fatalf("too few of one kind: %v", both)
+	}
+}
+
+// The time must not grow with the number of "**".
+func TestMatchOfALongNameIsFast(t *testing.T) {
+	start := time.Now()
+	if Match(strings.Repeat("**/a/", 8)+"**/b", strings.Repeat("a/", 2000)+"x") {
+		t.Fatal("must not match")
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("it took %s", d)
 	}
 }
 

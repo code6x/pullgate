@@ -10,11 +10,13 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/code6x/pullgate/internal/message"
 	"github.com/code6x/pullgate/internal/state"
 )
 
@@ -267,6 +269,39 @@ func TestAnsibleSummaryHostileNames(t *testing.T) {
 		"PLAY [all] ****\nTASK [one] ****\nchanged: [a]\nPLAY RECAP ****\na : ok=1 changed=1 unreachable=0 failed=0 skipped=0\n")})
 	if code != 0 || got == nil || !reflect.DeepEqual(got.ChangedSteps, []string{"one"}) || time.Since(start) > 30*time.Second {
 		t.Fatalf("code %d after %s: %+v", code, time.Since(start), got)
+	}
+}
+
+// TestAnsibleNamesAreCleanForRoot: pullgate drops the whole summary when
+// message.Clean changes a name, so the recipe must replace at least the same
+// characters.
+func TestAnsibleNamesAreCleanForRoot(t *testing.T) {
+	h := newAnsibleHost(t, "")
+	out, err := exec.Command(python, "-I", "-c", `
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("recipe", sys.argv[1])
+m = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(m)
+for i in range(sys.maxunicode + 1):
+    s = "a" + chr(i) + "b"
+    if not 0xd800 <= i <= 0xdfff and m.plain_name(s) == s:
+        print(i)
+`, filepath.Join(h.recipe, "ansible.py")).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	kept := strings.Fields(string(out))
+	if len(kept) < 100000 {
+		t.Fatalf("only %d characters stay", len(kept))
+	}
+	for _, k := range kept {
+		i, err := strconv.Atoi(k)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := "a" + string(rune(i)) + "b"; message.Clean(s) != s {
+			t.Errorf("the recipe keeps %U, and root drops the summary", i)
+		}
 	}
 }
 

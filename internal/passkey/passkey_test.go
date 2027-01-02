@@ -2,6 +2,7 @@ package passkey_test
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -180,6 +181,8 @@ func TestParseEvidence(t *testing.T) {
 		"not an object": `[]`,
 		"unknown field": strings.TrimSuffix(string(good), "}") + `,"level":"signed"}`,
 		"two objects":   string(good) + string(good),
+		"a brace more":  string(good) + "}",
+		"a list ends":   string(good) + "] x",
 		"not base64":    `{"credential_id":"*","client_data_json":"e30","authenticator_data":"AA","signature":"AA"}`,
 		"a part empty":  `{"credential_id":"","client_data_json":"e30","authenticator_data":"AA","signature":"AA"}`,
 		"too large":     `{"credential_id":"` + strings.Repeat("A", 4000) + `"}`,
@@ -269,6 +272,12 @@ func TestRegistration(t *testing.T) {
 	req, ch, _ := passkey.NewRegistration(rp.RPID, "owner", "telegram", "example-host")
 	other := req
 	other.Challenge = passkey.B64(make([]byte, 32))
+	good := k.Register(t, req, rp.Origin, passkeytest.UP|passkeytest.UV|passkeytest.AT)
+	b, err := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(good, passkey.RegistrationPrefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	more := passkey.RegistrationPrefix + passkey.B64(append(b, "} x"...))
 	for n, c := range map[string]struct {
 		text string
 		r    passkey.Relying
@@ -282,6 +291,7 @@ func TestRegistration(t *testing.T) {
 		"no credential":     {k.Register(t, req, rp.Origin, passkeytest.UP|passkeytest.UV), rp, "no credential"},
 		"synced, refused":   {k.Register(t, req, rp.Origin, passkeytest.UP|passkeytest.UV|passkeytest.AT|passkeytest.BE), passkey.Relying{RPID: rp.RPID, Origin: rp.Origin, RefuseSynced: true}, "synced"},
 		"not the page text": {"hello", rp, "does not start"},
+		"a brace more":      {more, rp, "something after"},
 	} {
 		reg, err := passkey.ParseRegistration(c.text)
 		if err == nil {
@@ -338,12 +348,19 @@ func TestCrossOriginNull(t *testing.T) {
 // TestCountsFileWithNoCount: a counts file that holds no count is an
 // error, never a reset of every count.
 func TestCountsFileWithNoCount(t *testing.T) {
-	for _, body := range []string{`null`, `{}`, `{"counts":null}`, `{"counts":{}}`, `{"counts":{"Y3JlZA":null}}`, `{"counts":{"Y3JlZA":5}}{}`} {
+	use := func(body string) error {
 		c := passkey.Counts{Dir: t.TempDir()}
 		if err := os.WriteFile(filepath.Join(c.Dir, passkey.CountsFile), []byte(body), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := c.Use([]byte("cred"), 1); err == nil {
+		return c.Use([]byte("cred"), 6)
+	}
+	const good = `{"counts":{"Y3JlZA":5}}`
+	if err := use(good + "\n"); err != nil {
+		t.Fatalf("a good file: %v", err)
+	}
+	for _, body := range []string{`null`, `{}`, `{"counts":null}`, `{"counts":{}}`, `{"counts":{"Y3JlZA":null}}`, good + `{}`, good + `}`, good + `] x`} {
+		if err := use(body); err == nil {
 			t.Errorf("%s: want an error", body)
 		}
 	}
