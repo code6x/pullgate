@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -16,8 +17,28 @@ import (
 
 // Limits cap the size of an exported tree.
 type Limits struct {
-	MaxFiles int
+	MaxFiles int // and as many folders, but at least minFolders
 	MaxBytes int64
+}
+
+// minFolders: a small repo may have more folders than files (a/b/c/file).
+const minFolders = 10000
+
+// maxPath is the longest path that Linux takes.
+const maxPath = 4096
+
+// moreFoldersThan reports whether the names of es need more than n folders.
+func moreFoldersThan(es []entry, n int) bool {
+	seen := map[string]bool{}
+	for _, e := range es {
+		for d := path.Dir(e.path); d != "." && d != "/" && !seen[d]; d = path.Dir(d) {
+			if len(seen) == n {
+				return true
+			}
+			seen[d] = true
+		}
+	}
+	return false
 }
 
 // entry is one line of git ls-tree -r -l -z.
@@ -131,6 +152,14 @@ func (g *Git) Export(ctx context.Context, sha, dest string, lim Limits, gid int)
 	}
 	if lim.MaxFiles > 0 && len(es) > lim.MaxFiles {
 		return nil, hostile("the commit has %d files, more than max_files = %d. Fix: raise [limits] max_files in the config, or make the repo smaller", len(es), lim.MaxFiles)
+	}
+	for _, e := range es {
+		if len(e.path) > maxPath {
+			return nil, hostile("a name of the commit has %d bytes with its folders, more than %d. Fix: make it shorter in the repo: %q", len(e.path), maxPath, e.path[:100])
+		}
+	}
+	if n := max(lim.MaxFiles, minFolders); lim.MaxFiles > 0 && moreFoldersThan(es, n) {
+		return nil, hostile("the commit has more than %d folders. Fix: raise [limits] max_files in the config to the number of folders, or make the repo smaller", n)
 	}
 	var total int64
 	var blobs []entry

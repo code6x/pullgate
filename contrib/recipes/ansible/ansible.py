@@ -691,8 +691,9 @@ TASK_KEYS = frozenset("""action any_errors_fatal args async become become_exe be
     notify poll port register remote_user retries run_once tags throttle timeout until vars when
     block rescue always""".split())
 MODULE = re.compile(r"^[a-z0-9_]+(\.[a-z0-9_]+)*$")
-# Characters that show as nothing; pullgate refuses a name with one.
-BLANK = re.compile("[\u115f\u1160\u3164\uffa0\u2800\u180b-\u180f\ufe00-\ufe0f\U000e0100-\U000e01ef]")
+# Characters that show as nothing, but are printable for Python; pullgate
+# refuses a name with one (a test compares them all with message.Clean).
+BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0\u2800\u180b-\u180f\ufe00-\ufe0f\U0001d159\U000e0100-\U000e01ef]")
 
 
 def task_names(tree):

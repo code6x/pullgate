@@ -241,6 +241,15 @@ func TestListener(t *testing.T) {
 	if _, err := LoadListener(p, uid()); err == nil {
 		t.Fatal("a plain http api_url must be refused")
 	}
+	// The token in the wrong place: no error quotes it.
+	for _, v := range []string{"1234567:madeup", "madeup", "http://madeup/", "https:madeup", "//madeup"} {
+		if err := os.WriteFile(p, []byte(body+"api_url = \""+v+"\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadListener(p, uid()); err == nil || strings.Contains(err.Error(), "madeup") || !strings.Contains(err.Error(), "api_url") || !strings.Contains(err.Error(), "Fix: ") {
+			t.Fatalf("api_url = %q: want an error that does not quote it, got %v", v, err)
+		}
+	}
 	if err := os.WriteFile(p, []byte("owner_id = 1\nchat_id = 1\ninstances = [\"a\"]\nowner = 2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

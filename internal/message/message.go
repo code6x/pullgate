@@ -55,10 +55,12 @@ func isInvisible(r rune) bool {
 		return true
 	}
 	switch r {
-	case 'ᅟ', 'ᅠ', 'ㅤ', 'ﾠ', '⠀':
+	case '\u2800', '\U0001D159': // the empty Braille cell, the empty note head
 		return true
 	}
-	return unicode.Is(unicode.Variation_Selector, r)
+	// With the format characters above, these are all that Unicode calls
+	// "default ignorable": a program that does not know them shows nothing.
+	return unicode.In(r, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
 }
 
 // Clean is clean for other packages: control and invisible characters
@@ -262,28 +264,37 @@ func matchPath(pattern, p string) bool {
 	return matchParts(strings.Split(pattern, "/"), strings.Split(p, "/"))
 }
 
+// matchParts needs at most len(pat) times len(parts) comparisons, however many
+// "**" the pattern has. When a part does not match, only the last "**" takes one
+// part more; an earlier one never has to.
 func matchParts(pat, parts []string) bool {
-	for len(pat) > 0 {
-		if pat[0] == "**" {
-			if len(pat) == 1 {
-				return true
+	i, j := 0, 0          // in pat and in parts
+	after, taken := -1, 0 // what follows the last "**", and where that began
+	for j < len(parts) {
+		if i < len(pat) {
+			if pat[i] == "**" {
+				i++
+				after, taken = i, j
+				continue
 			}
-			for i := 0; i <= len(parts); i++ {
-				if matchParts(pat[1:], parts[i:]) {
-					return true
-				}
+			if ok, err := path.Match(pat[i], parts[j]); err == nil && ok {
+				i, j = i+1, j+1
+				continue
 			}
+		}
+		if after < 0 {
 			return false
 		}
-		if len(parts) == 0 {
-			return false
+		if after == len(pat) {
+			return true
 		}
-		if ok, err := path.Match(pat[0], parts[0]); err != nil || !ok {
-			return false
-		}
-		pat, parts = pat[1:], parts[1:]
+		taken++
+		i, j = after, taken
 	}
-	return len(parts) == 0
+	for i < len(pat) && pat[i] == "**" {
+		i++
+	}
+	return i == len(pat)
 }
 
 // Watched returns the files that match any watch pattern. Those that match

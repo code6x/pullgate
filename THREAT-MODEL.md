@@ -351,8 +351,10 @@ or during the review.
   head of the question, so the owner sees it before root's `apply` may
   follow it; `refuse_symlinks = true` refuses such a commit. A command that
   reads the tree must not follow symlinks blindly (the docs say so).
-- **Large trees.** `max_files` and `max_tree_bytes` stop the export. The
-  question has a fixed size. git output is capped.
+- **Large trees.** `max_files` and `max_tree_bytes` stop the export, also a
+  tree of very many folders. The question has a fixed size. git output is
+  capped. To compare a path with a `watch` pattern takes at most the parts of
+  the path times the parts of the pattern, also with many `**`.
 - **`.gitattributes` filters.** pullgate never checks out and never runs
   `git archive`; it writes blobs itself, so no `filter`, `textconv`,
   `export-subst` or `export-ignore` runs. git runs without system and

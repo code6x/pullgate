@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
 )
@@ -38,7 +39,7 @@ func strictCounts(b []byte) (countsFile, error) {
 	if err := dec.Decode(&raw); err != nil {
 		return countsFile{}, err
 	}
-	if dec.More() {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return countsFile{}, errors.New("data after the object")
 	}
 	if len(raw.Counts) == 0 {

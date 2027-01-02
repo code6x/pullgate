@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"slices"
 	"strconv"
 	"strings"
@@ -49,7 +50,10 @@ func parseSigned(text string) (signedText, []byte, error) {
 	}
 	dec := json.NewDecoder(bytes.NewReader(b))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&s); err != nil || dec.More() {
+	if err := dec.Decode(&s); err != nil {
+		return s, nil, errors.New("not a signed decision")
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return s, nil, errors.New("not a signed decision")
 	}
 	if s.Action != "apply" && s.Action != "skip" {

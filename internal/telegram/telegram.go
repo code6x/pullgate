@@ -28,7 +28,22 @@ type Client struct {
 
 // New returns a client for apiURL (https://api.telegram.org).
 func New(apiURL, token string) *Client {
-	return &Client{base: strings.TrimRight(apiURL, "/"), token: token, http: &http.Client{Timeout: 90 * time.Second}}
+	return &Client{base: strings.TrimRight(apiURL, "/"), token: token, http: &http.Client{
+		Timeout:   90 * time.Second,
+		Transport: noRedirect{http.DefaultTransport},
+	}}
+}
+
+// noRedirect gives back a redirect as it is, with no address to go on to: the
+// Bot API has none, and the token is a part of the URL.
+type noRedirect struct{ rt http.RoundTripper }
+
+func (t noRedirect) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := t.rt.RoundTrip(r)
+	if err == nil && res.StatusCode/100 == 3 {
+		res.Header.Del("Location")
+	}
+	return res, err
 }
 
 // String hides the token.
@@ -144,12 +159,15 @@ func (c *Client) call(ctx context.Context, method string, req, resp any) error {
 			// Quoted: the server chooses the names in its certificate.
 			return fmt.Errorf("telegram %s: %w: %q", method, ErrCertificate, Clip(c.hide(err.Error())))
 		}
-		return fmt.Errorf("telegram %s: %s", method, c.hide(err.Error()))
+		return fmt.Errorf("telegram %s: %s", method, Clip(c.hide(err.Error())))
 	}
 	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode/100 == 3 {
+		return fmt.Errorf("telegram %s: the server answered with a redirect (%d), and pullgate follows none. Fix: api_url must be the address of the Bot API itself", method, res.StatusCode)
+	}
 	b, err := io.ReadAll(io.LimitReader(res.Body, maxAnswer+1))
 	if err != nil {
-		return fmt.Errorf("telegram %s: read: %s", method, c.hide(err.Error()))
+		return fmt.Errorf("telegram %s: read: %s", method, Clip(c.hide(err.Error())))
 	}
 	if len(b) > maxAnswer {
 		return fmt.Errorf("telegram %s: %w", method, errTooLong)
@@ -167,17 +185,21 @@ func (c *Client) call(ctx context.Context, method string, req, resp any) error {
 	}
 	if resp != nil {
 		if err := json.Unmarshal(a.Result, resp); err != nil {
-			return fmt.Errorf("telegram %s: bad result: %w", method, err)
+			return fmt.Errorf("telegram %s: bad result: %s", method, Clip(c.hide(err.Error())))
 		}
 	}
 	return nil
 }
 
 func (c *Client) hide(s string) string {
-	if c.token == "" {
-		return s
+	// An error may hold only the part after the ID of the bot.
+	_, secret, _ := strings.Cut(c.token, ":")
+	for _, t := range []string{c.token, secret} {
+		if t != "" {
+			s = strings.ReplaceAll(s, t, "<token>")
+		}
 	}
-	return strings.ReplaceAll(s, c.token, "<token>")
+	return s
 }
 
 // Clip cuts a text from Telegram for a log line. Hide the token before: a

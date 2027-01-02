@@ -369,10 +369,10 @@ func TestWaitRemote(t *testing.T) {
 
 func TestAPIURLOnlyTelegramOrLoopback(t *testing.T) {
 	f := newFx(t)
-	for _, u := range []string{"https://tg-mirror.example", "http://127.0.0.1:80@evil.example", "http://192.0.2.1:8080", "https://user@api.telegram.org"} {
+	for _, u := range []string{"https://tg-mirror.example", "http://127.0.0.1:80@evil.example", "http://192.0.2.1:8080", "https://user@api.telegram.org", "https://api.telegram.org/bot1234567:madeup", "1234567:madeup"} {
 		f.o.APIURL = u
-		if err := f.o.check(); err == nil {
-			t.Fatalf("%s must be refused", u)
+		if err := f.o.check(); err == nil || strings.Contains(err.Error(), "madeup") {
+			t.Fatalf("%s must be refused, and not quoted: %v", u, err)
 		}
 	}
 	f.o.APIURL = DefaultAPI

@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 )
 
@@ -73,6 +74,9 @@ func ParseRegistration(text string) (Registration, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&r); err != nil {
 		return Registration{}, fmt.Errorf("the text is not a registration: %w", err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return Registration{}, errors.New("there is something after the registration. Fix: paste only the text that the page shows")
 	}
 	return r, nil
 }

@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"strings"
 )
@@ -75,7 +76,7 @@ func ParseEvidence(raw []byte) (Evidence, error) {
 	if err := dec.Decode(&e); err != nil {
 		return Evidence{}, fmt.Errorf("the evidence is not valid: %w", err)
 	}
-	if dec.More() {
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return Evidence{}, errors.New("the evidence has data after the object")
 	}
 	if _, err := e.decode(); err != nil {
