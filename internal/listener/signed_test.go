@@ -32,7 +32,7 @@ func (f *lfix) askSigned(id int64, c string) int64 {
 	return m.ID
 }
 
-func signedTextFor(t *testing.T, q, action string) (string, passkey.Evidence) {
+func signedTextFor(t testing.TB, q, action string) (string, passkey.Evidence) {
 	t.Helper()
 	ev := passkey.Evidence{CredentialID: "Y3JlZA", ClientDataJSON: "e30", AuthenticatorData: "AAAA", Signature: "c2ln"}
 	b, err := json.Marshal(map[string]string{"question_id": q, "action": action, "credential_id": ev.CredentialID, "client_data_json": ev.ClientDataJSON, "authenticator_data": ev.AuthenticatorData, "signature": ev.Signature})
