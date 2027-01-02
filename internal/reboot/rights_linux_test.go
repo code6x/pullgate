@@ -297,6 +297,53 @@ func TestRebootReplacedProgram(t *testing.T) {
 	}
 }
 
+// TestRebootReplacedAtTheStart: the update goes back to the old program after
+// the process of the new one started, and before that looks at its own file. It
+// takes and writes nothing (code6x/pullgate#290). Nor does a program that cannot
+// tell which file it is.
+func TestRebootReplacedAtTheStart(t *testing.T) {
+	for name, known := range map[string]bool{"replaced": true, "it cannot tell": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newFix(t)
+			q := f.ask(owner)
+			before, err := os.ReadFile(f.r.stateFile())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bin := filepath.Join(t.TempDir(), "pullgate")
+			for _, n := range []string{bin, bin + ".old"} {
+				if err := os.WriteFile(n, []byte(n), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s := &bootstrap.Setup{Binary: bin, Command: "systemctl start pullgate-reboot.service"}
+			if known {
+				if s.Self, err = os.Stat(bin); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Rename(bin+".old", bin); err != nil {
+				t.Fatal(err)
+			}
+			if known {
+				s.NoteStart(bin, "")
+			} else {
+				s.NoteStart("pullgate", "")
+			}
+			f.tap(q.Code, "apply", owner)
+			f.request(owner)
+			f.r.Still = s.CheckNoUpdate
+			if res, err := f.r.Run(context.Background()); res != "" || err == nil || !strings.Contains(err.Error(), "Fix: ") {
+				t.Errorf("want an error with the fix: %q, %v", res, err)
+			}
+			after, err := os.ReadFile(f.r.stateFile())
+			if err != nil || !bytes.Equal(before, after) || len(f.commands()) != 0 || len(f.out()) != 0 || !f.sp.HasInbox() || !f.sp.HasCheck() {
+				t.Fatalf("something was taken, written or rebooted: %v, %v\n%s", err, f.commands(), after)
+			}
+		})
+	}
+}
+
 // TestRebootStoppedBeforeTheRights: a start that is stopped before it has
 // the lock of the updates takes no tap: the tap counts at the next start.
 func TestRebootStoppedBeforeTheRights(t *testing.T) {

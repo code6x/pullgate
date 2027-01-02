@@ -61,8 +61,9 @@ type Setup struct {
 	Binary string
 	Self   os.FileInfo
 	// WasInstalled: Self was Binary at the start of this program.
-	// cmd/pullgate sets it before any wait. When it is not Binary any more,
-	// an update ran, and this program writes no config (CheckNoUpdate).
+	// cmd/pullgate sets it before any wait, with NoteStart. When it is not
+	// Binary any more, an update ran, and this program writes no config
+	// (CheckNoUpdate).
 	WasInstalled bool
 	// LockWait is the most time bootstrap waits for the lock of the
 	// updates, and for the recipe locks; 0 is DefaultLockWait, and
@@ -285,7 +286,13 @@ func (o *Options) checkHost(ctx context.Context) error {
 // rules and units than the pullgate that reads the config from now on. The
 // caller holds the lock of the updates, so no update can come after it.
 func (s *Setup) CheckNoUpdate() error {
-	if s == nil || s.Binary == "" || !s.WasInstalled || s.Installed() {
+	if s == nil || s.Binary == "" {
+		return nil
+	}
+	if s.Self == nil {
+		return fmt.Errorf("cannot tell if this program is %s: /proc/self/exe cannot be read. Nothing more was written, and no unit was enabled. Fix: mount /proc, then run the command again", s.Binary)
+	}
+	if !s.WasInstalled || s.Installed() {
 		return nil
 	}
 	again := "run pullgate bootstrap again with the same options: it goes on from what is there"
@@ -295,8 +302,23 @@ func (s *Setup) CheckNoUpdate() error {
 	return fmt.Errorf("an update replaced %s while this command ran, so this is the old version. Nothing more was written, and no unit was enabled. Fix: %s", s.Binary, again)
 }
 
-// noteInstalled notes that this program is Binary now.
-func (s *Setup) noteInstalled() {
+// NoteStart sets WasInstalled from the start of this process. A look at the
+// file Binary is not enough: an update, or its way back, may have replaced it
+// between the start and that look (code6x/pullgate#290). Two things still say
+// what was started:
+//
+//   - arg0, the first argument of the process. systemd gives the path of
+//     ExecStart=.
+//   - exe, the link /proc/self/exe. Its path gets " (deleted)" at the end when
+//     another file took the name of the running one. When Binary is a link,
+//     or has one in its path, exe is the path behind it, and only arg0 tells it.
+func (s *Setup) NoteStart(arg0, exe string) {
+	s.WasInstalled = s.Installed() || arg0 == s.Binary || exe == s.Binary+" (deleted)"
+}
+
+// NoteInstalled notes that this program is Binary now. It never takes back
+// what NoteStart found.
+func (s *Setup) NoteInstalled() {
 	if s != nil && s.Installed() {
 		s.WasInstalled = true
 	}

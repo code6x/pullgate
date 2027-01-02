@@ -305,6 +305,14 @@ func TestAcceptErrorsNameTheCommand(t *testing.T) {
 // An update replaced the program while the person read the settings: the old
 // version records nothing.
 func TestAcceptAfterAnUpdate(t *testing.T) {
+	for name, atStart := range map[string]bool{"while it asks": false, "at the start": true} {
+		t.Run(name, func(t *testing.T) { acceptAfterAnUpdate(t, atStart) })
+	}
+}
+
+// atStart: the update came after the process started, and before it looked at
+// its file for the first time.
+func acceptAfterAnUpdate(t *testing.T, atStart bool) {
 	f := newAcceptFx(t)
 	f.toPrivate()
 	dir := t.TempDir()
@@ -319,11 +327,16 @@ func TestAcceptAfterAnUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.a.Binary, f.a.Self = installed, self
-	f.a.In = &changeOnRead{do: func() {
+	update := func() {
 		if err := os.Rename(next, installed); err != nil {
 			t.Error(err)
 		}
-	}, r: strings.NewReader("yes\n")}
+	}
+	f.a.In = &changeOnRead{do: update, r: strings.NewReader("yes\n")}
+	if atStart {
+		update()
+		f.a.In, f.a.WasInstalled = strings.NewReader("yes\n"), true
+	}
 	before := f.entries()["listener.toml"]
 	if err := f.a.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "an update replaced") || !strings.Contains(err.Error(), "run "+AcceptCommand+" again") {
 		t.Fatalf("got %v", err)

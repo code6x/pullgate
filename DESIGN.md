@@ -2730,7 +2730,15 @@ It writes each config, recipe record and baseline under this lock too. When
 it started as the installed pullgate and an update replaced that file, it
 stops at its next lock, before the first write there, and says to run it
 again: the old version may know other keys than the pullgate that reads the
-config from now on. Only what a replace wrote is still put back.
+config from now on. Only what a replace wrote is still put back. It knows that
+it started as the installed one in three ways, and one is enough: the running
+file is the installed one now, its first argument is the path of the installed
+one (systemd gives that path), or the link `/proc/self/exe` says that this path
+was deleted. (Only the first two work when the installed path is a link, or has one in it:
+then a start by hand as `pullgate`, without the path, that is replaced in its
+first moment is missed.) So it also counts when the file was replaced right after the
+start, before the program could look (code6x/pullgate#290). When
+`/proc/self/exe` cannot be read, it cannot tell, and it stops too.
 `listener accept`, `approver add`, `pair` and `remove`, `host-config pair` and
 `update` ask the same under this lock, and so do `recipe update` and `recipe
 use` when the config instance is switched on (section 21). Bootstrap never takes an instance lock, so the `apply`
@@ -6230,8 +6238,8 @@ this lock, also while a config change that was cut off is not put back. When
 it does not get it, it ends with an error and takes nothing: the requests
 and the taps stay for the next start, and the owner is told once, as for `/add`
 (section 34, "A busy lock"). It also takes nothing when pullgate
-was replaced while it waited, by an update or by the way back to the old
-version: the program that is installed then finds the request, and a state
+was replaced since it started, by an update or by the way back to the old
+version (section 17, how it knows that): the program that is installed then finds the request, and a state
 that it can read. Nothing waits for `_reboot/lock` while it holds another
 lock.
 
@@ -6487,7 +6495,7 @@ never comes from a config that goes away again. `pullgate add` waits at most
 15 minutes for this lock, also while a config change that was cut off is not
 put back. When it does not get it, it ends with an error and takes nothing:
 the requests and the taps stay for the next start. It also takes nothing when
-an update replaced pullgate while it waited: the next start is the new version.
+an update replaced pullgate since it started: the next start is the new version.
 
 **A busy lock** (code6x/pullgate#285). When a start of `/add` or `/reboot` ends
 its wait with no lock, and a tap or a request waits, the owner gets one short
